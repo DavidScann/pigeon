@@ -1,0 +1,1024 @@
+package org.messengpui.nativeapp;
+
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
+
+import org.messengpui.nativeapp.NativeInboxController.HistoryPosition;
+import org.messengpui.nativeapp.NativeInboxCompose.Pending;
+import org.messengpui.nativeapp.NativeInboxCompose.Reply;
+import org.messengpui.nativeapp.NativeInboxCompose.Error;
+import static org.messengpui.nativeapp.NativeInboxController.Screen;
+import static org.messengpui.nativeapp.NativeInboxController.State;
+
+/** One view and one controller per explicit local account selection. */
+final class NativeInboxView {
+    private static final int BLUE = Color.rgb(0, 91, 213);
+    private static final int INK = Color.rgb(17, 17, 17);
+    private static final int MUTED = Color.rgb(86, 89, 94);
+
+    private final Context context;
+    private final NativeInboxController controller;
+    private final float density;
+    private final Runnable onExit;
+    private final TextView back, heading, messages, latest, banner, submit, status, retry;
+    private final TextView newer, match, more, find;
+    private final LinearLayout editor;
+    private final EditText search;
+    private final InboxList rows;
+    private final NativeInboxAdapter adapter;
+    private final LinearLayout composition;
+    private final LinearLayout options;
+    private NativeInbox.Message choosing;
+    private long optionGeneration;
+    private String attemptedHead;
+    private String lastActionNotice = "";
+    private Composer composer;
+    private State displayed;
+    private boolean disposed, updatingSearch;
+
+    NativeInboxView(Context context, LinearLayout root, NativeInboxController controller,
+            float density, Runnable onExit) {
+        this.context = context;
+        this.controller = controller;
+        this.density = density;
+        this.onExit = onExit;
+
+        LinearLayout header = new LinearLayout(context);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        // A completed page can be waiting for its render without changing where Back goes.
+        back = action("‹ Chats", () -> { if (sameRoute(controller.state())) back(); });
+        header.addView(back, new LinearLayout.LayoutParams(-2, -2));
+        heading = label("Local inbox", 21, INK, true);
+        heading.setMaxLines(2);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
+        heading.setPadding(0, dp(4), dp(10), dp(4));
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        messages = action("Messages", () -> {
+            if (!sameRoute(controller.state()) || displayed.screen != Screen.THREADS) return;
+            hideKeyboard();
+            saveViewport();
+            controller.showSearch();
+        });
+        messages.setContentDescription("Search all local messages");
+        header.addView(messages, new LinearLayout.LayoutParams(-2, -2));
+        latest = action("Latest", () -> {
+            if (sameRoute(controller.state())) controller.showLatest();
+        });
+        latest.setContentDescription("Show latest messages in this conversation");
+        header.addView(latest, new LinearLayout.LayoutParams(-2, -2));
+        find = action("Find", this::findInConversation);
+        find.setContentDescription("Find in conversation");
+        header.addView(find, new LinearLayout.LayoutParams(-2, -2));
+        root.addView(header);
+        banner = label("", 13, MUTED, false);
+        banner.setPadding(dp(16), 0, dp(16), dp(8));
+        banner.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        root.addView(banner);
+
+        editor = new LinearLayout(context);
+        editor.setGravity(Gravity.CENTER_VERTICAL);
+        editor.setPadding(dp(14), dp(4), dp(14), dp(6));
+        search = new EditText(context);
+        search.setSingleLine(true);
+        search.setSaveEnabled(false);
+        search.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        search.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        search.setTextSize(16);
+        search.setTextColor(INK);
+        search.setHintTextColor(MUTED);
+        GradientDrawable capsule = new GradientDrawable();
+        capsule.setColor(Color.rgb(242, 243, 245));
+        capsule.setCornerRadius(dp(28));
+        search.setBackground(capsule);
+        search.setPadding(dp(16), dp(12), dp(16), dp(12));
+        search.addTextChangedListener(NativeInputCallbacks.watcher(() -> {
+            // A second keystroke may precede delivery of the first one's state.
+            if (updatingSearch || !sameRoute(controller.state())) return;
+            String text = search.getText().toString();
+            if (displayed.screen == Screen.SEARCH) controller.setMessageQuery(text);
+            else if (displayed.screen == Screen.THREADS) controller.setQuery(text);
+        }, null));
+        search.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_SEARCH
+                    && (event == null || event.getKeyCode() != KeyEvent.KEYCODE_ENTER)) return false;
+            if (event == null || event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                submitQuery();
+            }
+            return true;
+        });
+        editor.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
+        submit = action("Search", this::submitQuery);
+        editor.addView(submit, new LinearLayout.LayoutParams(-2, -2));
+        root.addView(editor, new LinearLayout.LayoutParams(-1, -2));
+        status = label("", 14, MUTED, false);
+        status.setPadding(dp(16), dp(8), dp(16), dp(8));
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        root.addView(status);
+        retry = action("Retry", this::retryOrRefresh);
+        retry.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        root.addView(retry, new LinearLayout.LayoutParams(-1, -2));
+
+        rows = new InboxList(context);
+        rows.setDivider(null);
+        rows.setItemsCanFocus(true);
+        adapter = new NativeInboxAdapter(context, density, message -> {
+            if (!current() || displayed.screen == Screen.HISTORY) return;
+            hideKeyboard();
+            saveViewport();
+            if (displayed.screen == Screen.SEARCH) controller.openResult(message);
+            else controller.openThread(message.threadId);
+        }, item -> {
+            if (composer != null) composer.confirmRemoval(item);
+        }, this::showOptions, this::openReply);
+        rows.setAdapter(adapter);
+        root.addView(rows, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout footer = new LinearLayout(context);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        newer = action("Load newer", this::loadNewer);
+        match = action("Return to match", this::returnToMatch);
+        more = action("Load older", this::loadMore);
+        for (TextView button : new TextView[]{more, match, newer}) {
+            button.setPadding(dp(4), dp(15), dp(4), dp(15));
+            footer.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        root.addView(footer, new LinearLayout.LayoutParams(-1, -2));
+        composition = new LinearLayout(context);
+        composition.setOrientation(LinearLayout.VERTICAL);
+        composition.setVisibility(View.GONE);
+        root.addView(composition, new LinearLayout.LayoutParams(-1, -2));
+        options = new LinearLayout(context);
+        options.setOrientation(LinearLayout.VERTICAL);
+        options.setVisibility(View.GONE);
+        root.addView(options, new LinearLayout.LayoutParams(-1, -2));
+        controller.setListener(this::render);
+        render(controller.state());
+    }
+
+    private void hideKeyboard() {
+        EditText field = composer == null ? search : composer.input;
+        if (!field.hasFocus()) return;
+        InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (keyboard != null) keyboard.hideSoftInputFromWindow(field.getWindowToken(), 0);
+        field.clearFocus();
+    }
+
+    private void submitQuery() {
+        if (!sameRoute(controller.state()) || displayed.screen == Screen.HISTORY) return;
+        if (displayed.screen == Screen.SEARCH) {
+            if (!NativeInboxController.hasQueryText(controller.state().messageQuery)) return;
+            controller.submitSearch();
+        }
+        hideKeyboard();
+    }
+
+    private boolean current() {
+        return !disposed && displayed == controller.state();
+    }
+
+    private boolean sameRoute(State state) {
+        return !disposed && !state.closed && displayed != null && displayed.binding == state.binding
+                && displayed.screen == state.screen
+                && displayed.viewingReply == state.viewingReply
+                && Objects.equals(displayed.searchThreadId, state.searchThreadId)
+                && Objects.equals(displayed.selectedThreadId, state.selectedThreadId)
+                && Objects.equals(displayed.selectedMessageId, state.selectedMessageId);
+    }
+
+    private static String query(State state) {
+        return state.screen == Screen.SEARCH ? state.messageQuery
+                : state.screen == Screen.THREADS ? state.query : "";
+    }
+
+    private void render(State state) {
+        if (disposed || state.closed || state != controller.state() || state == displayed) return;
+        boolean history = state.screen == Screen.HISTORY;
+        boolean searching = state.screen == Screen.SEARCH;
+        boolean routeChanged = !sameRoute(state);
+        boolean changed = routeChanged || !query(displayed).equals(query(state));
+        NativeInboxController.Pane pane = state.active();
+        if (changed || state.loading || state.savingActivity || displayed.active().rows != pane.rows) {
+            dismissOptions();
+        }
+        if (changed) {
+            attemptedHead = null;
+            lastActionNotice = "";
+        } else if (state.activityVersion != displayed.activityVersion) {
+            switch (state.activityStatus) {
+                case NativeInboxActivity.OK: lastActionNotice = ""; break;
+                case NativeInboxActivity.CONFLICT:
+                    lastActionNotice = "Your choice changed elsewhere. Showing the saved choice.";
+                    break;
+                case NativeInboxActivity.STALE:
+                    lastActionNotice = "A newer message arrived. Refresh before changing read status.";
+                    break;
+                default: lastActionNotice = "Couldn’t save this choice on this device. Try again.";
+            }
+        }
+        boolean reset = !changed && pane.generation != displayed.active().generation
+                && (history || !atNewest());
+        // Older pages insert before the visible history. Newer context appends below
+        // the match. Both keep the row the reader is looking at when the read ends.
+        if (!changed && !reset && history && displayed.history.loaded
+                && pane.rows.size() > displayed.history.rows.size()) {
+            int older = pane.rows.size() - displayed.history.rows.size()
+                    - (pane.newerCount - displayed.history.newerCount);
+            rows.restorePosition(rows.visiblePosition() + older, rows.visibleTop());
+        }
+        displayed = state;
+        showAction(find, history && state.searchThreadId == null && state.selectedMessageId == null
+                && pane.loaded && !pane.rows.isEmpty());
+        if (routeChanged) {
+            boolean scoped = searching && state.searchThreadId != null;
+            rows.setStackFromBottom(history);
+            editor.setVisibility(history ? View.GONE : View.VISIBLE);
+            search.setVisibility(history ? View.GONE : View.VISIBLE);
+            heading.setTextSize(history || scoped ? 18 : 21);
+            heading.setText(scoped ? state.searchThreadId : searching ? "Messages"
+                    : history ? state.selectedThreadId : "Local inbox");
+            showAction(messages, state.screen == Screen.THREADS);
+            showAction(latest, state.selectedMessageId != null && !state.viewingReply);
+            match.setText(state.viewingReply ? "Show original" : "Return to match");
+            back.setText(scoped || state.viewingReply ? "‹ Chat" : state.returnToSearch ? "‹ Results"
+                    : history || searching ? "‹ Inbox" : "‹ Chats");
+            back.setContentDescription(scoped || state.viewingReply ? "Back to conversation"
+                    : state.returnToSearch ? "Back to message results"
+                    : history || searching ? "Back to inbox threads" : "Back to local chats");
+            search.setHint(scoped ? "Find in conversation" : searching ? "Search all messages" : "Filter loaded threads");
+            search.setContentDescription(scoped ? "Find received messages in this conversation"
+                    : searching ? "Search all local message text"
+                    : "Filter inbox threads starting with the first page");
+            rows.setContentDescription(history ? "Local conversation history"
+                    : scoped ? "Conversation search results" : searching ? "Local message results" : "Local inbox threads");
+            more.setText(searching ? "More results" : "Load older");
+        }
+        if (changed && !history && !search.getText().toString().equals(query(state))) {
+            updatingSearch = true;
+            try {
+                search.setText(query(state));
+                search.setSelection(query(state).length());
+            } finally {
+                updatingSearch = false;
+            }
+        }
+        String summary = pane.newerCount == 0 ? "Offline · No Messenger connection"
+                : "Offline · " + pane.newerCount + (pane.newerCount == 1 ? " newer message" : " newer messages")
+                + (state.viewingReply ? " loaded below the original" : " loaded below the match");
+        if (!summary.contentEquals(banner.getText())) banner.setText(summary);
+        boolean failed = pane.error != NativeInbox.Error.NONE;
+        boolean invalid = searching && pane.error == NativeInbox.Error.INVALID_REQUEST;
+        boolean hasMore = pane.nextCursor != null;
+        String notice = notice(state, pane, invalid);
+        if (!failed && !state.loading && !lastActionNotice.isEmpty()) notice = lastActionNotice;
+        status.setText(notice);
+        status.setVisibility(notice.isEmpty() ? View.GONE : View.VISIBLE);
+        submit.setVisibility(searching ? View.VISIBLE : View.GONE);
+        boolean enabled = searching && !state.loading && NativeInboxController.hasQueryText(state.messageQuery);
+        submit.setEnabled(enabled);
+        submit.setTextColor(enabled ? BLUE : MUTED);
+        retry.setText(failed ? "Retry" : "Inbox updated · Refresh");
+        showAction(retry, (failed || state.updatesAvailable) && !state.loading && !invalid);
+        showAction(newer, state.selectedMessageId != null && pane.newerCursor != null
+                && !state.loading && !failed);
+        showAction(match, state.selectedMessageId != null && !pane.rows.isEmpty());
+        showAction(more, hasMore && !state.loading && !failed);
+        boolean firstPage = adapter.getCount() == 0;
+        NativeInboxEditor selected = controller.editorFor(state);
+        if (composer != null && composer.model != selected) detachComposer();
+        boolean attach = selected != null && composer == null;
+        if (attach) composer = new Composer(selected);
+        List<Pending> pending = selected == null ? Collections.emptyList() : selected.pending();
+        adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply);
+        if (changed || firstPage || reset) {
+            if (history && state.selectedMessageId == null) restoreHistory(controller.historyPosition(state));
+            else rows.restorePosition(adapter.receivedPosition(pane.firstVisible), pane.topOffsetPx);
+            if (controller.takeVisibleMatch(state)) rows.keepMatch(adapter.receivedPosition(pane.newerCount));
+        }
+        if (attach) composer.attach();
+        if (state != controller.state()) return;
+        rows.watchHead(history && state.selectedMessageId == null && !state.loading && !state.savingActivity
+                && !state.updatesAvailable && !failed && !pane.rows.isEmpty()
+                && pane.rows.get(0).activity.read != NativeInbox.Activity.READ
+                && !pane.rows.get(0).id.equals(attemptedHead) ? this::markVisibleHead : null);
+        // Preserve a paged snapshot, a search (including its exact match), and any scroll
+        // position. Refresh those only on explicit request, with fresh cursors in both directions.
+        if (state.updatesAvailable && !state.loading && !failed && !pane.paged && !searching
+                && state.selectedMessageId == null && atNewest()) {
+            controller.refreshUpdates(state, this::atNewest);
+        }
+    }
+
+    private void restoreHistory(HistoryPosition position) {
+        int index = adapter.locate(position);
+        if (index < 0 || index >= adapter.getCount()) rows.followEnd();
+        else rows.restorePosition(index, position.top);
+    }
+
+    private void markVisibleHead() {
+        if (!current() || choosing != null || displayed.screen != Screen.HISTORY
+                || displayed.selectedMessageId != null || displayed.history.rows.isEmpty()
+                || displayed.loading || displayed.savingActivity || displayed.updatesAvailable) return;
+        NativeInbox.Message head = displayed.history.rows.get(0);
+        if (head.id.equals(attemptedHead) || head.activity.read == NativeInbox.Activity.READ) return;
+        // The newest received row can be offscreen behind a long pending queue.
+        int position = adapter.receivedPosition(0);
+        if (!rows.visibleEndOf(position)) return;
+        attemptedHead = head.id;
+        rows.watchHead(null);
+        controller.changeActivity(displayed, head, NativeInboxActivity.MARK_READ);
+    }
+
+    private void openReply(Reply target) {
+        if (!current() || composer == null || !composer.current() || composer.removing != null
+                || choosing != null || !composer.model.ownsReply(target)) return;
+        hideKeyboard();
+        composer.flush();
+        saveViewport();
+        controller.openReply(displayed, target);
+    }
+
+    private void showOptions(NativeInbox.Message message) {
+        if (!current() || displayed.loading || displayed.savingActivity || displayed.screen == Screen.SEARCH
+                || !displayed.active().rows.contains(message)) return;
+        dismissOptions();
+        hideKeyboard();
+        if (composer != null) composer.cancelRemoval();
+        choosing = message;
+        long generation = ++optionGeneration;
+        boolean history = displayed.screen == Screen.HISTORY;
+        LinearLayout top = new LinearLayout(context);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(14), 0, 0, 0);
+        TextView target = label(history ? message.body : message.threadId, 14, INK, true);
+        target.setMaxLines(1);
+        target.setEllipsize(TextUtils.TruncateAt.END);
+        target.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        top.addView(target, new LinearLayout.LayoutParams(0, -2, 1));
+        Runnable fromSearch = history && displayed.selectedMessageId != null
+                ? controller.replyFromSearch(displayed, message) : null;
+        if (fromSearch != null || history && composer != null && composer.current() && composer.model.canReply()) {
+            top.addView(action("Reply", () -> {
+                if (generation != optionGeneration || choosing != message || !current()) return;
+                if (fromSearch != null) {
+                    dismissOptions();
+                    fromSearch.run();
+                    return;
+                }
+                if (composer == null || !composer.current() || !composer.model.canReply()) return;
+                dismissOptions();
+                composer.startReply(Reply.from(message));
+            }));
+        }
+        top.addView(action("Cancel", () -> {
+            if (generation == optionGeneration && current()) dismissOptions();
+        }));
+        options.addView(top);
+        if (history) {
+            LinearLayout palette = new LinearLayout(context);
+            for (int i = 1; i <= 6; i++) {
+                boolean remove = message.activity.reaction == i;
+                int choice = remove ? 0 : i;
+                TextView button = action(NativeInboxActivity.symbol(i), () -> choose(generation, choice));
+                button.setContentDescription((remove ? "Remove " : "React with ") + NativeInboxActivity.label(i));
+                button.setTextSize(24);
+                button.setPadding(0, dp(8), 0, dp(12));
+                if (remove) {
+                    GradientDrawable background = new GradientDrawable();
+                    background.setColor(Color.rgb(222, 236, 255));
+                    background.setCornerRadius(dp(24));
+                    button.setBackground(background);
+                }
+                palette.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+            }
+            options.addView(palette);
+        } else {
+            boolean unread = message.activity.read == NativeInbox.Activity.UNREAD;
+            options.addView(action(unread ? "Mark as read" : "Mark as unread", () -> choose(generation,
+                    unread ? NativeInboxActivity.MARK_READ : NativeInboxActivity.MARK_UNREAD)));
+        }
+        composition.setVisibility(View.GONE);
+        options.setVisibility(View.VISIBLE);
+    }
+
+    private void choose(long generation, int choice) {
+        if (optionGeneration != generation || !current() || choosing == null) return;
+        NativeInbox.Message row = choosing;
+        dismissOptions();
+        controller.changeActivity(displayed, row, choice);
+    }
+
+    private boolean dismissOptions() {
+        if (choosing == null) return false;
+        choosing = null;
+        optionGeneration++;
+        options.setVisibility(View.GONE);
+        options.removeAllViews();
+        if (composer != null) composition.setVisibility(View.VISIBLE);
+        return true;
+    }
+
+    private void detachComposer() {
+        if (composer == null) return;
+        hideKeyboard();
+        Composer previous = composer;
+        composer = null;
+        previous.detach();
+        composition.removeAllViews();
+        composition.setVisibility(View.GONE);
+    }
+
+    void flushDraft() {
+        if (composer != null) composer.flush();
+    }
+
+    /** A fresh EditText per conversation prevents delayed IME input reaching a new binding. */
+    private final class Composer {
+        final NativeInboxEditor model;
+        final EditText input = new EditText(context);
+        final TextView queue, notice;
+        final LinearLayout choices = new LinearLayout(context);
+        final LinearLayout quote = new LinearLayout(context);
+        private Reply shownReply;
+        private TextView clearReply;
+        private TextView primary, secondary;
+        final Runnable observer = this::renderEditor;
+        final Runnable save = this::flush;
+        private boolean changingText, typing;
+        private Pending removing, shownRemoval;
+        private Error shownError;
+        private boolean shownCheck, shownValid;
+        private long choiceGeneration;
+        private HistoryPosition opening;
+
+        Composer(NativeInboxEditor editor) {
+            model = editor;
+            opening = model.loaded() ? null : controller.historyPosition(displayed);
+            notice = label("", 14, MUTED, false);
+            notice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            notice.setPadding(dp(16), dp(4), dp(16), 0);
+            composition.addView(notice);
+            composition.addView(choices);
+            quote.setVisibility(View.GONE);
+            quote.setPadding(dp(18), 0, dp(4), 0);
+            quote.setGravity(Gravity.CENTER_VERTICAL);
+            composition.addView(quote);
+
+            LinearLayout bar = new LinearLayout(context);
+            bar.setGravity(Gravity.CENTER_VERTICAL);
+            bar.setPadding(dp(14), dp(5), dp(4), dp(7));
+            input.setHint("Write a message");
+            input.setSaveEnabled(false);
+            input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+            input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                    | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            input.setImeOptions(EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                    | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            input.setMaxLines(4);
+            input.setTextSize(16);
+            input.setTextColor(INK);
+            input.setHintTextColor(MUTED);
+            GradientDrawable background = new GradientDrawable();
+            background.setColor(Color.rgb(242, 243, 245));
+            background.setCornerRadius(dp(23));
+            input.setBackground(background);
+            input.setPadding(dp(16), dp(12), dp(16), dp(12));
+            input.addTextChangedListener(NativeInputCallbacks.watcher(this::changed, null));
+            bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+            queue = action("Queue", () -> {
+                if (current() && removing == null && model.canQueue()) model.queue();
+            });
+            queue.setContentDescription("Queue unsent message on this device");
+            bar.addView(queue);
+            composition.addView(bar);
+        }
+
+        void attach() {
+            composition.setVisibility(View.VISIBLE);
+            model.attach(observer);
+        }
+
+        void detach() {
+            input.removeCallbacks(save);
+            rememberSelection();
+            model.detach(observer);
+            input.setEnabled(false);
+            queue.setEnabled(false);
+        }
+
+        boolean current() {
+            return composer == this && sameRoute(controller.state());
+        }
+
+        private void rememberSelection() {
+            if (model.loaded() && model.text().contentEquals(input.getText())) {
+                model.select(input.getSelectionStart(), input.getSelectionEnd());
+            }
+        }
+
+        void flush() {
+            input.removeCallbacks(save);
+            if (!current()) return;
+            rememberSelection();
+            model.flush();
+        }
+
+        private void changed() {
+            if (changingText || !current() || !model.loaded() || !input.isEnabled()) return;
+            removing = null;
+            typing = true;
+            try {
+                model.edit(input.getText().toString());
+            } finally {
+                typing = false;
+            }
+            input.removeCallbacks(save);
+            if (model.valid() && !input.postDelayed(save, 250)) flush();
+        }
+
+        void confirmRemoval(Pending item) {
+            if (!current() || !model.pending().contains(item) || !model.canRemove()) return;
+            dismissOptions();
+            removing = item;
+            hideKeyboard();
+            renderEditor();
+        }
+
+        void startReply(Reply target) {
+            rememberSelection();
+            model.replyTo(target);
+            if (!current() || !input.isEnabled() || !input.requestFocus()) return;
+            InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (keyboard != null) keyboard.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+        }
+
+        private void bindReply() {
+            Reply target = model.reply();
+            if (target != shownReply) {
+                shownReply = target;
+                quote.removeAllViews();
+                clearReply = null;
+                if (target != null) {
+                    TextView detail = action("Replying to " + target.sender + "\n" + target.excerpt, () -> {
+                        if (current() && model.reply() == target) openReply(target);
+                    });
+                    detail.setTextSize(14);
+                    detail.setTextColor(MUTED);
+                    detail.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+                    detail.setPadding(0, dp(6), dp(4), dp(6));
+                    detail.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                    detail.setContentDescription("Open original message. " + detail.getText());
+                    detail.setMaxLines(2);
+                    detail.setEllipsize(TextUtils.TruncateAt.END);
+                    detail.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+                    quote.addView(detail, new LinearLayout.LayoutParams(0, -2, 1));
+                    clearReply = action("×", () -> {
+                        if (current() && choosing == null && removing == null && model.reply() == target
+                                && model.canReply()) model.replyTo(null);
+                    });
+                    clearReply.setContentDescription("Cancel reply");
+                    clearReply.setTextSize(22);
+                    clearReply.setPadding(dp(16), dp(11), dp(16), dp(11));
+                    quote.addView(clearReply);
+                }
+            }
+            quote.setVisibility(target != null && removing == null ? View.VISIBLE : View.GONE);
+            if (clearReply != null) clearReply.setEnabled(model.canReply());
+        }
+
+        boolean cancelRemoval() {
+            if (removing == null) return false;
+            removing = null;
+            renderEditor();
+            return true;
+        }
+
+        // Retire the pair when its meaning changes. In particular, a delayed Retry
+        // must never accept a conflict discovered by the first tap.
+        private void bindChoices(Pending item) {
+            if (primary != null && shownRemoval == item && shownError == model.error()
+                    && shownCheck == model.needsCheck() && shownValid == model.valid()) return;
+            if (primary != null) {
+                showAction(primary, false);
+                showAction(secondary, false);
+                choices.removeAllViews();
+            }
+            shownRemoval = item;
+            shownError = model.error();
+            shownCheck = model.needsCheck();
+            shownValid = model.valid();
+            long generation = ++choiceGeneration;
+            primary = action(item == null ? "Retry" : "Remove now", () -> {
+                if (generation != choiceGeneration || !primary.isEnabled()
+                        || !current() || model.busy() || removing != item) return;
+                if (item != null) {
+                    if (!model.canRemove()) return;
+                    removing = null;
+                    model.remove(item);
+                } else if (model.error() == Error.CONFLICT) model.keepMine();
+                else model.retry();
+            });
+            secondary = action(item == null ? "Use saved" : "Cancel", () -> {
+                if (generation != choiceGeneration || !secondary.isEnabled()
+                        || !current() || model.busy() || removing != item) return;
+                if (item != null) cancelRemoval();
+                else if (model.error() != Error.NONE || !model.valid()) model.useSaved();
+            });
+            choices.addView(primary, new LinearLayout.LayoutParams(0, -2, 1));
+            choices.addView(secondary, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+
+        HistoryPosition capture(int index, int top) {
+            // A missing pending row can put the provisional list at the end until
+            // the local read completes. A scroll to older text takes precedence.
+            return rows.atEnd() ? opening : adapter.capture(index, top);
+        }
+
+        private void renderEditor() {
+            if (!current()) return;
+            if (model.leaving() && model.canLeave()) {
+                saveViewport();
+                if (model.destination() == NativeInboxEditor.Destination.FIND) {
+                    controller.findInConversation(controller.state());
+                } else controller.back();
+                return;
+            }
+            if (!typing && !model.text().contentEquals(input.getText())) {
+                changingText = true;
+                try {
+                    input.setText(model.text());
+                    input.setSelection(model.selectionStart(), model.selectionEnd());
+                } finally {
+                    changingText = false;
+                }
+            }
+            if (adapter.pending() != model.pending()) {
+                HistoryPosition anchor = capture(rows.visiblePosition(), rows.visibleTop());
+                adapter.submit(displayed.screen, displayed.history.rows, null, model.pending());
+                restoreHistory(anchor);
+            }
+            if (model.loaded()) opening = null;
+            boolean failed = model.error() != Error.NONE;
+            if (failed || removing != null && !model.pending().contains(removing)) removing = null;
+            bindChoices(removing);
+            bindReply();
+            boolean confirm = removing != null;
+            boolean conflict = model.error() == Error.CONFLICT;
+            boolean enabled = !confirm && !model.leaving() && model.canQueue();
+            queue.setEnabled(enabled);
+            queue.setTextColor(enabled ? BLUE : MUTED);
+            input.setEnabled(model.loaded() && !model.leaving());
+            String message = "";
+            if (confirm) message = "Remove this unsent message from this device?";
+            else if (conflict) message = "The saved draft changed. Which version should you keep?";
+            else if (failed && model.needsCheck()) message = "Couldn’t check whether the change was saved.";
+            else if (failed && !model.loaded()) message = "Couldn’t load the draft or unsent messages.";
+            else if (failed && model.queueing()) message = "Couldn’t queue the message on this device.";
+            else if (failed && model.removing()) message = "Couldn’t remove the unsent message.";
+            else if (failed) message = "Couldn’t save this draft.";
+            else if (!model.valid()) message = "Shorten or correct this text to save it.";
+            else if (model.leaving()) message = "Saving changes…";
+            else if (model.needsCheck()) message = "Checking saved changes…";
+            else if (!model.loaded()) message = "Loading draft…";
+            else if (model.pending().size() >= NativeInboxCompose.LIMIT) {
+                message = "Remove an unsent message to queue another.";
+            }
+            if (!message.contentEquals(notice.getText())) notice.setText(message);
+            notice.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+            if (failed) primary.setText(conflict ? "Keep mine" : model.needsCheck() ? "Check again" : "Retry");
+            showAction(primary, !model.busy() && (confirm || failed && (!conflict || model.valid())));
+            boolean allowRevert = model.loaded() && !model.needsCheck() && (failed || !model.valid());
+            showAction(secondary, !model.busy() && (confirm || allowRevert));
+            Reply requested = model.takeRequestedReply();
+            if (requested != null) startReply(requested);
+        }
+    }
+
+    private static String notice(State state, NativeInboxController.Pane pane, boolean invalid) {
+        boolean searching = state.screen == Screen.SEARCH;
+        if (state.loading) return searching ? "Searching local messages…" : "Loading local messages…";
+        if (invalid) return "Try a shorter search or change the text.";
+        if (pane.error != NativeInbox.Error.NONE) return "The local inbox could not be read.";
+        if (searching) {
+            if (!state.submitted) return state.searchThreadId == null
+                    ? "Search the text of messages stored on this device."
+                    : "Search received messages in this conversation.";
+            int count = pane.rows.size();
+            if (count == 0) return "No matching messages.";
+            if (pane.nextCursor != null) return count + " matches shown · More available";
+            return count == 1 ? "1 matching message" : count + " matching messages";
+        }
+        boolean filtering = state.screen == Screen.THREADS && !state.query.trim().isEmpty();
+        if (pane.loaded && pane.rows.isEmpty()) {
+            if (!filtering) return "No local messages are available.";
+            return pane.nextCursor != null ? "No matches yet. Load older pages to keep searching."
+                    : "No matching threads.";
+        }
+        if (filtering && pane.nextCursor != null) {
+            return "Showing matches from loaded pages. Load older to search more.";
+        }
+        return "";
+    }
+
+    private static final class InboxList extends ListView {
+        private int pendingPosition = -1;
+        private int pendingTop;
+        private boolean pendingEnd;
+        private int pendingMatch = -1;
+        private Runnable onVisible;
+        private boolean posted;
+        private final Runnable check = () -> {
+            posted = false;
+            if (onVisible != null && hasWindowFocus() && isShown()) onVisible.run();
+        };
+
+        InboxList(Context context) { super(context); }
+
+        void watchHead(Runnable observer) {
+            onVisible = observer;
+            if (observer != null) checkAfterLayout();
+        }
+
+        private void checkAfterLayout() {
+            if (onVisible != null && !posted) posted = post(check);
+        }
+
+        boolean visibleEndOf(int index) {
+            if (pendingPosition >= 0 || index < getFirstVisiblePosition() || index > getLastVisiblePosition()) {
+                return false;
+            }
+            View child = getChildAt(index - getFirstVisiblePosition());
+            return child != null && child.getBottom() > getListPaddingTop()
+                    && child.getBottom() <= getHeight() - getListPaddingBottom();
+        }
+
+        @Override public void onWindowFocusChanged(boolean focused) {
+            super.onWindowFocusChanged(focused);
+            if (focused) checkAfterLayout();
+        }
+
+        @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) {
+            super.onScrollChanged(x, y, oldX, oldY);
+            checkAfterLayout();
+        }
+
+        int visiblePosition() {
+            return pendingPosition >= 0 ? pendingPosition : getFirstVisiblePosition();
+        }
+
+        int visibleTop() {
+            if (pendingPosition >= 0) return pendingTop;
+            View first = getChildAt(0);
+            // setSelectionFromTop adds list padding, including the selector inset.
+            return first == null ? 0 : first.getTop() - getListPaddingTop();
+        }
+
+        void restorePosition(int position, int top) {
+            pendingMatch = -1;
+            pendingEnd = false;
+            pendingPosition = position;
+            pendingTop = top;
+            requestLayout();
+        }
+
+        void followEnd() {
+            restorePosition(getCount() - 1, 0);
+            pendingEnd = true;
+        }
+
+        private void cancelPosition() {
+            pendingMatch = -1;
+            pendingPosition = -1;
+            pendingEnd = false;
+        }
+
+        @Override public void setSelectionFromTop(int position, int y) {
+            cancelPosition();
+            super.setSelectionFromTop(position, y);
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) cancelPosition();
+            return super.dispatchTouchEvent(event);
+        }
+
+        boolean atEnd() {
+            return atEnd(getHeight());
+        }
+
+        private boolean atEnd(int height) {
+            if (getCount() == 0 || pendingEnd) return true;
+            if (pendingPosition >= 0) return pendingPosition == getCount() - 1 && pendingTop >= 0;
+            View last = getChildAt(getChildCount() - 1);
+            return last != null && getLastVisiblePosition() == getCount() - 1
+                    && last.getBottom() <= height - getListPaddingBottom();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            // The keyboard and multiline input can change the available height.
+            // Evaluate the previous bottom while the old children are still present.
+            boolean follow = isStackFromBottom() && oldh > 0 && pendingPosition < 0
+                    && getCount() > 0 && atEnd(oldh);
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (follow) followEnd();
+        }
+
+        void keepMatch(int position) { pendingMatch = position; }
+
+        boolean includesMatch(int position) {
+            if (pendingPosition >= 0) return pendingMatch == position;
+            if (position <= getFirstVisiblePosition() || position > getLastVisiblePosition()) return false;
+            View hit = getChildAt(position - getFirstVisiblePosition());
+            return hit != null && hit.getTop() >= getListPaddingTop() && visibleEndOf(position);
+        }
+
+        @Override protected void layoutChildren() {
+            // The selector padding is now measured and a change in height has already
+            // captured the old pane's first row. Apply the new pane's anchor once.
+            boolean end = pendingEnd;
+            int match = pendingMatch;
+            pendingMatch = -1;
+            pendingEnd = false;
+            if (pendingPosition >= 0 && pendingPosition < getCount()) {
+                int position = pendingPosition;
+                pendingPosition = -1;
+                setSelectionFromTop(position, pendingTop);
+            }
+            super.layoutChildren();
+            // Preserve the first row and offset when both still fit. If the new
+            // window clips a previously visible match, reveal that row once.
+            if (match >= 0 && match < getCount() && !visibleEndOf(match)) {
+                setSelectionFromTop(match, 0);
+                super.layoutChildren();
+            }
+            // A single long bubble can exceed a screen. Align the end only when
+            // following latest, never when an exact search hit was requested.
+            if (end && getChildCount() > 0 && getLastVisiblePosition() == getCount() - 1) {
+                View last = getChildAt(getChildCount() - 1);
+                int available = getHeight() - getListPaddingTop() - getListPaddingBottom();
+                if (available > 0 && last.getHeight() > available) {
+                    setSelectionFromTop(getCount() - 1, available - last.getHeight());
+                    super.layoutChildren();
+                }
+            }
+            checkAfterLayout();
+        }
+    }
+
+    private boolean atNewest() {
+        if (disposed) return false;
+        if (displayed.screen == Screen.HISTORY) return rows.atEnd();
+        return adapter.getCount() == 0 || rows.visiblePosition() == 0 && rows.visibleTop() >= 0;
+    }
+
+    private void loadMore() {
+        if (current() && more.isEnabled()) controller.loadMore(displayed.screen);
+    }
+
+    private void retryOrRefresh() {
+        if (!current() || !retry.isEnabled()) return;
+        if (displayed.active().error != NativeInbox.Error.NONE) controller.retry();
+        else controller.refreshUpdates(displayed, null);
+    }
+
+    private void loadNewer() {
+        if (current() && newer.isEnabled()) controller.loadNewerHistory();
+    }
+
+    private void returnToMatch() {
+        if (!current() || !match.isEnabled()) return;
+        int index = displayed.history.newerCount;
+        rows.restorePosition(adapter.receivedPosition(index), 0);
+        controller.setViewportAnchor(Screen.HISTORY, index, 0);
+    }
+
+    // Capture only at navigation and recreation boundaries. Scrolling should not
+    // queue a UI update for each pixel of movement.
+    private void saveViewport() {
+        State state = controller.state();
+        // Submitting identical text can retire the list before the loading state renders.
+        if (!sameRoute(state) || !query(displayed).equals(query(state)) || !state.active().loaded
+                || (rows.pendingPosition < 0 && rows.getChildAt(0) == null)) return;
+        int old = rows.visiblePosition();
+        if (old < 0 || old >= adapter.getCount()) return;
+        int position = adapter.receivedIndex(old) + state.active().newerCount - displayed.active().newerCount;
+        if (state.screen == Screen.HISTORY && state.selectedMessageId == null) {
+            if (displayed.history.rows == state.history.rows || position < 0
+                    || position < state.history.rows.size() && adapter.getItem(old) == state.history.rows.get(position)) {
+                HistoryPosition anchor = composer != null ? composer.capture(old, rows.visibleTop())
+                        : rows.atEnd() ? null : adapter.capture(old, rows.visibleTop());
+                controller.saveHistoryPosition(state, anchor);
+            }
+            return;
+        }
+        // A page can be committed before its render. Translate only a row that
+        // survived the read, never a stale row from a repeated search.
+        if (position >= 0 && position < state.active().rows.size()
+                && adapter.getItem(old) == state.active().rows.get(position)) {
+            controller.setViewportAnchor(displayed.screen, position, rows.visibleTop());
+        }
+    }
+
+    NativeInboxController.SavedState saveState() {
+        flushDraft();
+        boolean visible = sameRoute(controller.state()) && displayed.selectedMessageId != null
+                && !displayed.history.rows.isEmpty()
+                && rows.includesMatch(adapter.receivedPosition(displayed.history.newerCount));
+        saveViewport();
+        return controller.saveState(visible);
+    }
+
+    private void findInConversation() {
+        if (!current() || !find.isEnabled() || displayed.screen != Screen.HISTORY
+                || displayed.selectedMessageId != null || displayed.searchThreadId != null) return;
+        hideKeyboard();
+        dismissOptions();
+        if (composer != null && composer.current()) {
+            if (composer.model.leaving()) return;
+            composer.cancelRemoval();
+            if (waitForDraft(NativeInboxEditor.Destination.FIND)) return;
+        }
+        saveViewport();
+        controller.findInConversation(displayed);
+    }
+
+    private boolean waitForDraft(NativeInboxEditor.Destination destination) {
+        if (composer.model.canLeave()) return false;
+        composer.input.removeCallbacks(composer.save);
+        composer.rememberSelection();
+        composer.model.requestExit(destination);
+        return true;
+    }
+
+    void back() {
+        if (disposed) return;
+        hideKeyboard();
+        if (dismissOptions()) return;
+        if (composer != null && composer.current()) {
+            if (composer.cancelRemoval()) return;
+            if (waitForDraft(NativeInboxEditor.Destination.BACK)) return;
+        }
+        if (controller.state().screen == Screen.THREADS) onExit.run();
+        else {
+            saveViewport();
+            controller.back();
+        }
+    }
+
+    void dispose() {
+        if (disposed) return;
+        rows.watchHead(null);
+        dismissOptions();
+        disposed = true;
+        detachComposer();
+        controller.close();
+    }
+
+    private static void showAction(TextView action, boolean visible) {
+        action.setEnabled(visible);
+        action.setVisibility(visible ? View.VISIBLE : View.GONE);
+    }
+
+    private TextView action(String title, Runnable click) {
+        TextView action = new TextView(context) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+        };
+        action.setText(title);
+        action.setTextSize(16);
+        action.setTextColor(BLUE);
+        action.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        action.setGravity(Gravity.CENTER);
+        action.setPadding(dp(14), dp(15), dp(14), dp(15));
+        action.setFocusable(true);
+        action.setOnClickListener(view -> click.run());
+        return action;
+    }
+
+    private TextView label(String text, int sp, int color, boolean bold) {
+        TextView view = new TextView(context);
+        view.setText(text);
+        view.setTextColor(color);
+        view.setTextSize(sp);
+        view.setTypeface(Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL));
+        return view;
+    }
+
+    private int dp(float value) { return Math.round(value * density); }
+}

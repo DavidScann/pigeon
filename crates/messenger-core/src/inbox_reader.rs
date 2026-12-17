@@ -1,0 +1,557 @@
+//! Reuse only a successful quick_check of the same local inbox. Each page
+//! gets a fresh SQLite connection and a single read transaction for the
+//! metadata checks, any required integrity scan, and the actual rows.
+
+use super::{
+    InboxPage, InboxStore, PageRequest, StorageError, error, recovery_required,
+    resolve_existing_path, rollback_pending, valid_id,
+};
+use rusqlite::{Connection, OpenFlags, ffi};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+use std::{
+    fs,
+    io::{ErrorKind, Read},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+/// Worker-local reader for app-private files. Drop it to release its one
+/// optional change watch. No connection, transaction, rows or cursors survive
+/// a call. A failed read also forgets the last successful integrity scan.
+///
+/// Assumes a local filesystem, ordinary SQLite DELETE-mode writers and an
+/// app-owned directory. A raw rewrite via writable mmap, remote filesystem
+/// or hostile changes that bypass OS notifications and SQLite locking are
+/// outside this contract. Without a usable watch every page runs quick_check.
+/// Before restarting a read, give a concurrent rollback-mode writer up to
+/// 64 one-millisecond waits and three attempts at a full query. A slow
+/// query exhausts this budget. Recovery files are never removed. Concurrent
+/// database migrations, including switches to WAL, are unsupported.
+#[derive(Default)]
+pub struct InboxReader {
+    validated: Option<Validated>,
+}
+
+struct CheckedRead<T> {
+    value: T,
+    watch: Option<fs::File>,
+    header: [u8; 100],
+}
+
+struct Validated {
+    account: String,
+    file: DatabaseFile,
+    header: [u8; 100],
+    watch: fs::File,
+}
+
+#[derive(PartialEq)]
+struct DatabaseFile {
+    path: PathBuf,
+    len: u64,
+    #[cfg(unix)]
+    identity: (u64, u64),
+    #[cfg(unix)]
+    links: u64,
+    #[cfg(unix)]
+    modified: (i64, i64),
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+
+impl DatabaseFile {
+    fn inspect(path: &Path) -> Result<Self, StorageError> {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_file() {
+            return Err(error(
+                "input_invalid",
+                "Inbox database must be a regular file",
+            ));
+        }
+        Ok(Self {
+            path: resolve_existing_path(path)?,
+            len: metadata.len(),
+            #[cfg(unix)]
+            identity: (metadata.dev(), metadata.ino()),
+            #[cfg(unix)]
+            links: metadata.nlink(),
+            #[cfg(unix)]
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            #[cfg(unix)]
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+
+    fn same_file(&self, current: &Self) -> Result<(), StorageError> {
+        if self.path != current.path {
+            return Err(changed());
+        }
+        #[cfg(unix)]
+        if self.identity != current.identity {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    fn open(&self) -> Result<(Connection, [u8; 100]), StorageError> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let db = Connection::open_with_flags(&self.path, flags)?;
+        db.busy_timeout(Duration::from_secs(2))?;
+        if !db.is_readonly(rusqlite::MAIN_DB)? {
+            return Err(error("storage_error", "Expected a read-only inbox"));
+        }
+        let header = rollback_header(&db)?;
+        Ok((db, header))
+    }
+
+    fn is_current(&self, path: &Path, db: &Connection) -> Result<bool, StorageError> {
+        #[cfg(unix)]
+        {
+            let mut moved = -1;
+            db.file_control(
+                rusqlite::DEFAULT_NAME,
+                rusqlite::FileControl::HasMoved(&mut moved),
+            )?;
+            if moved != 0 {
+                return Err(changed());
+            }
+        }
+        let latest = Self::inspect(path)?;
+        self.same_file(&latest)?;
+        Ok(!rollback_pending(&self.path)? && *self == latest)
+    }
+
+    // These Linux UAPI flags match the Android and Linux host build targets.
+    // A single watch catches even a write with unchanged header and timestamps.
+    #[cfg(any(
+        target_os = "android",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    fn watch(&self) -> Option<fs::File> {
+        use std::{
+            ffi::{CString, c_char, c_int},
+            os::{
+                fd::{AsRawFd, FromRawFd},
+                unix::ffi::OsStrExt,
+            },
+        };
+        unsafe extern "C" {
+            fn inotify_init1(flags: c_int) -> c_int;
+            fn inotify_add_watch(fd: c_int, name: *const c_char, mask: u32) -> c_int;
+        }
+        if self.links != 1 {
+            // Another name can have its own rollback journal.
+            return None;
+        }
+        const IN_NONBLOCK: c_int = 0x800;
+        const IN_CLOEXEC: c_int = 0x80000;
+        // IN_MODIFY | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF
+        const EVENTS: u32 = 0x0002 | 0x0004 | 0x0400 | 0x0800;
+        const IN_DONT_FOLLOW: u32 = 0x02000000;
+        const IN_ONESHOT: u32 = 0x80000000;
+        let path = CString::new(self.path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: A successful init transfers a new fd exactly once. The path
+        // is NUL-terminated and lives through the synchronous add_watch call.
+        unsafe {
+            let fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+            if fd < 0 {
+                return None;
+            }
+            let watch = fs::File::from_raw_fd(fd);
+            let flags = EVENTS | IN_DONT_FOLLOW | IN_ONESHOT;
+            (inotify_add_watch(watch.as_raw_fd(), path.as_ptr(), flags) >= 0 && unchanged(&watch))
+                .then_some(watch)
+        }
+    }
+
+    #[cfg(not(any(
+        target_os = "android",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    )))]
+    fn watch(&self) -> Option<fs::File> {
+        None
+    }
+}
+
+fn changed() -> StorageError {
+    error("storage_error", "Inbox changed during read")
+}
+
+// Only an empty nonblocking queue is a cache hit. Any event (including
+// overflow or a lost watch) or unexpected read error invalidates the scan.
+fn unchanged(mut watch: &fs::File) -> bool {
+    matches!(watch.read(&mut [0u8; 32]), Err(e) if e.kind() == ErrorKind::WouldBlock)
+}
+
+// Even read-only SQLite can create -wal and -shm on its first query against
+// a WAL-format file. Check the read/write versions first. Use SQLite's own
+// file because closing a separate fd can release another handle's POSIX locks.
+fn rollback_header(db: &Connection) -> Result<[u8; 100], StorageError> {
+    let invalid = || error("schema_unsupported", "Unsupported inbox database header");
+    let mut header = [0u8; 100];
+    let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
+    // SAFETY: SQLITE_FCNTL_FILE_POINTER writes a borrowed sqlite3_file* for
+    // main. The connection is live and exclusively used here. xRead writes
+    // exactly the supplied buffer length or returns an error.
+    unsafe {
+        let rc = ffi::sqlite3_file_control(
+            db.handle(),
+            c"main".as_ptr(),
+            ffi::SQLITE_FCNTL_FILE_POINTER,
+            std::ptr::addr_of_mut!(file).cast(),
+        );
+        if rc != ffi::SQLITE_OK || file.is_null() || (*file).pMethods.is_null() {
+            return Err(invalid());
+        }
+        let read = (*(*file).pMethods).xRead.ok_or_else(invalid)?;
+        if read(file, header.as_mut_ptr().cast(), header.len() as i32, 0) != ffi::SQLITE_OK
+            || &header[..16] != b"SQLite format 3\0"
+            || header[18..20] != [1, 1]
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(header)
+}
+
+pub(super) fn open_read_only(path: &Path) -> Result<Connection, StorageError> {
+    let file = DatabaseFile::inspect(path)?;
+    if rollback_pending(&file.path)? {
+        return Err(recovery_required());
+    }
+    let (db, _) = file.open()?;
+    if !file.is_current(path, &db)? {
+        return Err(changed());
+    }
+    Ok(db)
+}
+
+impl InboxReader {
+    pub fn threads_page(
+        &mut self,
+        path: &Path,
+        account: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<InboxPage, StorageError> {
+        self.page(path, account, PageRequest::Threads, cursor, limit)
+    }
+
+    pub fn history_page(
+        &mut self,
+        path: &Path,
+        account: &str,
+        thread: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<InboxPage, StorageError> {
+        self.page(path, account, PageRequest::History(thread), cursor, limit)
+    }
+
+    pub fn history_from_message(
+        &mut self,
+        path: &Path,
+        account: &str,
+        thread: &str,
+        id: &str,
+        limit: usize,
+    ) -> Result<InboxPage, StorageError> {
+        self.page(
+            path,
+            account,
+            PageRequest::FromMessage { thread, id },
+            None,
+            limit,
+        )
+    }
+
+    pub fn newer_history_page(
+        &mut self,
+        path: &Path,
+        account: &str,
+        thread: &str,
+        cursor: &str,
+        limit: usize,
+    ) -> Result<InboxPage, StorageError> {
+        self.page(
+            path,
+            account,
+            PageRequest::Newer(thread),
+            Some(cursor),
+            limit,
+        )
+    }
+
+    pub fn search_page(
+        &mut self,
+        path: &Path,
+        account: &str,
+        query: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<InboxPage, StorageError> {
+        self.page(path, account, PageRequest::Search(query), cursor, limit)
+    }
+
+    pub fn search_thread_page(
+        &mut self,
+        path: &Path,
+        account: &str,
+        thread: &str,
+        query: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<InboxPage, StorageError> {
+        self.page(
+            path,
+            account,
+            PageRequest::ThreadSearch { thread, query },
+            cursor,
+            limit,
+        )
+    }
+
+    pub(super) fn page(
+        &mut self,
+        path: &Path,
+        account: &str,
+        request: PageRequest<'_>,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<InboxPage, StorageError> {
+        self.read_checked(path, account, |tx| {
+            InboxStore::page_in_transaction(tx, account, request, cursor, limit)
+        })
+    }
+
+    /// Repeat only read-only projections. A changed database can invalidate
+    /// all rows after the query returns, before its snapshot is accepted.
+    pub(super) fn read_checked<T>(
+        &mut self,
+        path: &Path,
+        account: &str,
+        query: impl Fn(&rusqlite::Transaction<'_>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        self.read_with_backoff(path, account, query, std::thread::sleep)
+    }
+
+    // Only a regular rollback journal or a change to the same file can be retried.
+    // SQLite errors, WAL, stale cursors, moves and owner mismatches return immediately.
+    fn read_with_backoff<T>(
+        &mut self,
+        path: &Path,
+        account: &str,
+        query: impl Fn(&rusqlite::Transaction<'_>) -> Result<T, StorageError>,
+        mut pause: impl FnMut(Duration),
+    ) -> Result<T, StorageError> {
+        let mut previous = self.validated.take();
+        valid_id(account)?;
+        let mut file = DatabaseFile::inspect(path)?;
+        let start = Instant::now();
+        let mut attempts = 0;
+        let mut waits = 0;
+        loop {
+            let journal = rollback_pending(&file.path)?;
+            if !journal {
+                attempts += 1;
+                if let Some(CheckedRead {
+                    value,
+                    watch,
+                    header,
+                }) = Self::read_once(path, account, &file, previous.take(), &query)?
+                {
+                    self.validated = watch.map(|watch| Validated {
+                        account: account.to_owned(),
+                        file,
+                        header,
+                        watch,
+                    });
+                    return Ok(value);
+                }
+            }
+            // All statements, transactions, locks and file handles must be gone before waiting.
+            previous = None;
+            if attempts >= 3 || waits >= 64 || start.elapsed() >= Duration::from_millis(64) {
+                return Err(if journal {
+                    recovery_required()
+                } else {
+                    changed()
+                });
+            }
+            waits += 1;
+            pause(Duration::from_millis(1));
+            let current = DatabaseFile::inspect(path)?;
+            file.same_file(&current)?;
+            file = current;
+        }
+    }
+
+    fn read_once<T>(
+        path: &Path,
+        account: &str,
+        file: &DatabaseFile,
+        previous: Option<Validated>,
+        query: &impl Fn(&rusqlite::Transaction<'_>) -> Result<T, StorageError>,
+    ) -> Result<Option<CheckedRead<T>>, StorageError> {
+        let (mut db, header) = file.open()?;
+        let validated = previous.filter(|v| {
+            v.account == account && v.file == *file && v.header == header && unchanged(&v.watch)
+        });
+        let check_integrity = validated.is_none();
+        let watch = validated.map(|v| v.watch).or_else(|| file.watch());
+        if !file.is_current(path, &db)? {
+            return Ok(None);
+        }
+        let tx = db.transaction()?;
+        InboxStore::validate(&tx, account, check_integrity)?;
+        let value = query(&tx)?;
+        // With the read lock still held, check that the selected name and
+        // file (including SQLite's change counter at offset 24) still agree.
+        if !file.is_current(path, &tx)? {
+            return Ok(None);
+        }
+        if header != rollback_header(&tx)? || watch.as_ref().is_some_and(|w| !unchanged(w)) {
+            return Ok(None);
+        }
+        tx.commit()?;
+        Ok(Some(CheckedRead {
+            value,
+            watch,
+            header,
+        }))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static INTEGRITY_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[test]
+fn repeated_pages_reuse_only_one_watched_validation() {
+    let path = std::env::temp_dir().join(format!("messenger-inbox-watch-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let file = path.join("inbox.sqlite");
+    let mut writer = InboxStore::open(&file, "owner").unwrap();
+    let mut reader = InboxReader::default();
+    INTEGRITY_SCANS.set(0);
+    let read = |reader: &mut InboxReader| reader.threads_page(&file, "owner", None, 1).unwrap();
+    read(&mut reader);
+    assert_eq!(INTEGRITY_SCANS.get(), 1);
+    let watching = reader.validated.is_some();
+    read(&mut reader);
+    assert_eq!(INTEGRITY_SCANS.get(), if watching { 1 } else { 2 });
+    let scans = INTEGRITY_SCANS.get();
+    // A mode change and a no-op both commit without adding a message.
+    writer.initialize_sequence("owner", 7).unwrap();
+    read(&mut reader);
+    writer
+        .apply_record("owner", 8, super::InboxRecord::NoOp { count: None })
+        .unwrap();
+    read(&mut reader);
+    assert_eq!(INTEGRITY_SCANS.get(), scans + 2);
+    assert!(reader.threads_page(&file, "wrong", None, 1).is_err());
+    assert!(reader.validated.is_none());
+    read(&mut reader);
+    assert_eq!(INTEGRITY_SCANS.get(), scans + 4);
+    #[cfg(unix)]
+    {
+        fs::hard_link(&file, path.join("alias")).unwrap();
+        read(&mut reader);
+        read(&mut reader);
+        assert_eq!(INTEGRITY_SCANS.get(), scans + 6);
+        assert!(reader.validated.is_none());
+    }
+    drop(reader);
+    drop(writer);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn journal_wait_is_bounded_and_restarts_validation_on_the_same_file_only() {
+    let dir = std::env::temp_dir().join(format!("messenger-inbox-pause-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("inbox.sqlite");
+    let journal = dir.join("inbox.sqlite-journal");
+    let mut reader = InboxReader::default();
+    let mut writer = InboxStore::open(&path, "owner").unwrap();
+    let heads = |tx: &rusqlite::Transaction<'_>| {
+        InboxStore::page_in_transaction(tx, "owner", PageRequest::Threads, None, 5)
+    };
+    INTEGRITY_SCANS.set(0);
+    reader
+        .read_with_backoff(&path, "owner", heads, |_| panic!("clean database"))
+        .unwrap();
+    fs::write(&journal, b"active").unwrap();
+    let mut waits = 0;
+    let page = reader
+        .read_with_backoff(&path, "owner", heads, |duration| {
+            waits += 1;
+            assert_eq!(duration, Duration::from_millis(1));
+            assert_eq!(fs::read(&journal).unwrap(), b"active");
+            if waits == 2 {
+                fs::remove_file(&journal).unwrap();
+                writer.initialize_sequence("owner", 9).unwrap();
+                let text = super::InboxMessage {
+                    id: "committed".into(),
+                    thread_id: "chat".into(),
+                    sender_id: "actor".into(),
+                    body: "arrival".into(),
+                    timestamp_ms: 24,
+                };
+                writer
+                    .apply_record("owner", 10, super::InboxRecord::Text(&text))
+                    .unwrap();
+            }
+        })
+        .unwrap();
+    assert_eq!(waits, 2);
+    assert_eq!(page.messages[0].id, "committed");
+    assert_eq!(INTEGRITY_SCANS.get(), 2);
+    drop(writer);
+    fs::write(&journal, b"persist").unwrap();
+    waits = 0;
+    let result = reader.read_with_backoff(&path, "owner", heads, |_| {
+        waits += 1;
+        assert!(waits <= 64);
+    });
+    assert_eq!(result.unwrap_err().code(), "storage_recovery_required");
+    assert!(waits > 0 && reader.validated.is_none());
+    assert_eq!(fs::read(&journal).unwrap(), b"persist");
+    for name in ["inbox.sqlite-wal", "inbox.sqlite-shm"] {
+        let file = dir.join(name);
+        fs::write(&file, b"preserve").unwrap();
+        assert_eq!(
+            reader
+                .read_with_backoff(&path, "owner", heads, |_| panic!("unexpected WAL retry"))
+                .unwrap_err()
+                .code(),
+            "storage_recovery_required"
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"preserve");
+        fs::remove_file(file).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        let other = dir.join("replacement");
+        fs::copy(&path, &other).unwrap();
+        let result = reader.read_with_backoff(&path, "owner", heads, |_| {
+            fs::remove_file(&journal).unwrap();
+            fs::rename(&other, &path).unwrap();
+        });
+        assert_eq!(result.unwrap_err().code(), "storage_error");
+    }
+    assert_eq!(INTEGRITY_SCANS.get(), 2);
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Check the inbox UI against API 35 and run its offline host interactions."""
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+
+sys.dont_write_bytecode = True
+from run_recycling_regressions import SHIMS, run
+
+
+def main():
+    tests = Path(__file__).resolve().parent
+    host = tests / "inbox-view-host"
+    source = tests.parent / "src/org/messengpui/nativeapp"
+    production = [source / (name + ".java") for name in (
+        "NativeInbox", "NativeInboxRows", "NativeInboxController", "NativeInputCallbacks",
+        "NativeInboxView", "NativeInboxAdapter", "NativeInboxCompose", "NativeInboxEditor", "NativeInboxActivity",
+    )]
+    sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
+    android = Path(sdk or Path.home() / "Android/Sdk").resolve() / "platforms/android-35/android.jar"
+    if not android.is_file():
+        raise SystemExit("Install Android API 35 locally or set ANDROID_SDK_ROOT.")
+
+    with TemporaryDirectory(prefix="messengpui-inbox-view-") as directory:
+        tmp = Path(directory)
+        api, classes = tmp / "api", tmp / "host"
+        api.mkdir()
+        classes.mkdir()
+        javac = ("javac", "--release", "8", "-Xlint:-options", "-encoding", "UTF-8",
+                 "-classpath", android, "-d")
+        # Catch Android API mismatches independently of the host doubles.
+        run(*javac, api, *production)
+
+        doubles = sorted((host / "android").rglob("*.java"))
+        for relative, content in SHIMS.items():
+            # Use the SDK's inlined Gravity constants and inbox-specific overrides.
+            if relative == "android/view/Gravity.java" or (host / relative).is_file():
+                continue
+            path = tmp / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content + "\n", encoding="utf-8")
+            doubles.append(path)
+        run(*javac, classes, *doubles, *production, host / "NativeInboxViewTest.java")
+        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
+            "org.messengpui.nativeapp.NativeInboxViewTest")
+    print("PASS Android API 35 compile and host inbox interactions. Device layout remains untested.")
+
+
+if __name__ == "__main__":
+    main()

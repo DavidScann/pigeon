@@ -1,0 +1,22 @@
+package android.view;
+
+import android.content.Context;
+import java.util.ArrayList;
+import java.util.List;
+
+public class ViewGroup extends View {
+    public static class LayoutParams {
+        public int width;
+        public int height;
+        public LayoutParams(int width, int height) { this.width = width; this.height = height; }
+    }
+
+    private final List<View> children = new ArrayList<View>();
+
+    public ViewGroup(Context context) { super(context); }
+    public void addView(View view) { children.add(view); }
+    public void addView(View view, LayoutParams layout) { view.setLayoutParams(layout); children.add(view); }
+    public void removeAllViews() { children.clear(); }
+    public View getChildAt(int position) { return position < 0 || position >= children.size() ? null : children.get(position); }
+    public int getChildCount() { return children.size(); }
+}

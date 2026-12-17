@@ -1,0 +1,1096 @@
+package org.messengpui.nativeapp;
+
+import android.os.Handler;
+import android.os.Looper;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+import org.messengpui.nativeapp.NativeInboxActivity.Write;
+import org.messengpui.nativeapp.NativeInboxCompose.Reply;
+
+/** Lifecycle and paging state for the separate, local-only inbox reader. */
+final class NativeInboxController implements AutoCloseable {
+    static final int DEFAULT_PAGE_SIZE = 50;
+
+    enum Screen { THREADS, SEARCH, HISTORY }
+
+    interface Reader {
+        // A read-only data source need not offer a writable composition store.
+        default NativeInboxCompose.Store compose(String path, String account, String threadId,
+                Executor mainExecutor) { return null; }
+
+        default NativeInboxActivity.Store activity(String path, String account, Executor mainExecutor) {
+            return null;
+        }
+
+        Future<NativeInbox.Page> readThreads(String path, String account, String cursor, int limit);
+
+        Future<NativeInbox.Page> readHistory(
+                String path, String account, String threadId, String cursor, int limit);
+
+        Future<NativeInbox.Page> readNewerHistory(
+                String path, String account, String threadId, String cursor, int limit);
+
+        Future<NativeInbox.Page> searchMessages(
+                String path, String account, String query, String cursor, int limit);
+
+        Future<NativeInbox.Page> searchThread(
+                String path, String account, String thread, String query, String cursor, int limit);
+
+        Future<NativeInbox.Page> readFromMessage(
+                String path, String account, String threadId, String messageId, int limit);
+    }
+
+    interface Listener {
+        void onState(State state);
+    }
+
+    /** A saved position in latest history. Keep a pending row by its local key, or a
+     * received row by its immutable page index. Null means follow the newest row. */
+    static final class HistoryPosition {
+        final String clientId;
+        final int receivedIndex, top;
+
+        HistoryPosition(String clientId, int receivedIndex, int top) {
+            this.clientId = clientId;
+            this.receivedIndex = receivedIndex;
+            this.top = top;
+        }
+    }
+
+    /** Snapshots share immutable rows across viewport, loading and navigation changes. */
+    static final class Pane {
+        static final Pane EMPTY = new Pane(Collections.emptyList(), null, null, 0, false,
+                NativeInbox.Error.NONE, false, false, 0, 0, 0, false);
+        final List<NativeInbox.Message> rows;
+        final String nextCursor, newerCursor;
+        // A match starts at row zero and moves down only when newer pages arrive.
+        final int newerCount;
+        final boolean loaded;
+        final NativeInbox.Error error;
+        final boolean retryNewer, retryRefresh;
+        final int firstVisible, topOffsetPx;
+        // All continuations share the first read's high-water mark, even after inserts.
+        final long generation;
+        final boolean paged;
+
+        private Pane(List<NativeInbox.Message> rows, String nextCursor, String newerCursor,
+                int newerCount, boolean loaded, NativeInbox.Error error, boolean retryNewer,
+                boolean retryRefresh, int firstVisible, int topOffsetPx, long generation, boolean paged) {
+            this.rows = rows;
+            this.nextCursor = nextCursor;
+            this.newerCursor = newerCursor;
+            this.newerCount = newerCount;
+            this.loaded = loaded;
+            this.error = error;
+            this.retryNewer = retryNewer;
+            this.retryRefresh = retryRefresh;
+            this.firstVisible = firstVisible;
+            this.topOffsetPx = topOffsetPx;
+            this.generation = generation;
+            this.paged = paged;
+        }
+
+        Pane at(int position, int top) {
+            if (firstVisible == position && topOffsetPx == top) return this;
+            return new Pane(rows, nextCursor, newerCursor, newerCount, loaded, error,
+                    retryNewer, retryRefresh, position, top, generation, paged);
+        }
+
+        // History already includes every newer row. Inspect at most one page on
+        // the UI thread, keeping the loaded blocks and their original cursor.
+        Pane atReply(String thread, String id, int pageSize) {
+            for (int i = 0; i < Math.min(pageSize, rows.size()); i++) {
+                NativeInbox.Message item = rows.get(i);
+                if (item.id.equals(id) && item.threadId.equals(thread)) {
+                    return new Pane(rows, nextCursor, null, i, true, NativeInbox.Error.NONE,
+                            false, false, i, 0, generation, paged);
+                }
+            }
+            return EMPTY;
+        }
+
+        Pane withError(NativeInbox.Error value, boolean newer, boolean refresh) {
+            if (error == value && retryNewer == newer && retryRefresh == refresh) return this;
+            return new Pane(rows, nextCursor, newerCursor, newerCount, loaded, value,
+                    newer, refresh, firstVisible, topOffsetPx, generation, paged);
+        }
+
+        Pane merge(NativeInbox.Page page, String filter, boolean newer) {
+            return merge(page, filter, newer, generation);
+        }
+
+        private Pane merge(NativeInbox.Page page, String filter, boolean newer, long readGeneration) {
+            if (!page.isSuccess()) return withError(page.error, newer, false);
+            if (newer) {
+                int added = page.messages.size();
+                return new Pane(NativeInboxRows.join(rows, page.messages, true), nextCursor, page.newerCursor,
+                        newerCount + added, true, NativeInbox.Error.NONE, false, false,
+                        firstVisible + added, topOffsetPx, generation, true);
+            }
+            List<NativeInbox.Message> additions = page.messages;
+            String needle = filter.trim().toLowerCase(Locale.ROOT);
+            if (!needle.isEmpty()) {
+                List<NativeInbox.Message> matches = new ArrayList<>();
+                for (NativeInbox.Message message : page.messages) {
+                    if (contains(message.id, needle) || contains(message.threadId, needle)
+                            || contains(message.senderId, needle) || contains(message.body, needle)) {
+                        matches.add(message);
+                    }
+                }
+                additions = Collections.unmodifiableList(matches);
+            }
+            return new Pane(NativeInboxRows.join(rows, additions, false), page.nextCursor,
+                    loaded ? newerCursor : page.newerCursor, newerCount, true,
+                    NativeInbox.Error.NONE, false, false, firstVisible, topOffsetPx,
+                    loaded ? generation : readGeneration, loaded);
+        }
+
+        private static boolean contains(String value, String needle) {
+            return value != null && value.toLowerCase(Locale.ROOT).contains(needle);
+        }
+
+        Pane withPreview(String thread, NativeInbox.Preview preview) {
+            if (preview == null) return this;
+            for (int i = 0; i < rows.size(); i++) {
+                NativeInbox.Message old = rows.get(i);
+                if (!old.threadId.equals(thread)) continue;
+                if (old.preview != null && old.preview.revision >= preview.revision) return this;
+                NativeInbox.Message updated = new NativeInbox.Message(old.id, old.threadId, old.senderId,
+                        old.body, old.timestampMs, preview, old.activity);
+                return replacing(i, updated);
+            }
+            return this;
+        }
+
+        private Pane replacing(int index, NativeInbox.Message message) {
+            return new Pane(NativeInboxRows.replace(rows, index, message), nextCursor, newerCursor,
+                    newerCount, loaded, error, retryNewer, retryRefresh, firstVisible, topOffsetPx,
+                    generation, paged);
+        }
+
+        Pane withActivity(Write write, boolean marker) {
+            NativeInbox.Activity current = write.result().current;
+            for (int i = 0; i < rows.size(); i++) {
+                NativeInbox.Message old = rows.get(i);
+                if (!old.id.equals(write.row.id) || !old.threadId.equals(write.row.threadId)) continue;
+                NativeInbox.Activity previous = old.activity;
+                if (marker ? previous.readRevision >= current.readRevision
+                        : previous.reactionRevision >= current.reactionRevision) return this;
+                NativeInbox.Activity updated = marker
+                        ? new NativeInbox.Activity(previous.reactionRevision, previous.reaction,
+                                current.readRevision, current.read)
+                        : new NativeInbox.Activity(current.reactionRevision, current.reaction,
+                                previous.readRevision, previous.read);
+                return replacing(i, new NativeInbox.Message(old.id, old.threadId, old.senderId, old.body,
+                        old.timestampMs, old.preview, updated));
+            }
+            return this;
+        }
+    }
+
+    /** Immutable state snapshot. The account and path stay outside the view. */
+    static final class State {
+        final long revision;
+        final Object binding;
+        final Screen screen;
+        final String query, messageQuery;
+        final boolean submitted, returnToSearch;
+        final String selectedThreadId, selectedMessageId, searchThreadId;
+        final Pane threads, results, history;
+        final boolean loading, closed, updatesAvailable;
+        final boolean viewingReply;
+        final boolean savingActivity;
+        final int activityStatus;
+        final long activityVersion;
+
+        private State(NativeInboxController owner) {
+            revision = ++owner.revision;
+            binding = owner.binding;
+            screen = owner.screen;
+            query = owner.query;
+            messageQuery = owner.messageQuery;
+            submitted = owner.submitted;
+            returnToSearch = screen == Screen.HISTORY && owner.returnToSearch;
+            selectedThreadId = screen == Screen.HISTORY ? owner.historyThreadId : null;
+            selectedMessageId = screen == Screen.HISTORY ? owner.historyMessageId : null;
+            viewingReply = owner.replyOrigin != null;
+            searchThreadId = owner.origin == null ? null : owner.origin.thread;
+            threads = owner.threads;
+            results = owner.results;
+            history = owner.history;
+            loading = owner.request != null;
+            closed = owner.closed;
+            savingActivity = owner.write != null;
+            activityStatus = owner.activityStatus;
+            activityVersion = owner.activityVersion;
+            updatesAvailable = !closed && active().loaded && active().generation != owner.changes.revision();
+        }
+
+        Pane active() {
+            return screen == Screen.THREADS ? threads : screen == Screen.SEARCH ? results : history;
+        }
+    }
+
+    // A conversation search keeps one return point. Its query and hits must not
+    // replace the global search that may have led to this conversation.
+    private static final class SearchOrigin {
+        final String thread, query;
+        final boolean submitted, returnToSearch;
+        final Pane history, results;
+        final HistoryPosition position;
+
+        SearchOrigin(NativeInboxController owner) {
+            thread = owner.historyThreadId;
+            query = owner.messageQuery;
+            submitted = owner.submitted;
+            returnToSearch = owner.returnToSearch;
+            position = owner.position;
+            history = owner.history;
+            results = owner.results;
+        }
+
+        SearchOrigin(SearchOrigin from, Write pending, boolean marker) {
+            thread = from.thread;
+            query = from.query;
+            submitted = from.submitted;
+            returnToSearch = from.returnToSearch;
+            position = from.position;
+            history = from.history.withActivity(pending, marker);
+            results = marker ? from.results : from.results.withActivity(pending, false);
+        }
+    }
+
+    /** In-memory view restoration token. It is accepted only for the same explicit binding. */
+    static final class SavedState {
+        private final String path, account, historyThreadId, historyMessageId;
+        // Keep this binding's revision clock alive during the gap between Activities.
+        private final NativeInbox.Changes changes;
+        private final State snapshot;
+        private final NativeInboxEditor editor;
+        private final HistoryPosition position;
+        private final Write write;
+        private final SearchOrigin origin;
+        private final Pane replyOrigin;
+        private final boolean matchWasVisible;
+
+        private SavedState(NativeInboxController owner, boolean matchWasVisible) {
+            this.matchWasVisible = matchWasVisible;
+            path = owner.path;
+            account = owner.account;
+            changes = owner.changes;
+            historyThreadId = owner.historyThreadId;
+            historyMessageId = owner.historyMessageId;
+            snapshot = owner.state;
+            editor = owner.editor;
+            position = owner.position;
+            write = owner.write;
+            origin = owner.origin;
+            replyOrigin = owner.replyOrigin;
+        }
+    }
+
+    private static final class Request {
+        final Supplier<Future<NativeInbox.Page>> read;
+        final boolean newer, refresh;
+        final long generation;
+        final BooleanSupplier stillAtTop;
+        FutureTask<Void> waiter;
+        Future<NativeInbox.Page> pageFuture;
+
+        Request(Supplier<Future<NativeInbox.Page>> read, Change type, long generation,
+                BooleanSupplier stillAtTop) {
+            this.read = read;
+            newer = type == Change.READ_NEWER;
+            refresh = type == Change.REFRESH;
+            this.generation = generation;
+            this.stillAtTop = stillAtTop;
+        }
+    }
+
+    private enum Change { IGNORE, RENDER, READ, READ_NEWER, REFRESH }
+    private final Object lock = new Object();
+    private final Reader reader;
+    private final Executor worker;
+    private final Executor mainExecutor;
+    private final ExecutorService ownedWorker;
+    private final int pageSize;
+
+    private String path, account;
+    private Object binding = new Object();
+    private NativeInbox.Changes changes;
+    private final Runnable onInsert = this::queueInsert;
+    private boolean insertQueued;
+    private Screen screen = Screen.THREADS;
+    private String query = "", messageQuery = "";
+    private boolean submitted, returnToSearch;
+    private String historyThreadId, historyMessageId;
+    private SearchOrigin origin;
+    // The same editor and its position stay attached to the original history.
+    // The quoted source is read-only and can never open a nested quote.
+    private Pane replyOrigin;
+    private boolean restoreVisibleMatch;
+    private NativeInboxEditor editor;
+    private HistoryPosition position;
+    private Pane threads = Pane.EMPTY, results = Pane.EMPTY, history = Pane.EMPTY;
+    private long revision;
+    private boolean closed;
+    // Only the visible screen reads. Identity retires even a queued completion for
+    // a route, binding, cursor or query that has since been selected again.
+    private Request request;
+    private Write write;
+    private final Consumer<Write> onActivity = this::finishActivity;
+    private int activityStatus;
+    private long activityVersion;
+    private Listener listener;
+    private volatile State state;
+
+    NativeInboxController(String path, String account, Listener listener) {
+        this(path, account, new NativeReader(), newWorker(), mainLooperExecutor(),
+                DEFAULT_PAGE_SIZE, listener, true);
+    }
+
+    NativeInboxController(String path, String account, Reader reader, Executor worker,
+            Executor mainExecutor, int pageSize, Listener listener) {
+        this(path, account, reader, worker, mainExecutor, pageSize, listener, false);
+    }
+
+    private NativeInboxController(String path, String account, Reader reader, Executor worker,
+            Executor mainExecutor, int pageSize, Listener listener, boolean ownsWorker) {
+        if (reader == null || worker == null || mainExecutor == null) {
+            throw new NullPointerException("reader and executors are required");
+        }
+        this.path = path;
+        this.account = account;
+        this.reader = reader;
+        this.worker = worker;
+        this.mainExecutor = mainExecutor;
+        this.pageSize = pageSize;
+        this.listener = listener;
+        this.ownedWorker = ownsWorker ? (ExecutorService) worker : null;
+        synchronized (lock) {
+            changes = NativeInbox.Changes.observe(path, account, onInsert);
+            state = new State(this);
+        }
+    }
+
+    private static ExecutorService newWorker() {
+        return Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "messenger-inbox-controller");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    private static Executor mainLooperExecutor() {
+        Handler handler = new Handler(Looper.getMainLooper());
+        return task -> {
+            if (!handler.post(task)) {
+                throw new RejectedExecutionException("main looper is not accepting work");
+            }
+        };
+    }
+
+    static final class NativeReader implements Reader {
+        @Override public NativeInboxActivity.Store activity(String path, String account, Executor ui) {
+            return NativeInboxActivity.bind(path, account, ui);
+        }
+
+        @Override public NativeInboxCompose.Store compose(String path, String account,
+                String threadId, Executor mainExecutor) {
+            return NativeInboxCompose.bind(path, account, threadId, mainExecutor);
+        }
+
+        @Override
+        public Future<NativeInbox.Page> readThreads(
+                String path, String account, String cursor, int limit) {
+            return NativeInbox.readThreads(path, account, cursor, limit);
+        }
+
+        @Override
+        public Future<NativeInbox.Page> readHistory(
+                String path, String account, String threadId, String cursor, int limit) {
+            return NativeInbox.readHistory(path, account, threadId, cursor, limit);
+        }
+
+        @Override public Future<NativeInbox.Page> readNewerHistory(
+                String path, String account, String threadId, String cursor, int limit) {
+            return NativeInbox.readNewerHistory(path, account, threadId, cursor, limit);
+        }
+
+        @Override public Future<NativeInbox.Page> searchMessages(
+                String path, String account, String query, String cursor, int limit) {
+            return NativeInbox.searchMessages(path, account, query, cursor, limit);
+        }
+
+        @Override public Future<NativeInbox.Page> searchThread(
+                String path, String account, String thread, String query, String cursor, int limit) {
+            return NativeInbox.searchThread(path, account, thread, query, cursor, limit);
+        }
+
+        @Override public Future<NativeInbox.Page> readFromMessage(
+                String path, String account, String threadId, String messageId, int limit) {
+            return NativeInbox.readFromMessage(path, account, threadId, messageId, limit);
+        }
+    }
+
+    State state() { return state; }
+
+    /** A choice can come only from a received row on the active route. Bind the
+     * exact object so a retired action cannot target a newer row at that index. */
+    boolean changeActivity(State visible, NativeInbox.Message row, int choice) {
+        if (row == null || choice < 0 || choice > NativeInboxActivity.MARK_UNREAD) return false;
+        Write pending;
+        State changed;
+        synchronized (lock) {
+            if (closed || visible != state || write != null || request != null || screen == Screen.SEARCH
+                    || !activeLocked().rows.contains(row)) return false;
+            boolean marker = NativeInboxActivity.marker(choice);
+            if (marker && screen == Screen.HISTORY && (historyMessageId != null
+                    || history.rows.get(0) != row || choice != NativeInboxActivity.MARK_READ)) return false;
+            if (!marker && screen != Screen.HISTORY) return false;
+            NativeInboxActivity.Store store = reader.activity(path, account, mainExecutor);
+            if (store == null) return false;
+            write = pending = new Write(row, choice, store);
+            pending.observe(onActivity);
+            activityStatus = NativeInboxActivity.OK;
+            state = changed = new State(this);
+        }
+        pending.start();
+        emit(changed);
+        return true;
+    }
+
+    private void finishActivity(Write pending) {
+        change(() -> {
+            if (write != pending) return Change.IGNORE;
+            applyActivityLocked(pending);
+            return Change.RENDER;
+        });
+    }
+
+    private void applyActivityLocked(Write pending) {
+        pending.detach(onActivity);
+        write = null;
+        activityVersion++;
+        activityStatus = pending.result().status;
+        if (pending.result().current == null) return;
+        boolean marker = NativeInboxActivity.marker(pending.choice);
+        threads = threads.withActivity(pending, marker);
+        if (pending.row.threadId.equals(historyThreadId) && (!marker || historyMessageId == null)) {
+            history = history.withActivity(pending, marker);
+        }
+        if (!marker) results = results.withActivity(pending, false);
+        if (origin != null) origin = new SearchOrigin(origin, pending, marker);
+        if (replyOrigin != null) replyOrigin = replyOrigin.withActivity(pending, marker);
+    }
+
+    private void detachActivityLocked() {
+        if (write != null) write.detach(onActivity);
+        write = null;
+        activityStatus = NativeInboxActivity.OK;
+    }
+
+    // Only the main loop owns the live editor. The immutable state handed to listeners
+    // contains neither credentials nor mutable draft text. A new binding gets a new store.
+    NativeInboxEditor editorFor(State visible) {
+        synchronized (lock) {
+            if (closed || visible != state || screen != Screen.HISTORY || historyMessageId != null
+                    || !history.loaded || history.rows.isEmpty()) return null;
+            if (editor == null) {
+                NativeInboxCompose.Store store = reader.compose(path, account, historyThreadId, mainExecutor);
+                if (store != null) editor = new NativeInboxEditor(store);
+            }
+            return editor;
+        }
+    }
+
+    HistoryPosition historyPosition(State visible) {
+        synchronized (lock) {
+            return state == visible && screen == Screen.HISTORY && historyMessageId == null
+                    ? position : null;
+        }
+    }
+
+    void saveHistoryPosition(State visible, HistoryPosition value) {
+        synchronized (lock) {
+            if (!closed && state == visible && screen == Screen.HISTORY && historyMessageId == null) {
+                position = value;
+            }
+        }
+    }
+
+    private void queueInsert() {
+        synchronized (lock) {
+            if (closed || insertQueued) return;
+            insertQueued = true;
+        }
+        try {
+            mainExecutor.execute(() -> change(() -> {
+                insertQueued = false;
+                // Recheck the current binding. A queued notification may predate a rebind.
+                Pane pane = activeLocked();
+                return pane.loaded && pane.generation != changes.revision() && !state.updatesAvailable
+                        ? Change.RENDER : Change.IGNORE;
+            }));
+        } catch (RejectedExecutionException ignored) {
+            synchronized (lock) { insertQueued = false; }
+        }
+    }
+
+    void setListener(Listener listener) {
+        change(() -> {
+            this.listener = listener;
+            return Change.RENDER;
+        });
+    }
+
+    void start() {
+        change(() -> screen == Screen.THREADS && !threads.loaded && request == null
+                ? Change.READ : Change.IGNORE);
+    }
+
+    void setBinding(String path, String account) {
+        change(() -> {
+            if (Objects.equals(this.path, path) && Objects.equals(this.account, account)) {
+                return Change.IGNORE;
+            }
+            cancelLocked();
+            changes.remove(onInsert);
+            detachActivityLocked();
+            this.path = path;
+            this.account = account;
+            binding = new Object();
+            restoreVisibleMatch = false;
+            editor = null;
+            position = null;
+            changes = NativeInbox.Changes.observe(path, account, onInsert);
+            screen = Screen.THREADS;
+            query = messageQuery = "";
+            submitted = returnToSearch = false;
+            historyThreadId = historyMessageId = null;
+            origin = null;
+            replyOrigin = null;
+            threads = results = history = Pane.EMPTY;
+            return Change.READ;
+        });
+    }
+
+    /** The thread filter starts again at the first page and only examines loaded heads. */
+    void setQuery(String value) {
+        String next = value == null ? "" : value;
+        change(() -> {
+            if (query.equals(next)) return Change.IGNORE;
+            query = next;
+            threads = Pane.EMPTY;
+            boolean resume = screen == Screen.HISTORY && request != null;
+            if (screen != Screen.THREADS && !resume) return Change.RENDER;
+            // A history replacement has no dependency on the hidden thread filter.
+            // Keep its viewport guard and the read that is already in flight.
+            if (resume && request.refresh) return Change.RENDER;
+            Change restart = resume && request.newer ? Change.READ_NEWER : Change.READ;
+            cancelLocked();
+            return restart;
+        });
+    }
+
+    void showSearch() {
+        change(() -> {
+            if (screen != Screen.THREADS) return Change.IGNORE;
+            return navigateLocked(Screen.SEARCH);
+        });
+    }
+
+    void openReply(State visible, Reply target) {
+        change(() -> {
+            if (state != visible || screen != Screen.HISTORY || historyMessageId != null
+                    || editor == null || !editor.ownsReply(target) || !history.loaded) return Change.IGNORE;
+            replyOrigin = history;
+            historyMessageId = target.id;
+            history = history.atReply(historyThreadId, target.id, pageSize);
+            return navigateLocked(Screen.HISTORY);
+        });
+    }
+
+    private void restoreReplyLocked() {
+        history = replyOrigin;
+        replyOrigin = null;
+        historyMessageId = null;
+    }
+
+    void findInConversation(State visible) {
+        change(() -> {
+            if (visible != state || screen != Screen.HISTORY || historyMessageId != null || origin != null
+                    || !history.loaded || history.rows.isEmpty() || editor != null && !editor.canLeave()) {
+                return Change.IGNORE;
+            }
+            origin = new SearchOrigin(this);
+            messageQuery = "";
+            results = Pane.EMPTY;
+            submitted = false;
+            return navigateLocked(Screen.SEARCH);
+        });
+    }
+
+    private void restoreOriginLocked() {
+        retireEditorLocked();
+        historyThreadId = origin.thread;
+        historyMessageId = null;
+        history = origin.history;
+        position = origin.position;
+        messageQuery = origin.query;
+        results = origin.results;
+        submitted = origin.submitted;
+        returnToSearch = origin.returnToSearch;
+        origin = null;
+    }
+
+    /** Edits retire old results immediately. Only an explicit submission scans the store. */
+    void setMessageQuery(String value) {
+        String next = value == null ? "" : value;
+        change(() -> {
+            if (screen != Screen.SEARCH || messageQuery.equals(next)) return Change.IGNORE;
+            cancelLocked();
+            messageQuery = next;
+            submitted = false;
+            results = Pane.EMPTY;
+            return Change.RENDER;
+        });
+    }
+
+    void submitSearch() {
+        change(() -> {
+            if (screen != Screen.SEARCH || request != null || !hasQueryText(messageQuery)) {
+                return Change.IGNORE;
+            }
+            submitted = true;
+            results = Pane.EMPTY;
+            return Change.READ;
+        });
+    }
+
+    // Match Rust str::trim's Unicode whitespace, keeping the raw text for the cursor.
+    static boolean hasQueryText(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (!Character.isSpaceChar(c) && (c < '\t' || c > '\r') && c != '\u0085') return true;
+        }
+        return false;
+    }
+
+    void openThread(String threadId) {
+        change(() -> {
+            if (threadId == null) return Change.IGNORE;
+            boolean fromReply = replyOrigin != null;
+            if (fromReply) restoreReplyLocked();
+            if (origin != null) {
+                restoreOriginLocked();
+                if (threadId.equals(historyThreadId)) {
+                    returnToSearch = false;
+                    return navigateLocked(Screen.HISTORY);
+                }
+            }
+            if (fromReply && threadId.equals(historyThreadId)) {
+                returnToSearch = false;
+                return navigateLocked(Screen.HISTORY);
+            }
+            return openLocked(threadId, null, false);
+        });
+    }
+
+    void openResult(NativeInbox.Message match) {
+        change(() -> {
+            // A detached or recycled result must never become a navigation target.
+            if (screen != Screen.SEARCH || match == null || match.id == null
+                    || origin != null && !origin.thread.equals(match.threadId)
+                    || !results.rows.contains(match)) return Change.IGNORE;
+            return openLocked(match.threadId, match.id, true);
+        });
+    }
+
+    void showLatest() {
+        change(() -> screen == Screen.HISTORY && historyMessageId != null && replyOrigin == null
+                ? openLocked(historyThreadId, null, returnToSearch) : Change.IGNORE);
+    }
+
+    // Opening the menu must not load or change the draft. The returned action
+    // belongs only to this immutable page and is consumed by leaving it.
+    Runnable replyFromSearch(State visible, NativeInbox.Message row) {
+        synchronized (lock) {
+            if (closed || visible != state || screen != Screen.HISTORY || historyMessageId == null
+                    || replyOrigin != null || request != null || write != null || row == null
+                    || !historyThreadId.equals(row.threadId) || !history.rows.contains(row)) return null;
+            NativeInboxCompose.Store store = reader.compose(path, account, historyThreadId, mainExecutor);
+            if (store == null) return null;
+            Reply target = Reply.from(row);
+            return () -> change(() -> {
+                if (state != visible) return Change.IGNORE;
+                Change result = openLocked(historyThreadId, null, returnToSearch);
+                editor = new NativeInboxEditor(store, target);
+                return result;
+            });
+        }
+    }
+
+    private Change openLocked(String threadId, String messageId, boolean fromSearch) {
+        if (threadId == null) return Change.IGNORE;
+        if (!threadId.equals(historyThreadId) || !Objects.equals(messageId, historyMessageId)) {
+            retireEditorLocked();
+            position = null;
+            historyThreadId = threadId;
+            historyMessageId = messageId;
+            history = Pane.EMPTY;
+        } else if (screen == Screen.HISTORY) {
+            return Change.IGNORE;
+        } else if (messageId != null) {
+            history = history.at(history.newerCount, 0);
+        }
+        returnToSearch = fromSearch;
+        return navigateLocked(Screen.HISTORY);
+    }
+
+    void back() {
+        change(() -> {
+            if (screen == Screen.THREADS) return Change.IGNORE;
+            if (replyOrigin != null) {
+                restoreReplyLocked();
+                return navigateLocked(Screen.HISTORY);
+            }
+            if (screen == Screen.SEARCH && origin != null) {
+                restoreOriginLocked();
+                return navigateLocked(Screen.HISTORY);
+            }
+            return navigateLocked(screen == Screen.HISTORY && returnToSearch
+                    ? Screen.SEARCH : Screen.THREADS);
+        });
+    }
+
+    void showThreads() {
+        change(() -> screen == Screen.THREADS ? Change.IGNORE : navigateLocked(Screen.THREADS));
+    }
+
+    private Change navigateLocked(Screen next) {
+        cancelLocked();
+        restoreVisibleMatch = false;
+        if (next != Screen.HISTORY && replyOrigin != null) restoreReplyLocked();
+        if (next == Screen.THREADS && origin != null) restoreOriginLocked();
+        screen = next;
+        if (next != Screen.HISTORY) retireEditorLocked();
+        Pane pane = activeLocked();
+        if (pane.loaded || pane.error != NativeInbox.Error.NONE
+                || (screen == Screen.SEARCH && !submitted)) return Change.RENDER;
+        return Change.READ;
+    }
+
+    // Returning to a cached pane must keep its high-water mark and current scroll.
+    // Show only committed local activity and leave search matches untouched.
+    private void retireEditorLocked() {
+        if (editor == null) return;
+        threads = threads.withPreview(historyThreadId, editor.savedPreview());
+        editor = null;
+    }
+
+    void loadMoreThreads() { loadMore(Screen.THREADS); }
+    void loadMoreHistory() { loadMore(Screen.HISTORY); }
+
+    void loadMore(Screen target) {
+        change(() -> screen == target && request == null && activeLocked().nextCursor != null
+                && activeLocked().error == NativeInbox.Error.NONE
+                ? Change.READ : Change.IGNORE);
+    }
+
+    void loadNewerHistory() {
+        change(() -> screen == Screen.HISTORY && historyMessageId != null && request == null
+                && history.newerCursor != null && history.error == NativeInbox.Error.NONE
+                ? Change.READ_NEWER : Change.IGNORE);
+    }
+
+    void retry() {
+        change(() -> {
+            Pane pane = activeLocked();
+            if (request != null || pane.error == NativeInbox.Error.NONE) return Change.IGNORE;
+            if (pane.retryRefresh) return Change.REFRESH;
+            return pane.retryNewer ? Change.READ_NEWER : Change.READ;
+        });
+    }
+
+    /** Read a new snapshot without clearing the visible one. Automatic refresh is conditional
+     * on the reader still being at the top when the replacement reaches the UI thread. */
+    void refreshUpdates(State visible, BooleanSupplier stillAtTop) {
+        change(() -> visible == state && state.updatesAvailable && request == null
+                ? Change.REFRESH : Change.IGNORE, stillAtTop);
+    }
+
+    void refreshThreads() { refresh(Screen.THREADS); }
+    void refreshHistory() { refresh(Screen.HISTORY); }
+
+    private void refresh(Screen target) {
+        change(() -> {
+            if (target == Screen.HISTORY && replyOrigin == null) position = null;
+            setPaneLocked(target, Pane.EMPTY);
+            if (screen != target) return Change.RENDER;
+            cancelLocked();
+            return Change.READ;
+        });
+    }
+
+    void setViewportAnchor(Screen target, int firstVisible, int topOffsetPx) {
+        change(() -> {
+            if (target != screen || firstVisible < 0) return Change.IGNORE;
+            Pane current = activeLocked();
+            Pane next = current.at(firstVisible, topOffsetPx);
+            if (current == next) return Change.IGNORE;
+            setPaneLocked(target, next);
+            return Change.RENDER;
+        });
+    }
+
+    SavedState saveState() {
+        return saveState(false);
+    }
+
+    SavedState saveState(boolean matchWasVisible) {
+        synchronized (lock) {
+            return closed ? null : new SavedState(this, screen == Screen.HISTORY && historyMessageId != null
+                    && history.loaded && (matchWasVisible || restoreVisibleMatch));
+        }
+    }
+
+    boolean takeVisibleMatch(State visible) {
+        synchronized (lock) {
+            if (closed || visible != state || !restoreVisibleMatch) return false;
+            restoreVisibleMatch = false;
+            return screen == Screen.HISTORY && historyMessageId != null && history.loaded;
+        }
+    }
+
+    /** Resume interrupted initial reads. A partially read continuation stays available on demand. */
+    boolean restoreState(SavedState saved) {
+        return change(() -> {
+            if (saved == null || saved.changes != changes || !Objects.equals(path, saved.path)
+                    || !Objects.equals(account, saved.account)) return Change.IGNORE;
+            State previous = saved.snapshot;
+            query = previous.query;
+            messageQuery = previous.messageQuery;
+            submitted = previous.submitted;
+            returnToSearch = previous.returnToSearch;
+            historyThreadId = saved.historyThreadId;
+            historyMessageId = saved.historyMessageId;
+            threads = previous.threads;
+            results = previous.results;
+            history = previous.history;
+            editor = saved.editor;
+            position = saved.position;
+            origin = saved.origin;
+            replyOrigin = saved.replyOrigin;
+            detachActivityLocked();
+            activityVersion = previous.activityVersion;
+            activityStatus = previous.activityStatus;
+            write = saved.write;
+            if (write != null) {
+                if (write.result() != null) applyActivityLocked(write);
+                else write.observe(onActivity);
+            }
+            Change resume = navigateLocked(previous.screen);
+            restoreVisibleMatch = saved.matchWasVisible;
+            return resume;
+        });
+    }
+
+    private Pane activeLocked() {
+        return screen == Screen.THREADS ? threads : screen == Screen.SEARCH ? results : history;
+    }
+
+    private void setPaneLocked(Screen target, Pane value) {
+        switch (target) {
+            case THREADS: threads = value; break;
+            case SEARCH: results = value; break;
+            case HISTORY: history = value; break;
+        }
+    }
+
+    /** Commit navigation, the exact read arguments and the new snapshot together. */
+    private boolean change(Supplier<Change> transition) {
+        return change(transition, null, false);
+    }
+
+    private boolean change(Supplier<Change> transition, BooleanSupplier stillAtTop) {
+        return change(transition, stillAtTop, false);
+    }
+
+    private boolean change(Supplier<Change> transition, BooleanSupplier stillAtTop, boolean renderNow) {
+        Request pending = null;
+        State changed;
+        synchronized (lock) {
+            if (closed) return false;
+            Change result = transition.get();
+            if (result == Change.IGNORE) return false;
+            if (result != Change.RENDER) {
+                Pane pane = activeLocked().withError(NativeInbox.Error.NONE, false, false);
+                setPaneLocked(screen, pane);
+                Pane source = result == Change.REFRESH ? Pane.EMPTY : pane;
+                pending = request = new Request(readLocked(source, result == Change.READ_NEWER),
+                        result, changes.revision(), stillAtTop);
+            }
+            state = changed = new State(this);
+        }
+        if (renderNow) deliver(changed); else emit(changed);
+        if (pending != null) execute(pending);
+        return true;
+    }
+
+    private Supplier<Future<NativeInbox.Page>> readLocked(Pane pane, boolean newer) {
+        String file = path, owner = account, thread = historyThreadId;
+        String anchor = historyMessageId, search = messageQuery;
+        String cursor = newer ? pane.newerCursor : pane.nextCursor;
+        switch (screen) {
+            case THREADS: return () -> reader.readThreads(file, owner, cursor, pageSize);
+            case SEARCH:
+                if (origin == null) return () -> reader.searchMessages(file, owner, search, cursor, pageSize);
+                String scope = origin.thread;
+                return () -> reader.searchThread(file, owner, scope, search, cursor, pageSize);
+            case HISTORY:
+                if (newer) return () -> reader.readNewerHistory(file, owner, thread, cursor, pageSize);
+                if (anchor != null && cursor == null) {
+                    return () -> reader.readFromMessage(file, owner, thread, anchor, pageSize);
+                }
+                return () -> reader.readHistory(file, owner, thread, cursor, pageSize);
+            default: throw new AssertionError(screen);
+        }
+    }
+
+    private void execute(Request pending) {
+        FutureTask<Void> task = new FutureTask<>(() -> {
+            synchronized (lock) {
+                if (pending != request) return null;
+            }
+            NativeInbox.Page page = null;
+            try {
+                Future<NativeInbox.Page> future = pending.read.get();
+                if (future != null) {
+                    synchronized (lock) {
+                        if (pending != request) {
+                            future.cancel(true);
+                            return null;
+                        }
+                        pending.pageFuture = future;
+                    }
+                    page = future.get();
+                }
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            } catch (Throwable ignored) {
+                // Keep storage exceptions and local identifiers out of the UI and logs.
+            }
+            finishLater(pending, page == null
+                    ? NativeInbox.Page.failure(NativeInbox.Error.READ_FAILED) : page);
+            return null;
+        });
+        synchronized (lock) {
+            if (pending != request) return;
+            pending.waiter = task;
+        }
+        try {
+            worker.execute(task);
+        } catch (RejectedExecutionException ignored) {
+            finishLater(pending, NativeInbox.Page.failure(NativeInbox.Error.BUSY));
+        }
+    }
+
+    private void finishLater(Request pending, NativeInbox.Page page) {
+        try {
+            mainExecutor.execute(() -> change(() -> {
+                if (pending != request) return Change.IGNORE;
+                request = null;
+                if (pending.stillAtTop != null && !pending.stillAtTop.getAsBoolean()) return Change.RENDER;
+                Pane source = pending.refresh ? Pane.EMPTY : activeLocked();
+                if (screen == Screen.HISTORY && pending.refresh && page.isSuccess() && replyOrigin == null) {
+                    position = null;
+                }
+                if (replyOrigin != null && page.isSuccess()) {
+                    boolean invalid = !source.loaded && (page.messages.isEmpty()
+                            || !historyMessageId.equals(page.messages.get(0).id));
+                    for (NativeInbox.Message row : page.messages) {
+                        if (!historyThreadId.equals(row.threadId)) invalid = true;
+                    }
+                    if (invalid) {
+                        history = history.withError(NativeInbox.Error.READ_FAILED, pending.newer, pending.refresh);
+                        return Change.RENDER;
+                    }
+                }
+                if (screen == Screen.SEARCH && origin != null && page.isSuccess()) {
+                    for (NativeInbox.Message row : page.messages) {
+                        if (!origin.thread.equals(row.threadId)) {
+                            results = results.withError(NativeInbox.Error.READ_FAILED, false, pending.refresh);
+                            return Change.RENDER;
+                        }
+                    }
+                }
+                Pane result = page.isSuccess() ? source.merge(page, screen == Screen.THREADS ? query : "",
+                        pending.newer, pending.generation)
+                        : activeLocked().withError(page.error, pending.newer, pending.refresh);
+                setPaneLocked(screen, result);
+                return Change.RENDER;
+            }, null, pending.stillAtTop != null));
+        } catch (RejectedExecutionException ignored) {
+            // The owning lifecycle may already have stopped its UI executor.
+        }
+    }
+
+    // For automatic replacements, check the viewport and submit the replacement in one
+    // main-loop callback. Posting again would let a scroll slip between those two actions.
+    private void deliver(State snapshot) {
+        Listener target;
+        synchronized (lock) {
+            if (closed || state != snapshot) return;
+            target = listener;
+        }
+        if (target != null) target.onState(snapshot);
+    }
+
+    private void emit(State snapshot) {
+        try {
+            mainExecutor.execute(() -> deliver(snapshot));
+        } catch (RejectedExecutionException ignored) {
+            // The owning lifecycle may already have stopped its UI executor.
+        }
+    }
+
+    private void cancelLocked() {
+        Request retired = request;
+        request = null;
+        if (retired == null) return;
+        if (retired.waiter != null) retired.waiter.cancel(true);
+        if (retired.pageFuture != null) retired.pageFuture.cancel(true);
+    }
+
+    @Override public void close() {
+        synchronized (lock) {
+            if (closed) return;
+            closed = true;
+            changes.remove(onInsert);
+            cancelLocked();
+            detachActivityLocked();
+            listener = null;
+            editor = null;
+            replyOrigin = null;
+            origin = null;
+            state = new State(this);
+        }
+        // Activity teardown runs on the UI thread. Late callbacks are already invalid.
+        if (ownedWorker != null) ownedWorker.shutdownNow();
+    }
+}

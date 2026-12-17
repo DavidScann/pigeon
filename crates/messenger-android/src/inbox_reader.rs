@@ -1,0 +1,370 @@
+//! Read-only JNI bridge for the account-scoped local inbox.
+//!
+//! This API is separate from the numeric sample-chat database and opens only
+//! existing inbox files. Callers receive bounded pages; cursor values are opaque.
+
+#[cfg(any(target_os = "android", feature = "host-jni"))]
+mod android {
+    use crate::inbox_jni::{INVALID_REQUEST, READER, identifier, read_path, read_text};
+    use jni::{
+        JNIEnv,
+        objects::{JClass, JObject, JString, JValue},
+        sys::{jint, jlong, jobject},
+    };
+    use messenger_core::sqlite::inbox::{ComposePreview, InboxMessage, LocalActivity, PageRequest};
+    use std::{
+        panic::{AssertUnwindSafe, catch_unwind},
+        path::Path,
+        ptr,
+    };
+
+    const PAGE_LIMIT_MAX: i32 = 100;
+    const QUERY_BYTES_MAX: usize = 512;
+    const CURSOR_BYTES_MAX: usize = 4_096;
+    const READ_FAILED: jint = 2;
+
+    fn read_cursor(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Result<Option<String>, jint> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        let token = read_text(env, value, CURSOR_BYTES_MAX as i32)?;
+        if token.len() > CURSOR_BYTES_MAX {
+            return Err(INVALID_REQUEST);
+        }
+        Ok(Some(token))
+    }
+
+    enum Read<'local> {
+        Threads {
+            cursor: JString<'local>,
+        },
+        History {
+            thread_id: JString<'local>,
+            cursor: JString<'local>,
+        },
+        NewerHistory {
+            thread_id: JString<'local>,
+            cursor: JString<'local>,
+        },
+        Search {
+            thread_id: Option<JString<'local>>,
+            query: JString<'local>,
+            cursor: JString<'local>,
+        },
+        FromMessage {
+            thread_id: JString<'local>,
+            message_id: JString<'local>,
+        },
+    }
+
+    fn error_page(env: &mut JNIEnv<'_>, error: jint) -> jobject {
+        build_page(env, &[], None, None, None, None, error).unwrap_or(ptr::null_mut())
+    }
+
+    fn build_page(
+        env: &mut JNIEnv<'_>,
+        messages: &[InboxMessage],
+        previews: Option<&[ComposePreview]>,
+        choices: Option<&[LocalActivity]>,
+        next_cursor: Option<&str>,
+        newer_cursor: Option<&str>,
+        error: jint,
+    ) -> jni::errors::Result<jobject> {
+        let message_class = env.find_class("org/messengpui/nativeapp/NativeInbox$Message")?;
+        let message_array =
+            env.new_object_array(messages.len() as i32, &message_class, JObject::null())?;
+        for (index, message) in messages.iter().enumerate() {
+            let id: JObject = env.new_string(&message.id)?.into();
+            let thread_id: JObject = env.new_string(&message.thread_id)?.into();
+            let sender_id: JObject = env.new_string(&message.sender_id)?.into();
+            let body: JObject = env.new_string(&message.body)?.into();
+            let preview = match previews.and_then(|all| all.get(index)) {
+                Some(local) if local.revision > 0 => {
+                    let excerpt = env.auto_local(env.new_string(&local.excerpt)?);
+                    env.new_object(
+                        "org/messengpui/nativeapp/NativeInbox$Preview",
+                        "(JZILjava/lang/String;)V",
+                        &[
+                            JValue::Long(local.revision as jlong),
+                            JValue::Bool(local.is_draft.into()),
+                            JValue::Int(local.pending_count as jint),
+                            JValue::Object(&excerpt),
+                        ],
+                    )?
+                }
+                _ => JObject::null(),
+            };
+            let preview = env.auto_local(preview);
+            // No per-row Java allocation for an untouched message. An unavailable
+            // companion leaves the received page usable and a write still rechecks it.
+            let state = match choices.and_then(|all| all.get(index)) {
+                Some(value) if *value != LocalActivity::default() => {
+                    crate::inbox_activity::activity(env, *value)?
+                }
+                _ => JObject::null(),
+            };
+            let state = env.auto_local(state);
+            let item = env.new_object(
+                &message_class,
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;)V",
+                &[
+                    JValue::Object(&id),
+                    JValue::Object(&thread_id),
+                    JValue::Object(&sender_id),
+                    JValue::Object(&body),
+                    JValue::Long(message.timestamp_ms as jlong),
+                    JValue::Object(&preview),
+                    JValue::Object(&state),
+                ],
+            )?;
+            env.set_object_array_element(&message_array, index as i32, &item)?;
+            env.delete_local_ref(item)?;
+            env.delete_local_ref(id)?;
+            env.delete_local_ref(thread_id)?;
+            env.delete_local_ref(sender_id)?;
+            env.delete_local_ref(body)?;
+        }
+
+        let array_object: JObject = message_array.into();
+        let cursor_object = match next_cursor {
+            Some(cursor) => env.new_string(cursor)?.into(),
+            None => JObject::null(),
+        };
+        let newer_object = match newer_cursor {
+            Some(cursor) => env.new_string(cursor)?.into(),
+            None => JObject::null(),
+        };
+        let page_class = env.find_class("org/messengpui/nativeapp/NativeInbox$Page")?;
+        let page = env.new_object(
+            page_class,
+            "([Lorg/messengpui/nativeapp/NativeInbox$Message;Ljava/lang/String;Ljava/lang/String;I)V",
+            &[
+                JValue::Object(&array_object),
+                JValue::Object(&cursor_object),
+                JValue::Object(&newer_object),
+                JValue::Int(error),
+            ],
+        )?;
+        Ok(page.into_raw())
+    }
+
+    fn read_page(
+        mut env: JNIEnv<'_>,
+        path: JString<'_>,
+        account: JString<'_>,
+        read: Read<'_>,
+        limit: jint,
+    ) -> jobject {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            if !(1..=PAGE_LIMIT_MAX).contains(&limit) {
+                return Err(INVALID_REQUEST);
+            }
+            let limit = limit as usize;
+            let path = read_path(&mut env, &path)?;
+            let account = identifier(&mut env, &account)?;
+            // Validate each request before opening the read-only connection. Keep
+            // detailed SQLite errors, paths and private identifiers out of the UI.
+            let path = Path::new(&path);
+            let fetch = |request: PageRequest<'_>, cursor: Option<&str>| {
+                READER
+                    .with_borrow_mut(|reader| {
+                        reader.page_with_activity(path, &account, request, cursor, limit)
+                    })
+                    .map_err(|_| READ_FAILED)
+            };
+            match read {
+                Read::Threads { cursor } => fetch(
+                    PageRequest::Threads,
+                    read_cursor(&mut env, &cursor)?.as_deref(),
+                ),
+                Read::History { thread_id, cursor } => {
+                    let thread = identifier(&mut env, &thread_id)?;
+                    let cursor = read_cursor(&mut env, &cursor)?;
+                    fetch(PageRequest::History(&thread), cursor.as_deref())
+                }
+                Read::NewerHistory { thread_id, cursor } => {
+                    let thread = identifier(&mut env, &thread_id)?;
+                    let cursor = read_cursor(&mut env, &cursor)?
+                        .filter(|s| !s.is_empty())
+                        .ok_or(INVALID_REQUEST)?;
+                    fetch(PageRequest::Newer(&thread), Some(&cursor))
+                }
+                Read::Search {
+                    thread_id,
+                    query,
+                    cursor,
+                } => {
+                    let query = read_text(&mut env, &query, QUERY_BYTES_MAX as i32)?;
+                    if query.len() > QUERY_BYTES_MAX || query.trim().is_empty() {
+                        return Err(INVALID_REQUEST);
+                    }
+                    let cursor = read_cursor(&mut env, &cursor)?;
+                    match thread_id {
+                        Some(id) => {
+                            let thread = identifier(&mut env, &id)?;
+                            fetch(
+                                PageRequest::ThreadSearch {
+                                    thread: &thread,
+                                    query: &query,
+                                },
+                                cursor.as_deref(),
+                            )
+                        }
+                        None => fetch(PageRequest::Search(&query), cursor.as_deref()),
+                    }
+                }
+                Read::FromMessage {
+                    thread_id,
+                    message_id,
+                } => {
+                    let thread = identifier(&mut env, &thread_id)?;
+                    let id = identifier(&mut env, &message_id)?;
+                    fetch(
+                        PageRequest::FromMessage {
+                            thread: &thread,
+                            id: &id,
+                        },
+                        None,
+                    )
+                }
+            }
+        }));
+
+        match result {
+            Ok(Ok(page)) => build_page(
+                &mut env,
+                &page.received.messages,
+                page.previews
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .map(Vec::as_slice),
+                page.activity.as_deref().ok(),
+                page.received.next_cursor.as_deref(),
+                page.received.newer_cursor.as_deref(),
+                0,
+            )
+            .unwrap_or(ptr::null_mut()),
+            Ok(Err(error)) => error_page(&mut env, error),
+            Err(_) => error_page(&mut env, READ_FAILED),
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_readThreadsNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        path: JString<'_>,
+        account: JString<'_>,
+        cursor: JString<'_>,
+        limit: jint,
+    ) -> jobject {
+        read_page(env, path, account, Read::Threads { cursor }, limit)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_readHistoryNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        path: JString<'_>,
+        account: JString<'_>,
+        thread_id: JString<'_>,
+        cursor: JString<'_>,
+        limit: jint,
+    ) -> jobject {
+        read_page(
+            env,
+            path,
+            account,
+            Read::History { thread_id, cursor },
+            limit,
+        )
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_searchMessagesNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        path: JString<'_>,
+        account: JString<'_>,
+        query: JString<'_>,
+        cursor: JString<'_>,
+        limit: jint,
+    ) -> jobject {
+        read_page(
+            env,
+            path,
+            account,
+            Read::Search {
+                thread_id: None,
+                query,
+                cursor,
+            },
+            limit,
+        )
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_searchThreadNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        path: JString<'_>,
+        account: JString<'_>,
+        thread_id: JString<'_>,
+        query: JString<'_>,
+        cursor: JString<'_>,
+        limit: jint,
+    ) -> jobject {
+        read_page(
+            env,
+            path,
+            account,
+            Read::Search {
+                thread_id: Some(thread_id),
+                query,
+                cursor,
+            },
+            limit,
+        )
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_readFromMessageNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        path: JString<'_>,
+        account: JString<'_>,
+        thread_id: JString<'_>,
+        message_id: JString<'_>,
+        limit: jint,
+    ) -> jobject {
+        read_page(
+            env,
+            path,
+            account,
+            Read::FromMessage {
+                thread_id,
+                message_id,
+            },
+            limit,
+        )
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_readNewerHistoryNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        path: JString<'_>,
+        account: JString<'_>,
+        thread_id: JString<'_>,
+        cursor: JString<'_>,
+        limit: jint,
+    ) -> jobject {
+        read_page(
+            env,
+            path,
+            account,
+            Read::NewerHistory { thread_id, cursor },
+            limit,
+        )
+    }
+}

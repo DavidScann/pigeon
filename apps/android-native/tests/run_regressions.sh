@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+regression_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
+regression_out=${1:-"$regression_root/artifacts/native-android-host-tests"}
+native_src="$regression_root/apps/android-native/src/org/messengpui/nativeapp"
+mkdir -p -- "$regression_out"
+javac --release 8 -Xlint:-options -d "$regression_out" \
+    "$native_src/CoreCommand.java" "$native_src/CoreActionRejected.java" \
+    "$native_src/OrderedCoreCoordinator.java" "$native_src/AtomicSnapshotStore.java" \
+    "$native_src/UiRequestGate.java" "$native_src/NativeSendCallbacks.java" \
+    "$regression_root/apps/android-native/tests/CoordinatorTest.java" \
+    "$regression_root/apps/android-native/tests/NativeSendCallbacksTest.java" \
+    "$regression_root/apps/android-native/tests/RejectedActionTest.java"
+for regression_test in CoordinatorTest NativeSendCallbacksTest RejectedActionTest; do
+    java -cp "$regression_out" "org.messengpui.nativeapp.$regression_test"
+done

@@ -1,0 +1,823 @@
+//! Offline application boundary for already-normalized received messages.
+//!
+//! This is reconstruction storage policy, not a recovered Messenger wire
+//! reducer. IDs and checkpoints are opaque UTF-8 strings: they convey neither
+//! authentication nor numeric ordering. A pristine store can instead opt into
+//! signed per-record progress with a caller-supplied baseline. These modes are
+//! mutually exclusive. This module performs no network or demo-store mapping.
+
+use super::StorageError;
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use std::{collections::HashSet, fmt::Write, fs, path::Path, time::Duration};
+
+#[path = "inbox_local.rs"]
+mod local;
+
+#[path = "inbox_activity.rs"]
+mod activity;
+pub use activity::{ActivityChange, ActivityPage, ActivityResult, LocalActivity, LocalReaction, ReadState};
+
+#[path = "inbox_compose.rs"]
+mod compose;
+pub use compose::{ComposeAction, ComposePreview, ComposeSnapshot, PendingText, ReplyTarget, SavedDraft, ThreadPage};
+
+#[path = "inbox_reader.rs"]
+mod reader;
+pub use reader::InboxReader;
+
+#[path = "inbox_search.rs"]
+mod search;
+
+const APPLICATION_ID: i64 = 0x4d47494e;
+const VERSION: i64 = 1;
+const SEQUENCE_VERSION: i64 = 2;
+const INBOX_SCHEMA: &str = "CREATE TABLE inbox_meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1),account TEXT NOT NULL,checkpoint TEXT,revision INTEGER NOT NULL CHECK(revision>=0),last_expected TEXT,last_ids TEXT NOT NULL) STRICT;
+CREATE TABLE inbox_messages(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,sender_id TEXT NOT NULL,body TEXT NOT NULL,timestamp_ms INTEGER NOT NULL CHECK(timestamp_ms>=0)) STRICT;
+CREATE TABLE inbox_checkpoints(cursor TEXT PRIMARY KEY) STRICT;
+CREATE INDEX inbox_thread_messages ON inbox_messages(thread_id,timestamp_ms,id);";
+const SEQUENCE_SCHEMA: &str = "CREATE TABLE inbox_sequence(singleton INTEGER PRIMARY KEY CHECK(singleton=1),last_applied INTEGER NOT NULL) STRICT";
+const MAX_BATCH_MESSAGES: usize = 1_000;
+const MAX_BATCH_BYTES: usize = 2 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = 64 * 1024;
+const MAX_CURSOR_BYTES: usize = 4_096;
+const MAX_ID_BYTES: usize = 512;
+const MAX_QUERY_BYTES: usize = 512;
+
+/// A decoded, immutable message. No server delivery/status semantics are implied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxMessage {
+    pub id: String,
+    pub thread_id: String,
+    pub sender_id: String,
+    pub body: String,
+    pub timestamp_ms: u64,
+}
+
+/// Newest first, with ties broken by descending opaque message ID. Cursors
+/// are valid only for this account and query on the same append-only inbox.
+#[derive(Debug, PartialEq, Eq)]
+pub struct InboxPage {
+    pub messages: Vec<InboxMessage>,
+    /// Continue toward older results, appending to the current list.
+    pub next_cursor: Option<String>,
+    /// Continue toward newer messages from an exact match, prepending each page.
+    pub newer_cursor: Option<String>,
+}
+
+/// Which received rows to include in a local activity projection.
+#[derive(Clone, Copy, Debug)]
+pub enum PageRequest<'a> {
+    Threads,
+    History(&'a str),
+    FromMessage { thread: &'a str, id: &'a str },
+    Newer(&'a str),
+    Search(&'a str),
+    ThreadSearch { thread: &'a str, query: &'a str },
+}
+
+// Existing cursors use null for the thread list and a string for history.
+// Distinct object keys separate search and newer history from both.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(untagged, deny_unknown_fields)]
+enum CursorScope {
+    Threads,
+    History(String),
+    Search { query_hex: String },
+    // The globally unique, immutable anchor already identifies the thread.
+    // The read also checks its exact thread before accepting a continuation.
+    ThreadSearch { within_query_hex: String },
+    Newer { newer_thread: String },
+}
+
+impl PageRequest<'_> {
+    fn scope(&self) -> Result<CursorScope, StorageError> {
+        match *self {
+            Self::Threads => Ok(CursorScope::Threads),
+            Self::History(thread) | Self::FromMessage { thread, .. } => {
+                valid_id(thread)?;
+                Ok(CursorScope::History(thread.to_owned()))
+            }
+            Self::Newer(thread) => {
+                valid_id(thread)?;
+                Ok(CursorScope::Newer { newer_thread: thread.to_owned() })
+            }
+            Self::Search(query) | Self::ThreadSearch { query, .. } => {
+                if query.len() > MAX_QUERY_BYTES || query.trim().is_empty() {
+                    return Err(error("input_invalid", "Invalid inbox search query"));
+                }
+                // JSON escaping a control byte can take six bytes. Hex bounds
+                // this field to 1024 bytes even with two maximally escaped IDs.
+                let mut query_hex = String::with_capacity(query.len() * 2);
+                for byte in query.bytes() {
+                    write!(query_hex, "{byte:02x}").expect("writing to a String is infallible");
+                }
+                if let Self::ThreadSearch { thread, .. } = self {
+                    valid_id(thread)?;
+                    Ok(CursorScope::ThreadSearch { within_query_hex: query_hex })
+                } else {
+                    Ok(CursorScope::Search { query_hex })
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct InboxBatch {
+    pub account: String,
+    pub expected_checkpoint: Option<String>,
+    pub next_checkpoint: String,
+    pub messages: Vec<InboxMessage>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum BatchDisposition { Applied, AlreadyApplied }
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct BatchCommit {
+    pub disposition: BatchDisposition,
+    pub revision: u64,
+    pub inserted: usize,
+    pub checkpoint: String,
+}
+
+/// A caller-normalized record. Only a no-op can span multiple positions.
+pub enum InboxRecord<'a> {
+    Text(&'a InboxMessage),
+    NoOp { count: Option<i32> },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RecordDisposition {
+    AlreadyProcessed,
+    Gap { expected: i64, received: i64 },
+    Applied { last_applied: i64, inserted: bool },
+}
+
+/// A distinct database owned by exactly one account. Account identity is a
+/// partition supplied by the caller, not proof of authentication/authorization.
+pub struct InboxStore { connection: Connection, account: String }
+
+impl InboxStore {
+    /// Creates only an absent file. Invalid existing databases are preserved.
+    /// A failed first initialization can leave a refused, empty/incomplete file;
+    /// callers must preserve it for recovery rather than silently reseeding.
+    pub fn open(path: &Path, account: &str) -> Result<Self, StorageError> {
+        Self::open_writer(path, account, true)
+    }
+
+    /// Reopen an existing inbox for writes in its current storage mode.
+    /// Never create a file or initialize a schema or sequence baseline.
+    /// Refuse recovery sidecars before SQLite can replay or remove them.
+    /// This can temporarily refuse an open while another writer journals.
+    pub fn open_existing(path: &Path, account: &str) -> Result<Self, StorageError> {
+        Self::open_writer(path, account, false)
+    }
+
+    fn open_writer(path: &Path, account: &str, allow_create: bool) -> Result<Self, StorageError> {
+        valid_id(account)?;
+        let created = match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_file() => false,
+            Ok(_) => return Err(error("input_invalid", "Inbox database must be a regular file")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                for suffix in ["-journal", "-wal", "-shm"] {
+                    let mut sidecar = path.as_os_str().to_os_string();
+                    sidecar.push(suffix);
+                    if fs::symlink_metadata(Path::new(&sidecar)).is_ok() {
+                        return Err(error("storage_recovery_required", "Inbox journal exists without its database"));
+                    }
+                }
+                if !allow_create { return Err(e.into()); }
+                // Exclusive reservation avoids CREATE opening an unrelated race winner.
+                fs::OpenOptions::new().write(true).create_new(true).open(path)?.sync_all()?;
+                true
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mut connection = if allow_create {
+            Connection::open_with_flags(path, flags)?
+        } else {
+            let existing = existing_path(path)?;
+            Connection::open_with_flags(existing, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?
+        };
+        // SQLite can silently fall back to a read-only handle for READ_WRITE.
+        if !allow_create && connection.is_readonly(rusqlite::MAIN_DB)? {
+            return Err(error("storage_error", "Inbox database is read-only"));
+        }
+        connection.busy_timeout(Duration::from_secs(2))?;
+        connection.pragma_update(None, "foreign_keys", true)?;
+        if created {
+            connection.pragma_update(None, "journal_mode", "DELETE")?;
+            connection.pragma_update(None, "synchronous", "FULL")?;
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(INBOX_SCHEMA)?;
+            tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
+            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+            tx.pragma_update(None, "user_version", VERSION)?;
+            tx.commit()?;
+            // SQLite synchronizes committed contents; also persist the new name.
+            let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            fs::File::open(parent)?.sync_all()?;
+        }
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        let store = Self::checked(connection, account)?;
+        if !allow_create {
+            // Batch receipts are required even when no checkpoint exists yet.
+            store.connection.prepare("SELECT checkpoint,last_expected,last_ids FROM inbox_meta LIMIT 0")?;
+            store.connection.prepare("SELECT cursor FROM inbox_checkpoints LIMIT 0")?;
+        }
+        Ok(store)
+    }
+
+    /// Open an existing inbox in either storage mode without creating or
+    /// migrating it. SQLite itself enforces the read-only access mode. A
+    /// rollback journal, even from an active writer, can temporarily block it.
+    pub fn open_read_only(path: &Path, account: &str) -> Result<Self, StorageError> {
+        valid_id(account)?;
+        Self::checked(reader::open_read_only(path)?, account)
+    }
+
+    fn checked(connection: Connection, account: &str) -> Result<Self, StorageError> {
+        Self::validate(&connection, account, true)?;
+        let store = Self { connection, account: account.to_owned() };
+        store.sequence_progress(account)?;
+        Ok(store)
+    }
+
+    fn validate(connection: &Connection, account: &str, check_integrity: bool) -> Result<(), StorageError> {
+        let app: i64 = connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
+        let journal: String = connection.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+        if app != APPLICATION_ID || journal != "delete" {
+            return Err(error("schema_unsupported", "Unsupported inbox database schema"));
+        }
+        if check_integrity {
+            #[cfg(test)]
+            reader::INTEGRITY_SCANS.set(reader::INTEGRITY_SCANS.get() + 1);
+            let check: String = connection.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+            if check != "ok" { return Err(error("storage_corrupt", "Inbox integrity check failed")); }
+        }
+        let (stored, revision): (String, i64) = connection.query_row("SELECT account,revision FROM inbox_meta WHERE singleton=1", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if stored != account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        if revision < 0 { return Err(error("storage_corrupt", "Invalid inbox revision")); }
+        connection.prepare("SELECT rowid,id,thread_id,sender_id,body,timestamp_ms FROM inbox_messages LIMIT 0")?;
+        Ok(())
+    }
+
+    /// Opt a pristine inbox into sequence mode exactly once. The caller must
+    /// provide the last applied position explicitly, even for an empty inbox.
+    pub fn initialize_sequence(&mut self, account: &str, baseline: i64) -> Result<(), StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if read_progress(&tx, account)?.is_some() || !empty_receipt(&tx)?
+            || tx.query_row("SELECT EXISTS(SELECT 1 FROM inbox_messages)", [], |r| r.get::<_, bool>(0))?
+        {
+            return Err(error("mode_conflict", "Sequence initialization requires a pristine inbox"));
+        }
+        tx.execute_batch(SEQUENCE_SCHEMA)?;
+        tx.execute("INSERT INTO inbox_sequence VALUES(1,?1)", [baseline])?;
+        tx.pragma_update(None, "user_version", SEQUENCE_VERSION)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Returns None for a batch-mode inbox. Read version and progress from
+    /// one snapshot even when a different handle is initializing the store.
+    pub fn sequence_progress(&self, account: &str) -> Result<Option<i64>, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        let tx = self.connection.unchecked_transaction()?;
+        let progress = read_progress(&tx, account)?;
+        tx.commit()?;
+        Ok(progress)
+    }
+
+    /// Apply one record under the same write lock as the progress check.
+    /// An earlier start skips the entire record, including overlapping spans.
+    /// Local SQLite atomicity here is a reconstruction policy.
+    pub fn apply_record(
+        &mut self, account: &str, sequence: i64, record: InboxRecord<'_>,
+    ) -> Result<RecordDisposition, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let last = read_progress(&tx, account)?
+            .ok_or_else(|| error("mode_conflict", "Sequence progress has not been initialized"))?;
+        let expected = last.wrapping_add(1);
+        if sequence < expected { return Ok(RecordDisposition::AlreadyProcessed); }
+        if sequence > expected { return Ok(RecordDisposition::Gap { expected, received: sequence }); }
+        let (last_applied, inserted) = match record {
+            InboxRecord::Text(message) => {
+                validate_message(message)?;
+                (sequence, insert_message(&tx, message)?)
+            }
+            InboxRecord::NoOp { count } => {
+                let extra = count.unwrap_or(1).max(1) - 1;
+                (sequence.wrapping_add(i64::from(extra)), false)
+            }
+        };
+        if tx.execute("UPDATE inbox_sequence SET last_applied=?1 WHERE singleton=1", [last_applied])? != 1 {
+            return Err(error("storage_corrupt", "Inbox progress update failed"));
+        }
+        tx.commit()?;
+        Ok(RecordDisposition::Applied { last_applied, inserted })
+    }
+
+    /// None in both a pristine batch inbox and a sequence inbox. Use
+    /// sequence_progress to distinguish those cases.
+    pub fn checkpoint(&self) -> Result<Option<String>, StorageError> {
+        Ok(self.connection.query_row("SELECT checkpoint FROM inbox_meta WHERE singleton=1", [], |r| r.get(0))?)
+    }
+
+    pub fn message(&self, id: &str) -> Result<Option<InboxMessage>, StorageError> {
+        valid_id(id)?;
+        let mut lookup = self.connection.prepare(MESSAGE_BY_ID)?;
+        let mut rows = lookup.query([id])?;
+        Ok(rows.next()?.map(MessageRef::checked_row).transpose()?.map(MessageRef::into_owned))
+    }
+
+    /// Latest exact message per thread. A fresh first page observes new arrivals.
+    pub fn threads_page(&self, account: &str, cursor: Option<&str>, limit: usize) -> Result<InboxPage, StorageError> {
+        self.page(account, PageRequest::Threads, cursor, limit)
+    }
+
+    /// Page through one conversation using a cursor returned for that thread.
+    pub fn history_page(
+        &self, account: &str, thread_id: &str, cursor: Option<&str>, limit: usize,
+    ) -> Result<InboxPage, StorageError> {
+        self.page(account, PageRequest::History(thread_id), cursor, limit)
+    }
+
+    /// Start at the exact message in this thread and include older messages.
+    /// Continue from either end with [history_page](Self::history_page) or
+    /// [newer_history_page](Self::newer_history_page) in the same snapshot.
+    pub fn history_from_message(
+        &self, account: &str, thread_id: &str, message_id: &str, limit: usize,
+    ) -> Result<InboxPage, StorageError> {
+        self.page(account, PageRequest::FromMessage { thread: thread_id, id: message_id }, None, limit)
+    }
+
+    /// Fetch the nearest newer messages, newest first. Keep the existing
+    /// older cursor and prepend these messages to the displayed history.
+    pub fn newer_history_page(
+        &self, account: &str, thread_id: &str, cursor: &str, limit: usize,
+    ) -> Result<InboxPage, StorageError> {
+        self.page(account, PageRequest::Newer(thread_id), Some(cursor), limit)
+    }
+
+    /// Find literal substrings in all message bodies, newest first. Matching
+    /// lowercases both sides after trimming the query. Continuations require
+    /// the original, untrimmed query (at most 512 UTF-8 bytes).
+    pub fn search_page(
+        &self, account: &str, query: &str, cursor: Option<&str>, limit: usize,
+    ) -> Result<InboxPage, StorageError> {
+        self.page(account, PageRequest::Search(query), cursor, limit)
+    }
+
+    /// Search received text within the exact thread, including unloaded history.
+    pub fn search_thread_page(
+        &self, account: &str, thread: &str, query: &str, cursor: Option<&str>, limit: usize,
+    ) -> Result<InboxPage, StorageError> {
+        self.page(account, PageRequest::ThreadSearch { thread, query }, cursor, limit)
+    }
+
+    fn page(
+        &self, account: &str, request: PageRequest<'_>, cursor: Option<&str>, limit: usize,
+    ) -> Result<InboxPage, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        let tx = self.connection.unchecked_transaction()?;
+        let page = Self::page_in_transaction(&tx, account, request, cursor, limit)?;
+        tx.commit()?;
+        Ok(page)
+    }
+
+    fn page_in_transaction(
+        tx: &rusqlite::Transaction<'_>, account: &str, request: PageRequest<'_>, cursor: Option<&str>, limit: usize,
+    ) -> Result<InboxPage, StorageError> {
+        if !(1..=100).contains(&limit) { return Err(error("input_invalid", "Invalid inbox page size")); }
+        let scope = request.scope()?;
+        let needle = match request {
+            PageRequest::Search(query) | PageRequest::ThreadSearch { query, .. } => Some(query.trim().to_lowercase()),
+            _ => None,
+        };
+        let thread = match request {
+            PageRequest::History(id) | PageRequest::Newer(id) | PageRequest::FromMessage { thread: id, .. }
+            | PageRequest::ThreadSearch { thread: id, .. } => Some(id),
+            _ => None,
+        };
+        let newer = matches!(request, PageRequest::Newer(_));
+        read_progress(tx, account)?;
+        // Both modes append immutable messages. Pin the initial high-water mark
+        // before selecting thread heads, so even a backfill waits for refresh.
+        let latest: i64 = tx.query_row("SELECT coalesce(max(rowid),0) FROM inbox_messages", [], |r| r.get(0))?;
+        let invalid = || error("input_invalid", "Invalid inbox page cursor");
+        let (ceiling, anchor) = match (&request, cursor) {
+            (PageRequest::FromMessage { id, .. }, None) => {
+                valid_id(id)?;
+                (latest, Some((*id).to_owned()))
+            }
+            (_, None) => (latest, None),
+            (_, Some(token)) => {
+                if token.len() > MAX_CURSOR_BYTES { return Err(invalid()); }
+                let (owner, saved_scope, ceiling, id): (String, CursorScope, i64, String) =
+                    serde_json::from_str(token).map_err(|_| invalid())?;
+                if owner != account || saved_scope != scope || ceiling <= 0 || ceiling > latest {
+                    return Err(invalid());
+                }
+                valid_id(&id)?;
+                (ceiling, Some(id))
+            }
+        };
+        let encode = |scope: &CursorScope, id: &str| {
+            serde_json::to_string(&(account, scope, ceiling, id))
+                .map_err(|_| error("storage_corrupt", "Invalid inbox page boundary"))
+        };
+        let mut messages = Vec::with_capacity(limit);
+        let mut anchor_time = None;
+        let mut newer_cursor = None;
+        if let Some(id) = &anchor {
+            let mut lookup = tx.prepare(
+                "SELECT id,thread_id,sender_id,body,timestamp_ms FROM inbox_messages
+                 WHERE id=?1 AND rowid<=?2 AND (?3 IS NULL OR thread_id=?3)",
+            )?;
+            let mut rows = lookup.query(params![id, ceiling, thread])?;
+            let row = rows.next()?.ok_or_else(|| if cursor.is_some() { invalid() } else {
+                error("input_invalid", "Invalid inbox history anchor")
+            })?;
+            let message = MessageRef::checked_row(row)?;
+            if needle.as_ref().is_some_and(|q| !message.body.to_lowercase().contains(q)) {
+                return Err(invalid());
+            }
+            anchor_time = Some(message.timestamp_ms as i64);
+            if let PageRequest::FromMessage { thread, .. } = request {
+                let has_newer: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM inbox_messages
+                     WHERE thread_id=?1 AND rowid<=?2 AND (timestamp_ms,id)>(?3,?4))",
+                    params![thread, ceiling, anchor_time, id], |row| row.get(0),
+                )?;
+                if has_newer {
+                    newer_cursor = Some(encode(&CursorScope::Newer { newer_thread: thread.to_owned() }, id)?);
+                }
+                messages.push(message.into_owned());
+            }
+        }
+        // Validate the extra row as usual, but only copy messages we return.
+        let mut has_more = false;
+        if let (Some(needle), None) = (&needle, thread) {
+            has_more = search::collect(tx, ceiling, anchor_time.zip(anchor.as_deref()), needle, limit, &mut messages)?;
+        } else {
+            let sql = match request {
+                PageRequest::Threads => THREADS_PAGE,
+                PageRequest::Newer(_) => NEWER_HISTORY_PAGE,
+                PageRequest::History(_) | PageRequest::ThreadSearch { .. } if anchor.is_none() => LATEST_HISTORY_PAGE,
+                _ => HISTORY_PAGE,
+            };
+            let mut statement = tx.prepare(sql)?;
+            // A conversation search can skip arbitrarily many nonmatches.
+            // Stream one indexed range through the extra matching row.
+            let count = if needle.is_some() { -1 } else { (limit + 1 - messages.len()) as i64 };
+            let mut rows = statement.query(params![ceiling, anchor_time, anchor, count, thread])?;
+            while let Some(row) = rows.next()? {
+                let message = MessageRef::checked_row(row)?;
+                if needle.as_ref().is_some_and(|q| !message.body.to_lowercase().contains(q)) { continue; }
+                if messages.len() == limit {
+                    has_more = true;
+                    break;
+                }
+                messages.push(message.into_owned());
+            }
+        }
+        let mut next_cursor = if has_more {
+            Some(encode(&scope, &messages[limit - 1].id)?)
+        } else { None };
+        if newer {
+            // The ascending scan ends at the newest included neighbor. Save
+            // its boundary before reversing the bounded page for display.
+            newer_cursor = next_cursor.take();
+            messages.reverse();
+        }
+        Ok(InboxPage { messages, next_cursor, newer_cursor })
+    }
+
+    /// The expected checkpoint is compared under SQLite's write lock. Message
+    /// inserts, replay receipt and next checkpoint commit together. Conflicting
+    /// immutable IDs, reused checkpoints and SQL errors roll back the full batch.
+    /// Only an exact replay of the latest batch is accepted as AlreadyApplied.
+    pub fn apply_batch(&mut self, batch: &InboxBatch) -> Result<BatchCommit, StorageError> {
+        if batch.account != self.account { return Err(error("owner_mismatch", "Inbox batch belongs to another account")); }
+        validate_batch(batch)?;
+        let ids: Vec<&str> = batch.messages.iter().map(|m| m.id.as_str()).collect();
+        let ids_json = serde_json::to_string(&ids).map_err(|_| error("input_invalid", "Invalid batch receipt"))?;
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if read_progress(&tx, &self.account)?.is_some() {
+            return Err(error("mode_conflict", "Sequence inbox cannot accept batches"));
+        }
+        let (current, revision, previous, last_ids): (Option<String>, i64, Option<String>, String) = tx.query_row("SELECT checkpoint,revision,last_expected,last_ids FROM inbox_meta WHERE singleton=1 AND account=?1", [&self.account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        if current.as_deref() == Some(batch.next_checkpoint.as_str()) {
+            if previous != batch.expected_checkpoint || ids_json != last_ids {
+                return Err(error("checkpoint_conflict", "Checkpoint replay differs from the committed batch"));
+            }
+            for message in &batch.messages {
+                if !already_stored(&tx, message)? { return Err(message_conflict()); }
+            }
+            return Ok(BatchCommit { disposition: BatchDisposition::AlreadyApplied, revision: revision as u64, inserted: 0, checkpoint: batch.next_checkpoint.clone() });
+        }
+        if current != batch.expected_checkpoint { return Err(error("checkpoint_stale", "Inbox checkpoint changed; reload before applying")); }
+        if tx.query_row("SELECT count(*) FROM inbox_checkpoints WHERE cursor=?1", [&batch.next_checkpoint], |r| r.get::<_, i64>(0))? != 0 {
+            return Err(error("checkpoint_conflict", "A committed checkpoint cannot be reused"));
+        }
+        let next_revision = revision.checked_add(1).ok_or_else(|| error("storage_exhausted", "Inbox revision exhausted"))?;
+        let mut inserted = 0;
+        for message in &batch.messages {
+            if insert_message(&tx, message)? { inserted += 1; }
+        }
+        tx.execute("INSERT INTO inbox_checkpoints(cursor) VALUES(?1)", [&batch.next_checkpoint])?;
+        tx.execute("UPDATE inbox_meta SET checkpoint=?1,revision=?2,last_expected=?3,last_ids=?4 WHERE singleton=1", params![batch.next_checkpoint, next_revision, batch.expected_checkpoint, ids_json])?;
+        tx.commit()?;
+        Ok(BatchCommit { disposition: BatchDisposition::Applied, revision: next_revision as u64, inserted, checkpoint: batch.next_checkpoint.clone() })
+    }
+}
+
+fn error(code: &'static str, message: &'static str) -> StorageError { StorageError::new(code, message) }
+
+fn existing_path(path: &Path) -> Result<std::path::PathBuf, StorageError> {
+    let existing = resolve_existing_path(path)?;
+    if rollback_pending(&existing)? { return Err(recovery_required()); }
+    Ok(existing)
+}
+
+fn resolve_existing_path(path: &Path) -> Result<std::path::PathBuf, StorageError> {
+    // App data directories may be aliases. Resolve only the parent so
+    // SQLite still refuses a symlink substituted for the database.
+    let name = path.file_name().ok_or_else(|| error("input_invalid", "Invalid inbox filename"))?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    Ok(parent.canonicalize()?.join(name))
+}
+
+fn recovery_required() -> StorageError {
+    error("storage_recovery_required", "Inbox journal or WAL is present")
+}
+
+fn rollback_pending(existing: &Path) -> Result<bool, StorageError> {
+    // Even a query can trigger rollback recovery or create WAL sidecars
+    // before the owner or journal mode has been checked.
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = existing.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        match fs::symlink_metadata(&sidecar) {
+            Ok(file) if suffix == "-journal" && file.is_file() => return Ok(true),
+            Ok(_) => return Err(recovery_required()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(false)
+}
+
+fn valid_id(id: &str) -> Result<(), StorageError> {
+    if id.is_empty() || id.len() > MAX_ID_BYTES || id.chars().any(char::is_control) { return Err(error("input_invalid", "Invalid opaque inbox identifier")); }
+    Ok(())
+}
+fn empty_receipt(connection: &Connection) -> Result<bool, StorageError> {
+    Ok(connection.query_row(
+        "SELECT revision=0 AND checkpoint IS NULL AND last_expected IS NULL AND last_ids='[]'
+         AND NOT EXISTS(SELECT 1 FROM inbox_checkpoints) FROM inbox_meta WHERE singleton=1",
+        [], |r| r.get(0),
+    )?)
+}
+
+fn read_progress(connection: &Connection, account: &str) -> Result<Option<i64>, StorageError> {
+    let owner: String = connection.query_row("SELECT account FROM inbox_meta WHERE singleton=1", [], |r| r.get(0))?;
+    if owner != account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+    let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    // Require both the version marker and the exact table created by this
+    // store. Losing the table or its row must never enable batch writes.
+    let schema: Option<String> = connection.query_row(
+        "SELECT sql FROM sqlite_schema WHERE name='inbox_sequence' COLLATE NOCASE AND type IN ('table','view')",
+        [], |r| r.get(0),
+    ).optional()?;
+    match (version, schema.as_deref()) {
+        (VERSION, None) => Ok(None),
+        (SEQUENCE_VERSION, Some(SEQUENCE_SCHEMA)) if empty_receipt(connection)? => {
+            let last = connection.query_row("SELECT last_applied FROM inbox_sequence WHERE singleton=1", [], |r| r.get(0))?;
+            Ok(Some(last))
+        }
+        _ => Err(error("schema_unsupported", "Unsupported inbox database schema")),
+    }
+}
+
+fn validate_message(m: &InboxMessage) -> Result<(), StorageError> {
+    MessageRef::from(m).validate()
+}
+
+fn insert_message(connection: &Connection, message: &InboxMessage) -> Result<bool, StorageError> {
+    if already_stored(connection, message)? { return Ok(false); }
+    let inserted = connection.execute(
+        "INSERT INTO inbox_messages(id,thread_id,sender_id,body,timestamp_ms) VALUES(?1,?2,?3,?4,?5)",
+        params![message.id, message.thread_id, message.sender_id, message.body, message.timestamp_ms as i64],
+    )?;
+    if inserted != 1 { return Err(error("storage_corrupt", "Inbox message insert failed")); }
+    Ok(true)
+}
+
+fn validate_batch(batch: &InboxBatch) -> Result<(), StorageError> {
+    valid_id(&batch.account)?;
+    for cursor in batch.expected_checkpoint.iter().chain(std::iter::once(&batch.next_checkpoint)) {
+        if cursor.is_empty() || cursor.len() > MAX_CURSOR_BYTES { return Err(error("input_invalid", "Invalid opaque inbox checkpoint")); }
+    }
+    if batch.expected_checkpoint.as_deref() == Some(batch.next_checkpoint.as_str()) { return Err(error("input_invalid", "Batch must advance to a distinct opaque checkpoint")); }
+    if batch.messages.len() > MAX_BATCH_MESSAGES { return Err(error("input_invalid", "Inbox batch has too many messages")); }
+    let mut ids = HashSet::new();
+    let mut bytes = 0usize;
+    for m in &batch.messages {
+        validate_message(m)?;
+        if !ids.insert(&m.id) { return Err(error("input_invalid", "Invalid normalized inbox message")); }
+        bytes = bytes.checked_add(m.id.len() + m.thread_id.len() + m.sender_id.len() + m.body.len()).ok_or_else(|| error("input_invalid", "Inbox batch is too large"))?;
+        if bytes > MAX_BATCH_BYTES { return Err(error("input_invalid", "Inbox batch is too large")); }
+    }
+    Ok(())
+}
+// A nullable anchor OR makes SQLite walk the thread from its newest row on
+// every page. Give continuations a range on the full thread/time/ID index.
+const LATEST_HISTORY_PAGE: &str = "
+    SELECT id,thread_id,sender_id,body,timestamp_ms FROM inbox_messages
+    WHERE thread_id=?5 AND rowid<=?1
+    ORDER BY timestamp_ms DESC,id DESC LIMIT ?4";
+
+const HISTORY_PAGE: &str = "
+    SELECT id,thread_id,sender_id,body,timestamp_ms FROM inbox_messages
+    WHERE thread_id=?5 AND rowid<=?1 AND (timestamp_ms,id)<(?2,?3)
+    ORDER BY timestamp_ms DESC,id DESC LIMIT ?4";
+
+const NEWER_HISTORY_PAGE: &str = "
+    SELECT id,thread_id,sender_id,body,timestamp_ms FROM inbox_messages
+    WHERE thread_id=?5 AND rowid<=?1 AND (timestamp_ms,id)>(?2,?3)
+    ORDER BY timestamp_ms ASC,id ASC LIMIT ?4";
+
+// Walk the covering index for thread IDs, then seek backwards once per thread.
+// Checking for a newer sibling per message can rescan every timestamp tie.
+// IS lets even a malformed NULL thread ID reach row validation.
+// Apply the cursor only after selecting the visible head, or a thread could
+// reappear on later pages. Keep bodies out of the unbounded input to the sort.
+const THREADS_PAGE: &str = "
+    WITH threads AS (
+        SELECT DISTINCT thread_id FROM inbox_messages WHERE rowid<=?1
+    ), heads AS MATERIALIZED (
+        SELECT m.rowid AS rid,m.id,m.timestamp_ms FROM threads AS t
+        JOIN inbox_messages AS m ON m.rowid=(
+            SELECT n.rowid FROM inbox_messages AS n
+            WHERE n.thread_id IS t.thread_id AND n.rowid<=?1
+            ORDER BY n.timestamp_ms DESC,n.id DESC LIMIT 1
+        )
+        WHERE ?5 IS NULL AND (?2 IS NULL OR (m.timestamp_ms,m.id)<(?2,?3))
+        ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT ?4
+    )
+    SELECT m.id,m.thread_id,m.sender_id,m.body,m.timestamp_ms
+    FROM heads JOIN inbox_messages AS m ON m.rowid=heads.rid
+    ORDER BY heads.timestamp_ms DESC,heads.id DESC";
+
+const MESSAGE_BY_ID: &str = "SELECT id,thread_id,sender_id,body,timestamp_ms FROM inbox_messages WHERE id=?1";
+
+// SQLite may still materialize an entire cell and allocate query/sort buffers.
+// Borrow its UTF-8 bytes, including embedded NULs, until all fields are checked.
+#[derive(PartialEq)]
+struct MessageRef<'a> {
+    id: &'a str,
+    thread_id: &'a str,
+    sender_id: &'a str,
+    body: &'a str,
+    timestamp_ms: u64,
+}
+
+impl<'a> From<&'a InboxMessage> for MessageRef<'a> {
+    fn from(m: &'a InboxMessage) -> Self {
+        Self { id: &m.id, thread_id: &m.thread_id, sender_id: &m.sender_id, body: &m.body, timestamp_ms: m.timestamp_ms }
+    }
+}
+
+impl<'a> MessageRef<'a> {
+    fn from_row(row: &'a rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get_ref(0)?.as_str()?,
+            thread_id: row.get_ref(1)?.as_str()?,
+            sender_id: row.get_ref(2)?.as_str()?,
+            body: row.get_ref(3)?.as_str()?,
+            timestamp_ms: row.get::<_, i64>(4)? as u64,
+        })
+    }
+
+    fn validate(&self) -> Result<(), StorageError> {
+        valid_id(self.id)?;
+        valid_id(self.thread_id)?;
+        valid_id(self.sender_id)?;
+        if self.body.len() > MAX_BODY_BYTES || self.timestamp_ms > i64::MAX as u64 {
+            return Err(error("input_invalid", "Invalid normalized inbox message"));
+        }
+        Ok(())
+    }
+
+    fn checked_row(row: &'a rusqlite::Row<'_>) -> Result<Self, StorageError> {
+        let message = Self::from_row(row)?;
+        message.validate()?;
+        Ok(message)
+    }
+
+    fn into_owned(self) -> InboxMessage {
+        InboxMessage {
+            id: self.id.into(), thread_id: self.thread_id.into(), sender_id: self.sender_id.into(),
+            body: self.body.into(), timestamp_ms: self.timestamp_ms,
+        }
+    }
+}
+
+fn message_conflict() -> StorageError {
+    error("message_conflict", "An immutable inbox message ID has different content")
+}
+
+fn already_stored(connection: &Connection, message: &InboxMessage) -> Result<bool, StorageError> {
+    // Compare directly with the validated input. A damaged stored value still
+    // conflicts with the immutable message, without ever needing a Rust copy.
+    let same = connection.query_row(MESSAGE_BY_ID, [&message.id], |row| {
+        Ok(MessageRef::from_row(row)? == MessageRef::from(message))
+    }).optional()?;
+    match same {
+        None => Ok(false),
+        Some(true) => Ok(true),
+        Some(false) => Err(message_conflict()),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn thread_head_work_stays_linear_across_ties_and_late_inserts() {
+    use rusqlite::StatementStatus;
+
+    let connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(INBOX_SCHEMA).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO inbox_messages VALUES('z','other','sender','body',1);
+             WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<1024)
+             INSERT INTO inbox_messages SELECT printf('%04d',i),'thread','sender','body',1 FROM seq",
+        )
+        .unwrap();
+    // On continuation, half the tied messages were appended after the first
+    // page. Skipping them again for each visible sibling is also quadratic.
+    for (ceiling, anchor, expected) in [
+        (1025, None, vec!["z", "1024"]),
+        (513, Some("z"), vec!["0512"]),
+    ] {
+        let mut statement = connection.prepare(THREADS_PAGE).unwrap();
+        let ids = statement
+            .query_map(
+                params![ceiling, anchor.map(|_| 1), anchor, 2, None::<&str>],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(ids, expected);
+        let steps = statement.get_status(StatementStatus::VmStep);
+        // Leave ample room for the index scan and two head lookups.
+        assert!(steps > 0 && steps < 50 * 1024, "{steps} steps at {ceiling}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn history_seeks_inside_timestamp_ties_in_both_directions() {
+    use rusqlite::StatementStatus;
+
+    let connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(INBOX_SCHEMA).unwrap();
+    connection
+        .execute_batch(
+            "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<4096)
+             INSERT INTO inbox_messages SELECT printf('%04d',i),'thread','sender','body',1 FROM seq",
+        )
+        .unwrap();
+    let steps = |sql, anchor| {
+        let mut statement = connection.prepare(sql).unwrap();
+        let mut rows = statement
+            .query(params![4096, 1, anchor, 21, "thread"])
+            .unwrap();
+        for _ in 0..21 {
+            assert!(rows.next().unwrap().is_some());
+        }
+        assert!(rows.next().unwrap().is_none());
+        drop(rows);
+        assert_eq!(statement.get_status(StatementStatus::Sort), 0);
+        statement.get_status(StatementStatus::VmStep)
+    };
+    // Allow variation in SQLite's instructions per row, but catch a scan
+    // through thousands of already seen messages before a deep page.
+    for (sql, early, deep) in [
+        (HISTORY_PAGE, "4096", "0022"),
+        (NEWER_HISTORY_PAGE, "0001", "4075"),
+    ] {
+        let early = steps(sql, early);
+        let deep = steps(sql, deep);
+        assert!(
+            early > 0 && deep <= 2 * early,
+            "{sql} took {early} vs {deep} steps"
+        );
+    }
+}

@@ -1,0 +1,74 @@
+package android.view;
+
+import android.content.Context;
+import android.graphics.drawable.Drawable;
+
+public class View {
+    public static final int VISIBLE = 0;
+    public static final int INVISIBLE = 4;
+    public static final int GONE = 8;
+    public static final int IMPORTANT_FOR_AUTOFILL_NO = 2;
+    public static final int ACCESSIBILITY_LIVE_REGION_POLITE = 1;
+
+    public interface OnClickListener { void onClick(View view); }
+    public interface OnLongClickListener { boolean onLongClick(View view); }
+
+    private Object tag;
+    private CharSequence description;
+    private int visibility = VISIBLE;
+    private boolean enabled = true;
+    private boolean clickable;
+    private boolean longClickable;
+    private boolean focusable;
+    private boolean saveEnabled = true;
+    private int autofill;
+    private int top;
+    private int height = 90;
+    private OnClickListener click;
+    private OnLongClickListener longClick;
+    private ViewGroup.LayoutParams layout;
+    private Drawable background;
+    private int backgroundColor;
+
+    public View(Context context) {}
+
+    public void setTag(Object value) { tag = value; }
+    public Object getTag() { return tag; }
+    public void setLayoutParams(ViewGroup.LayoutParams value) { layout = value; }
+    public ViewGroup.LayoutParams getLayoutParams() { return layout; }
+    public void setPadding(int left, int top, int right, int bottom) {}
+    public void setBackground(Drawable value) { background = value; }
+    public Drawable getBackground() { return background; }
+    public void setBackgroundColor(int color) { backgroundColor = color; }
+    public int getBackgroundColor() { return backgroundColor; }
+    public void setAccessibilityLiveRegion(int value) {}
+    public CharSequence getAccessibilityClassName() { return "android.view.View"; }
+    public boolean hasFocus() { return false; }
+    public void clearFocus() {}
+    public boolean dispatchTouchEvent(MotionEvent event) { return false; }
+    public android.os.IBinder getWindowToken() { return null; }
+    public void setOnClickListener(OnClickListener value) { click = value; if (value != null) clickable = true; }
+    public void setOnLongClickListener(OnLongClickListener value) { longClick = value; longClickable = value != null; }
+    public void setLongClickable(boolean value) { longClickable = value; }
+    public boolean performClick() { if (!enabled || !clickable || click == null) return false; click.onClick(this); return true; }
+    public boolean performLongClick() { return enabled && longClickable && longClick != null && longClick.onLongClick(this); }
+    public void setContentDescription(CharSequence value) { description = value; }
+    public CharSequence getContentDescription() { return description; }
+    public void setVisibility(int value) { visibility = value; }
+    public int getVisibility() { return visibility; }
+    public void setEnabled(boolean value) { enabled = value; }
+    public boolean isEnabled() { return enabled; }
+    public void setClickable(boolean value) { clickable = value; }
+    public boolean isClickable() { return clickable; }
+    public void setFocusable(boolean value) { focusable = value; }
+    public boolean isFocusable() { return focusable; }
+    public int getTop() { return top; }
+    public void setTop(int value) { top = value; }
+    public int getHeight() { return height; }
+    public int getBottom() { return top + height; }
+    public void setMeasuredHeightForTest(int value) { height = value; }
+    public void setSaveEnabled(boolean value) { saveEnabled = value; }
+    public boolean isSaveEnabled() { return saveEnabled; }
+    public void setImportantForAutofill(int value) { autofill = value; }
+    public int getImportantForAutofill() { return autofill; }
+}

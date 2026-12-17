@@ -1,0 +1,73 @@
+package android.widget;
+
+import android.content.Context;
+import android.graphics.drawable.Drawable;
+import android.view.View;
+import android.view.ViewGroup;
+
+/** Model first-child positioning and a pending bounds change, without measuring actual rows. */
+public class ListView extends ViewGroup {
+    private BaseAdapter adapter;
+    private int firstVisiblePosition;
+    private final View syntheticFirstChild;
+    private View secondVisibleForTest;
+    public void showNextRowForTest(View row) { secondVisibleForTest = row; }
+    private int height;
+    private int previousPosition, previousTop;
+    private boolean bottom;
+    private boolean focused = true;
+    private Runnable posted;
+    public boolean post(Runnable r) { posted = r; return true; }
+    public void runPosted() { Runnable r = posted; posted = null; if (r != null) r.run(); }
+    public boolean isShown() { return true; }
+    public boolean hasWindowFocus() { return focused; }
+    public void onWindowFocusChanged(boolean value) { focused = value; }
+    protected void onScrollChanged(int x, int y, int oldX, int oldY) {}
+
+    public ListView(Context context) {
+        super(context);
+        syntheticFirstChild = new View(context);
+    }
+    public void setDivider(Drawable divider) {}
+    public void setItemsCanFocus(boolean value) {}
+    public void setStackFromBottom(boolean value) { bottom = value; }
+    public boolean isStackFromBottom() { return bottom; }
+    public void setAdapter(BaseAdapter value) { adapter = value; }
+    public BaseAdapter getAdapter() { return adapter; }
+    public int getCount() { return adapter == null ? 0 : adapter.getCount(); }
+    @Override public View getChildAt(int position) {
+        if (position == 1 && getChildCount() > 1) return secondVisibleForTest;
+        return position == 0 && getChildCount() > 0 ? syntheticFirstChild : null;
+    }
+    @Override public int getChildCount() {
+        if (getCount() == 0) return 0;
+        return secondVisibleForTest != null && firstVisiblePosition + 1 < getCount() ? 2 : 1;
+    }
+    public void setSelectionFromTop(int position, int y) {
+        firstVisiblePosition = position;
+        syntheticFirstChild.setTop(getListPaddingTop() + y);
+    }
+    public void layout(int l, int t, int r, int b) {
+        // A resize can sync to the old first child before ListView lays out the new pane.
+        if (height != 0 && height != b - t && getChildCount() > 0) {
+            firstVisiblePosition = previousPosition;
+            syntheticFirstChild.setTop(previousTop);
+        }
+        int old = height;
+        height = b - t;
+        if (old != height) onSizeChanged(r - l, height, r - l, old);
+        layoutChildren();
+        previousPosition = firstVisiblePosition;
+        previousTop = syntheticFirstChild.getTop();
+    }
+    protected void layoutChildren() {}
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {}
+    public void requestLayout() {}
+    public int getFirstVisiblePosition() { return firstVisiblePosition; }
+    public int getLastVisiblePosition() { return firstVisiblePosition + getChildCount() - 1; }
+    @Override public int getHeight() { return height; }
+    public int getListPaddingBottom() { return 4; }
+    public int getPaddingTop() { return 0; }
+    // AbsListView adds the selector's inset when positioning the first child.
+    public int getListPaddingTop() { return height == 0 ? 0 : 4; }
+}

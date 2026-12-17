@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Build a separate, permission-free Inbox test APK from one local production build.
+
+From the repository root, with the production build tools and debug key present,
+run this command with a fresh output directory outside the production tree.
+
+    python3 apps/android-native/tests/build_inbox_demo.py --production artifacts/native-android-b19 --output artifacts/native-android-b20/checks/delivery/component/demo
+
+The result is OUTPUT/inbox-demo.apk. Choose Chats → Open local inbox and enter
+demo. The first thread is Riverside Night Market. On builds with message search,
+coffee returns 50 + 8 messages and lantern opens a history of 50 + 11 messages.
+Add --packets for the separate Packet test package. It starts empty. Use Apply
+partial packet, Retry full packet and Replay packet in order. Open Chats → Open
+local inbox → 7 → Open at any time to inspect the result. Search for lighthouse
+or picnic. Each launcher preserves its own inbox across restarts and updates.
+Use --updates for a separate Update test. Apply the same packet while reading
+the production inbox. The controls are compiled into the test launcher only.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[3]
+TESTS = ROOT / "apps/android-native/tests"
+JAVA = "org.messengpui.nativeapp"
+ART = "assets/registration-illustration.png"
+ABIS = ("arm64-v8a", "x86_64")
+
+
+def demo_manifest(package, label, launcher):
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{package}">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+    <application android:label="{label}" android:theme="@style/AppTheme"
+        android:allowBackup="false" android:debuggable="false" android:supportsRtl="true">
+        <activity android:name="{JAVA}.MainActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateAlwaysHidden"/>
+        <activity android:name="{JAVA}.{launcher}" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+"""
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def run(*args):
+    return subprocess.run(args, cwd=ROOT, check=True, text=True, stdout=subprocess.PIPE).stdout
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def check_offsets(apk, archive):
+    # ZIP data starts after the *local* filename and extra fields. Signing can
+    # change these offsets, so inspect the final file as well as using zipalign.
+    with apk.open("rb") as stream:
+        for abi in ABIS:
+            entry = archive.getinfo(f"lib/{abi}/libmessenger_android.so")
+            stream.seek(entry.header_offset)
+            magic, name, extra = struct.unpack("<4s22xHH", stream.read(30))
+            offset = stream.tell() + name + extra
+            require(magic == b"PK\x03\x04" and entry.compress_type == zipfile.ZIP_STORED
+                    and offset % 16384 == 0, f"Bad native alignment for {abi}")
+            print(f"{abi} signed library offset {offset}")
+
+
+def build(production, work, packets=False, updates=False):
+    if updates:
+        package, label = "org.messengpui.updatedemo", "Update test"
+        launcher, fixture = "UpdateDemoActivity", "inbox_packet_fixture"
+    elif packets:
+        package, label = "org.messengpui.packetdemo", "Packet test"
+        launcher, fixture = "PacketDemoActivity", "inbox_packet_fixture"
+    else:
+        package, label = "org.messengpui.inboxdemo", "Inbox test"
+        launcher, fixture = "InboxDemoActivity", "inbox_demo_fixture"
+
+    sdk = Path(os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
+               or Path.home() / "Android/Sdk").resolve()
+    platform = sdk / "platforms/android-35/android.jar"
+    tools = sdk / "build-tools/35.0.0"
+    aapt, d8, align, signer = (tools / tool for tool in ("aapt2", "d8", "zipalign", "apksigner"))
+    key = ROOT / ".cache/native-android/debug.keystore"
+    require(key.is_file(), "Run the local production build first to create the debug key")
+
+    def source(name):
+        path = production / name
+        require(path.resolve() == path and path.is_file(), f"Missing or linked input {path}")
+        return path
+
+    def inputs(directory, pattern):
+        files = sorted(source(path) for path in (production / directory).rglob(pattern))
+        require(files, f"Missing production inputs in {directory}")
+        return files
+
+    metadata = json.loads(source("manifest.json").read_text())
+    original = source("messenger-native.apk")
+    require(metadata["package"] == JAVA and sha(original.read_bytes()) == metadata["apk"]["sha256"],
+            "Production APK does not match the build manifest")
+    run(signer, "verify", original)
+    classes = inputs("build/classes", "*.class")
+    resources = inputs("build/resources", "*.flat")
+    # Reproduce the inputs without the launcher first. This catches stale or
+    # mixed intermediate files even if the supplied production APK is intact.
+    dex_args = [d8, "--lib", platform, "--min-api", "26", "--output"]
+    prod_dex = work / "production-dex"
+    prod_dex.mkdir()
+    run(*dex_args, prod_dex, *classes)
+    prod_res = work / "production-resources.apk"
+    run(aapt, "link", "-I", platform, "--manifest", TESTS.parent / "AndroidManifest.xml",
+        "--min-sdk-version", "26", "--target-sdk-version", "35", "--version-code", "1",
+        "--version-name", "0.1-native", "-o", prod_res, *resources)
+    with zipfile.ZipFile(original) as apk, zipfile.ZipFile(prod_res) as linked:
+        require(sorted(p.name for p in prod_dex.glob("*.dex")) == ["classes.dex"]
+                and (prod_dex / "classes.dex").read_bytes() == apk.read("classes.dex"),
+                "Production classes differ from the APK")
+        require(all(linked.read(name) == apk.read(name) for name in linked.namelist()),
+                "Production resources differ from the APK")
+        payload = {ART: apk.read(ART)}
+        for abi in ABIS:
+            name = f"lib/{abi}/libmessenger_android.so"
+            data = source(name).read_bytes()
+            require(sha(data) == metadata["libraries"][abi]["sha256"] and data == apk.read(name),
+                    f"Production library mismatch for {abi}")
+            payload[name] = data
+
+    db = work / "inbox.sqlite"
+    print(run("cargo", "run", "--locked", "--offline", "-p", "messenger-android",
+              "--example", fixture, "--target-dir", work / "cargo", "--", db), end="")
+    payload["assets/inbox.sqlite"] = db.read_bytes()
+    manifest = work / "AndroidManifest.xml"
+    manifest.write_text(demo_manifest(package, label, launcher), encoding="utf-8")
+    unsigned = work / "unsigned.apk"
+    run(aapt, "link", "-I", platform, "--manifest", manifest, "--version-code", "1",
+        "--version-name", "0.1-inbox-demo", "-o", unsigned, *resources)
+    launcher_classes = work / "classes"
+    launcher_classes.mkdir()
+    source_dir = TESTS / "inbox-device"
+    sources = [source_dir / "InboxSeed.java", source_dir / f"{launcher}.java"]
+    if packets or updates:
+        sources.append(source_dir / "PacketDemo.java")
+    run("javac", "-encoding", "UTF-8", "--release", "8", "-classpath",
+        os.pathsep.join(map(str, [platform, production / "build/classes"])),
+        "-d", launcher_classes, *sources)
+    dex = work / "dex"
+    dex.mkdir()
+    run(*dex_args, dex, *classes, *sorted(launcher_classes.rglob("*.class")))
+    payload.update({path.name: path.read_bytes() for path in sorted(dex.glob("*.dex"))})
+    with zipfile.ZipFile(unsigned, "a") as archive:
+        linked = {name: archive.read(name) for name in archive.namelist()}
+        for name, data in payload.items():
+            archive.writestr(zipfile.ZipInfo(name), data, compress_type=zipfile.ZIP_STORED)
+    aligned = work / "aligned.apk"
+    signed = work / "inbox-demo.apk"
+    run(align, "-P", "16", "4", unsigned, aligned)
+    run(signer, "sign", "--ks", key, "--ks-key-alias", "androiddebugkey", "--ks-pass",
+        "pass:android", "--key-pass", "pass:android", "--v1-signing-enabled", "false",
+        "--v4-signing-enabled", "false", "--lib-page-alignment", "16384", "--out", signed, aligned)
+    signatures = run(signer, "verify", "--verbose", signed)
+    print(signatures, end="")
+    for version in (2, 3):
+        require(f"Verified using v{version} scheme (APK Signature Scheme v{version}): true" in signatures,
+                f"Missing APK signature v{version}")
+    run(align, "-c", "-P", "16", "4", signed)
+    with zipfile.ZipFile(signed) as archive:
+        expected = {**linked, **payload}
+        require(sorted(archive.namelist()) == sorted(expected) and archive.testzip() is None
+                and all(archive.read(k) == v for k, v in expected.items()), "Signed payload mismatch")
+        check_offsets(signed, archive)
+    require(run(aapt, "dump", "permissions", signed).strip() == f"package: {package}",
+            "Unexpected package or permissions")
+    badges = run(aapt, "dump", "badging", signed).splitlines()
+    require(f"application-label:'{label}'" in badges and "application-debuggable" not in badges
+            and any(line.startswith(f"launchable-activity: name='{JAVA}.{launcher}'")
+                    for line in badges), "Unexpected app identity or launcher")
+    return signed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--production", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--packets", action="store_true", help="Build the offline packet test launcher")
+    mode.add_argument("--updates", action="store_true", help="Apply packets to an open inbox")
+    args = parser.parse_args()
+    production = args.production.resolve(strict=True)
+    output = args.output.resolve()
+    require(not output.is_relative_to(production) and not production.is_relative_to(output),
+            "Output and production paths must be disjoint")
+    require(not os.path.lexists(args.output), "Refusing to overwrite an existing output path")
+    output.mkdir(parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory(dir=output) as temporary:
+        os.environ.update(CARGO_NET_OFFLINE="true", RUSTUP_NO_UPDATE_CHECK="1", CARGO_BUILD_JOBS="2",
+                          TMPDIR=temporary)
+        signed = build(production, Path(temporary), args.packets, args.updates)
+        result = output / signed.name
+        os.link(signed, result)
+        print(f"{result}  SHA-256 {sha(result.read_bytes())}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(f"{error.cmd[0]} exited with status {error.returncode}") from None

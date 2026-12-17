@@ -1,0 +1,5 @@
+# Preserve upstream license bytes and their recorded hashes, including CRLF.
+evidence/mobile-backend/proof/assets/OFL.txt -whitespace
+crates/messenger-gpui/licenses/IBM-PLEX-OFL.txt -whitespace
+# Raw logcat preserves its original trailing spaces for evidence hash validation.
+evidence/native-android/t13/rework1/benchmark-log.txt -whitespace

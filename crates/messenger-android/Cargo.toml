@@ -1,0 +1,29 @@
+[package]
+name = "messenger-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.89"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+messenger-protocol = { path = "../messenger-protocol" }
+messenger-core = { path = "../messenger-core", features = ["sqlite"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+zeroize = "=1.9.2"
+
+[dev-dependencies]
+flate2 = "1.1"
+
+# Optional host JNI exposes the same boundary to the real Java/JVM regression harness.
+[features]
+host-jni = ["dep:jni"]
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+jni = { version = "0.21.1", default-features = false, optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21.1", default-features = false }

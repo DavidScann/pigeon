@@ -1,0 +1,87 @@
+package android.widget;
+
+import android.content.Context;
+import android.text.Editable;
+import android.text.TextWatcher;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.List;
+
+public class EditText extends TextView {
+    private final List<TextWatcher> watchers = new ArrayList<TextWatcher>();
+    private CharSequence hint = "";
+    private boolean singleLine;
+    private int selection, end;
+    private Runnable delayed;
+    private int imeOptions;
+    private OnEditorActionListener listener;
+
+    public interface OnEditorActionListener {
+        boolean onEditorAction(TextView view, int action, android.view.KeyEvent event);
+    }
+
+    public void setInputType(int type) {}
+    public void setHintTextColor(int color) {}
+    public void setImeOptions(int value) { imeOptions = value; }
+    public int getImeOptions() { return imeOptions; }
+    public void setOnEditorActionListener(OnEditorActionListener listener) { this.listener = listener; }
+    public boolean performEditorAction(int action) { return listener.onEditorAction(this, action, null); }
+
+    public EditText(Context context) { super(context); }
+    public void setHint(CharSequence value) { hint = value == null ? "" : value; }
+    public CharSequence getHint() { return hint; }
+    public void setSingleLine(boolean value) { singleLine = value; }
+    public boolean isSingleLine() { return singleLine; }
+    public void setSelection(int value) { setSelection(value, value); }
+    public void setSelection(int value, int to) {
+        if (Math.min(value, to) < 0 || Math.max(value, to) > getText().length()) throw new IndexOutOfBoundsException();
+        selection = value;
+        end = to;
+    }
+    public int getSelectionStart() { return selection; }
+    public int getSelectionEnd() { return end; }
+    public boolean postDelayed(Runnable task, long delay) {
+        if (delayed != null || delay <= 0) throw new AssertionError("duplicate save or missing delay");
+        delayed = task;
+        return true;
+    }
+    public boolean removeCallbacks(Runnable task) {
+        if (task == delayed) delayed = null;
+        return true;
+    }
+    public boolean runDelayed() {
+        Runnable task = delayed;
+        delayed = null;
+        if (task != null) task.run();
+        return task != null;
+    }
+    public void addTextChangedListener(TextWatcher watcher) { if (watcher != null) watchers.add(watcher); }
+    @Override public void setText(CharSequence value) {
+        CharSequence before = getText();
+        String next = value == null ? "" : value.toString();
+        List<TextWatcher> listeners = new ArrayList<>(watchers);
+        for (TextWatcher watcher : listeners) {
+            watcher.beforeTextChanged(before, 0, before.length(), next.length());
+        }
+        super.setText(next);
+        selection = end = 0;
+        Editable editable = getText();
+        for (TextWatcher watcher : listeners) {
+            watcher.onTextChanged(editable, 0, before.length(), next.length());
+        }
+        for (TextWatcher watcher : listeners) watcher.afterTextChanged(editable);
+    }
+
+    @Override public Editable getText() {
+        // Use the SDK interface, but model only the read-only text used by the inbox.
+        String text = super.getText().toString();
+        return (Editable) Proxy.newProxyInstance(Editable.class.getClassLoader(),
+                new Class<?>[] { Editable.class }, (proxy, method, args) -> {
+                    if (method.getDeclaringClass() == CharSequence.class
+                            || method.getDeclaringClass() == Object.class) {
+                        return method.invoke(text, args);
+                    }
+                    throw new UnsupportedOperationException(method.getName());
+                });
+    }
+}

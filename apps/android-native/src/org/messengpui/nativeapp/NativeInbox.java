@@ -1,0 +1,365 @@
+package org.messengpui.nativeapp;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
+import java.util.WeakHashMap;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
+
+/**
+ * Bounded asynchronous reader for the account-scoped local inbox database.
+ * It is deliberately separate from {@link NativeDatabase}, which owns the
+ * numeric sample-chat store and its writable session handles.
+ */
+final class NativeInbox {
+    private static final int MAX_PATH_CHARS = 4096;
+    private static final int MAX_IDENTIFIER_CHARS = 512;
+    // Native code also checks the encoded byte length before opening the store.
+    private static final int MAX_QUERY_CHARS = 512;
+    private static final int MAX_CURSOR_CHARS = 4096;
+    private static final int MAX_PAGE_SIZE = 100;
+
+    static {
+        System.loadLibrary("messenger_android");
+    }
+
+    // Serialize the application's SQLite calls on workers only. A read overlapping a
+    // packet's rollback journal can be refused even when both are otherwise valid.
+    // Fair ordering lets a queued writer make progress during sustained paging.
+    static final ReentrantLock DATABASE = new ReentrantLock(true);
+
+    private static final ThreadPoolExecutor IO = new ThreadPoolExecutor(
+            1,
+            1,
+            15L,
+            TimeUnit.SECONDS,
+            new ArrayBlockingQueue<Runnable>(16),
+            new ThreadFactory() {
+                @Override
+                public Thread newThread(Runnable task) {
+                    Thread worker = new Thread(task, "messenger-inbox-reader");
+                    worker.setDaemon(true);
+                    return worker;
+                }
+            },
+            new ThreadPoolExecutor.AbortPolicy());
+
+    static {
+        // JNI read optimizations may hold worker-local resources between requests.
+        // Retire the last idle worker so those resources are released promptly.
+        IO.allowCoreThreadTimeOut(true);
+    }
+
+    private NativeInbox() {}
+
+    /** Process-local insert signals. A saved pane can keep its clock alive across recreation
+     * without retaining an Activity. Subscribers keep their own Runnable alive until removal.
+     * Only a writer with the same explicit file and owner can advance the clock. */
+    static final class Changes {
+        private static final WeakHashMap<Changes, Boolean> stores = new WeakHashMap<>();
+        private final WeakHashMap<Runnable, Boolean> listeners = new WeakHashMap<>();
+        private final String path, account;
+        private volatile long revision;
+
+        private Changes(String path, String account) {
+            this.path = path;
+            this.account = account;
+        }
+
+        private static Changes findLocked(String path, String account) {
+            for (Changes signal : stores.keySet()) {
+                if (Objects.equals(path, signal.path) && Objects.equals(account, signal.account)) {
+                    return signal;
+                }
+            }
+            return null;
+        }
+
+        static Changes observe(String path, String account, Runnable listener) {
+            synchronized (stores) {
+                Changes signal = findLocked(path, account);
+                if (signal == null) {
+                    signal = new Changes(path, account);
+                    stores.put(signal, Boolean.TRUE);
+                }
+                signal.listeners.put(listener, Boolean.TRUE);
+                return signal;
+            }
+        }
+
+        long revision() { return revision; }
+
+        void remove(Runnable listener) {
+            synchronized (stores) {
+                listeners.remove(listener);
+            }
+        }
+
+        static void publish(String path, String account) {
+            List<Runnable> pending;
+            synchronized (stores) {
+                Changes signal = findLocked(path, account);
+                if (signal == null) return;
+                signal.revision++;
+                pending = new ArrayList<>(signal.listeners.keySet());
+            }
+            // Never hold the registry lock across UI dispatch. One closing subscriber cannot
+            // change a committed write's outcome or prevent delivery to another subscriber.
+            for (Runnable listener : pending) {
+                try {
+                    listener.run();
+                } catch (RuntimeException | LinkageError ignored) {
+                    // Leave the revision advanced for the next observer of this state.
+                }
+            }
+        }
+    }
+
+    enum Error {
+        NONE,
+        INVALID_REQUEST,
+        READ_FAILED,
+        BUSY
+    }
+
+    /** Bounded local text attached only to a conversation head, never its received body. */
+    static final class Preview {
+        final long revision;
+        final boolean draft;
+        final int pendingCount;
+        final String excerpt;
+
+        Preview(long revision, boolean draft, int pendingCount, String excerpt) {
+            this.revision = revision;
+            this.draft = draft;
+            this.pendingCount = pendingCount;
+            this.excerpt = excerpt;
+        }
+    }
+
+    /** Independent local choices. Revision zero means no choice has been made. */
+    static final class Activity {
+        static final int UNKNOWN = 0, READ = 1, UNREAD = 2;
+        static final Activity EMPTY = new Activity(0, 0, 0, UNKNOWN);
+        final long reactionRevision, readRevision;
+        final int reaction, read;
+
+        Activity(long reactionRevision, int reaction, long readRevision, int read) {
+            this.reactionRevision = reactionRevision;
+            this.reaction = reaction;
+            this.readRevision = readRevision;
+            this.read = read;
+        }
+    }
+
+    /** Immutable projection of one locally stored message. */
+    static final class Message {
+        final String id;
+        final String threadId;
+        final String senderId;
+        final String body;
+        final long timestampMs;
+        final Preview preview;
+        final Activity activity;
+
+        Message(String id, String threadId, String senderId, String body, long timestampMs) {
+            this(id, threadId, senderId, body, timestampMs, null);
+        }
+
+        Message(String id, String threadId, String senderId, String body, long timestampMs, Preview preview) {
+            this(id, threadId, senderId, body, timestampMs, preview, Activity.EMPTY);
+        }
+
+        Message(String id, String threadId, String senderId, String body, long timestampMs, Preview preview,
+                Activity activity) {
+            this.id = id;
+            this.threadId = threadId;
+            this.senderId = senderId;
+            this.body = body;
+            this.timestampMs = timestampMs;
+            this.preview = preview;
+            this.activity = activity == null ? Activity.EMPTY : activity;
+        }
+    }
+
+    /** Immutable newest-first page. Both directional cursors are opaque. */
+    static final class Page {
+        final List<Message> messages;
+        final String nextCursor;
+        final String newerCursor;
+        final Error error;
+
+        Page(Message[] messages, String nextCursor, int errorCode) {
+            this(messages, nextCursor, null, errorCode);
+        }
+
+        Page(Message[] messages, String nextCursor, String newerCursor, int errorCode) {
+            this.messages = messages == null || messages.length == 0 ? Collections.emptyList()
+                    : Collections.unmodifiableList(Arrays.asList(messages.clone()));
+            this.nextCursor = nextCursor;
+            this.newerCursor = newerCursor;
+            this.error = errorFor(errorCode);
+        }
+
+        boolean isSuccess() {
+            return error == Error.NONE;
+        }
+
+        private static Error errorFor(int errorCode) {
+            switch (errorCode) {
+                case 0:
+                    return Error.NONE;
+                case 1:
+                    return Error.INVALID_REQUEST;
+                case 3:
+                    return Error.BUSY;
+                case 2:
+                default:
+                    return Error.READ_FAILED;
+            }
+        }
+
+        static Page failure(Error error) {
+            int code = error == Error.INVALID_REQUEST ? 1 : error == Error.BUSY ? 3 : 2;
+            return new Page(new Message[0], null, code);
+        }
+    }
+
+    /** Read latest message heads on the dedicated database worker. */
+    static Future<Page> readThreads(String path, String account, String cursor, int limit) {
+        if (!validCommon(path, account, cursor, limit)) {
+            return completed(Page.failure(Error.INVALID_REQUEST));
+        }
+        return submit(() -> readThreadsNative(path, account, cursor, limit));
+    }
+
+    /** Read one conversation on the dedicated database worker. */
+    static Future<Page> readHistory(
+            String path, String account, String threadId, String cursor, int limit) {
+        if (!validCommon(path, account, cursor, limit) || !validIdentifier(threadId)) {
+            return completed(Page.failure(Error.INVALID_REQUEST));
+        }
+        return submit(() -> readHistoryNative(path, account, threadId, cursor, limit));
+    }
+
+    /** Search stored message bodies. Each continuation requires the exact original query. */
+    static Future<Page> searchMessages(
+            String path, String account, String query, String cursor, int limit) {
+        if (!validCommon(path, account, cursor, limit)
+                || query == null || query.isEmpty() || query.length() > MAX_QUERY_CHARS) {
+            return completed(Page.failure(Error.INVALID_REQUEST));
+        }
+        return submit(() -> searchMessagesNative(path, account, query, cursor, limit));
+    }
+
+    /** Search one exact conversation without needing to load its history pages. */
+    static Future<Page> searchThread(String path, String account, String threadId,
+            String query, String cursor, int limit) {
+        if (!validCommon(path, account, cursor, limit) || !validIdentifier(threadId)
+                || query == null || query.isEmpty() || query.length() > MAX_QUERY_CHARS) {
+            return completed(Page.failure(Error.INVALID_REQUEST));
+        }
+        return submit(() -> searchThreadNative(path, account, threadId, query, cursor, limit));
+    }
+
+    /** Start at this exact message. nextCursor reads older rows and newerCursor reads newer rows. */
+    static Future<Page> readFromMessage(
+            String path, String account, String threadId, String messageId, int limit) {
+        if (!validCommon(path, account, null, limit)
+                || !validIdentifier(threadId) || !validIdentifier(messageId)) {
+            return completed(Page.failure(Error.INVALID_REQUEST));
+        }
+        return submit(() -> readFromMessageNative(path, account, threadId, messageId, limit));
+    }
+
+    /** Read the adjacent newer page. Prepend these rows in their returned order. */
+    static Future<Page> readNewerHistory(
+            String path, String account, String threadId, String cursor, int limit) {
+        if (cursor == null || cursor.isEmpty() || !validCommon(path, account, cursor, limit)
+                || !validIdentifier(threadId)) {
+            return completed(Page.failure(Error.INVALID_REQUEST));
+        }
+        return submit(() -> readNewerHistoryNative(path, account, threadId, cursor, limit));
+    }
+
+    private static boolean validIdentifier(String value) {
+        return value != null && !value.isEmpty() && value.length() <= MAX_IDENTIFIER_CHARS;
+    }
+
+    private static boolean validCommon(String path, String account, String cursor, int limit) {
+        return path != null
+                && path.length() > 0
+                && path.length() <= MAX_PATH_CHARS
+                && validIdentifier(account)
+                && (cursor == null || cursor.length() <= MAX_CURSOR_CHARS)
+                && limit >= 1
+                && limit <= MAX_PAGE_SIZE;
+    }
+
+    // Run only on IO. Return before invoking callbacks so they never hold the lock.
+    static <T> T locked(Callable<T> work, T failed, T busy) {
+        try {
+            DATABASE.lockInterruptibly();
+            try {
+                T result = work.call();
+                return result == null ? failed : result;
+            } finally {
+                DATABASE.unlock();
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return busy;
+        } catch (Throwable ignored) {
+            // JNI/storage details can contain local identifiers or paths.
+            return failed;
+        }
+    }
+
+    static void execute(Runnable operation) { IO.execute(operation); }
+
+    private static final Page FAILED_PAGE = Page.failure(Error.READ_FAILED);
+    private static final Page BUSY_PAGE = Page.failure(Error.BUSY);
+
+    private static Future<Page> submit(Callable<Page> work) {
+        FutureTask<Page> task = new FutureTask<>(() -> locked(work, FAILED_PAGE, BUSY_PAGE));
+        try {
+            execute(task);
+            return task;
+        } catch (RejectedExecutionException ignored) {
+            return completed(BUSY_PAGE);
+        }
+    }
+
+    private static Future<Page> completed(Page page) {
+        FutureTask<Page> task = new FutureTask<Page>(() -> page);
+        task.run();
+        return task;
+    }
+
+    private static native Page readThreadsNative(String path, String account, String cursor, int limit);
+
+    private static native Page readHistoryNative(
+            String path, String account, String threadId, String cursor, int limit);
+
+    private static native Page searchMessagesNative(
+            String path, String account, String query, String cursor, int limit);
+
+    private static native Page searchThreadNative(
+            String path, String account, String threadId, String query, String cursor, int limit);
+
+    private static native Page readFromMessageNative(
+            String path, String account, String threadId, String messageId, int limit);
+
+    private static native Page readNewerHistoryNative(
+            String path, String account, String threadId, String cursor, int limit);
+}

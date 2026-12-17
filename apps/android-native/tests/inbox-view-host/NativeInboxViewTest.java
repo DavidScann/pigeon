@@ -1,0 +1,1915 @@
+package org.messengpui.nativeapp;
+
+import android.content.Context;
+import android.text.TextUtils;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+import java.util.ArrayDeque;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
+import java.util.concurrent.Executor;
+import java.util.function.Consumer;
+import org.messengpui.nativeapp.NativeInboxCompose.Command;
+import org.messengpui.nativeapp.NativeInboxCompose.Pending;
+import org.messengpui.nativeapp.NativeInboxCompose.Snapshot;
+
+/** Drive the production view, adapter and controller with separate worker and UI queues. */
+public final class NativeInboxViewTest {
+    private static final String THREADS = " threads/続き\n ";
+    private static final String HISTORY = " history:\u0000🧵 ";
+    private static final String NEWER = " next reply:\u0000🪁 ";
+    private static final String RESULTS = " results:/\u0000🌙\n";
+    private static final String QUERY = "  Zoë 🙂  ";
+    private static final NativeInbox.Message FIRST = new NativeInbox.Message(
+            "mid:one", "thread/01", "sender:1", "Zoë 🙂", 11);
+    private static final NativeInbox.Message SECOND = new NativeInbox.Message(
+            "mid:two", " thread:二/02 ", " sender:🙂 ", "  ZOË 🙂\ne\u0301\nthree\nfour  ", 10);
+    private static final NativeInbox.Message OLDER = new NativeInbox.Message(
+            "mid:old", SECOND.threadId, "sender:1", "  earlier text\n", 9);
+    private static final NativeInbox.Message OLDEST = new NativeInbox.Message(
+            "mid:oldest", SECOND.threadId, "sender:2", "oldest", 1);
+    private static final NativeInbox.Message REPLY = new NativeInbox.Message(
+            "mid:reply", SECOND.threadId, "one", "I got it", 11);
+    private static final NativeInbox.Message HEAD = new NativeInbox.Message(
+            "mid:latest", SECOND.threadId, "two", "See you there", 12);
+    private static final NativeInbox.Page CENTER = new NativeInbox.Page(
+            new NativeInbox.Message[]{SECOND, OLDER}, HISTORY, NEWER, 0);
+    private static final NativeInbox.Page ABOVE = new NativeInbox.Page(
+            new NativeInbox.Message[]{REPLY}, null, "one more", 0);
+    private static int assertions;
+
+    private static void check(boolean condition, String message) {
+        assertions++;
+        if (!condition) throw new AssertionError(message);
+    }
+
+    private static NativeInbox.Page page(String next, NativeInbox.Message... messages) {
+        return new NativeInbox.Page(messages, next, 0);
+    }
+
+    private static void action(TextView control, boolean available) {
+        check(control.getVisibility() == (available ? View.VISIBLE : View.GONE)
+                && control.isEnabled() == available, control.getText() + " availability");
+    }
+
+    private static final class Inbox implements NativeInboxController.Reader, AutoCloseable {
+        final LinearLayout composition, options;
+        NativeInboxActivity.Store activity;
+        private final DraftStore store;
+        final ArrayDeque<Runnable> worker = new ArrayDeque<>();
+        final ArrayDeque<Runnable> ui = new ArrayDeque<>();
+        final NativeInboxController controller = new NativeInboxController(
+                "/fixture/inbox.sqlite", "local-owner", this, worker::add, ui::add, 2, null);
+        final NativeInboxView view;
+        final TextView back, messages, latest, find, submit, title, banner, status, retry, newer, match, more;
+        final EditText search;
+        final ListView rows;
+        final NativeInboxAdapter adapter;
+        int exits;
+        private NativeInbox.Page reply;
+        private String requestedThread, requestedCursor;
+        private String requestedQuery, requestedMessage;
+        private int reads, newerReads;
+
+        Inbox() { this(null); }
+
+        Inbox(NativeInboxController.SavedState saved) {
+            this(saved, null);
+        }
+
+        Inbox(NativeInboxController.SavedState saved, DraftStore store) {
+            this(saved, store, true);
+        }
+
+        Inbox(NativeInboxController.SavedState saved, DraftStore store, boolean firstLayout) {
+            this.store = store;
+            Context context = new Context();
+            LinearLayout root = new LinearLayout(context);
+            if (saved == null) controller.start();
+            else check(controller.restoreState(saved), "restore before attaching the new view");
+            view = new NativeInboxView(context, root, controller, 1f, this::exit);
+            // Keep knowledge of the view hierarchy here, without adding production test hooks.
+            LinearLayout header = (LinearLayout) root.getChildAt(0);
+            back = (TextView) header.getChildAt(0);
+            messages = (TextView) header.getChildAt(2);
+            latest = (TextView) header.getChildAt(3);
+            find = (TextView) header.getChildAt(4);
+            banner = (TextView) root.getChildAt(1);
+            title = (TextView) header.getChildAt(1);
+            LinearLayout editor = (LinearLayout) root.getChildAt(2);
+            search = (EditText) editor.getChildAt(0);
+            submit = (TextView) editor.getChildAt(1);
+            status = (TextView) root.getChildAt(3);
+            retry = (TextView) root.getChildAt(4);
+            rows = (ListView) root.getChildAt(5);
+            adapter = (NativeInboxAdapter) rows.getAdapter();
+            LinearLayout footer = (LinearLayout) root.getChildAt(6);
+            more = (TextView) footer.getChildAt(0);
+            match = (TextView) footer.getChildAt(1);
+            newer = (TextView) footer.getChildAt(2);
+            composition = (LinearLayout) root.getChildAt(7);
+            options = (LinearLayout) root.getChildAt(8);
+            if (firstLayout) drain();
+        }
+
+        @Override public NativeInboxCompose.Store compose(String path, String account, String thread,
+                Executor executor) {
+            if (store == null) return null;
+            check("/fixture/inbox.sqlite".equals(path) && "local-owner".equals(account)
+                    && SECOND.threadId.equals(thread), "bound to exact conversation");
+            return store;
+        }
+
+        @Override public NativeInboxActivity.Store activity(String path, String account, Executor ui) {
+            return activity;
+        }
+
+        TextView reaction(int code) {
+            return (TextView) ((LinearLayout) options.getChildAt(1)).getChildAt(code - 1);
+        }
+
+        LinearLayout quote() { return (LinearLayout) composition.getChildAt(2); }
+        TextView reply() { return (TextView) ((LinearLayout) options.getChildAt(0)).getChildAt(1); }
+        EditText input() { return (EditText) ((LinearLayout) composition.getChildAt(3)).getChildAt(0); }
+        TextView queue() { return (TextView) ((LinearLayout) composition.getChildAt(3)).getChildAt(1); }
+        TextView choice(int i) { return (TextView) ((LinearLayout) composition.getChildAt(1)).getChildAt(i); }
+        TextView composeNotice() { return (TextView) composition.getChildAt(0); }
+        TextView remove(LinearLayout row) { return (TextView) ((LinearLayout) row.getChildAt(2)).getChildAt(1); }
+
+        void openComposer() {
+            complete(null, null, page(null, SECOND, FIRST));
+            row(0, null).performClick();
+            drain();
+            check(composition.getVisibility() == View.GONE, "composer waits for history");
+            complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            check(composition.getVisibility() == View.VISIBLE && !input().isEnabled(),
+                    "input waits for saved draft");
+        }
+
+        @Override public Future<NativeInbox.Page> readThreads(
+                String path, String account, String cursor, int limit) {
+            return respond(null, cursor);
+        }
+
+        @Override public Future<NativeInbox.Page> readHistory(
+                String path, String account, String thread, String cursor, int limit) {
+            requestedMessage = null;
+            return respond(thread, cursor);
+        }
+
+        @Override public Future<NativeInbox.Page> readNewerHistory(
+                String path, String account, String thread, String cursor, int limit) {
+            newerReads++;
+            return respond(thread, cursor);
+        }
+
+        @Override public Future<NativeInbox.Page> readFromMessage(
+                String path, String account, String thread, String messageId, int limit) {
+            requestedMessage = messageId;
+            return respond(thread, null);
+        }
+
+        @Override public Future<NativeInbox.Page> searchMessages(
+                String path, String account, String query, String cursor, int limit) {
+            requestedQuery = query;
+            return respond(null, cursor);
+        }
+
+        @Override public Future<NativeInbox.Page> searchThread(String path, String account, String thread,
+                String query, String cursor, int limit) {
+            requestedQuery = query;
+            return respond(thread, cursor);
+        }
+
+        private Future<NativeInbox.Page> respond(String thread, String cursor) {
+            reads++;
+            requestedThread = thread;
+            requestedCursor = cursor;
+            return CompletableFuture.completedFuture(reply);
+        }
+
+        void drain() {
+            while (!ui.isEmpty()) ui.remove().run();
+            rows.layout(0, 0, 360, search.getVisibility() == View.GONE ? 500 : 600);
+        }
+
+        void queueResult(String thread, String cursor, NativeInbox.Page result) {
+            check(worker.size() == 1, "exactly one pending page read");
+            reply = result;
+            int previous = reads;
+            worker.remove().run();
+            check(reads == previous + 1 && Objects.equals(thread, requestedThread)
+                    && Objects.equals(cursor, requestedCursor), "read the exact thread and cursor once");
+        }
+
+        void complete(String thread, String cursor, NativeInbox.Page result) {
+            queueResult(thread, cursor, result);
+            drain();
+        }
+
+        LinearLayout row(int index, View recycled) {
+            return (LinearLayout) adapter.getView(index, recycled, rows);
+        }
+
+        void notice(String expected) {
+            check(status.getVisibility() == View.VISIBLE && expected.contentEquals(status.getText()),
+                    "expected status " + expected);
+        }
+
+        void anchor(int position, int offset) {
+            check(rows.getFirstVisiblePosition() == position && rows.getChildAt(0) != null
+                    && rows.getChildAt(0).getTop() - rows.getListPaddingTop() == offset,
+                    "expected row " + position + " at " + offset + ", got " + rows.getFirstVisiblePosition()
+                            + " at " + (rows.getChildAt(0) == null ? "none" : rows.getChildAt(0).getTop()
+                            - rows.getListPaddingTop()));
+        }
+
+        void exit() { exits++; close(); }
+        @Override public void close() { view.dispose(); drain(); }
+    }
+
+    private static void failuresAndEmptyResults() {
+        try (Inbox h = new Inbox()) {
+            check(!h.search.isSaveEnabled() && h.search.getImportantForAutofill() == View.IMPORTANT_FOR_AUTOFILL_NO,
+                    "the filter stays out of saved UI state and autofill");
+            h.notice("Loading local messages…");
+            action(h.retry, false);
+            action(h.more, false);
+            h.complete(null, null, NativeInbox.Page.failure(NativeInbox.Error.INVALID_REQUEST));
+            h.notice("The local inbox could not be read.");
+            action(h.retry, true);
+            h.retry.performClick();
+            h.retry.performClick();
+            h.drain();
+            action(h.retry, false);
+            h.complete(null, null, page(null));
+            h.notice("No local messages are available.");
+            h.search.setText("missing");
+            h.complete(null, null, page(null, FIRST));
+            h.notice("No matching threads.");
+            action(h.more, false);
+            h.search.setText("");
+            h.complete(null, null, page(null, SECOND));
+            h.row(0, null).performClick();
+            h.complete(SECOND.threadId, null, NativeInbox.Page.failure(NativeInbox.Error.READ_FAILED));
+            h.notice("The local inbox could not be read.");
+            h.retry.performClick();
+            h.complete(SECOND.threadId, null, page(null));
+            h.notice("No local messages are available.");
+            action(h.retry, false);
+            h.view.back();
+            h.drain();
+            check(h.adapter.getItem(0) == SECOND && h.exits == 0, "Back restores the loaded list");
+            h.back.performClick();
+            check(h.exits == 1 && h.controller.state().closed, "header Back exits to Chats and closes");
+        }
+    }
+
+    private static void queryAndPagingRaces() {
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(THREADS, FIRST));
+            LinearLayout old = h.row(0, null);
+            h.more.performClick();
+            h.more.performClick();
+            h.drain();
+            action(h.more, false);
+            h.queueResult(null, THREADS, NativeInbox.Page.failure(NativeInbox.Error.BUSY));
+            h.search.setText("Zo");
+            h.queueResult(null, null, page(null, FIRST));
+            h.search.setText(QUERY);
+            h.search.setSelection(3);
+            old.performClick();
+            h.drain();
+            check(QUERY.equals(h.controller.state().query) && h.adapter.getCount() == 0,
+                    "latest keystroke wins over the queued page, error and old row");
+            h.notice("Loading local messages…");
+            h.complete(null, null, page(THREADS, OLDER));
+            h.notice("No matches yet. Load older pages to keep searching.");
+            action(h.more, true);
+            h.more.performClick();
+            h.complete(null, THREADS, page("last", SECOND));
+            check(h.adapter.getCount() == 1 && h.adapter.getItem(0) == SECOND,
+                    "a later page can contain the first match");
+            h.notice("Showing matches from loaded pages. Load older to search more.");
+            old.performClick();
+            check(h.worker.isEmpty() && h.controller.state().selectedThreadId == null,
+                    "replaced rows stay inactive after rendering");
+            h.more.performClick();
+            h.complete(null, "last", NativeInbox.Page.failure(NativeInbox.Error.READ_FAILED));
+            h.notice("The local inbox could not be read.");
+            check(h.adapter.getItem(0) == SECOND, "failed continuation keeps existing hits");
+            action(h.more, false);
+            action(h.retry, true);
+            h.retry.performClick();
+            h.complete(null, "last", page(null, FIRST));
+            check(h.adapter.getCount() == 2 && h.adapter.getItem(1) == FIRST,
+                    "retry appends once and keeps the result order");
+            check(h.search.getSelectionStart() == 3 && QUERY.contentEquals(h.search.getText()),
+                    "rendering the same query leaves the editor and selection intact");
+            check(h.status.getVisibility() == View.GONE, "scope notice ends on the final page");
+            action(h.retry, false);
+            action(h.more, false);
+        }
+    }
+
+    private static void backDuringRead() {
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(THREADS, FIRST, SECOND));
+            h.rows.setSelectionFromTop(1, -12);
+            h.drain();
+            h.row(1, null).performClick();
+            h.drain();
+            h.queueResult(SECOND.threadId, null, page(HISTORY, SECOND));
+            h.view.back();
+            h.drain();
+            check(h.adapter.getCount() == 2 && h.controller.state().history.rows.isEmpty(),
+                    "hardware Back rejects an already queued history response");
+            h.anchor(1, -12);
+            h.row(0, null).performClick();
+            h.drain();
+            h.queueResult(FIRST.threadId, null, page(null, FIRST));
+            h.ui.remove().run(); // The result is committed, but the view callback is still queued.
+            check(h.controller.state().history.loaded && h.adapter.getCount() == 0,
+                    "history read finished before its render");
+            h.back.performClick();
+            h.back.performClick(); // The header still belongs to history.
+            h.drain();
+            check(h.exits == 0 && h.controller.state().screen == NativeInboxController.Screen.THREADS,
+                    "one header Back works between delivery and rendering without also exiting");
+            h.anchor(1, -12);
+        }
+    }
+
+    private static void rowsNavigationAndRecreation() {
+        NativeInboxController.SavedState saved;
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null));
+            h.search.setText(QUERY);
+            h.complete(null, null, page(THREADS, FIRST, SECOND));
+            LinearLayout row = h.row(0, null);
+            TextView identity = (TextView) row.getChildAt(0), body = (TextView) row.getChildAt(1);
+            check(h.row(1, row) == row && SECOND.threadId.contentEquals(identity.getText())
+                    && SECOND.body.contentEquals(body.getText()), "reuse shows the current opaque ID and text");
+            check(row.isFocusable() && h.adapter.isEnabled(1) && body.getMaxLines() == 3
+                    && body.getEllipsize() == TextUtils.TruncateAt.END, "thread preview is actionable and bounded");
+            check(("Open local conversation " + SECOND.threadId + ". " + SECOND.body)
+                    .contentEquals(row.getContentDescription()), "description follows the current thread");
+            h.rows.setSelectionFromTop(1, -17);
+            h.drain();
+            row.performClick();
+            h.more.performClick();
+            h.drain();
+            check(h.title.getVisibility() == View.VISIBLE && SECOND.threadId.contentEquals(h.title.getText())
+                    && h.search.getVisibility() == View.GONE, "history shows its exact ID and hides the filter");
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            h.anchor(1, 0);
+            LinearLayout message = h.row(0, row);
+            identity = (TextView) message.getChildAt(1);
+            body = (TextView) message.getChildAt(2);
+            check(message != row && OLDER.senderId.contentEquals(identity.getText())
+                    && OLDER.body.contentEquals(body.getText()), "history row shows sender and full message");
+            check(!message.performClick() && !message.isClickable() && !message.isFocusable()
+                    && message.getContentDescription() == null, "history drops the preview action and description");
+            check(body.getEllipsize() == null && body.getMaxLines() == Integer.MAX_VALUE
+                    && body.isTextSelectable() && h.adapter.isEnabled(1),
+                    "history text is selectable, keyboard reachable and untruncated");
+            h.more.performClick();
+            h.rows.setSelectionFromTop(0, -23);
+            h.complete(SECOND.threadId, HISTORY, NativeInbox.Page.failure(NativeInbox.Error.BUSY));
+            h.anchor(0, -23);
+            action(h.retry, true);
+            h.retry.performClick();
+            h.queueResult(SECOND.threadId, HISTORY, page(null, OLDEST));
+            saved = h.view.saveState();
+            h.view.dispose();
+            h.drain();
+            check(h.adapter.getCount() == 2 && h.controller.state().closed,
+                    "retired view ignores a queued completion");
+        }
+        try (Inbox h = new Inbox(saved)) {
+            check(h.worker.isEmpty() && h.adapter.getCount() == 2, "recreation keeps only committed rows");
+            h.anchor(0, -23);
+            action(h.more, true);
+            h.more.performClick();
+            h.rows.setSelectionFromTop(0, -9);
+            h.rows.layout(0, 0, 360, 500);
+            h.complete(SECOND.threadId, HISTORY, page(null, OLDEST));
+            check(h.adapter.getCount() == 3, "history continuation prepends after recreation");
+            h.anchor(1, -9);
+            action(h.more, false);
+            LinearLayout history = h.row(0, null);
+            h.back.performClick();
+            h.drain();
+            check(h.search.getVisibility() == View.VISIBLE && QUERY.contentEquals(h.search.getText())
+                    && h.search.getSelectionStart() == QUERY.length(), "filter restored without a fresh query");
+            h.anchor(1, -17);
+            check("Local inbox".contentEquals(h.title.getText()),
+                    "Back removes the previous thread ID");
+            action(h.more, true);
+            LinearLayout thread = h.row(1, history);
+            check(thread != history && !((TextView) thread.getChildAt(1)).isTextSelectable()
+                    && thread.isClickable() && thread.performClick(),
+                    "a history holder cannot leak into a preview row");
+            h.drain();
+            h.anchor(1, -9);
+            check(h.worker.isEmpty() && h.adapter.getCount() == 3, "returning to cached history keeps pages");
+            h.view.back();
+            h.drain();
+            h.more.performClick();
+            h.complete(null, THREADS, page(null));
+            h.view.back();
+            h.search.setText("after disposal");
+            h.back.performClick();
+            h.view.back();
+            check(h.exits == 1 && h.worker.isEmpty(), "disposal retires search and both Back controls");
+        }
+    }
+
+    private static void searchAndOpenExactMessage() {
+        NativeInboxController.SavedState saved;
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(THREADS, FIRST, SECOND));
+            h.search.setText(QUERY);
+            h.complete(null, null, page(THREADS, FIRST, SECOND));
+            h.rows.setSelectionFromTop(1, -13);
+            h.drain();
+            action(h.messages, true);
+            check("android.widget.Button".contentEquals(h.messages.getAccessibilityClassName())
+                    && "Search all local messages".contentEquals(h.messages.getContentDescription()),
+                    "full message search is a named button");
+            h.messages.performClick();
+            h.drain();
+            action(h.messages, false);
+            action(h.latest, false);
+            check(!h.submit.isEnabled() && h.submit.getVisibility() == View.VISIBLE
+                    && h.search.getText().length() == 0 && !h.search.isSaveEnabled()
+                    && (h.search.getImeOptions() & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0,
+                    "a private empty search field keeps the thread filter separate");
+            h.notice("Search the text of messages stored on this device.");
+            h.search.setText("  \u00a0\u2003");
+            h.drain();
+            h.search.performEditorAction(EditorInfo.IME_ACTION_SEARCH);
+            check(!h.submit.isEnabled() && h.worker.isEmpty(), "all-whitespace draft cannot submit");
+            h.search.setText("  earlier ");
+            h.drain();
+            action(h.submit, true);
+            check(h.worker.isEmpty(), "typing in Messages does not scan SQLite");
+            h.search.setText("  earlier  ");
+            check(h.search.performEditorAction(EditorInfo.IME_ACTION_SEARCH), "IME Search is consumed");
+            h.drain();
+            h.notice("Searching local messages…");
+            h.complete(null, null, page(RESULTS, SECOND, OLDER));
+            check("  earlier  ".equals(h.requestedQuery), "IME uses the last edit before its render");
+            h.notice("2 matches shown · More available");
+            action(h.more, true);
+            LinearLayout first = h.row(0, null);
+            check(first.getContentDescription().toString().contains(SECOND.senderId)
+                    && first.getContentDescription().toString().contains(SECOND.threadId),
+                    "result speaks the thread and sender");
+            h.more.performClick();
+            h.more.performClick();
+            h.complete(null, RESULTS, NativeInbox.Page.failure(NativeInbox.Error.BUSY));
+            h.notice("The local inbox could not be read.");
+            check(h.adapter.getCount() == 2, "continuation error retains the matching rows");
+            action(h.retry, true);
+            h.retry.performClick();
+            h.complete(null, RESULTS, page(null, OLDEST));
+            h.notice("3 matching messages");
+            action(h.more, false);
+            first.performClick();
+            check(h.worker.isEmpty(), "pre-append result is retired");
+            h.rows.setSelectionFromTop(1, -19);
+            h.drain();
+            h.row(1, first).performClick();
+            h.drain();
+            action(h.latest, true);
+            check("Back to message results".contentEquals(h.back.getContentDescription()),
+                    "history explains its Back destination");
+            h.complete(SECOND.threadId, null, NativeInbox.Page.failure(NativeInbox.Error.READ_FAILED));
+            check(OLDER.id.equals(h.requestedMessage), "reused result opens its exact message");
+            h.retry.performClick();
+            h.complete(SECOND.threadId, null, page(HISTORY, OLDER));
+            check(OLDER.id.equals(h.requestedMessage), "Retry does not fall back to the latest page");
+            LinearLayout match = h.row(0, first);
+            TextView identity = (TextView) match.getChildAt(1);
+            int marker = match.getBackgroundColor();
+            check(("Match · " + OLDER.senderId).contentEquals(identity.getText())
+                    && !match.isClickable(), "selected message is marked in its history");
+            h.more.performClick();
+            h.complete(SECOND.threadId, HISTORY, page(null, OLDEST));
+            check(h.requestedMessage == null && h.row(0, match).getBackgroundColor() != marker
+                    && OLDEST.senderId.contentEquals(identity.getText()),
+                    "later history uses its cursor and clears the recycled marker");
+            h.rows.setSelectionFromTop(0, -21);
+            h.drain();
+            saved = h.view.saveState();
+        }
+        try (Inbox h = new Inbox(saved)) {
+            h.anchor(0, -21);
+            action(h.latest, true);
+            check(h.worker.isEmpty() && h.adapter.getItem(1) == OLDER, "match retained on recreation");
+            h.latest.performClick();
+            h.drain();
+            action(h.latest, false);
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            h.anchor(1, 0);
+            check(h.requestedMessage == null && h.adapter.getItem(1) == SECOND,
+                    "Latest shows the head without the match marker");
+            h.back.performClick();
+            h.drain();
+            h.anchor(1, -19);
+            check("  earlier  ".contentEquals(h.search.getText()) && h.adapter.getCount() == 3,
+                    "results and raw query reappear after Latest");
+            h.row(0, null).performClick();
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            check(SECOND.id.equals(h.requestedMessage), "another hit in this thread opens its own message");
+            h.view.back();
+            h.drain();
+            h.view.back();
+            h.drain();
+            h.anchor(1, -13);
+            check(QUERY.contentEquals(h.search.getText()) && h.adapter.getCount() == 2
+                    && h.worker.isEmpty() && h.exits == 0, "Back restores filtered threads without reloading");
+            action(h.more, true);
+        }
+    }
+
+    private static void staleSearchAndInvalidText() {
+        NativeInboxController.SavedState saved;
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, FIRST));
+            h.messages.performClick();
+            h.drain();
+            h.search.setText("old");
+            h.drain();
+            h.submit.performClick();
+            h.queueResult(null, null, page(RESULTS, OLDER));
+            h.search.setText("new");
+            h.drain();
+            check(h.adapter.getCount() == 0 && h.worker.isEmpty(), "editing retires a pending result");
+            h.submit.performClick();
+            h.complete(null, null, NativeInbox.Page.failure(NativeInbox.Error.INVALID_REQUEST));
+            h.notice("Try a shorter search or change the text.");
+            action(h.retry, false);
+            h.search.setText("missing");
+            h.drain();
+            h.submit.performClick();
+            h.complete(null, null, page(null));
+            h.notice("No matching messages.");
+            h.search.setText("draft");
+            saved = h.view.saveState();
+        }
+        try (Inbox h = new Inbox(saved)) {
+            check("draft".contentEquals(h.search.getText()) && h.worker.isEmpty(),
+                    "restore a draft without submission");
+            h.submit.performClick();
+            h.complete(null, null, page(null, OLDER));
+            h.notice("1 matching message");
+            LinearLayout result = h.row(0, null);
+            h.search.setText("next");
+            result.performClick();
+            h.drain();
+            result.performClick();
+            check(h.worker.isEmpty() && h.adapter.getCount() == 0, "retired match cannot open");
+            h.submit.performClick();
+            h.queueResult(null, null, page(null, FIRST));
+            h.view.back();
+            h.drain();
+            check(h.controller.state().results.rows.isEmpty() && h.adapter.getItem(0) == FIRST,
+                    "Back rejects a queued search response");
+            h.view.dispose();
+            h.messages.performClick();
+            h.search.setText("ignored");
+            h.search.performEditorAction(EditorInfo.IME_ACTION_SEARCH);
+            check(h.worker.isEmpty() && h.exits == 0, "no new work after disposal");
+        }
+    }
+
+    private static void recreateBeforeIdenticalSearchRenders() {
+        NativeInboxController.SavedState saved;
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, FIRST));
+            h.messages.performClick();
+            h.drain();
+            h.search.setText("coffee");
+            h.drain();
+            h.submit.performClick();
+            h.complete(null, null, page(RESULTS, FIRST, SECOND));
+            h.rows.setSelectionFromTop(1, -23);
+            h.drain();
+            h.submit.performClick();
+            saved = h.view.saveState(); // The old list is still on screen.
+            check(h.controller.state().results.firstVisible == 0,
+                    "an identical submission cannot inherit the old page's viewport");
+        }
+        try (Inbox h = new Inbox(saved)) {
+            h.complete(null, null, page(null, FIRST));
+            h.anchor(0, 0);
+            h.rows.setSelectionFromTop(0, -5);
+            h.drain();
+            h.view.saveState();
+            check(h.controller.state().results.topOffsetPx == -5,
+                    "a shorter first page still accepts later viewport saves");
+        }
+    }
+
+    private static void openWithContext(Inbox h) {
+        h.complete(null, null, page(THREADS, FIRST, SECOND));
+        h.rows.setSelectionFromTop(1, -11);
+        h.drain();
+        action(h.newer, false);
+        action(h.match, false);
+        h.messages.performClick();
+        h.drain();
+        h.search.setText(QUERY);
+        h.drain();
+        h.submit.performClick();
+        h.complete(null, null, page(RESULTS, FIRST, SECOND));
+        action(h.newer, false);
+        action(h.match, false);
+        h.rows.setSelectionFromTop(1, -16);
+        h.drain();
+        h.row(1, null).performClick();
+        h.drain();
+        action(h.newer, false);
+        action(h.match, false);
+        h.complete(SECOND.threadId, null, CENTER);
+        h.anchor(1, 0);
+        action(h.more, true);
+        action(h.newer, true);
+        action(h.match, true);
+        check("Load newer".contentEquals(h.newer.getText())
+                && "Return to match".contentEquals(h.match.getText())
+                && "android.widget.Button".contentEquals(h.newer.getAccessibilityClassName())
+                && "android.widget.Button".contentEquals(h.match.getAccessibilityClassName()),
+                "newer history and match return expose named buttons");
+    }
+
+    private static void newerHistoryAndReturnToMatch() {
+        NativeInboxController.SavedState saved;
+        try (Inbox h = new Inbox()) {
+            openWithContext(h);
+            h.newer.performClick();
+            h.newer.performClick();
+            h.more.performClick();
+            h.drain();
+            action(h.newer, false);
+            action(h.more, false);
+            h.rows.setSelectionFromTop(0, -8);
+            h.drain();
+            h.complete(SECOND.threadId, NEWER, NativeInbox.Page.failure(NativeInbox.Error.BUSY));
+            h.anchor(0, -8);
+            action(h.retry, true);
+            action(h.newer, false);
+            action(h.more, false);
+            h.retry.performClick();
+            h.drain();
+            h.rows.setSelectionFromTop(0, -26); // Scroll while the newer read is in progress.
+            h.complete(SECOND.threadId, NEWER, ABOVE);
+            h.anchor(0, -26);
+            check(h.newerReads == 2 && h.adapter.getItem(2) == REPLY && h.adapter.getItem(1) == SECOND
+                    && h.adapter.getItem(0) == OLDER, "retry appends once in the requested direction");
+            check(h.banner.getText().toString().contains("1 newer message loaded below"),
+                    "the offline banner explains where to find newly loaded replies");
+            action(h.more, true);
+            action(h.newer, true);
+            h.more.performClick();
+            h.complete(SECOND.threadId, HISTORY, page(null, OLDEST));
+            h.anchor(1, -26);
+            action(h.more, false);
+            h.newer.performClick();
+            h.complete(SECOND.threadId, "one more", page(null, HEAD));
+            h.anchor(1, -26);
+            check(h.adapter.getCount() == 5 && h.adapter.getItem(4) == HEAD
+                    && h.adapter.getItem(0) == OLDEST && h.newerReads == 3, "both ends exhausted");
+            check(h.banner.getText().toString().contains("2 newer messages loaded below"),
+                    "additional pages count all messages below the match");
+            action(h.newer, false);
+            action(h.more, false);
+            action(h.match, true);
+            LinearLayout row = h.row(2, null);
+            int marker = row.getBackgroundColor();
+            check(("Match · " + SECOND.senderId).contentEquals(((TextView) row.getChildAt(1)).getText())
+                    && h.row(0, row).getBackgroundColor() != marker
+                    && h.row(2, row).getBackgroundColor() == marker, "marker follows the exact shifted message");
+            h.match.performClick();
+            h.drain();
+            h.anchor(2, 0);
+            h.rows.setSelectionFromTop(0, -9);
+            h.drain();
+            h.match.performClick(); // Even if the last controller anchor was already the match.
+            saved = h.view.saveState();
+            check(h.worker.isEmpty(), "return to match uses the displayed list only");
+        }
+        try (Inbox h = new Inbox(saved)) {
+            h.anchor(2, 0);
+            h.rows.setSelectionFromTop(0, -7);
+            h.drain();
+            h.back.performClick();
+            h.match.performClick();
+            h.drain();
+            h.anchor(1, -16);
+            check("Offline · No Messenger connection".contentEquals(h.banner.getText()),
+                    "leaving the match clears its context count");
+            action(h.match, false);
+            h.row(1, null).performClick();
+            h.drain();
+            h.anchor(2, 0);
+            check(h.worker.isEmpty() && h.adapter.getCount() == 5, "reopen the cached result at the match");
+            h.latest.performClick();
+            h.match.performClick();
+            h.complete(SECOND.threadId, null, page(HISTORY, HEAD, REPLY));
+            h.anchor(1, 0);
+            action(h.match, false);
+            action(h.newer, false);
+            h.view.back();
+            h.drain();
+            h.anchor(1, -16);
+            h.view.back();
+            h.drain();
+            h.anchor(1, -11);
+        }
+    }
+
+    private static void recreateDuringNewerRead() {
+        for (int callbacks = 0; callbacks <= 2; callbacks++) {
+            NativeInboxController.SavedState saved;
+            try (Inbox h = new Inbox()) {
+                openWithContext(h);
+                h.newer.performClick();
+                h.drain();
+                h.rows.setSelectionFromTop(0, -31);
+                h.queueResult(SECOND.threadId, NEWER, ABOVE);
+                // Save before commit, between commit and render, and before the next layout.
+                for (int i = 0; i < callbacks; i++) h.ui.remove().run();
+                saved = h.view.saveState();
+            }
+            try (Inbox h = new Inbox(saved)) {
+                h.anchor(0, -31);
+                check(h.worker.isEmpty() && h.adapter.getItem(0) == OLDER,
+                        "rotation preserves the actual visible row and its offset");
+                h.newer.performClick();
+                if (callbacks == 0) h.complete(SECOND.threadId, NEWER, ABOVE);
+                else h.complete(SECOND.threadId, "one more", page(null, HEAD));
+                h.anchor(0, -31);
+                h.match.performClick();
+                h.drain();
+                h.anchor(1, 0);
+            }
+        }
+    }
+
+    private static void showMatchBelowAnchor(Inbox h, int top) {
+        View hit = new View(new Context());
+        hit.setMeasuredHeightForTest(80);
+        hit.setTop(top);
+        h.rows.showNextRowForTest(hit);
+    }
+
+    private static void rotationKeepsVisibleMatch(boolean visible) {
+        NativeInboxController.SavedState saved;
+        try (Inbox h = new Inbox()) {
+            openWithContext(h);
+            h.rows.setSelectionFromTop(0, -17);
+            if (visible) showMatchBelowAnchor(h, 410);
+            h.drain();
+            h.anchor(0, -17);
+            saved = h.view.saveState();
+        }
+        try (Inbox h = new Inbox(saved, null, false)) {
+            // A second rotation before the first layout must retain the intent.
+            saved = h.view.saveState();
+        }
+        try (Inbox h = new Inbox(saved, null, false)) {
+            showMatchBelowAnchor(h, 380);
+            h.drain();
+            h.anchor(0, -17);
+        }
+        try (Inbox h = new Inbox(saved, null, false)) {
+            // A partially clipped match should only move a reader who saw it.
+            showMatchBelowAnchor(h, 445);
+            h.drain();
+            if (visible) h.anchor(1, 0);
+            else h.anchor(0, -17);
+            h.rows.setSelectionFromTop(0, -12);
+            h.drain();
+            h.anchor(0, -12);
+        }
+        try (Inbox h = new Inbox(saved)) {
+            // Only the first row now fits. Restore the match if it was visible.
+            if (visible) h.anchor(1, 0);
+            else h.anchor(0, -17);
+        }
+    }
+
+    private static void recreateDuringOlderRead() {
+        for (int callbacks = 0; callbacks <= 2; callbacks++) {
+            NativeInboxController.SavedState saved;
+            try (Inbox h = new Inbox()) {
+                openWithContext(h);
+                h.more.performClick();
+                h.drain();
+                h.rows.setSelectionFromTop(0, -7);
+                h.queueResult(SECOND.threadId, HISTORY, page(null, OLDEST));
+                for (int i = 0; i < callbacks; i++) h.ui.remove().run();
+                saved = h.view.saveState();
+            }
+            try (Inbox h = new Inbox(saved)) {
+                int index = callbacks == 0 ? 0 : 1;
+                h.anchor(index, -7);
+                check(h.adapter.getItem(index) == OLDER, "same exact received row survives prepend");
+                if (callbacks == 0) {
+                    h.more.performClick();
+                    h.complete(SECOND.threadId, HISTORY, page(null, OLDEST));
+                }
+                h.anchor(1, -7);
+                h.match.performClick();
+                h.drain();
+                h.anchor(2, 0);
+            }
+        }
+    }
+
+    private static void insert() {
+        NativeInbox.Changes.publish("/fixture/inbox.sqlite", "local-owner");
+    }
+
+    private static void updatesAtHead() {
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null));
+            insert();
+            insert();
+            h.drain();
+            check(h.controller.state().loading && h.adapter.getCount() == 0,
+                    "an empty inbox starts refreshing automatically");
+            h.complete(null, null, page(THREADS, SECOND, FIRST));
+            h.anchor(0, 0);
+            action(h.retry, false);
+            h.row(0, null).performClick();
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            insert();
+            h.drain();
+            check(h.adapter.getItem(1) == SECOND, "keep old history visible while refreshing");
+            h.queueResult(SECOND.threadId, null, page("fresh", REPLY, SECOND));
+            check(h.ui.size() == 1, "one conditional completion is pending");
+            h.ui.remove().run();
+            check(h.ui.isEmpty() && h.adapter.getItem(1) == REPLY,
+                    "viewport check and automatic row replacement occupy the same UI callback");
+            // A scroll can still arrive before the first layout using the replacement rows.
+            h.rows.setSelectionFromTop(0, -11);
+            h.drain();
+            h.anchor(0, -11);
+            h.rows.setSelectionFromTop(1, 0);
+            h.drain();
+            check(h.adapter.getItem(1) == REPLY && h.adapter.getCount() == 2,
+                    "incoming message replaces first page in place");
+            h.anchor(1, 0);
+            insert();
+            h.drain();
+            h.queueResult(SECOND.threadId, null, page("latest", HEAD, REPLY));
+            h.rows.setSelectionFromTop(0, -29);
+            h.drain();
+            check(h.adapter.getItem(1) == REPLY && h.controller.state().updatesAvailable
+                    && h.worker.isEmpty(), "scroll during automatic refresh keeps old history");
+            h.anchor(0, -29);
+            action(h.retry, true);
+            check("Inbox updated · Refresh".contentEquals(h.retry.getText()), "refresh has a named action");
+            h.more.performClick();
+            h.complete(SECOND.threadId, "fresh", page(null, OLDER));
+            h.anchor(1, -29);
+            check(h.adapter.getItem(0) == OLDER && h.worker.isEmpty(),
+                    "paging can continue on the old snapshot");
+            h.rows.setSelectionFromTop(2, 0);
+            h.drain();
+            insert();
+            h.drain();
+            check(h.worker.isEmpty() && h.adapter.getCount() == 3,
+                    "a second insert cannot discard an already loaded page");
+            h.retry.performClick();
+            h.retry.performClick();
+            h.complete(SECOND.threadId, null, NativeInbox.Page.failure(NativeInbox.Error.BUSY));
+            check(h.adapter.getCount() == 3 && "Retry".contentEquals(h.retry.getText()),
+                    "refresh error keeps rows without a retry loop");
+            h.retry.performClick();
+            h.complete(SECOND.threadId, null, page("latest", HEAD, REPLY));
+            h.anchor(1, 0);
+            check(h.adapter.getItem(1) == HEAD && h.adapter.getCount() == 2,
+                    "retry installs the replacement and retires old pages");
+            h.back.performClick();
+            h.drain();
+            check(h.adapter.getItem(0) == SECOND && h.worker.size() == 1,
+                    "returning to a stale thread head triggers its own refresh");
+            h.complete(null, null, page(null, HEAD, FIRST));
+            check(h.adapter.getItem(0) == HEAD && !h.controller.state().updatesAvailable,
+                    "thread preview catches up after leaving history");
+        }
+    }
+
+    private static void rebindDuringEdit() {
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, SECOND));
+            h.search.setText("previous");
+            h.complete(null, null, page(null, FIRST));
+            h.controller.setBinding("/fixture/inbox.sqlite", "another-owner");
+            h.search.setText("previous!");
+            h.messages.performClick();
+            check(h.controller.state().query.isEmpty() && h.worker.size() == 1,
+                    "a stale filter and search action cannot enter the new binding");
+            h.drain();
+            check(h.search.getText().length() == 0 && h.adapter.getCount() == 0,
+                    "rebind clears the editor and rows before results arrive");
+            h.complete(null, null, page(null, FIRST));
+            h.search.setText("Zo");
+            h.search.setText("Zoë");
+            check("Zoë".equals(h.controller.state().query), "same-binding rapid edits still apply");
+        }
+    }
+
+    private static void hiddenFilterDuringRefresh() {
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, SECOND));
+            h.row(0, null).performClick();
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            insert();
+            h.drain();
+            h.queueResult(SECOND.threadId, null, page("latest", REPLY, SECOND));
+            h.controller.setQuery("hidden filter");
+            check(h.worker.isEmpty(), "hidden thread filter preserves the guarded history refresh");
+            h.rows.setSelectionFromTop(0, -29);
+            h.drain();
+            check(h.adapter.getItem(0) == OLDER && h.controller.state().updatesAvailable,
+                    "hidden filter cannot remove the scroll guard");
+            h.anchor(0, -29);
+            h.back.performClick();
+            h.complete(null, null, page(null, SECOND));
+            check(h.adapter.getCount() == 0, "the new thread filter applies upon return");
+        }
+    }
+
+    private static void updatesWhileReading() {
+        NativeInboxController.SavedState saved;
+        try (Inbox h = new Inbox()) {
+            openWithContext(h);
+            h.newer.performClick();
+            h.complete(SECOND.threadId, NEWER, ABOVE);
+            h.rows.setSelectionFromTop(0, -14);
+            h.drain();
+            saved = h.view.saveState();
+        }
+        insert();
+        try (Inbox h = new Inbox(saved)) {
+            h.anchor(0, -14);
+            check(h.worker.isEmpty() && h.adapter.getItem(0) == OLDER,
+                    "an update during rotation preserves reading position");
+            action(h.retry, true);
+            action(h.newer, true);
+            h.retry.performClick();
+            h.complete(SECOND.threadId, null, CENTER);
+            check(SECOND.id.equals(h.requestedMessage) && h.adapter.getItem(1) == SECOND,
+                    "refresh reopens the same match at the current generation");
+            h.anchor(1, 0);
+            action(h.retry, false);
+            h.back.performClick();
+            h.drain();
+            h.anchor(1, -16);
+            action(h.retry, true);
+            check(h.worker.isEmpty() && h.controller.state().updatesAvailable,
+                    "cached search does not scan again until requested");
+            h.retry.performClick();
+            h.complete(null, null, page(null, FIRST));
+            check(QUERY.equals(h.requestedQuery) && h.adapter.getCount() == 1,
+                    "refresh reruns exactly the submitted search");
+            h.anchor(0, 0);
+            h.back.performClick();
+            h.drain();
+            h.anchor(1, -11);
+            check(h.worker.isEmpty(), "scrolled thread list waits for explicit refresh");
+            action(h.retry, true);
+            h.retry.performClick();
+            h.complete(null, null, page(null, HEAD, FIRST));
+            h.anchor(0, 0);
+            h.rows.setSelectionFromTop(0, -7);
+            insert();
+            h.drain();
+            h.anchor(0, -7);
+            check(h.worker.isEmpty(), "partial first row counts as reading");
+            h.retry.performClick();
+            h.queueResult(null, null, page(null, HEAD));
+            h.view.dispose();
+            h.drain();
+            check(h.adapter.getCount() == 2, "closing the view suppresses refresh completion");
+        }
+    }
+
+    private static final class DraftStore implements NativeInboxCompose.Store {
+        Command command;
+        Consumer<Snapshot> callback;
+
+        @Override public void apply(Command next, Consumer<Snapshot> completion) {
+            check(command == null, "one composer operation at a time");
+            command = next;
+            callback = completion;
+        }
+
+        void finish(int operation, Snapshot result) {
+            check(command != null && command.operation == operation, "command " + operation);
+            Consumer<Snapshot> completion = callback;
+            command = null;
+            callback = null;
+            completion.accept(result);
+        }
+
+        void ok(int op, long revision, String draft, Pending... items) {
+            finish(op, new Snapshot(revision, draft, items, 0));
+        }
+
+        Pending item() {
+            check(command.operation == Command.QUEUE, "queue issued");
+            return new Pending(command.clientId, command.text, command.timestampMs);
+        }
+    }
+
+    private static void replyFromContext(boolean scoped, boolean rotate) {
+        DraftStore store = new DraftStore();
+        Inbox h = new Inbox(null, store);
+        try {
+            if (scoped) {
+                h.openComposer();
+                store.ok(Command.LOAD, 1, "earlier");
+                h.rows.setSelectionFromTop(0, -18);
+                h.drain();
+                h.find.performClick();
+                h.drain();
+                h.search.setText(QUERY);
+                h.drain();
+                h.submit.performClick();
+                h.complete(SECOND.threadId, null, page(null, SECOND));
+                h.row(0, null).performClick();
+                h.complete(SECOND.threadId, null, CENTER);
+            } else openWithContext(h);
+            h.row(1, null).getChildAt(2).performClick();
+            TextView stale = h.reply();
+            check("Reply".contentEquals(stale.getText()) && store.command == null,
+                    "viewing a search action does not change the draft");
+            h.view.back();
+            stale.performClick();
+            check(h.worker.isEmpty() && store.command == null, "dismissed reply action does nothing");
+            h.row(0, null).getChildAt(2).performClick();
+            TextView open = h.reply();
+            open.performClick();
+            open.performClick();
+            h.drain();
+            check(h.controller.state().selectedMessageId == null && store.command == null,
+                    "wait for latest history before binding the draft");
+            h.complete(SECOND.threadId, null, page(HISTORY, HEAD, REPLY));
+            if (rotate) {
+                NativeInboxController.SavedState saved = h.view.saveState();
+                h.close();
+                h = new Inbox(saved, store);
+                store.finish(Command.LOAD, NativeInboxCompose.FAILED);
+                check(!h.input().isEnabled() && store.command == null, "read failure cannot overwrite a draft");
+                h.choice(0).performClick();
+            }
+            Pending item = new Pending("before", "keep me", 3);
+            store.finish(Command.LOAD, new Snapshot(4, "existing", NativeInboxCompose.Reply.from(SECOND),
+                    new Pending[]{item}, 0));
+            h.drain();
+            check(h.input().hasFocus() && "existing".contentEquals(h.input().getText())
+                    && h.adapter.getItem(2) == item && h.input().getSelectionEnd() == 8,
+                    "preserve the loaded queue and draft on reply");
+            check(store.command.operation == Command.SAVE && store.command.revision == 4
+                    && store.command.text.equals("existing") && store.command.replyId.equals(OLDER.id),
+                    "exact context row outside latest page replaces only the quote");
+            NativeInboxCompose.Reply target = NativeInboxCompose.Reply.from(OLDER);
+            store.finish(Command.SAVE, new Snapshot(5, "existing", target, new Pending[]{item}, 0));
+            check(store.command == null && ((TextView) h.quote().getChildAt(0)).getText().toString()
+                    .endsWith(OLDER.body), "after save target remains selected exactly once");
+            h.back.performClick();
+            h.drain();
+            check(QUERY.contentEquals(h.search.getText()) && store.command == null, "search preserved");
+            if (!scoped) h.anchor(1, -16);
+            else {
+                h.back.performClick();
+                h.drain();
+                store.finish(Command.LOAD, new Snapshot(5, "existing", target, new Pending[]{item}, 0));
+                h.drain();
+                h.anchor(0, -18);
+                check(h.adapter.getItem(0) == OLDER && store.command == null, "original history reopens once");
+            }
+        } finally { h.close(); }
+    }
+
+    private static void leaveBeforeReplyLoads() {
+        for (boolean latest : new boolean[]{false, true}) {
+            DraftStore store = new DraftStore();
+            try (Inbox h = new Inbox(null, store)) {
+                openWithContext(h);
+                h.row(0, null).getChildAt(2).performClick();
+                h.reply().performClick();
+                h.drain();
+                if (latest) h.complete(SECOND.threadId, null, page(null, HEAD));
+                else h.queueResult(SECOND.threadId, null, page(null, HEAD));
+                h.view.back();
+                if (latest) store.ok(Command.LOAD, 2, "original");
+                h.drain();
+                check(h.controller.state().screen == NativeInboxController.Screen.SEARCH && store.command == null,
+                        "Back during loading cancels reply without touching saved data");
+            }
+        }
+    }
+
+    private static void followQuotedSource() {
+        DraftStore store = new DraftStore();
+        NativeInboxCompose.Reply recent = NativeInboxCompose.Reply.from(OLDER);
+        NativeInboxCompose.Reply earlier = NativeInboxCompose.Reply.from(OLDEST);
+        Pending answer = new Pending("queued", "answer", 1, earlier);
+        Pending next = new Pending("plain", "after", 2);
+        NativeInboxController.SavedState saved;
+        try (Inbox h = new Inbox(null, store)) {
+            h.openComposer();
+            store.finish(Command.LOAD, new Snapshot(3, "draft", recent, new Pending[]{answer, next}, 0));
+            h.drain();
+            h.rows.setSelectionFromTop(2, -11);
+            h.input().setText("draft edited");
+            h.input().setSelection(3, 1);
+            View detail = h.quote().getChildAt(0);
+            check(detail.isFocusable() && detail.isClickable() && detail.getContentDescription().toString()
+                    .contains(OLDER.body), "draft source is an accessible action");
+            detail.performClick();
+            h.drain();
+            check(h.worker.isEmpty() && h.controller.state().viewingReply && "‹ Chat".contentEquals(h.back.getText())
+                    && "Show original".contentEquals(h.match.getText()) && h.adapter.getCount() == 2,
+                    "cached source requires no read or pending output");
+            action(h.find, false);
+            action(h.latest, false);
+            h.anchor(0, 0);
+            check(((TextView) h.row(0, null).getChildAt(1)).getText().toString().equals("Original · " + OLDER.senderId),
+                    "original carries the exact sender");
+            check(store.command.text.equals("draft edited") && store.command.replyId.equals(OLDER.id)
+                    && h.composition.getVisibility() == View.GONE, "draft flushed when opening source");
+            store.finish(Command.SAVE, new Snapshot(4, "draft edited", recent, new Pending[]{answer, next}, 0));
+            h.view.back();
+            h.drain();
+            h.anchor(2, -11);
+            check(h.input().getText().toString().equals("draft edited") && h.input().getSelectionStart() == 3
+                    && h.input().getSelectionEnd() == 1 && store.command == null, "exact editor restored");
+            detail.performClick();
+            check(!h.controller.state().viewingReply, "old header is retired");
+            LinearLayout row = h.row(2, null);
+            View source = row.getChildAt(0);
+            check(source.isClickable() && source.isFocusable() && source.getContentDescription().toString()
+                    .contains(OLDEST.body), "unsent source is an accessible action");
+            h.row(3, row);
+            check(!source.isClickable() && !source.isFocusable() && source.getContentDescription() == null
+                    && !source.performClick(), "plain row cannot open a stale source");
+            h.row(2, row);
+            h.remove(row).performClick();
+            source.performClick();
+            check(!h.controller.state().viewingReply, "removal confirmation blocks jumping");
+            h.view.back();
+            source.performClick();
+            source.performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, NativeInbox.Page.failure(NativeInbox.Error.BUSY));
+            check(OLDEST.id.equals(h.requestedMessage) && h.retry.isEnabled(), "uncached source supports retry");
+            h.retry.performClick();
+            h.complete(SECOND.threadId, null, new NativeInbox.Page(new NativeInbox.Message[]{OLDEST}, null, NEWER, 0));
+            check(OLDEST.id.equals(h.requestedMessage) && h.adapter.getItem(0) == OLDEST, "retry opens exact source");
+            h.newer.performClick();
+            h.complete(SECOND.threadId, NEWER, page(null, SECOND, OLDER));
+            check(h.adapter.getCount() == 3 && h.banner.getText().toString().contains("below the original"),
+                    "read newer context from original");
+            h.rows.setSelectionFromTop(2, -9);
+            h.match.performClick();
+            h.drain();
+            h.anchor(0, 0);
+            saved = h.view.saveState();
+        }
+        try (Inbox h = new Inbox(saved, store)) {
+            check(h.controller.state().viewingReply && h.adapter.getItem(0) == OLDEST,
+                    "recreation keeps original destination");
+            h.back.performClick();
+            h.drain();
+            h.anchor(2, -11);
+            check(h.adapter.getItem(2) == answer && h.input().getSelectionEnd() == 1 && store.command == null,
+                    "Back from restored source retains queued anchor, draft and selection");
+            h.back.performClick();
+            h.drain();
+            check(h.controller.state().screen == NativeInboxController.Screen.THREADS,
+                    "source destination consumed exactly once");
+        }
+    }
+
+    private static void replyAndRecreate() {
+        DraftStore store = new DraftStore();
+        NativeInboxController.SavedState saved;
+        View retiredClear;
+        NativeInboxCompose.Reply source = NativeInboxCompose.Reply.from(OLDER);
+        try (Inbox h = new Inbox(null, store)) {
+            h.openComposer();
+            h.row(0, null).getChildAt(2).performClick();
+            check("Cancel".contentEquals(h.reply().getText()), "no reply until draft is loaded");
+            h.view.back();
+            store.ok(Command.LOAD, 0, "typed first");
+            h.input().setSelection(6, 1);
+            h.row(0, null).getChildAt(2).performClick();
+            TextView stale = h.reply();
+            check("Reply".contentEquals(stale.getText()), "received bubble offers reply");
+            h.view.back();
+            h.row(1, null).getChildAt(2).performClick();
+            stale.performClick();
+            check(store.command == null && h.options.getVisibility() == View.VISIBLE,
+                    "retired Reply cannot choose a second target");
+            h.reply().performClick();
+            check(h.input().hasFocus() && h.quote().getVisibility() == View.VISIBLE
+                    && h.options.getVisibility() == View.GONE && h.input().getSelectionStart() == 6
+                    && h.input().getSelectionEnd() == 1, "reply keeps selected draft text");
+            check(store.command.replyId.equals(SECOND.id) && store.command.text.equals("typed first"),
+                    "save the exact target with existing text");
+            retiredClear = h.quote().getChildAt(1);
+            h.row(0, null).getChildAt(2).performClick();
+            h.reply().performClick();
+            retiredClear.performClick();
+            check(((TextView) h.quote().getChildAt(0)).getText().toString().contains(OLDER.body),
+                    "stale cancellation cannot clear a replacement");
+            store.finish(Command.SAVE, new Snapshot(1, "typed first", NativeInboxCompose.Reply.from(SECOND),
+                    new Pending[0], 0));
+            check(OLDER.id.equals(store.command.replyId), "replacement serialized");
+            retiredClear = h.quote().getChildAt(1);
+            saved = h.view.saveState();
+        }
+        try (Inbox h = new Inbox(saved, store)) {
+            store.finish(Command.SAVE, new Snapshot(2, "typed first", source, new Pending[0], 0));
+            retiredClear.performClick();
+            check(h.quote().getVisibility() == View.VISIBLE && store.command == null,
+                    "restored quote ignores prior view");
+            h.quote().getChildAt(1).performClick();
+            check(h.quote().getVisibility() == View.GONE && store.command.replyId == null
+                    && store.command.text.equals("typed first"), "cancel keeps draft");
+            store.ok(Command.SAVE, 3, "typed first");
+            h.row(0, null).getChildAt(2).performClick();
+            h.reply().performClick();
+            h.queue().performClick();
+            store.finish(Command.SAVE, new Snapshot(4, "typed first", source, new Pending[0], 0));
+            check(OLDER.id.equals(store.command.replyId), "queued reply uses original exact ID");
+            Pending reply = new Pending(store.command.clientId, store.command.text, store.command.timestampMs, source);
+            Pending plain = new Pending("plain", "after", 7);
+            store.ok(Command.QUEUE, 5, "", reply, plain);
+            h.drain();
+            check(h.quote().getVisibility() == View.GONE && h.input().getText().length() == 0,
+                    "successful queue consumes quote and text");
+            LinearLayout row = h.row(2, null);
+            TextView caption = (TextView) row.getChildAt(0);
+            check(caption.getVisibility() == View.VISIBLE && caption.getText().toString().contains(OLDER.body)
+                    && caption.getText().toString().contains(OLDER.senderId), "reply source excerpt and sender");
+            check(h.row(3, row) == row && caption.getVisibility() == View.GONE && caption.getText().length() == 0,
+                    "recycled unquoted bubble forgets the old target");
+        }
+    }
+
+    private static void composeAndRecreate() {
+        DraftStore store = new DraftStore();
+        NativeInboxController.SavedState saved;
+        EditText retired;
+        TextView oldQueue;
+        Pending first;
+        try (Inbox h = new Inbox(null, store)) {
+            h.openComposer();
+            store.ok(Command.LOAD, 0, "");
+            retired = h.input();
+            oldQueue = h.queue();
+            check(retired.isEnabled() && !retired.isSaveEnabled() && !retired.isSingleLine()
+                    && retired.getImportantForAutofill() == View.IMPORTANT_FOR_AUTOFILL_NO
+                    && (retired.getImeOptions() & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0,
+                    "private multiline local draft");
+            check(!oldQueue.isEnabled(), "no empty message");
+            retired.setText("  ");
+            check(!oldQueue.isEnabled(), "no blank message");
+            for (int i = 0; i < 100; i++) retired.setText("hello " + i);
+            check(store.command == null && retired.runDelayed() && !retired.runDelayed(), "coalesced save");
+            check(store.command.text.equals("hello 99"), "last edit persisted");
+            retired.setText("from the emulator 🧺");
+            oldQueue.performClick();
+            check(!oldQueue.isEnabled(), "suppress duplicates while saving");
+            oldQueue.performClick();
+            retired.setText("next draft");
+            retired.setSelection(7, 2);
+            h.rows.setSelectionFromTop(0, -9);
+            store.ok(Command.SAVE, 1, "hello 99");
+            first = store.item();
+            check(first.body.equals("from the emulator 🧺") && store.command.revision == 1,
+                    "queue original text after intermediate save");
+            saved = h.view.saveState();
+        }
+        check(!retired.runDelayed() && !retired.isEnabled() && !oldQueue.isEnabled(), "retired controls");
+        try (Inbox h = new Inbox(saved, store)) {
+            check(h.input() != retired && "next draft".contentEquals(h.input().getText())
+                    && h.input().getSelectionStart() == 7 && h.input().getSelectionEnd() == 2,
+                    "preserve selection and new draft while queueing");
+            retired.setText("retired");
+            oldQueue.performClick();
+            store.ok(Command.QUEUE, 2, "", first);
+            check(store.command.text.equals("next draft"), "selection and text stay with new editor");
+            store.ok(Command.SAVE, 3, "next draft", first);
+            h.drain();
+            h.anchor(0, -9);
+            check(h.adapter.getCount() == 3 && h.adapter.getItem(2) == first && h.adapter.getItem(0) == OLDER,
+                    "pending suffix preserves received history");
+            LinearLayout row = h.row(2, null);
+            check(((TextView) row.getChildAt(1)).getText().toString().equals(first.body)
+                    && ((TextView) ((LinearLayout) row.getChildAt(2)).getChildAt(0)).getText()
+                    .toString().contains("Unsent"), "local bubble with explicit status");
+            h.more.performClick();
+            h.complete(SECOND.threadId, HISTORY, page(null, OLDEST));
+            h.anchor(1, -9);
+            h.remove(row).performClick();
+            check(h.choice(0).getVisibility() == View.GONE, "detached row cannot remove");
+            h.remove(h.row(3, row)).performClick();
+            check(h.choice(0).getText().toString().equals("Remove now") && !h.queue().isEnabled(),
+                    "removal requires confirmation");
+            h.view.back();
+            check(store.command == null && h.controller.state().screen == NativeInboxController.Screen.HISTORY,
+                    "Back dismisses confirmation");
+            // The first pending item is taller than the screen. A second reply must
+            // not displace the reader while part of the first bubble is still below.
+            h.rows.getChildAt(0).setMeasuredHeightForTest(900);
+            h.rows.setSelectionFromTop(3, -12);
+            h.queue().performClick();
+            Pending second = store.item();
+            store.ok(Command.QUEUE, 4, "", first, second);
+            h.drain();
+            h.anchor(3, -12);
+            check(h.adapter.getItem(4) == second && h.input().getText().length() == 0,
+                    "pending newest last and successful queue clears editor");
+            saved = h.view.saveState();
+        }
+        try (Inbox h = new Inbox(saved, store)) {
+            h.anchor(3, -12);
+            h.remove(h.row(4, null)).performClick();
+            h.choice(0).performClick();
+            check(store.command.clientId.equals(((Pending) h.adapter.getItem(4)).clientId), "exact removal");
+            h.rows.getChildAt(0).setMeasuredHeightForTest(900);
+            store.ok(Command.REMOVE, 5, "", first);
+            h.drain();
+            h.anchor(3, -12);
+            h.input().setText("back draft");
+            h.back.performClick();
+            check(!h.input().isEnabled() && !h.input().runDelayed() && store.command.text.equals("back draft"),
+                    "Back drains the last edit");
+            store.ok(Command.SAVE, 6, "back draft", first);
+            h.drain();
+            NativeInbox.Message head = (NativeInbox.Message) h.adapter.getItem(0);
+            check(h.composition.getVisibility() == View.GONE && h.composition.getChildCount() == 0
+                    && h.adapter.getCount() == 2 && head.id.equals(SECOND.id) && head.body.equals(SECOND.body),
+                    "Back after commit keeps received head");
+            check(h.worker.isEmpty() && h.row(0, null).getContentDescription().toString()
+                    .endsWith("Draft · 1 unsent · back draft"), "update preview in place on Back");
+            h.row(0, null).performClick();
+            h.drain();
+            store.ok(Command.LOAD, 6, "back draft", first);
+            h.drain();
+            h.anchor(3, -12);
+            check(h.input().getText().toString().equals("back draft"), "reopen restores durable draft");
+        }
+    }
+
+    private static void saveDuringRemoval(boolean fail) {
+        DraftStore store = new DraftStore();
+        try (Inbox h = new Inbox(null, store)) {
+            h.openComposer();
+            Pending old = new Pending("one", "earlier", 1);
+            store.ok(Command.LOAD, 1, "", old);
+            h.drain();
+            h.input().setText("unsaved edit");
+            h.remove(h.row(2, null)).performClick();
+            TextView confirm = h.choice(0), cancel = h.choice(1);
+            check("Remove now".contentEquals(confirm.getText()) && "Cancel".contentEquals(cancel.getText()),
+                    "confirm before debounce");
+            check(h.input().runDelayed(), "save starts while the prompt is open");
+            if (fail) {
+                store.finish(Command.SAVE, NativeInboxCompose.BUSY);
+                check(h.composeNotice().getText().toString().contains("save")
+                        && "Retry".contentEquals(h.choice(0).getText()), "save failure replaces prompt");
+                confirm.performClick();
+                cancel.performClick();
+                check(store.command == null && "unsaved edit".contentEquals(h.input().getText()),
+                        "stale confirmation cannot retry or discard the draft");
+                h.choice(0).performClick();
+                store.ok(Command.SAVE, 2, "unsaved edit", old);
+            } else {
+                store.ok(Command.SAVE, 2, "unsaved edit", new Pending("one", "earlier", 1));
+                check(h.adapter.getItem(2) == old && "Remove now".contentEquals(h.choice(0).getText()),
+                        "saving a draft leaves pending rows and confirmation in place");
+                h.choice(0).performClick();
+                check(store.command.operation == Command.REMOVE && store.command.revision == 2
+                        && store.command.clientId.equals("one"), "confirmed item uses updated revision");
+                store.ok(Command.REMOVE, 3, "unsaved edit");
+            }
+        }
+    }
+
+    private static void reopenPosition(int row, int offset, boolean rotate, boolean scroll) {
+        DraftStore store = new DraftStore();
+        Pending first = new Pending("one", "earlier", 1), last = new Pending("two", "latest", 2);
+        Inbox h = new Inbox(null, store);
+        try {
+            h.openComposer();
+            store.ok(Command.LOAD, 2, "", first, last);
+            h.drain();
+            h.rows.setSelectionFromTop(row, offset);
+            h.drain();
+            h.anchor(row, offset);
+            h.view.back();
+            h.drain();
+            h.row(0, null).performClick();
+            h.drain();
+            check(store.command.operation == Command.LOAD && h.adapter.getCount() == 2,
+                    "cached history appears while unsent items reload");
+            if (scroll) h.rows.setSelectionFromTop(0, -27);
+            if (rotate) {
+                NativeInboxController.SavedState state = h.view.saveState();
+                h.close();
+                h = new Inbox(state, store);
+            }
+            store.ok(Command.LOAD, 2, "", first, last);
+            h.drain();
+            h.anchor(scroll ? 0 : row, scroll ? -27 : offset);
+        } finally {
+            h.close();
+        }
+    }
+
+    private static void delayedRetry(boolean beforeCheck) {
+        DraftStore store = new DraftStore();
+        try (Inbox h = new Inbox(null, store)) {
+            h.openComposer();
+            store.ok(Command.LOAD, 1, "saved");
+            h.input().setText("mine");
+            check(h.input().runDelayed(), "save draft before refusal");
+            Snapshot conflict = new Snapshot(0, "", new Pending[0], 3);
+            if (beforeCheck) store.finish(Command.SAVE, conflict);
+            store.finish(beforeCheck ? Command.LOAD : Command.SAVE, NativeInboxCompose.BUSY);
+            TextView retry = h.choice(0), revert = h.choice(1);
+            check((beforeCheck ? "Check again" : "Retry").contentEquals(retry.getText()), "retry action");
+            retry.performClick();
+            if (!beforeCheck) store.finish(Command.SAVE, conflict);
+            store.ok(Command.LOAD, 2, "theirs");
+            check("Keep mine".contentEquals(h.choice(0).getText()), "show draft choice");
+            retry.performClick();
+            revert.performClick();
+            check(store.command == null && "mine".contentEquals(h.input().getText()),
+                    "no old action can decide a new conflict");
+            h.choice(0).performClick();
+            check(store.command.revision == 2 && store.command.text.equals("mine"), "explicit choice");
+            store.ok(Command.SAVE, 3, "mine");
+        }
+    }
+
+    private static void localPreviews() {
+        StringBuilder characters = new StringBuilder();
+        for (int i = 0; i < 160; i++) characters.append("🧵");
+        Pending a = new Pending("one", "first", 20), b = new Pending("two", "second", 10);
+        NativeInbox.Preview draft = new Snapshot(1, characters + "tail", new Pending[]{a}, 0).preview();
+        check(draft.excerpt.equals(characters + "…"), "cap after 160 complete scalars");
+        NativeInbox.Preview exact = new Snapshot(1, characters.toString(), new Pending[0], 0).preview();
+        check(exact.excerpt.equals(characters.toString()), "no ellipsis at exact limit");
+        NativeInbox.Preview[] local = {draft,
+            new Snapshot(2, "", new Pending[]{a, b}, 0).preview(),
+            new Snapshot(3, "", new Pending[]{a}, 0).preview(),
+            new Snapshot(4, "  ", new Pending[0], 0).preview(),
+            new Snapshot(5, "", new Pending[0], 0).preview(), null};
+        String[] text = {"Draft · 1 unsent · " + characters + "…", "2 unsent · second",
+                "Unsent · first", "Draft", SECOND.body, SECOND.body};
+        try (Inbox h = new Inbox()) {
+            LinearLayout row = null;
+            for (int i = 0; i < local.length; i++) {
+                NativeInbox.Message message = new NativeInbox.Message(SECOND.id, SECOND.threadId,
+                        SECOND.senderId, SECOND.body, SECOND.timestampMs, local[i]);
+                h.adapter.submit(NativeInboxController.Screen.THREADS, java.util.Collections.singletonList(message),
+                        null, java.util.Collections.emptyList());
+                row = h.row(0, row);
+                TextView body = (TextView) row.getChildAt(1);
+                check(text[i].contentEquals(body.getText()) && row.getContentDescription().toString()
+                        .equals("Open local conversation " + SECOND.threadId + ". " + text[i]),
+                        "screen and accessibility use the same current preview");
+                int tint = body.getCurrentTextColor();
+                h.adapter.submit(NativeInboxController.Screen.SEARCH, java.util.Collections.singletonList(message),
+                        null, java.util.Collections.emptyList());
+                check(h.row(0, row) == row && SECOND.body.contentEquals(body.getText())
+                        && row.getContentDescription().toString().endsWith(SECOND.body),
+                        "recycled result row never shows a draft");
+                check((i < 4) != (tint == body.getCurrentTextColor()), "clear the local preview color");
+            }
+        }
+    }
+
+    private static final class Choices implements NativeInboxActivity.Store {
+        NativeInbox.Message row;
+        int code;
+        Consumer<NativeInboxActivity.Result> callback;
+        @Override public void apply(NativeInbox.Message row, int code,
+                Consumer<NativeInboxActivity.Result> callback) {
+            check(this.callback == null, "at most one local write");
+            this.row = row;
+            this.code = code;
+            this.callback = callback;
+        }
+        void finish(int status, NativeInbox.Activity state) {
+            Consumer<NativeInboxActivity.Result> reply = callback;
+            callback = null;
+            reply.accept(new NativeInboxActivity.Result(status, state));
+        }
+    }
+
+    private static void receivedChoices() {
+        Choices choices = new Choices();
+        DraftStore store = new DraftStore();
+        try (Inbox h = new Inbox(null, store)) {
+            h.activity = choices;
+            h.openComposer();
+            store.ok(Command.LOAD, 1, "untouched");
+            h.rows.onWindowFocusChanged(false);
+            h.rows.runPosted();
+            check(choices.callback == null, "background window cannot mark read");
+            h.rows.setSelectionFromTop(0, 0);
+            h.rows.onWindowFocusChanged(true);
+            h.rows.runPosted();
+            check(choices.callback == null, "offscreen head remains unmarked");
+            h.rows.setSelectionFromTop(1, 0);
+            h.rows.getChildAt(0).setMeasuredHeightForTest(800);
+            h.drain();
+            h.rows.runPosted();
+            check(choices.callback == null, "partial long message remains unmarked");
+            h.rows.setSelectionFromTop(1, -308);
+            h.drain();
+            h.rows.runPosted();
+            check(choices.row == SECOND && choices.code == NativeInboxActivity.MARK_READ,
+                    "end of newest received message marks only that head");
+            choices.finish(NativeInboxActivity.OK, new NativeInbox.Activity(0, 0, 1, NativeInbox.Activity.READ));
+            h.drain();
+            h.rows.runPosted();
+            check(choices.callback == null, "a read acknowledgement cannot trigger itself");
+            TextView first = (TextView) h.row(0, null).getChildAt(2);
+            first.setHasSelectionForTest(true);
+            first.performClick();
+            check(h.options.getVisibility() == View.GONE, "text selection takes priority");
+            first.setHasSelectionForTest(false);
+            first.clearFocus();
+            first.onTouchEvent(new android.view.MotionEvent(android.view.MotionEvent.ACTION_DOWN));
+            first.onTouchEvent(new android.view.MotionEvent(android.view.MotionEvent.ACTION_CANCEL));
+            check(!first.hasFocus() && h.options.getVisibility() == View.GONE,
+                    "cancelled touch cannot focus or open actions");
+            first.onTouchEvent(new android.view.MotionEvent(android.view.MotionEvent.ACTION_DOWN));
+            first.onTouchEvent(new android.view.MotionEvent(android.view.MotionEvent.ACTION_UP));
+            check(h.options.getVisibility() == View.VISIBLE, "first tap on a selectable bubble opens the picker");
+            TextView staleLike = h.reaction(2);
+            check(h.options.getVisibility() == View.VISIBLE && h.composition.getVisibility() == View.GONE,
+                    "picker replaces input without losing draft");
+            for (int i = 1; i <= 6; i++) check(h.reaction(i).getContentDescription().toString()
+                    .startsWith("React with "), "six named reactions");
+            h.view.back();
+            check(h.options.getVisibility() == View.GONE && h.composition.getVisibility() == View.VISIBLE
+                    && "untouched".contentEquals(h.input().getText()), "Back cancels picker only");
+            h.row(1, null).getChildAt(2).performClick();
+            staleLike.performClick();
+            check(choices.callback == null, "retired palette cannot act on a new target");
+            TextView clicked = h.reaction(2);
+            clicked.performClick();
+            clicked.performClick();
+            check(choices.row.id.equals(SECOND.id) && choices.code == 2, "tap chooses exact message");
+            choices.finish(NativeInboxActivity.OK, new NativeInbox.Activity(1, 2, 0, 0));
+            h.drain();
+            LinearLayout row = h.row(1, null);
+            TextView badge = (TextView) row.getChildAt(3);
+            check("👍".contentEquals(badge.getText()) && badge.isClickable()
+                    && badge.getContentDescription().toString().contains("Like"), "local badge");
+            badge.performClick();
+            check("Remove Like".contentEquals(h.reaction(2).getContentDescription()), "active choice removes");
+            h.reaction(2).performClick();
+            check(choices.code == 0 && choices.row.activity.reactionRevision == 1, "explicit clear");
+            choices.finish(NativeInboxActivity.CONFLICT, new NativeInbox.Activity(2, 1, 0, 0));
+            h.drain();
+            check(h.status.getText().toString().contains("changed elsewhere")
+                    && "❤️".contentEquals(((TextView) h.row(1, row).getChildAt(3)).getText()),
+                    "conflict displays newer reaction");
+            check(h.row(0, row) == row && badge.getVisibility() == View.GONE && !badge.isClickable()
+                    && badge.getContentDescription() == null, "recycling clears old reaction");
+            h.view.back();
+            h.drain();
+            check(h.status.getVisibility() == View.GONE, "dismiss old route error");
+            LinearLayout thread = h.row(0, null);
+            thread.performLongClick();
+            TextView mark = (TextView) h.options.getChildAt(1);
+            check("Mark as unread".contentEquals(mark.getText()), "current head is read");
+            mark.performClick();
+            check(choices.code == NativeInboxActivity.MARK_UNREAD && choices.row.activity.readRevision == 1,
+                    "explicit unread choice uses the last known marker");
+            choices.finish(NativeInboxActivity.OK, new NativeInbox.Activity(1, 2, 2, NativeInbox.Activity.UNREAD));
+            h.drain();
+            thread = h.row(0, thread);
+            check(thread.getContentDescription().toString().contains("Unread. Draft · untouched")
+                    && ((TextView) thread.getChildAt(0)).getText().toString().startsWith("●"),
+                    "unread flag coexists with the latest committed draft");
+            thread.performLongClick();
+            mark = (TextView) h.options.getChildAt(1);
+            check("Mark as read".contentEquals(mark.getText()), "inverse choice");
+            mark.performClick();
+            choices.finish(NativeInboxActivity.BUSY, null);
+            h.drain();
+            check(h.status.getText().toString().contains("Try again")
+                    && h.row(0, thread).getContentDescription().toString().contains("Unread."),
+                    "refusal leaves committed row");
+            check(!h.row(1, thread).getContentDescription().toString().contains("Unread."),
+                    "recycled thread clears unread label");
+        }
+    }
+
+    private static void activityScope() {
+        Choices choices = new Choices();
+        try (Inbox h = new Inbox()) {
+            h.activity = choices;
+            openWithContext(h);
+            h.rows.runPosted();
+            check(choices.callback == null, "exact result never marks conversation read");
+            h.row(1, null).getChildAt(2).performClick();
+            TextView stale = h.reaction(1);
+            h.more.performClick();
+            h.complete(SECOND.threadId, HISTORY, page(null, OLDEST));
+            stale.performClick();
+            check(h.options.getVisibility() == View.GONE && choices.callback == null, "paging retires picker");
+            h.row(2, null).getChildAt(2).performClick();
+            h.reaction(6).performClick();
+            choices.finish(NativeInboxActivity.OK, new NativeInbox.Activity(1, 6, 0, 0));
+            h.drain();
+            h.view.back();
+            h.drain();
+            check(!h.row(1, null).performLongClick() && h.controller.state().results.rows.get(1).activity.reaction == 6,
+                    "search snapshot keeps the exact choice without list actions");
+        }
+    }
+
+    private static void groupedMessages() {
+        NativeInbox.Message[] messages = new NativeInbox.Message[5];
+        long[] times = {0, 299999, 599999, 1499999, 1500000};
+        for (int i = 0; i < times.length; i++) {
+            messages[4 - i] = new NativeInbox.Message("i" + i, "friends", i == 4 ? "Jade" : "Arun",
+                    "message " + i, times[i]);
+        }
+        try (Inbox h = new Inbox()) {
+            h.adapter.submit(NativeInboxController.Screen.HISTORY, java.util.Arrays.asList(messages),
+                    null, java.util.Collections.emptyList());
+            LinearLayout row = null;
+            for (int i : new int[]{0, 1, 2, 3, 4, 1}) {
+                LinearLayout bound = h.row(i, row);
+                check(row == null || row == bound, "history reuses bubble holder");
+                row = bound;
+                TextView date = (TextView) row.getChildAt(0), sender = (TextView) row.getChildAt(1);
+                TextView body = (TextView) row.getChildAt(2);
+                boolean stamp = i == 0 || i == 3;
+                check((date.getVisibility() == View.VISIBLE) == stamp && (date.getText().length() > 0) == stamp,
+                        "timestamp on first row and after 15 minutes");
+                check((sender.getVisibility() == View.VISIBLE) == (i != 1)
+                        && (i == 1 ? "" : i == 4 ? "Jade" : "Arun").contentEquals(sender.getText()),
+                        "new sender or five minute gap starts a group");
+                check(("message " + i).contentEquals(body.getText()) && body.getBackground() != null
+                        && body.isTextSelectable() && (i == 1 ? "Arun. message 1".contentEquals(body.getContentDescription())
+                        : body.getContentDescription() == null), "recycling keeps selected text and sender context");
+            }
+            h.adapter.submit(NativeInboxController.Screen.HISTORY, java.util.Arrays.asList(messages),
+                    "i1", java.util.Collections.emptyList());
+            check("Match · Arun".contentEquals(((TextView) h.row(1, row).getChildAt(1)).getText()),
+                    "exact hit within a group still identifies the sender");
+            NativeInbox.Message direct = new NativeInbox.Message("other", "Mai", "Mai", "hi", 0);
+            h.adapter.submit(NativeInboxController.Screen.HISTORY, java.util.Collections.singletonList(direct),
+                    null, java.util.Collections.emptyList());
+            check(h.row(0, row).getChildAt(1).getVisibility() == View.GONE
+                    && "Mai. hi".contentEquals(row.getChildAt(2).getContentDescription()),
+                    "a sender matching the title is still identified to accessibility");
+        }
+    }
+
+    private static void chronologicalViewport() {
+        DraftStore store = new DraftStore();
+        try (Inbox h = new Inbox(null, store)) {
+            check(!h.rows.isStackFromBottom(), "thread heads start at the top");
+            h.openComposer();
+            check(h.rows.isStackFromBottom() && h.adapter.getItem(0) == OLDER
+                    && h.adapter.getItem(1) == SECOND, "older first and latest by the composer");
+            h.anchor(1, 0);
+            store.ok(Command.LOAD, 1, "ready", new Pending("old", "saved", 15));
+            h.drain();
+            h.anchor(2, 0);
+            h.queue().performClick();
+            Pending latest = store.item();
+            store.ok(Command.QUEUE, 2, "", new Pending("old", "saved", 15), latest);
+            h.rows.getChildAt(0).setMeasuredHeightForTest(900);
+            h.drain();
+            check(h.adapter.getItem(3) == latest, "latest local reply follows the older items");
+            h.anchor(3, 500 - 8 - 900);
+            h.rows.layout(0, 0, 360, 280);
+            h.anchor(3, 280 - 8 - 900);
+            h.rows.setSelectionFromTop(3, -50);
+            h.rows.layout(0, 0, 360, 280);
+            h.rows.layout(0, 0, 360, 500);
+            h.anchor(3, -50);
+            h.rows.setSelectionFromTop(1, -8);
+            h.drain();
+            h.more.performClick();
+            h.complete(SECOND.threadId, HISTORY, page(null, OLDEST));
+            h.anchor(2, -8);
+            check(h.adapter.getItem(2) == SECOND && h.adapter.getItem(4) == latest,
+                    "older page shifts the same received row and retains pending suffix");
+            h.view.back();
+            h.drain();
+            check(!h.rows.isStackFromBottom(), "thread list restores downward paging");
+        }
+    }
+
+    private static void findWithDraft(boolean rotate) {
+        DraftStore store = new DraftStore();
+        Inbox h = new Inbox(null, store);
+        try {
+            action(h.find, false);
+            h.openComposer();
+            store.ok(Command.LOAD, 1, "saved");
+            h.drain();
+            action(h.find, true);
+            h.rows.setSelectionFromTop(0, -21);
+            h.drain();
+            h.input().setText("next draft");
+            h.find.performClick();
+            h.find.performClick();
+            check(!h.input().isEnabled() && !h.input().runDelayed() && store.command.operation == Command.SAVE
+                    && store.command.text.equals("next draft"), "Find flushes exactly one draft");
+            if (rotate) {
+                NativeInboxController.SavedState state = h.view.saveState();
+                h.close();
+                h = new Inbox(state, store);
+            }
+            store.ok(Command.SAVE, 2, "next draft");
+            h.drain();
+            action(h.find, false);
+            check(SECOND.threadId.equals(h.controller.state().searchThreadId)
+                    && SECOND.threadId.contentEquals(h.title.getText())
+                    && "Find in conversation".contentEquals(h.search.getHint())
+                    && "Back to conversation".contentEquals(h.back.getContentDescription())
+                    && h.worker.isEmpty() && h.composition.getChildCount() == 0,
+                    "after save, search only the conversation");
+            h.notice("Search received messages in this conversation.");
+            h.search.setText(QUERY);
+            h.drain();
+            h.search.performEditorAction(EditorInfo.IME_ACTION_SEARCH);
+            h.complete(SECOND.threadId, null, page(RESULTS, SECOND));
+            h.more.performClick();
+            h.complete(SECOND.threadId, RESULTS, page(null, OLDER));
+            h.notice("2 matching messages");
+            check(QUERY.equals(h.requestedQuery), "raw thread search query survives paging");
+            h.rows.setSelectionFromTop(1, -6);
+            h.drain();
+            h.row(1, null).performClick();
+            h.complete(SECOND.threadId, null, page(null, OLDER));
+            check(OLDER.id.equals(h.requestedMessage) && h.composition.getChildCount() == 0,
+                    "drill into the exact match without an editor");
+            action(h.find, false);
+            if (rotate) {
+                NativeInboxController.SavedState state = h.view.saveState();
+                h.close();
+                h = new Inbox(state, store);
+            }
+            h.back.performClick();
+            h.drain();
+            h.anchor(1, -6);
+            check(QUERY.contentEquals(h.search.getText()), "thread results keep their query");
+            h.back.performClick();
+            h.drain();
+            store.ok(Command.LOAD, 2, "next draft");
+            h.drain();
+            h.anchor(0, -21);
+            check("next draft".contentEquals(h.input().getText()) && h.adapter.getItem(0) == OLDER
+                    && h.worker.isEmpty() && h.controller.state().searchThreadId == null,
+                    "chat restores original page, offset and saved text without a new history read");
+            h.view.back();
+            h.drain();
+            check(h.controller.state().screen == NativeInboxController.Screen.THREADS,
+                    "leaving original chat still returns to threads");
+        } finally { h.close(); }
+    }
+
+    private static void findFailureAndBack() {
+        DraftStore store = new DraftStore();
+        try (Inbox h = new Inbox(null, store)) {
+            h.openComposer();
+            store.ok(Command.LOAD, 1, "prior");
+            h.input().setText("unsaved");
+            h.find.performClick();
+            store.finish(Command.SAVE, NativeInboxCompose.BUSY);
+            h.drain();
+            check(h.input().isEnabled() && "unsaved".contentEquals(h.input().getText())
+                    && h.composeNotice().getText().toString().contains("save"), "failed save cancels Find");
+            h.choice(0).performClick();
+            store.ok(Command.SAVE, 2, "unsaved");
+            h.drain();
+            check(h.controller.state().screen == NativeInboxController.Screen.HISTORY,
+                    "a retry does not resurrect Find");
+            h.input().setText("another edit");
+            h.find.performClick();
+            h.view.back();
+            h.find.performClick();
+            store.ok(Command.SAVE, 3, "another edit");
+            h.drain();
+            check(h.controller.state().screen == NativeInboxController.Screen.THREADS
+                    && h.controller.state().searchThreadId == null, "Back wins over Find during a save");
+        }
+    }
+
+    private static void composeFailures() {
+        DraftStore store = new DraftStore();
+        try (Inbox h = new Inbox(null, store)) {
+            h.openComposer();
+            store.finish(Command.LOAD, NativeInboxCompose.FAILED);
+            check(!h.input().isEnabled() && h.choice(0).isEnabled(), "load failure allows retry");
+            h.choice(0).performClick();
+            store.ok(Command.LOAD, 1, "saved");
+            h.input().setText("unsaved");
+            h.view.back();
+            store.finish(Command.SAVE, NativeInboxCompose.FAILED);
+            store.ok(Command.LOAD, 1, "saved");
+            check(h.input().isEnabled() && h.input().getText().toString().equals("unsaved")
+                    && h.composeNotice().getText().toString().contains("save"), "failed Back preserves edit");
+            h.choice(0).performClick();
+            store.finish(Command.SAVE, new Snapshot(0, "", new Pending[0], 3));
+            store.ok(Command.LOAD, 2, "from elsewhere");
+            check(h.choice(0).getText().toString().equals("Keep mine") && !h.queue().isEnabled(),
+                    "stale save offers choice");
+            h.choice(1).performClick();
+            check(h.input().getText().toString().equals("from elsewhere") && store.command == null,
+                    "choosing saved version does no work");
+            h.input().setText("\ud800");
+            h.view.back();
+            check(!h.queue().isEnabled() && !h.input().runDelayed() && h.choice(1).isEnabled(),
+                    "cannot queue malformed text");
+            h.choice(1).performClick();
+            EditText retired = h.input();
+            h.controller.setBinding("different", "owner");
+            retired.setText("stale input");
+            h.queue().performClick();
+            h.drain();
+            check(h.composition.getVisibility() == View.GONE && store.command == null
+                    && !retired.runDelayed(), "a retired editor cannot act on a different binding");
+        }
+    }
+
+    public static void main(String[] args) {
+        findWithDraft(false);
+        findWithDraft(true);
+        findFailureAndBack();
+        receivedChoices();
+        activityScope();
+        groupedMessages();
+        chronologicalViewport();
+        composeAndRecreate();
+        replyAndRecreate();
+        followQuotedSource();
+        replyFromContext(false, false);
+        replyFromContext(true, true);
+        leaveBeforeReplyLoads();
+        localPreviews();
+        saveDuringRemoval(false);
+        saveDuringRemoval(true);
+        delayedRetry(false);
+        delayedRetry(true);
+        for (boolean rotate : new boolean[] {false, true}) {
+            reopenPosition(2, 0, rotate, false);
+            reopenPosition(2, -9, rotate, false);
+            reopenPosition(3, 0, rotate, false);
+            reopenPosition(2, -20, rotate, true);
+            reopenPosition(1, 0, rotate, false);
+            reopenPosition(1, -13, rotate, false);
+            reopenPosition(1, -13, rotate, true);
+            reopenPosition(0, 0, rotate, false);
+        }
+        composeFailures();
+        updatesAtHead();
+        rebindDuringEdit();
+        hiddenFilterDuringRefresh();
+        updatesWhileReading();
+        recreateDuringNewerRead();
+        recreateDuringOlderRead();
+        rotationKeepsVisibleMatch(false);
+        rotationKeepsVisibleMatch(true);
+        newerHistoryAndReturnToMatch();
+        recreateBeforeIdenticalSearchRenders();
+        searchAndOpenExactMessage();
+        staleSearchAndInvalidText();
+        failuresAndEmptyResults();
+        backDuringRead();
+        rowsNavigationAndRecreation();
+        queryAndPagingRaces();
+        System.out.println("NativeInboxViewTest: " + assertions + " assertions passed");
+    }
+}
