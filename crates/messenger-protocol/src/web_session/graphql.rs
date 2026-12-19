@@ -76,11 +76,15 @@ impl FormFields {
         Ok(Zeroizing::new(body.into_bytes()))
     }
 
-    fn push(&mut self, name: &'static str, value: impl Into<String>) {
+    pub(crate) fn new() -> Self {
+        Self { fields: Vec::new() }
+    }
+
+    pub(crate) fn push(&mut self, name: &'static str, value: impl Into<String>) {
         self.fields.push((name, Zeroizing::new(value.into())));
     }
 
-    fn sorted(mut self) -> Self {
+    pub(crate) fn sorted(mut self) -> Self {
         self.fields.sort_by_key(|(name, _)| *name);
         self
     }
