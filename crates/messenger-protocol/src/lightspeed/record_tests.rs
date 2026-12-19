@@ -447,6 +447,71 @@ fn contacts_map_id_name_and_picture() {
 }
 
 #[test]
+fn participants_map_thread_contact_nickname_and_admin() {
+    let full = row(
+        15,
+        &[
+            (0, int(THREAD)),
+            (1, int(PEER)),
+            (5, json!("Synthetic Nick")),
+            (6, json!(true)),
+        ],
+    );
+    let Record::ParticipantAdded(participant) =
+        one("addParticipantIdToGroupThread", full).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(participant.thread_key, THREAD);
+    assert_eq!(participant.contact_id, PEER);
+    assert_eq!(participant.nickname.as_deref(), Some("Synthetic Nick"));
+    assert!(participant.is_admin);
+    assert!(!format!("{participant:?}").contains("Synthetic Nick"));
+
+    let short = vec![int(THREAD), int(VIEWER)];
+    let Record::ParticipantAdded(participant) =
+        one("addParticipantIdToGroupThread", short).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(participant.nickname, None);
+    assert!(!participant.is_admin);
+
+    let empty = row(7, &[(0, int(THREAD)), (1, int(PEER)), (5, json!(""))]);
+    let Record::ParticipantAdded(participant) =
+        one("addParticipantIdToGroupThread", empty).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(participant.nickname, None);
+
+    assert!(matches!(
+        one("addParticipantIdToGroupThread", vec![int(THREAD)]),
+        Err(RecordError::TooFewArguments { .. })
+    ));
+    assert!(matches!(
+        one("addParticipantIdToGroupThread", row(2, &[(0, int(THREAD))])),
+        Err(RecordError::MissingValue { index: 1, .. })
+    ));
+}
+
+#[test]
+fn participant_removals_map_thread_and_contact() {
+    assert_eq!(
+        one("removeParticipantFromThread", vec![int(THREAD), int(PEER)]).unwrap(),
+        Record::ParticipantRemoved {
+            thread_key: THREAD,
+            contact_id: PEER,
+        }
+    );
+    assert_eq!(
+        one("removeAllParticipantsForThread", vec![int(THREAD)]).unwrap(),
+        Record::ParticipantsCleared { thread_key: THREAD }
+    );
+    assert!(one("removeAllParticipantsForThread", vec![]).is_err());
+}
+
+#[test]
 fn read_receipts_and_own_read_state() {
     let receipt = one(
         "updateReadReceipt",

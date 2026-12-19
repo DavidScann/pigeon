@@ -27,6 +27,9 @@
 //! | `markOptimisticMessageFailed` | [`SendFailure`] | 0 otid, 1 message |
 //! | `verifyContactRowExists` | [`Contact`] | 0 ID, 2 picture, 3 name |
 //! | `deleteThenInsertContact` | [`Contact`] | 0 ID, 2 picture, 5 large picture, 9 name |
+//! | `addParticipantIdToGroupThread` | [`ThreadParticipant`] | 0 thread, 1 contact, 5 nickname (tail), 6 admin flag (tail) |
+//! | `removeParticipantFromThread` | `ParticipantRemoved` | 0 thread, 1 contact |
+//! | `removeAllParticipantsForThread` | `ParticipantsCleared` | 0 thread |
 //! | `updateReadReceipt` | [`ReadReceipt`] | 0 watermark, 1 thread, 2 contact, 3 action time (tail) |
 //! | `markThreadRead` | [`ThreadRead`] | 0 watermark, 1 thread |
 //! | `markThreadReadV2` | [`ThreadRead`] | 0 thread, 1 watermark |
@@ -71,6 +74,9 @@ pub mod procedure {
     pub const MARK_OPTIMISTIC_MESSAGE_FAILED: &str = "markOptimisticMessageFailed";
     pub const VERIFY_CONTACT_ROW_EXISTS: &str = "verifyContactRowExists";
     pub const DELETE_THEN_INSERT_CONTACT: &str = "deleteThenInsertContact";
+    pub const ADD_PARTICIPANT: &str = "addParticipantIdToGroupThread";
+    pub const REMOVE_PARTICIPANT: &str = "removeParticipantFromThread";
+    pub const REMOVE_ALL_PARTICIPANTS: &str = "removeAllParticipantsForThread";
     pub const UPDATE_READ_RECEIPT: &str = "updateReadReceipt";
     pub const MARK_THREAD_READ: &str = "markThreadRead";
     pub const MARK_THREAD_READ_V2: &str = "markThreadReadV2";
@@ -109,6 +115,9 @@ pub mod procedure {
         MARK_OPTIMISTIC_MESSAGE_FAILED,
         VERIFY_CONTACT_ROW_EXISTS,
         DELETE_THEN_INSERT_CONTACT,
+        ADD_PARTICIPANT,
+        REMOVE_PARTICIPANT,
+        REMOVE_ALL_PARTICIPANTS,
         UPDATE_READ_RECEIPT,
         MARK_THREAD_READ,
         MARK_THREAD_READ_V2,
@@ -350,6 +359,16 @@ pub struct Contact {
     pub profile_picture_url: Option<String>,
 }
 
+/// A contact belongs to a thread. Despite the name, 1:1 threads receive
+/// these rows too.
+#[derive(Clone, PartialEq)]
+pub struct ThreadParticipant {
+    pub thread_key: i64,
+    pub contact_id: i64,
+    pub nickname: Option<String>,
+    pub is_admin: bool,
+}
+
 /// Another participant read up to a point.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReadReceipt {
@@ -497,6 +516,15 @@ pub enum Record {
     SendConfirmed(SendConfirmation),
     SendFailed(SendFailure),
     Contact(Contact),
+    ParticipantAdded(ThreadParticipant),
+    ParticipantRemoved {
+        thread_key: i64,
+        contact_id: i64,
+    },
+    /// Every participant of the thread is dropped; adds follow.
+    ParticipantsCleared {
+        thread_key: i64,
+    },
     ReadReceipt(ReadReceipt),
     ThreadRead(ThreadRead),
     SyncStart(SyncTransactionStart),
@@ -646,6 +674,25 @@ impl Record {
                     name: a.opt_string(9)?,
                 })
             }
+            p::ADD_PARTICIPANT => {
+                let a = Args::new(p::ADD_PARTICIPANT, values, 2)?;
+                Record::ParticipantAdded(ThreadParticipant {
+                    thread_key: a.i64(0)?,
+                    contact_id: a.i64(1)?,
+                    nickname: a.opt_string(5)?.filter(|nickname| !nickname.is_empty()),
+                    is_admin: a.flag(6)?,
+                })
+            }
+            p::REMOVE_PARTICIPANT => {
+                let a = Args::new(p::REMOVE_PARTICIPANT, values, 2)?;
+                Record::ParticipantRemoved {
+                    thread_key: a.i64(0)?,
+                    contact_id: a.i64(1)?,
+                }
+            }
+            p::REMOVE_ALL_PARTICIPANTS => Record::ParticipantsCleared {
+                thread_key: Args::new(p::REMOVE_ALL_PARTICIPANTS, values, 1)?.i64(0)?,
+            },
             p::UPDATE_READ_RECEIPT => {
                 let a = Args::new(p::UPDATE_READ_RECEIPT, values, 3)?;
                 Record::ReadReceipt(ReadReceipt {
@@ -1087,6 +1134,17 @@ impl fmt::Debug for Contact {
             .field("contact_id", &self.contact_id)
             .field("name", &text(&self.name))
             .field("profile_picture_url", &text(&self.profile_picture_url))
+            .finish()
+    }
+}
+
+impl fmt::Debug for ThreadParticipant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ThreadParticipant")
+            .field("thread_key", &self.thread_key)
+            .field("contact_id", &self.contact_id)
+            .field("nickname", &text(&self.nickname))
+            .field("is_admin", &self.is_admin)
             .finish()
     }
 }
