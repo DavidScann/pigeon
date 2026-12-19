@@ -21,6 +21,7 @@
 
 pub mod cert;
 pub mod connection;
+pub mod device;
 pub mod failure;
 pub mod frame;
 pub mod handshake;
