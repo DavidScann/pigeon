@@ -203,9 +203,7 @@ fn a_later_low_count_tops_up_fifty_new_keys_and_stores_them_first() {
     assert_eq!(stored.uploaded_up_to(), 862);
     // Every uploaded public key has its private half in storage.
     for (id, public) in &uploads[0].one_time {
-        let key = messenger_signal::store::PreKeyStore::get_pre_key(&stored, *id)
-            .unwrap()
-            .unwrap();
+        let key = stored.one_time_prekey(*id).unwrap();
         assert_eq!(key.public().raw(), public);
     }
 }
@@ -432,4 +430,580 @@ fn diagnostics_and_debug_carry_no_secrets() {
     let shown = format!("{:?} {:?}", h.client, h.client.diagnostics());
     assert!(!shown.contains(CAT));
     assert!(!shown.contains(&ACCOUNT.to_string()));
+}
+
+// --- receiving ------------------------------------------------------------
+
+mod receiving {
+    use super::*;
+    use crate::{
+        diagnostics::ErrorKind,
+        events::{DecryptFailureKind, IncomingMessage, OfflineStage},
+        fake_server::UploadedKeys,
+        jid::Jid,
+        node::Node,
+    };
+    use messenger_protocol::e2ee_message::{
+        Content, encode_text_message,
+        wire::Writer,
+    };
+    use messenger_signal::{
+        PublicKey, group::GroupSession, session,
+        store::{InMemoryStore, ProtocolAddress},
+        wire::CiphertextMessage,
+        x3dh::PreKeyBundle,
+    };
+
+    pub const CONTACT: &str = "200000000000002";
+    pub const GROUP: &str = "123456789";
+
+    /// A simulated contact device with its own Signal stores.
+    pub struct Contact {
+        pub user: String,
+        pub device: u16,
+        pub stores: InMemoryStore,
+    }
+
+    pub fn contact(user: &str, device: u16) -> Contact {
+        Contact {
+            user: user.to_owned(),
+            device,
+            stores: InMemoryStore::new(KeyPair::generate(&mut OsRng), 4242),
+        }
+    }
+
+    pub fn us() -> ProtocolAddress {
+        ProtocolAddress::new(ACCOUNT.to_string(), u32::from(DEVICE_ID))
+    }
+
+    impl Contact {
+        pub fn address(&self) -> ProtocolAddress {
+            ProtocolAddress::new(self.user.clone(), u32::from(self.device))
+        }
+
+        pub fn jid(&self) -> Jid {
+            Jid::messenger(self.user.clone(), self.device)
+        }
+
+        /// X3DH against the keys we uploaded, using one-time key `pick`.
+        pub fn start_session(&mut self, upload: &UploadedKeys, pick: usize) {
+            let (id, key) = upload.one_time[pick];
+            let bundle = PreKeyBundle {
+                registration_id: upload.registration_id,
+                device_id: u32::from(DEVICE_ID),
+                pre_key: Some((id, PublicKey::from_raw(key))),
+                signed_pre_key_id: upload.signed_id,
+                signed_pre_key: PublicKey::from_raw(upload.signed_public),
+                signed_pre_key_signature: upload.signed_signature.clone(),
+                identity_key: PublicKey::from_raw(upload.identity),
+            };
+            session::process_pre_key_bundle(
+                &us(),
+                &bundle,
+                &mut self.stores.sessions,
+                &mut self.stores.identities,
+                &mut OsRng,
+            )
+            .unwrap();
+        }
+
+        pub fn seal(&mut self, plaintext: &[u8]) -> CiphertextMessage {
+            session::encrypt(&us(), plaintext, &mut self.stores.sessions, &self.stores.identities)
+                .unwrap()
+        }
+
+        pub fn group(&self, group: &str) -> GroupSession {
+            GroupSession::new(format!("{group}@g.us"), self.address())
+        }
+    }
+
+    pub fn text_plaintext(text: &str) -> Vec<u8> {
+        encode_text_message(text, None, &mut OsRng).unwrap().transport
+    }
+
+    /// A transport with a sender-key distribution, and optionally an
+    /// application payload.
+    pub fn transport_with_skdm(app: Option<&[u8]>, group: &str, skdm: &[u8]) -> Vec<u8> {
+        let mut skdm_msg = Writer::new();
+        skdm_msg.string(1, &format!("{group}@g.us")).bytes(2, skdm);
+        let mut ancillary = Writer::new();
+        ancillary.message(2, &skdm_msg);
+        let mut protocol = Writer::new();
+        protocol.message(2, &ancillary);
+        let mut transport = Writer::new();
+        if let Some(app) = app {
+            let mut sub = Writer::new();
+            sub.bytes(1, app).int32(2, 2);
+            let mut payload = Writer::new();
+            payload.message(1, &sub);
+            transport.message(1, &payload);
+        }
+        transport.message(2, &protocol);
+        transport.finish()
+    }
+
+    pub fn application_of(text: &str) -> Vec<u8> {
+        let key = [7u8; 32];
+        messenger_protocol::e2ee_message::encode_text_application(text, &key).unwrap()
+    }
+
+    pub fn enc(kind: &str, bytes: Vec<u8>) -> Node {
+        Node::new("enc")
+            .with_attr("v", "3")
+            .with_attr("type", kind)
+            .with_bytes(bytes)
+    }
+
+    pub fn enc_of(message: &CiphertextMessage) -> Node {
+        enc(message.enc_type(), message.serialize())
+    }
+
+    pub fn stanza(id: &str, from: Jid, encs: Vec<Node>) -> Node {
+        Node::new("message")
+            .with_attr("id", id)
+            .with_attr("from", from)
+            .with_attr("t", "1700000001")
+            .with_children(encs)
+    }
+
+    pub fn messages(h: &Harness) -> Vec<&IncomingMessage> {
+        h.events
+            .iter()
+            .filter_map(|e| match e {
+                ClientEvent::Message(m) => Some(&**m),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn failures(h: &Harness) -> Vec<DecryptFailureKind> {
+        h.events
+            .iter()
+            .filter_map(|e| match e {
+                ClientEvent::DecryptFailed(f) => Some(f.kind),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Online harness with one upload recorded; returns it and the upload.
+    pub fn online() -> (Harness, UploadedKeys) {
+        let mut h = harness();
+        h.go_online();
+        let upload = h.server().uploads[0].clone();
+        (h, upload)
+    }
+
+    pub fn answers(h: &Harness) -> usize {
+        let server = h.server();
+        server.received_tagged("receipt").len() + server.received_tagged("ack").len()
+    }
+
+    pub fn deliver(h: &mut Harness, node: Node) {
+        let before = answers(h);
+        h.server().push_node(&node);
+        h.pump_until(200, |h| answers(h) > before || h.closed().is_some());
+    }
+
+    #[test]
+    fn a_pkmsg_from_a_contact_decodes_to_text_and_is_receipted_after_the_state_is_stored() {
+        let (mut h, upload) = online();
+        h.server().store_probe = Some(h.store.clone());
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 0);
+        let cipher = bob.seal(&text_plaintext("hello there"));
+        assert_eq!(cipher.enc_type(), "pkmsg");
+        deliver(&mut h, stanza("M1", bob.jid(), vec![enc_of(&cipher)]));
+
+        let got = messages(&h);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].content.plain_text(), Some("hello there"));
+        assert_eq!(got[0].chat, Jid::new(CONTACT, "msgr"));
+        assert_eq!(got[0].thread_key.as_deref(), Some(CONTACT));
+        assert_eq!(got[0].sender, bob.jid());
+        assert_eq!(got[0].message_id, "M1");
+        assert_eq!(got[0].timestamp, Some(1_700_000_001));
+        assert!(!got[0].from_me && !got[0].is_group);
+
+        // A delivery receipt went to the sender; passive => type=inactive.
+        let server = h.server();
+        let receipts = server.received_tagged("receipt");
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].attr_string("id").as_deref(), Some("M1"));
+        assert_eq!(receipts[0].attr_string("to"), Some(bob.jid().to_string()));
+        assert_eq!(receipts[0].attr_string("type").as_deref(), Some("inactive"));
+        // The session was already on disk when the receipt arrived.
+        assert_eq!(server.sessions_at_answer, [1]);
+        drop(server);
+
+        // State: session stored, the one-time prekey consumed, id remembered.
+        let stored = h.store.load_state().unwrap().unwrap();
+        assert_eq!(stored.session_count(), 1);
+        assert!(stored.one_time_prekey(upload.one_time[0].0).is_none());
+        assert!(stored.has_seen("M1"));
+        assert_eq!(h.client.diagnostics().messages_delivered, 1);
+        assert_eq!(h.client.diagnostics().receipts_sent, 1);
+    }
+
+    #[test]
+    fn active_mode_sends_a_plain_delivery_receipt() {
+        let mut server = FakeServer::new();
+        server.prekey_count = 0;
+        let config = ClientConfig {
+            activity: Activity::Active,
+            ..fast_config()
+        };
+        let mut h = harness_with(registered_device(), server, config);
+        h.go_online();
+        let upload = h.server().uploads[0].clone();
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 1);
+        let cipher = bob.seal(&text_plaintext("x"));
+        deliver(&mut h, stanza("A1", bob.jid(), vec![enc_of(&cipher)]));
+        let server = h.server();
+        let receipt = server.received_tagged("receipt")[0];
+        assert_eq!(receipt.attr("type"), None);
+    }
+
+    #[test]
+    fn a_second_message_on_the_session_and_a_redelivery_are_handled() {
+        let (mut h, upload) = online();
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 0);
+        let first = bob.seal(&text_plaintext("one"));
+        let second = bob.seal(&text_plaintext("two"));
+        deliver(&mut h, stanza("M1", bob.jid(), vec![enc_of(&first)]));
+        deliver(&mut h, stanza("M2", bob.jid(), vec![enc_of(&second)]));
+        // Redelivery of M1 (the server never saw our receipt): no event, a
+        // receipt again.
+        deliver(&mut h, stanza("M1", bob.jid(), vec![enc_of(&first)]));
+        let texts: Vec<_> = messages(&h)
+            .iter()
+            .map(|m| m.content.plain_text().unwrap().to_owned())
+            .collect();
+        assert_eq!(texts, ["one", "two"]);
+        assert!(failures(&h).is_empty());
+        assert_eq!(h.client.diagnostics().duplicates, 1);
+        assert_eq!(h.server().received_tagged("receipt").len(), 3);
+    }
+
+    #[test]
+    fn a_replayed_ciphertext_under_a_new_id_is_a_typed_failure_with_a_nack() {
+        let (mut h, upload) = online();
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 0);
+        let cipher = bob.seal(&text_plaintext("once"));
+        deliver(&mut h, stanza("M1", bob.jid(), vec![enc_of(&cipher)]));
+        deliver(&mut h, stanza("M2", bob.jid(), vec![enc_of(&cipher)]));
+        assert_eq!(messages(&h).len(), 1);
+        assert_eq!(failures(&h), [DecryptFailureKind::Duplicate]);
+        let server = h.server();
+        let acks = server.received_tagged("ack");
+        assert_eq!(acks.len(), 1);
+        assert_eq!(acks[0].attr_string("class").as_deref(), Some("message"));
+        assert_eq!(acks[0].attr_string("id").as_deref(), Some("M2"));
+        assert_eq!(acks[0].attr_string("error").as_deref(), Some("487"));
+    }
+
+    #[test]
+    fn a_corrupted_prekey_message_fails_without_consuming_the_prekey() {
+        let (mut h, upload) = online();
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 0);
+        let cipher = bob.seal(&text_plaintext("secret words"));
+        let mut damaged = cipher.serialize();
+        let last = damaged.len() - 9; // inside the inner ciphertext/MAC area
+        damaged[last] ^= 0x55;
+        deliver(&mut h, stanza("BAD", bob.jid(), vec![enc("pkmsg", damaged)]));
+        assert_eq!(messages(&h).len(), 0);
+        assert_eq!(failures(&h).len(), 1);
+        assert!(matches!(
+            failures(&h)[0],
+            DecryptFailureKind::BadAuthentication | DecryptFailureKind::MalformedCiphertext
+        ));
+        assert_eq!(h.client.device().session_count(), 0);
+        assert!(h.client.device().one_time_prekey(upload.one_time[0].0).is_some());
+        // The genuine message still works afterwards.
+        deliver(&mut h, stanza("GOOD", bob.jid(), vec![enc_of(&cipher)]));
+        assert_eq!(messages(&h)[0].content.plain_text(), Some("secret words"));
+    }
+
+    #[test]
+    fn malformed_and_unreadable_stanzas_are_typed_failures_never_panics() {
+        let (mut h, upload) = online();
+        let mut bob = contact(CONTACT, 3);
+        let cipher_less = |id: &str| stanza(id, bob.jid(), vec![]);
+        // No id: reported, nothing to answer.
+        let before = h.server().received.len();
+        h.server().push_node(
+            &Node::new("message")
+                .with_attr("from", bob.jid())
+                .with_children(vec![enc("msg", vec![1])]),
+        );
+        h.pump_until(100, |h| failures(h).len() == 1);
+        assert_eq!(failures(&h), [DecryptFailureKind::MalformedStanza]);
+        assert_eq!(h.server().received.len(), before, "no reply without an id");
+
+        // No <enc> at all.
+        deliver(&mut h, cipher_less("E1"));
+        // <unavailable> and no <enc>.
+        let unavailable = Node::new("message")
+            .with_attr("id", "E2")
+            .with_attr("from", bob.jid())
+            .with_children(vec![Node::new("unavailable")]);
+        deliver(&mut h, unavailable);
+        // Unknown enc type, wrong version, garbage ciphertext, no session.
+        deliver(&mut h, stanza("E3", bob.jid(), vec![enc("zzz", vec![1, 2, 3])]));
+        let mut v2 = enc("msg", vec![1, 2, 3]);
+        v2.attrs.retain(|(k, _)| k != "v");
+        v2 = v2.with_attr("v", "2");
+        deliver(&mut h, stanza("E4", bob.jid(), vec![v2]));
+        deliver(&mut h, stanza("E5", bob.jid(), vec![enc("pkmsg", vec![0x33, 1, 2])]));
+        bob.start_session(&upload, 0);
+        // A well-formed `msg`-type body from a sender we have no session with
+        // (we never processed Bob's prekey message).
+        let stray = bob.seal(&text_plaintext("x"));
+        let CiphertextMessage::PreKey(pk) = &stray else { panic!() };
+        deliver(
+            &mut h,
+            stanza("E6", bob.jid(), vec![enc("msg", pk.message.serialized().to_vec())]),
+        );
+        // An enc node with no body.
+        deliver(
+            &mut h,
+            stanza("E7", bob.jid(), vec![Node::new("enc").with_attr("v", "3").with_attr("type", "msg")]),
+        );
+        assert_eq!(
+            failures(&h),
+            [
+                DecryptFailureKind::MalformedStanza,
+                DecryptFailureKind::MalformedStanza,
+                DecryptFailureKind::Unavailable,
+                DecryptFailureKind::UnsupportedEnc,
+                DecryptFailureKind::UnsupportedEnc,
+                DecryptFailureKind::MalformedCiphertext,
+                DecryptFailureKind::NoSession,
+                DecryptFailureKind::MalformedCiphertext,
+            ]
+        );
+        assert_eq!(h.server().received_tagged("ack").len(), 7);
+        assert_eq!(h.server().received_tagged("receipt").len(), 0);
+        assert!(h.client.is_online(), "bad input never closes the connection");
+        assert_eq!(h.client.diagnostics().decrypt_failures, 8);
+        let last = h.client.diagnostics().last_error.unwrap();
+        assert_eq!(last.kind, ErrorKind::Decrypt);
+    }
+
+    #[test]
+    fn a_message_from_our_own_other_device_maps_to_the_recipients_chat() {
+        let (mut h, upload) = online();
+        let mut phone = contact(&ACCOUNT.to_string(), 2);
+        phone.start_session(&upload, 0);
+        let plain = encode_text_message("note to chat", Some(&format!("{CONTACT}@msgr")), &mut OsRng)
+            .unwrap()
+            .transport;
+        let cipher = phone.seal(&plain);
+        let node = stanza("S1", phone.jid(), vec![enc_of(&cipher)])
+            .with_attr("recipient", Jid::new(CONTACT, "msgr"));
+        deliver(&mut h, node);
+        let got = messages(&h);
+        assert!(got[0].from_me);
+        assert_eq!(got[0].chat, Jid::new(CONTACT, "msgr"));
+        assert_eq!(got[0].thread_key.as_deref(), Some(CONTACT));
+        let server = h.server();
+        assert_eq!(
+            server.received_tagged("receipt")[0].attr_string("type").as_deref(),
+            Some("sender")
+        );
+    }
+
+    #[test]
+    fn group_messages_decrypt_after_a_sender_key_distribution() {
+        let (mut h, upload) = online();
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 0);
+        let group = bob.group(GROUP);
+        let skdm = group
+            .create_distribution_message(&mut bob.stores.sender_keys, &mut OsRng)
+            .unwrap()
+            .serialize();
+
+        // 1. The distribution arrives alone inside a pairwise message.
+        let carrier = bob.seal(&transport_with_skdm(None, GROUP, &skdm));
+        deliver(&mut h, stanza("D1", bob.jid(), vec![enc_of(&carrier)]));
+        assert!(messages(&h).is_empty() && failures(&h).is_empty());
+        assert_eq!(h.client.device().sender_key_count(), 1);
+        assert_eq!(h.server().received_tagged("receipt").len(), 1);
+
+        // 2. Group messages from that sender now decrypt.
+        let group_stanza = |id: &str, text: &str, bob: &mut Contact| {
+            let sealed = group
+                .encrypt(&mut bob.stores.sender_keys, &text_plaintext(text), &mut OsRng)
+                .unwrap();
+            Node::new("message")
+                .with_attr("id", id)
+                .with_attr("from", Jid::new(GROUP, "g.us"))
+                .with_attr("participant", bob.jid())
+                .with_attr("t", "1700000009")
+                .with_children(vec![enc("skmsg", sealed.serialized().to_vec())])
+        };
+        let node = group_stanza("G1", "hello group", &mut bob);
+        deliver(&mut h, node);
+        let got = messages(&h);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].is_group && !got[0].from_me);
+        assert_eq!(got[0].chat, Jid::new(GROUP, "g.us"));
+        assert_eq!(got[0].thread_key.as_deref(), Some(GROUP));
+        assert_eq!(got[0].sender, bob.jid());
+        assert_eq!(got[0].content.plain_text(), Some("hello group"));
+
+        // 3. State survives a restart.
+        let reloaded = h.store.load_state().unwrap().unwrap();
+        assert_eq!(reloaded.sender_key_count(), 1);
+    }
+
+    #[test]
+    fn a_stanza_with_both_the_distribution_and_the_group_message_reads_both() {
+        let (mut h, upload) = online();
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 0);
+        let group = bob.group(GROUP);
+        let skdm = group
+            .create_distribution_message(&mut bob.stores.sender_keys, &mut OsRng)
+            .unwrap()
+            .serialize();
+        let carrier = bob.seal(&transport_with_skdm(Some(&application_of("with key")), GROUP, &skdm));
+        let sealed = group
+            .encrypt(&mut bob.stores.sender_keys, &text_plaintext("group text"), &mut OsRng)
+            .unwrap();
+        // skmsg listed first on purpose.
+        let node = Node::new("message")
+            .with_attr("id", "B1")
+            .with_attr("from", Jid::new(GROUP, "g.us"))
+            .with_attr("participant", bob.jid())
+            .with_children(vec![enc("skmsg", sealed.serialized().to_vec()), enc_of(&carrier)]);
+        deliver(&mut h, node);
+        let mut texts: Vec<_> = messages(&h)
+            .iter()
+            .map(|m| m.content.plain_text().unwrap().to_owned())
+            .collect();
+        texts.sort();
+        assert_eq!(texts, ["group text", "with key"]);
+        assert!(failures(&h).is_empty());
+        assert_eq!(h.server().received_tagged("receipt").len(), 1, "one receipt per stanza");
+    }
+
+    #[test]
+    fn a_group_message_without_a_known_chain_is_a_typed_failure() {
+        let (mut h, _upload) = online();
+        let bob = contact(CONTACT, 3);
+        let group = bob.group(GROUP);
+        let mut other_store = InMemoryStore::new(KeyPair::generate(&mut OsRng), 1);
+        group
+            .create_distribution_message(&mut other_store.sender_keys, &mut OsRng)
+            .unwrap();
+        let sealed = group
+            .encrypt(&mut other_store.sender_keys, &text_plaintext("lost"), &mut OsRng)
+            .unwrap();
+        let node = Node::new("message")
+            .with_attr("id", "G9")
+            .with_attr("from", Jid::new(GROUP, "g.us"))
+            .with_attr("participant", bob.jid())
+            .with_children(vec![enc("skmsg", sealed.serialized().to_vec())]);
+        deliver(&mut h, node);
+        assert_eq!(failures(&h), [DecryptFailureKind::NoSenderKey]);
+        assert_eq!(h.server().received_tagged("ack").len(), 1);
+        // A group stanza without a participant is malformed.
+        let node = Node::new("message")
+            .with_attr("id", "G10")
+            .with_attr("from", Jid::new(GROUP, "g.us"))
+            .with_children(vec![enc("skmsg", vec![1])]);
+        h.server().push_node(&node);
+        h.pump_until(100, |h| failures(h).len() == 2);
+        assert_eq!(failures(&h)[1], DecryptFailureKind::MalformedStanza);
+    }
+
+    #[test]
+    fn undecodable_plaintext_is_a_typed_failure() {
+        let (mut h, upload) = online();
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 0);
+        // Valid Signal message, plaintext that is not a message transport.
+        let cipher = bob.seal(&[0xff, 0xff, 0xff]);
+        deliver(&mut h, stanza("U1", bob.jid(), vec![enc_of(&cipher)]));
+        assert_eq!(failures(&h), [DecryptFailureKind::UndecodablePlaintext]);
+        assert_eq!(h.server().received_tagged("ack").len(), 1);
+        // The ratchet moved, so that state is stored even though we nacked.
+        assert_eq!(h.store.load_state().unwrap().unwrap().session_count(), 1);
+    }
+
+    #[test]
+    fn non_text_content_is_passed_through_typed() {
+        let (mut h, upload) = online();
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 0);
+        // A transport whose application payload is an armadillo sub-protocol.
+        let mut inner = Writer::new();
+        inner.bytes(1, b"xma").int32(2, 1);
+        let mut sp = Writer::new();
+        sp.message(7, &inner);
+        let mut p = Writer::new();
+        p.message(4, &sp);
+        let mut app = Writer::new();
+        app.message(1, &p);
+        let mut sub = Writer::new();
+        sub.bytes(1, app.as_slice()).int32(2, 2);
+        let mut payload = Writer::new();
+        payload.message(1, &sub);
+        let mut top = Writer::new();
+        top.message(1, &payload);
+        let cipher = bob.seal(&top.finish());
+        deliver(&mut h, stanza("X1", bob.jid(), vec![enc_of(&cipher)]));
+        assert_eq!(messages(&h)[0].content, Content::Unsupported("armadillo"));
+    }
+
+    #[test]
+    fn offline_backlog_markers_become_events() {
+        let (mut h, _) = online();
+        h.server().push_node(&Node::new("ib").with_children(vec![
+            Node::new("offline_preview").with_attr("count", "12"),
+        ]));
+        h.server().push_node(&Node::new("ib").with_children(vec![
+            Node::new("offline").with_attr("count", "12"),
+        ]));
+        h.pump_until(100, |h| {
+            h.events.iter().any(|e| matches!(e, ClientEvent::Offline(OfflineStage::Complete { .. })))
+        });
+        assert!(h.events.contains(&ClientEvent::Offline(OfflineStage::Preview { count: Some(12) })));
+        assert!(h.events.contains(&ClientEvent::Offline(OfflineStage::Complete { count: Some(12) })));
+    }
+
+    #[test]
+    fn a_storage_failure_while_receiving_sends_no_receipt_and_closes() {
+        let (mut h, upload) = online();
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 0);
+        let cipher = bob.seal(&text_plaintext("keep me"));
+        h.store.fail_saves(true);
+        h.server().push_node(&stanza("F1", bob.jid(), vec![enc_of(&cipher)]));
+        h.pump_until(100, |h| h.closed().is_some());
+        assert!(h.events.contains(&ClientEvent::StorageFailed));
+        assert_eq!(h.server().received_tagged("receipt").len(), 0);
+        assert_eq!(h.client.phase(), Phase::Closed);
+    }
+
+    #[test]
+    fn nothing_printed_for_events_diagnostics_or_failures_contains_content() {
+        let (mut h, upload) = online();
+        let mut bob = contact(CONTACT, 3);
+        bob.start_session(&upload, 0);
+        let cipher = bob.seal(&text_plaintext("the-secret-sentence"));
+        deliver(&mut h, stanza("P1", bob.jid(), vec![enc_of(&cipher)]));
+        deliver(&mut h, stanza("P2", bob.jid(), vec![enc_of(&cipher)]));
+        let shown = format!("{:?} {:?} {:?}", h.events, h.client, h.client.diagnostics());
+        assert!(!shown.contains("the-secret-sentence"), "{shown}");
+        assert!(!shown.contains(CONTACT));
+        assert!(!shown.contains("P1"));
+        assert!(h.events.iter().any(|e| matches!(e, ClientEvent::DecryptFailed(_))));
+    }
 }

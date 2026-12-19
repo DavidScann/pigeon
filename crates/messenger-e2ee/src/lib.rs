@@ -34,6 +34,7 @@ pub mod noise;
 pub mod prekeys;
 pub mod payload;
 pub mod proto;
+pub mod receive;
 pub mod registration;
 pub mod tokens;
 pub mod verifier;

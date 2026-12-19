@@ -1,0 +1,343 @@
+//! Turning a `<message>` stanza into events and replies.
+//!
+//! Pure with respect to I/O: it reads the stanza, updates the
+//! [`DeviceState`], and returns what to tell the owner and what to send
+//! back. The client persists the state *before* sending the replies, so a
+//! crash can only make the server redeliver, never lose a ratchet step.
+//!
+//! Per `<enc>` (research notes §3.2):
+//!
+//! - `pkmsg` / `msg`: a Signal message from the sender's device. A sender-key
+//!   distribution inside the plaintext is installed for its group.
+//! - `skmsg`: a sender-key message, decrypted with the chain of
+//!   `(group JID, sender device)`. Pairwise `<enc>`s are handled first, so a
+//!   distribution that rides in the same stanza is in place.
+//!
+//! Replies (notes §3.2, §7): a `<receipt>` after a successful decrypt (type
+//! `sender` for our own devices' messages, `inactive` while passive, none
+//! when active); an `<ack class="message" error=…>` when nothing could be
+//! read. Nothing here logs, and no error carries message bytes.
+
+use crate::{
+    device::{DeviceState, address_of},
+    events::{ClientEvent, DecryptFailed, DecryptFailureKind, IncomingMessage},
+    jid::{DEFAULT_USER_SERVER, GROUP_SERVER, Jid, MESSENGER_SERVER},
+    node::Node,
+    prekeys::Activity,
+};
+use messenger_protocol::e2ee_message::{
+    DecodedMessage, decode_message,
+    transport::decode_transport,
+    wire::{Limits, Reader},
+};
+use messenger_signal::{
+    SignalError,
+    group::GroupSession,
+    session,
+    sender_wire::{SenderKeyDistributionMessage, SenderKeyMessage},
+    store::ProtocolAddress,
+    wire::CiphertextMessage,
+};
+use rand::{CryptoRng, RngCore};
+
+/// The `error` attribute of the nack for an unreadable message. The notes
+/// do not give the number the server expects; 487 is the code the reference
+/// uses for stanzas it cannot handle. Unverified.
+pub const NACK_ERROR: &str = "487";
+
+/// What processing one stanza produced.
+#[derive(Debug, Default)]
+pub struct Processed {
+    pub events: Vec<ClientEvent>,
+    pub replies: Vec<Node>,
+    /// The device state changed and must be stored before replying.
+    pub dirty: bool,
+    pub duplicate: bool,
+}
+
+/// The thread key for a chat JID: its user part, for the servers the notes
+/// map (§5). `None` for anything else.
+pub fn thread_key(chat: &Jid) -> Option<String> {
+    let mapped = matches!(
+        chat.server.as_str(),
+        MESSENGER_SERVER | DEFAULT_USER_SERVER | GROUP_SERVER
+    );
+    (mapped && !chat.user.is_empty()).then(|| chat.user.clone())
+}
+
+fn map_signal(error: &SignalError) -> DecryptFailureKind {
+    use DecryptFailureKind as K;
+    match error {
+        SignalError::InvalidKey(_)
+        | SignalError::InvalidMessage(_)
+        | SignalError::UnsupportedVersion(_) => K::MalformedCiphertext,
+        SignalError::InvalidMac | SignalError::InvalidSignature => K::BadAuthentication,
+        SignalError::DuplicateMessage => K::Duplicate,
+        SignalError::TooFarAhead => K::TooFarAhead,
+        SignalError::NoSession => K::NoSession,
+        SignalError::NoSenderKey => K::NoSenderKey,
+        SignalError::UntrustedIdentity => K::UntrustedIdentity,
+        SignalError::MissingPreKey(_) => K::MissingPreKey,
+        SignalError::DecryptionFailed => K::BadAuthentication,
+        SignalError::Serialization(_) | SignalError::InvalidState(_) => K::Other,
+    }
+}
+
+/// Where a message came from and which chat it belongs to.
+struct Route {
+    chat: Jid,
+    sender: Jid,
+    from_me: bool,
+    is_group: bool,
+}
+
+fn route(node: &Node, own_user: &str) -> Option<Route> {
+    let from = node.attr_jid("from")?;
+    if from.server == GROUP_SERVER {
+        let sender = node.attr_jid("participant")?;
+        Some(Route {
+            from_me: sender.user == own_user,
+            chat: from.to_non_device(),
+            sender,
+            is_group: true,
+        })
+    } else if from.user == own_user {
+        // Another of our own devices: the chat is the recipient.
+        let chat = node.attr_jid("recipient")?.to_non_device();
+        Some(Route {
+            chat,
+            sender: from,
+            from_me: true,
+            is_group: false,
+        })
+    } else {
+        Some(Route {
+            chat: from.to_non_device(),
+            sender: from,
+            from_me: false,
+            is_group: false,
+        })
+    }
+}
+
+/// The group id as the group JID's canonical string, so a distribution's
+/// `groupID` and a stanza's `from` meet in the same store slot.
+fn group_key(raw: &str) -> String {
+    Jid::parse(raw).map_or_else(|_| raw.to_owned(), |jid| jid.to_non_device().to_string())
+}
+
+/// What an `<enc>` yielded.
+enum Decrypted {
+    /// A message to show.
+    Message(Box<DecodedMessage>),
+    /// Decrypted, but nothing to show (a bare sender-key distribution).
+    Silent,
+}
+
+struct EncOutcome {
+    result: Result<Decrypted, DecryptFailureKind>,
+    /// Signal state changed, whatever happened afterwards.
+    state_changed: bool,
+}
+
+fn decode_plaintext(
+    device: &mut DeviceState,
+    plaintext: &[u8],
+    sender: &ProtocolAddress,
+) -> Result<Decrypted, DecryptFailureKind> {
+    use DecryptFailureKind as K;
+    let limits = Limits::default();
+    let mut reader = Reader::new(plaintext, limits).map_err(|_| K::UndecodablePlaintext)?;
+    let layer = decode_transport(&mut reader).map_err(|_| K::UndecodablePlaintext)?;
+    if let Some(distribution) = &layer.meta.sender_key_distribution {
+        if let (Some(group), Ok(message)) = (
+            distribution.group_id.as_deref(),
+            SenderKeyDistributionMessage::deserialize(&distribution.distribution_message),
+        ) {
+            let session = GroupSession::new(group_key(group), sender.clone());
+            session
+                .process_distribution_message(&mut device.stores().sender_keys, &message)
+                .map_err(|e| map_signal(&e))?;
+        } else {
+            return Err(K::UndecodablePlaintext);
+        }
+    }
+    if layer.application_payload.is_none() {
+        return Ok(Decrypted::Silent);
+    }
+    decode_message(plaintext)
+        .map(|decoded| Decrypted::Message(Box::new(decoded)))
+        .map_err(|_| K::UndecodablePlaintext)
+}
+
+fn decrypt_enc<R: RngCore + CryptoRng>(
+    device: &mut DeviceState,
+    enc: &Node,
+    route: &Route,
+    rng: &mut R,
+) -> EncOutcome {
+    use DecryptFailureKind as K;
+    let fail = |kind| EncOutcome {
+        result: Err(kind),
+        state_changed: false,
+    };
+    if enc.attr_string("v").is_some_and(|v| v != "3") {
+        return fail(K::UnsupportedEnc);
+    }
+    let Some(bytes) = enc.content_bytes() else {
+        return fail(K::MalformedCiphertext);
+    };
+    let kind = enc.attr_string("type").unwrap_or_default();
+    let address = address_of(&route.sender);
+    let plaintext = match kind.as_str() {
+        "pkmsg" | "msg" => {
+            let message = match CiphertextMessage::parse(&kind, bytes) {
+                Ok(message) => message,
+                Err(error) => return fail(map_signal(&error)),
+            };
+            let mut stores = device.stores();
+            match session::decrypt(
+                &address,
+                &message,
+                &mut stores.sessions,
+                &mut stores.identities,
+                &mut stores.prekeys,
+                rng,
+            ) {
+                Ok(plaintext) => plaintext,
+                Err(error) => return fail(map_signal(&error)),
+            }
+        }
+        "skmsg" => {
+            let message = match SenderKeyMessage::deserialize(bytes) {
+                Ok(message) => message,
+                Err(error) => return fail(map_signal(&error)),
+            };
+            let group = GroupSession::new(group_key(&route.chat.to_string()), address.clone());
+            match group.decrypt(&mut device.stores().sender_keys, &message) {
+                Ok(plaintext) => plaintext,
+                Err(error) => return fail(map_signal(&error)),
+            }
+        }
+        _ => return fail(K::UnsupportedEnc),
+    };
+    // The Signal layer accepted the message, so its state moved on.
+    EncOutcome {
+        result: decode_plaintext(device, &plaintext, &address),
+        state_changed: true,
+    }
+}
+
+fn receipt(node: &Node, id: &str, route: &Route, activity: Activity) -> Node {
+    let mut reply = Node::new("receipt").with_attr("id", id);
+    if let Some(to) = node.attr("from") {
+        reply = reply.with_attr("to", to.clone());
+    }
+    if let Some(participant) = node.attr("participant") {
+        reply = reply.with_attr("participant", participant.clone());
+    }
+    if route.from_me {
+        reply = reply.with_attr("type", "sender");
+    } else if activity == Activity::Passive {
+        reply = reply.with_attr("type", "inactive");
+    }
+    reply
+}
+
+fn nack(node: &Node, id: &str) -> Node {
+    let mut reply = Node::new("ack")
+        .with_attr("id", id)
+        .with_attr("class", "message");
+    if let Some(to) = node.attr("from") {
+        reply = reply.with_attr("to", to.clone());
+    }
+    if let Some(participant) = node.attr("participant") {
+        reply = reply.with_attr("participant", participant.clone());
+    }
+    reply.with_attr("error", NACK_ERROR)
+}
+
+fn failed(
+    kind: DecryptFailureKind,
+    id: Option<&str>,
+    chat: Option<&Jid>,
+) -> ClientEvent {
+    ClientEvent::DecryptFailed(DecryptFailed {
+        kind,
+        message_id: id.map(str::to_owned),
+        chat: chat.cloned(),
+    })
+}
+
+/// Processes one `<message>` stanza.
+pub fn process_message<R: RngCore + CryptoRng>(
+    device: &mut DeviceState,
+    node: &Node,
+    activity: Activity,
+    rng: &mut R,
+) -> Processed {
+    use DecryptFailureKind as K;
+    let mut out = Processed::default();
+    let id = node.attr_string("id").filter(|id| !id.is_empty());
+    let own_user = device.account_id().to_string();
+    let (Some(id), Some(route)) = (id.as_deref(), route(node, &own_user)) else {
+        // Without an id and a sender there is nothing to answer.
+        out.events.push(failed(K::MalformedStanza, id.as_deref(), None));
+        return out;
+    };
+
+    if device.has_seen(id) {
+        out.duplicate = true;
+        out.replies.push(receipt(node, id, &route, activity));
+        return out;
+    }
+
+    let mut encs: Vec<&Node> = node.children().iter().filter(|c| c.tag == "enc").collect();
+    if encs.is_empty() {
+        let kind = if node.child("unavailable").is_some() {
+            K::Unavailable
+        } else {
+            K::MalformedStanza
+        };
+        out.events.push(failed(kind, Some(id), Some(&route.chat)));
+        out.replies.push(nack(node, id));
+        return out;
+    }
+    // Pairwise first: a distribution may ride in the same stanza.
+    encs.sort_by_key(|enc| enc.attr_string("type").as_deref() == Some("skmsg"));
+
+    let mut readable = false;
+    let mut first_failure = None;
+    for enc in encs {
+        let outcome = decrypt_enc(device, enc, &route, rng);
+        out.dirty |= outcome.state_changed;
+        match outcome.result {
+            Ok(Decrypted::Message(decoded)) => {
+                readable = true;
+                out.events.push(ClientEvent::Message(Box::new(IncomingMessage {
+                    thread_key: thread_key(&route.chat),
+                    chat: route.chat.clone(),
+                    sender: route.sender.clone(),
+                    message_id: id.to_owned(),
+                    timestamp: node.attr_string("t").and_then(|t| t.parse().ok()),
+                    from_me: route.from_me,
+                    is_group: route.is_group,
+                    content: decoded.content,
+                })));
+            }
+            Ok(Decrypted::Silent) => readable = true,
+            Err(kind) => first_failure = first_failure.or(Some(kind)),
+        }
+    }
+    if let Some(kind) = first_failure {
+        out.events.push(failed(kind, Some(id), Some(&route.chat)));
+    }
+    if readable {
+        device.remember_message(id);
+        out.dirty = true;
+        out.replies.push(receipt(node, id, &route, activity));
+    } else {
+        out.replies.push(nack(node, id));
+    }
+    out
+}

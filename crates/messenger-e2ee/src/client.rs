@@ -25,12 +25,13 @@ use crate::{
         persist,
     },
     diagnostics::{Diagnostics, ErrorCode, ErrorKind, Phase},
-    events::{ClientClose, ClientEvent},
+    events::{ClientClose, ClientEvent, OfflineStage},
     failure::Action,
     node::Node,
     noise::KeyPair,
     payload::ClientPayload,
     prekeys::{self, Activity, IqOutcome, MIN_SERVER_PREKEYS},
+    receive,
     verifier::XeddsaCertVerifier,
     websocket::{E2EE_WEBSOCKET_URL, E2eeWebSocket},
 };
@@ -607,7 +608,66 @@ impl<T: Transport> Client<T> {
         self.on_other_node(node);
     }
 
-    fn on_other_node(&mut self, _node: Node) {}
+    fn on_other_node(&mut self, node: Node) {
+        match node.tag.as_str() {
+            "message" => self.on_message(&node),
+            "ib" => self.on_ib(&node),
+            // Acks, receipts, notifications and presence need no answer yet.
+            _ => {}
+        }
+    }
+
+    /// `<ib>` brackets the backlog queued while we were offline.
+    fn on_ib(&mut self, node: &Node) {
+        let count = |child: &Node| child.attr_string("count").and_then(|c| c.parse().ok());
+        if let Some(preview) = node.child("offline_preview") {
+            self.emit(ClientEvent::Offline(OfflineStage::Preview {
+                count: count(preview),
+            }));
+        }
+        if let Some(done) = node.child("offline") {
+            self.emit(ClientEvent::Offline(OfflineStage::Complete {
+                count: count(done),
+            }));
+        }
+    }
+
+    /// Decrypts a `<message>`, stores the result, then answers it.
+    fn on_message(&mut self, node: &Node) {
+        self.diag.stanzas_received += 1;
+        let processed =
+            receive::process_message(&mut self.device, node, self.config.activity, &mut OsRng);
+        // Durable before the server is told it was received.
+        if processed.dirty && self.persist().is_err() {
+            self.storage_failed();
+            return;
+        }
+        if processed.duplicate {
+            self.diag.duplicates += 1;
+        }
+        for event in processed.events {
+            match &event {
+                ClientEvent::Message(_) => self.diag.messages_delivered += 1,
+                ClientEvent::DecryptFailed(failure) => {
+                    self.diag.decrypt_failures += 1;
+                    self.diag
+                        .fail(ErrorCode::with_detail(ErrorKind::Decrypt, failure.kind.code()));
+                }
+                _ => {}
+            }
+            self.emit(event);
+        }
+        for reply in processed.replies {
+            let is_ack = reply.tag == "ack";
+            if self.send(&reply).is_ok() {
+                if is_ack {
+                    self.diag.acks_sent += 1;
+                } else {
+                    self.diag.receipts_sent += 1;
+                }
+            }
+        }
+    }
 }
 
 impl From<CloseReason> for ClientClose {

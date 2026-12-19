@@ -98,6 +98,11 @@ pub struct FakeServer {
     pub answer_keepalive: bool,
     pub answer_count: bool,
     pub answer_remove: Option<bool>,
+    /// When set, the number of sessions in this store's persisted state is
+    /// recorded each time a receipt or ack arrives: it proves the state was
+    /// stored before the answer was sent.
+    pub store_probe: Option<crate::device::MemoryStateStore>,
+    pub sessions_at_answer: Vec<usize>,
     /// Answer prekey uploads with an error carrying this code.
     pub upload_error: Option<u32>,
     pub uploads: Vec<UploadedKeys>,
@@ -147,6 +152,8 @@ impl FakeServer {
             answer_count: true,
             answer_remove: Some(true),
             upload_error: None,
+            store_probe: None,
+            sessions_at_answer: Vec::new(),
             uploads: Vec::new(),
             closed: None,
         }
@@ -226,6 +233,16 @@ impl FakeServer {
                 _ => {}
             }
         }
+        if matches!(node.tag.as_str(), "receipt" | "ack")
+            && let Some(probe) = &self.store_probe
+        {
+            let sessions = probe
+                .load_state()
+                .ok()
+                .flatten()
+                .map_or(0, |state| state.session_count());
+            self.sessions_at_answer.push(sessions);
+        }
         self.received.push(node);
     }
 
@@ -272,6 +289,10 @@ impl FakeServer {
                 }
             }
         }
+    }
+
+    pub fn received_tagged(&self, tag: &str) -> Vec<&Node> {
+        self.received.iter().filter(|n| n.tag == tag).collect()
     }
 
     pub fn received_iqs(&self, xmlns: &str) -> Vec<&Node> {

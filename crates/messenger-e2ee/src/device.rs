@@ -343,9 +343,64 @@ impl DeviceState {
     }
 }
 
-impl IdentityStore for DeviceState {
+/// The Signal stores of a [`DeviceState`], as disjoint mutable views.
+///
+/// `session::decrypt` needs the session, identity and prekey stores at once;
+/// borrowing them as views of separate fields lets one `DeviceState` back
+/// all of them.
+pub struct Stores<'a> {
+    pub sessions: SessionsMut<'a>,
+    pub identities: IdentitiesMut<'a>,
+    pub prekeys: PreKeysMut<'a>,
+    pub sender_keys: SenderKeysMut<'a>,
+}
+
+pub struct SessionsMut<'a>(&'a mut BTreeMap<String, SessionRecord>);
+pub struct SenderKeysMut<'a>(&'a mut BTreeMap<String, SenderKeyRecord>);
+
+pub struct IdentitiesMut<'a> {
+    own: &'a IdentityKeyPair,
+    registration_id: u32,
+    known: &'a mut BTreeMap<String, PublicKey>,
+}
+
+pub struct PreKeysMut<'a> {
+    one_time: &'a mut BTreeMap<u32, KeyPair>,
+    signed: &'a SignedPreKeyRecord,
+}
+
+impl DeviceState {
+    /// The Signal store views.
+    pub fn stores(&mut self) -> Stores<'_> {
+        Stores {
+            sessions: SessionsMut(&mut self.sessions),
+            identities: IdentitiesMut {
+                own: &self.identity,
+                registration_id: self.registration_id,
+                known: &mut self.identities,
+            },
+            prekeys: PreKeysMut {
+                one_time: &mut self.one_time_prekeys,
+                signed: &self.signed_prekey,
+            },
+            sender_keys: SenderKeysMut(&mut self.sender_keys),
+        }
+    }
+
+    /// A remembered remote identity key.
+    pub fn remote_identity(&self, address: &ProtocolAddress) -> Option<PublicKey> {
+        self.identities.get(&address.to_string()).copied()
+    }
+
+    /// A one-time prekey that has not been consumed.
+    pub fn one_time_prekey(&self, id: u32) -> Option<&KeyPair> {
+        self.one_time_prekeys.get(&id)
+    }
+}
+
+impl IdentityStore for IdentitiesMut<'_> {
     fn identity_key_pair(&self) -> SignalResult<IdentityKeyPair> {
-        Ok(self.identity.clone())
+        Ok(self.own.clone())
     }
 
     fn local_registration_id(&self) -> SignalResult<u32> {
@@ -353,32 +408,32 @@ impl IdentityStore for DeviceState {
     }
 
     fn save_identity(&mut self, address: &ProtocolAddress, key: &PublicKey) -> SignalResult<bool> {
-        let previous = self.identities.insert(address.to_string(), *key);
+        let previous = self.known.insert(address.to_string(), *key);
         Ok(previous.is_some_and(|old| old != *key))
     }
 
     fn get_identity(&self, address: &ProtocolAddress) -> SignalResult<Option<PublicKey>> {
-        Ok(self.identities.get(&address.to_string()).copied())
+        Ok(self.known.get(&address.to_string()).copied())
     }
 }
 
-impl PreKeyStore for DeviceState {
+impl PreKeyStore for PreKeysMut<'_> {
     fn get_pre_key(&self, id: u32) -> SignalResult<Option<KeyPair>> {
-        Ok(self.one_time_prekeys.get(&id).cloned())
+        Ok(self.one_time.get(&id).cloned())
     }
 
     fn save_pre_key(&mut self, id: u32, key: KeyPair) -> SignalResult<()> {
-        self.one_time_prekeys.insert(id, key);
+        self.one_time.insert(id, key);
         Ok(())
     }
 
     fn remove_pre_key(&mut self, id: u32) -> SignalResult<()> {
-        self.one_time_prekeys.remove(&id);
+        self.one_time.remove(&id);
         Ok(())
     }
 
     fn get_signed_pre_key(&self, id: u32) -> SignalResult<Option<KeyPair>> {
-        Ok((id == self.signed_prekey.id).then(|| self.signed_prekey.key.clone()))
+        Ok((id == self.signed.id).then(|| self.signed.key.clone()))
     }
 
     fn save_signed_pre_key(&mut self, _id: u32, _key: KeyPair) -> SignalResult<()> {
@@ -388,9 +443,9 @@ impl PreKeyStore for DeviceState {
     }
 }
 
-impl SessionStore for DeviceState {
+impl SessionStore for SessionsMut<'_> {
     fn load_session(&self, address: &ProtocolAddress) -> SignalResult<Option<SessionRecord>> {
-        Ok(self.sessions.get(&address.to_string()).cloned())
+        Ok(self.0.get(&address.to_string()).cloned())
     }
 
     fn store_session(
@@ -398,21 +453,18 @@ impl SessionStore for DeviceState {
         address: &ProtocolAddress,
         record: &SessionRecord,
     ) -> SignalResult<()> {
-        self.sessions.insert(address.to_string(), record.clone());
+        self.0.insert(address.to_string(), record.clone());
         Ok(())
     }
 }
 
-impl SenderKeyStore for DeviceState {
+impl SenderKeyStore for SenderKeysMut<'_> {
     fn load_sender_key(
         &self,
         group_id: &str,
         sender: &ProtocolAddress,
     ) -> SignalResult<Option<SenderKeyRecord>> {
-        Ok(self
-            .sender_keys
-            .get(&sender_key_slot(group_id, sender))
-            .cloned())
+        Ok(self.0.get(&sender_key_slot(group_id, sender)).cloned())
     }
 
     fn store_sender_key(
@@ -421,7 +473,7 @@ impl SenderKeyStore for DeviceState {
         sender: &ProtocolAddress,
         record: &SenderKeyRecord,
     ) -> SignalResult<()> {
-        self.sender_keys
+        self.0
             .insert(sender_key_slot(group_id, sender), record.clone());
         Ok(())
     }
@@ -597,13 +649,18 @@ mod tests {
         let mut state = fresh();
         let alice = ProtocolAddress::new("42", 3);
         let own_public = *state.identity_public();
-        state.save_identity(&alice, &own_public).unwrap();
-        state
-            .store_session(&alice, &SessionRecord::default())
-            .unwrap();
-        state
-            .store_sender_key("grp@g.us", &alice, &SenderKeyRecord::new())
-            .unwrap();
+        {
+            let mut stores = state.stores();
+            stores.identities.save_identity(&alice, &own_public).unwrap();
+            stores
+                .sessions
+                .store_session(&alice, &SessionRecord::default())
+                .unwrap();
+            stores
+                .sender_keys
+                .store_sender_key("grp@g.us", &alice, &SenderKeyRecord::new())
+                .unwrap();
+        }
         state.remember_message("m1");
         state.mark_prekeys_uploaded(812);
         state.mark_registered(
@@ -627,7 +684,7 @@ mod tests {
         assert_eq!(back.session_count(), 1);
         assert_eq!(back.sender_key_count(), 1);
         assert_eq!(back.icdc().unwrap().seq, 3);
-        assert!(back.get_identity(&alice).unwrap().is_some());
+        assert!(back.remote_identity(&alice).is_some());
     }
 
     #[test]
@@ -693,7 +750,7 @@ mod tests {
     }
 
     #[test]
-    fn serves_as_the_signal_store_for_a_prekey_session() {
+    fn the_store_views_back_a_prekey_session() {
         // A contact starts a session from a bundle made of our stored keys;
         // our DeviceState alone must decrypt it and consume the prekey.
         let mut ours = fresh();
@@ -720,22 +777,21 @@ mod tests {
         let cipher =
             session::encrypt(&us, b"hello", &mut contact.sessions, &contact.identities).unwrap();
         let from = ProtocolAddress::new("9", 2);
-        let (mut sessions, mut identities, mut prekeys) =
-            (ours.clone(), ours.clone(), ours.clone());
-        // The three roles are one object in production; here they are clones
-        // merged back, which proves the traits do not depend on each other.
+        let mut stores = ours.stores();
         let plain = session::decrypt(
             &from,
             &cipher,
-            &mut sessions,
-            &mut identities,
-            &mut prekeys,
+            &mut stores.sessions,
+            &mut stores.identities,
+            &mut stores.prekeys,
             &mut OsRng,
         )
         .unwrap();
         assert_eq!(plain, b"hello");
-        assert!(prekeys.get_pre_key(5).unwrap().is_none());
-        assert!(sessions.load_session(&from).unwrap().is_some());
-        let _ = &mut ours;
+        assert!(stores.prekeys.get_pre_key(5).unwrap().is_none());
+        assert!(stores.sessions.load_session(&from).unwrap().is_some());
+        assert!(stores.identities.get_identity(&from).unwrap().is_some());
+        assert!(ours.one_time_prekey(5).is_none());
+        assert_eq!(ours.session_count(), 1);
     }
 }
