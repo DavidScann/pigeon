@@ -82,3 +82,29 @@ and inbox mapping.
 Live, only after the account owner approves each step: WebView sign-in on the
 emulator, bootstrap fetch, socket connection, receiving a message, and
 sending one text to a named non-encrypted thread.
+
+## Live findings (2026-12-20)
+
+The owner approved a read-only run on their own account on the emulator. They
+signed in on Meta's page and solved a reCAPTCHA themselves. No message was sent.
+
+- **Sign-in.** Meta sets the session cookies before its "save login info" and
+  security-check pages finish. Capture therefore waits until the WebView has
+  left `/login`, `/checkpoint`, `/two_step_verification` and similar paths.
+- **Bootstrap.** The messages page parsed, and the desktop user agent and the
+  `x-dgw-*` query were accepted.
+- **Sync start.** Databases 1 and 95 resume from a cursor; database 2 starts
+  from sync parameters. The cursors come from the first sync block that the
+  messages page prefetches (`executeFirstBlockForSyncTransaction` in the
+  page's LightSpeed payloads). With no cursor the gateway ends the stream with
+  a plain end-of-data frame. The connector now seeds cursors from the page and
+  delivers the page's other records (the first inbox page) on its first poll.
+- **Records.** One response can carry the same message more than once, so
+  batches keep only the latest copy of each message ID.
+- **Result.** 22 conversations synced (7 plain, 15 end-to-end encrypted), and
+  plain-text messages were saved. A text sent from another device to a plain
+  group chat arrived live within seconds. Live pushes carry messages, not
+  thread rows, so the inbox orders threads by their newest saved message.
+- **Not yet handled.** Stickers and other non-text messages are skipped.
+  One-to-one titles and sender names need contact and participant rows.
+  Encrypted chats need the separate encrypted-chat socket.
