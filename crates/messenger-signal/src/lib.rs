@@ -22,6 +22,7 @@ pub mod session;
 pub mod protobuf;
 pub mod ratchet;
 pub mod sender_key;
+pub mod sender_wire;
 pub mod store;
 pub mod wire;
 pub mod x3dh;
