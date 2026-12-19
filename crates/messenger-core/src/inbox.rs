@@ -36,6 +36,10 @@ CREATE TABLE inbox_messages(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,sender_i
 CREATE TABLE inbox_checkpoints(cursor TEXT PRIMARY KEY) STRICT;
 CREATE INDEX inbox_thread_messages ON inbox_messages(thread_id,timestamp_ms,id);";
 const SEQUENCE_SCHEMA: &str = "CREATE TABLE inbox_sequence(singleton INTEGER PRIMARY KEY CHECK(singleton=1),last_applied INTEGER NOT NULL) STRICT";
+const THREADS_TABLE: &str = "CREATE TABLE inbox_threads(thread_id TEXT PRIMARY KEY,name TEXT,kind INTEGER NOT NULL,encrypted INTEGER NOT NULL CHECK(encrypted IN (0,1)),last_activity_ms INTEGER NOT NULL CHECK(last_activity_ms>=0),unread_count INTEGER CHECK(unread_count IS NULL OR unread_count>=0),updated_at_revision INTEGER) STRICT";
+const THREADS_INDEX: &str = "CREATE INDEX inbox_thread_activity ON inbox_threads(last_activity_ms,thread_id)";
+const MAX_THREAD_UPSERTS: usize = 1_000;
+const MAX_NAME_BYTES: usize = 512;
 const MAX_BATCH_MESSAGES: usize = 1_000;
 const MAX_BATCH_BYTES: usize = 2 * 1024 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -63,6 +67,31 @@ pub struct InboxPage {
     /// Continue toward newer messages from an exact match, prepending each page.
     pub newer_cursor: Option<String>,
 }
+
+/// Durable remote conversation metadata. `kind` is the raw server thread type.
+/// Activity is monotonic: an older update cannot move it backwards.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreadMeta {
+    pub thread_id: String,
+    pub name: Option<String>,
+    pub kind: i64,
+    pub encrypted: bool,
+    pub last_activity_ms: u64,
+    pub unread_count: Option<u32>,
+}
+
+/// Newest activity first, with ties broken by descending ID. Cursors are valid
+/// only for this account and thread metadata; they are keyset boundaries, so
+/// later upserts may move rows between pages.
+#[derive(Debug, PartialEq)]
+pub struct ThreadMetaPage {
+    pub threads: Vec<ThreadMeta>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ThreadMetaScope { thread_meta: bool }
 
 /// Which received rows to include in a local activity projection.
 #[derive(Clone, Copy, Debug)]
@@ -212,6 +241,8 @@ impl InboxStore {
             connection.pragma_update(None, "synchronous", "FULL")?;
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(INBOX_SCHEMA)?;
+            tx.execute_batch(THREADS_TABLE)?;
+            tx.execute_batch(THREADS_INDEX)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -221,7 +252,9 @@ impl InboxStore {
             fs::File::open(parent)?.sync_all()?;
         }
         connection.pragma_update(None, "synchronous", "FULL")?;
-        let store = Self::checked(connection, account)?;
+        let mut store = Self::checked(connection, account)?;
+        // Only a validated, owned store may be migrated.
+        store.migrate_threads()?;
         if !allow_create {
             // Batch receipts are required even when no checkpoint exists yet.
             store.connection.prepare("SELECT checkpoint,last_expected,last_ids FROM inbox_meta LIMIT 0")?;
@@ -262,6 +295,100 @@ impl InboxStore {
         if revision < 0 { return Err(error("storage_corrupt", "Invalid inbox revision")); }
         connection.prepare("SELECT rowid,id,thread_id,sender_id,body,timestamp_ms FROM inbox_messages LIMIT 0")?;
         Ok(())
+    }
+
+    /// Additive migration: stores of either version gain the table without a
+    /// version bump, because every version check ignores unknown tables.
+    fn migrate_threads(&mut self) -> Result<(), StorageError> {
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if threads_schema(&tx)?.is_none() {
+            tx.execute_batch(THREADS_TABLE)?;
+            tx.execute_batch(THREADS_INDEX)?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Insert or merge remote thread metadata in one immediate transaction.
+    /// Activity never moves backwards. An older update keeps the newer row's
+    /// fields but may fill a missing name; a missing name never erases one.
+    /// Returns how many rows were inserted or changed.
+    pub fn upsert_threads(&mut self, account: &str, threads: &[ThreadMeta]) -> Result<usize, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        if threads.len() > MAX_THREAD_UPSERTS { return Err(error("input_invalid", "Too many inbox thread updates")); }
+        for t in threads { validate_thread(t)?; }
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        read_progress(&tx, account)?;
+        if threads_schema(&tx)?.is_none() { return Err(error("schema_unsupported", "Inbox thread metadata is unavailable")); }
+        let revision: i64 = tx.query_row("SELECT revision FROM inbox_meta WHERE singleton=1", [], |r| r.get(0))?;
+        let mut changed = 0;
+        for update in threads {
+            let stored = read_thread(&tx, &update.thread_id)?;
+            let merged = match stored.clone() {
+                None => update.clone(),
+                Some(old) if update.last_activity_ms >= old.last_activity_ms => ThreadMeta {
+                    name: update.name.clone().or_else(|| old.name.clone()),
+                    ..update.clone()
+                },
+                Some(old) => ThreadMeta { name: old.name.clone().or_else(|| update.name.clone()), ..old },
+            };
+            if stored.as_ref() == Some(&merged) { continue; }
+            tx.execute(
+                "INSERT INTO inbox_threads(thread_id,name,kind,encrypted,last_activity_ms,unread_count,updated_at_revision) VALUES(?1,?2,?3,?4,?5,?6,?7)
+                 ON CONFLICT(thread_id) DO UPDATE SET name=?2,kind=?3,encrypted=?4,last_activity_ms=?5,unread_count=?6,updated_at_revision=?7",
+                params![merged.thread_id, merged.name, merged.kind, merged.encrypted, merged.last_activity_ms as i64, merged.unread_count, revision],
+            )?;
+            changed += 1;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// None for an unknown thread, and for any thread on a store that has not
+    /// yet been migrated (read-only open of an older store).
+    pub fn thread_meta(&self, id: &str) -> Result<Option<ThreadMeta>, StorageError> {
+        valid_id(id)?;
+        let tx = self.connection.unchecked_transaction()?;
+        let found = if threads_schema(&tx)?.is_some() { read_thread(&tx, id)? } else { None };
+        tx.commit()?;
+        Ok(found)
+    }
+
+    /// Page thread metadata, newest activity first, then descending ID.
+    pub fn thread_metas(&self, account: &str, cursor: Option<&str>, limit: usize) -> Result<ThreadMetaPage, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        if !(1..=100).contains(&limit) { return Err(error("input_invalid", "Invalid inbox page size")); }
+        let invalid = || error("input_invalid", "Invalid inbox page cursor");
+        let after = match cursor {
+            None => None,
+            Some(token) => {
+                if token.len() > MAX_CURSOR_BYTES { return Err(invalid()); }
+                let (owner, scope, time, id): (String, ThreadMetaScope, i64, String) = serde_json::from_str(token).map_err(|_| invalid())?;
+                if owner != account || !scope.thread_meta || time < 0 { return Err(invalid()); }
+                valid_id(&id)?;
+                Some((time, id))
+            }
+        };
+        let tx = self.connection.unchecked_transaction()?;
+        read_progress(&tx, account)?;
+        let mut threads = Vec::with_capacity(limit);
+        if threads_schema(&tx)?.is_some() {
+            let mut statement = tx.prepare(
+                "SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count FROM inbox_threads
+                 WHERE ?1 IS NULL OR (last_activity_ms,thread_id)<(?1,?2)
+                 ORDER BY last_activity_ms DESC,thread_id DESC LIMIT ?3",
+            )?;
+            let mut rows = statement.query(params![after.as_ref().map(|a| a.0), after.as_ref().map(|a| a.1.as_str()), (limit + 1) as i64])?;
+            while let Some(row) = rows.next()? { threads.push(thread_from_row(row)?); }
+        }
+        tx.commit()?;
+        let next_cursor = if threads.len() > limit {
+            threads.truncate(limit);
+            let last = &threads[limit - 1];
+            Some(serde_json::to_string(&(account, ThreadMetaScope { thread_meta: true }, last.last_activity_ms as i64, &last.thread_id))
+                .map_err(|_| error("storage_corrupt", "Invalid inbox page boundary"))?)
+        } else { None };
+        Ok(ThreadMetaPage { threads, next_cursor })
     }
 
     /// Opt a pristine inbox into sequence mode exactly once. The caller must
@@ -570,6 +697,45 @@ fn rollback_pending(existing: &Path) -> Result<bool, StorageError> {
         }
     }
     Ok(false)
+}
+
+/// The exact stored table definition, or None when absent. Any other
+/// definition is refused rather than trusted.
+fn threads_schema(connection: &Connection) -> Result<Option<()>, StorageError> {
+    let schema: Option<String> = connection.query_row(
+        "SELECT sql FROM sqlite_schema WHERE name='inbox_threads' COLLATE NOCASE AND type IN ('table','view')",
+        [], |r| r.get(0),
+    ).optional()?;
+    match schema.as_deref() {
+        None => Ok(None),
+        Some(THREADS_TABLE) => Ok(Some(())),
+        Some(_) => Err(error("schema_unsupported", "Unsupported inbox database schema")),
+    }
+}
+
+fn validate_thread(t: &ThreadMeta) -> Result<(), StorageError> {
+    valid_id(&t.thread_id)?;
+    if t.name.as_ref().is_some_and(|n| n.len() > MAX_NAME_BYTES) || t.last_activity_ms > i64::MAX as u64 {
+        return Err(error("input_invalid", "Invalid inbox thread metadata"));
+    }
+    Ok(())
+}
+
+fn thread_from_row(row: &rusqlite::Row<'_>) -> Result<ThreadMeta, StorageError> {
+    let bad = || error("storage_corrupt", "Invalid stored inbox thread metadata");
+    let meta = ThreadMeta {
+        thread_id: row.get(0)?, name: row.get(1)?, kind: row.get(2)?, encrypted: row.get(3)?,
+        last_activity_ms: u64::try_from(row.get::<_, i64>(4)?).map_err(|_| bad())?,
+        unread_count: row.get::<_, Option<i64>>(5)?.map(u32::try_from).transpose().map_err(|_| bad())?,
+    };
+    validate_thread(&meta).map_err(|_| bad())?;
+    Ok(meta)
+}
+
+fn read_thread(connection: &Connection, id: &str) -> Result<Option<ThreadMeta>, StorageError> {
+    let mut statement = connection.prepare("SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count FROM inbox_threads WHERE thread_id=?1")?;
+    let mut rows = statement.query([id])?;
+    rows.next()?.map(thread_from_row).transpose()
 }
 
 fn valid_id(id: &str) -> Result<(), StorageError> {
