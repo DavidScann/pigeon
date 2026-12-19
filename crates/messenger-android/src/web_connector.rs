@@ -179,17 +179,18 @@ pub(crate) fn map_records(records: &[Record]) -> (Vec<ThreadMeta>, Vec<InboxMess
 }
 
 /// Writes one decoded batch. Each message chunk gets a fresh, never-reused checkpoint.
+/// Errors name the failed step and the store's content-free error code.
 pub(crate) fn persist(store: &mut InboxStore, account: &str, threads: &[ThreadMeta], messages: &[InboxMessage],
-    sequence: &mut u64) -> Result<usize, &'static str> {
-    for chunk in threads.chunks(1_000) { store.upsert_threads(account, chunk).map_err(|_| "storage")?; }
+    sequence: &mut u64) -> Result<usize, (&'static str, &'static str)> {
+    for chunk in threads.chunks(1_000) { store.upsert_threads(account, chunk).map_err(|e| ("threads", e.code()))?; }
     let mut inserted = 0;
     for chunk in messages.chunks(MAX_BATCH_MESSAGES) {
-        let expected = store.checkpoint().map_err(|_| "storage")?;
+        let expected = store.checkpoint().map_err(|e| ("checkpoint", e.code()))?;
         *sequence += 1;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let batch = InboxBatch { account: account.to_owned(), expected_checkpoint: expected,
             next_checkpoint: format!("web:{stamp}:{sequence}"), messages: chunk.to_vec() };
-        inserted += store.apply_batch(&batch).map_err(|_| "storage")?.inserted;
+        inserted += store.apply_batch(&batch).map_err(|e| ("messages", e.code()))?.inserted;
     }
     Ok(inserted)
 }
@@ -259,7 +260,12 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, shared: Arc<Shared>) {
                             status.encrypted_threads = seen_threads.values().filter(|encrypted| **encrypted).count() as u64;
                             status.messages += inserted as u64;
                         }
-                        Err(code) => { connector.disconnect(); return fail(code, false); }
+                        Err((step, code)) => {
+                            connector.disconnect();
+                            let mut status = lock(&shared.status);
+                            status.error_details.push(format!("storage: {step} {code}"));
+                            return status.fail("storage", false);
+                        }
                     }
                 }
                 ConnectorEvent::Synced { database, .. } => {
@@ -417,7 +423,7 @@ mod tests {
         assert_eq!(persist(&mut store, account, &threads, &messages, &mut sequence), Ok(0));
         assert_eq!(store.thread_meta("42").unwrap().unwrap().name.as_deref(), Some("Synthetic group"));
         assert_eq!(store.message("mid.1").unwrap().unwrap().body, "hi");
-        assert_eq!(persist(&mut store, "100000000000009", &threads, &[], &mut sequence), Err("storage"));
+        assert_eq!(persist(&mut store, "100000000000009", &threads, &[], &mut sequence), Err(("threads", "owner_mismatch")));
         drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
