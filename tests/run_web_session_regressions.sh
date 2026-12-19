@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+web_repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+web_sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/home/user/Android/Sdk}}
+web_android_jar=${ANDROID_JAR:-$web_sdk/platforms/android-35/android.jar}
+if [[ ! -f "$web_android_jar" ]]; then
+    printf '%s\n' 'Android API 35 jar missing; set ANDROID_JAR to compile the production Android APIs.' >&2
+    exit 2
+fi
+web_build=$(mktemp -d "${TMPDIR:-/tmp}/messengpui-web-session-host.XXXXXXXX")
+trap 'rm -rf -- "$web_build"' EXIT
+web_src="$web_repo/apps/android-native/src/org/messengpui/nativeapp"
+# The activity compiles against the real API surface; only the pure validator and store run here.
+javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -d "$web_build" \
+    "$web_src/WebSessionCookies.java" "$web_src/NativeSessionStore.java" "$web_src/WebSessionLoginActivity.java" \
+    "$web_repo/tests/web-session-host/WebSessionCookiesTest.java"
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebSessionCookiesTest
