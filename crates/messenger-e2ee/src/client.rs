@@ -1,0 +1,617 @@
+//! The blocking E2EE chat client.
+//!
+//! [`Client`] owns a websocket ([`Transport`]), the sans-I/O
+//! [`Connection`] machine, the [`DeviceState`] and the caller's
+//! [`StateStore`]. The owner calls [`Client::pump`] in a loop (or
+//! [`Client::run`]) and reacts to [`ClientEvent`]s. Nothing here spawns a
+//! thread or sleeps outside the transport's own `recv` timeout.
+//!
+//! Connect sequence (research notes §2): Noise handshake with the client
+//! payload, `<success>`, then
+//!
+//! 1. ask the server how many one-time prekeys it still holds;
+//! 2. below [`MIN_SERVER_PREKEYS`], store a fresh batch, *then* upload it;
+//! 3. announce presence ([`Activity`], passive unless configured);
+//! 4. emit [`ClientEvent::Ready`].
+//!
+//! Registration happens elsewhere ([`crate::registration`]); this client
+//! refuses a device that is not registered.
+
+use crate::{
+    cert::CertVerifier,
+    connection::{CloseReason, Connection, ConnectionConfig, Event, SendError},
+    device::{
+        DeviceState, INITIAL_PREKEYS, RegistrationStatus, StateStore, StoreError, TOP_UP_PREKEYS,
+        persist,
+    },
+    diagnostics::{Diagnostics, ErrorCode, ErrorKind, Phase},
+    events::{ClientClose, ClientEvent},
+    failure::Action,
+    node::Node,
+    noise::KeyPair,
+    payload::ClientPayload,
+    prekeys::{self, Activity, IqOutcome, MIN_SERVER_PREKEYS},
+    verifier::XeddsaCertVerifier,
+    websocket::{E2EE_WEBSOCKET_URL, E2eeWebSocket},
+};
+use messenger_protocol::{
+    connector::{Transport, TransportError},
+    web_session::request::BROWSER_USER_AGENT,
+};
+use rand::rngs::OsRng;
+use std::{
+    collections::VecDeque,
+    fmt,
+    ops::ControlFlow,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Debug, Clone)]
+pub struct ClientConfig {
+    /// Passive unless the owner opts in; see [`Activity`].
+    pub activity: Activity,
+    /// Sent as `fbUserAgent` and as the websocket `User-Agent`.
+    pub user_agent: String,
+    pub connection: ConnectionConfig,
+    /// How long to wait for each answer during setup.
+    pub setup_timeout: Duration,
+    /// The longest [`Client::run`] blocks in one `recv`.
+    pub poll_interval: Duration,
+}
+
+impl Default for ClientConfig {
+    fn default() -> Self {
+        Self {
+            activity: Activity::default(),
+            user_agent: BROWSER_USER_AGENT.to_owned(),
+            connection: ConnectionConfig::default(),
+            setup_timeout: Duration::from_secs(20),
+            poll_interval: Duration::from_secs(1),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientError {
+    /// The device has no recorded registration; see [`crate::registration`].
+    NotRegistered,
+    Transport(TransportError),
+    Storage(StoreError),
+    Send(SendError),
+    /// The operation needs an open, set-up connection.
+    NotOnline,
+    /// The server refused to remove the device.
+    SignOutRefused {
+        code: Option<u32>,
+    },
+    SignOutTimedOut,
+    /// The connection ended while waiting.
+    Closed,
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotRegistered => f.write_str("device is not registered"),
+            Self::Transport(error) => error.fmt(f),
+            Self::Storage(error) => error.fmt(f),
+            Self::Send(error) => error.fmt(f),
+            Self::NotOnline => f.write_str("client is not online"),
+            Self::SignOutRefused { code } => write!(f, "device removal was refused ({code:?})"),
+            Self::SignOutTimedOut => f.write_str("device removal got no answer"),
+            Self::Closed => f.write_str("connection closed"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+/// Where connect-time setup stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Setup {
+    NotStarted,
+    AwaitingCount { id: String },
+    AwaitingUpload { id: String, up_to: u32, count: u32 },
+    AwaitingPresence { id: String },
+    Done,
+}
+
+pub struct Client<T: Transport> {
+    pub(crate) conn: Connection,
+    pub(crate) transport: T,
+    pub(crate) device: DeviceState,
+    pub(crate) store: Box<dyn StateStore>,
+    pub(crate) config: ClientConfig,
+    pub(crate) diag: Diagnostics,
+    pub(crate) setup: Setup,
+    setup_deadline: Option<Instant>,
+    next_iq: u64,
+    out: VecDeque<ClientEvent>,
+    transport_closed: bool,
+    /// Why we asked the machine to close, when it was our doing.
+    close_override: Option<(ClientClose, Action, ErrorCode)>,
+}
+
+impl<T: Transport> fmt::Debug for Client<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("diagnostics", &self.diag)
+            .field("device", &self.device)
+            .finish_non_exhaustive()
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+impl Client<E2eeWebSocket> {
+    /// Dials the real endpoint and starts the handshake.
+    pub fn connect_websocket(
+        device: DeviceState,
+        store: Box<dyn StateStore>,
+        cat: &str,
+        config: ClientConfig,
+    ) -> Result<Self, ClientError> {
+        let socket = E2eeWebSocket::connect(E2EE_WEBSOCKET_URL, &config.user_agent)
+            .map_err(ClientError::Transport)?;
+        Self::connect(device, store, cat, socket, config)
+    }
+}
+
+impl<T: Transport> Client<T> {
+    /// Starts a connection over `transport`: queues the connection header
+    /// and client hello and sends them. Drive it with [`Self::pump`].
+    ///
+    /// `cat` is the current crypto auth token. The certificate check is the
+    /// real XEdDSA one.
+    pub fn connect(
+        device: DeviceState,
+        store: Box<dyn StateStore>,
+        cat: &str,
+        transport: T,
+        config: ClientConfig,
+    ) -> Result<Self, ClientError> {
+        let conn = Self::new_connection(&device, cat, &config, Box::new(XeddsaCertVerifier))?;
+        Ok(Self::start(conn, device, store, transport, config))
+    }
+
+    /// Like [`Self::connect`] but trusting `root` instead of the pinned
+    /// root key. Tests only.
+    #[cfg(test)]
+    pub(crate) fn connect_with_root(
+        device: DeviceState,
+        store: Box<dyn StateStore>,
+        cat: &str,
+        transport: T,
+        config: ClientConfig,
+        root: [u8; 32],
+    ) -> Result<Self, ClientError> {
+        let conn = Self::new_connection(&device, cat, &config, Box::new(XeddsaCertVerifier))?
+            .with_root(root);
+        Ok(Self::start(conn, device, store, transport, config))
+    }
+
+    fn new_connection(
+        device: &DeviceState,
+        cat: &str,
+        config: &ClientConfig,
+        verifier: Box<dyn CertVerifier + Send>,
+    ) -> Result<Connection, ClientError> {
+        let device_id = match (device.status(), device.wa_device_id()) {
+            (RegistrationStatus::Registered, Some(id)) => id,
+            _ => return Err(ClientError::NotRegistered),
+        };
+        let payload = ClientPayload::new(
+            device.account_id(),
+            u32::from(device_id),
+            cat.as_bytes().to_vec(),
+            config.user_agent.clone(),
+        );
+        Ok(Connection::new(
+            config.connection.clone(),
+            device.noise_key_pair(),
+            KeyPair::generate(&mut OsRng),
+            &payload,
+            verifier,
+            Instant::now(),
+            unix_now(),
+        ))
+    }
+
+    /// Builds the client around an existing connection machine. Tests use
+    /// this to inject a test root key.
+    pub(crate) fn start(
+        conn: Connection,
+        device: DeviceState,
+        store: Box<dyn StateStore>,
+        transport: T,
+        config: ClientConfig,
+    ) -> Self {
+        let mut diag = Diagnostics::default();
+        diag.set_phase(Phase::Handshaking);
+        diag.connects += 1;
+        let mut client = Self {
+            conn,
+            transport,
+            device,
+            store,
+            config,
+            diag,
+            setup: Setup::NotStarted,
+            setup_deadline: None,
+            next_iq: 0,
+            out: VecDeque::from([ClientEvent::Phase(Phase::Handshaking)]),
+            transport_closed: false,
+            close_override: None,
+        };
+        client.settle();
+        client
+    }
+
+    pub fn diagnostics(&self) -> &Diagnostics {
+        &self.diag
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.diag.phase()
+    }
+
+    pub fn is_online(&self) -> bool {
+        self.diag.phase() == Phase::Online
+    }
+
+    /// The device state, for inspection. It is persisted after every change
+    /// that matters; do not mutate it from outside.
+    pub fn device(&self) -> &DeviceState {
+        &self.device
+    }
+
+    /// Runs one step: waits up to `wait` for a websocket message, feeds the
+    /// machine, fires due timers, and returns what happened.
+    pub fn pump(&mut self, wait: Duration) -> Vec<ClientEvent> {
+        if self.diag.phase() != Phase::Closed {
+            let now = Instant::now();
+            let until_timer = self
+                .conn
+                .poll_timeout()
+                .map_or(wait, |at| at.saturating_duration_since(now));
+            let timeout = wait.min(until_timer).max(Duration::from_millis(1));
+            match self.transport.recv(timeout) {
+                Ok(Some(bytes)) => {
+                    // A rejected message is also queued as a `Closed` event.
+                    let _ = self.conn.receive(&bytes, Instant::now());
+                }
+                Ok(None) => {}
+                Err(TransportError::Closed { code }) => {
+                    self.conn.transport_closed(code);
+                }
+                Err(_) => {
+                    self.diag.fail(ErrorCode::new(ErrorKind::Transport));
+                    self.conn.transport_closed(None);
+                }
+            }
+            let now = Instant::now();
+            self.conn.handle_timeout(now);
+            self.check_setup_deadline(now);
+        }
+        self.settle();
+        self.out.drain(..).collect()
+    }
+
+    /// Pumps until `on_event` breaks or the connection closes. Every event
+    /// is passed to `on_event`, including the final `Closed`.
+    pub fn run(&mut self, mut on_event: impl FnMut(ClientEvent) -> ControlFlow<()>) {
+        loop {
+            let events = self.pump(self.config.poll_interval);
+            let closed = self.diag.phase() == Phase::Closed;
+            for event in events {
+                if on_event(event).is_break() {
+                    return;
+                }
+            }
+            if closed {
+                return;
+            }
+        }
+    }
+
+    /// Pumps until the client is online, or closed, or `timeout` passes.
+    /// Returns the events seen on the way.
+    pub fn wait_online(&mut self, timeout: Duration) -> (bool, Vec<ClientEvent>) {
+        let deadline = Instant::now() + timeout;
+        let mut seen = Vec::new();
+        while self.diag.phase() != Phase::Online
+            && self.diag.phase() != Phase::Closed
+            && Instant::now() < deadline
+        {
+            seen.extend(self.pump(self.config.poll_interval));
+        }
+        (self.is_online(), seen)
+    }
+
+    /// Ends the connection on our side.
+    pub fn close(&mut self) -> Vec<ClientEvent> {
+        self.close_with(
+            ClientClose::Requested,
+            Action::Stop,
+            ErrorCode::new(ErrorKind::Transport),
+        );
+        self.out.drain(..).collect()
+    }
+
+    // --- internals -------------------------------------------------------
+
+    pub(crate) fn emit(&mut self, event: ClientEvent) {
+        self.out.push_back(event);
+    }
+
+    fn set_phase(&mut self, phase: Phase) {
+        if self.diag.phase() != phase {
+            self.diag.set_phase(phase);
+            self.emit(ClientEvent::Phase(phase));
+        }
+    }
+
+    pub(crate) fn next_id(&mut self) -> String {
+        self.next_iq += 1;
+        format!("e2ee-{}", self.next_iq)
+    }
+
+    pub(crate) fn send(&mut self, node: &Node) -> Result<(), SendError> {
+        self.conn.send_node(node)
+    }
+
+    /// Sends queued bytes and handles machine events until quiet.
+    fn settle(&mut self) {
+        loop {
+            self.flush();
+            let mut any = false;
+            while let Some(event) = self.conn.poll_event() {
+                any = true;
+                self.on_event(event);
+            }
+            if !any {
+                break;
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.transport_closed {
+            return;
+        }
+        while let Some(message) = self.conn.poll_transmit() {
+            if let Err(error) = self.transport.send(message) {
+                self.diag.fail(ErrorCode::new(ErrorKind::Transport));
+                let code = match error {
+                    TransportError::Closed { code } => code,
+                    _ => None,
+                };
+                self.conn.transport_closed(code);
+                break;
+            }
+        }
+    }
+
+    fn on_event(&mut self, event: Event) {
+        match event {
+            Event::Handshaken => self.set_phase(Phase::Authenticating),
+            Event::Connected(_) => {
+                self.set_phase(Phase::SettingUp);
+                self.begin_setup();
+            }
+            Event::Node(node) => self.on_node(node),
+            Event::KeepAliveTimeout { error_count } => {
+                self.diag.keepalive_misses = error_count;
+                self.emit(ClientEvent::KeepAliveTimeout { error_count });
+            }
+            Event::KeepAliveRestored => {
+                self.diag.keepalive_misses = 0;
+                self.emit(ClientEvent::KeepAliveRestored);
+            }
+            Event::Closed(reason) => {
+                if let (CloseReason::Local, Some((why, action, code))) =
+                    (&reason, self.close_override.take())
+                {
+                    self.finish_close(why, action, code);
+                } else {
+                    let action = reason.action();
+                    let code = ErrorCode::from_close(&reason);
+                    self.finish_close(ClientClose::Connection(reason), action, code);
+                }
+            }
+        }
+    }
+
+    /// Closes the machine and reports `reason` instead of the machine's own
+    /// "closed locally".
+    pub(crate) fn close_with(&mut self, reason: ClientClose, action: Action, code: ErrorCode) {
+        if self.diag.phase() == Phase::Closed {
+            return;
+        }
+        self.close_override = Some((reason, action, code));
+        self.conn.close();
+        self.settle();
+    }
+
+    pub(crate) fn finish_close(&mut self, reason: ClientClose, action: Action, code: ErrorCode) {
+        if self.diag.phase() == Phase::Closed {
+            return;
+        }
+        if !matches!(reason, ClientClose::Requested | ClientClose::SignedOut) {
+            self.diag.fail(code);
+        }
+        self.diag.set_phase(Phase::Closed);
+        self.emit(ClientEvent::Phase(Phase::Closed));
+        if !self.transport_closed {
+            self.transport_closed = true;
+            self.transport.close();
+        }
+        self.emit(ClientEvent::Closed {
+            reason,
+            action,
+            code,
+        });
+    }
+
+    /// Closes after a storage failure: nothing more is safe to process.
+    pub(crate) fn storage_failed(&mut self) {
+        self.emit(ClientEvent::StorageFailed);
+        self.close_with(
+            ClientClose::Storage,
+            Action::Stop,
+            ErrorCode::new(ErrorKind::Storage),
+        );
+    }
+
+    pub(crate) fn persist(&mut self) -> Result<(), StoreError> {
+        persist(&self.device, &mut *self.store)
+    }
+
+    fn check_setup_deadline(&mut self, now: Instant) {
+        if let Some(deadline) = self.setup_deadline
+            && now >= deadline
+            && !matches!(self.setup, Setup::Done | Setup::NotStarted)
+        {
+            self.setup_deadline = None;
+            self.close_with(
+                ClientClose::SetupTimeout,
+                Action::Reconnect,
+                ErrorCode::new(ErrorKind::Timeout),
+            );
+        }
+    }
+
+    // --- connect-time setup ----------------------------------------------
+
+    fn begin_setup(&mut self) {
+        let id = self.next_id();
+        let query = prekeys::count_query(&id);
+        self.setup = Setup::AwaitingCount { id };
+        self.arm_setup_deadline();
+        if self.send(&query).is_err() {
+            self.conn.close();
+        }
+    }
+
+    fn arm_setup_deadline(&mut self) {
+        self.setup_deadline = Some(Instant::now() + self.config.setup_timeout);
+    }
+
+    /// Whether `node` answers the pending setup IQ; if so it was consumed.
+    pub(crate) fn on_setup_reply(&mut self, node: &Node) -> bool {
+        let pending = match &self.setup {
+            Setup::AwaitingCount { id }
+            | Setup::AwaitingUpload { id, .. }
+            | Setup::AwaitingPresence { id } => id.clone(),
+            _ => return false,
+        };
+        if node.tag != "iq" || node.attr_string("id").as_deref() != Some(pending.as_str()) {
+            return false;
+        }
+        match std::mem::replace(&mut self.setup, Setup::NotStarted) {
+            Setup::AwaitingCount { .. } => match prekeys::parse_count_reply(node) {
+                Some(count) if count >= MIN_SERVER_PREKEYS => self.announce_presence(),
+                Some(_) => self.upload_prekeys(),
+                None => {
+                    // An error answer to the count query: carry on without
+                    // topping up; the next connect asks again.
+                    self.diag.fail(ErrorCode::new(ErrorKind::PrekeyUpload));
+                    self.announce_presence();
+                }
+            },
+            Setup::AwaitingUpload { up_to, count, .. } => {
+                match prekeys::iq_outcome(node) {
+                    Some(IqOutcome::Result) => {
+                        self.device.mark_prekeys_uploaded(up_to);
+                        if self.persist().is_err() {
+                            self.storage_failed();
+                            return true;
+                        }
+                        self.diag.prekeys_uploaded += count;
+                        self.emit(ClientEvent::PrekeysUploaded { count });
+                    }
+                    other => {
+                        let code = match other {
+                            Some(IqOutcome::Error { code }) => code,
+                            _ => None,
+                        };
+                        self.diag.fail(ErrorCode {
+                            kind: ErrorKind::PrekeyUpload,
+                            detail: code,
+                        });
+                        self.emit(ClientEvent::PrekeyUploadFailed { code });
+                    }
+                }
+                self.announce_presence();
+            }
+            Setup::AwaitingPresence { .. } => {
+                // Presence errors are not fatal; messages still flow.
+                self.setup = Setup::Done;
+                self.setup_deadline = None;
+                self.set_phase(Phase::Online);
+                self.emit(ClientEvent::Ready);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn upload_prekeys(&mut self) {
+        if self.device.pending_prekeys(1).is_empty() {
+            self.device.generate_prekeys(TOP_UP_PREKEYS, &mut OsRng);
+        }
+        let limit = if self.device.uploaded_up_to() == 0 {
+            INITIAL_PREKEYS
+        } else {
+            TOP_UP_PREKEYS
+        } as usize;
+        // The keys must be durable before the server can hand out their
+        // public halves.
+        if self.persist().is_err() {
+            self.storage_failed();
+            return;
+        }
+        let id = self.next_id();
+        let (node, up_to, count) = {
+            let batch = self.device.pending_prekeys(limit);
+            let up_to = batch.last().map_or(0, |(id, _)| *id);
+            let count = batch.len() as u32;
+            (prekeys::upload_request(&id, &self.device, &batch), up_to, count)
+        };
+        self.setup = Setup::AwaitingUpload { id, up_to, count };
+        self.arm_setup_deadline();
+        if self.send(&node).is_err() {
+            self.conn.close();
+        }
+    }
+
+    fn announce_presence(&mut self) {
+        let id = self.next_id();
+        let node = prekeys::presence_request(&id, self.config.activity);
+        self.setup = Setup::AwaitingPresence { id };
+        self.arm_setup_deadline();
+        if self.send(&node).is_err() {
+            self.conn.close();
+        }
+    }
+
+    /// Handles a node the machine passed up.
+    fn on_node(&mut self, node: Node) {
+        if self.on_setup_reply(&node) {
+            return;
+        }
+        self.on_other_node(node);
+    }
+
+    fn on_other_node(&mut self, _node: Node) {}
+}
+
+impl From<CloseReason> for ClientClose {
+    fn from(reason: CloseReason) -> Self {
+        Self::Connection(reason)
+    }
+}

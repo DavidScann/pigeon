@@ -276,6 +276,14 @@ impl Connection {
         }
     }
 
+    /// Replaces the pinned certificate root. Tests only: it lets a fake
+    /// server present a chain signed under a key the test controls.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_root(mut self, root: [u8; 32]) -> Self {
+        self.handshake = self.handshake.take().map(|handshake| handshake.with_root(root));
+        self
+    }
+
     pub fn state(&self) -> State {
         self.state
     }

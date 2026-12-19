@@ -20,16 +20,26 @@
 //! taken from whatsmeow and stays MPL-2.0.
 
 pub mod cert;
+pub mod client;
 pub mod connection;
 pub mod device;
+pub mod diagnostics;
+pub mod events;
 pub mod failure;
 pub mod frame;
 pub mod handshake;
 pub mod jid;
 pub mod node;
 pub mod noise;
+pub mod prekeys;
 pub mod payload;
 pub mod proto;
 pub mod registration;
 pub mod tokens;
 pub mod verifier;
+pub mod websocket;
+
+#[cfg(test)]
+mod fake_server;
+#[cfg(test)]
+mod session_tests;
