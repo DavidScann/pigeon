@@ -1,0 +1,1153 @@
+//! Typed records for the stored-procedure calls the first client slice uses.
+//!
+//! Each mapping reads arguments by position. A known procedure with fewer
+//! arguments than its highest position read, a value of the wrong type, or
+//! an absent identity field is a [`RecordError`]. Extra trailing arguments
+//! are ignored, because the server appends columns over time. A field
+//! marked "tail" below may be past the end; it then reads as absent. An
+//! absent flag reads as `false`. Every other procedure becomes
+//! [`Record::Unhandled`] with its arguments intact.
+//!
+//! | Procedure | Record | Positions read |
+//! | --- | --- | --- |
+//! | `deleteThenInsertThread` | [`Thread`] | 0 activity, 1 read watermark, 2 snippet, 3 name, 4 picture, 7 key, 9 type, 10 folder, 89 unread count (tail) |
+//! | `updateOrInsertThread` | [`Thread`] | as above, without an unread count |
+//! | `verifyThreadExists` | [`ThreadIdentity`] | 0 key, 1 type, 2 folder, 3 parent key, 5 sync group |
+//! | `updateThreadSnippet` | [`ThreadSnippet`] | 0 key, 1 snippet, 2 admin flag, 3 sender |
+//! | `deleteThread` | `ThreadDeleted` | 0 key |
+//! | `moveThreadToE2EECutoverFolder` | `ThreadMovedToEncrypted` | 0 key |
+//! | `upsertMessage`, `insertMessage` | [`Message`] | 0 text, 3 thread, 5 timestamp, 8 message ID, 9 otid, 10 sender, 11 sticker, 12 admin flag, 17 unsent flag, 23 reply source ID |
+//! | `deleteThenInsertMessage` | [`UnsentMessage`] when 17 is set, else [`Message`] | as above, plus 18 unsent time |
+//! | `deleteMessage` | [`DeletedMessage`] | 0 thread, 1 message ID |
+//! | `insertAttachment` | [`AttachmentRef`] | 32 thread, 37 message ID |
+//! | `insertBlobAttachment` | [`AttachmentRef`] | 27 thread, 32 message ID |
+//! | `insertStickerAttachment` | [`AttachmentRef`] | 14 thread, 18 message ID |
+//! | `insertXmaAttachment` | [`AttachmentRef`] | 25 thread, 30 message ID |
+//! | `replaceOptimsiticMessage` | [`SendConfirmation`] | 0 otid, 1 message ID |
+//! | `markOptimisticMessageFailed` | [`SendFailure`] | 0 otid, 1 message |
+//! | `verifyContactRowExists` | [`Contact`] | 0 ID, 2 picture, 3 name |
+//! | `deleteThenInsertContact` | [`Contact`] | 0 ID, 2 picture, 5 large picture, 9 name |
+//! | `updateReadReceipt` | [`ReadReceipt`] | 0 watermark, 1 thread, 2 contact, 3 action time (tail) |
+//! | `markThreadRead` | [`ThreadRead`] | 0 watermark, 1 thread |
+//! | `markThreadReadV2` | [`ThreadRead`] | 0 thread, 1 watermark |
+//! | `executeFirstBlockForSyncTransaction` | [`SyncTransactionStart`] | 0 database, 1 epoch, 2 current cursor, 3 next cursor, 4 status, 5 send params, 6 min sync time, 7 can ignore time, 8 channel |
+//! | `executeFirstBlockForSyncTransactionV4` | [`SyncTransactionStart`] | as above with 4 sequence ID, and 5 to 9 shifted by one |
+//! | `executeFinallyBlockForSyncTransaction` | [`SyncTransactionEnd`] | 0 flush flag, 1 database, 2 epoch |
+//! | `handleSyncFailure` | [`SyncFailure`] | 0 database, 1 message |
+//! | `upsertSyncGroupThreadsRange` | [`ThreadsRange`] | 0 sync group, 1 parent key, 2 min activity, 3 more before, 4 loading before, 5 min thread key |
+//! | `upsertInboxThreadsRange` | [`ThreadsRange`] | 0 sync group, 1 min activity, 2 more before, 3 loading before, 4 min thread key |
+//! | `threadsRangesQuery` | [`ThreadsRangeQuery`] | 0 parent key, 2 is-after, then 4 and 5 if after, else 3 and 6, 7 extra pages |
+//! | `insertNewMessageRange` | [`MessageRange`] | 0 thread, 3 min ID, 4 max ID, 5 min time, 6 max time, 7 more before, 8 more after |
+//! | `upsertSequenceId` | `SequenceId` | 0 last applied sequence |
+//! | `taskExists`, `removeTask` | [`TaskSignal`] | 0 task ID |
+//! | `mailboxTaskCompletionApiOnTaskCompletion` | [`TaskSignal`] | 0 task ID, 1 success |
+//! | `handleFailedTask` | [`TaskFailure`] | 0 task ID, 1 otid, 2 message |
+//! | `issueNewError` | [`TaskError`] | 0 task ID, 1 code, 2 title, 3 message |
+
+use super::decode::{LightSpeedResponse, ProcedureCall};
+use super::value::{ByteLen, Value, ValueKind};
+use std::collections::HashSet;
+use std::fmt;
+
+/// Procedure names with typed records, spelled exactly as the server
+/// spells them.
+pub mod procedure {
+    pub const DELETE_THEN_INSERT_THREAD: &str = "deleteThenInsertThread";
+    pub const UPDATE_OR_INSERT_THREAD: &str = "updateOrInsertThread";
+    pub const VERIFY_THREAD_EXISTS: &str = "verifyThreadExists";
+    pub const UPDATE_THREAD_SNIPPET: &str = "updateThreadSnippet";
+    pub const DELETE_THREAD: &str = "deleteThread";
+    pub const MOVE_THREAD_TO_E2EE_CUTOVER_FOLDER: &str = "moveThreadToE2EECutoverFolder";
+    pub const UPSERT_MESSAGE: &str = "upsertMessage";
+    pub const INSERT_MESSAGE: &str = "insertMessage";
+    pub const DELETE_THEN_INSERT_MESSAGE: &str = "deleteThenInsertMessage";
+    pub const DELETE_MESSAGE: &str = "deleteMessage";
+    pub const INSERT_ATTACHMENT: &str = "insertAttachment";
+    pub const INSERT_BLOB_ATTACHMENT: &str = "insertBlobAttachment";
+    pub const INSERT_STICKER_ATTACHMENT: &str = "insertStickerAttachment";
+    pub const INSERT_XMA_ATTACHMENT: &str = "insertXmaAttachment";
+    /// The server's own spelling, letters transposed.
+    pub const REPLACE_OPTIMISTIC_MESSAGE: &str = "replaceOptimsiticMessage";
+    pub const MARK_OPTIMISTIC_MESSAGE_FAILED: &str = "markOptimisticMessageFailed";
+    pub const VERIFY_CONTACT_ROW_EXISTS: &str = "verifyContactRowExists";
+    pub const DELETE_THEN_INSERT_CONTACT: &str = "deleteThenInsertContact";
+    pub const UPDATE_READ_RECEIPT: &str = "updateReadReceipt";
+    pub const MARK_THREAD_READ: &str = "markThreadRead";
+    pub const MARK_THREAD_READ_V2: &str = "markThreadReadV2";
+    pub const EXECUTE_FIRST_BLOCK: &str = "executeFirstBlockForSyncTransaction";
+    pub const EXECUTE_FIRST_BLOCK_V4: &str = "executeFirstBlockForSyncTransactionV4";
+    pub const EXECUTE_FINALLY_BLOCK: &str = "executeFinallyBlockForSyncTransaction";
+    pub const HANDLE_SYNC_FAILURE: &str = "handleSyncFailure";
+    pub const UPSERT_SYNC_GROUP_THREADS_RANGE: &str = "upsertSyncGroupThreadsRange";
+    pub const UPSERT_INBOX_THREADS_RANGE: &str = "upsertInboxThreadsRange";
+    pub const THREADS_RANGES_QUERY: &str = "threadsRangesQuery";
+    pub const INSERT_NEW_MESSAGE_RANGE: &str = "insertNewMessageRange";
+    pub const UPSERT_SEQUENCE_ID: &str = "upsertSequenceId";
+    pub const TASK_EXISTS: &str = "taskExists";
+    pub const REMOVE_TASK: &str = "removeTask";
+    pub const TASK_COMPLETION: &str = "mailboxTaskCompletionApiOnTaskCompletion";
+    pub const HANDLE_FAILED_TASK: &str = "handleFailedTask";
+    pub const ISSUE_NEW_ERROR: &str = "issueNewError";
+
+    /// Every name above.
+    pub const TYPED: &[&str] = &[
+        DELETE_THEN_INSERT_THREAD,
+        UPDATE_OR_INSERT_THREAD,
+        VERIFY_THREAD_EXISTS,
+        UPDATE_THREAD_SNIPPET,
+        DELETE_THREAD,
+        MOVE_THREAD_TO_E2EE_CUTOVER_FOLDER,
+        UPSERT_MESSAGE,
+        INSERT_MESSAGE,
+        DELETE_THEN_INSERT_MESSAGE,
+        DELETE_MESSAGE,
+        INSERT_ATTACHMENT,
+        INSERT_BLOB_ATTACHMENT,
+        INSERT_STICKER_ATTACHMENT,
+        INSERT_XMA_ATTACHMENT,
+        REPLACE_OPTIMISTIC_MESSAGE,
+        MARK_OPTIMISTIC_MESSAGE_FAILED,
+        VERIFY_CONTACT_ROW_EXISTS,
+        DELETE_THEN_INSERT_CONTACT,
+        UPDATE_READ_RECEIPT,
+        MARK_THREAD_READ,
+        MARK_THREAD_READ_V2,
+        EXECUTE_FIRST_BLOCK,
+        EXECUTE_FIRST_BLOCK_V4,
+        EXECUTE_FINALLY_BLOCK,
+        HANDLE_SYNC_FAILURE,
+        UPSERT_SYNC_GROUP_THREADS_RANGE,
+        UPSERT_INBOX_THREADS_RANGE,
+        THREADS_RANGES_QUERY,
+        INSERT_NEW_MESSAGE_RANGE,
+        UPSERT_SEQUENCE_ID,
+        TASK_EXISTS,
+        REMOVE_TASK,
+        TASK_COMPLETION,
+        HANDLE_FAILED_TASK,
+        ISSUE_NEW_ERROR,
+    ];
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecordError {
+    /// The call has fewer arguments than the positions this mapping reads.
+    TooFewArguments {
+        procedure: &'static str,
+        needed: usize,
+        found: usize,
+    },
+    /// An argument has a different type from the one the protocol uses.
+    WrongType {
+        procedure: &'static str,
+        index: usize,
+        expected: ValueKind,
+        found: ValueKind,
+    },
+    /// An identity argument is undefined, null or empty.
+    MissingValue {
+        procedure: &'static str,
+        index: usize,
+    },
+}
+
+impl fmt::Display for RecordError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "LightSpeed record rejected: {self:?}")
+    }
+}
+
+impl std::error::Error for RecordError {}
+
+/// A thread type number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ThreadType(pub i64);
+
+/// Whether a thread's message text can travel over the gateway socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadEncryption {
+    /// A known type without end-to-end encryption.
+    NotEncrypted,
+    /// End-to-end encrypted. The gateway carries metadata only.
+    EndToEnd,
+    /// Not a type this crate knows. Treat it as unsupported.
+    Unrecognized,
+}
+
+impl ThreadType {
+    pub const ONE_TO_ONE: Self = Self(1);
+    pub const GROUP: Self = Self(2);
+    /// Older "secret conversation" threads.
+    pub const SECRET_ONE_TO_ONE: Self = Self(7);
+    pub const SECRET_GROUP_DISAPPEARING: Self = Self(8);
+    pub const SECRET_ONE_TO_ONE_DISAPPEARING: Self = Self(13);
+    /// Default-encrypted chats carried over the WhatsApp-protocol socket.
+    pub const ENCRYPTED_ONE_TO_ONE: Self = Self(15);
+    pub const ENCRYPTED_GROUP: Self = Self(16);
+
+    pub fn encryption(self) -> ThreadEncryption {
+        match self.0 {
+            7 | 8 | 13 | 15 | 16 => ThreadEncryption::EndToEnd,
+            1..=6 | 10 | 11 | 14 | 17..=26 | 101 | 102 | 150..=155 | 200 | 201 => {
+                ThreadEncryption::NotEncrypted
+            }
+            _ => ThreadEncryption::Unrecognized,
+        }
+    }
+
+    pub fn is_end_to_end_encrypted(self) -> bool {
+        self.encryption() == ThreadEncryption::EndToEnd
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadSource {
+    DeleteThenInsert,
+    UpdateOrInsert,
+}
+
+/// An inbox row. Text fields are chat content.
+#[derive(Clone, PartialEq)]
+pub struct Thread {
+    pub source: ThreadSource,
+    pub thread_key: i64,
+    pub thread_type: Option<ThreadType>,
+    pub name: Option<String>,
+    pub picture_url: Option<String>,
+    pub snippet: Option<String>,
+    pub last_activity_ms: Option<i64>,
+    pub last_read_watermark_ms: Option<i64>,
+    pub folder: Option<String>,
+    pub unread_count: Option<i64>,
+}
+
+impl Thread {
+    /// Unread when the last activity is newer than the read watermark.
+    /// Falls back to the unread count when a timestamp is absent.
+    pub fn unread(&self) -> Option<bool> {
+        match (self.last_activity_ms, self.last_read_watermark_ms) {
+            (Some(activity), Some(watermark)) => Some(activity > watermark),
+            _ => self.unread_count.map(|count| count > 0),
+        }
+    }
+
+    /// [`ThreadEncryption::Unrecognized`] when the type is absent.
+    pub fn encryption(&self) -> ThreadEncryption {
+        self.thread_type
+            .map_or(ThreadEncryption::Unrecognized, ThreadType::encryption)
+    }
+}
+
+/// `verifyThreadExists`: the server names a thread and its type.
+#[derive(Clone, PartialEq)]
+pub struct ThreadIdentity {
+    pub thread_key: i64,
+    pub thread_type: Option<ThreadType>,
+    pub folder: Option<String>,
+    pub parent_thread_key: Option<i64>,
+    pub sync_group: Option<i64>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct ThreadSnippet {
+    pub thread_key: i64,
+    pub snippet: Option<String>,
+    pub is_admin_snippet: bool,
+    pub sender_id: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageSource {
+    Upsert,
+    Insert,
+    DeleteThenInsert,
+}
+
+/// A message row. Only plain text is carried; attachments are a flag.
+#[derive(Clone, PartialEq)]
+pub struct Message {
+    pub source: MessageSource,
+    pub thread_key: i64,
+    pub message_id: String,
+    /// The client's offline threading ID, which ties a send to its echo.
+    pub offline_threading_id: Option<String>,
+    pub sender_id: Option<i64>,
+    pub timestamp_ms: Option<i64>,
+    pub text: Option<String>,
+    pub sticker_id: Option<i64>,
+    pub is_admin_message: bool,
+    pub is_unsent: bool,
+    pub reply_to_message_id: Option<String>,
+    /// Set by a sticker on the row, or by an attachment record for this
+    /// message ID in the same response (see [`records`]).
+    pub has_attachments: bool,
+}
+
+impl Message {
+    pub fn is_reply(&self) -> bool {
+        self.reply_to_message_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+    }
+}
+
+/// `deleteThenInsertMessage` with the unsent flag: the sender unsent it.
+#[derive(Clone, PartialEq)]
+pub struct UnsentMessage {
+    pub thread_key: i64,
+    pub message_id: String,
+    pub unsent_at_ms: Option<i64>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct DeletedMessage {
+    pub thread_key: i64,
+    pub message_id: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachmentKind {
+    Generic,
+    Blob,
+    Sticker,
+    Xma,
+}
+
+/// Marks that a message has an attachment. The attachment itself is not
+/// decoded in this slice.
+#[derive(Clone, PartialEq)]
+pub struct AttachmentRef {
+    pub kind: AttachmentKind,
+    pub thread_key: Option<i64>,
+    pub message_id: String,
+}
+
+/// The server accepted a send: the optimistic row becomes this message ID.
+#[derive(Clone, PartialEq)]
+pub struct SendConfirmation {
+    pub offline_threading_id: String,
+    pub message_id: String,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct SendFailure {
+    pub offline_threading_id: String,
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContactSource {
+    VerifyRowExists,
+    DeleteThenInsert,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Contact {
+    pub source: ContactSource,
+    pub contact_id: i64,
+    pub name: Option<String>,
+    /// The large rendition when the row has one.
+    pub profile_picture_url: Option<String>,
+}
+
+/// Another participant read up to a point.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadReceipt {
+    pub thread_key: i64,
+    pub contact_id: i64,
+    pub read_watermark_ms: Option<i64>,
+    pub read_action_ms: Option<i64>,
+}
+
+/// The viewer's own read watermark for a thread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreadRead {
+    pub thread_key: i64,
+    pub last_read_watermark_ms: Option<i64>,
+}
+
+/// Opens a sync transaction for one database and carries its cursors.
+#[derive(Clone, PartialEq)]
+pub struct SyncTransactionStart {
+    pub database_id: i64,
+    pub epoch_id: Option<i64>,
+    pub current_cursor: Option<String>,
+    pub next_cursor: Option<String>,
+    /// Only in the V4 form.
+    pub current_sequence_id: Option<i64>,
+    pub sync_status: Option<i64>,
+    pub send_sync_params: bool,
+    pub min_time_to_sync_ms: Option<i64>,
+    pub can_ignore_timestamp: bool,
+    pub sync_channel: Option<i64>,
+}
+
+impl SyncTransactionStart {
+    /// The status that asks the client to resynchronise the database.
+    pub const STATUS_RESYNC: i64 = 3;
+
+    pub fn is_resync(&self) -> bool {
+        self.sync_status == Some(Self::STATUS_RESYNC)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SyncTransactionEnd {
+    pub should_flush: bool,
+    pub database_id: i64,
+    pub epoch_id: Option<i64>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct SyncFailure {
+    pub database_id: i64,
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeSource {
+    SyncGroup,
+    Inbox,
+}
+
+/// How far back the thread list for a sync group is loaded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreadsRange {
+    pub source: RangeSource,
+    pub sync_group: i64,
+    pub parent_thread_key: Option<i64>,
+    pub min_last_activity_ms: Option<i64>,
+    pub min_thread_key: Option<i64>,
+    pub has_more_before: bool,
+    pub is_loading_before: bool,
+}
+
+/// A thread-list page request echoed by the server.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreadsRangeQuery {
+    pub parent_thread_key: Option<i64>,
+    pub is_after: bool,
+    pub reference_thread_key: Option<i64>,
+    pub reference_activity_ms: Option<i64>,
+    pub additional_pages_to_fetch: Option<i64>,
+}
+
+/// The span of a thread's history that the response covers.
+#[derive(Clone, PartialEq)]
+pub struct MessageRange {
+    pub thread_key: i64,
+    pub min_message_id: Option<String>,
+    pub max_message_id: Option<String>,
+    pub min_timestamp_ms: Option<i64>,
+    pub max_timestamp_ms: Option<i64>,
+    pub has_more_before: bool,
+    pub has_more_after: bool,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct TaskFailure {
+    pub task_id: i64,
+    pub offline_threading_id: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct TaskError {
+    pub task_id: i64,
+    pub code: Option<i64>,
+    pub title: Option<String>,
+    pub message: Option<String>,
+}
+
+/// How the server reports a client task's outcome.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TaskSignal {
+    /// The server checks the task is still queued, usually before removing it.
+    Exists {
+        task_id: i64,
+    },
+    /// The task is done and leaves the queue.
+    Removed {
+        task_id: i64,
+    },
+    Completed {
+        task_id: i64,
+        success: bool,
+    },
+    Failed(TaskFailure),
+    Error(TaskError),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Record {
+    Thread(Thread),
+    ThreadVerified(ThreadIdentity),
+    ThreadSnippet(ThreadSnippet),
+    ThreadDeleted {
+        thread_key: i64,
+    },
+    /// The thread moved to end-to-end encryption.
+    ThreadMovedToEncrypted {
+        thread_key: i64,
+    },
+    Message(Message),
+    MessageUnsent(UnsentMessage),
+    MessageDeleted(DeletedMessage),
+    Attachment(AttachmentRef),
+    SendConfirmed(SendConfirmation),
+    SendFailed(SendFailure),
+    Contact(Contact),
+    ReadReceipt(ReadReceipt),
+    ThreadRead(ThreadRead),
+    SyncStart(SyncTransactionStart),
+    SyncEnd(SyncTransactionEnd),
+    SyncFailed(SyncFailure),
+    ThreadsRange(ThreadsRange),
+    ThreadsRangeQuery(ThreadsRangeQuery),
+    MessageRange(MessageRange),
+    SequenceId {
+        last_applied: i64,
+    },
+    Task(TaskSignal),
+    /// A procedure without a typed record, kept whole.
+    Unhandled {
+        name: String,
+        args: Vec<Value>,
+    },
+}
+
+impl Record {
+    pub fn from_call(call: &ProcedureCall) -> Result<Self, RecordError> {
+        use procedure as p;
+        let values = call.args.as_slice();
+        Ok(match call.name.as_str() {
+            p::DELETE_THEN_INSERT_THREAD => Record::Thread(thread(
+                Args::new(p::DELETE_THEN_INSERT_THREAD, values, 11)?,
+                ThreadSource::DeleteThenInsert,
+                Some(89),
+            )?),
+            p::UPDATE_OR_INSERT_THREAD => Record::Thread(thread(
+                Args::new(p::UPDATE_OR_INSERT_THREAD, values, 11)?,
+                ThreadSource::UpdateOrInsert,
+                None,
+            )?),
+            p::VERIFY_THREAD_EXISTS => {
+                let a = Args::new(p::VERIFY_THREAD_EXISTS, values, 6)?;
+                Record::ThreadVerified(ThreadIdentity {
+                    thread_key: a.i64(0)?,
+                    thread_type: a.opt_i64(1)?.map(ThreadType),
+                    folder: a.opt_string(2)?,
+                    parent_thread_key: a.opt_i64(3)?,
+                    sync_group: a.opt_i64(5)?,
+                })
+            }
+            p::UPDATE_THREAD_SNIPPET => {
+                let a = Args::new(p::UPDATE_THREAD_SNIPPET, values, 4)?;
+                Record::ThreadSnippet(ThreadSnippet {
+                    thread_key: a.i64(0)?,
+                    snippet: a.opt_string(1)?,
+                    is_admin_snippet: a.flag(2)?,
+                    sender_id: a.opt_i64(3)?,
+                })
+            }
+            p::DELETE_THREAD => Record::ThreadDeleted {
+                thread_key: Args::new(p::DELETE_THREAD, values, 1)?.i64(0)?,
+            },
+            p::MOVE_THREAD_TO_E2EE_CUTOVER_FOLDER => Record::ThreadMovedToEncrypted {
+                thread_key: Args::new(p::MOVE_THREAD_TO_E2EE_CUTOVER_FOLDER, values, 1)?.i64(0)?,
+            },
+            p::UPSERT_MESSAGE => Record::Message(message(
+                &Args::new(p::UPSERT_MESSAGE, values, 24)?,
+                MessageSource::Upsert,
+            )?),
+            p::INSERT_MESSAGE => Record::Message(message(
+                &Args::new(p::INSERT_MESSAGE, values, 24)?,
+                MessageSource::Insert,
+            )?),
+            p::DELETE_THEN_INSERT_MESSAGE => {
+                let a = Args::new(p::DELETE_THEN_INSERT_MESSAGE, values, 24)?;
+                let row = message(&a, MessageSource::DeleteThenInsert)?;
+                if row.is_unsent {
+                    Record::MessageUnsent(UnsentMessage {
+                        thread_key: row.thread_key,
+                        message_id: row.message_id,
+                        unsent_at_ms: a.opt_i64(18)?,
+                    })
+                } else {
+                    Record::Message(row)
+                }
+            }
+            p::DELETE_MESSAGE => {
+                let a = Args::new(p::DELETE_MESSAGE, values, 2)?;
+                Record::MessageDeleted(DeletedMessage {
+                    thread_key: a.i64(0)?,
+                    message_id: a.string(1)?,
+                })
+            }
+            p::INSERT_ATTACHMENT => attachment(
+                p::INSERT_ATTACHMENT,
+                values,
+                AttachmentKind::Generic,
+                32,
+                37,
+            )?,
+            p::INSERT_BLOB_ATTACHMENT => attachment(
+                p::INSERT_BLOB_ATTACHMENT,
+                values,
+                AttachmentKind::Blob,
+                27,
+                32,
+            )?,
+            p::INSERT_STICKER_ATTACHMENT => attachment(
+                p::INSERT_STICKER_ATTACHMENT,
+                values,
+                AttachmentKind::Sticker,
+                14,
+                18,
+            )?,
+            p::INSERT_XMA_ATTACHMENT => attachment(
+                p::INSERT_XMA_ATTACHMENT,
+                values,
+                AttachmentKind::Xma,
+                25,
+                30,
+            )?,
+            p::REPLACE_OPTIMISTIC_MESSAGE => {
+                let a = Args::new(p::REPLACE_OPTIMISTIC_MESSAGE, values, 2)?;
+                Record::SendConfirmed(SendConfirmation {
+                    offline_threading_id: a.string(0)?,
+                    message_id: a.string(1)?,
+                })
+            }
+            p::MARK_OPTIMISTIC_MESSAGE_FAILED => {
+                let a = Args::new(p::MARK_OPTIMISTIC_MESSAGE_FAILED, values, 2)?;
+                Record::SendFailed(SendFailure {
+                    offline_threading_id: a.string(0)?,
+                    message: a.opt_string(1)?,
+                })
+            }
+            p::VERIFY_CONTACT_ROW_EXISTS => {
+                let a = Args::new(p::VERIFY_CONTACT_ROW_EXISTS, values, 4)?;
+                Record::Contact(Contact {
+                    source: ContactSource::VerifyRowExists,
+                    contact_id: a.i64(0)?,
+                    profile_picture_url: a.opt_string(2)?,
+                    name: a.opt_string(3)?,
+                })
+            }
+            p::DELETE_THEN_INSERT_CONTACT => {
+                let a = Args::new(p::DELETE_THEN_INSERT_CONTACT, values, 10)?;
+                let small = a.opt_string(2)?;
+                let large = a.opt_string(5)?.filter(|url| !url.is_empty());
+                Record::Contact(Contact {
+                    source: ContactSource::DeleteThenInsert,
+                    contact_id: a.i64(0)?,
+                    profile_picture_url: large.or(small),
+                    name: a.opt_string(9)?,
+                })
+            }
+            p::UPDATE_READ_RECEIPT => {
+                let a = Args::new(p::UPDATE_READ_RECEIPT, values, 3)?;
+                Record::ReadReceipt(ReadReceipt {
+                    read_watermark_ms: a.opt_i64(0)?,
+                    thread_key: a.i64(1)?,
+                    contact_id: a.i64(2)?,
+                    read_action_ms: a.opt_i64(3)?,
+                })
+            }
+            p::MARK_THREAD_READ => {
+                let a = Args::new(p::MARK_THREAD_READ, values, 2)?;
+                Record::ThreadRead(ThreadRead {
+                    last_read_watermark_ms: a.opt_i64(0)?,
+                    thread_key: a.i64(1)?,
+                })
+            }
+            p::MARK_THREAD_READ_V2 => {
+                let a = Args::new(p::MARK_THREAD_READ_V2, values, 2)?;
+                Record::ThreadRead(ThreadRead {
+                    thread_key: a.i64(0)?,
+                    last_read_watermark_ms: a.opt_i64(1)?,
+                })
+            }
+            p::EXECUTE_FIRST_BLOCK => Record::SyncStart(sync_start(
+                &Args::new(p::EXECUTE_FIRST_BLOCK, values, 9)?,
+                false,
+            )?),
+            p::EXECUTE_FIRST_BLOCK_V4 => Record::SyncStart(sync_start(
+                &Args::new(p::EXECUTE_FIRST_BLOCK_V4, values, 10)?,
+                true,
+            )?),
+            p::EXECUTE_FINALLY_BLOCK => {
+                let a = Args::new(p::EXECUTE_FINALLY_BLOCK, values, 3)?;
+                Record::SyncEnd(SyncTransactionEnd {
+                    should_flush: a.flag(0)?,
+                    database_id: a.i64(1)?,
+                    epoch_id: a.opt_i64(2)?,
+                })
+            }
+            p::HANDLE_SYNC_FAILURE => {
+                let a = Args::new(p::HANDLE_SYNC_FAILURE, values, 2)?;
+                Record::SyncFailed(SyncFailure {
+                    database_id: a.i64(0)?,
+                    message: a.opt_string(1)?,
+                })
+            }
+            p::UPSERT_SYNC_GROUP_THREADS_RANGE => {
+                let a = Args::new(p::UPSERT_SYNC_GROUP_THREADS_RANGE, values, 6)?;
+                Record::ThreadsRange(ThreadsRange {
+                    source: RangeSource::SyncGroup,
+                    sync_group: a.i64(0)?,
+                    parent_thread_key: a.opt_i64(1)?,
+                    min_last_activity_ms: a.opt_i64(2)?,
+                    has_more_before: a.flag(3)?,
+                    is_loading_before: a.flag(4)?,
+                    min_thread_key: a.opt_i64(5)?,
+                })
+            }
+            p::UPSERT_INBOX_THREADS_RANGE => {
+                let a = Args::new(p::UPSERT_INBOX_THREADS_RANGE, values, 5)?;
+                Record::ThreadsRange(ThreadsRange {
+                    source: RangeSource::Inbox,
+                    sync_group: a.i64(0)?,
+                    parent_thread_key: None,
+                    min_last_activity_ms: a.opt_i64(1)?,
+                    has_more_before: a.flag(2)?,
+                    is_loading_before: a.flag(3)?,
+                    min_thread_key: a.opt_i64(4)?,
+                })
+            }
+            p::THREADS_RANGES_QUERY => {
+                let a = Args::new(p::THREADS_RANGES_QUERY, values, 8)?;
+                let is_after = a.flag(2)?;
+                // The reference thread and time swap places with direction.
+                let (thread_at, activity_at) = if is_after { (4, 5) } else { (3, 6) };
+                Record::ThreadsRangeQuery(ThreadsRangeQuery {
+                    parent_thread_key: a.opt_i64(0)?,
+                    is_after,
+                    reference_thread_key: a.opt_i64(thread_at)?,
+                    reference_activity_ms: a.opt_i64(activity_at)?,
+                    additional_pages_to_fetch: a.opt_i64(7)?,
+                })
+            }
+            p::INSERT_NEW_MESSAGE_RANGE => {
+                let a = Args::new(p::INSERT_NEW_MESSAGE_RANGE, values, 9)?;
+                Record::MessageRange(MessageRange {
+                    thread_key: a.i64(0)?,
+                    min_message_id: a.opt_string(3)?,
+                    max_message_id: a.opt_string(4)?,
+                    min_timestamp_ms: a.opt_i64(5)?,
+                    max_timestamp_ms: a.opt_i64(6)?,
+                    has_more_before: a.flag(7)?,
+                    has_more_after: a.flag(8)?,
+                })
+            }
+            p::UPSERT_SEQUENCE_ID => Record::SequenceId {
+                last_applied: Args::new(p::UPSERT_SEQUENCE_ID, values, 1)?.i64(0)?,
+            },
+            p::TASK_EXISTS => Record::Task(TaskSignal::Exists {
+                task_id: Args::new(p::TASK_EXISTS, values, 1)?.i64(0)?,
+            }),
+            p::REMOVE_TASK => Record::Task(TaskSignal::Removed {
+                task_id: Args::new(p::REMOVE_TASK, values, 1)?.i64(0)?,
+            }),
+            p::TASK_COMPLETION => {
+                let a = Args::new(p::TASK_COMPLETION, values, 2)?;
+                Record::Task(TaskSignal::Completed {
+                    task_id: a.i64(0)?,
+                    success: a.flag(1)?,
+                })
+            }
+            p::HANDLE_FAILED_TASK => {
+                let a = Args::new(p::HANDLE_FAILED_TASK, values, 3)?;
+                Record::Task(TaskSignal::Failed(TaskFailure {
+                    task_id: a.i64(0)?,
+                    offline_threading_id: a.opt_string(1)?,
+                    message: a.opt_string(2)?,
+                }))
+            }
+            p::ISSUE_NEW_ERROR => {
+                let a = Args::new(p::ISSUE_NEW_ERROR, values, 4)?;
+                Record::Task(TaskSignal::Error(TaskError {
+                    task_id: a.i64(0)?,
+                    code: a.opt_i64(1)?,
+                    title: a.opt_string(2)?,
+                    message: a.opt_string(3)?,
+                }))
+            }
+            _ => Record::Unhandled {
+                name: call.name.clone(),
+                args: call.args.clone(),
+            },
+        })
+    }
+}
+
+/// Map every followed call, in order. The first error rejects the whole
+/// response, so a caller never advances a sync cursor past a row it could
+/// not read. Calls in [`LightSpeedResponse::not_taken`] are not mapped.
+///
+/// Attachments arrive as separate calls. A [`Message`] whose ID matches an
+/// [`AttachmentRef`] anywhere in the response gets `has_attachments`.
+pub fn records(response: &LightSpeedResponse) -> Result<Vec<Record>, RecordError> {
+    let mut out = response
+        .calls
+        .iter()
+        .map(Record::from_call)
+        .collect::<Result<Vec<_>, _>>()?;
+    let attached: HashSet<String> = out
+        .iter()
+        .filter_map(|record| match record {
+            Record::Attachment(attachment) => Some(attachment.message_id.clone()),
+            _ => None,
+        })
+        .collect();
+    if !attached.is_empty() {
+        for record in &mut out {
+            if let Record::Message(message) = record
+                && attached.contains(&message.message_id)
+            {
+                message.has_attachments = true;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn thread(
+    a: Args<'_>,
+    source: ThreadSource,
+    unread_count_at: Option<usize>,
+) -> Result<Thread, RecordError> {
+    Ok(Thread {
+        source,
+        last_activity_ms: a.opt_i64(0)?,
+        last_read_watermark_ms: a.opt_i64(1)?,
+        snippet: a.opt_string(2)?,
+        name: a.opt_string(3)?,
+        picture_url: a.opt_string(4)?,
+        thread_key: a.i64(7)?,
+        thread_type: a.opt_i64(9)?.map(ThreadType),
+        folder: a.opt_string(10)?,
+        unread_count: match unread_count_at {
+            Some(index) => a.opt_i64(index)?,
+            None => None,
+        },
+    })
+}
+
+fn message(a: &Args<'_>, source: MessageSource) -> Result<Message, RecordError> {
+    let sticker_id = a.opt_i64(11)?;
+    Ok(Message {
+        source,
+        text: a.opt_string(0)?,
+        thread_key: a.i64(3)?,
+        timestamp_ms: a.opt_i64(5)?,
+        message_id: a.string(8)?,
+        offline_threading_id: a.opt_string(9)?,
+        sender_id: a.opt_i64(10)?,
+        sticker_id,
+        is_admin_message: a.flag(12)?,
+        is_unsent: a.flag(17)?,
+        reply_to_message_id: a.opt_string(23)?,
+        has_attachments: sticker_id.is_some_and(|id| id != 0),
+    })
+}
+
+fn attachment(
+    procedure: &'static str,
+    values: &[Value],
+    kind: AttachmentKind,
+    thread_at: usize,
+    message_at: usize,
+) -> Result<Record, RecordError> {
+    let a = Args::new(procedure, values, thread_at.max(message_at) + 1)?;
+    Ok(Record::Attachment(AttachmentRef {
+        kind,
+        thread_key: a.opt_i64(thread_at)?,
+        message_id: a.string(message_at)?,
+    }))
+}
+
+fn sync_start(a: &Args<'_>, v4: bool) -> Result<SyncTransactionStart, RecordError> {
+    // V4 inserts the sequence ID at position 4 and shifts the rest.
+    let shift = usize::from(v4);
+    Ok(SyncTransactionStart {
+        database_id: a.i64(0)?,
+        epoch_id: a.opt_i64(1)?,
+        current_cursor: a.opt_string(2)?,
+        next_cursor: a.opt_string(3)?,
+        current_sequence_id: if v4 { a.opt_i64(4)? } else { None },
+        sync_status: a.opt_i64(4 + shift)?,
+        send_sync_params: a.flag(5 + shift)?,
+        min_time_to_sync_ms: a.opt_i64(6 + shift)?,
+        can_ignore_timestamp: a.flag(7 + shift)?,
+        sync_channel: a.opt_i64(8 + shift)?,
+    })
+}
+
+static UNDEFINED: Value = Value::Undefined;
+
+/// Positional, typed access to one call's arguments.
+struct Args<'a> {
+    procedure: &'static str,
+    values: &'a [Value],
+}
+
+impl<'a> Args<'a> {
+    /// `needed` is one past the highest non-tail position the mapping reads.
+    fn new(
+        procedure: &'static str,
+        values: &'a [Value],
+        needed: usize,
+    ) -> Result<Self, RecordError> {
+        if values.len() < needed {
+            return Err(RecordError::TooFewArguments {
+                procedure,
+                needed,
+                found: values.len(),
+            });
+        }
+        Ok(Self { procedure, values })
+    }
+
+    fn get(&self, index: usize) -> &'a Value {
+        self.values.get(index).unwrap_or(&UNDEFINED)
+    }
+
+    fn wrong(&self, index: usize, expected: ValueKind) -> RecordError {
+        RecordError::WrongType {
+            procedure: self.procedure,
+            index,
+            expected,
+            found: self.get(index).kind(),
+        }
+    }
+
+    fn missing(&self, index: usize) -> RecordError {
+        RecordError::MissingValue {
+            procedure: self.procedure,
+            index,
+        }
+    }
+
+    fn opt_i64(&self, index: usize) -> Result<Option<i64>, RecordError> {
+        match self.get(index) {
+            Value::I64(value) => Ok(Some(*value)),
+            value if value.is_absent() => Ok(None),
+            _ => Err(self.wrong(index, ValueKind::I64)),
+        }
+    }
+
+    fn i64(&self, index: usize) -> Result<i64, RecordError> {
+        self.opt_i64(index)?.ok_or_else(|| self.missing(index))
+    }
+
+    fn opt_string(&self, index: usize) -> Result<Option<String>, RecordError> {
+        match self.get(index) {
+            Value::String(text) => Ok(Some(text.clone())),
+            value if value.is_absent() => Ok(None),
+            _ => Err(self.wrong(index, ValueKind::String)),
+        }
+    }
+
+    /// An identity string: present and non-empty.
+    fn string(&self, index: usize) -> Result<String, RecordError> {
+        self.opt_string(index)?
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| self.missing(index))
+    }
+
+    fn flag(&self, index: usize) -> Result<bool, RecordError> {
+        match self.get(index) {
+            Value::Bool(value) => Ok(*value),
+            value if value.is_absent() => Ok(false),
+            _ => Err(self.wrong(index, ValueKind::Bool)),
+        }
+    }
+}
+
+fn text(value: &Option<String>) -> ByteLen<'_> {
+    ByteLen(value.as_deref())
+}
+
+fn id(value: &str) -> ByteLen<'_> {
+    ByteLen(Some(value))
+}
+
+impl fmt::Debug for Thread {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Thread")
+            .field("source", &self.source)
+            .field("thread_key", &self.thread_key)
+            .field("thread_type", &self.thread_type)
+            .field("name", &text(&self.name))
+            .field("picture_url", &text(&self.picture_url))
+            .field("snippet", &text(&self.snippet))
+            .field("last_activity_ms", &self.last_activity_ms)
+            .field("last_read_watermark_ms", &self.last_read_watermark_ms)
+            .field("folder", &text(&self.folder))
+            .field("unread_count", &self.unread_count)
+            .finish()
+    }
+}
+
+impl fmt::Debug for ThreadIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ThreadIdentity")
+            .field("thread_key", &self.thread_key)
+            .field("thread_type", &self.thread_type)
+            .field("folder", &text(&self.folder))
+            .field("parent_thread_key", &self.parent_thread_key)
+            .field("sync_group", &self.sync_group)
+            .finish()
+    }
+}
+
+impl fmt::Debug for ThreadSnippet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ThreadSnippet")
+            .field("thread_key", &self.thread_key)
+            .field("snippet", &text(&self.snippet))
+            .field("is_admin_snippet", &self.is_admin_snippet)
+            .field("sender_id", &self.sender_id)
+            .finish()
+    }
+}
+
+impl fmt::Debug for Message {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Message")
+            .field("source", &self.source)
+            .field("thread_key", &self.thread_key)
+            .field("message_id", &id(&self.message_id))
+            .field("offline_threading_id", &text(&self.offline_threading_id))
+            .field("sender_id", &self.sender_id)
+            .field("timestamp_ms", &self.timestamp_ms)
+            .field("text", &text(&self.text))
+            .field("sticker_id", &self.sticker_id)
+            .field("is_admin_message", &self.is_admin_message)
+            .field("is_unsent", &self.is_unsent)
+            .field("reply_to_message_id", &text(&self.reply_to_message_id))
+            .field("has_attachments", &self.has_attachments)
+            .finish()
+    }
+}
+
+impl fmt::Debug for UnsentMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UnsentMessage")
+            .field("thread_key", &self.thread_key)
+            .field("message_id", &id(&self.message_id))
+            .field("unsent_at_ms", &self.unsent_at_ms)
+            .finish()
+    }
+}
+
+impl fmt::Debug for DeletedMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeletedMessage")
+            .field("thread_key", &self.thread_key)
+            .field("message_id", &id(&self.message_id))
+            .finish()
+    }
+}
+
+impl fmt::Debug for AttachmentRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AttachmentRef")
+            .field("kind", &self.kind)
+            .field("thread_key", &self.thread_key)
+            .field("message_id", &id(&self.message_id))
+            .finish()
+    }
+}
+
+impl fmt::Debug for SendConfirmation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SendConfirmation")
+            .field("offline_threading_id", &id(&self.offline_threading_id))
+            .field("message_id", &id(&self.message_id))
+            .finish()
+    }
+}
+
+impl fmt::Debug for SendFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SendFailure")
+            .field("offline_threading_id", &id(&self.offline_threading_id))
+            .field("message", &text(&self.message))
+            .finish()
+    }
+}
+
+impl fmt::Debug for Contact {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Contact")
+            .field("source", &self.source)
+            .field("contact_id", &self.contact_id)
+            .field("name", &text(&self.name))
+            .field("profile_picture_url", &text(&self.profile_picture_url))
+            .finish()
+    }
+}
+
+impl fmt::Debug for SyncTransactionStart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyncTransactionStart")
+            .field("database_id", &self.database_id)
+            .field("epoch_id", &self.epoch_id)
+            .field("current_cursor", &text(&self.current_cursor))
+            .field("next_cursor", &text(&self.next_cursor))
+            .field("current_sequence_id", &self.current_sequence_id)
+            .field("sync_status", &self.sync_status)
+            .field("send_sync_params", &self.send_sync_params)
+            .field("min_time_to_sync_ms", &self.min_time_to_sync_ms)
+            .field("can_ignore_timestamp", &self.can_ignore_timestamp)
+            .field("sync_channel", &self.sync_channel)
+            .finish()
+    }
+}
+
+impl fmt::Debug for SyncFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyncFailure")
+            .field("database_id", &self.database_id)
+            .field("message", &text(&self.message))
+            .finish()
+    }
+}
+
+impl fmt::Debug for MessageRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageRange")
+            .field("thread_key", &self.thread_key)
+            .field("min_message_id", &text(&self.min_message_id))
+            .field("max_message_id", &text(&self.max_message_id))
+            .field("min_timestamp_ms", &self.min_timestamp_ms)
+            .field("max_timestamp_ms", &self.max_timestamp_ms)
+            .field("has_more_before", &self.has_more_before)
+            .field("has_more_after", &self.has_more_after)
+            .finish()
+    }
+}
+
+impl fmt::Debug for TaskFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TaskFailure")
+            .field("task_id", &self.task_id)
+            .field("offline_threading_id", &text(&self.offline_threading_id))
+            .field("message", &text(&self.message))
+            .finish()
+    }
+}
+
+impl fmt::Debug for TaskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TaskError")
+            .field("task_id", &self.task_id)
+            .field("code", &self.code)
+            .field("title", &text(&self.title))
+            .field("message", &text(&self.message))
+            .finish()
+    }
+}

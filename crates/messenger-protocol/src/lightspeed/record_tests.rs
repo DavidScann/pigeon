@@ -1,0 +1,1120 @@
+//! Typed record tests over synthetic step trees. IDs, names, text and URLs
+//! are invented.
+
+use super::*;
+use serde_json::{Value as Json, json};
+
+const THREAD: i64 = 100_000_000_000_001;
+const PEER: i64 = 200_000_000_000_002;
+const VIEWER: i64 = 200_000_000_000_003;
+const OTID: &str = "7000000000000000001";
+const MID: &str = "mid.$synthetic0001";
+const T0: i64 = 1_700_000_000_000;
+
+fn int(value: i64) -> Json {
+    json!([19, value.to_string()])
+}
+
+fn call(name: &str, args: Vec<Json>) -> Json {
+    let mut step = vec![json!(5), json!(name)];
+    step.extend(args);
+    Json::Array(step)
+}
+
+fn block(members: Vec<Json>) -> Json {
+    let mut step = vec![json!(1)];
+    step.extend(members);
+    Json::Array(step)
+}
+
+/// `len` undefined arguments, with the given positions filled in.
+fn row(len: usize, fields: &[(usize, Json)]) -> Vec<Json> {
+    let mut args = vec![json!([9]); len];
+    for (index, value) in fields {
+        args[*index] = value.clone();
+    }
+    args
+}
+
+fn called_names(node: &Json, out: &mut Vec<String>) {
+    if let Json::Array(items) = node {
+        if items.first().and_then(Json::as_u64) == Some(5)
+            && let Some(name) = items.get(1).and_then(Json::as_str)
+        {
+            out.push(name.to_owned());
+        }
+        for item in items {
+            called_names(item, out);
+        }
+    }
+}
+
+/// Decode as a socket payload would arrive, declaring every called name.
+fn decode(tree: Json) -> LightSpeedResponse {
+    let mut declared = Vec::new();
+    called_names(&tree, &mut declared);
+    let payload = json!({"name": null, "step": tree}).to_string();
+    decode_payload(&payload, &declared).expect("tree decodes")
+}
+
+fn one(name: &str, args: Vec<Json>) -> Result<Record, RecordError> {
+    let response = decode(block(vec![call(name, args)]));
+    assert_eq!(response.calls.len(), 1);
+    Record::from_call(&response.calls[0])
+}
+
+fn thread_row(len: usize, unread_at: Option<usize>) -> Vec<Json> {
+    let mut fields = vec![
+        (0, int(T0 + 500)),
+        (1, int(T0)),
+        (2, json!("See you at the crag")),
+        (3, json!("Climbing club")),
+        (4, json!("https://example.invalid/thread.jpg")),
+        (7, int(THREAD)),
+        (9, int(2)),
+        (10, json!("inbox")),
+    ];
+    if let Some(index) = unread_at {
+        fields.push((index, int(3)));
+    }
+    row(len, &fields)
+}
+
+#[test]
+fn delete_then_insert_thread_maps_inbox_fields() {
+    let Record::Thread(thread) = one("deleteThenInsertThread", thread_row(90, Some(89))).unwrap()
+    else {
+        panic!("thread expected")
+    };
+    assert_eq!(thread.source, ThreadSource::DeleteThenInsert);
+    assert_eq!(thread.thread_key, THREAD);
+    assert_eq!(thread.thread_type, Some(ThreadType::GROUP));
+    assert_eq!(thread.name.as_deref(), Some("Climbing club"));
+    assert_eq!(thread.snippet.as_deref(), Some("See you at the crag"));
+    assert_eq!(
+        thread.picture_url.as_deref(),
+        Some("https://example.invalid/thread.jpg")
+    );
+    assert_eq!(thread.last_activity_ms, Some(T0 + 500));
+    assert_eq!(thread.last_read_watermark_ms, Some(T0));
+    assert_eq!(thread.folder.as_deref(), Some("inbox"));
+    assert_eq!(thread.unread_count, Some(3));
+    assert_eq!(thread.unread(), Some(true));
+    assert_eq!(thread.encryption(), ThreadEncryption::NotEncrypted);
+}
+
+#[test]
+fn thread_unread_count_is_a_tail_field_and_watermarks_decide_unread() {
+    let Record::Thread(thread) = one("deleteThenInsertThread", thread_row(11, None)).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(thread.unread_count, None);
+    assert_eq!(thread.unread(), Some(true));
+
+    let read = row(11, &[(0, int(T0)), (1, int(T0)), (7, int(THREAD))]);
+    let Record::Thread(thread) = one("deleteThenInsertThread", read).unwrap() else {
+        panic!()
+    };
+    assert_eq!(thread.unread(), Some(false));
+
+    let count_only = row(90, &[(7, int(THREAD)), (89, int(0))]);
+    let Record::Thread(thread) = one("deleteThenInsertThread", count_only).unwrap() else {
+        panic!()
+    };
+    assert_eq!(thread.unread(), Some(false));
+    assert_eq!(thread.encryption(), ThreadEncryption::Unrecognized);
+
+    let bare = row(11, &[(7, int(THREAD))]);
+    let Record::Thread(thread) = one("deleteThenInsertThread", bare).unwrap() else {
+        panic!()
+    };
+    assert_eq!(thread.unread(), None);
+}
+
+#[test]
+fn update_or_insert_thread_has_no_unread_count_position() {
+    let Record::Thread(thread) = one("updateOrInsertThread", thread_row(112, Some(89))).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(thread.source, ThreadSource::UpdateOrInsert);
+    assert_eq!(thread.thread_key, THREAD);
+    assert_eq!(thread.name.as_deref(), Some("Climbing club"));
+    assert_eq!(thread.unread_count, None);
+}
+
+#[test]
+fn thread_types_classify_encryption() {
+    for raw in [
+        1, 2, 3, 4, 5, 6, 10, 11, 14, 17, 26, 101, 102, 150, 155, 200, 201,
+    ] {
+        assert_eq!(
+            ThreadType(raw).encryption(),
+            ThreadEncryption::NotEncrypted,
+            "{raw}"
+        );
+    }
+    for raw in [7, 8, 13, 15, 16] {
+        assert!(ThreadType(raw).is_end_to_end_encrypted(), "{raw}");
+    }
+    for raw in [0, 9, 12, 27, 100, 103, 149, 156, 199, 202, -1, i64::MAX] {
+        assert_eq!(
+            ThreadType(raw).encryption(),
+            ThreadEncryption::Unrecognized,
+            "{raw}"
+        );
+    }
+    assert!(ThreadType::ENCRYPTED_ONE_TO_ONE.is_end_to_end_encrypted());
+    assert!(!ThreadType::ONE_TO_ONE.is_end_to_end_encrypted());
+
+    let encrypted = row(11, &[(7, int(THREAD)), (9, int(15))]);
+    let Record::Thread(thread) = one("deleteThenInsertThread", encrypted).unwrap() else {
+        panic!()
+    };
+    assert_eq!(thread.encryption(), ThreadEncryption::EndToEnd);
+}
+
+#[test]
+fn verify_thread_exists_names_a_thread_and_its_type() {
+    let args = row(
+        6,
+        &[
+            (0, int(THREAD)),
+            (1, int(16)),
+            (2, json!("inbox")),
+            (3, int(-1)),
+            (4, int(1)),
+            (5, int(95)),
+        ],
+    );
+    let Record::ThreadVerified(identity) = one("verifyThreadExists", args).unwrap() else {
+        panic!()
+    };
+    assert_eq!(identity.thread_key, THREAD);
+    assert_eq!(identity.thread_type, Some(ThreadType::ENCRYPTED_GROUP));
+    assert_eq!(identity.folder.as_deref(), Some("inbox"));
+    assert_eq!(identity.parent_thread_key, Some(-1));
+    assert_eq!(identity.sync_group, Some(95));
+}
+
+#[test]
+fn thread_snippet_delete_and_encryption_move() {
+    let args = row(
+        7,
+        &[
+            (0, int(THREAD)),
+            (1, json!("New snippet")),
+            (2, json!(false)),
+            (3, int(PEER)),
+        ],
+    );
+    let Record::ThreadSnippet(snippet) = one("updateThreadSnippet", args).unwrap() else {
+        panic!()
+    };
+    assert_eq!(snippet.thread_key, THREAD);
+    assert_eq!(snippet.snippet.as_deref(), Some("New snippet"));
+    assert!(!snippet.is_admin_snippet);
+    assert_eq!(snippet.sender_id, Some(PEER));
+
+    assert_eq!(
+        one("deleteThread", vec![int(THREAD), json!(true)]),
+        Ok(Record::ThreadDeleted { thread_key: THREAD })
+    );
+    assert_eq!(
+        one("moveThreadToE2EECutoverFolder", vec![int(THREAD)]),
+        Ok(Record::ThreadMovedToEncrypted { thread_key: THREAD })
+    );
+}
+
+fn message_row(len: usize, extra: &[(usize, Json)]) -> Vec<Json> {
+    let mut fields = vec![
+        (0, json!("Hello from a synthetic test")),
+        (1, json!([9])),
+        (2, int(60)),
+        (3, int(THREAD)),
+        (5, int(T0 + 10)),
+        (6, int(T0 + 10)),
+        (8, json!(MID)),
+        (9, json!(OTID)),
+        (10, int(PEER)),
+        (12, json!(false)),
+        (17, json!(false)),
+    ];
+    fields.extend_from_slice(extra);
+    row(len, &fields)
+}
+
+#[test]
+fn upsert_message_maps_plain_text_and_reply_flag() {
+    let args = message_row(
+        82,
+        &[
+            (23, json!("mid.$synthetic0000")),
+            (24, int(1)),
+            (25, int(1)),
+        ],
+    );
+    let Record::Message(message) = one("upsertMessage", args).unwrap() else {
+        panic!()
+    };
+    assert_eq!(message.source, MessageSource::Upsert);
+    assert_eq!(message.thread_key, THREAD);
+    assert_eq!(message.message_id, MID);
+    assert_eq!(message.offline_threading_id.as_deref(), Some(OTID));
+    assert_eq!(message.sender_id, Some(PEER));
+    assert_eq!(message.timestamp_ms, Some(T0 + 10));
+    assert_eq!(message.text.as_deref(), Some("Hello from a synthetic test"));
+    assert!(message.is_reply());
+    assert!(!message.has_attachments);
+    assert!(!message.is_admin_message);
+    assert!(!message.is_unsent);
+}
+
+#[test]
+fn insert_message_with_a_sticker_has_attachments() {
+    let args = message_row(
+        81,
+        &[
+            (0, json!("")),
+            (11, int(369_239_263_222_822)),
+            (23, json!("")),
+        ],
+    );
+    let Record::Message(message) = one("insertMessage", args).unwrap() else {
+        panic!()
+    };
+    assert_eq!(message.source, MessageSource::Insert);
+    assert_eq!(message.sticker_id, Some(369_239_263_222_822));
+    assert!(message.has_attachments);
+    assert!(!message.is_reply());
+    assert_eq!(message.text.as_deref(), Some(""));
+}
+
+#[test]
+fn delete_then_insert_message_reports_an_unsend() {
+    let unsent = message_row(
+        80,
+        &[(0, json!([9])), (17, json!(true)), (18, int(T0 + 99))],
+    );
+    let Record::MessageUnsent(gone) = one("deleteThenInsertMessage", unsent).unwrap() else {
+        panic!()
+    };
+    assert_eq!(gone.thread_key, THREAD);
+    assert_eq!(gone.message_id, MID);
+    assert_eq!(gone.unsent_at_ms, Some(T0 + 99));
+
+    let Record::Message(kept) = one("deleteThenInsertMessage", message_row(80, &[])).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(kept.source, MessageSource::DeleteThenInsert);
+}
+
+#[test]
+fn delete_message_names_thread_and_message() {
+    let Record::MessageDeleted(deleted) =
+        one("deleteMessage", vec![int(THREAD), json!(MID)]).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (deleted.thread_key, deleted.message_id.as_str()),
+        (THREAD, MID)
+    );
+}
+
+#[test]
+fn attachment_procedures_flag_their_message() {
+    let cases = [
+        ("insertAttachment", AttachmentKind::Generic, 32, 37, 45),
+        ("insertBlobAttachment", AttachmentKind::Blob, 27, 32, 40),
+        (
+            "insertStickerAttachment",
+            AttachmentKind::Sticker,
+            14,
+            18,
+            21,
+        ),
+        ("insertXmaAttachment", AttachmentKind::Xma, 25, 30, 60),
+    ];
+    for (name, kind, thread_at, message_at, len) in cases {
+        let other = "mid.$synthetic0002";
+        let tree = block(vec![
+            call("insertMessage", message_row(81, &[])),
+            call("insertMessage", message_row(81, &[(8, json!(other))])),
+            call(
+                name,
+                row(len, &[(thread_at, int(THREAD)), (message_at, json!(MID))]),
+            ),
+        ]);
+        let all = records(&decode(tree)).unwrap();
+        let Record::Attachment(attachment) = &all[2] else {
+            panic!("{name}")
+        };
+        assert_eq!(attachment.kind, kind);
+        assert_eq!(attachment.thread_key, Some(THREAD));
+        assert_eq!(attachment.message_id, MID);
+        let flags: Vec<_> = all
+            .iter()
+            .filter_map(|record| match record {
+                Record::Message(message) => Some(message.has_attachments),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(flags, [true, false], "{name}");
+        let short = row(message_at, &[(thread_at.min(message_at - 1), int(THREAD))]);
+        assert!(
+            matches!(one(name, short), Err(RecordError::TooFewArguments { .. })),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn optimistic_replacement_confirms_a_send() {
+    let Record::SendConfirmed(confirmed) =
+        one("replaceOptimsiticMessage", vec![json!(OTID), json!(MID)]).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(confirmed.offline_threading_id, OTID);
+    assert_eq!(confirmed.message_id, MID);
+
+    let failed = one(
+        "markOptimisticMessageFailed",
+        vec![json!(OTID), json!("Synthetic failure")],
+    )
+    .unwrap();
+    let Record::SendFailed(failure) = failed else {
+        panic!()
+    };
+    assert_eq!(failure.offline_threading_id, OTID);
+    assert_eq!(failure.message.as_deref(), Some("Synthetic failure"));
+}
+
+#[test]
+fn contacts_map_id_name_and_picture() {
+    let args = row(
+        22,
+        &[
+            (0, int(PEER)),
+            (1, int(1)),
+            (2, json!("https://example.invalid/a.jpg")),
+            (3, json!("Alex Example")),
+        ],
+    );
+    let Record::Contact(contact) = one("verifyContactRowExists", args).unwrap() else {
+        panic!()
+    };
+    assert_eq!(contact.source, ContactSource::VerifyRowExists);
+    assert_eq!(contact.contact_id, PEER);
+    assert_eq!(contact.name.as_deref(), Some("Alex Example"));
+    assert_eq!(
+        contact.profile_picture_url.as_deref(),
+        Some("https://example.invalid/a.jpg")
+    );
+
+    let small = (2, json!("https://example.invalid/small.jpg"));
+    let both = row(
+        49,
+        &[
+            (0, int(PEER)),
+            small.clone(),
+            (5, json!("https://example.invalid/large.jpg")),
+            (9, json!("Sam Example")),
+        ],
+    );
+    let Record::Contact(contact) = one("deleteThenInsertContact", both).unwrap() else {
+        panic!()
+    };
+    assert_eq!(contact.source, ContactSource::DeleteThenInsert);
+    assert_eq!(contact.name.as_deref(), Some("Sam Example"));
+    assert_eq!(
+        contact.profile_picture_url.as_deref(),
+        Some("https://example.invalid/large.jpg")
+    );
+
+    let empty_large = row(10, &[(0, int(PEER)), small, (5, json!(""))]);
+    let Record::Contact(contact) = one("deleteThenInsertContact", empty_large).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        contact.profile_picture_url.as_deref(),
+        Some("https://example.invalid/small.jpg")
+    );
+    assert_eq!(contact.name, None);
+}
+
+#[test]
+fn read_receipts_and_own_read_state() {
+    let receipt = one(
+        "updateReadReceipt",
+        vec![int(T0), int(THREAD), int(PEER), int(T0 + 5)],
+    )
+    .unwrap();
+    assert_eq!(
+        receipt,
+        Record::ReadReceipt(ReadReceipt {
+            thread_key: THREAD,
+            contact_id: PEER,
+            read_watermark_ms: Some(T0),
+            read_action_ms: Some(T0 + 5)
+        })
+    );
+    let Record::ReadReceipt(short) =
+        one("updateReadReceipt", vec![int(T0), int(THREAD), int(PEER)]).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(short.read_action_ms, None);
+
+    let expected = Record::ThreadRead(ThreadRead {
+        thread_key: THREAD,
+        last_read_watermark_ms: Some(T0),
+    });
+    assert_eq!(
+        one("markThreadRead", vec![int(T0), int(THREAD)]).as_ref(),
+        Ok(&expected)
+    );
+    assert_eq!(
+        one("markThreadReadV2", vec![int(THREAD), int(T0)]).as_ref(),
+        Ok(&expected)
+    );
+}
+
+#[test]
+fn first_block_carries_cursors_in_both_layouts() {
+    let v1 = vec![
+        int(1),
+        int(42),
+        json!("cursor-a"),
+        json!("cursor-b"),
+        int(3),
+        json!(true),
+        int(T0),
+        json!(false),
+        int(0),
+    ];
+    let Record::SyncStart(start) = one("executeFirstBlockForSyncTransaction", v1).unwrap() else {
+        panic!()
+    };
+    assert_eq!(start.database_id, 1);
+    assert_eq!(start.epoch_id, Some(42));
+    assert_eq!(start.current_cursor.as_deref(), Some("cursor-a"));
+    assert_eq!(start.next_cursor.as_deref(), Some("cursor-b"));
+    assert_eq!(start.current_sequence_id, None);
+    assert_eq!(start.sync_status, Some(3));
+    assert!(start.is_resync());
+    assert!(start.send_sync_params);
+    assert_eq!(start.min_time_to_sync_ms, Some(T0));
+    assert!(!start.can_ignore_timestamp);
+    assert_eq!(start.sync_channel, Some(0));
+
+    let v4 = vec![
+        int(95),
+        int(43),
+        json!("cursor-c"),
+        json!("cursor-d"),
+        int(777),
+        int(1),
+        json!(false),
+        int(0),
+        json!(true),
+        int(1),
+    ];
+    let Record::SyncStart(start) = one("executeFirstBlockForSyncTransactionV4", v4).unwrap() else {
+        panic!()
+    };
+    assert_eq!(start.database_id, 95);
+    assert_eq!(start.next_cursor.as_deref(), Some("cursor-d"));
+    assert_eq!(start.current_sequence_id, Some(777));
+    assert_eq!(start.sync_status, Some(1));
+    assert!(!start.is_resync());
+    assert!(!start.send_sync_params);
+    assert_eq!(start.min_time_to_sync_ms, Some(0));
+    assert!(start.can_ignore_timestamp);
+    assert_eq!(start.sync_channel, Some(1));
+}
+
+#[test]
+fn finally_block_and_sync_failure() {
+    assert_eq!(
+        one(
+            "executeFinallyBlockForSyncTransaction",
+            vec![json!(true), int(1), int(42)]
+        ),
+        Ok(Record::SyncEnd(SyncTransactionEnd {
+            should_flush: true,
+            database_id: 1,
+            epoch_id: Some(42)
+        }))
+    );
+    let Record::SyncFailed(failure) = one(
+        "handleSyncFailure",
+        vec![int(1), json!("Synthetic sync error")],
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(failure.database_id, 1);
+    assert_eq!(failure.message.as_deref(), Some("Synthetic sync error"));
+}
+
+#[test]
+fn thread_ranges_from_both_procedures() {
+    let sync_group = vec![
+        int(1),
+        int(0),
+        int(T0 - 1_000),
+        json!(true),
+        json!(false),
+        int(THREAD),
+    ];
+    assert_eq!(
+        one("upsertSyncGroupThreadsRange", sync_group),
+        Ok(Record::ThreadsRange(ThreadsRange {
+            source: RangeSource::SyncGroup,
+            sync_group: 1,
+            parent_thread_key: Some(0),
+            min_last_activity_ms: Some(T0 - 1_000),
+            min_thread_key: Some(THREAD),
+            has_more_before: true,
+            is_loading_before: false,
+        }))
+    );
+    let inbox = vec![
+        int(95),
+        int(T0 - 2_000),
+        json!(false),
+        json!(true),
+        int(THREAD),
+    ];
+    assert_eq!(
+        one("upsertInboxThreadsRange", inbox),
+        Ok(Record::ThreadsRange(ThreadsRange {
+            source: RangeSource::Inbox,
+            sync_group: 95,
+            parent_thread_key: None,
+            min_last_activity_ms: Some(T0 - 2_000),
+            min_thread_key: Some(THREAD),
+            has_more_before: false,
+            is_loading_before: true,
+        }))
+    );
+}
+
+#[test]
+fn threads_ranges_query_swaps_reference_positions_by_direction() {
+    let args = |is_after: bool| {
+        vec![
+            int(0),
+            json!(false),
+            json!(is_after),
+            int(3),
+            int(4),
+            int(5),
+            int(6),
+            int(2),
+            json!(false),
+        ]
+    };
+    let Record::ThreadsRangeQuery(before) = one("threadsRangesQuery", args(false)).unwrap() else {
+        panic!()
+    };
+    assert!(!before.is_after);
+    assert_eq!(before.parent_thread_key, Some(0));
+    assert_eq!(
+        (before.reference_thread_key, before.reference_activity_ms),
+        (Some(3), Some(6))
+    );
+    assert_eq!(before.additional_pages_to_fetch, Some(2));
+    let Record::ThreadsRangeQuery(after) = one("threadsRangesQuery", args(true)).unwrap() else {
+        panic!()
+    };
+    assert!(after.is_after);
+    assert_eq!(
+        (after.reference_thread_key, after.reference_activity_ms),
+        (Some(4), Some(5))
+    );
+}
+
+#[test]
+fn message_range_and_sequence_id() {
+    let args = vec![
+        int(THREAD),
+        int(T0),
+        int(T0 + 9),
+        json!("mid.$synthetic0000"),
+        json!(MID),
+        int(T0),
+        int(T0 + 9),
+        json!(true),
+        json!(false),
+        json!([9]),
+    ];
+    let Record::MessageRange(range) = one("insertNewMessageRange", args).unwrap() else {
+        panic!()
+    };
+    assert_eq!(range.thread_key, THREAD);
+    assert_eq!(range.min_message_id.as_deref(), Some("mid.$synthetic0000"));
+    assert_eq!(range.max_message_id.as_deref(), Some(MID));
+    assert_eq!(
+        (range.min_timestamp_ms, range.max_timestamp_ms),
+        (Some(T0), Some(T0 + 9))
+    );
+    assert!(range.has_more_before);
+    assert!(!range.has_more_after);
+
+    assert_eq!(
+        one("upsertSequenceId", vec![int(12_345)]),
+        Ok(Record::SequenceId {
+            last_applied: 12_345
+        })
+    );
+}
+
+#[test]
+fn task_outcome_signals() {
+    assert_eq!(
+        one("taskExists", vec![int(5)]),
+        Ok(Record::Task(TaskSignal::Exists { task_id: 5 }))
+    );
+    assert_eq!(
+        one("removeTask", vec![int(5)]),
+        Ok(Record::Task(TaskSignal::Removed { task_id: 5 }))
+    );
+    assert_eq!(
+        one(
+            "mailboxTaskCompletionApiOnTaskCompletion",
+            vec![int(5), json!(false)]
+        ),
+        Ok(Record::Task(TaskSignal::Completed {
+            task_id: 5,
+            success: false
+        }))
+    );
+    let Record::Task(TaskSignal::Failed(failure)) = one(
+        "handleFailedTask",
+        vec![int(5), json!(OTID), json!("Synthetic rejection")],
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(failure.task_id, 5);
+    assert_eq!(failure.offline_threading_id.as_deref(), Some(OTID));
+    assert_eq!(failure.message.as_deref(), Some("Synthetic rejection"));
+    let Record::Task(TaskSignal::Error(issued)) = one(
+        "issueNewError",
+        vec![int(5), int(1_545_041), json!("Title"), json!("Body")],
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!((issued.task_id, issued.code), (5, Some(1_545_041)));
+    assert_eq!(
+        (issued.title.as_deref(), issued.message.as_deref()),
+        (Some("Title"), Some("Body"))
+    );
+}
+
+#[test]
+fn unknown_procedures_are_kept_whole() {
+    let record = one("setRegionHint", vec![int(0), json!("synthetic-region")]).unwrap();
+    let Record::Unhandled { name, args } = record else {
+        panic!()
+    };
+    assert_eq!(name, "setRegionHint");
+    assert_eq!(args[0], Value::I64(0));
+    assert_eq!(args[1].as_str(), Some("synthetic-region"));
+}
+
+#[test]
+fn every_typed_procedure_is_mapped_and_never_unhandled() {
+    for name in procedure::TYPED {
+        let response = decode(call(name, row(128, &[])));
+        match Record::from_call(&response.calls[0]) {
+            Ok(Record::Unhandled { .. }) => panic!("{name} fell through"),
+            Ok(_) | Err(RecordError::MissingValue { .. }) => {}
+            Err(other) => panic!("{name}: {other}"),
+        }
+        let empty = decode(call(name, vec![]));
+        assert!(
+            matches!(
+                Record::from_call(&empty.calls[0]),
+                Err(RecordError::TooFewArguments { found: 0, .. })
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn argument_count_mismatches_are_typed_errors() {
+    assert_eq!(
+        one("upsertMessage", message_row(23, &[])),
+        Err(RecordError::TooFewArguments {
+            procedure: "upsertMessage",
+            needed: 24,
+            found: 23
+        })
+    );
+    assert_eq!(
+        one("deleteThenInsertThread", {
+            let mut short = thread_row(11, None);
+            short.truncate(10);
+            short
+        }),
+        Err(RecordError::TooFewArguments {
+            procedure: "deleteThenInsertThread",
+            needed: 11,
+            found: 10
+        })
+    );
+    assert_eq!(
+        one(
+            "executeFirstBlockForSyncTransactionV4",
+            row(9, &[(0, int(1))])
+        ),
+        Err(RecordError::TooFewArguments {
+            procedure: "executeFirstBlockForSyncTransactionV4",
+            needed: 10,
+            found: 9
+        })
+    );
+    assert_eq!(
+        one("replaceOptimsiticMessage", vec![json!(OTID)]),
+        Err(RecordError::TooFewArguments {
+            procedure: "replaceOptimsiticMessage",
+            needed: 2,
+            found: 1
+        })
+    );
+}
+
+#[test]
+fn argument_type_mismatches_are_typed_errors() {
+    let wrong = |procedure, index, expected, found| RecordError::WrongType {
+        procedure,
+        index,
+        expected,
+        found,
+    };
+    let bare_key = row(11, &[(7, json!(100))]);
+    assert_eq!(
+        one("deleteThenInsertThread", bare_key),
+        Err(wrong(
+            "deleteThenInsertThread",
+            7,
+            ValueKind::I64,
+            ValueKind::F64
+        ))
+    );
+    assert_eq!(
+        one("upsertMessage", message_row(24, &[(0, int(1))])),
+        Err(wrong("upsertMessage", 0, ValueKind::String, ValueKind::I64))
+    );
+    assert_eq!(
+        one("upsertMessage", message_row(24, &[(17, int(1))])),
+        Err(wrong("upsertMessage", 17, ValueKind::Bool, ValueKind::I64))
+    );
+    assert_eq!(
+        one("replaceOptimsiticMessage", vec![int(1), json!(MID)]),
+        Err(wrong(
+            "replaceOptimsiticMessage",
+            0,
+            ValueKind::String,
+            ValueKind::I64
+        ))
+    );
+    assert_eq!(
+        one(
+            "upsertSyncGroupThreadsRange",
+            vec![int(1), int(0), int(T0), int(1), json!(false), int(THREAD)]
+        ),
+        Err(wrong(
+            "upsertSyncGroupThreadsRange",
+            3,
+            ValueKind::Bool,
+            ValueKind::I64
+        ))
+    );
+    // A value only the official client knows cannot fill a typed field.
+    let tree = block(vec![
+        json!([4, 0, 1, call("taskExists", vec![int(5)])]),
+        call("removeTask", vec![json!([2, 0])]),
+    ]);
+    let response = decode(tree);
+    assert_eq!(
+        Record::from_call(&response.calls[1]),
+        Err(wrong("removeTask", 0, ValueKind::I64, ValueKind::Unknown))
+    );
+}
+
+#[test]
+fn absent_identity_fields_are_typed_errors() {
+    let missing = |procedure, index| RecordError::MissingValue { procedure, index };
+    assert_eq!(
+        one("upsertMessage", message_row(24, &[(8, json!([9]))])),
+        Err(missing("upsertMessage", 8))
+    );
+    assert_eq!(
+        one("upsertMessage", message_row(24, &[(8, json!(""))])),
+        Err(missing("upsertMessage", 8))
+    );
+    assert_eq!(
+        one("insertMessage", message_row(24, &[(3, json!(null))])),
+        Err(missing("insertMessage", 3))
+    );
+    assert_eq!(
+        one("deleteThenInsertThread", row(11, &[])),
+        Err(missing("deleteThenInsertThread", 7))
+    );
+    assert_eq!(
+        one("taskExists", vec![json!([9])]),
+        Err(missing("taskExists", 0))
+    );
+}
+
+#[test]
+fn records_reject_the_whole_response_on_the_first_error() {
+    let tree = block(vec![
+        call("deleteThenInsertThread", thread_row(11, None)),
+        call("upsertMessage", message_row(24, &[(8, json!([9]))])),
+        call(
+            "executeFinallyBlockForSyncTransaction",
+            vec![json!(true), int(1), int(42)],
+        ),
+    ]);
+    assert_eq!(
+        records(&decode(tree)),
+        Err(RecordError::MissingValue {
+            procedure: "upsertMessage",
+            index: 8
+        })
+    );
+}
+
+#[test]
+fn initial_sync_response_yields_an_inbox_slice() {
+    let tree = block(vec![
+        call(
+            "executeFirstBlockForSyncTransactionV4",
+            vec![
+                int(1),
+                int(42),
+                json!("c0"),
+                json!("c1"),
+                int(0),
+                int(1),
+                json!(false),
+                int(0),
+                json!(false),
+                int(0),
+            ],
+        ),
+        call("setRegionHint", vec![int(0), json!("synthetic")]),
+        block(vec![
+            call("deleteThenInsertThread", thread_row(90, Some(89))),
+            call(
+                "deleteThenInsertThread",
+                row(
+                    90,
+                    &[
+                        (3, json!("Private chat")),
+                        (7, int(THREAD + 1)),
+                        (9, int(15)),
+                    ],
+                ),
+            ),
+            call(
+                "verifyContactRowExists",
+                row(22, &[(0, int(PEER)), (3, json!("Alex Example"))]),
+            ),
+            call(
+                "upsertSyncGroupThreadsRange",
+                vec![
+                    int(1),
+                    int(0),
+                    int(T0),
+                    json!(true),
+                    json!(false),
+                    int(THREAD),
+                ],
+            ),
+        ]),
+        call(
+            "insertNewMessageRange",
+            row(
+                10,
+                &[(0, int(THREAD)), (7, json!(false)), (8, json!(false))],
+            ),
+        ),
+        call("upsertMessage", message_row(82, &[])),
+        call(
+            "executeFinallyBlockForSyncTransaction",
+            vec![json!(false), int(1), int(42)],
+        ),
+    ]);
+    let all = records(&decode(tree)).unwrap();
+    let kinds: Vec<_> = all
+        .iter()
+        .map(|record| match record {
+            Record::SyncStart(_) => "start",
+            Record::Unhandled { .. } => "unhandled",
+            Record::Thread(_) => "thread",
+            Record::Contact(_) => "contact",
+            Record::ThreadsRange(_) => "range",
+            Record::MessageRange(_) => "message-range",
+            Record::Message(_) => "message",
+            Record::SyncEnd(_) => "end",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "start",
+            "unhandled",
+            "thread",
+            "thread",
+            "contact",
+            "range",
+            "message-range",
+            "message",
+            "end"
+        ]
+    );
+    let plain: Vec<_> = all
+        .iter()
+        .filter_map(|record| match record {
+            Record::Thread(thread) if thread.encryption() == ThreadEncryption::NotEncrypted => {
+                Some(thread.thread_key)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(plain, [THREAD]);
+}
+
+#[test]
+fn send_response_confirms_the_optimistic_message() {
+    let echo = message_row(81, &[(10, int(VIEWER))]);
+    let tree = block(vec![
+        json!([4, 0, 1, call("taskExists", vec![int(5)])]),
+        json!([
+            23,
+            [2, 0],
+            block(vec![
+                call("replaceOptimsiticMessage", vec![json!(OTID), json!(MID)]),
+                call(
+                    "mailboxTaskCompletionApiOnTaskCompletion",
+                    vec![int(5), json!(true)]
+                ),
+                call("removeTask", vec![int(5)]),
+            ]),
+            call(
+                "handleFailedTask",
+                vec![int(5), json!(OTID), json!("Synthetic rejection")]
+            ),
+        ]),
+        call("insertMessage", echo),
+    ]);
+    let response = decode(tree);
+    let guarded: Vec<_> = response
+        .calls
+        .iter()
+        .map(|call| (call.name.as_str(), call.guarded_by_local_state))
+        .collect();
+    assert_eq!(
+        guarded,
+        [
+            ("taskExists", false),
+            ("replaceOptimsiticMessage", true),
+            ("mailboxTaskCompletionApiOnTaskCompletion", true),
+            ("removeTask", true),
+            ("insertMessage", false),
+        ]
+    );
+    assert_eq!(response.not_taken.len(), 1);
+    let all = records(&response).unwrap();
+    assert_eq!(all[0], Record::Task(TaskSignal::Exists { task_id: 5 }));
+    let Record::SendConfirmed(confirmed) = &all[1] else {
+        panic!()
+    };
+    assert_eq!(
+        (
+            confirmed.offline_threading_id.as_str(),
+            confirmed.message_id.as_str()
+        ),
+        (OTID, MID)
+    );
+    assert_eq!(
+        all[2],
+        Record::Task(TaskSignal::Completed {
+            task_id: 5,
+            success: true
+        })
+    );
+    let Record::Message(message) = &all[4] else {
+        panic!()
+    };
+    assert_eq!(message.offline_threading_id.as_deref(), Some(OTID));
+    assert_eq!(message.sender_id, Some(VIEWER));
+    assert!(
+        all.iter()
+            .all(|record| !matches!(record, Record::Task(TaskSignal::Failed(_))))
+    );
+}
+
+#[test]
+fn debug_output_hides_chat_content() {
+    let thread = one("deleteThenInsertThread", thread_row(90, Some(89))).unwrap();
+    let message = one("upsertMessage", message_row(82, &[])).unwrap();
+    let contact = one(
+        "verifyContactRowExists",
+        row(4, &[(0, int(PEER)), (3, json!("Alex Example"))]),
+    )
+    .unwrap();
+    let start = one(
+        "executeFirstBlockForSyncTransaction",
+        row(
+            9,
+            &[
+                (0, int(1)),
+                (2, json!("opaque-cursor-a")),
+                (3, json!("opaque-cursor-b")),
+            ],
+        ),
+    )
+    .unwrap();
+    let unhandled = one("setRegionHint", vec![json!("synthetic-region")]).unwrap();
+    let shown = format!("{thread:?} {message:?} {contact:?} {start:?} {unhandled:?}");
+    for secret in [
+        "Climbing club",
+        "See you at the crag",
+        "example.invalid",
+        "Hello from a synthetic test",
+        MID,
+        OTID,
+        "Alex Example",
+        "opaque-cursor",
+        "synthetic-region",
+    ] {
+        assert!(!shown.contains(secret), "{secret} leaked: {shown}");
+    }
+    assert!(shown.contains("text: <27 bytes>"), "{shown}");
+    assert!(shown.contains(&format!("thread_key: {THREAD}")), "{shown}");
+}
+
+#[test]
+fn record_errors_display_their_cause() {
+    let error = RecordError::MissingValue {
+        procedure: "taskExists",
+        index: 0,
+    };
+    assert_eq!(
+        error.to_string(),
+        "LightSpeed record rejected: MissingValue { procedure: \"taskExists\", index: 0 }"
+    );
+}

@@ -10,3 +10,4 @@ pub mod auth_form;
 pub mod auth_request;
 pub mod password_crypto;
 pub mod auth_transport;
+pub mod lightspeed;
