@@ -1,0 +1,203 @@
+//! Contact names and thread participants for the web inbox.
+//!
+//! Two additive tables sit beside `inbox_threads`: `inbox_contacts` maps a
+//! contact ID to its latest known display name, and `inbox_participants`
+//! lists the contacts of each thread. Readers use them to title a thread the
+//! server left unnamed and to show who sent a message. Names are personal
+//! data: nothing here logs, formats or returns one outside a result value.
+
+use super::{InboxStore, MAX_NAME_BYTES, StorageError, error, read_progress, valid_id};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use std::collections::HashMap;
+
+pub(super) const CONTACTS_TABLE: &str = "CREATE TABLE inbox_contacts(contact_id TEXT PRIMARY KEY,name TEXT CHECK(name IS NULL OR length(name)>0)) STRICT";
+pub(super) const PARTICIPANTS_TABLE: &str = "CREATE TABLE inbox_participants(thread_id TEXT NOT NULL,contact_id TEXT NOT NULL,PRIMARY KEY(thread_id,contact_id)) STRICT";
+
+/// Most rows accepted by one call.
+pub const MAX_DIRECTORY_UPDATES: usize = 1_000;
+/// Most contacts and participant rows kept. A change past a cap is dropped,
+/// never an error, so a sync cannot stall on an oversized account.
+const MAX_CONTACTS: i64 = 200_000;
+const MAX_PARTICIPANT_ROWS: i64 = 500_000;
+const MAX_PARTICIPANTS_PER_THREAD: i64 = 2_000;
+/// Names shown in a derived group title.
+const TITLE_NAMES: usize = 3;
+/// Contact IDs resolved in one read.
+pub const MAX_NAME_LOOKUPS: usize = 100;
+
+/// A contact's display name. A missing name never erases a known one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContactName {
+    pub contact_id: String,
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParticipantChange {
+    Add { thread_id: String, contact_id: String },
+    Remove { thread_id: String, contact_id: String },
+    /// Drop every participant of the thread.
+    Clear { thread_id: String },
+}
+
+/// True when both tables exist with exactly the definitions this store creates.
+/// A foreign definition is refused rather than trusted.
+pub(super) fn available(connection: &Connection) -> Result<bool, StorageError> {
+    Ok(exact(connection, "inbox_contacts", CONTACTS_TABLE)? && exact(connection, "inbox_participants", PARTICIPANTS_TABLE)?)
+}
+
+fn exact(connection: &Connection, name: &str, expected: &str) -> Result<bool, StorageError> {
+    let schema: Option<String> = connection.query_row(
+        "SELECT sql FROM sqlite_schema WHERE name=?1 COLLATE NOCASE AND type IN ('table','view')",
+        [name], |r| r.get(0),
+    ).optional()?;
+    match schema.as_deref() {
+        None => Ok(false),
+        Some(sql) if sql == expected => Ok(true),
+        Some(_) => Err(error("schema_unsupported", "Unsupported inbox database schema")),
+    }
+}
+
+/// Creates whichever of the two tables is absent.
+pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
+    for (name, ddl) in [("inbox_contacts", CONTACTS_TABLE), ("inbox_participants", PARTICIPANTS_TABLE)] {
+        if !exact(tx, name, ddl)? { tx.execute_batch(ddl)?; }
+    }
+    Ok(())
+}
+
+fn usable_name(name: &Option<String>) -> Result<Option<&str>, StorageError> {
+    match name.as_deref() {
+        None => Ok(None),
+        Some(text) if text.len() > MAX_NAME_BYTES => Err(error("input_invalid", "Invalid inbox contact name")),
+        Some(text) if text.trim().is_empty() => Ok(None),
+        Some(text) => Ok(Some(text)),
+    }
+}
+
+impl InboxStore {
+    /// Merge contact names in one immediate transaction. A known name is only
+    /// replaced by a newer non-empty one. Returns how many rows were inserted or changed.
+    pub fn upsert_contacts(&mut self, account: &str, contacts: &[ContactName]) -> Result<usize, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        if contacts.len() > MAX_DIRECTORY_UPDATES { return Err(error("input_invalid", "Too many inbox contact updates")); }
+        for contact in contacts { valid_id(&contact.contact_id)?; usable_name(&contact.name)?; }
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        read_progress(&tx, account)?;
+        if !available(&tx)? { return Err(error("schema_unsupported", "Inbox contact names are unavailable")); }
+        let mut count: i64 = tx.query_row("SELECT count(*) FROM inbox_contacts", [], |r| r.get(0))?;
+        let mut changed = 0;
+        for contact in contacts {
+            let name = usable_name(&contact.name)?;
+            let known = tx.query_row("SELECT name FROM inbox_contacts WHERE contact_id=?1", [&contact.contact_id], |r| r.get::<_, Option<String>>(0)).optional()?;
+            match known {
+                None if count >= MAX_CONTACTS => {}
+                None => {
+                    tx.execute("INSERT INTO inbox_contacts(contact_id,name) VALUES(?1,?2)", params![contact.contact_id, name])?;
+                    count += 1;
+                    changed += 1;
+                }
+                Some(old) => {
+                    if name.is_some() && old.as_deref() != name {
+                        tx.execute("UPDATE inbox_contacts SET name=?2 WHERE contact_id=?1", params![contact.contact_id, name])?;
+                        changed += 1;
+                    }
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Apply participant changes in order. Returns how many rows were added or removed.
+    pub fn apply_participants(&mut self, account: &str, changes: &[ParticipantChange]) -> Result<usize, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        if changes.len() > MAX_DIRECTORY_UPDATES { return Err(error("input_invalid", "Too many inbox participant updates")); }
+        for change in changes {
+            match change {
+                ParticipantChange::Add { thread_id, contact_id } | ParticipantChange::Remove { thread_id, contact_id } => {
+                    valid_id(thread_id)?; valid_id(contact_id)?;
+                }
+                ParticipantChange::Clear { thread_id } => valid_id(thread_id)?,
+            }
+        }
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        read_progress(&tx, account)?;
+        if !available(&tx)? { return Err(error("schema_unsupported", "Inbox participants are unavailable")); }
+        let mut total: i64 = tx.query_row("SELECT count(*) FROM inbox_participants", [], |r| r.get(0))?;
+        let mut changed = 0;
+        for change in changes {
+            match change {
+                ParticipantChange::Add { thread_id, contact_id } => {
+                    let present: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM inbox_participants WHERE thread_id=?1 AND contact_id=?2)",
+                        [thread_id, contact_id], |r| r.get(0))?;
+                    if present || total >= MAX_PARTICIPANT_ROWS { continue; }
+                    let in_thread: i64 = tx.query_row("SELECT count(*) FROM inbox_participants WHERE thread_id=?1", [thread_id], |r| r.get(0))?;
+                    if in_thread >= MAX_PARTICIPANTS_PER_THREAD { continue; }
+                    tx.execute("INSERT INTO inbox_participants(thread_id,contact_id) VALUES(?1,?2)", [thread_id, contact_id])?;
+                    total += 1;
+                    changed += 1;
+                }
+                ParticipantChange::Remove { thread_id, contact_id } => {
+                    let removed = tx.execute("DELETE FROM inbox_participants WHERE thread_id=?1 AND contact_id=?2", [thread_id, contact_id])?;
+                    total -= removed as i64;
+                    changed += removed;
+                }
+                ParticipantChange::Clear { thread_id } => {
+                    let removed = tx.execute("DELETE FROM inbox_participants WHERE thread_id=?1", [thread_id])?;
+                    total -= removed as i64;
+                    changed += removed;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// The known name of a contact, if any.
+    pub fn contact_name(&self, contact_id: &str) -> Result<Option<String>, StorageError> {
+        valid_id(contact_id)?;
+        let tx = self.connection.unchecked_transaction()?;
+        let found = if available(&tx)? { name_of(&tx, contact_id)? } else { None };
+        tx.commit()?;
+        Ok(found)
+    }
+
+    /// Names of the thread's participants other than the signed-in account, as
+    /// a title: one person for a private chat, up to three joined by ", " for
+    /// a group. A thread with no known participant name falls back to a
+    /// contact whose ID is the thread's (a private chat before any participant
+    /// row arrived). None when nothing is known.
+    pub(super) fn derived_thread_name(tx: &Transaction<'_>, account: &str, thread_id: &str) -> Result<Option<String>, StorageError> {
+        let mut statement = tx.prepare(
+            "SELECT c.name FROM inbox_participants p JOIN inbox_contacts c ON c.contact_id=p.contact_id
+             WHERE p.thread_id=?1 AND p.contact_id<>?2 AND c.name IS NOT NULL ORDER BY p.rowid LIMIT ?3")?;
+        let mut names: Vec<String> = Vec::with_capacity(TITLE_NAMES);
+        let mut rows = statement.query(params![thread_id, account, (TITLE_NAMES * 2) as i64])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            if !names.contains(&name) && names.len() < TITLE_NAMES { names.push(name); }
+        }
+        if names.is_empty() { return name_of(tx, thread_id); }
+        Ok(Some(names.join(", ")))
+    }
+
+    /// Names for the given contact IDs. Unknown contacts are absent from the result.
+    pub(super) fn contact_names_in_transaction(tx: &Transaction<'_>, account: &str, ids: &[String]) -> Result<HashMap<String, String>, StorageError> {
+        if ids.len() > MAX_NAME_LOOKUPS { return Err(error("input_invalid", "Too many inbox name lookups")); }
+        for id in ids { valid_id(id)?; }
+        read_progress(tx, account)?;
+        let mut found = HashMap::new();
+        if ids.is_empty() || !available(tx)? { return Ok(found); }
+        for id in ids {
+            if let Some(name) = name_of(tx, id)? { found.insert(id.clone(), name); }
+        }
+        Ok(found)
+    }
+}
+
+fn name_of(connection: &Connection, contact_id: &str) -> Result<Option<String>, StorageError> {
+    let name: Option<Option<String>> = connection.query_row("SELECT name FROM inbox_contacts WHERE contact_id=?1", [contact_id], |r| r.get(0)).optional()?;
+    Ok(name.flatten().filter(|name| !name.is_empty() && name.len() <= MAX_NAME_BYTES))
+}

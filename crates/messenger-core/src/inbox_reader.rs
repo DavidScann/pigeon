@@ -262,6 +262,19 @@ impl InboxReader {
         })
     }
 
+    /// Contact names for the given IDs (at most 100), for the senders on a history page.
+    /// An unknown contact is simply absent, and a store without contact tables returns none.
+    pub fn contact_names(
+        &mut self,
+        path: &Path,
+        account: &str,
+        ids: &[String],
+    ) -> Result<std::collections::HashMap<String, String>, StorageError> {
+        self.read_checked(path, account, |tx| {
+            InboxStore::contact_names_in_transaction(tx, account, ids)
+        })
+    }
+
     pub fn history_page(
         &mut self,
         path: &Path,

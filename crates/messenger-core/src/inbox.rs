@@ -28,6 +28,10 @@ pub use reader::InboxReader;
 #[path = "inbox_search.rs"]
 mod search;
 
+#[path = "inbox_directory.rs"]
+mod directory;
+pub use directory::{ContactName, MAX_DIRECTORY_UPDATES, MAX_NAME_LOOKUPS, ParticipantChange};
+
 const APPLICATION_ID: i64 = 0x4d47494e;
 const VERSION: i64 = 1;
 const SEQUENCE_VERSION: i64 = 2;
@@ -39,7 +43,8 @@ const SEQUENCE_SCHEMA: &str = "CREATE TABLE inbox_sequence(singleton INTEGER PRI
 const THREADS_TABLE: &str = "CREATE TABLE inbox_threads(thread_id TEXT PRIMARY KEY,name TEXT,kind INTEGER NOT NULL,encrypted INTEGER NOT NULL CHECK(encrypted IN (0,1)),last_activity_ms INTEGER NOT NULL CHECK(last_activity_ms>=0),unread_count INTEGER CHECK(unread_count IS NULL OR unread_count>=0),updated_at_revision INTEGER) STRICT";
 const THREADS_INDEX: &str = "CREATE INDEX inbox_thread_activity ON inbox_threads(last_activity_ms,thread_id)";
 const MAX_THREAD_UPSERTS: usize = 1_000;
-const MAX_NAME_BYTES: usize = 512;
+/// Longest thread or contact name stored, in bytes.
+pub const MAX_NAME_BYTES: usize = 512;
 const MAX_BATCH_MESSAGES: usize = 1_000;
 const MAX_BATCH_BYTES: usize = 2 * 1024 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -243,6 +248,7 @@ impl InboxStore {
             tx.execute_batch(INBOX_SCHEMA)?;
             tx.execute_batch(THREADS_TABLE)?;
             tx.execute_batch(THREADS_INDEX)?;
+            directory::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -297,15 +303,16 @@ impl InboxStore {
         Ok(())
     }
 
-    /// Additive migration: stores of either version gain the table without a
+    /// Additive migration: stores of either version gain the tables without a
     /// version bump, because every version check ignores unknown tables.
     fn migrate_threads(&mut self) -> Result<(), StorageError> {
         let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if threads_schema(&tx)?.is_none() {
             tx.execute_batch(THREADS_TABLE)?;
             tx.execute_batch(THREADS_INDEX)?;
-            tx.commit()?;
         }
+        directory::migrate(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -412,8 +419,15 @@ impl InboxStore {
             let mut rows = statement.query(params![after.as_ref().map(|a| a.0), after.as_ref().map(|a| a.1.as_str()), (limit + 1) as i64])?;
             while let Some(row) = rows.next()? { threads.push(thread_from_row(row)?); }
         }
-        let next_cursor = if threads.len() > limit {
-            threads.truncate(limit);
+        let has_more = threads.len() > limit;
+        if threads.len() > limit { threads.truncate(limit); }
+        if with_messages && directory::available(tx)? {
+            // Only the reader fills in titles; stored thread names are never rewritten.
+            for thread in threads.iter_mut().filter(|t| t.name.as_deref().is_none_or(|name| name.trim().is_empty())) {
+                thread.name = Self::derived_thread_name(tx, account, &thread.thread_id)?;
+            }
+        }
+        let next_cursor = if has_more {
             let last = &threads[limit - 1];
             Some(serde_json::to_string(&(account, ThreadMetaScope { thread_meta: true }, last.last_activity_ms as i64, &last.thread_id))
                 .map_err(|_| error("storage_corrupt", "Invalid inbox page boundary"))?)
