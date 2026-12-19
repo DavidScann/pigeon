@@ -390,9 +390,78 @@ fn reader_pages_thread_metadata_for_a_live_writer_file() {
     assert_eq!(fresh.threads[0].thread_id, "t4");
     // Another account never reads this file.
     assert!(reader.thread_metas_page(&db.path(), "account-b", None, 1).is_err());
-    // An old store without the table reads as empty.
+    // An old store without the table lists only its message threads.
     let old = Database::new();
     old.old();
-    let none = reader.thread_metas_page(&old.path(), "account-a", None, 5).unwrap();
-    assert!(none.threads.is_empty() && none.next_cursor.is_none());
+    let listed = reader.thread_metas_page(&old.path(), "account-a", None, 5).unwrap();
+    assert_eq!(listed.threads.len(), 1);
+    assert!(listed.next_cursor.is_none());
+}
+
+#[test]
+fn reader_orders_by_the_newer_of_thread_row_and_latest_message() {
+    use messenger_core::sqlite::inbox::InboxReader;
+    let db = Database::new();
+    let mut store = db.open();
+    store
+        .upsert_threads(
+            "account-a",
+            &[
+                meta("old", Some("Old"), 100),
+                meta("quiet", Some("Quiet"), 200),
+                meta("live", Some("Live"), 50),
+            ],
+        )
+        .unwrap();
+    let raw = Connection::open(db.path()).unwrap();
+    // A live push saves messages but never updates the thread row.
+    raw.execute_batch(
+        "INSERT INTO inbox_messages VALUES('m1','live','s','x',900);
+         INSERT INTO inbox_messages VALUES('m2','live','s','y',300);
+         INSERT INTO inbox_messages VALUES('m3','old','s','z',150);
+         INSERT INTO inbox_messages VALUES('m4','orphan','s','w',500);",
+    )
+    .unwrap();
+    drop(raw);
+    let mut reader = InboxReader::default();
+    let page = reader.thread_metas_page(&db.path(), "account-a", None, 10).unwrap();
+    let seen: Vec<_> = page
+        .threads
+        .iter()
+        .map(|t| (t.thread_id.as_str(), t.last_activity_ms))
+        .collect();
+    assert_eq!(
+        seen,
+        [("live", 900), ("orphan", 500), ("quiet", 200), ("old", 150)]
+    );
+    // Metadata survives; a thread without a row is unnamed and never encrypted.
+    assert_eq!(page.threads[0].name.as_deref(), Some("Live"));
+    assert!(page.threads[0].encrypted);
+    assert!(page.threads[1].name.is_none() && !page.threads[1].encrypted);
+    // Keyset paging uses the merged activity.
+    let first = reader.thread_metas_page(&db.path(), "account-a", None, 2).unwrap();
+    let cursor = first.next_cursor.unwrap();
+    let rest = reader
+        .thread_metas_page(&db.path(), "account-a", Some(&cursor), 2)
+        .unwrap();
+    let ids: Vec<_> = rest.threads.iter().map(|t| t.thread_id.as_str()).collect();
+    assert_eq!(ids, ["quiet", "old"]);
+    assert!(rest.next_cursor.is_none());
+    // The plain store API still orders by saved thread activity only.
+    let plain = store.thread_metas("account-a", None, 10).unwrap();
+    assert_eq!(plain.threads.len(), 3);
+    assert_eq!(plain.threads[0].thread_id, "quiet");
+}
+
+#[test]
+fn reader_lists_message_threads_of_a_store_without_thread_metadata() {
+    use messenger_core::sqlite::inbox::InboxReader;
+    let db = Database::new();
+    db.old();
+    let mut reader = InboxReader::default();
+    let page = reader.thread_metas_page(&db.path(), "account-a", None, 5).unwrap();
+    assert_eq!(page.threads.len(), 1);
+    assert_eq!(page.threads[0].thread_id, "t1");
+    assert_eq!(page.threads[0].last_activity_ms, 5);
+    assert!(page.threads[0].name.is_none());
 }

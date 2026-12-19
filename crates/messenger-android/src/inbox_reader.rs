@@ -11,7 +11,9 @@ mod android {
         objects::{JClass, JObject, JString, JValue},
         sys::{jint, jlong, jobject},
     };
-    use messenger_core::sqlite::inbox::{ComposePreview, InboxMessage, LocalActivity, PageRequest};
+    use messenger_core::sqlite::inbox::{
+        ComposePreview, InboxMessage, LocalActivity, PageRequest, ThreadMeta,
+    };
     use std::{
         panic::{AssertUnwindSafe, catch_unwind},
         path::Path,
@@ -148,6 +150,100 @@ mod android {
         Ok(page.into_raw())
     }
 
+    /// Thread rows reuse the message class: the thread ID is the row ID and owner, the body is
+    /// empty and the name, encryption and unread count ride in dedicated fields. Nothing here
+    /// is message content, and an encrypted row never carries any.
+    fn build_thread_page(
+        env: &mut JNIEnv<'_>,
+        threads: &[ThreadMeta],
+        next_cursor: Option<&str>,
+        error: jint,
+    ) -> jni::errors::Result<jobject> {
+        let message_class = env.find_class("org/messengpui/nativeapp/NativeInbox$Message")?;
+        let array = env.new_object_array(threads.len() as i32, &message_class, JObject::null())?;
+        for (index, thread) in threads.iter().enumerate() {
+            let id: JObject = env.new_string(&thread.thread_id)?.into();
+            let empty: JObject = env.new_string("")?.into();
+            let name: JObject = match &thread.name {
+                Some(name) => env.new_string(name)?.into(),
+                None => JObject::null(),
+            };
+            let unread = thread.unread_count.map_or(-1, |n| n.min(i32::MAX as u32) as jint);
+            let item = env.new_object(
+                &message_class,
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;Ljava/lang/String;ZI)V",
+                &[
+                    JValue::Object(&id),
+                    JValue::Object(&id),
+                    JValue::Object(&id),
+                    JValue::Object(&empty),
+                    JValue::Long(thread.last_activity_ms as jlong),
+                    JValue::Object(&JObject::null()),
+                    JValue::Object(&JObject::null()),
+                    JValue::Object(&name),
+                    JValue::Bool(thread.encrypted.into()),
+                    JValue::Int(unread),
+                ],
+            )?;
+            env.set_object_array_element(&array, index as i32, &item)?;
+            env.delete_local_ref(item)?;
+            env.delete_local_ref(id)?;
+            env.delete_local_ref(empty)?;
+            env.delete_local_ref(name)?;
+        }
+        let array_object: JObject = array.into();
+        let cursor_object = match next_cursor {
+            Some(cursor) => env.new_string(cursor)?.into(),
+            None => JObject::null(),
+        };
+        let page_class = env.find_class("org/messengpui/nativeapp/NativeInbox$Page")?;
+        let page = env.new_object(
+            page_class,
+            "([Lorg/messengpui/nativeapp/NativeInbox$Message;Ljava/lang/String;I)V",
+            &[
+                JValue::Object(&array_object),
+                JValue::Object(&cursor_object),
+                JValue::Int(error),
+            ],
+        )?;
+        Ok(page.into_raw())
+    }
+
+    fn read_thread_metas(
+        mut env: JNIEnv<'_>,
+        path: JString<'_>,
+        account: JString<'_>,
+        cursor: JString<'_>,
+        limit: jint,
+    ) -> jobject {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            if !(1..=PAGE_LIMIT_MAX).contains(&limit) {
+                return Err(INVALID_REQUEST);
+            }
+            let path = read_path(&mut env, &path)?;
+            let account = identifier(&mut env, &account)?;
+            let cursor = read_cursor(&mut env, &cursor)?;
+            READER
+                .with_borrow_mut(|reader| {
+                    reader.thread_metas_page(
+                        Path::new(&path),
+                        &account,
+                        cursor.as_deref(),
+                        limit as usize,
+                    )
+                })
+                .map_err(|_| READ_FAILED)
+        }));
+        let built = match result {
+            Ok(Ok(page)) => {
+                build_thread_page(&mut env, &page.threads, page.next_cursor.as_deref(), 0)
+            }
+            Ok(Err(error)) => build_thread_page(&mut env, &[], None, error),
+            Err(_) => build_thread_page(&mut env, &[], None, READ_FAILED),
+        };
+        built.unwrap_or(ptr::null_mut())
+    }
+
     fn read_page(
         mut env: JNIEnv<'_>,
         path: JString<'_>,
@@ -259,6 +355,18 @@ mod android {
         limit: jint,
     ) -> jobject {
         read_page(env, path, account, Read::Threads { cursor }, limit)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_readThreadMetasNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        path: JString<'_>,
+        account: JString<'_>,
+        cursor: JString<'_>,
+        limit: jint,
+    ) -> jobject {
+        read_thread_metas(env, path, account, cursor, limit)
     }
 
     #[unsafe(no_mangle)]

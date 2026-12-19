@@ -246,8 +246,10 @@ impl InboxReader {
         self.page(path, account, PageRequest::Threads, cursor, limit)
     }
 
-    /// Thread metadata (name, kind, encryption, activity) from the web session's
-    /// `inbox_threads`, newest activity first. An inbox that predates the table has none.
+    /// Thread metadata (name, kind, encryption) from the web session's `inbox_threads`, newest
+    /// activity first. Activity is the newer of the saved thread row and its newest stored
+    /// message, and a thread with only messages is listed unnamed. A store that predates the
+    /// table lists its message threads the same way.
     pub fn thread_metas_page(
         &mut self,
         path: &Path,
@@ -256,7 +258,7 @@ impl InboxReader {
         limit: usize,
     ) -> Result<ThreadMetaPage, StorageError> {
         self.read_checked(path, account, |tx| {
-            InboxStore::thread_metas_in_transaction(tx, account, cursor, limit)
+            InboxStore::thread_metas_in_transaction(tx, account, cursor, limit, true)
         })
     }
 

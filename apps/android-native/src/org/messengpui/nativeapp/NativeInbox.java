@@ -171,6 +171,12 @@ final class NativeInbox {
         final long timestampMs;
         final Preview preview;
         final Activity activity;
+        /** Server-provided conversation name, set only on thread rows from web-session metadata. */
+        final String title;
+        /** True for an end-to-end encrypted thread row. Its content is never stored or shown. */
+        final boolean encrypted;
+        /** Server unread count for a thread row, or -1 when unknown. */
+        final int unread;
 
         Message(String id, String threadId, String senderId, String body, long timestampMs) {
             this(id, threadId, senderId, body, timestampMs, null);
@@ -182,6 +188,11 @@ final class NativeInbox {
 
         Message(String id, String threadId, String senderId, String body, long timestampMs, Preview preview,
                 Activity activity) {
+            this(id, threadId, senderId, body, timestampMs, preview, activity, null, false, -1);
+        }
+
+        Message(String id, String threadId, String senderId, String body, long timestampMs, Preview preview,
+                Activity activity, String title, boolean encrypted, int unread) {
             this.id = id;
             this.threadId = threadId;
             this.senderId = senderId;
@@ -189,6 +200,15 @@ final class NativeInbox {
             this.timestampMs = timestampMs;
             this.preview = preview;
             this.activity = activity == null ? Activity.EMPTY : activity;
+            this.title = title;
+            this.encrypted = encrypted;
+            this.unread = unread;
+        }
+
+        /** Same row with different local state; thread metadata is kept. */
+        Message with(Preview newPreview, Activity newActivity) {
+            return new Message(id, threadId, senderId, body, timestampMs, newPreview, newActivity,
+                    title, encrypted, unread);
         }
     }
 
@@ -241,6 +261,17 @@ final class NativeInbox {
             return completed(Page.failure(Error.INVALID_REQUEST));
         }
         return submit(() -> readThreadsNative(path, account, cursor, limit));
+    }
+
+    /**
+     * Read conversation metadata (name, encryption, activity) saved by the web session, newest
+     * activity first. Each row is a {@link Message} with an empty body and thread-level fields set.
+     */
+    static Future<Page> readThreadMetas(String path, String account, String cursor, int limit) {
+        if (!validCommon(path, account, cursor, limit)) {
+            return completed(Page.failure(Error.INVALID_REQUEST));
+        }
+        return submit(() -> readThreadMetasNative(path, account, cursor, limit));
     }
 
     /** Read one conversation on the dedicated database worker. */
@@ -347,6 +378,8 @@ final class NativeInbox {
     }
 
     private static native Page readThreadsNative(String path, String account, String cursor, int limit);
+
+    private static native Page readThreadMetasNative(String path, String account, String cursor, int limit);
 
     private static native Page readHistoryNative(
             String path, String account, String threadId, String cursor, int limit);

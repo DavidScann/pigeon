@@ -147,6 +147,7 @@ final class NativeInboxController implements AutoCloseable {
                 List<NativeInbox.Message> matches = new ArrayList<>();
                 for (NativeInbox.Message message : page.messages) {
                     if (contains(message.id, needle) || contains(message.threadId, needle)
+                            || contains(message.title, needle)
                             || contains(message.senderId, needle) || contains(message.body, needle)) {
                         matches.add(message);
                     }
@@ -169,8 +170,7 @@ final class NativeInboxController implements AutoCloseable {
                 NativeInbox.Message old = rows.get(i);
                 if (!old.threadId.equals(thread)) continue;
                 if (old.preview != null && old.preview.revision >= preview.revision) return this;
-                NativeInbox.Message updated = new NativeInbox.Message(old.id, old.threadId, old.senderId,
-                        old.body, old.timestampMs, preview, old.activity);
+                NativeInbox.Message updated = old.with(preview, old.activity);
                 return replacing(i, updated);
             }
             return this;
@@ -195,8 +195,7 @@ final class NativeInboxController implements AutoCloseable {
                                 current.readRevision, current.read)
                         : new NativeInbox.Activity(current.reactionRevision, current.reaction,
                                 previous.readRevision, previous.read);
-                return replacing(i, new NativeInbox.Message(old.id, old.threadId, old.senderId, old.body,
-                        old.timestampMs, old.preview, updated));
+                return replacing(i, old.with(old.preview, updated));
             }
             return this;
         }

@@ -358,13 +358,17 @@ impl InboxStore {
     pub fn thread_metas(&self, account: &str, cursor: Option<&str>, limit: usize) -> Result<ThreadMetaPage, StorageError> {
         if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
         let tx = self.connection.unchecked_transaction()?;
-        let page = Self::thread_metas_in_transaction(&tx, account, cursor, limit)?;
+        let page = Self::thread_metas_in_transaction(&tx, account, cursor, limit, false)?;
         tx.commit()?;
         Ok(page)
     }
 
+    /// With `with_messages`, a thread's activity is the newer of its saved metadata and its newest
+    /// stored message, and a thread that has messages but no metadata row is listed (unnamed,
+    /// not encrypted). Live pushes save messages without touching the thread row.
     pub(crate) fn thread_metas_in_transaction(
         tx: &rusqlite::Transaction<'_>, account: &str, cursor: Option<&str>, limit: usize,
+        with_messages: bool,
     ) -> Result<ThreadMetaPage, StorageError> {
         if !(1..=100).contains(&limit) { return Err(error("input_invalid", "Invalid inbox page size")); }
         let invalid = || error("input_invalid", "Invalid inbox page cursor");
@@ -380,12 +384,31 @@ impl InboxStore {
         };
         read_progress(tx, account)?;
         let mut threads = Vec::with_capacity(limit);
-        if threads_schema(tx)?.is_some() {
-            let mut statement = tx.prepare(
-                "SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count FROM inbox_threads
+        let has_threads = threads_schema(tx)?.is_some();
+        if has_threads || with_messages {
+            let sql = match (has_threads, with_messages) {
+                (true, false) => "SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count FROM inbox_threads
                  WHERE ?1 IS NULL OR (last_activity_ms,thread_id)<(?1,?2)
                  ORDER BY last_activity_ms DESC,thread_id DESC LIMIT ?3",
-            )?;
+                (true, true) => "WITH heads AS (
+                   SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count FROM inbox_threads
+                   UNION ALL
+                   SELECT DISTINCT thread_id,NULL,0,0,0,NULL FROM inbox_messages
+                    WHERE thread_id NOT IN (SELECT thread_id FROM inbox_threads)
+                 ), merged AS (
+                   SELECT thread_id,name,kind,encrypted,unread_count,
+                          max(last_activity_ms,coalesce((SELECT max(timestamp_ms) FROM inbox_messages m WHERE m.thread_id=heads.thread_id),0)) AS activity
+                     FROM heads
+                 )
+                 SELECT thread_id,name,kind,encrypted,activity,unread_count FROM merged
+                 WHERE ?1 IS NULL OR (activity,thread_id)<(?1,?2)
+                 ORDER BY activity DESC,thread_id DESC LIMIT ?3",
+                _ => "SELECT thread_id,NULL,0,0,max(timestamp_ms) AS activity,NULL FROM inbox_messages
+                 GROUP BY thread_id
+                 HAVING ?1 IS NULL OR (activity,thread_id)<(?1,?2)
+                 ORDER BY activity DESC,thread_id DESC LIMIT ?3",
+            };
+            let mut statement = tx.prepare(sql)?;
             let mut rows = statement.query(params![after.as_ref().map(|a| a.0), after.as_ref().map(|a| a.1.as_str()), (limit + 1) as i64])?;
             while let Some(row) = rows.next()? { threads.push(thread_from_row(row)?); }
         }
