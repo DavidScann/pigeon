@@ -14,6 +14,9 @@ final class NativeWebInbox {
 
     private NativeWebInbox() {}
 
+    /** An encrypted thread opens like a plain one once messages from the encrypted client are saved. */
+    static boolean readable(NativeInbox.Message thread) { return !thread.encrypted || thread.hasMessages; }
+
     /** The saved name, or the conversation ID when the server sent none. */
     static String title(NativeInbox.Message thread) {
         String name = thread.title == null ? "" : thread.title.trim();
@@ -27,8 +30,8 @@ final class NativeWebInbox {
      * @param when a formatted last-activity time, or null when unknown
      */
     static String subtitle(NativeInbox.Message thread, String when) {
-        StringBuilder text = new StringBuilder(thread.encrypted
-                ? "Encrypted · not readable yet" : "Open to read saved messages");
+        StringBuilder text = new StringBuilder(!thread.encrypted ? "Open to read saved messages"
+                : readable(thread) ? "End-to-end encrypted" : "Encrypted · not readable yet");
         if (thread.unread > 0) text.append(" · ").append(thread.unread).append(" unread");
         if (when != null && !when.isEmpty()) text.append(" · ").append(when);
         return text.toString();

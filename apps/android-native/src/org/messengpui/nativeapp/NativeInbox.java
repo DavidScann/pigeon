@@ -179,6 +179,8 @@ final class NativeInbox {
         final int unread;
         /** The sender's saved contact name for a web-session history row, or null when unknown. */
         final String senderName;
+        /** True for a thread row whose messages are saved here. An encrypted thread with saved messages is readable. */
+        final boolean hasMessages;
 
         Message(String id, String threadId, String senderId, String body, long timestampMs) {
             this(id, threadId, senderId, body, timestampMs, null);
@@ -200,6 +202,12 @@ final class NativeInbox {
 
         Message(String id, String threadId, String senderId, String body, long timestampMs, Preview preview,
                 Activity activity, String title, boolean encrypted, int unread, String senderName) {
+            this(id, threadId, senderId, body, timestampMs, preview, activity, title, encrypted, unread, senderName, false);
+        }
+
+        Message(String id, String threadId, String senderId, String body, long timestampMs, Preview preview,
+                Activity activity, String title, boolean encrypted, int unread, String senderName, boolean hasMessages) {
+            this.hasMessages = hasMessages;
             this.id = id;
             this.threadId = threadId;
             this.senderId = senderId;
@@ -222,7 +230,7 @@ final class NativeInbox {
         /** Same row with different local state; thread metadata and the sender name are kept. */
         Message with(Preview newPreview, Activity newActivity) {
             return new Message(id, threadId, senderId, body, timestampMs, newPreview, newActivity,
-                    title, encrypted, unread, senderName);
+                    title, encrypted, unread, senderName, hasMessages);
         }
     }
 

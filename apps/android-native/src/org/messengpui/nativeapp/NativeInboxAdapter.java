@@ -151,8 +151,9 @@ final class NativeInboxAdapter extends BaseAdapter {
             row.identity.setTextColor(unreadThread ? Color.rgb(0, 78, 184) : Color.rgb(17, 17, 17));
             row.body.setTypeface(unreadThread ? row.bold : row.normal);
             row.body.setText(subtitle);
-            row.body.setTextColor(message.encrypted ? Color.rgb(166, 43, 57) : Color.rgb(71, 74, 79));
-            row.container.setContentDescription((message.encrypted ? "Encrypted conversation " : "Open conversation ")
+            row.body.setTextColor(!NativeWebInbox.readable(message) ? Color.rgb(166, 43, 57) : Color.rgb(71, 74, 79));
+            row.container.setContentDescription((!NativeWebInbox.readable(message) ? "Encrypted conversation " : message.encrypted
+                    ? "End-to-end encrypted conversation " : "Open conversation ")
                     + title + ". " + subtitle);
             long bound = generation;
             row.container.setOnClickListener(view -> {

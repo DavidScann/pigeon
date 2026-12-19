@@ -36,6 +36,17 @@ public final class WebInboxTextTest {
         eq("s", plain.sender());
         eq("200", new NativeInbox.Message("m", "t", "200", "b", 5L, null, null, null, false, -1, "  ").sender());
         eq("Ada Synthetic", named.with(null, NativeInbox.Activity.EMPTY).sender());
+        // An encrypted thread with saved messages is readable, says so, and opens like a plain thread.
+        NativeInbox.Message sealedWithText = new NativeInbox.Message("1", "1", "1", "", 1_000L, null, null, "Sealed", true, 2,
+                null, true);
+        NativeInbox.Message sealedEmpty = thread("1", "Sealed", true, 2);
+        if (!NativeWebInbox.readable(sealedWithText) || NativeWebInbox.readable(sealedEmpty)) throw new AssertionError("readable");
+        if (!NativeWebInbox.readable(thread("2", "Plain", false, 0))) throw new AssertionError("plain readable");
+        eq("End-to-end encrypted", NativeWebInbox.subtitle(new NativeInbox.Message("1", "1", "1", "", 1_000L, null, null,
+                "Sealed", true, -1, null, true), null));
+        eq("End-to-end encrypted · 2 unread · Today", NativeWebInbox.subtitle(sealedWithText, "Today"));
+        eq("Encrypted · not readable yet · 2 unread", NativeWebInbox.subtitle(sealedEmpty, null));
+        if (!sealedWithText.with(null, NativeInbox.Activity.EMPTY).hasMessages) throw new AssertionError("flag lost by with()");
         System.out.println("WebInboxTextTest ok");
     }
 }

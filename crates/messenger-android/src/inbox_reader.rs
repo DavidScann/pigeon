@@ -182,7 +182,7 @@ mod android {
             let unread = thread.unread_count.map_or(-1, |n| n.min(i32::MAX as u32) as jint);
             let item = env.new_object(
                 &message_class,
-                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;Ljava/lang/String;ZI)V",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;Ljava/lang/String;ZILjava/lang/String;Z)V",
                 &[
                     JValue::Object(&id),
                     JValue::Object(&id),
@@ -194,6 +194,8 @@ mod android {
                     JValue::Object(&name),
                     JValue::Bool(thread.encrypted.into()),
                     JValue::Int(unread),
+                    JValue::Object(&JObject::null()),
+                    JValue::Bool(thread.has_messages.into()),
                 ],
             )?;
             env.set_object_array_element(&array, index as i32, &item)?;

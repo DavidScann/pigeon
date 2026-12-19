@@ -145,7 +145,7 @@ final class NativeInboxView {
         rows.setItemsCanFocus(true);
         adapter = new NativeInboxAdapter(context, density, message -> {
             if (!current() || displayed.screen == Screen.HISTORY) return;
-            if (readOnly && displayed.screen == Screen.THREADS && message.encrypted) {
+            if (readOnly && displayed.screen == Screen.THREADS && !NativeWebInbox.readable(message)) {
                 Toast.makeText(context, NativeWebInbox.ENCRYPTED_NOTICE, Toast.LENGTH_SHORT).show();
                 return;
             }
