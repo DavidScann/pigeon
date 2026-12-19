@@ -1,0 +1,912 @@
+//! Offline tests: a scripted HTTP fake and a scripted websocket fake. Server
+//! frames come from the gateway module's own encoder and carry synthetic
+//! LightSpeed payloads with invented IDs and text.
+
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use reqwest::header::HeaderMap;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::{
+    gateway::{
+        frame::{DataFrame, Frame, FramePayload, StreamId, decode_frames, encode_frames},
+        request::RequestType,
+    },
+    lightspeed::Record,
+    web_session::{BootstrapError, CheckpointKind, WebHost, WebSessionCookies},
+};
+
+const ACCOUNT: &str = "100000000000001";
+const OTHER_ACCOUNT: &str = "100000000000002";
+const THREAD: i64 = 100_000_000_000_010;
+const ENCRYPTED_THREAD: i64 = 100_000_000_000_020;
+const SERVER_MESSAGE_ID: &str = "mid.$synthetic-confirmed";
+
+fn cookies() -> WebSessionCookies {
+    WebSessionCookies::from_cookie_header(&format!(
+        "c_user={ACCOUNT}; xs=synthetic-xs; datr=synthetic-datr"
+    ))
+    .unwrap()
+}
+
+// ---- synthetic bootstrap page -------------------------------------------
+
+fn define(name: &str, config: Value) -> Value {
+    json!([name, [], config, 1])
+}
+
+fn page_html(account: &str) -> Vec<u8> {
+    let defines = vec![
+        define("DTSGInitialData", json!({"token": "synthetic-dtsg"})),
+        define("LSD", json!({"token": "synthetic-lsd"})),
+        define(
+            "CurrentUserInitialData",
+            json!({"USER_ID": account, "ACCOUNT_ID": account, "APP_ID": "1000000000000099", "NAME": "Synthetic Person"}),
+        ),
+        define(
+            "DGWWebConfig",
+            json!({"appId": "1000000000000098", "appVersion": "0", "dgwVersion": "2", "endpoint": "", "fbId": "0", "authType": ""}),
+        ),
+        define(
+            "MqttWebDeviceID",
+            json!({"clientID": "00000000-0000-4000-8000-00000000c1d0"}),
+        ),
+        define(
+            "LSPlatformMessengerSyncParams",
+            json!({
+                "mailbox": r#"{"locale":"en_US","synthetic":"mailbox"}"#,
+                "contact": r#"{"locale":"en_US","synthetic":"contact"}"#,
+                "e2ee": r#"{"locale":"en_US","synthetic":"e2ee"}"#,
+            }),
+        ),
+        define(
+            "SprinkleConfig",
+            json!({"param_name": "jazoest", "should_randomize": false, "version": 2}),
+        ),
+    ];
+    let preloader = "adp_LSPlatformGraphQLLightspeedRequestQueryRelayPreloader_synthetic1";
+    let ls_payload = r#"{"name":null,"step":[1,[5,"executeFirstBlockForSyncTransaction"]]}"#;
+    let prefetched = json!(["RelayPrefetchedStreamCache", "next", [], [preloader, {"__bbox": {
+        "complete": true,
+        "result": {"data": {"viewer": {"lightspeed_web_request": {
+            "payload": ls_payload,
+            "dependencies": [{"name": "executeFirstBlockForSyncTransaction", "value": {"__dr": "X"}}],
+            "experiments": null,
+            "target": "synthetic-target",
+        }}}, "extensions": {"is_final": true}},
+    }}]]);
+    let request = json!({"database": 1, "epoch_id": 0, "last_applied_cursor": null, "version": 7000000000000001i64});
+    let init = json!(["CometPlatformRootClient@synthetic", "init", [], [null, null, null, null, [{
+        "actorID": account,
+        "preloaderID": preloader,
+        "queryID": "1",
+        "variables": {"deviceId": "d", "requestId": 0, "requestPayload": request.to_string(), "requestType": 1},
+    }]]]);
+    let data = json!({"require": [["ScheduledServerJS", "handle", null, [
+        {"__bbox": {"require": [prefetched, init], "define": defines}},
+    ]]]});
+    let eqmc = json!({"u": format!("/ajax/qm/?__a=1&__user={account}&__comet_req=15&jazoest=25123"),
+        "e": "e", "s": "0:0", "w": 0, "f": "synthetic-dtsg", "l": null});
+    format!(
+        "<!DOCTYPE html><html><head>\
+         <script type=\"application/json\" id=\"__eqmc\">{eqmc}</script>\n\
+         <script type=\"application/json\" data-sjs>{data}</script>\n</head><body></body></html>"
+    )
+    .into_bytes()
+}
+
+// ---- fake HTTP ----------------------------------------------------------
+
+#[derive(Default)]
+struct FakeHttp {
+    responses: RefCell<VecDeque<Result<HttpResponse, HttpError>>>,
+    requested: RefCell<Vec<String>>,
+}
+
+impl FakeHttp {
+    fn with(responses: Vec<HttpResponse>) -> Self {
+        Self {
+            responses: RefCell::new(responses.into_iter().map(Ok).collect()),
+            requested: RefCell::default(),
+        }
+    }
+}
+
+impl Http for FakeHttp {
+    fn get(&self, url: &str, headers: &HeaderMap) -> Result<HttpResponse, HttpError> {
+        assert!(headers.contains_key("cookie"));
+        self.requested.borrow_mut().push(url.to_owned());
+        self.responses
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or(Err(HttpError::Other))
+    }
+}
+
+fn response(status: u16, url: &str, headers: &[(&str, &str)], body: Vec<u8>) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: headers
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+        final_url: url.to_owned(),
+        body,
+    }
+}
+
+const MESSAGES_URL: &str = "https://www.facebook.com/messages/";
+
+fn fetch(responses: Vec<HttpResponse>) -> Result<Bootstrap, ConnectorError> {
+    fetch_bootstrap(&FakeHttp::with(responses), &cookies(), WebHost::Facebook)
+}
+
+// ---- fake websocket -----------------------------------------------------
+
+enum Step {
+    Message(Vec<u8>),
+    Close(Option<u16>),
+}
+
+#[derive(Default)]
+struct Wire {
+    sent: Vec<Vec<u8>>,
+    incoming: VecDeque<Step>,
+    closed: bool,
+}
+
+#[derive(Clone, Default)]
+struct FakeTransport(Rc<RefCell<Wire>>);
+
+impl FakeTransport {
+    fn push(&self, frames: &[Frame]) {
+        let bytes = encode_frames(frames).unwrap();
+        self.0.borrow_mut().incoming.push_back(Step::Message(bytes));
+    }
+    fn push_raw(&self, bytes: &[u8]) {
+        self.0
+            .borrow_mut()
+            .incoming
+            .push_back(Step::Message(bytes.to_vec()));
+    }
+    fn close_with(&self, code: Option<u16>) {
+        self.0.borrow_mut().incoming.push_back(Step::Close(code));
+    }
+    /// Frames the client has sent since the last call.
+    fn take_sent(&self) -> Vec<Frame> {
+        std::mem::take(&mut self.0.borrow_mut().sent)
+            .iter()
+            .flat_map(|message| decode_frames(message).unwrap())
+            .collect()
+    }
+}
+
+impl Transport for FakeTransport {
+    fn send(&mut self, message: Vec<u8>) -> Result<(), TransportError> {
+        self.0.borrow_mut().sent.push(message);
+        Ok(())
+    }
+    fn recv(&mut self, _timeout: Duration) -> Result<Option<Vec<u8>>, TransportError> {
+        match self.0.borrow_mut().incoming.pop_front() {
+            Some(Step::Message(bytes)) => Ok(Some(bytes)),
+            Some(Step::Close(code)) => Err(TransportError::Closed { code }),
+            None => Ok(None),
+        }
+    }
+    fn close(&mut self) {
+        self.0.borrow_mut().closed = true;
+    }
+}
+
+// ---- synthetic LightSpeed payloads --------------------------------------
+
+fn int(value: i64) -> Value {
+    json!([19, value.to_string()])
+}
+
+fn call(name: &str, args: Vec<Value>) -> Value {
+    let mut step = vec![json!(5), json!(name)];
+    step.extend(args);
+    Value::Array(step)
+}
+
+fn row(len: usize, fields: &[(usize, Value)]) -> Vec<Value> {
+    let mut args = vec![json!([9]); len];
+    for (index, value) in fields {
+        args[*index] = value.clone();
+    }
+    args
+}
+
+fn thread_call(key: i64, thread_type: i64, name: &str) -> Value {
+    call(
+        "deleteThenInsertThread",
+        row(
+            90,
+            &[
+                (0, int(1_700_000_000_500)),
+                (1, int(1_700_000_000_000)),
+                (2, json!("synthetic snippet")),
+                (3, json!(name)),
+                (7, int(key)),
+                (9, int(thread_type)),
+                (10, json!("inbox")),
+                (89, int(1)),
+            ],
+        ),
+    )
+}
+
+fn message_call(thread: i64, id: &str, text: &str) -> Value {
+    call(
+        "upsertMessage",
+        row(
+            82,
+            &[
+                (0, json!(text)),
+                (3, int(thread)),
+                (5, int(1_700_000_000_100)),
+                (8, json!(id)),
+                (9, json!("7000000000000000009")),
+                (10, int(200_000_000_000_002)),
+                (12, json!(false)),
+                (17, json!(false)),
+            ],
+        ),
+    )
+}
+
+fn names(calls: &[Value]) -> Vec<String> {
+    calls
+        .iter()
+        .map(|call| call[1].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The gateway's response envelope around a step tree of `calls`.
+fn envelope(request_id: Option<u16>, calls: Vec<Value>) -> Vec<u8> {
+    let sp = names(&calls);
+    let mut step = vec![json!(1)];
+    step.extend(calls);
+    let payload = json!({"name": null, "step": step}).to_string();
+    json!({"request_id": request_id, "payload": payload, "sp": sp, "target": 3})
+        .to_string()
+        .into_bytes()
+}
+
+fn establish_ok(stream: StreamId) -> Frame {
+    Frame::EstablishStream {
+        stream,
+        parameters: FramePayload::from(&br#"{"code":200}"#[..]),
+    }
+}
+
+fn data(stream: StreamId, ack_id: u16, requires_ack: bool, payload: &[u8]) -> Frame {
+    Frame::Data(DataFrame {
+        stream,
+        ack_id,
+        requires_ack,
+        content_type: None,
+        payload: FramePayload::from(payload),
+    })
+}
+
+// ---- harness ------------------------------------------------------------
+
+struct Harness {
+    connector: Connector,
+    wire: FakeTransport,
+    base: Instant,
+}
+
+fn harness() -> Harness {
+    let bootstrap = fetch(vec![response(200, MESSAGES_URL, &[], page_html(ACCOUNT))]).unwrap();
+    let mut connector = Connector::new(&cookies(), &bootstrap);
+    let base = Instant::now();
+    let wire = FakeTransport::default();
+    connector.connect(wire.clone());
+    Harness {
+        connector,
+        wire,
+        base,
+    }
+}
+
+impl Harness {
+    fn poll(&mut self, secs: u64) -> Vec<ConnectorEvent> {
+        self.connector.poll(
+            self.base + Duration::from_secs(secs),
+            Duration::from_millis(1),
+        )
+    }
+}
+
+/// The request envelope inside a client data frame.
+fn request_json(frame: &Frame) -> Value {
+    let Frame::Data(data) = frame else {
+        panic!("not a data frame: {frame:?}")
+    };
+    serde_json::from_slice(data.payload.as_bytes()).unwrap()
+}
+
+// ---- bootstrap ----------------------------------------------------------
+
+#[test]
+fn bootstrap_success_exposes_gateway_config() {
+    let http = FakeHttp::with(vec![response(200, MESSAGES_URL, &[], page_html(ACCOUNT))]);
+    let bootstrap = fetch_bootstrap(&http, &cookies(), WebHost::Facebook).unwrap();
+    assert_eq!(http.requested.borrow().as_slice(), [MESSAGES_URL]);
+    assert_eq!(bootstrap.page.gateway().app_id(), "1000000000000098");
+    assert!(bootstrap.page_bytes > 100);
+    let debug = format!("{bootstrap:?}");
+    assert!(!debug.contains("synthetic-dtsg") && !debug.contains("synthetic-lsd"));
+}
+
+#[test]
+fn bootstrap_follows_a_same_site_redirect() {
+    let http = FakeHttp::with(vec![
+        response(
+            302,
+            MESSAGES_URL,
+            &[("location", "/messages/t/100000000000010/")],
+            Vec::new(),
+        ),
+        response(
+            200,
+            "https://www.facebook.com/messages/t/100000000000010/",
+            &[],
+            page_html(ACCOUNT),
+        ),
+    ]);
+    fetch_bootstrap(&http, &cookies(), WebHost::Facebook).unwrap();
+    assert_eq!(http.requested.borrow().len(), 2);
+}
+
+#[test]
+fn bootstrap_logged_out_by_redirect_and_by_page() {
+    let redirected = fetch(vec![response(
+        302,
+        MESSAGES_URL,
+        &[("location", "https://www.facebook.com/login.php?next=x")],
+        Vec::new(),
+    )]);
+    assert!(matches!(redirected, Err(ConnectorError::LoggedOut)));
+    let signed_out_page = fetch(vec![response(
+        200,
+        MESSAGES_URL,
+        &[],
+        br#"<script>{"USER_ID":"0"}</script>"#.to_vec(),
+    )]);
+    assert!(matches!(signed_out_page, Err(ConnectorError::LoggedOut)));
+}
+
+#[test]
+fn bootstrap_checkpoint_is_distinct_from_logged_out() {
+    let result = fetch(vec![response(
+        302,
+        MESSAGES_URL,
+        &[(
+            "location",
+            "https://www.facebook.com/checkpoint/1501092823525282/",
+        )],
+        Vec::new(),
+    )]);
+    assert!(matches!(
+        result,
+        Err(ConnectorError::Checkpoint(CheckpointKind::Checkpoint))
+    ));
+}
+
+#[test]
+fn bootstrap_account_mismatch() {
+    let result = fetch(vec![response(
+        200,
+        MESSAGES_URL,
+        &[],
+        page_html(OTHER_ACCOUNT),
+    )]);
+    assert!(matches!(result, Err(ConnectorError::AccountMismatch)));
+}
+
+#[test]
+fn bootstrap_http_failure_and_oversize_are_errors() {
+    let http = FakeHttp::default();
+    assert!(matches!(
+        fetch_bootstrap(&http, &cookies(), WebHost::Facebook),
+        Err(ConnectorError::Http(_))
+    ));
+    let big = fetch(vec![response(
+        200,
+        MESSAGES_URL,
+        &[],
+        vec![b' '; 8 * 1024 * 1024 + 1],
+    )]);
+    assert!(matches!(
+        big,
+        Err(ConnectorError::Bootstrap(BootstrapError::InputTooLarge))
+    ));
+}
+
+// ---- connect ------------------------------------------------------------
+
+#[test]
+fn connect_request_carries_gateway_query_and_cookie_headers() {
+    let h = harness();
+    let request = h.connector.connect_request().unwrap();
+    let url = request.url();
+    assert!(url.starts_with("wss://gateway.facebook.com/ws/lightspeed?"));
+    for part in [
+        "x-dgw-appid=1000000000000098",
+        "x-dgw-authtype=1%3A0",
+        "x-dgw-uuid=100000000000001",
+        "x-dgw-deviceid=00000000-0000-4000-8000-00000000c1d0",
+    ] {
+        assert!(url.contains(part), "missing {part}");
+    }
+    let ws = build_websocket_request(&request).unwrap();
+    assert_eq!(ws.uri().path(), "/ws/lightspeed");
+    assert!(
+        ws.headers()["cookie"]
+            .to_str()
+            .unwrap()
+            .contains("c_user=100000000000001")
+    );
+    assert!(ws.headers()["cookie"].is_sensitive());
+    assert_eq!(ws.headers()["origin"], "https://www.facebook.com");
+    assert!(ws.headers().contains_key("sec-websocket-key"));
+    assert!(!format!("{request:?}").contains("synthetic-xs"));
+    assert!(!format!("{:?}", h.connector).contains("synthetic-xs"));
+}
+
+#[test]
+fn operations_before_connect_are_refused() {
+    let bootstrap = fetch(vec![response(200, MESSAGES_URL, &[], page_html(ACCOUNT))]).unwrap();
+    let mut connector = Connector::new(&cookies(), &bootstrap);
+    assert_eq!(
+        connector.request_initial_sync(),
+        Err(ConnectorError::NotConnected)
+    );
+    assert_eq!(
+        connector.send_text(1, "x"),
+        Err(ConnectorError::NotConnected)
+    );
+    assert!(connector.poll(Instant::now(), Duration::ZERO).is_empty());
+}
+
+// ---- sync and correlation -----------------------------------------------
+
+#[test]
+fn initial_sync_opens_a_persistent_stream_per_database() {
+    let mut h = harness();
+    h.connector.request_initial_sync().unwrap();
+    let frames = h.wire.take_sent();
+    let establishes = frames
+        .iter()
+        .filter(|f| matches!(f, Frame::EstablishStream { .. }))
+        .count();
+    assert_eq!(establishes, 3);
+    let requests: Vec<Value> = frames
+        .iter()
+        .filter(|f| matches!(f, Frame::Data(_)))
+        .map(request_json)
+        .collect();
+    assert_eq!(requests.len(), 3);
+    let kinds: Vec<i64> = requests
+        .iter()
+        .map(|r| r["type"].as_i64().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            RequestType::SyncWithCursor.code(),
+            RequestType::SyncWithParams.code(),
+            RequestType::SyncWithCursor.code()
+        ]
+    );
+    let ids: Vec<i64> = requests
+        .iter()
+        .map(|r| r["request_id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, [1, 2, 3]);
+    assert_eq!(requests[0]["app_id"], "1000000000000098");
+}
+
+#[test]
+fn sync_push_decodes_records_acks_and_skips_encrypted_content() {
+    let mut h = harness();
+    h.connector.request_initial_sync().unwrap();
+    h.wire.take_sent();
+    let s = StreamId(0);
+    let push = envelope(
+        None,
+        vec![
+            thread_call(THREAD, 2, "Synthetic group"),
+            thread_call(ENCRYPTED_THREAD, 15, "Synthetic secret"),
+            message_call(THREAD, "mid.$plain", "plain text"),
+            message_call(ENCRYPTED_THREAD, "mid.$secret", "hidden text"),
+        ],
+    );
+    h.wire.push(&[establish_ok(s), data(s, 5, true, &push)]);
+    let events = h.poll(1);
+    let ConnectorEvent::Records {
+        records,
+        encrypted_threads_skipped,
+    } = &events[0]
+    else {
+        panic!("{events:?}")
+    };
+    assert_eq!(*encrypted_threads_skipped, 1);
+    let messages: Vec<_> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Message(m) => Some(m.message_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(messages, ["mid.$plain"]);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(r, Record::Thread(_)))
+            .count(),
+        2
+    );
+    assert!(!format!("{events:?}").contains("plain text"));
+    // The push asked for an ack; the connector sends it after handling.
+    assert!(h.wire.take_sent().contains(&Frame::Ack {
+        stream: s,
+        ack_id: 5
+    }));
+}
+
+#[test]
+fn sync_follows_cursors_then_reports_synced() {
+    let mut h = harness();
+    h.connector.request_initial_sync().unwrap();
+    h.wire.take_sent();
+    let s = StreamId(0);
+    let start = |current: Value, next: &str| {
+        call(
+            "executeFirstBlockForSyncTransaction",
+            row(
+                11,
+                &[
+                    (0, int(1)),
+                    (1, int(9)),
+                    (2, current),
+                    (3, json!(next)),
+                    (4, int(0)),
+                    (5, json!(false)),
+                    (6, int(0)),
+                    (7, json!(false)),
+                    (8, int(1)),
+                ],
+            ),
+        )
+    };
+    h.wire.push(&[
+        establish_ok(s),
+        data(s, 0, false, &envelope(None, vec![start(json!("c0"), "c1")])),
+    ]);
+    let events = h.poll(1);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, ConnectorEvent::Synced { .. })),
+        "{events:?}"
+    );
+    let follow_up = h.wire.take_sent();
+    let query = follow_up
+        .iter()
+        .find(|f| matches!(f, Frame::Data(_)))
+        .map(request_json)
+        .expect("a follow-up sync request");
+    let payload: Value = serde_json::from_str(query["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["database"], 1);
+    assert_eq!(payload["last_applied_cursor"], "c1");
+    h.wire.push(&[data(
+        s,
+        1,
+        false,
+        &envelope(None, vec![start(json!("c1"), "dummy_cursor")]),
+    )]);
+    let events = h.poll(2);
+    assert!(events.iter().any(
+        |e| matches!(e, ConnectorEvent::Synced { database: 1, cursor } if cursor.as_deref() == Some("c1"))
+    ), "{events:?}");
+}
+
+#[test]
+fn responses_correlate_with_their_requests() {
+    let mut h = harness();
+    let first = h
+        .connector
+        .send_text(THREAD, "first synthetic text")
+        .unwrap();
+    let second = h
+        .connector
+        .send_text(THREAD, "second synthetic text")
+        .unwrap();
+    assert_ne!(first, second);
+    let frames = h.wire.take_sent();
+    let requests: Vec<Value> = frames
+        .iter()
+        .filter(|f| matches!(f, Frame::Data(_)))
+        .map(request_json)
+        .collect();
+    assert_eq!(requests[0]["request_id"], 1);
+    assert_eq!(requests[1]["request_id"], 2);
+    assert_eq!(requests[0]["type"], RequestType::Tasks.code());
+    // Answer the second request first.
+    let confirm = |otid: i64| {
+        call(
+            "replaceOptimsiticMessage",
+            vec![json!(otid.to_string()), json!(SERVER_MESSAGE_ID)],
+        )
+    };
+    let (s0, s1) = (StreamId(0), StreamId(1));
+    h.wire.push(&[
+        establish_ok(s1),
+        Frame::Ack {
+            stream: s1,
+            ack_id: 0,
+        },
+        data(s1, 0, false, &envelope(Some(2), vec![confirm(second)])),
+    ]);
+    let events = h.poll(1);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ConnectorEvent::SendConfirmed { otid, .. } if *otid == second))
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, ConnectorEvent::SendConfirmed { otid, .. } if *otid == first))
+    );
+    // A response whose request id belongs to the other stream is rejected.
+    h.wire.push(&[
+        establish_ok(s0),
+        Frame::Ack {
+            stream: s0,
+            ack_id: 0,
+        },
+        data(s0, 0, false, &envelope(Some(2), vec![confirm(first)])),
+    ]);
+    let events = h.poll(2);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ConnectorEvent::Error { .. }))
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, ConnectorEvent::SendConfirmed { .. }))
+    );
+}
+
+// ---- send ---------------------------------------------------------------
+
+#[test]
+fn send_text_is_confirmed_by_the_optimistic_replacement() {
+    let mut h = harness();
+    let otid = h.connector.send_text(THREAD, "Hello \"world\"").unwrap();
+    let frames = h.wire.take_sent();
+    let request = frames
+        .iter()
+        .find(|f| matches!(f, Frame::Data(_)))
+        .map(request_json)
+        .unwrap();
+    let batch: Value = serde_json::from_str(request["payload"].as_str().unwrap()).unwrap();
+    let task = &batch["tasks"][0];
+    assert_eq!(task["label"], "46");
+    let task_payload: Value = serde_json::from_str(task["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(task_payload["otid"], otid.to_string());
+    assert_eq!(task_payload["thread_id"], THREAD);
+    assert_eq!(task_payload["text"], "Hello \"world\"");
+    let s = StreamId(0);
+    let reply = envelope(
+        Some(1),
+        vec![
+            call(
+                "replaceOptimsiticMessage",
+                vec![json!(otid.to_string()), json!(SERVER_MESSAGE_ID)],
+            ),
+            call(
+                "mailboxTaskCompletionApiOnTaskCompletion",
+                vec![int(0), json!(true)],
+            ),
+        ],
+    );
+    h.wire.push(&[
+        establish_ok(s),
+        Frame::Ack {
+            stream: s,
+            ack_id: 0,
+        },
+        data(s, 0, false, &reply),
+    ]);
+    let events = h.poll(1);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ConnectorEvent::SendConfirmed { otid: o, message_id } if *o == otid && message_id == SERVER_MESSAGE_ID
+    )), "{events:?}");
+}
+
+#[test]
+fn send_failure_from_the_server_and_from_the_stream() {
+    let mut h = harness();
+    let rejected = h.connector.send_text(THREAD, "will be rejected").unwrap();
+    let dropped = h.connector.send_text(THREAD, "will time out").unwrap();
+    h.wire.take_sent();
+    let s0 = StreamId(0);
+    let reply = envelope(
+        Some(1),
+        vec![call(
+            "markOptimisticMessageFailed",
+            vec![json!(rejected.to_string()), json!("blocked")],
+        )],
+    );
+    h.wire.push(&[
+        establish_ok(s0),
+        Frame::Ack {
+            stream: s0,
+            ack_id: 0,
+        },
+        data(s0, 0, false, &reply),
+    ]);
+    let events = h.poll(1);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            ConnectorEvent::SendFailed { otid, reason } if *otid == rejected && reason == "blocked"
+        )),
+        "{events:?}"
+    );
+    // The second stream never answers: the machine fails it after 5 s.
+    let events = h.poll(6);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ConnectorEvent::SendFailed { otid, .. } if *otid == dropped)),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn mark_read_sends_a_read_task() {
+    let mut h = harness();
+    h.connector.mark_read(THREAD).unwrap();
+    let frames = h.wire.take_sent();
+    let request = frames
+        .iter()
+        .find(|f| matches!(f, Frame::Data(_)))
+        .map(request_json)
+        .unwrap();
+    let batch: Value = serde_json::from_str(request["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(batch["tasks"][0]["label"], "21");
+}
+
+// ---- keepalive and close ------------------------------------------------
+
+#[test]
+fn keepalive_ping_pong_and_timeout() {
+    let mut h = harness();
+    assert!(h.poll(1).is_empty());
+    assert!(h.wire.take_sent().is_empty());
+    assert!(h.poll(11).is_empty());
+    assert_eq!(h.wire.take_sent(), [Frame::Ping]);
+    h.wire.push(&[Frame::Pong]);
+    assert!(h.poll(12).is_empty());
+    // The pong reset the dead-connection clock, so 35 s is still alive.
+    assert!(h.poll(35).is_empty());
+    h.wire.take_sent();
+    // No traffic for 30 s after that pong.
+    let events = h.poll(12 + 31);
+    assert!(
+        events.contains(&ConnectorEvent::Disconnected { permanent: false }),
+        "{events:?}"
+    );
+    assert!(h.wire.0.borrow().closed);
+    assert!(!h.connector.is_connected());
+    assert!(h.poll(100).is_empty());
+}
+
+#[test]
+fn server_ping_is_answered_with_pong() {
+    let mut h = harness();
+    h.wire.push(&[Frame::Ping]);
+    assert!(h.poll(1).is_empty());
+    assert_eq!(h.wire.take_sent(), [Frame::Pong]);
+}
+
+#[test]
+fn close_4003_is_permanent_and_other_closes_retry() {
+    let mut h = harness();
+    h.wire.close_with(Some(4003));
+    assert_eq!(
+        h.poll(1),
+        [ConnectorEvent::Disconnected { permanent: true }]
+    );
+    for code in [Some(4002), Some(1006), None] {
+        let mut h = harness();
+        h.wire.close_with(code);
+        assert_eq!(
+            h.poll(1),
+            [ConnectorEvent::Disconnected { permanent: false }],
+            "{code:?}"
+        );
+    }
+}
+
+#[test]
+fn deauth_frame_is_permanent() {
+    let mut h = harness();
+    h.wire.push(&[Frame::Deauth]);
+    assert_eq!(
+        h.poll(1),
+        [ConnectorEvent::Disconnected { permanent: true }]
+    );
+}
+
+#[test]
+fn close_fails_pending_sends() {
+    let mut h = harness();
+    let otid = h.connector.send_text(THREAD, "in flight").unwrap();
+    h.wire.close_with(Some(4002));
+    let events = h.poll(1);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ConnectorEvent::SendFailed { otid: o, .. } if *o == otid)),
+        "{events:?}"
+    );
+    assert!(events.contains(&ConnectorEvent::Disconnected { permanent: false }));
+}
+
+// ---- malformed input ----------------------------------------------------
+
+#[test]
+fn malformed_frames_and_payloads_yield_error_events() {
+    let mut h = harness();
+    h.connector.request_initial_sync().unwrap();
+    h.wire.take_sent();
+    let s = StreamId(0);
+    // Truncated frame header, empty message, and garbage.
+    h.wire.push_raw(&[0x0D, 0x00]);
+    h.wire.push_raw(&[]);
+    h.wire.push_raw(&[0xFF, 0xFE, 0xFD]);
+    let events = h.poll(1);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ConnectorEvent::Error { .. })),
+        "{events:?}"
+    );
+    assert!(h.connector.is_connected());
+    // Valid framing around bad envelopes and bad step trees.
+    let bad_payloads: [&[u8]; 4] = [
+        b"not json",
+        br#"{"payload":"not a step tree","sp":[]}"#,
+        br#"{"payload":"{\"name\":null,\"step\":[1,[5,\"undeclaredProc\"]]}","sp":[]}"#,
+        br#"{"payload":"{\"name\":null,\"step\":[1,[5,\"deleteThenInsertThread\"]]}","sp":["deleteThenInsertThread"]}"#,
+    ];
+    h.wire.push(&[establish_ok(s)]);
+    for (index, payload) in bad_payloads.iter().enumerate() {
+        h.wire.push(&[data(s, index as u16, false, payload)]);
+    }
+    let events = h.poll(2);
+    let errors = events
+        .iter()
+        .filter(|e| matches!(e, ConnectorEvent::Error { .. }))
+        .count();
+    assert_eq!(errors, bad_payloads.len(), "{events:?}");
+    assert!(h.connector.is_connected());
+}
