@@ -43,6 +43,7 @@ const MAX_NAME_BYTES: usize = 1024;
 const MAX_SYNC_PARAM_BYTES: usize = 16 * 1024;
 const MAX_URL_BYTES: usize = 2048;
 const MAX_LABEL_BYTES: usize = 64;
+const MAX_CAT_BYTES: usize = 4096;
 
 /// The logged-out page renders the current user as `"0"`.
 const LOGGED_OUT_MARKER: &[u8] = br#""USER_ID":"0""#;
@@ -77,6 +78,15 @@ pub enum BootstrapField {
     LightspeedVersion,
     LightspeedPayload,
     LightspeedDependencies,
+    E2eeAppId,
+    E2eeUserId,
+    E2eeSessionId,
+    E2eeLogoutToken,
+    E2eeAccountKey,
+    E2eeAccountKeyV2,
+    CryptoAuthToken,
+    CryptoAuthTokenValue,
+    CryptoAuthTokenExpiry,
 }
 
 impl BootstrapField {
@@ -112,6 +122,19 @@ impl BootstrapField {
             }
             Self::LightspeedDependencies => {
                 "RelayPrefetchedStreamCache.data.viewer.lightspeed_web_request.dependencies"
+            }
+            Self::E2eeAppId => "MessengerWebInitData.appId",
+            Self::E2eeUserId => "MessengerWebInitData.userId",
+            Self::E2eeSessionId => "MessengerWebInitData.sessionId",
+            Self::E2eeLogoutToken => "MessengerWebInitData.logoutToken",
+            Self::E2eeAccountKey => "MessengerWebInitData.accountKey",
+            Self::E2eeAccountKeyV2 => "MessengerWebInitData.accountKeyV2",
+            Self::CryptoAuthToken => "MessengerWebInitData.cryptoAuthToken",
+            Self::CryptoAuthTokenValue => {
+                "MessengerWebInitData.cryptoAuthToken.encrypted_serialized_cat"
+            }
+            Self::CryptoAuthTokenExpiry => {
+                "MessengerWebInitData.cryptoAuthToken.expiration_time_in_seconds"
             }
         }
     }
@@ -232,6 +255,121 @@ impl GatewayConfig {
     }
 }
 
+/// A CAT is worth refreshing only when less than this many seconds remain.
+/// A fresher token is still good for about a day, and the server may object
+/// to needless refreshes.
+pub const CAT_REFRESH_WINDOW_SECS: i64 = 23 * 60 * 60;
+
+/// The crypto auth token (CAT) that registers an end-to-end encrypted chat
+/// device and authorises its socket. The value is opaque and secret.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CryptoAuthToken {
+    token: Zeroizing<String>,
+    expires_at: Option<i64>,
+}
+
+impl CryptoAuthToken {
+    pub(crate) fn new(token: String, expires_at: Option<i64>) -> Self {
+        Self {
+            token: Zeroizing::new(token),
+            expires_at,
+        }
+    }
+
+    /// `encrypted_serialized_cat`.
+    pub fn as_str(&self) -> &str {
+        &self.token
+    }
+
+    /// `expiration_time_in_seconds`, Unix seconds, when the source gave one.
+    pub fn expires_at(&self) -> Option<i64> {
+        self.expires_at
+    }
+
+    /// Whether `now` (Unix seconds) is at or past the expiry. A token with no
+    /// stated expiry is never reported expired.
+    pub fn is_expired(&self, now: i64) -> bool {
+        self.expires_at.is_some_and(|expiry| now >= expiry)
+    }
+
+    /// Whether a refresh is worth asking for at `now`: the token is expired,
+    /// within [`CAT_REFRESH_WINDOW_SECS`] of expiry, or has no stated expiry.
+    pub fn may_refresh(&self, now: i64) -> bool {
+        self.expires_at
+            .is_none_or(|expiry| expiry.saturating_sub(now) <= CAT_REFRESH_WINDOW_SECS)
+    }
+}
+
+impl fmt::Debug for CryptoAuthToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CryptoAuthToken")
+            .field("token", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+/// `MessengerWebInitData`: what end-to-end encrypted chat registration needs
+/// from the page. Every field is optional, but one that is present must be
+/// well-formed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MessengerWebInit {
+    app_id: Option<String>,
+    crypto_auth_token: Option<CryptoAuthToken>,
+    user_id: Option<u64>,
+    session_id: Option<Zeroizing<String>>,
+    logout_token: Option<Zeroizing<String>>,
+    account_key: Option<Zeroizing<String>>,
+    account_key_v2: Option<Zeroizing<String>>,
+}
+
+impl MessengerWebInit {
+    /// `appId`, as decimal text. A different value from `DGWWebConfig.appId`.
+    pub fn app_id(&self) -> Option<&str> {
+        self.app_id.as_deref()
+    }
+
+    pub fn crypto_auth_token(&self) -> Option<&CryptoAuthToken> {
+        self.crypto_auth_token.as_ref()
+    }
+
+    /// `userId`; equals the cookie `c_user` when present.
+    pub fn user_id(&self) -> Option<u64> {
+        self.user_id
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_ref().map(|value| value.as_str())
+    }
+
+    /// Secret.
+    pub fn logout_token(&self) -> Option<&str> {
+        self.logout_token.as_ref().map(|value| value.as_str())
+    }
+
+    pub fn account_key(&self) -> Option<&str> {
+        self.account_key.as_ref().map(|value| value.as_str())
+    }
+
+    pub fn account_key_v2(&self) -> Option<&str> {
+        self.account_key_v2.as_ref().map(|value| value.as_str())
+    }
+}
+
+impl fmt::Debug for MessengerWebInit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessengerWebInit")
+            .field("app_id", &self.app_id)
+            .field("crypto_auth_token", &self.crypto_auth_token)
+            .field("has_user_id", &self.user_id.is_some())
+            .field("has_session_id", &self.session_id.is_some())
+            .field("has_logout_token", &self.logout_token.is_some())
+            .field("has_account_key", &self.account_key.is_some())
+            .field("has_account_key_v2", &self.account_key_v2.is_some())
+            .finish()
+    }
+}
+
 /// `LSPlatformMessengerSyncParams`. Each value is JSON text that LightSpeed
 /// sync requests embed verbatim; it is not decoded here.
 pub struct SyncParams {
@@ -343,6 +481,7 @@ pub struct BootstrapPage {
     mqtt_client_id: String,
     sync_params: SyncParams,
     sprinkle: Option<SprinkleConfig>,
+    messenger_web: Option<MessengerWebInit>,
     ajax: Option<AjaxParams>,
     lightspeed_version: Option<i64>,
     initial_lightspeed: Vec<InitialLightspeedPayload>,
@@ -379,6 +518,11 @@ impl BootstrapPage {
         self.sprinkle.as_ref()
     }
 
+    /// `MessengerWebInitData`, when the page carries that module.
+    pub fn messenger_web_init(&self) -> Option<&MessengerWebInit> {
+        self.messenger_web.as_ref()
+    }
+
     /// The page's own `jazoest` value from `__eqmc`. Not computed locally.
     pub fn jazoest(&self) -> Option<&str> {
         self.ajax.as_ref()?.jazoest.as_deref()
@@ -410,6 +554,7 @@ impl fmt::Debug for BootstrapPage {
             .field("user", &self.user)
             .field("gateway", &self.gateway)
             .field("sprinkle", &self.sprinkle)
+            .field("messenger_web", &self.messenger_web)
             .field("has_jazoest", &self.jazoest().is_some())
             .field("lightspeed_version", &self.lightspeed_version)
             .field("initial_lightspeed", &self.initial_lightspeed)
@@ -478,10 +623,11 @@ enum Module {
     MqttDeviceId,
     SyncParams,
     Sprinkle,
+    MessengerWebInit,
 }
 
 impl Module {
-    const COUNT: usize = 8;
+    const COUNT: usize = 9;
 
     fn named(name: &str) -> Option<Self> {
         Some(match name {
@@ -493,6 +639,7 @@ impl Module {
             "MqttWebDeviceID" => Self::MqttDeviceId,
             "LSPlatformMessengerSyncParams" => Self::SyncParams,
             "SprinkleConfig" => Self::Sprinkle,
+            "MessengerWebInitData" => Self::MessengerWebInit,
             _ => return None,
         })
     }
@@ -811,6 +958,95 @@ impl Found {
         }))
     }
 
+    /// `None` when the page has no `MessengerWebInitData`. When it does, each
+    /// field may be absent but must be well-formed if present.
+    fn messenger_web_init(
+        &self,
+        account_id: u64,
+    ) -> Result<Option<MessengerWebInit>, BootstrapError> {
+        use BootstrapField as F;
+
+        let module = Module::MessengerWebInit;
+        if self.definitions[module as usize].is_empty() {
+            return Ok(None);
+        }
+        // `appId` and `userId` are numbers on Facebook and strings elsewhere.
+        let number_or_text = |value: &Value| match value {
+            Value::String(text) => Some(text.clone()),
+            Value::Number(number) => number.as_u64().map(|number| number.to_string()),
+            _ => None,
+        };
+        let decimal = |max: usize| move |text: &String| is_decimal(text, max);
+        let app_id = self
+            .agreed(module, "appId", F::E2eeAppId, number_or_text)?
+            .map(|text| decimal(MAX_NUMERIC_ID_BYTES)(&text).then_some(text))
+            .map(|text| text.ok_or(BootstrapError::MalformedField(F::E2eeAppId)))
+            .transpose()?;
+        let user_id = match self.agreed(module, "userId", F::E2eeUserId, number_or_text)? {
+            None => None,
+            Some(text) => {
+                let id =
+                    parse_account_id(&text).ok_or(BootstrapError::MalformedField(F::E2eeUserId))?;
+                if id != account_id {
+                    return Err(BootstrapError::AccountMismatch);
+                }
+                Some(id)
+            }
+        };
+        let opaque = |key, field| -> Result<Option<Zeroizing<String>>, BootstrapError> {
+            Ok(self
+                .checked_text(module, key, field, |text| {
+                    text.len() <= MAX_TOKEN_BYTES && !text.chars().any(char::is_control)
+                })?
+                .map(Zeroizing::new))
+        };
+        Ok(Some(MessengerWebInit {
+            app_id,
+            crypto_auth_token: self.crypto_auth_token()?,
+            user_id,
+            session_id: opaque("sessionId", F::E2eeSessionId)?,
+            logout_token: opaque("logoutToken", F::E2eeLogoutToken)?,
+            account_key: opaque("accountKey", F::E2eeAccountKey)?,
+            account_key_v2: opaque("accountKeyV2", F::E2eeAccountKeyV2)?,
+        }))
+    }
+
+    /// `cryptoAuthToken: {encrypted_serialized_cat, expiration_time_in_seconds}`.
+    /// An expiry without a token is malformed; a token may lack an expiry.
+    fn crypto_auth_token(&self) -> Result<Option<CryptoAuthToken>, BootstrapError> {
+        use BootstrapField::{
+            CryptoAuthToken as Object, CryptoAuthTokenExpiry, CryptoAuthTokenValue,
+        };
+
+        let Some(fields) = self.agreed(
+            Module::MessengerWebInit,
+            "cryptoAuthToken",
+            Object,
+            Value::as_object,
+        )?
+        else {
+            return Ok(None);
+        };
+        let token = match fields.get("encrypted_serialized_cat") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) if text.is_empty() => None,
+            Some(Value::String(text)) if is_visible_ascii(text, MAX_CAT_BYTES) => Some(text),
+            Some(_) => return Err(BootstrapError::MalformedField(CryptoAuthTokenValue)),
+        };
+        let expires_at = match fields.get("expiration_time_in_seconds") {
+            None | Some(Value::Null) => None,
+            Some(value) => match value.as_i64() {
+                Some(seconds) if seconds > 0 => Some(seconds),
+                _ => return Err(BootstrapError::MalformedField(CryptoAuthTokenExpiry)),
+            },
+        };
+        match (token, expires_at) {
+            (Some(token), expires_at) => Ok(Some(CryptoAuthToken::new(token.clone(), expires_at))),
+            (None, None) => Ok(None),
+            (None, Some(_)) => Err(BootstrapError::MalformedField(CryptoAuthTokenValue)),
+        }
+    }
+
     fn ajax_params(&self, account_id: u64) -> Result<Option<AjaxParams>, BootstrapError> {
         let mut agreed: Option<AjaxParams> = None;
         for script in &self.ajax {
@@ -899,6 +1135,7 @@ impl Found {
             e2ee: self.required_text(Module::SyncParams, "e2ee", F::SyncE2ee, sync)?,
         };
         let sprinkle = self.sprinkle()?;
+        let messenger_web = self.messenger_web_init(expected)?;
         let lightspeed_version = self.lightspeed_version()?;
         Ok(BootstrapPage {
             fb_dtsg,
@@ -908,6 +1145,7 @@ impl Found {
             mqtt_client_id,
             sync_params,
             sprinkle,
+            messenger_web,
             ajax,
             lightspeed_version,
             initial_lightspeed: std::mem::take(&mut self.lightspeed),

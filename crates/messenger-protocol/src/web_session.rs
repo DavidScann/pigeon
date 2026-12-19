@@ -13,7 +13,10 @@ pub use cookies::{CookieError, CookieSlot, RequiredCookie, WebSessionCookies};
 pub use graphql::{
     FormFields, GraphqlOperation, GraphqlRequest, common_form_fields, prepare_graphql_request,
 };
-pub use page::{BootstrapError, BootstrapField, BootstrapPage, parse_bootstrap_page};
+pub use page::{
+    BootstrapError, BootstrapField, BootstrapPage, CAT_REFRESH_WINDOW_SECS, CryptoAuthToken,
+    MessengerWebInit, parse_bootstrap_page,
+};
 pub use request::{BootstrapRequest, RequestBuildError, WebHost, prepare_bootstrap_request};
 pub use response::{
     BootstrapOutcome, BootstrapResponseMeta, CheckpointKind, LoggedOutReason, UnexpectedResponse,
