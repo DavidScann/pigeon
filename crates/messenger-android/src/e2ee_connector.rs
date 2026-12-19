@@ -15,9 +15,9 @@ use crate::{
 use messenger_core::sqlite::inbox::{InboxMessage, InboxStore};
 use messenger_e2ee::{
     client::{Client, ClientConfig, ClientError},
-    device::{DeviceState, RegistrationStatus, StateStore},
+    device::{DeviceState, RegistrationStatus},
     diagnostics::Phase as ClientPhase,
-    events::{ClientClose, ClientEvent, IncomingMessage},
+    events::{ClientClose, ClientEvent, DecryptFailed, IncomingMessage},
     failure::Action,
     http::ReqwestPost,
     registration::{CatRefresh, RegistrationError, RegistrationOptions, WebSession, refresh_cat, register},
@@ -33,7 +33,6 @@ use std::{
     sync::{
         Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -243,6 +242,67 @@ fn stopping(shared: &Shared) -> bool {
     shared.stop.load(Ordering::Acquire) || shared.e2ee.stop.load(Ordering::Acquire)
 }
 
+/// What one decrypted message becomes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Mapped {
+    Save(InboxMessage),
+    /// No usable thread key: the chat could not be tied to a conversation.
+    Unmapped,
+    /// Not stored: edits, revokes, reactions, media, empty or oversized text, unusable ids.
+    Other,
+}
+
+fn usable_id(id: &str) -> bool { !id.is_empty() && id.len() <= MAX_ID_BYTES && !id.chars().any(char::is_control) }
+
+/// Text with a thread key becomes an inbox message. The thread key is the chat JID's user part,
+/// which is the LightSpeed thread key of the same conversation. Anything else is only counted.
+pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
+    let Some(thread) = message.thread_key.as_deref().filter(|key| usable_id(key)) else { return Mapped::Unmapped };
+    let text = match &message.content {
+        Content::Text(_) | Content::ExtendedText(_) => message.content.plain_text(),
+        // Edits, revokes and reactions are counted until the inbox can apply them.
+        Content::Edit(_) | Content::Revoke(_) | Content::Reaction(_) | Content::Media(_) | Content::Unsupported(_) => None,
+    };
+    let Some(text) = text.filter(|text| !text.is_empty() && text.len() <= MAX_BODY_BYTES) else { return Mapped::Other };
+    let sender = message.sender.user.as_str();
+    if !usable_id(&message.message_id) || !usable_id(sender) { return Mapped::Other; }
+    let timestamp_ms = message.timestamp.map_or(now_ms, |seconds| seconds.saturating_mul(1000));
+    Mapped::Save(InboxMessage { id: message.message_id.clone(), thread_id: thread.to_owned(), sender_id: sender.to_owned(),
+        body: text.to_owned(), timestamp_ms })
+}
+
+/// Folds one client event into the status and collects messages to save. Open and close are the
+/// caller's business.
+pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, out: &mut Vec<InboxMessage>) {
+    match event {
+        ClientEvent::Message(message) => match map_message(&message, now_ms) {
+            Mapped::Save(saved) => out.push(saved),
+            Mapped::Unmapped => status.unmapped += 1,
+            Mapped::Other => status.other += 1,
+        },
+        ClientEvent::DecryptFailed(DecryptFailed { kind, .. }) => {
+            status.decrypt_failures += 1;
+            status.note_detail(&format!("decrypt failed: kind {}", kind.code()));
+        }
+        ClientEvent::PrekeyUploadFailed { code } => status.note_detail(&format!("prekey upload failed: {code:?}")),
+        ClientEvent::KeepAliveTimeout { error_count } => status.note_detail(&format!("keep-alive missed: {error_count}")),
+        ClientEvent::StorageFailed => status.note_detail("device state could not be stored"),
+        _ => {}
+    }
+}
+
+/// One message per id: a later copy replaces an earlier one, as in the web connector.
+pub(crate) fn dedupe(messages: Vec<InboxMessage>) -> Vec<InboxMessage> {
+    let mut seen = std::collections::HashSet::new();
+    let mut latest: Vec<InboxMessage> = messages.into_iter().rev().filter(|m| seen.insert(m.id.clone())).collect();
+    latest.reverse();
+    latest
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
 fn run(start: E2eeStart, shared: &Shared) {
     let E2eeStart { account, cookies, page, key, directory, inbox } = start;
     let Ok(account_id) = account.parse::<u64>() else { return fail(shared, "state_bad_input") };
@@ -318,7 +378,7 @@ fn wait_idle(shared: &Shared) {
 }
 
 fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStore, web: &mut WebSession,
-    http: &ReqwestPost, _account: &str, _inbox: &std::path::Path) {
+    http: &ReqwestPost, account: &str, inbox: &std::path::Path) {
     lock(&shared.status).e2ee.phase = E2eePhase::Connecting;
     let now = unix_now();
     let expired = web.cat().is_none_or(|cat| cat.is_expired(now));
@@ -343,23 +403,53 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
         }
     };
     drop(cat);
+    let mut inbox_store: Option<InboxStore> = None;
+    let mut sequence = 0u64;
     loop {
         if stopping(shared) { let _ = client.close(); lock(&shared.status).e2ee.phase = E2eePhase::Off; return; }
-        for event in client.pump(POLL) {
-            match event {
-                ClientEvent::Ready => lock(&shared.status).e2ee.phase = E2eePhase::Online,
-                ClientEvent::Closed { reason, action, code } => {
-                    let mut status = lock(&shared.status);
-                    if reason != ClientClose::SignedOut {
-                        status.e2ee.note_detail(&format!("closed: {action:?}, {:?} {:?}", code.kind, code.detail));
-                        return status.e2ee.fail(close_code(&action));
-                    }
-                    status.e2ee.registered = false;
-                    status.e2ee.phase = E2eePhase::Off;
-                    return;
+        let mut messages = Vec::new();
+        let mut closed = None;
+        {
+            let events = client.pump(POLL);
+            let mut status = lock(&shared.status);
+            for event in events {
+                match event {
+                    ClientEvent::Ready => status.e2ee.phase = E2eePhase::Online,
+                    ClientEvent::Closed { reason, action, code } => closed = Some((reason, action, code)),
+                    other => absorb(&mut status.e2ee, other, now_ms(), &mut messages),
                 }
+            }
+        }
+        // Save before looking at a close: messages that arrived with it are already acknowledged.
+        if !messages.is_empty() {
+            let saved = dedupe(messages);
+            if inbox_store.is_none() {
+                let _writer = web_connector::inbox_write_lock();
+                inbox_store = InboxStore::open(inbox, account).ok();
+            }
+            let result = match inbox_store.as_mut() {
+                Some(store) => web_connector::persist_labelled(store, account, &[], &saved, &mut sequence, "e2ee"),
+                None => Err(("open", "unavailable")),
+            };
+            let mut status = lock(&shared.status);
+            match result {
+                Ok(inserted) => status.e2ee.saved += inserted as u64,
+                Err((step, code)) => {
+                    status.e2ee.note_detail(&format!("storage: {step} {code}"));
+                    let _ = client.close();
+                    return status.e2ee.fail("storage");
+                }
+            }
+        }
+        if let Some((reason, action, code)) = closed {
+            let mut status = lock(&shared.status);
+            match reason {
+                ClientClose::SignedOut => { status.e2ee.registered = false; status.e2ee.phase = E2eePhase::Off; return; }
+                ClientClose::Storage => return status.e2ee.fail("state_io"),
                 _ => {}
             }
+            status.e2ee.note_detail(&format!("closed: {action:?}, {:?} {:?}", code.kind, code.detail));
+            return status.e2ee.fail(close_code(&action));
         }
         if client.diagnostics().phase() == ClientPhase::Closed { return; }
     }
@@ -469,5 +559,101 @@ mod tests {
         assert!(long.error_details.iter().all(|detail| detail.len() <= MAX_ERROR_DETAIL_BYTES));
         assert!(long.error_details[0].chars().all(|c| c == 'é'));
         assert_eq!(long.error_details[1].len(), MAX_ERROR_DETAIL_BYTES);
+    }
+    use messenger_e2ee::jid::Jid;
+    use messenger_protocol::e2ee_message::{Edit, ExtendedText, Reaction, Revoke};
+
+    fn incoming(thread_key: Option<&str>, content: Content) -> IncomingMessage {
+        IncomingMessage { chat: Jid::new("200", "msgr"), thread_key: thread_key.map(Into::into),
+            sender: Jid::messenger("100000000000002", 3), message_id: "3EB0SYNTHETIC".into(), timestamp: Some(1_700_000_000),
+            from_me: false, is_group: false, content }
+    }
+
+    fn text(value: &str) -> Content {
+        Content::Text(messenger_protocol::e2ee_message::common::MessageText { text: value.into(), ..Default::default() })
+    }
+
+    #[test]
+    fn text_with_a_thread_key_becomes_an_inbox_message() {
+        let mapped = map_message(&incoming(Some("200"), text("synthetic hello")), 5);
+        assert_eq!(mapped, Mapped::Save(InboxMessage { id: "3EB0SYNTHETIC".into(), thread_id: "200".into(),
+            sender_id: "100000000000002".into(), body: "synthetic hello".into(), timestamp_ms: 1_700_000_000_000 }));
+        // Link-preview text is text too; a message without a stanza time takes the receive time.
+        let mut link = incoming(Some("200"), Content::ExtendedText(ExtendedText {
+            text: messenger_protocol::e2ee_message::common::MessageText { text: "synthetic link".into(), ..Default::default() },
+            ..Default::default() }));
+        link.timestamp = None;
+        match map_message(&link, 1234) {
+            Mapped::Save(message) => assert_eq!((message.body.as_str(), message.timestamp_ms), ("synthetic link", 1234)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn everything_else_is_counted_and_not_stored() {
+        assert_eq!(map_message(&incoming(None, text("synthetic")), 0), Mapped::Unmapped);
+        assert_eq!(map_message(&incoming(Some(""), text("synthetic")), 0), Mapped::Unmapped);
+        assert_eq!(map_message(&incoming(Some("a\nb"), text("synthetic")), 0), Mapped::Unmapped);
+        // A missing thread key wins over non-text content.
+        assert_eq!(map_message(&incoming(None, Content::Edit(Edit::default())), 0), Mapped::Unmapped);
+        for content in [Content::Edit(Edit::default()), Content::Revoke(Revoke::default()),
+            Content::Reaction(Reaction::default()), Content::Unsupported("synthetic"), text(""),
+            text(&"x".repeat(MAX_BODY_BYTES + 1))] {
+            assert_eq!(map_message(&incoming(Some("200"), content), 0), Mapped::Other);
+        }
+        let mut no_id = incoming(Some("200"), text("synthetic"));
+        no_id.message_id.clear();
+        assert_eq!(map_message(&no_id, 0), Mapped::Other);
+        let mut no_sender = incoming(Some("200"), text("synthetic"));
+        no_sender.sender = Jid::server_only("msgr");
+        assert_eq!(map_message(&no_sender, 0), Mapped::Other);
+    }
+
+    #[test]
+    fn events_move_the_counters_and_nothing_else() {
+        let mut status = E2eeStatus::new();
+        let mut out = Vec::new();
+        let events = vec![
+            ClientEvent::Message(Box::new(incoming(Some("200"), text("synthetic one")))),
+            ClientEvent::Message(Box::new(incoming(None, text("synthetic two")))),
+            ClientEvent::Message(Box::new(incoming(Some("200"), Content::Reaction(Reaction::default())))),
+            ClientEvent::Message(Box::new(incoming(Some("200"), Content::Revoke(Revoke::default())))),
+            ClientEvent::DecryptFailed(DecryptFailed { kind: messenger_e2ee::events::DecryptFailureKind::NoSession,
+                message_id: Some("synthetic".into()), chat: None }),
+            ClientEvent::Ready, ClientEvent::KeepAliveRestored,
+        ];
+        for event in events { absorb(&mut status, event, 0, &mut out); }
+        assert_eq!(out.len(), 1);
+        assert_eq!((status.unmapped, status.other, status.decrypt_failures, status.saved), (1, 2, 1, 0));
+        assert_eq!(status.error_details, ["decrypt failed: kind 5"]);
+        let json = status.to_value().to_string();
+        assert!(!json.contains("synthetic"), "{json}");
+    }
+
+    #[test]
+    fn saved_messages_dedupe_and_both_writers_keep_their_checkpoints() {
+        let dir = scratch("persist");
+        let account = ACCOUNT.to_string();
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"), &account).unwrap();
+        let mut other = InboxStore::open_existing(&dir.join("inbox.sqlite"), &account).unwrap();
+        let message = |id: &str, body: &str| InboxMessage { id: id.into(), thread_id: "200".into(),
+            sender_id: "100000000000002".into(), body: body.into(), timestamp_ms: 1_700_000_000_000 };
+        let batch = dedupe(vec![message("a", "synthetic first"), message("b", "synthetic b"), message("a", "synthetic latest")]);
+        assert_eq!(batch.iter().map(|m| (m.id.as_str(), m.body.as_str())).collect::<Vec<_>>(),
+            [("b", "synthetic b"), ("a", "synthetic latest")]);
+        let (mut web_sequence, mut e2ee_sequence) = (0u64, 0u64);
+        // The web writer and the encrypted writer take turns on the same chain, in the same millisecond.
+        for round in 0..3 {
+            let web = message(&format!("web-{round}"), "synthetic plain");
+            assert_eq!(web_connector::persist(&mut store, &account, &[], &[web], &mut web_sequence), Ok(1));
+            let sealed = message(&format!("e2ee-{round}"), "synthetic sealed");
+            assert_eq!(web_connector::persist_labelled(&mut other, &account, &[], &[sealed], &mut e2ee_sequence, "e2ee"), Ok(1));
+        }
+        assert_eq!(web_connector::persist_labelled(&mut other, &account, &[], &batch, &mut e2ee_sequence, "e2ee"), Ok(2));
+        // The same message again is a duplicate, not a second row.
+        assert_eq!(web_connector::persist_labelled(&mut other, &account, &[], &batch, &mut e2ee_sequence, "e2ee"), Ok(0));
+        assert_eq!(store.message("a").unwrap().unwrap().body, "synthetic latest");
+        assert!(store.checkpoint().unwrap().unwrap().starts_with("e2ee:"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
