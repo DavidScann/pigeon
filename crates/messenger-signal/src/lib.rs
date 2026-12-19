@@ -19,6 +19,7 @@ pub mod kdf;
 pub mod keys;
 pub mod secret;
 pub mod sender_key;
+pub mod xeddsa;
 
 pub use error::{Result, SignalError};
 pub use keys::{IdentityKeyPair, KeyPair, PrivateKey, PublicKey};
