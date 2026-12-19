@@ -21,3 +21,5 @@ __pycache__/
 node_modules/
 /apps/android-native/build/
 /apps/android-native/.gradle/
+# Per-worker cargo target directories (CARGO_TARGET_DIR=$PWD/target-<name>).
+/target-*/
