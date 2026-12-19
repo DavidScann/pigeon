@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.File;
@@ -28,15 +29,21 @@ public final class WebSessionStatusActivity extends Activity {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private TextView status, detail;
+    private TextView status, detail, openInbox;
+    private LinearLayout statusRoot;
     private long handle;
     private String accountId;
     private boolean signInAttempted;
+    // The inbox replaces this screen's content but never ends the session this activity owns.
+    private NativeInboxView inboxView;
+    private String inboxPath, lastSignature = "";
 
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             if (handle == 0 || isDestroyed()) return;
-            render(NativeWebSession.statusNative(handle));
+            String snapshot = NativeWebSession.statusNative(handle);
+            render(snapshot);
+            publishIfChanged(snapshot);
             main.postDelayed(this, POLL_MS);
         }
     };
@@ -64,12 +71,16 @@ public final class WebSessionStatusActivity extends Activity {
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.END);
         actions.setPadding(0, pad, 0, 0);
+        openInbox = action("Open inbox", this::showInbox);
+        openInbox.setVisibility(View.GONE);
+        actions.addView(openInbox);
         actions.addView(action("Sign out", this::signOut));
         actions.addView(action("Close", this::finish));
         root.addView(title);
         root.addView(status);
         root.addView(detail);
         root.addView(actions);
+        statusRoot = root;
         setContentView(root);
         status.setText("Loading the saved session…");
         loadAndStart();
@@ -164,12 +175,66 @@ public final class WebSessionStatusActivity extends Activity {
         });
     }
 
+    /** Show the saved conversations. The session keeps syncing underneath while this is open. */
+    private void showInbox() {
+        if (inboxView != null || handle == 0 || accountId == null || isDestroyed()) return;
+        float density = getResources().getDisplayMetrics().density;
+        inboxPath = new File(getNoBackupFilesDir(), "web-inbox-" + accountId + ".sqlite").getAbsolutePath();
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.WHITE);
+        root.setFitsSystemWindows(true);
+        NativeInboxController controller = NativeInboxController.forReader(
+                inboxPath, accountId, new NativeWebInbox.Reader(), null);
+        controller.start();
+        setContentView(root);
+        inboxView = new NativeInboxView(this, root, controller, density, this::closeInbox);
+        lastSignature = "";
+    }
+
+    private void closeInbox() {
+        if (inboxView == null) return;
+        inboxView.dispose();
+        inboxView = null;
+        if (!isDestroyed()) setContentView(statusRoot);
+    }
+
+    @Override public void onBackPressed() {
+        if (inboxView != null) inboxView.back();
+        else super.onBackPressed();
+    }
+
+    // The sync writes without going through Java, so tell the open inbox when its counts moved.
+    private void publishIfChanged(String snapshot) {
+        if (inboxView == null || inboxPath == null) return;
+        String signature = signature(snapshot);
+        if (signature.equals(lastSignature)) return;
+        lastSignature = signature;
+        NativeInbox.Changes.publish(inboxPath, accountId);
+    }
+
+    static String signature(String snapshot) {
+        try {
+            JSONObject s = new JSONObject(snapshot);
+            return s.optLong("threads") + ":" + s.optLong("encrypted_threads") + ":" + s.optLong("messages");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        // A pause can span several syncs. Re-read once when the screen returns.
+        if (inboxView != null && inboxPath != null) NativeInbox.Changes.publish(inboxPath, accountId);
+    }
+
     private void stopSession() {
         main.removeCallbacks(poll);
         if (handle != 0) { NativeWebSession.stopNative(handle); handle = 0; }
     }
 
     @Override protected void onDestroy() {
+        if (inboxView != null) { inboxView.dispose(); inboxView = null; }
         stopSession();
         worker.shutdown();
         super.onDestroy();
@@ -209,6 +274,8 @@ public final class WebSessionStatusActivity extends Activity {
         if (details != null) for (int i = 0; i < details.length(); i++) text.append("\n• ").append(details.optString(i));
         text.append("\nEncrypted chats are not readable in this version.");
         detail.setText(text);
+        // Open the inbox only when the session is live. An already open inbox stays open.
+        openInbox.setVisibility(phase.equals("live") ? View.VISIBLE : View.GONE);
         if (phase.equals("failed") || phase.equals("disconnected") || phase.equals("stopped")) main.removeCallbacks(poll);
     }
 

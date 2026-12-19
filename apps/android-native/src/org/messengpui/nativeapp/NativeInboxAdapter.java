@@ -41,6 +41,7 @@ final class NativeInboxAdapter extends BaseAdapter {
     private Screen screen;
     private String anchor;
     private boolean quoted;
+    private boolean webThreads;
     private long generation;
 
     NativeInboxAdapter(Context context, float density, Consumer<NativeInbox.Message> open,
@@ -70,6 +71,9 @@ final class NativeInboxAdapter extends BaseAdapter {
     }
 
     List<Pending> pending() { return pending; }
+
+    /** Thread rows are web-session metadata: saved name, encryption state and last activity. */
+    void showWebThreads() { webThreads = true; }
 
     // Keep thread heads and search results newest first. History is read from top
     // to bottom. Reverse only the address calculation, never the immutable pages.
@@ -138,6 +142,26 @@ final class NativeInboxAdapter extends BaseAdapter {
         }
         Row row = recycled != null && recycled.getTag() instanceof Row
                 ? (Row) recycled.getTag() : new Row();
+        if (webThreads && screen == Screen.THREADS) {
+            String title = NativeWebInbox.title(message);
+            String when = message.timestampMs > 0 ? time.format(new Date(message.timestampMs)) : null;
+            String subtitle = NativeWebInbox.subtitle(message, when);
+            boolean unreadThread = message.unread > 0;
+            row.identity.setText(unreadThread ? "●  " + title : title);
+            row.identity.setTextColor(unreadThread ? Color.rgb(0, 78, 184) : Color.rgb(17, 17, 17));
+            row.body.setTypeface(unreadThread ? row.bold : row.normal);
+            row.body.setText(subtitle);
+            row.body.setTextColor(message.encrypted ? Color.rgb(166, 43, 57) : Color.rgb(71, 74, 79));
+            row.container.setContentDescription((message.encrypted ? "Encrypted conversation " : "Open conversation ")
+                    + title + ". " + subtitle);
+            long bound = generation;
+            row.container.setOnClickListener(view -> {
+                if (bound == generation) open.accept(message);
+            });
+            row.container.setOnLongClickListener(null);
+            row.container.setLongClickable(false);
+            return row.container;
+        }
         boolean result = screen == Screen.SEARCH;
         NativeInbox.Preview local = screen == Screen.THREADS ? message.preview : null;
         boolean showLocal = local != null && (local.draft || local.pendingCount > 0);

@@ -28,6 +28,9 @@ final class NativeInboxController implements AutoCloseable {
     enum Screen { THREADS, SEARCH, HISTORY }
 
     interface Reader {
+        /** True when this source offers no composition, reactions or read markers at all. */
+        default boolean readOnly() { return false; }
+
         // A read-only data source need not offer a writable composition store.
         default NativeInboxCompose.Store compose(String path, String account, String threadId,
                 Executor mainExecutor) { return null; }
@@ -361,6 +364,14 @@ final class NativeInboxController implements AutoCloseable {
         this(path, account, new NativeReader(), newWorker(), mainLooperExecutor(),
                 DEFAULT_PAGE_SIZE, listener, true);
     }
+
+    /** Controller over a custom reader, with its own worker (released by {@link #close}). */
+    static NativeInboxController forReader(String path, String account, Reader reader, Listener listener) {
+        return new NativeInboxController(path, account, reader, newWorker(), mainLooperExecutor(),
+                DEFAULT_PAGE_SIZE, listener, true);
+    }
+
+    boolean readOnly() { return reader.readOnly(); }
 
     NativeInboxController(String path, String account, Reader reader, Executor worker,
             Executor mainExecutor, int pageSize, Listener listener) {
