@@ -2,6 +2,7 @@
 //!
 //! Everything here builds or parses data. Nothing sends a request.
 
+pub mod cat;
 pub mod cookies;
 pub mod graphql;
 mod json;
@@ -9,6 +10,10 @@ pub mod page;
 pub mod request;
 pub mod response;
 
+pub use cat::{
+    CatRefreshError, MAW_CAT_QUERY_DOC_ID, MAW_CAT_QUERY_NAME, parse_cat_refresh_response,
+    prepare_cat_refresh_request,
+};
 pub use cookies::{CookieError, CookieSlot, RequiredCookie, WebSessionCookies};
 pub use graphql::{
     FormFields, GraphqlOperation, GraphqlRequest, common_form_fields, prepare_graphql_request,

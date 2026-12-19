@@ -172,6 +172,19 @@ pub fn prepare_graphql_request(
     request_counter: u32,
     operation: &GraphqlOperation<'_>,
 ) -> Result<GraphqlRequest, RequestBuildError> {
+    prepare_graphql_request_with(host, cookies, page, request_counter, operation, &[])
+}
+
+/// [`prepare_graphql_request`] plus per-operation form fields the persisted
+/// document wants, such as `__jssesw`.
+pub(crate) fn prepare_graphql_request_with(
+    host: WebHost,
+    cookies: &WebSessionCookies,
+    page: &BootstrapPage,
+    request_counter: u32,
+    operation: &GraphqlOperation<'_>,
+    extra_fields: &[(&'static str, &str)],
+) -> Result<GraphqlRequest, RequestBuildError> {
     if page.current_user().user_id() != cookies.account_id() {
         return Err(RequestBuildError::AccountMismatch);
     }
@@ -205,6 +218,9 @@ pub fn prepare_graphql_request(
     fields.push("fb_api_req_friendly_name", operation.friendly_name);
     fields.push("server_timestamps", "true");
     fields.push("variables", operation.variables_json);
+    for &(name, value) in extra_fields {
+        fields.push(name, value);
+    }
     let body = fields.sorted().encode()?;
 
     let mut headers = browser_headers(FetchKind::SameOriginApi, cookies, Some(page.lsd()))?;

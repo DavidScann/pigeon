@@ -43,7 +43,7 @@ const MAX_NAME_BYTES: usize = 1024;
 const MAX_SYNC_PARAM_BYTES: usize = 16 * 1024;
 const MAX_URL_BYTES: usize = 2048;
 const MAX_LABEL_BYTES: usize = 64;
-const MAX_CAT_BYTES: usize = 4096;
+pub(super) const MAX_CAT_BYTES: usize = 4096;
 
 /// The logged-out page renders the current user as `"0"`.
 const LOGGED_OUT_MARKER: &[u8] = br#""USER_ID":"0""#;
@@ -1181,7 +1181,7 @@ fn parse_ajax_url(url: &str, account_id: u64) -> Result<AjaxParams, BootstrapErr
     Ok(AjaxParams { jazoest, comet_req })
 }
 
-fn is_visible_ascii(text: &str, max: usize) -> bool {
+pub(super) fn is_visible_ascii(text: &str, max: usize) -> bool {
     !text.is_empty() && text.len() <= max && text.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
