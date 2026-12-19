@@ -3312,6 +3312,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "messenger-e2ee"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "curve25519-dalek",
+ "flate2",
+ "hkdf",
+ "rand 0.8.8",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "messenger-gpui"
 version = "0.1.0"
 dependencies = [

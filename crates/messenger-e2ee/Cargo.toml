@@ -1,0 +1,21 @@
+[package]
+name = "messenger-e2ee"
+version.workspace = true
+edition.workspace = true
+# AGPL for the crate; `src/tokens.rs` is MPL-2.0 (token tables from whatsmeow).
+license = "AGPL-3.0-or-later AND MPL-2.0"
+rust-version = "1.89"
+description = "Sans-I/O transport for Messenger's end-to-end encrypted chat socket: Noise XX, frames, binary nodes, client payload."
+
+[features]
+# Exposes an insecure certificate-verifier test double for downstream tests.
+test-support = []
+
+[dependencies]
+curve25519-dalek = { version = "=5.0.0", default-features = false, features = ["alloc", "precomputed-tables", "zeroize"] }
+sha2 = "=0.11.3"
+hkdf = "=0.13.0"
+aes-gcm = "=0.10.3"
+flate2 = { version = "=1.1.9", default-features = false, features = ["rust_backend"] }
+rand = "=0.8.8"
+zeroize = "=1.9.2"

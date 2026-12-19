@@ -1,0 +1,19 @@
+//! Sans-I/O transport for Messenger's end-to-end encrypted chat socket.
+//!
+//! Nothing in this crate opens a socket, spawns a thread or reads a clock.
+//! A websocket driver hands in whole binary messages and clock readings,
+//! sends whatever the machine queues, and reacts to its events, in the same
+//! way as the gateway machine in `messenger-protocol`.
+//!
+//! The pieces, bottom up:
+//!
+//! - `noise`: the `Noise_XX_25519_AESGCM_SHA256` handshake and the
+//!   post-handshake transport cipher.
+//! - `frame`: the 3-byte length-prefixed frame layer and the connection
+//!   header sent in front of the first frame.
+//! - `node` and `tokens`: the binary-node codec.
+//! - `payload`: the client payload sent during the handshake.
+//! - `connection`: the state machine that ties them together.
+//!
+//! Licence: the crate is MIT, except `tokens.rs`, which holds string tables
+//! taken from whatsmeow and stays MPL-2.0.
