@@ -523,6 +523,19 @@ impl BootstrapPage {
         self.messenger_web.as_ref()
     }
 
+    /// Installs a refreshed CAT (see [`super::parse_cat_refresh_response`]) so
+    /// later registration requests carry it. Returns `false`, changing
+    /// nothing, when the page has no `MessengerWebInitData` to hold it.
+    pub fn replace_crypto_auth_token(&mut self, token: CryptoAuthToken) -> bool {
+        match self.messenger_web.as_mut() {
+            Some(init) => {
+                init.crypto_auth_token = Some(token);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The page's own `jazoest` value from `__eqmc`. Not computed locally.
     pub fn jazoest(&self) -> Option<&str> {
         self.ajax.as_ref()?.jazoest.as_deref()

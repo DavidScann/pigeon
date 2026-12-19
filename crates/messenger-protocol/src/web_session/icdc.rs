@@ -659,6 +659,36 @@ mod tests {
     }
 
     #[test]
+    fn a_refreshed_cat_replaces_the_pages_token_in_later_requests() {
+        let mut page = page();
+        let fresh = crate::web_session::parse_cat_refresh_response(
+            br#"{"data":{"secure_message_over_wa_cat_query":
+                {"encrypted_serialized_cat":"refreshed-cat","expiration_time_in_seconds":1800090000}}}"#,
+        )
+        .unwrap();
+        assert!(page.replace_crypto_auth_token(fresh));
+        let request = prepare_icdc_fetch_request(
+            WebHost::Facebook,
+            &cookies(),
+            &page,
+            DEVICE,
+            EXPIRY + 5,
+            IcdcCookies::Omit,
+        )
+        .unwrap();
+        let body = std::str::from_utf8(request.body()).unwrap();
+        assert!(body.contains("fb_cat=refreshed-cat"), "{body}");
+        // A page without the module cannot hold a token.
+        let mut bare = page_with(None);
+        let again = crate::web_session::parse_cat_refresh_response(
+            br#"{"data":{"secure_message_over_wa_cat_query":
+                {"encrypted_serialized_cat":"x","expiration_time_in_seconds":1800090000}}}"#,
+        )
+        .unwrap();
+        assert!(!bare.replace_crypto_auth_token(again));
+    }
+
+    #[test]
     fn fetch_request_carries_the_session_in_its_form() {
         let request = prepare_icdc_fetch_request(
             WebHost::Facebook,
