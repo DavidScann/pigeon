@@ -27,10 +27,10 @@ use crate::{
         sync::{DatabaseSync, INITIAL_DATABASES, SyncParams},
         task::{MarkThreadRead, SendTextMessage, TaskBatch},
     },
-    lightspeed::{self, Record, TaskSignal, ThreadEncryption},
+    lightspeed::{self, Record, SyncTransactionStart, TaskSignal, ThreadEncryption},
     web_session::{
         BootstrapError, CheckpointKind, UnexpectedResponse, WebHost, WebSessionCookies,
-        request::BROWSER_USER_AGENT,
+        page::InitialLightspeedPayload, request::BROWSER_USER_AGENT,
     },
 };
 
@@ -207,7 +207,57 @@ pub struct Connector {
     requests: RequestIdAllocator,
     tasks: TaskIdAllocator,
     time_ids: TimeIdGenerator,
+    /// What the page's prefetched sync already delivered.
+    page: PageSync,
     live: Option<Live>,
+}
+
+/// The messages page prefetches the first block of the sync databases. Its
+/// sync starts carry the cursors the socket resumes from; its other records
+/// are the first inbox page.
+#[derive(Default)]
+struct PageSync {
+    cursors: BTreeMap<i64, SyncTransactionStart>,
+    records: Vec<Record>,
+    errors: Vec<ConnectorEvent>,
+}
+
+impl PageSync {
+    fn decode(payloads: &[InitialLightspeedPayload]) -> Self {
+        let mut page = Self::default();
+        for payload in payloads {
+            // Dependencies are `{"name": …, "value": …}` items; the decoder needs the names.
+            let declared: Vec<&str> = payload
+                .dependencies()
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.get("name")?.as_str())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let decoded = lightspeed::decode_payload(payload.payload_json(), &declared)
+                .map_err(|error| error_event("page payload", &error))
+                .and_then(|decoded| {
+                    lightspeed::records(&decoded).map_err(|error| error_event("page record", &error))
+                });
+            match decoded {
+                Ok(records) => {
+                    for record in records {
+                        match record {
+                            Record::SyncStart(start) => {
+                                page.cursors.insert(start.database_id, start);
+                            }
+                            other => page.records.push(other),
+                        }
+                    }
+                }
+                Err(event) => page.errors.push(event),
+            }
+        }
+        page
+    }
 }
 
 impl fmt::Debug for Connector {
@@ -241,6 +291,7 @@ impl Connector {
             requests: RequestIdAllocator::new(),
             tasks: TaskIdAllocator::new(),
             time_ids: TimeIdGenerator::new(),
+            page: PageSync::decode(page.initial_lightspeed()),
             live: None,
         }
     }
@@ -294,9 +345,28 @@ impl Connector {
         let live = self.live.as_mut().ok_or(ConnectorError::NotConnected)?;
         let now = Instant::now();
         for database in INITIAL_DATABASES {
-            let Some(sync) = DatabaseSync::initial(database) else {
+            let Some(mut sync) = DatabaseSync::initial(database) else {
                 continue;
             };
+            if let Some(start) = self.page.cursors.get(&database) {
+                let channel = start
+                    .sync_channel
+                    .or_else(|| sync.sync_channel.map(|channel| channel.code()))
+                    .unwrap_or(0);
+                sync.advance(
+                    start.current_cursor.as_deref().unwrap_or(""),
+                    start.next_cursor.as_deref().unwrap_or(""),
+                    start.send_sync_params,
+                    channel,
+                );
+            }
+            // Resuming without a cursor makes the gateway end the stream at once.
+            if !sync.send_sync_params && sync.last_applied_cursor.is_none() {
+                self.page.errors.push(ConnectorEvent::Error {
+                    detail: format!("database {database} has no starting cursor from the page"),
+                });
+                continue;
+            }
             let query = sync.query(&self.sync_params, epoch, version)?;
             let envelope = encode_request(
                 &self.gateway_app_id,
@@ -351,6 +421,11 @@ impl Connector {
             return out;
         };
         let started = Instant::now();
+        out.append(&mut self.page.errors);
+        let page_records = std::mem::take(&mut self.page.records);
+        if !page_records.is_empty() {
+            self.handle_records(&mut live, page_records, now, &mut out);
+        }
         live.machine.handle_timeout(now);
         flush(&mut live);
         let mut wait = budget;

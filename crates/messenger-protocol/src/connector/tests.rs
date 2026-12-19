@@ -41,7 +41,36 @@ fn define(name: &str, config: Value) -> Value {
     json!([name, [], config, 1])
 }
 
+/// Meta's page prefetches the first sync block; its sync starts hold the
+/// cursors that databases 1 and 95 resume from.
+fn page_sync_starts() -> Vec<Value> {
+    let start = |database: i64, current: &str, next: &str, channel: i64| {
+        call(
+            "executeFirstBlockForSyncTransaction",
+            vec![
+                int(database),
+                int(42),
+                json!(current),
+                json!(next),
+                int(0),
+                json!(false),
+                int(0),
+                json!(false),
+                int(channel),
+            ],
+        )
+    };
+    vec![
+        start(1, "page-cursor-1a", "page-cursor-1b", 1),
+        start(95, "page-cursor-95a", "page-cursor-95b", 2),
+    ]
+}
+
 fn page_html(account: &str) -> Vec<u8> {
+    page_html_with_calls(account, page_sync_starts())
+}
+
+fn page_html_with_calls(account: &str, calls: Vec<Value>) -> Vec<u8> {
     let defines = vec![
         define("DTSGInitialData", json!({"token": "synthetic-dtsg"})),
         define("LSD", json!({"token": "synthetic-lsd"})),
@@ -71,12 +100,18 @@ fn page_html(account: &str) -> Vec<u8> {
         ),
     ];
     let preloader = "adp_LSPlatformGraphQLLightspeedRequestQueryRelayPreloader_synthetic1";
-    let ls_payload = r#"{"name":null,"step":[1,[5,"executeFirstBlockForSyncTransaction"]]}"#;
+    let dependencies: Vec<Value> = names(&calls)
+        .into_iter()
+        .map(|name| json!({"name": name, "value": {"__dr": "X"}}))
+        .collect();
+    let mut step = vec![json!(1)];
+    step.extend(calls);
+    let ls_payload = json!({"name": null, "step": step}).to_string();
     let prefetched = json!(["RelayPrefetchedStreamCache", "next", [], [preloader, {"__bbox": {
         "complete": true,
         "result": {"data": {"viewer": {"lightspeed_web_request": {
             "payload": ls_payload,
-            "dependencies": [{"name": "executeFirstBlockForSyncTransaction", "value": {"__dr": "X"}}],
+            "dependencies": dependencies,
             "experiments": null,
             "target": "synthetic-target",
         }}}, "extensions": {"is_final": true}},
@@ -306,7 +341,11 @@ struct Harness {
 }
 
 fn harness() -> Harness {
-    let bootstrap = fetch(vec![response(200, MESSAGES_URL, &[], page_html(ACCOUNT))]).unwrap();
+    harness_with_page(page_html(ACCOUNT))
+}
+
+fn harness_with_page(page: Vec<u8>) -> Harness {
+    let bootstrap = fetch(vec![response(200, MESSAGES_URL, &[], page)]).unwrap();
     let mut connector = Connector::new(&cookies(), &bootstrap);
     let base = Instant::now();
     let wire = FakeTransport::default();
@@ -515,6 +554,63 @@ fn initial_sync_opens_a_persistent_stream_per_database() {
         .collect();
     assert_eq!(ids, [1, 2, 3]);
     assert_eq!(requests[0]["app_id"], "1000000000000098");
+    // Databases 1 and 95 resume from the cursors the page prefetched.
+    let cursors: Vec<Value> = requests
+        .iter()
+        .map(|r| {
+            let inner: Value = serde_json::from_str(r["payload"].as_str().unwrap()).unwrap();
+            inner["last_applied_cursor"].clone()
+        })
+        .collect();
+    assert_eq!(cursors[0], "page-cursor-1b");
+    assert_eq!(cursors[2], "page-cursor-95b");
+}
+
+#[test]
+fn page_records_arrive_on_the_first_poll_without_sync_starts() {
+    let mut calls = page_sync_starts();
+    calls.push(thread_call(THREAD, 2, "Synthetic group"));
+    let mut h = harness_with_page(page_html_with_calls(ACCOUNT, calls));
+    h.connector.request_initial_sync().unwrap();
+    h.wire.take_sent();
+    let events = h.poll(1);
+    let records: Vec<&Record> = events
+        .iter()
+        .flat_map(|event| match event {
+            ConnectorEvent::Records { records, .. } => records.iter().collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(records.len(), 1);
+    assert!(matches!(records[0], Record::Thread(thread) if thread.thread_key == THREAD));
+    assert!(h.poll(2).is_empty(), "page records are delivered once");
+}
+
+#[test]
+fn a_database_without_a_page_cursor_is_not_opened() {
+    let mut h = harness_with_page(page_html_with_calls(ACCOUNT, vec![thread_call(THREAD, 2, "Synthetic group")]));
+    h.connector.request_initial_sync().unwrap();
+    let frames = h.wire.take_sent();
+    let establishes = frames
+        .iter()
+        .filter(|f| matches!(f, Frame::EstablishStream { .. }))
+        .count();
+    assert_eq!(establishes, 1, "only database 2 starts from sync params");
+    let details: Vec<String> = h
+        .poll(1)
+        .into_iter()
+        .filter_map(|event| match event {
+            ConnectorEvent::Error { detail } => Some(detail),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        details,
+        [
+            "database 1 has no starting cursor from the page",
+            "database 95 has no starting cursor from the page"
+        ]
+    );
 }
 
 #[test]
