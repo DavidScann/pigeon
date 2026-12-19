@@ -1,0 +1,25 @@
+//! Clean-room Signal one-to-one session layer (phase 1: no networking).
+//!
+//! This crate implements the pieces of the Signal protocol that Messenger's
+//! end-to-end encrypted chats use between two devices:
+//!
+//! * [`keys`]: X25519 key pairs, DH, and the 33-byte `0x05`-prefixed public key form.
+//! * [`xeddsa`]: XEdDSA signatures made with X25519 identity keys.
+//! * [`x3dh`]: prekey bundles and the initiator/responder key agreement.
+//! * [`ratchet`]: the Double Ratchet (Signal variant) state machine.
+//! * [`wire`] and [`protobuf`]: `SignalMessage` / `PreKeySignalMessage` encodings.
+//! * [`store`] and [`session`]: storage traits, an in-memory store, and the
+//!   high-level encrypt/decrypt entry points.
+//!
+//! Everything is derived from Signal's public specifications and the RFCs; see
+//! `CLEAN-ROOM.md` for the list of sources. Sender keys (groups) are a stub.
+
+pub mod error;
+pub mod kdf;
+pub mod keys;
+pub mod secret;
+pub mod sender_key;
+
+pub use error::{Result, SignalError};
+pub use keys::{IdentityKeyPair, KeyPair, PrivateKey, PublicKey};
+pub use secret::Secret;

@@ -1,0 +1,20 @@
+[package]
+name = "messenger-signal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.89"
+description = "Clean-room Signal one-to-one session layer (X3DH + Double Ratchet) for Messenger E2EE"
+
+[dependencies]
+curve25519-dalek = { version = "=5.0.0", features = ["zeroize"] }
+sha2 = "=0.11.3"
+hmac = "=0.13.0"
+hkdf = "=0.13.0"
+aes = "0.9"
+cbc = { version = "=0.2.1", features = ["alloc"] }
+rand = "=0.8.8"
+zeroize = { version = "=1.9.2", features = ["derive"] }
+subtle = "2.6"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

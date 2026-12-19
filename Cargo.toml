@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/messenger-core", "crates/messenger-gpui", "crates/messenger-android", "crates/messenger-protocol"]
+members = ["crates/messenger-core", "crates/messenger-gpui", "crates/messenger-android", "crates/messenger-protocol", "crates/messenger-signal"]
 resolver = "2"
 
 [workspace.package]
