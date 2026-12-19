@@ -28,6 +28,7 @@ pub mod events;
 pub mod failure;
 pub mod frame;
 pub mod handshake;
+pub mod http;
 pub mod jid;
 pub mod node;
 pub mod noise;
