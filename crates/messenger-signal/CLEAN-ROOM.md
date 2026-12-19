@@ -24,7 +24,8 @@ whenever a new source is used.
 | RFC 8032 (Ed25519) | Edwards encoding and the verification equation XEdDSA reuses |
 | Protocol Buffers encoding guide (protobuf.dev/programming-guides/encoding/) | Varint and length-delimited field encoding |
 | Docs of the `curve25519-dalek`, `sha2`, `hmac`, `hkdf`, `cbc`, `aes`, `zeroize`, `subtle` crates | API usage |
-| `orchestration/2026-12-20-e2ee-research/notes.md` (sections 3.2, 4.4, 4.5, 8) | Messenger wire facts: version byte `0x33`, HKDF labels, 8-byte MAC, 33-byte identity keys |
+| WhatsApp Security Whitepaper (public), sender-keys section | Concept only: per-group sender chain, signing key, hash-ratchet message keys, distribution over pairwise sessions. The document was not re-opened while writing the code; nothing was copied |
+| `orchestration/2026-12-20-e2ee-research/notes.md` (sections 3.2, 3.4, 4.4, 4.5, 8) | Messenger wire facts: version byte `0x33`, HKDF labels, 8-byte MAC, 33-byte identity keys |
 
 ## Recalled interoperability facts (not read from code)
 
@@ -35,3 +36,6 @@ section "Interop verification"):
 - protobuf field numbers of `SignalMessage` and `PreKeySignalMessage`
 - MAC input including the version byte
 - the XEdDSA signature on a signed prekey covering the 33-byte serialised key
+- sender keys: HKDF label `WhisperGroup` and the 16/32 IV/key split, protobuf field numbers of
+  `SenderKeyDistributionMessage` and `SenderKeyMessage`, signature over `version ‖ protobuf`,
+  33-byte signing key in the distribution message (seeds `0x01`/`0x02` and the 64-byte signature are from the notes)
