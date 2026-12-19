@@ -83,6 +83,9 @@ pub struct ThreadMeta {
     pub encrypted: bool,
     pub last_activity_ms: u64,
     pub unread_count: Option<u32>,
+    /// Whether any message of this thread is stored. Only the reader that lists threads with their
+    /// messages sets it; it is never written, and writers should leave it `false`.
+    pub has_messages: bool,
 }
 
 /// Newest activity first, with ties broken by descending ID. Cursors are valid
@@ -339,6 +342,8 @@ impl InboxStore {
                 },
                 Some(old) => ThreadMeta { name: old.name.clone().or_else(|| update.name.clone()), ..old },
             };
+            // Derived on read; a writer's value is ignored.
+            let merged = ThreadMeta { has_messages: false, ..merged };
             if stored.as_ref() == Some(&merged) { continue; }
             tx.execute(
                 "INSERT INTO inbox_threads(thread_id,name,kind,encrypted,last_activity_ms,unread_count,updated_at_revision) VALUES(?1,?2,?3,?4,?5,?6,?7)
@@ -394,23 +399,24 @@ impl InboxStore {
         let has_threads = threads_schema(tx)?.is_some();
         if has_threads || with_messages {
             let sql = match (has_threads, with_messages) {
-                (true, false) => "SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count FROM inbox_threads
+                (true, false) => "SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count,0 FROM inbox_threads
                  WHERE ?1 IS NULL OR (last_activity_ms,thread_id)<(?1,?2)
                  ORDER BY last_activity_ms DESC,thread_id DESC LIMIT ?3",
                 (true, true) => "WITH heads AS (
-                   SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count FROM inbox_threads
+                   SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count,
+                          EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=inbox_threads.thread_id) AS has_messages FROM inbox_threads
                    UNION ALL
-                   SELECT DISTINCT thread_id,NULL,0,0,0,NULL FROM inbox_messages
+                   SELECT DISTINCT thread_id,NULL,0,0,0,NULL,1 FROM inbox_messages
                     WHERE thread_id NOT IN (SELECT thread_id FROM inbox_threads)
                  ), merged AS (
-                   SELECT thread_id,name,kind,encrypted,unread_count,
+                   SELECT thread_id,name,kind,encrypted,unread_count,has_messages,
                           max(last_activity_ms,coalesce((SELECT max(timestamp_ms) FROM inbox_messages m WHERE m.thread_id=heads.thread_id),0)) AS activity
                      FROM heads
                  )
-                 SELECT thread_id,name,kind,encrypted,activity,unread_count FROM merged
+                 SELECT thread_id,name,kind,encrypted,activity,unread_count,has_messages FROM merged
                  WHERE ?1 IS NULL OR (activity,thread_id)<(?1,?2)
                  ORDER BY activity DESC,thread_id DESC LIMIT ?3",
-                _ => "SELECT thread_id,NULL,0,0,max(timestamp_ms) AS activity,NULL FROM inbox_messages
+                _ => "SELECT thread_id,NULL,0,0,max(timestamp_ms) AS activity,NULL,1 FROM inbox_messages
                  GROUP BY thread_id
                  HAVING ?1 IS NULL OR (activity,thread_id)<(?1,?2)
                  ORDER BY activity DESC,thread_id DESC LIMIT ?3",
@@ -771,6 +777,8 @@ fn thread_from_row(row: &rusqlite::Row<'_>) -> Result<ThreadMeta, StorageError> 
         thread_id: row.get(0)?, name: row.get(1)?, kind: row.get(2)?, encrypted: row.get(3)?,
         last_activity_ms: u64::try_from(row.get::<_, i64>(4)?).map_err(|_| bad())?,
         unread_count: row.get::<_, Option<i64>>(5)?.map(u32::try_from).transpose().map_err(|_| bad())?,
+        // Queries that do not ask for it return six columns.
+        has_messages: if row.as_ref().column_count() > 6 { row.get::<_, i64>(6)? != 0 } else { false },
     };
     validate_thread(&meta).map_err(|_| bad())?;
     Ok(meta)

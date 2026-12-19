@@ -167,6 +167,7 @@ pub(crate) fn map_records(records: &[Record]) -> (Vec<ThreadMeta>, Vec<InboxMess
                 encrypted: thread.thread_type.is_some_and(|kind| kind.is_end_to_end_encrypted()),
                 last_activity_ms: thread.last_activity_ms.unwrap_or(0).max(0) as u64,
                 unread_count: thread.unread_count.map(|count| count.clamp(0, i64::from(u32::MAX)) as u32),
+                has_messages: false,
             }),
             Record::Message(message) => {
                 let Some(text) = message.text.as_deref().filter(|text| !text.is_empty()) else { continue };

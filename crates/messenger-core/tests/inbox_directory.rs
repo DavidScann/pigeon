@@ -78,6 +78,7 @@ fn thread(id: &str, name: Option<&str>, kind: i64, encrypted: bool, activity: u6
         encrypted,
         last_activity_ms: activity,
         unread_count: None,
+        has_messages: false,
     }
 }
 fn titles(db: &Database) -> Vec<(String, Option<String>)> {

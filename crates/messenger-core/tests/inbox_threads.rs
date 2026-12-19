@@ -56,6 +56,7 @@ fn meta(id: &str, name: Option<&str>, activity: u64) -> ThreadMeta {
         encrypted: true,
         last_activity_ms: activity,
         unread_count: Some(2),
+        has_messages: false,
     }
 }
 fn tables(path: &std::path::Path) -> i64 {
@@ -464,4 +465,28 @@ fn reader_lists_message_threads_of_a_store_without_thread_metadata() {
     assert_eq!(page.threads[0].thread_id, "t1");
     assert_eq!(page.threads[0].last_activity_ms, 5);
     assert!(page.threads[0].name.is_none());
+}
+
+#[test]
+fn reader_reports_which_threads_have_saved_messages() {
+    use messenger_core::sqlite::inbox::{InboxBatch, InboxMessage, InboxReader};
+    let db = Database::new();
+    let mut store = db.open();
+    // Two encrypted rows; only t1 gets a message. A third thread exists only through its message.
+    store.upsert_threads("account-a", &[meta("t1", Some("Sealed with text"), 10), meta("t2", Some("Sealed empty"), 20)]).unwrap();
+    let message = |id: &str, thread: &str| InboxMessage { id: id.into(), thread_id: thread.into(), sender_id: "s".into(),
+        body: "synthetic".into(), timestamp_ms: 5 };
+    store.apply_batch(&InboxBatch { account: "account-a".into(), expected_checkpoint: None, next_checkpoint: "c1".into(),
+        messages: vec![message("m1", "t1"), message("m2", "t3")] }).unwrap();
+    let mut reader = InboxReader::default();
+    let page = reader.thread_metas_page(&db.path(), "account-a", None, 10).unwrap();
+    let flags: std::collections::BTreeMap<_, _> =
+        page.threads.iter().map(|t| (t.thread_id.as_str(), (t.encrypted, t.has_messages))).collect();
+    assert_eq!(flags["t1"], (true, true));
+    assert_eq!(flags["t2"], (true, false));
+    assert_eq!(flags["t3"], (false, true));
+    // The flag is derived on read and never written: upserting it changes nothing stored.
+    let mut flagged = meta("t2", Some("Sealed empty"), 20);
+    flagged.has_messages = true;
+    assert_eq!(store.upsert_threads("account-a", &[flagged]).unwrap(), 0);
 }
