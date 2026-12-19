@@ -3316,11 +3316,17 @@ name = "messenger-e2ee"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "base64 0.22.1",
  "curve25519-dalek",
  "flate2",
  "hkdf",
+ "messenger-protocol",
+ "messenger-signal",
  "rand 0.8.8",
+ "serde",
+ "serde_json",
  "sha2",
+ "tungstenite",
  "zeroize",
 ]
 

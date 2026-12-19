@@ -14,6 +14,7 @@
 //! - `node` and `tokens`: the binary-node codec.
 //! - `payload`: the client payload sent during the handshake.
 //! - `connection`: the state machine that ties them together.
+//! - `verifier`: the real (XEdDSA) certificate-signature check.
 //!
 //! Licence: the crate is MIT, except `tokens.rs`, which holds string tables
 //! taken from whatsmeow and stays MPL-2.0.
@@ -29,3 +30,4 @@ pub mod noise;
 pub mod payload;
 pub mod proto;
 pub mod tokens;
+pub mod verifier;
