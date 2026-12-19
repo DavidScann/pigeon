@@ -22,4 +22,5 @@ pub mod cert;
 pub mod frame;
 pub mod handshake;
 pub mod noise;
+pub mod tokens;
 pub mod proto;
