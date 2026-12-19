@@ -28,6 +28,14 @@ public final class WebInboxTextTest {
         if (!kept.encrypted || kept.unread != 2 || !"Kept".equals(kept.title)) throw new AssertionError("metadata lost");
         NativeInbox.Message plain = new NativeInbox.Message("m", "t", "s", "b", 5L);
         if (plain.title != null || plain.encrypted || plain.unread != -1) throw new AssertionError("defaults");
+
+        // A history row shows the saved contact name, and the numeric ID only when none is known.
+        NativeInbox.Message named = new NativeInbox.Message("m", "t", "200", "b", 5L, null, null, null, false, -1,
+                "Ada Synthetic");
+        eq("Ada Synthetic", named.sender());
+        eq("s", plain.sender());
+        eq("200", new NativeInbox.Message("m", "t", "200", "b", 5L, null, null, null, false, -1, "  ").sender());
+        eq("Ada Synthetic", named.with(null, NativeInbox.Activity.EMPTY).sender());
         System.out.println("WebInboxTextTest ok");
     }
 }

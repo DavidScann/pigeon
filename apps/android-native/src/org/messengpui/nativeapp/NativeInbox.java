@@ -177,6 +177,8 @@ final class NativeInbox {
         final boolean encrypted;
         /** Server unread count for a thread row, or -1 when unknown. */
         final int unread;
+        /** The sender's saved contact name for a web-session history row, or null when unknown. */
+        final String senderName;
 
         Message(String id, String threadId, String senderId, String body, long timestampMs) {
             this(id, threadId, senderId, body, timestampMs, null);
@@ -193,6 +195,11 @@ final class NativeInbox {
 
         Message(String id, String threadId, String senderId, String body, long timestampMs, Preview preview,
                 Activity activity, String title, boolean encrypted, int unread) {
+            this(id, threadId, senderId, body, timestampMs, preview, activity, title, encrypted, unread, null);
+        }
+
+        Message(String id, String threadId, String senderId, String body, long timestampMs, Preview preview,
+                Activity activity, String title, boolean encrypted, int unread, String senderName) {
             this.id = id;
             this.threadId = threadId;
             this.senderId = senderId;
@@ -203,12 +210,19 @@ final class NativeInbox {
             this.title = title;
             this.encrypted = encrypted;
             this.unread = unread;
+            this.senderName = senderName;
         }
 
-        /** Same row with different local state; thread metadata is kept. */
+        /** The sender's name when known, else the numeric sender ID. */
+        String sender() {
+            String name = senderName == null ? "" : senderName.trim();
+            return name.isEmpty() ? senderId : name;
+        }
+
+        /** Same row with different local state; thread metadata and the sender name are kept. */
         Message with(Preview newPreview, Activity newActivity) {
             return new Message(id, threadId, senderId, body, timestampMs, newPreview, newActivity,
-                    title, encrypted, unread);
+                    title, encrypted, unread, senderName);
         }
     }
 

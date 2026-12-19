@@ -167,7 +167,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         boolean showLocal = local != null && (local.draft || local.pendingCount > 0);
         String displayed = showLocal ? localText(local) : message.body;
         String identity = message.threadId;
-        if (result && !message.threadId.equals(message.senderId)) identity += " · " + message.senderId;
+        if (result && !message.threadId.equals(message.senderId)) identity += " · " + message.sender();
         boolean unread = !result && message.activity.read == NativeInbox.Activity.UNREAD;
         row.identity.setText(unread ? "●  " + identity : identity);
         row.identity.setTextColor(unread ? Color.rgb(0, 78, 184) : Color.rgb(17, 17, 17));
@@ -258,14 +258,14 @@ final class NativeInboxAdapter extends BaseAdapter {
             // the separately managed local pending items are known to be outgoing.
             boolean showName = selected || start && !message.threadId.equals(message.senderId);
             identity.setVisibility(showName ? View.VISIBLE : View.GONE);
-            identity.setText(!showName ? "" : selected ? (quoted ? "Original · " : "Match · ") + message.senderId
-                    : message.senderId);
+            identity.setText(!showName ? "" : selected ? (quoted ? "Original · " : "Match · ") + message.sender()
+                    : message.sender());
             identity.setTextColor(selected ? Color.rgb(0, 78, 184) : Color.rgb(86, 89, 94));
             container.setBackgroundColor(selected ? Color.rgb(232, 242, 255) : Color.WHITE);
             container.setPadding(dp(14), dp(start ? 5 : 1), dp(14), dp(2));
             bubble.setColor(selected ? Color.rgb(201, 226, 255) : Color.rgb(239, 240, 242));
             body.setText(message.body);
-            body.setContentDescription(showName ? null : message.senderId + ". " + message.body);
+            body.setContentDescription(showName ? null : message.sender() + ". " + message.body);
             int emoji = message.activity.reaction;
             reaction.setVisibility(emoji == 0 ? View.GONE : View.VISIBLE);
             reaction.setText(NativeInboxActivity.symbol(emoji));

@@ -151,7 +151,8 @@ final class NativeInboxController implements AutoCloseable {
                 for (NativeInbox.Message message : page.messages) {
                     if (contains(message.id, needle) || contains(message.threadId, needle)
                             || contains(message.title, needle)
-                            || contains(message.senderId, needle) || contains(message.body, needle)) {
+                            || contains(message.senderId, needle) || contains(message.senderName, needle)
+                            || contains(message.body, needle)) {
                         matches.add(message);
                     }
                 }
