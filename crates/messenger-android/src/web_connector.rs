@@ -1,0 +1,438 @@
+//! Background Meta web-session connection for the Android client.
+//!
+//! One session runs at a time on its own thread. It loads the bootstrap page,
+//! opens the gateway socket, syncs, and writes plain-text threads and messages
+//! into the account-bound inbox database. Java sees only a content-free status
+//! (phase, counts, error codes and send states) and never message text.
+//! Sending is refused unless the session was started with sending allowed.
+
+use messenger_core::sqlite::inbox::{InboxBatch, InboxMessage, InboxStore, ThreadMeta};
+use messenger_protocol::{
+    connector::{Connector, ConnectorError, ConnectorEvent, ReqwestHttp, TungsteniteTransport, fetch_bootstrap},
+    lightspeed::Record,
+    web_session::{WebHost, WebSessionCookies},
+};
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const POLL_BUDGET: Duration = Duration::from_millis(500);
+const MAX_PENDING_SENDS: usize = 16;
+const MAX_TRACKED_SENDS: usize = 64;
+const MAX_TEXT_BYTES: usize = 20_000;
+const MAX_BATCH_MESSAGES: usize = 500;
+const SYNC_DATABASES: u64 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase { Starting, Bootstrapping, Connecting, Syncing, Live, Stopped, Disconnected, Failed }
+
+impl Phase {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Starting => "starting", Self::Bootstrapping => "bootstrapping", Self::Connecting => "connecting",
+            Self::Syncing => "syncing", Self::Live => "live", Self::Stopped => "stopped",
+            Self::Disconnected => "disconnected", Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SendState { Queued, Sent { otid: i64 }, Confirmed, Failed(&'static str) }
+
+#[derive(Debug)]
+pub(crate) struct Status {
+    phase: Phase,
+    error: Option<&'static str>,
+    permanent: bool,
+    threads: u64,
+    encrypted_threads: u64,
+    messages: u64,
+    databases_synced: u64,
+    protocol_errors: u64,
+    sends: BTreeMap<u64, SendState>,
+}
+
+impl Status {
+    fn new() -> Self {
+        Self { phase: Phase::Starting, error: None, permanent: false, threads: 0, encrypted_threads: 0, messages: 0,
+            databases_synced: 0, protocol_errors: 0, sends: BTreeMap::new() }
+    }
+
+    /// Content-free JSON for the Java status screen.
+    pub(crate) fn to_json(&self) -> String {
+        let sends: Vec<_> = self.sends.iter().map(|(request, state)| {
+            let (name, reason) = match state {
+                SendState::Queued => ("queued", None), SendState::Sent { .. } => ("sent", None),
+                SendState::Confirmed => ("confirmed", None), SendState::Failed(reason) => ("failed", Some(*reason)),
+            };
+            serde_json::json!({ "request": request, "state": name, "reason": reason })
+        }).collect();
+        serde_json::json!({
+            "phase": self.phase.name(), "error": self.error, "permanent": self.permanent,
+            "threads": self.threads, "encrypted_threads": self.encrypted_threads, "messages": self.messages,
+            "databases_synced": self.databases_synced, "protocol_errors": self.protocol_errors, "sends": sends,
+        }).to_string()
+    }
+
+    fn fail(&mut self, code: &'static str, permanent: bool) {
+        self.phase = Phase::Failed; self.error = Some(code); self.permanent = permanent;
+    }
+
+    fn track_send(&mut self, request: u64, state: SendState) {
+        self.sends.insert(request, state);
+        while self.sends.len() > MAX_TRACKED_SENDS { let oldest = *self.sends.keys().next().expect("nonempty"); self.sends.remove(&oldest); }
+    }
+}
+
+struct Outgoing { request: u64, thread_key: i64, text: String }
+
+pub(crate) struct Shared {
+    status: Mutex<Status>,
+    outgoing: Mutex<VecDeque<Outgoing>>,
+    stop: AtomicBool,
+    allow_send: bool,
+    next_request: AtomicU64,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
+
+impl Shared {
+    fn new(allow_send: bool) -> Self {
+        Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), stop: AtomicBool::new(false),
+            allow_send, next_request: AtomicU64::new(1) }
+    }
+
+    pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }
+
+    /// Queues one text. Returns a request ID, or `None` when sending is not
+    /// allowed for this session, the text is empty or too long, or the queue is full.
+    pub(crate) fn queue_text(&self, thread_key: i64, text: &str) -> Option<u64> {
+        if !self.allow_send || thread_key <= 0 || text.trim().is_empty() || text.len() > MAX_TEXT_BYTES { return None; }
+        let mut queue = lock(&self.outgoing);
+        if queue.len() >= MAX_PENDING_SENDS { return None; }
+        let request = self.next_request.fetch_add(1, Ordering::Relaxed);
+        queue.push_back(Outgoing { request, thread_key, text: text.to_owned() });
+        drop(queue);
+        lock(&self.status).track_send(request, SendState::Queued);
+        Some(request)
+    }
+
+    fn set_phase(&self, phase: Phase) { lock(&self.status).phase = phase; }
+}
+
+/// Thread metadata and plain-text messages from one batch of records.
+/// Encrypted thread rows are kept as metadata; their message rows never reach
+/// here because the connector drops them. Admin, unsent and textless rows are skipped.
+pub(crate) fn map_records(records: &[Record]) -> (Vec<ThreadMeta>, Vec<InboxMessage>) {
+    let mut threads = Vec::new();
+    let mut messages = Vec::new();
+    for record in records {
+        match record {
+            Record::Thread(thread) if thread.thread_key > 0 => threads.push(ThreadMeta {
+                thread_id: thread.thread_key.to_string(),
+                name: thread.name.clone().filter(|name| !name.is_empty()),
+                kind: thread.thread_type.map_or(0, |kind| kind.0),
+                encrypted: thread.thread_type.is_some_and(|kind| kind.is_end_to_end_encrypted()),
+                last_activity_ms: thread.last_activity_ms.unwrap_or(0).max(0) as u64,
+                unread_count: thread.unread_count.map(|count| count.clamp(0, i64::from(u32::MAX)) as u32),
+            }),
+            Record::Message(message) => {
+                let Some(text) = message.text.as_deref().filter(|text| !text.is_empty()) else { continue };
+                let Some(sender) = message.sender_id.filter(|sender| *sender > 0) else { continue };
+                if message.is_admin_message || message.is_unsent || message.thread_key <= 0 || message.message_id.is_empty() { continue; }
+                messages.push(InboxMessage {
+                    id: message.message_id.clone(),
+                    thread_id: message.thread_key.to_string(),
+                    sender_id: sender.to_string(),
+                    body: text.to_owned(),
+                    timestamp_ms: message.timestamp_ms.unwrap_or(0).max(0) as u64,
+                });
+            }
+            _ => {}
+        }
+    }
+    (threads, messages)
+}
+
+/// Writes one decoded batch. Each message chunk gets a fresh, never-reused checkpoint.
+pub(crate) fn persist(store: &mut InboxStore, account: &str, threads: &[ThreadMeta], messages: &[InboxMessage],
+    sequence: &mut u64) -> Result<usize, &'static str> {
+    for chunk in threads.chunks(1_000) { store.upsert_threads(account, chunk).map_err(|_| "storage")?; }
+    let mut inserted = 0;
+    for chunk in messages.chunks(MAX_BATCH_MESSAGES) {
+        let expected = store.checkpoint().map_err(|_| "storage")?;
+        *sequence += 1;
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let batch = InboxBatch { account: account.to_owned(), expected_checkpoint: expected,
+            next_checkpoint: format!("web:{stamp}:{sequence}"), messages: chunk.to_vec() };
+        inserted += store.apply_batch(&batch).map_err(|_| "storage")?.inserted;
+    }
+    Ok(inserted)
+}
+
+fn connector_code(error: &ConnectorError) -> (&'static str, bool) {
+    match error {
+        ConnectorError::LoggedOut => ("logged_out", true),
+        ConnectorError::Checkpoint(_) => ("checkpoint", true),
+        ConnectorError::AccountMismatch => ("account_mismatch", true),
+        ConnectorError::InvalidSession => ("invalid_session", true),
+        ConnectorError::Http(_) => ("http", false),
+        ConnectorError::TooManyRedirects | ConnectorError::Unexpected(_) => ("unexpected_page", false),
+        ConnectorError::Bootstrap(_) | ConnectorError::MissingBootstrapValue(_) => ("bootstrap_parse", false),
+        ConnectorError::Connect(_) | ConnectorError::Transport(_) => ("connect", false),
+        ConnectorError::Request(_) | ConnectorError::Gateway(_) => ("gateway", false),
+        ConnectorError::Clock => ("clock", false),
+        ConnectorError::NotConnected => ("not_connected", false),
+    }
+}
+
+fn run(cookies: WebSessionCookies, inbox: PathBuf, shared: Arc<Shared>) {
+    let account = cookies.c_user().to_owned();
+    let fail = |code, permanent| lock(&shared.status).fail(code, permanent);
+    shared.set_phase(Phase::Bootstrapping);
+    let Ok(http) = ReqwestHttp::new() else { return fail("http", false) };
+    let bootstrap = match fetch_bootstrap(&http, &cookies, WebHost::Facebook) {
+        Ok(bootstrap) => bootstrap,
+        Err(error) => { let (code, permanent) = connector_code(&error); return fail(code, permanent); }
+    };
+    if shared.stop.load(Ordering::Acquire) { return shared.set_phase(Phase::Stopped); }
+    shared.set_phase(Phase::Connecting);
+    let mut connector = Connector::new(&cookies, &bootstrap);
+    drop(bootstrap);
+    let transport = match connector.connect_request().and_then(|request|
+        TungsteniteTransport::connect(&request).map_err(ConnectorError::Transport)) {
+        Ok(transport) => transport,
+        Err(error) => { let (code, permanent) = connector_code(&error); return fail(code, permanent); }
+    };
+    connector.connect(transport);
+    if let Err(error) = connector.request_initial_sync() {
+        let (code, permanent) = connector_code(&error); connector.disconnect(); return fail(code, permanent);
+    }
+    let Ok(mut store) = InboxStore::open(&inbox, &account) else { connector.disconnect(); return fail("storage", false) };
+    shared.set_phase(Phase::Syncing);
+    let mut otids: HashMap<i64, u64> = HashMap::new();
+    // A thread can appear in several batches; status counts distinct threads.
+    let mut seen_threads: HashMap<String, bool> = HashMap::new();
+    let mut sequence = 0u64;
+    while !shared.stop.load(Ordering::Acquire) {
+        let outgoing: Vec<_> = lock(&shared.outgoing).drain(..).collect();
+        for send in outgoing {
+            let state = match connector.send_text(send.thread_key, &send.text) {
+                Ok(otid) => { otids.insert(otid, send.request); SendState::Sent { otid } }
+                Err(_) => SendState::Failed("not_sent"),
+            };
+            lock(&shared.status).track_send(send.request, state);
+        }
+        for event in connector.poll(Instant::now(), POLL_BUDGET) {
+            match event {
+                ConnectorEvent::Records { records, .. } => {
+                    let (threads, messages) = map_records(&records);
+                    match persist(&mut store, &account, &threads, &messages, &mut sequence) {
+                        Ok(inserted) => {
+                            for thread in &threads { seen_threads.insert(thread.thread_id.clone(), thread.encrypted); }
+                            let mut status = lock(&shared.status);
+                            status.threads = seen_threads.len() as u64;
+                            status.encrypted_threads = seen_threads.values().filter(|encrypted| **encrypted).count() as u64;
+                            status.messages += inserted as u64;
+                        }
+                        Err(code) => { connector.disconnect(); return fail(code, false); }
+                    }
+                }
+                ConnectorEvent::Synced { .. } => {
+                    let mut status = lock(&shared.status);
+                    status.databases_synced += 1;
+                    if status.databases_synced >= SYNC_DATABASES && status.phase == Phase::Syncing { status.phase = Phase::Live; }
+                }
+                ConnectorEvent::SendConfirmed { otid, .. } => if let Some(request) = otids.remove(&otid) {
+                    lock(&shared.status).track_send(request, SendState::Confirmed);
+                },
+                ConnectorEvent::SendFailed { otid, .. } => if let Some(request) = otids.remove(&otid) {
+                    lock(&shared.status).track_send(request, SendState::Failed("rejected"));
+                },
+                ConnectorEvent::Error { .. } => lock(&shared.status).protocol_errors += 1,
+                ConnectorEvent::Draining => {}
+                ConnectorEvent::Disconnected { permanent } => {
+                    let mut status = lock(&shared.status);
+                    status.phase = Phase::Disconnected; status.permanent = permanent;
+                    status.error = Some(if permanent { "unauthorized" } else { "connection_lost" });
+                    return;
+                }
+            }
+        }
+    }
+    connector.disconnect();
+    shared.set_phase(Phase::Stopped);
+}
+
+static SESSIONS: OnceLock<Mutex<HashMap<u64, Arc<Shared>>>> = OnceLock::new();
+static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+fn sessions() -> MutexGuard<'static, HashMap<u64, Arc<Shared>>> { lock(SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))) }
+
+/// Starts the single background session. Any earlier session is stopped first.
+/// Returns 0 when the stored record is not a valid web session.
+pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool) -> u64 {
+    let Ok(cookies) = WebSessionCookies::from_android_record(record) else { return 0 };
+    let shared = Arc::new(Shared::new(allow_send));
+    let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut all = sessions();
+        for (_, old) in all.drain() { old.stop.store(true, Ordering::Release); }
+        all.insert(handle, Arc::clone(&shared));
+    }
+    let worker = Arc::clone(&shared);
+    if std::thread::Builder::new().name("web-session".into()).spawn(move || run(cookies, inbox, worker)).is_err() {
+        lock(&shared.status).fail("thread", false);
+    }
+    handle
+}
+
+pub(crate) fn session(handle: u64) -> Option<Arc<Shared>> { sessions().get(&handle).cloned() }
+
+pub(crate) fn stop(handle: u64) {
+    if let Some(shared) = sessions().remove(&handle) { shared.stop.store(true, Ordering::Release); }
+}
+
+#[cfg(any(target_os = "android", feature = "host-jni"))]
+mod jni_boundary {
+    use jni::{JNIEnv, objects::{JByteArray, JClass, JString}, sys::{jboolean, jlong, jstring, JNI_FALSE}};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use zeroize::Zeroizing;
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_startNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, record: JByteArray<'_>, inbox: JString<'_>, allow_send: jboolean,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let Ok(bytes) = env.convert_byte_array(&record).map(Zeroizing::new) else { return 0 };
+            let Ok(path) = env.get_string(&inbox).map(String::from) else { return 0 };
+            super::start(&bytes, path.into(), allow_send != JNI_FALSE) as jlong
+        })).unwrap_or(0)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_statusNative(
+        env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
+    ) -> jstring {
+        let json = catch_unwind(|| super::session(handle as u64).map(|shared| shared.status_json()))
+            .ok().flatten().unwrap_or_else(|| "{\"phase\":\"absent\"}".to_owned());
+        env.new_string(json).map(|value| value.into_raw()).unwrap_or(std::ptr::null_mut())
+    }
+
+    /// Returns a request ID, or 0 when the send was refused.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendTextNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_key: jlong, text: JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let Some(shared) = super::session(handle as u64) else { return 0 };
+            let Ok(text) = env.get_string(&text).map(String::from) else { return 0 };
+            shared.queue_text(thread_key, &text).map_or(0, |request| request as jlong)
+        })).unwrap_or(0)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_stopNative(
+        _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
+    ) {
+        let _ = catch_unwind(|| super::stop(handle as u64));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use messenger_protocol::lightspeed::{Message, MessageSource, Thread, ThreadSource, ThreadType};
+
+    fn thread(key: i64, kind: i64, name: &str) -> Record {
+        Record::Thread(Thread { source: ThreadSource::DeleteThenInsert, thread_key: key, thread_type: Some(ThreadType(kind)),
+            name: Some(name.into()), picture_url: None, snippet: Some("synthetic snippet".into()),
+            last_activity_ms: Some(1_700_000_000_000), last_read_watermark_ms: None, folder: Some("inbox".into()),
+            unread_count: Some(2) })
+    }
+
+    fn message(id: &str, thread: i64, text: Option<&str>) -> Message {
+        Message { source: MessageSource::Insert, thread_key: thread, message_id: id.into(), offline_threading_id: None,
+            sender_id: Some(100000000000002), timestamp_ms: Some(1_700_000_000_500), text: text.map(Into::into),
+            sticker_id: None, is_admin_message: false, is_unsent: false, reply_to_message_id: None, has_attachments: false }
+    }
+
+    #[test]
+    fn maps_plain_threads_and_text_messages_and_skips_the_rest() {
+        let mut admin = message("mid.admin", 42, Some("synthetic admin"));
+        admin.is_admin_message = true;
+        let mut unsent = message("mid.unsent", 42, Some("synthetic unsent"));
+        unsent.is_unsent = true;
+        let mut no_sender = message("mid.nosender", 42, Some("synthetic"));
+        no_sender.sender_id = None;
+        let records = vec![
+            thread(42, 2, "Synthetic group"), thread(43, 15, "Synthetic encrypted"),
+            Record::Message(message("mid.1", 42, Some("synthetic hello"))), Record::Message(message("mid.2", 42, None)),
+            Record::Message(admin), Record::Message(unsent), Record::Message(no_sender),
+        ];
+        let (threads, messages) = map_records(&records);
+        assert_eq!(threads.len(), 2);
+        assert!(!threads[0].encrypted && threads[0].kind == 2 && threads[0].unread_count == Some(2));
+        assert!(threads[1].encrypted);
+        assert_eq!(messages, vec![InboxMessage { id: "mid.1".into(), thread_id: "42".into(),
+            sender_id: "100000000000002".into(), body: "synthetic hello".into(), timestamp_ms: 1_700_000_000_500 }]);
+    }
+
+    #[test]
+    fn persists_threads_and_messages_with_fresh_checkpoints_and_dedupes() {
+        let dir = std::env::temp_dir().join(format!("messengpui-web-connector-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let account = "100000000000001";
+        let mut store = InboxStore::open(&path, account).unwrap();
+        let (threads, messages) = map_records(&[thread(42, 2, "Synthetic group"), Record::Message(message("mid.1", 42, Some("hi")))]);
+        let mut sequence = 0;
+        assert_eq!(persist(&mut store, account, &threads, &messages, &mut sequence), Ok(1));
+        assert_eq!(persist(&mut store, account, &threads, &messages, &mut sequence), Ok(0));
+        assert_eq!(store.thread_meta("42").unwrap().unwrap().name.as_deref(), Some("Synthetic group"));
+        assert_eq!(store.message("mid.1").unwrap().unwrap().body, "hi");
+        assert_eq!(persist(&mut store, "100000000000009", &threads, &[], &mut sequence), Err("storage"));
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sends_are_refused_in_read_only_sessions_and_bounded_otherwise() {
+        let read_only = Shared::new(false);
+        assert_eq!(read_only.queue_text(42, "synthetic"), None);
+        let shared = Shared::new(true);
+        assert_eq!(shared.queue_text(0, "synthetic"), None);
+        assert_eq!(shared.queue_text(42, "   "), None);
+        assert_eq!(shared.queue_text(42, &"x".repeat(MAX_TEXT_BYTES + 1)), None);
+        for _ in 0..MAX_PENDING_SENDS { assert!(shared.queue_text(42, "synthetic").is_some()); }
+        assert_eq!(shared.queue_text(42, "synthetic"), None);
+        let status = shared.status_json();
+        assert!(status.contains("\"state\":\"queued\"") && !status.contains("synthetic"));
+    }
+
+    #[test]
+    fn status_json_is_content_free_and_bounded() {
+        let mut status = Status::new();
+        status.fail("logged_out", true);
+        for request in 0..(MAX_TRACKED_SENDS as u64 + 5) { status.track_send(request, SendState::Confirmed); }
+        let json: serde_json::Value = serde_json::from_str(&status.to_json()).unwrap();
+        assert_eq!(json["phase"], "failed");
+        assert_eq!(json["error"], "logged_out");
+        assert_eq!(json["permanent"], true);
+        assert_eq!(json["sends"].as_array().unwrap().len(), MAX_TRACKED_SENDS);
+        assert_eq!(json["sends"][0]["request"], 5);
+    }
+
+    #[test]
+    fn start_rejects_invalid_records_without_spawning() {
+        assert_eq!(start(b"{\"schema\":1}", std::env::temp_dir().join("unused.sqlite"), false), 0);
+        assert_eq!(start(b"not json", std::env::temp_dir().join("unused.sqlite"), false), 0);
+    }
+}
