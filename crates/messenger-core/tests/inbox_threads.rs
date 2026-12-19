@@ -1,0 +1,358 @@
+#![cfg(feature = "sqlite")]
+
+use messenger_core::sqlite::inbox::{InboxStore, ThreadMeta};
+use rusqlite::Connection;
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static NEXT: AtomicU64 = AtomicU64::new(1);
+struct Database(PathBuf);
+impl Database {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "messenger-threads-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self) -> PathBuf {
+        self.0.join("inbox.sqlite")
+    }
+    fn open(&self) -> InboxStore {
+        InboxStore::open(&self.path(), "account-a").unwrap()
+    }
+    /// A store as created before thread metadata existed (schema version 1).
+    fn old(&self) {
+        let raw = Connection::open(self.path()).unwrap();
+        raw.execute_batch(
+            "CREATE TABLE inbox_meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1),account TEXT NOT NULL,checkpoint TEXT,revision INTEGER NOT NULL CHECK(revision>=0),last_expected TEXT,last_ids TEXT NOT NULL) STRICT;
+             CREATE TABLE inbox_messages(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,sender_id TEXT NOT NULL,body TEXT NOT NULL,timestamp_ms INTEGER NOT NULL CHECK(timestamp_ms>=0)) STRICT;
+             CREATE TABLE inbox_checkpoints(cursor TEXT PRIMARY KEY) STRICT;
+             CREATE INDEX inbox_thread_messages ON inbox_messages(thread_id,timestamp_ms,id);
+             INSERT INTO inbox_meta VALUES(1,'account-a',NULL,0,NULL,'[]');
+             INSERT INTO inbox_messages VALUES('m1','t1','s','hello',5);
+             PRAGMA application_id=1296517454;
+             PRAGMA user_version=1;",
+        )
+        .unwrap();
+    }
+}
+impl Drop for Database {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn meta(id: &str, name: Option<&str>, activity: u64) -> ThreadMeta {
+    ThreadMeta {
+        thread_id: id.into(),
+        name: name.map(str::to_owned),
+        kind: 1,
+        encrypted: true,
+        last_activity_ms: activity,
+        unread_count: Some(2),
+    }
+}
+fn tables(path: &std::path::Path) -> i64 {
+    Connection::open(path)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='inbox_threads'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn fresh_store_has_the_table_and_round_trips_metadata() {
+    let db = Database::new();
+    let mut store = db.open();
+    assert_eq!(tables(&db.path()), 1);
+    assert_eq!(store.thread_meta("t1").unwrap(), None);
+    assert!(
+        store
+            .thread_metas("account-a", None, 10)
+            .unwrap()
+            .threads
+            .is_empty()
+    );
+    let t = meta("t1", Some("Friends"), 10);
+    assert_eq!(store.upsert_threads("account-a", &[t.clone()]).unwrap(), 1);
+    assert_eq!(store.upsert_threads("account-a", &[t.clone()]).unwrap(), 0);
+    assert_eq!(store.thread_meta("t1").unwrap(), Some(t));
+    let raw = Connection::open(db.path()).unwrap();
+    let version: i64 = raw
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+}
+
+#[test]
+fn old_store_migrates_additively_on_writable_open() {
+    for existing in [false, true] {
+        let db = Database::new();
+        db.old();
+        assert_eq!(tables(&db.path()), 0);
+        let mut store = if existing {
+            InboxStore::open_existing(&db.path(), "account-a").unwrap()
+        } else {
+            db.open()
+        };
+        assert_eq!(tables(&db.path()), 1);
+        assert_eq!(
+            store
+                .upsert_threads("account-a", &[meta("t1", None, 7)])
+                .unwrap(),
+            1
+        );
+        assert_eq!(store.message("m1").unwrap().unwrap().body, "hello");
+        drop(store);
+        let again = InboxStore::open_existing(&db.path(), "account-a").unwrap();
+        assert_eq!(
+            again.thread_meta("t1").unwrap().unwrap().last_activity_ms,
+            7
+        );
+        let raw = Connection::open(db.path()).unwrap();
+        let version: i64 = raw
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 1);
+    }
+}
+
+#[test]
+fn failed_open_never_migrates_and_foreign_table_is_refused() {
+    let db = Database::new();
+    db.old();
+    assert_eq!(
+        InboxStore::open_existing(&db.path(), "account-b")
+            .err()
+            .unwrap()
+            .code(),
+        "owner_mismatch"
+    );
+    assert_eq!(tables(&db.path()), 0);
+    Connection::open(db.path())
+        .unwrap()
+        .execute_batch("CREATE TABLE inbox_threads(x)")
+        .unwrap();
+    assert_eq!(
+        InboxStore::open_existing(&db.path(), "account-a")
+            .err()
+            .unwrap()
+            .code(),
+        "schema_unsupported"
+    );
+}
+
+#[test]
+fn read_only_open_of_an_old_store_reads_empty_without_migrating() {
+    let db = Database::new();
+    db.old();
+    let before = fs::read(db.path()).unwrap();
+    let store = InboxStore::open_read_only(&db.path(), "account-a").unwrap();
+    assert_eq!(store.thread_meta("t1").unwrap(), None);
+    let page = store.thread_metas("account-a", None, 10).unwrap();
+    assert!(page.threads.is_empty() && page.next_cursor.is_none());
+    assert_eq!(store.message("m1").unwrap().unwrap().body, "hello");
+    drop(store);
+    assert_eq!(fs::read(db.path()).unwrap(), before);
+    assert_eq!(tables(&db.path()), 0);
+}
+
+#[test]
+fn owner_mismatch_is_refused_everywhere() {
+    let db = Database::new();
+    let mut store = db.open();
+    let code = |e: messenger_core::sqlite::StorageError| e.code();
+    assert_eq!(
+        code(
+            store
+                .upsert_threads("account-b", &[meta("t1", None, 1)])
+                .unwrap_err()
+        ),
+        "owner_mismatch"
+    );
+    assert_eq!(
+        code(store.thread_metas("account-b", None, 10).unwrap_err()),
+        "owner_mismatch"
+    );
+    assert_eq!(store.thread_meta("t1").unwrap(), None);
+}
+
+#[test]
+fn bounds_are_enforced_atomically() {
+    let db = Database::new();
+    let mut store = db.open();
+    let ok = meta("t1", Some(&"n".repeat(512)), 1);
+    let many: Vec<_> = (0..1001).map(|i| meta(&format!("t{i}"), None, 1)).collect();
+    let mut cases = vec![many, vec![meta("", None, 1)], vec![meta("a\nb", None, 1)]];
+    cases.push(vec![meta(&"i".repeat(513), None, 1)]);
+    cases.push(vec![meta("t2", Some(&"n".repeat(513)), 1)]);
+    cases.push(vec![meta("t3", None, u64::MAX)]);
+    // A valid entry before an invalid one must not be stored.
+    cases.push(vec![ok.clone(), meta("", None, 1)]);
+    for case in cases {
+        assert_eq!(
+            store.upsert_threads("account-a", &case).unwrap_err().code(),
+            "input_invalid"
+        );
+    }
+    assert!(
+        store
+            .thread_metas("account-a", None, 100)
+            .unwrap()
+            .threads
+            .is_empty()
+    );
+    let exact: Vec<_> = (0..1000).map(|i| meta(&format!("t{i}"), None, 1)).collect();
+    assert_eq!(store.upsert_threads("account-a", &exact).unwrap(), 1000);
+    assert_eq!(store.upsert_threads("account-a", &[ok.clone()]).unwrap(), 1);
+    for limit in [0, 101] {
+        assert_eq!(
+            store
+                .thread_metas("account-a", None, limit)
+                .unwrap_err()
+                .code(),
+            "input_invalid"
+        );
+    }
+    assert_eq!(store.thread_meta("").unwrap_err().code(), "input_invalid");
+}
+
+#[test]
+fn activity_is_monotonic_and_older_updates_only_fill_a_missing_name() {
+    let db = Database::new();
+    let mut store = db.open();
+    store
+        .upsert_threads("account-a", &[meta("t1", None, 100)])
+        .unwrap();
+    // Older update fills the missing name but keeps newer fields.
+    let mut older = meta("t1", Some("Filled"), 50);
+    older.kind = 9;
+    older.encrypted = false;
+    assert_eq!(store.upsert_threads("account-a", &[older]).unwrap(), 1);
+    let got = store.thread_meta("t1").unwrap().unwrap();
+    assert_eq!(
+        (
+            got.name.as_deref(),
+            got.last_activity_ms,
+            got.kind,
+            got.encrypted
+        ),
+        (Some("Filled"), 100, 1, true)
+    );
+    // Older update cannot replace an existing name.
+    assert_eq!(
+        store
+            .upsert_threads("account-a", &[meta("t1", Some("Other"), 10)])
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store.thread_meta("t1").unwrap().unwrap().name.as_deref(),
+        Some("Filled")
+    );
+    // A newer update without a name keeps the stored one and advances activity.
+    let mut newer = meta("t1", None, 200);
+    newer.unread_count = None;
+    assert_eq!(store.upsert_threads("account-a", &[newer]).unwrap(), 1);
+    let got = store.thread_meta("t1").unwrap().unwrap();
+    assert_eq!(
+        (got.name.as_deref(), got.last_activity_ms, got.unread_count),
+        (Some("Filled"), 200, None)
+    );
+    // Within one call, later entries merge against earlier ones.
+    store
+        .upsert_threads("account-a", &[meta("t1", None, 300), meta("t1", None, 250)])
+        .unwrap();
+    assert_eq!(
+        store.thread_meta("t1").unwrap().unwrap().last_activity_ms,
+        300
+    );
+}
+
+#[test]
+fn pages_order_newest_first_with_id_ties_and_stable_cursors() {
+    let db = Database::new();
+    let mut store = db.open();
+    let all = [("a", 5), ("b", 5), ("c", 5), ("d", 9), ("e", 1), ("f", 5)];
+    let rows: Vec<_> = all.iter().map(|(id, at)| meta(id, None, *at)).collect();
+    store.upsert_threads("account-a", &rows).unwrap();
+    let expected = ["d", "f", "c", "b", "a", "e"];
+    let mut seen = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let page = store
+            .thread_metas("account-a", cursor.as_deref(), 2)
+            .unwrap();
+        pages += 1;
+        seen.extend(page.threads.iter().map(|t| t.thread_id.clone()));
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(
+        (seen, pages),
+        (
+            expected.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            3
+        )
+    );
+    let exact = store.thread_metas("account-a", None, 6).unwrap();
+    assert_eq!(exact.threads.len(), 6);
+    assert!(exact.next_cursor.is_none());
+}
+
+#[test]
+fn foreign_cursors_are_rejected() {
+    let db = Database::new();
+    let mut store = db.open();
+    let rows: Vec<_> = (0..4).map(|i| meta(&format!("t{i}"), None, i)).collect();
+    store.upsert_threads("account-a", &rows).unwrap();
+    let cursor = store
+        .thread_metas("account-a", None, 2)
+        .unwrap()
+        .next_cursor
+        .unwrap();
+    fn invalid<T>(r: Result<T, messenger_core::sqlite::StorageError>) -> &'static str {
+        r.err().unwrap().code()
+    }
+    // A metadata cursor is not a message-page cursor, and vice versa.
+    assert_eq!(
+        invalid(store.threads_page("account-a", Some(&cursor), 2)),
+        "input_invalid"
+    );
+    let other = Database::new();
+    let mut b = InboxStore::open(&other.path(), "account-b").unwrap();
+    b.upsert_threads("account-b", &rows).unwrap();
+    assert_eq!(
+        invalid(b.thread_metas("account-b", Some(&cursor), 2)),
+        "input_invalid"
+    );
+    let history = format!(r#"["account-a","t1",1,"t1"]"#);
+    for bad in [
+        history.as_str(),
+        "not json",
+        r#"["account-a",null,1,"t1"]"#,
+        r#"["account-a",{"thread_meta":false},-1,"t1"]"#,
+    ] {
+        assert_eq!(
+            invalid(store.thread_metas("account-a", Some(bad), 2)),
+            "input_invalid",
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        invalid(store.thread_metas("account-a", Some(&"x".repeat(5000)), 2)),
+        "input_invalid"
+    );
+}
