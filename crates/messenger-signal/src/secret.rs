@@ -72,7 +72,7 @@ pub fn hex_decode(s: &str) -> std::result::Result<Vec<u8>, &'static str> {
         }
     }
     let b = s.as_bytes();
-    if b.len() % 2 != 0 {
+    if !b.len().is_multiple_of(2) {
         return Err("odd hex length");
     }
     b.chunks(2).map(|p| Ok(nib(p[0])? << 4 | nib(p[1])?)).collect()
