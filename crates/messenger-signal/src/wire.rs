@@ -220,6 +220,15 @@ impl CiphertextMessage {
         }
     }
 
+    /// Parse the bytes of an `<enc>` element; `enc_type` is `"msg"` or `"pkmsg"`.
+    pub fn parse(enc_type: &str, bytes: &[u8]) -> Result<Self> {
+        match enc_type {
+            "msg" => SignalMessage::from_bytes(bytes).map(Self::Signal),
+            "pkmsg" => PreKeySignalMessage::from_bytes(bytes).map(Self::PreKey),
+            _ => Err(SignalError::InvalidMessage("unknown enc type")),
+        }
+    }
+
     /// The stanza `<enc type=…>` string.
     pub fn enc_type(&self) -> &'static str {
         match self {
