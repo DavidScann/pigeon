@@ -33,6 +33,7 @@ use std::{
     sync::{
         Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -103,9 +104,46 @@ impl E2eeStatus {
     }
 }
 
-/// What Java asked for. Sign-out is added with its own JNI call.
+/// How the attempt to remove this device from the account ended. The codes are the JNI result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SignOutOutcome {
+    /// The device was never registered, so there is nothing to remove.
+    NotApplicable,
+    Removed,
+    /// Registered, but the encrypted client was not online, so no request could be made.
+    NotConnected,
+    Refused,
+    /// The request went out and nothing came back in time.
+    NoAnswer,
+}
+
+impl SignOutOutcome {
+    pub(crate) fn code(self) -> i32 {
+        match self { Self::NotApplicable => 0, Self::Removed => 1, Self::NotConnected => 2, Self::Refused => 3, Self::NoAnswer => 4 }
+    }
+}
+
+/// Added to the result when the local device-state file could not be erased.
+pub(crate) const LOCAL_ERASE_FAILED: i32 = 16;
+pub(crate) const SIGN_OUT_SLACK: Duration = Duration::from_secs(5);
+const STOP_WAIT: Duration = Duration::from_secs(5);
+
+pub(crate) fn sign_out_outcome(result: Result<(), ClientError>) -> SignOutOutcome {
+    match result {
+        Ok(()) => SignOutOutcome::Removed,
+        // The server removed the device; only erasing our copy failed, and the caller erases it again.
+        Err(ClientError::Storage(_)) => SignOutOutcome::Removed,
+        Err(ClientError::SignOutRefused { .. }) => SignOutOutcome::Refused,
+        Err(ClientError::SignOutTimedOut) => SignOutOutcome::NoAnswer,
+        Err(_) => SignOutOutcome::NotConnected,
+    }
+}
+
+/// What Java asked for.
 pub(crate) enum Command {
     Register,
+    /// Remove the device from the account; the answer goes back on `reply`.
+    SignOut { timeout: Duration, reply: mpsc::Sender<SignOutOutcome> },
 }
 
 /// Cross-thread control for the encrypted client.
@@ -134,6 +172,39 @@ impl Shared {
         drop(status);
         lock(&self.e2ee.commands).push_back(Command::Register);
         true
+    }
+}
+
+impl Shared {
+    /// Explicit sign-out: remove the device from the account when it is registered and connected,
+    /// then stop the thread and erase the local state. A failed removal is reported in the result
+    /// and never blocks the local erase. Blocks for up to `timeout` plus a few seconds; call it
+    /// from a worker thread.
+    pub(crate) fn sign_out_e2ee(&self, timeout: Duration, slack: Duration) -> i32 {
+        let (registered, online) = {
+            let status = lock(&self.status);
+            (status.e2ee.registered, status.e2ee.phase == E2eePhase::Online)
+        };
+        let outcome = if !registered {
+            SignOutOutcome::NotApplicable
+        } else if !online || self.e2ee.finished.load(Ordering::Acquire) {
+            SignOutOutcome::NotConnected
+        } else {
+            let (reply, answer) = mpsc::channel();
+            lock(&self.e2ee.commands).push_back(Command::SignOut { timeout, reply });
+            answer.recv_timeout(timeout + slack).unwrap_or(SignOutOutcome::NoAnswer)
+        };
+        let store = lock(&self.e2ee.store).clone();
+        let mut erased = true;
+        if let Some(store) = store {
+            self.e2ee.stop.store(true, Ordering::Release);
+            let deadline = std::time::Instant::now() + STOP_WAIT;
+            while !self.e2ee.finished.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            erased = store.erase().is_ok();
+        }
+        outcome.code() | if erased { 0 } else { LOCAL_ERASE_FAILED }
     }
 }
 
@@ -333,9 +404,11 @@ fn run(start: E2eeStart, shared: &Shared) {
             // Wait for the tap. Stopping the session ends the wait.
             loop {
                 if stopping(shared) { lock(&shared.status).e2ee.phase = E2eePhase::Off; return; }
-                let command = lock(&shared.e2ee.commands).pop_front();
-                if let Some(Command::Register) = command { break; }
-                std::thread::sleep(IDLE);
+                match lock(&shared.e2ee.commands).pop_front() {
+                    Some(Command::Register) => break,
+                    Some(Command::SignOut { reply, .. }) => { let _ = reply.send(SignOutOutcome::NotApplicable); }
+                    None => std::thread::sleep(IDLE),
+                }
             }
             let mut writer = store.clone();
             match register(&mut state, &mut writer, &http, &mut web, &RegistrationOptions::default(), unix_now(), &mut OsRng) {
@@ -373,6 +446,9 @@ fn run(start: E2eeStart, shared: &Shared) {
 fn wait_idle(shared: &Shared) {
     loop {
         if stopping(shared) { lock(&shared.status).e2ee.phase = E2eePhase::Off; return; }
+        if let Some(Command::SignOut { reply, .. }) = lock(&shared.e2ee.commands).pop_front() {
+            let _ = reply.send(SignOutOutcome::NotApplicable);
+        }
         std::thread::sleep(IDLE);
     }
 }
@@ -407,6 +483,13 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
     let mut sequence = 0u64;
     loop {
         if stopping(shared) { let _ = client.close(); lock(&shared.status).e2ee.phase = E2eePhase::Off; return; }
+        let command = lock(&shared.e2ee.commands).pop_front();
+        if let Some(Command::SignOut { timeout, reply }) = command {
+            // Sends the removal request and waits for the answer. On success the client erases its
+            // store and queues a `SignedOut` close, which the next pump returns.
+            let outcome = sign_out_outcome(client.sign_out(timeout));
+            let _ = reply.send(outcome);
+        }
         let mut messages = Vec::new();
         let mut closed = None;
         {
@@ -655,5 +738,106 @@ mod tests {
         assert_eq!(store.message("a").unwrap().unwrap().body, "synthetic latest");
         assert!(store.checkpoint().unwrap().unwrap().starts_with("e2ee:"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// A thread that answers commands the way the connect loop does, for sign-out tests.
+    fn answer_one(shared: std::sync::Arc<Shared>, outcome: Option<SignOutOutcome>) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            for _ in 0..200 {
+                if let Some(Command::SignOut { reply, .. }) = lock(&shared.e2ee.commands).pop_front() {
+                    if let Some(outcome) = outcome { let _ = reply.send(outcome); }
+                    // The real thread leaves its loop once `stop` is set.
+                    while !shared.e2ee.stop.load(Ordering::Acquire) { std::thread::sleep(Duration::from_millis(5)); }
+                    shared.e2ee.finished.store(true, Ordering::Release);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+    }
+
+    fn registered(shared: &Shared, phase: E2eePhase, store: Option<&EncryptedFileStore>) {
+        let mut status = lock(&shared.status);
+        status.e2ee.registered = true;
+        status.e2ee.phase = phase;
+        drop(status);
+        *lock(&shared.e2ee.store) = store.cloned();
+    }
+
+    #[test]
+    fn sign_out_removes_the_device_then_erases_local_state() {
+        let dir = scratch("sign-out");
+        let store = EncryptedFileStore::new(&dir, &ACCOUNT.to_string(), &[1; KEY_BYTES]).unwrap();
+        assert_eq!(store.path().file_name().unwrap(), "e2ee-device-100000000000001.bin");
+        let wait = Duration::from_millis(100);
+        for (outcome, code) in [(Some(SignOutOutcome::Removed), 1), (Some(SignOutOutcome::Refused), 3), (None, 4)] {
+            let shared = std::sync::Arc::new(Shared::new(false));
+            store.write(b"synthetic").unwrap();
+            registered(&shared, E2eePhase::Online, Some(&store));
+            let responder = answer_one(std::sync::Arc::clone(&shared), outcome);
+            assert_eq!(shared.sign_out_e2ee(wait, wait), code);
+            responder.join().unwrap();
+            // Whatever the server said, the local state is gone and the thread was told to stop.
+            assert!(store.read().unwrap().is_none());
+            assert!(shared.e2ee.stop.load(Ordering::Acquire));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sign_out_without_a_connection_reports_it_and_still_erases() {
+        let dir = scratch("sign-out-offline");
+        let store = EncryptedFileStore::new(&dir, &ACCOUNT.to_string(), &[1; KEY_BYTES]).unwrap();
+        let wait = Duration::from_millis(50);
+        // Registered, but the client is failed, connecting, or its thread has ended.
+        for (phase, finished) in [(E2eePhase::Failed, false), (E2eePhase::Connecting, false), (E2eePhase::Online, true)] {
+            let shared = Shared::new(false);
+            store.write(b"synthetic").unwrap();
+            registered(&shared, phase, Some(&store));
+            shared.e2ee.finished.store(finished || phase != E2eePhase::Online, Ordering::Release);
+            assert_eq!(shared.sign_out_e2ee(wait, wait), 2, "{phase:?}");
+            assert!(store.read().unwrap().is_none());
+            assert!(lock(&shared.e2ee.commands).is_empty(), "no request is queued without a connection");
+        }
+        // Not registered: nothing to remove, but a leftover state file is still erased.
+        let shared = Shared::new(false);
+        store.write(b"synthetic").unwrap();
+        *lock(&shared.e2ee.store) = Some(store.clone());
+        shared.e2ee.finished.store(true, Ordering::Release);
+        assert_eq!(shared.sign_out_e2ee(wait, wait), 0);
+        assert!(store.read().unwrap().is_none());
+        // The encrypted client was never started: nothing to do and nothing to wait for.
+        assert_eq!(Shared::new(false).sign_out_e2ee(wait, wait), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_local_erase_is_flagged_without_hiding_the_removal() {
+        let dir = scratch("sign-out-erase");
+        let store = EncryptedFileStore::new(&dir, &ACCOUNT.to_string(), &[1; KEY_BYTES]).unwrap();
+        // A directory where the file should be cannot be removed as a file.
+        std::fs::create_dir(store.path()).unwrap();
+        std::fs::write(store.path().join("keep"), b"x").unwrap();
+        let wait = Duration::from_millis(100);
+        let shared = std::sync::Arc::new(Shared::new(false));
+        registered(&shared, E2eePhase::Online, Some(&store));
+        let responder = answer_one(std::sync::Arc::clone(&shared), Some(SignOutOutcome::Removed));
+        assert_eq!(shared.sign_out_e2ee(wait, wait), 1 | LOCAL_ERASE_FAILED);
+        responder.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn client_errors_map_to_removal_outcomes() {
+        use messenger_e2ee::device::StoreError;
+        assert_eq!(sign_out_outcome(Ok(())), SignOutOutcome::Removed);
+        assert_eq!(sign_out_outcome(Err(ClientError::Storage(StoreError::new("x")))), SignOutOutcome::Removed);
+        assert_eq!(sign_out_outcome(Err(ClientError::SignOutRefused { code: Some(401) })), SignOutOutcome::Refused);
+        assert_eq!(sign_out_outcome(Err(ClientError::SignOutTimedOut)), SignOutOutcome::NoAnswer);
+        for error in [ClientError::NotOnline, ClientError::Closed, ClientError::NotRegistered] {
+            assert_eq!(sign_out_outcome(Err(error)), SignOutOutcome::NotConnected);
+        }
+        let codes: Vec<_> = [SignOutOutcome::NotApplicable, SignOutOutcome::Removed, SignOutOutcome::NotConnected,
+            SignOutOutcome::Refused, SignOutOutcome::NoAnswer].iter().map(|o| o.code()).collect();
+        assert_eq!(codes, [0, 1, 2, 3, 4]);
     }
 }

@@ -38,6 +38,23 @@ final class NativeE2eeKey {
         return key;
     }
 
+    /** File name of the encrypted device state; the Rust store uses the same name. */
+    static String stateFileName(String accountId) { return "e2ee-device-" + accountId + ".bin"; }
+
+    /**
+     * Deletes the device-state file and any half-written temporary beside it. Rust already erases them
+     * when a session ran; this covers a session that never started. True when neither file remains.
+     */
+    static boolean eraseStateFiles(java.io.File directory, String accountId) {
+        if (accountId == null || !accountId.matches("[0-9]{1,32}")) return false;
+        boolean clean = true;
+        for (String name : new String[] { stateFileName(accountId), stateFileName(accountId) + ".tmp" }) {
+            java.io.File file = new java.io.File(directory, name);
+            if (file.exists() && !file.delete()) clean = false;
+        }
+        return clean;
+    }
+
     /** Forgets the key. Without it the device-state file can no longer be read. */
     static void discard(NativeSessionStore store, String accountId) throws NativeSessionStore.StoreException {
         store.clear(accountId);

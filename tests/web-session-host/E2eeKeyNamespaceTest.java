@@ -104,6 +104,19 @@ public final class E2eeKeyNamespaceTest {
             try { NativeE2eeKey.loadOrCreate(odd, ACCOUNT); }
             catch (NativeSessionStore.StoreException e) { rejected = e.failure == NativeSessionStore.Failure.CORRUPT; }
             check(rejected, "wrong-size key");
+
+            // The state file name matches the Rust store, and erasing it also removes a half-written temporary.
+            check(NativeE2eeKey.stateFileName(ACCOUNT).equals("e2ee-device-100000000000001.bin"), "file name");
+            java.io.File folder = root.toFile();
+            Files.write(root.resolve("e2ee-device-" + ACCOUNT + ".bin"), new byte[] { 1 });
+            Files.write(root.resolve("e2ee-device-" + ACCOUNT + ".bin.tmp"), new byte[] { 2 });
+            Files.write(root.resolve("e2ee-device-100000000000002.bin"), new byte[] { 3 });
+            check(NativeE2eeKey.eraseStateFiles(folder, ACCOUNT), "erase");
+            check(!Files.exists(root.resolve("e2ee-device-" + ACCOUNT + ".bin"))
+                    && !Files.exists(root.resolve("e2ee-device-" + ACCOUNT + ".bin.tmp")), "both gone");
+            check(Files.exists(root.resolve("e2ee-device-100000000000002.bin")), "another account's file stays");
+            check(NativeE2eeKey.eraseStateFiles(folder, ACCOUNT), "erase twice");
+            check(!NativeE2eeKey.eraseStateFiles(folder, "../x") && !NativeE2eeKey.eraseStateFiles(folder, null), "bad account");
         } finally {
             try (java.util.stream.Stream<Path> entries = Files.walk(root)) {
                 for (Path entry : (Iterable<Path>) entries.sorted(java.util.Comparator.reverseOrder())::iterator) Files.deleteIfExists(entry);

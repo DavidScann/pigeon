@@ -29,5 +29,14 @@ final class NativeWebSession {
     /** Queues one text for a thread; 0 means refused (read-only session, invalid input or full queue). */
     static native long sendTextNative(long handle, long threadKey, String text);
 
+    /**
+     * Explicit sign-out of the encrypted-chat device. Removes it from the Messenger account when it is
+     * registered and connected, stops the client and erases its local state. Blocks for up to about
+     * {@code timeoutMs} plus a few seconds, so call it off the main thread. Result: 0 nothing to remove,
+     * 1 removed, 2 not connected, 3 refused, 4 no answer; add 16 when the local state could not be erased.
+     * See {@link NativeE2eeText#removal}. A failure here must never block the caller's own sign-out.
+     */
+    static native int signOutE2eeNative(long handle, long timeoutMs);
+
     static native void stopNative(long handle);
 }

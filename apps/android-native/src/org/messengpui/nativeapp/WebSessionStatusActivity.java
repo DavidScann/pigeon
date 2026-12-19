@@ -26,6 +26,8 @@ import org.json.JSONObject;
 public final class WebSessionStatusActivity extends Activity {
     private static final int SIGN_IN_REQUEST = 1;
     private static final long POLL_MS = 1000;
+    /** How long sign-out waits for Messenger to answer the request to remove this phone. */
+    private static final long E2EE_REMOVAL_MS = 15_000;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -169,25 +171,46 @@ public final class WebSessionStatusActivity extends Activity {
     }
 
     private void signOut() {
-        stopSession();
+        // Take the session over from the poll loop; the worker below ends it.
+        main.removeCallbacks(poll);
+        final long session = handle;
+        handle = 0;
+        enableE2ee.setVisibility(View.GONE);
+        status.setText("Signing out…");
         final String account = accountId;
+        final File dir = getNoBackupFilesDir();
         final NativeSessionStore store = NativeSessionStore.forWebSession(getApplicationContext());
+        final NativeSessionStore keyStore = NativeSessionStore.forE2eeDeviceKey(getApplicationContext());
         worker.execute(() -> {
+            // First ask the encrypted client to remove this phone from the Messenger devices. Whatever
+            // happens there, the local sign-out below goes ahead.
+            int removal = 0;
+            if (session != 0) {
+                removal = NativeWebSession.signOutE2eeNative(session, E2EE_REMOVAL_MS);
+                NativeWebSession.stopNative(session);
+            }
             boolean cleared = false;
+            String owner = account;
             try {
-                if (account != null) { store.clear(account); cleared = true; }
-                else {
+                if (owner == null) {
                     try (NativeSessionStore.Candidate candidate = store.readCandidate()) {
-                        if (candidate != null) store.clear(candidate.accountId());
-                        cleared = true;
+                        if (candidate != null) owner = candidate.accountId();
                     }
                 }
+                // The device state and its key go with the session. The web cookies are cleared last.
+                if (owner != null) {
+                    if (!NativeE2eeKey.eraseStateFiles(dir, owner)) removal |= 16;
+                    try { NativeE2eeKey.discard(keyStore, owner); } catch (NativeSessionStore.StoreException e) { removal |= 16; }
+                    store.clear(owner);
+                }
+                cleared = true;
             } catch (NativeSessionStore.StoreException ignored) { }
             final boolean ok = cleared;
+            final String removed = NativeE2eeText.removal(removal);
             main.post(() -> {
                 if (isDestroyed()) return;
                 status.setText(ok ? "Signed out on this device." : "Sign-out could not finish. Try again.");
-                detail.setText("");
+                detail.setText(removed);
             });
         });
     }

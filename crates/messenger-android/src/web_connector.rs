@@ -409,7 +409,7 @@ pub(crate) fn stop(handle: u64) {
 
 #[cfg(any(target_os = "android", feature = "host-jni"))]
 mod jni_boundary {
-    use jni::{JNIEnv, objects::{JByteArray, JClass, JString}, sys::{jboolean, jlong, jstring, JNI_FALSE}};
+    use jni::{JNIEnv, objects::{JByteArray, JClass, JString}, sys::{jboolean, jint, jlong, jstring, JNI_FALSE}};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use zeroize::Zeroizing;
 
@@ -456,6 +456,20 @@ mod jni_boundary {
     ) -> jboolean {
         catch_unwind(|| super::session(handle as u64).is_some_and(|shared| shared.request_e2ee_registration()))
             .unwrap_or(false) as jboolean
+    }
+
+    /// Removes this device from the Messenger account when the encrypted client is registered and
+    /// online, then stops it and erases its local state. Blocks, so call it off the main thread.
+    /// Result: 0 nothing to remove, 1 removed, 2 not connected, 3 refused, 4 no answer; add 16 when
+    /// the local state could not be erased. A failure never blocks the caller's own sign-out.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_signOutE2eeNative(
+        _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, timeout_ms: jlong,
+    ) -> jint {
+        use std::time::Duration;
+        catch_unwind(|| super::session(handle as u64).map_or(0, |shared| shared.sign_out_e2ee(
+            Duration::from_millis(timeout_ms.clamp(1_000, 60_000) as u64), crate::e2ee_connector::SIGN_OUT_SLACK)))
+            .unwrap_or(2)
     }
 
     #[unsafe(no_mangle)]
