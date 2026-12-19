@@ -1007,3 +1007,111 @@ mod receiving {
         assert!(h.events.iter().any(|e| matches!(e, ClientEvent::DecryptFailed(_))));
     }
 }
+
+// --- sign-out ---------------------------------------------------------------
+
+mod sign_out {
+    use super::*;
+    use crate::client::discard_device_state;
+
+    #[test]
+    fn removes_the_device_erases_the_state_and_closes() {
+        let mut h = harness();
+        h.go_online();
+        assert!(!h.store.is_empty());
+        let identity = *h.client.device().identity_public().raw();
+        h.client.sign_out(Duration::from_secs(2)).unwrap();
+
+        let request = h.server().received_iqs("fbid:devices")[0].clone();
+        assert_eq!(request.attr_string("type").as_deref(), Some("set"));
+        let remove = request.child("remove").unwrap();
+        assert_eq!(remove.attr_string("id"), Some(DEVICE_ID.to_string()));
+        assert_eq!(remove.child("identity").unwrap().content_bytes().unwrap(), identity);
+
+        assert!(h.store.is_empty(), "stored state erased");
+        assert_eq!(h.client.phase(), Phase::Closed);
+        let events = h.client.pump(Duration::from_millis(1));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            ClientEvent::Closed { reason: ClientClose::SignedOut, action: Action::StopLoggedOut, .. }
+        )));
+        // The in-memory secrets were replaced.
+        assert_ne!(*h.client.device().identity_public().raw(), identity);
+        assert_eq!(h.client.device().wa_device_id(), None);
+        // A closed client cannot sign out again.
+        assert_eq!(
+            h.client.sign_out(Duration::from_millis(10)),
+            Err(ClientError::NotOnline)
+        );
+    }
+
+    #[test]
+    fn a_refusal_keeps_the_device_and_the_connection() {
+        let mut h = harness();
+        h.go_online();
+        h.server().answer_remove = Some(false);
+        assert_eq!(
+            h.client.sign_out(Duration::from_secs(2)),
+            Err(ClientError::SignOutRefused { code: Some(403) })
+        );
+        assert!(!h.store.is_empty());
+        assert!(h.client.is_online());
+        assert_eq!(h.client.device().wa_device_id(), Some(DEVICE_ID));
+    }
+
+    #[test]
+    fn no_answer_is_a_timeout_that_erases_nothing() {
+        let mut h = harness();
+        h.go_online();
+        h.server().answer_remove = None;
+        assert_eq!(
+            h.client.sign_out(Duration::from_millis(60)),
+            Err(ClientError::SignOutTimedOut)
+        );
+        assert!(!h.store.is_empty());
+        assert!(h.client.is_online());
+    }
+
+    #[test]
+    fn it_needs_an_online_client() {
+        let mut h = harness();
+        assert_eq!(
+            h.client.sign_out(Duration::from_millis(10)),
+            Err(ClientError::NotOnline)
+        );
+        assert!(h.server().received_iqs("fbid:devices").is_empty());
+    }
+
+    #[test]
+    fn an_erase_failure_is_reported_after_the_device_is_gone() {
+        let mut h = harness();
+        h.go_online();
+        h.store.fail_clear(true);
+        let result = h.client.sign_out(Duration::from_secs(2));
+        assert!(matches!(result, Err(ClientError::Storage(_))));
+        assert_eq!(h.client.phase(), Phase::Closed);
+        assert_eq!(h.client.device().wa_device_id(), None);
+    }
+
+    #[test]
+    fn a_connection_lost_while_waiting_is_reported() {
+        let mut h = harness();
+        h.go_online();
+        h.server().answer_remove = None;
+        h.server().close(Some(1006));
+        let result = h.client.sign_out(Duration::from_secs(2));
+        assert!(matches!(
+            result,
+            Err(ClientError::Closed) | Err(ClientError::Send(_))
+        ));
+        assert!(!h.store.is_empty());
+    }
+
+    #[test]
+    fn discarding_state_for_an_evicted_device_erases_the_store() {
+        let mut store = MemoryStateStore::new();
+        crate::device::persist(&registered_device(), &mut store).unwrap();
+        discard_device_state(&mut store).unwrap();
+        assert!(store.is_empty());
+    }
+}

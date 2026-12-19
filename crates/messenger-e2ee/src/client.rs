@@ -131,6 +131,13 @@ pub struct Client<T: Transport> {
     transport_closed: bool,
     /// Why we asked the machine to close, when it was our doing.
     close_override: Option<(ClientClose, Action, ErrorCode)>,
+    sign_out: Option<SignOutWait>,
+}
+
+/// A device-removal request in flight.
+struct SignOutWait {
+    id: String,
+    answer: Option<IqOutcome>,
 }
 
 impl<T: Transport> fmt::Debug for Client<T> {
@@ -247,6 +254,7 @@ impl<T: Transport> Client<T> {
             out: VecDeque::from([ClientEvent::Phase(Phase::Handshaking)]),
             transport_closed: false,
             close_override: None,
+            sign_out: None,
         };
         client.settle();
         client
@@ -273,6 +281,11 @@ impl<T: Transport> Client<T> {
     /// Runs one step: waits up to `wait` for a websocket message, feeds the
     /// machine, fires due timers, and returns what happened.
     pub fn pump(&mut self, wait: Duration) -> Vec<ClientEvent> {
+        self.step(wait);
+        self.out.drain(..).collect()
+    }
+
+    fn step(&mut self, wait: Duration) {
         if self.diag.phase() != Phase::Closed {
             let now = Instant::now();
             let until_timer = self
@@ -299,7 +312,6 @@ impl<T: Transport> Client<T> {
             self.check_setup_deadline(now);
         }
         self.settle();
-        self.out.drain(..).collect()
     }
 
     /// Pumps until `on_event` breaks or the connection closes. Every event
@@ -602,10 +614,21 @@ impl<T: Transport> Client<T> {
 
     /// Handles a node the machine passed up.
     fn on_node(&mut self, node: Node) {
-        if self.on_setup_reply(&node) {
+        if self.on_setup_reply(&node) || self.on_sign_out_reply(&node) {
             return;
         }
         self.on_other_node(node);
+    }
+
+    fn on_sign_out_reply(&mut self, node: &Node) -> bool {
+        let Some(wait) = self.sign_out.as_mut() else {
+            return false;
+        };
+        if node.tag != "iq" || node.attr_string("id").as_deref() != Some(wait.id.as_str()) {
+            return false;
+        }
+        wait.answer = prekeys::iq_outcome(node);
+        true
     }
 
     fn on_other_node(&mut self, node: Node) {
@@ -668,6 +691,80 @@ impl<T: Transport> Client<T> {
             }
         }
     }
+}
+
+impl<T: Transport> Client<T> {
+    /// Removes this device from the account, for an explicit user sign-out.
+    ///
+    /// Sends the removal IQ and waits up to `timeout` for the answer. On
+    /// success the stored state is erased, the in-memory secrets are
+    /// replaced, and the connection is closed
+    /// ([`ClientClose::SignedOut`]). Otherwise nothing is erased and the
+    /// connection stays as it was: a refusal leaves the device registered,
+    /// and after a timeout it is unknown whether the server acted.
+    ///
+    /// Messages that arrive while waiting are processed as usual; their
+    /// events are returned by the next [`Self::pump`].
+    pub fn sign_out(&mut self, timeout: Duration) -> Result<(), ClientError> {
+        let (true, Some(device_id)) = (self.is_online(), self.device.wa_device_id()) else {
+            return Err(ClientError::NotOnline);
+        };
+        let id = self.next_id();
+        let request =
+            prekeys::remove_device_request(&id, device_id, self.device.identity_public().raw());
+        self.sign_out = Some(SignOutWait { id, answer: None });
+        if let Err(error) = self.send(&request) {
+            self.sign_out = None;
+            return Err(ClientError::Send(error));
+        }
+        let deadline = Instant::now() + timeout;
+        let answer = loop {
+            self.step(self.config.poll_interval);
+            if let Some(answer) = self.sign_out.as_ref().and_then(|wait| wait.answer) {
+                break Some(answer);
+            }
+            if self.diag.phase() == Phase::Closed {
+                self.sign_out = None;
+                return Err(ClientError::Closed);
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+        };
+        self.sign_out = None;
+        match answer {
+            None => {
+                self.diag.fail(ErrorCode::new(ErrorKind::SignOut));
+                Err(ClientError::SignOutTimedOut)
+            }
+            Some(IqOutcome::Error { code }) => {
+                self.diag.fail(ErrorCode {
+                    kind: ErrorKind::SignOut,
+                    detail: code,
+                });
+                Err(ClientError::SignOutRefused { code })
+            }
+            Some(IqOutcome::Result) => {
+                let erased = self.store.clear();
+                // The device is gone from the account; drop its secrets even
+                // if the erase failed, and say so.
+                self.device = DeviceState::generate(self.device.account_id(), &mut OsRng);
+                self.close_with(
+                    ClientClose::SignedOut,
+                    Action::StopLoggedOut,
+                    ErrorCode::new(ErrorKind::SignOut),
+                );
+                erased.map_err(ClientError::Storage)
+            }
+        }
+    }
+}
+
+/// Erases the stored state of a device the server no longer knows (connect
+/// failure 415, or `<stream:error>` 401 `device_removed`): the caller then
+/// registers again, at most once.
+pub fn discard_device_state(store: &mut dyn StateStore) -> Result<(), StoreError> {
+    store.clear()
 }
 
 impl From<CloseReason> for ClientClose {

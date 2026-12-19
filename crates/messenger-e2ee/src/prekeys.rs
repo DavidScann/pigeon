@@ -86,6 +86,17 @@ pub fn upload_request(id: &str, device: &DeviceState, keys: &[(u32, &KeyPair)]) 
     ])
 }
 
+/// The IQ that removes this device from the account (research notes §7):
+/// `<iq xmlns="fbid:devices" type="set"><remove id=N><identity>…</identity></remove></iq>`.
+/// Whether `<identity>` takes the raw 32-byte key is unverified.
+pub fn remove_device_request(id: &str, device_id: u16, identity: &[u8; 32]) -> Node {
+    iq(id, "fbid:devices", "set").with_children(vec![
+        Node::new("remove")
+            .with_attr("id", device_id.to_string())
+            .with_children(vec![Node::new("identity").with_bytes(identity.to_vec())]),
+    ])
+}
+
 /// How the device presents itself after connecting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Activity {

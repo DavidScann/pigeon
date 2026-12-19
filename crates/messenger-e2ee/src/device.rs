@@ -507,6 +507,9 @@ impl std::error::Error for StoreError {}
 pub trait StateStore {
     fn load(&self) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError>;
     fn save(&mut self, bytes: &[u8]) -> Result<(), StoreError>;
+    /// Erases the stored state and its secrets (sign-out, or a device the
+    /// server no longer knows).
+    fn clear(&mut self) -> Result<(), StoreError>;
 }
 
 #[derive(Default)]
@@ -514,6 +517,7 @@ struct MemoryInner {
     bytes: Option<Zeroizing<Vec<u8>>>,
     saves: usize,
     fail_saves: bool,
+    fail_clear: bool,
 }
 
 /// An in-memory [`StateStore`]. Clones share one buffer, so a test can keep
@@ -536,6 +540,16 @@ impl MemoryStateStore {
     /// Makes every later `save` fail, as a full disk would.
     pub fn fail_saves(&self, fail: bool) {
         self.inner.lock().expect("store lock").fail_saves = fail;
+    }
+
+    /// Makes every later `clear` fail.
+    pub fn fail_clear(&self, fail: bool) {
+        self.inner.lock().expect("store lock").fail_clear = fail;
+    }
+
+    /// Whether any state is stored.
+    pub fn is_empty(&self) -> bool {
+        self.inner.lock().expect("store lock").bytes.is_none()
     }
 
     /// Loads the stored state, if any.
@@ -567,6 +581,15 @@ impl StateStore for MemoryStateStore {
         }
         inner.bytes = Some(Zeroizing::new(bytes.to_vec()));
         inner.saves += 1;
+        Ok(())
+    }
+
+    fn clear(&mut self) -> Result<(), StoreError> {
+        let mut inner = self.inner.lock().expect("store lock");
+        if inner.fail_clear {
+            return Err(StoreError::new("simulated erase failure"));
+        }
+        inner.bytes = None;
         Ok(())
     }
 }
