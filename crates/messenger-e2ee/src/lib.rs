@@ -19,6 +19,8 @@
 //! taken from whatsmeow and stays MPL-2.0.
 
 pub mod cert;
+pub mod connection;
+pub mod failure;
 pub mod frame;
 pub mod handshake;
 pub mod jid;
