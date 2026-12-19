@@ -51,7 +51,8 @@ pub use records::{
     AttachmentKind, AttachmentRef, Contact, ContactSource, DeletedMessage, Message, MessageRange,
     MessageSource, RangeSource, ReadReceipt, Record, RecordError, SendConfirmation, SendFailure,
     SyncFailure, SyncTransactionEnd, SyncTransactionStart, TaskError, TaskFailure, TaskSignal,
-    Thread, ThreadEncryption, ThreadIdentity, ThreadRead, ThreadSnippet, ThreadSource, ThreadType,
+    Thread, ThreadEncryption, ThreadIdentity, ThreadParticipant, ThreadRead, ThreadSnippet,
+    ThreadSource, ThreadType,
     ThreadsRange, ThreadsRangeQuery, UnsentMessage, procedure, records,
 };
 pub use value::{Value, ValueKind};
