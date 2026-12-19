@@ -15,6 +15,7 @@ mod android {
         ComposePreview, InboxMessage, LocalActivity, PageRequest, ThreadMeta,
     };
     use std::{
+        collections::HashMap,
         panic::{AssertUnwindSafe, catch_unwind},
         path::Path,
         ptr,
@@ -60,12 +61,13 @@ mod android {
     }
 
     fn error_page(env: &mut JNIEnv<'_>, error: jint) -> jobject {
-        build_page(env, &[], None, None, None, None, error).unwrap_or(ptr::null_mut())
+        build_page(env, &[], &HashMap::new(), None, None, None, None, error).unwrap_or(ptr::null_mut())
     }
 
     fn build_page(
         env: &mut JNIEnv<'_>,
         messages: &[InboxMessage],
+        sender_names: &HashMap<String, String>,
         previews: Option<&[ComposePreview]>,
         choices: Option<&[LocalActivity]>,
         next_cursor: Option<&str>,
@@ -80,6 +82,10 @@ mod android {
             let thread_id: JObject = env.new_string(&message.thread_id)?.into();
             let sender_id: JObject = env.new_string(&message.sender_id)?.into();
             let body: JObject = env.new_string(&message.body)?.into();
+            let sender_name: JObject = match sender_names.get(&message.sender_id) {
+                Some(name) => env.new_string(name)?.into(),
+                None => JObject::null(),
+            };
             let preview = match previews.and_then(|all| all.get(index)) {
                 Some(local) if local.revision > 0 => {
                     let excerpt = env.auto_local(env.new_string(&local.excerpt)?);
@@ -108,7 +114,7 @@ mod android {
             let state = env.auto_local(state);
             let item = env.new_object(
                 &message_class,
-                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;)V",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;Ljava/lang/String;ZILjava/lang/String;)V",
                 &[
                     JValue::Object(&id),
                     JValue::Object(&thread_id),
@@ -117,6 +123,10 @@ mod android {
                     JValue::Long(message.timestamp_ms as jlong),
                     JValue::Object(&preview),
                     JValue::Object(&state),
+                    JValue::Object(&JObject::null()),
+                    JValue::Bool(false.into()),
+                    JValue::Int(-1),
+                    JValue::Object(&sender_name),
                 ],
             )?;
             env.set_object_array_element(&message_array, index as i32, &item)?;
@@ -124,6 +134,7 @@ mod android {
             env.delete_local_ref(id)?;
             env.delete_local_ref(thread_id)?;
             env.delete_local_ref(sender_id)?;
+            env.delete_local_ref(sender_name)?;
             env.delete_local_ref(body)?;
         }
 
@@ -268,7 +279,7 @@ mod android {
                     })
                     .map_err(|_| READ_FAILED)
             };
-            match read {
+            let page = match read {
                 Read::Threads { cursor } => fetch(
                     PageRequest::Threads,
                     read_cursor(&mut env, &cursor)?.as_deref(),
@@ -323,13 +334,25 @@ mod android {
                         None,
                     )
                 }
+            }?;
+            // Names are a convenience: a failed lookup leaves numeric sender IDs, never an error.
+            let mut senders: Vec<String> = Vec::new();
+            for message in &page.received.messages {
+                if !senders.contains(&message.sender_id) {
+                    senders.push(message.sender_id.clone());
+                }
             }
+            let names = READER
+                .with_borrow_mut(|reader| reader.contact_names(path, &account, &senders))
+                .unwrap_or_default();
+            Ok((page, names))
         }));
 
         match result {
-            Ok(Ok(page)) => build_page(
+            Ok(Ok((page, sender_names))) => build_page(
                 &mut env,
                 &page.received.messages,
+                &sender_names,
                 page.previews
                     .as_ref()
                     .and_then(|r| r.as_ref().ok())
