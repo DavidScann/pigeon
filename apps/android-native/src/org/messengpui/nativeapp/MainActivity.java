@@ -294,17 +294,22 @@ public final class MainActivity extends Activity {
         }
         loginRoot.requestFocus();
     }
+    private static final int WEB_SIGN_IN_REQUEST = 41;
+    /** Personal chats use Meta's web session; the password is typed on Meta's page, never here. */
     private void submitLogin() {
         if(loginAttachment==0 || demo || !"login".equals(authRoute))return;
-        if(identifier.getText().toString().trim().isEmpty()){identifier.requestFocus();hideAuthKeyboard();return;}
-        // Caller guard prevents the native key-fetch/encrypt path for an empty password.
-        if(password.length()==0){password.requestFocus();hideAuthKeyboard();return;}
-        char[] secret=new char[password.length()];
-        android.text.TextUtils.getChars(password.getText(),0,secret.length,secret,0);
-        try{
-            NativeLoginCoordinator.Submission accepted=loginCoordinator.submit(loginAttachment,identifier.getText().toString(),secret);
-            if(accepted==NativeLoginCoordinator.Submission.ACCEPTED){password.getText().clear();hideAuthKeyboard();}
-        }finally{java.util.Arrays.fill(secret,'\0');}
+        if(password!=null)password.getText().clear();
+        hideAuthKeyboard();
+        startActivityForResult(new android.content.Intent(this, WebSessionLoginActivity.class), WEB_SIGN_IN_REQUEST);
+    }
+    @Override protected void onActivityResult(int request, int result, android.content.Intent data) {
+        super.onActivityResult(request, result, data);
+        if(request!=WEB_SIGN_IN_REQUEST || result==RESULT_CANCELED || isDestroyed())return;
+        String message=result==RESULT_OK
+            ?"Your Facebook session is saved on this device, encrypted. Chats will connect once the session is confirmed."
+            :"The session could not be saved on this device. If another account is saved, remove it first.";
+        if(loginResultDialog!=null)loginResultDialog.dismiss();
+        loginResultDialog=new AlertDialog.Builder(this).setTitle("Sign in").setMessage(message).setPositiveButton("Close",null).show();
     }
     private void attachLogin(){
         if(loginCoordinator==null || loginSubmit==null || loginAttachment!=0 || !loginResumed || demo || !"login".equals(authRoute))return;
