@@ -12,7 +12,7 @@
 //!   high-level encrypt/decrypt entry points.
 //!
 //! Everything is derived from Signal's public specifications and the RFCs; see
-//! `CLEAN-ROOM.md` for the list of sources. Sender keys (groups) are a stub.
+//! `CLEAN-ROOM.md` for the list of sources. Sender keys (groups) live in [`sender_key`], [`sender_wire`], and [`group`].
 
 pub mod error;
 pub mod kdf;
