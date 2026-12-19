@@ -1,0 +1,145 @@
+# End-to-end encrypted chat client (`messenger-e2ee`)
+
+Status: implemented and tested **offline only**. Nothing here has talked to
+Meta. The research behind it is in
+`orchestration/2026-12-20-e2ee-research/notes.md`; section numbers below
+refer to it.
+
+## Layers
+
+| Module | Role |
+|---|---|
+| `noise`, `handshake`, `frame`, `node`, `jid`, `payload`, `connection` | Sans-I/O transport (earlier work). |
+| `verifier` | `XeddsaCertVerifier`: the real certificate-signature check. The hash double in `cert::testing` exists only under `cfg(test)` or the `test-support` feature. |
+| `device` | `DeviceState` (all keys, ids, sessions, sender keys), the `StateStore` persistence trait, `MemoryStateStore`. |
+| `registration` | `register`, `refresh_cat`, `abandon_attempt`, the `E2eeHttp` seam. |
+| `http` | `ReqwestPost`, the real `E2eeHttp`. |
+| `websocket` | `E2eeWebSocket`, the real `Transport` (tungstenite). |
+| `prekeys` | The `encrypt` / `passive` / `fbid:devices` IQs. |
+| `receive` | `<message>` stanza to events and replies. |
+| `client` | `Client`: the blocking driver that ties it together. |
+| `events`, `diagnostics` | What the owner sees. |
+
+## Using it
+
+```text
+state  = load_state(store, fbid)? or DeviceState::generate(fbid)
+web    = WebSession::new(host, cookies, bootstrap_page)       // from messenger-protocol
+if state is NotRegistered:
+    register(&mut state, &mut store, &http, &mut web, ..)     // at most once
+client = Client::connect_websocket(state, Box::new(store), cat, ClientConfig::default())
+client.run(|event| ..)          // or pump(); sign_out() on an explicit sign-out
+```
+
+`Client::connect` takes any `Transport`, which is how the tests run it
+against an in-process server.
+
+### Persistence
+
+The caller implements `StateStore` (`load`, `save`, `clear`) over opaque
+bytes. The bytes hold every secret in clear text: Android must encrypt them
+with a Keystore-held key and make `save` durable before it returns. The
+client saves:
+
+- before sending the register request (the `Attempted` marker);
+- right after the register answer;
+- before uploading prekeys (the private halves must be durable first);
+- after every message that changed Signal state, **before** the receipt or
+  ack for it is sent.
+
+A failed save closes the client (`ClientEvent::StorageFailed`); it never
+answers a message it could not store.
+
+### Registration is at most once (§1, §7)
+
+1. Everything checkable offline is checked and the register request is built.
+2. `RegistrationStatus::Attempted` is stored. If that fails, nothing is sent.
+3. `fb_register_v2` is posted; the answer is stored at once.
+
+A crash between 3 and the store leaves the marker. Every later `register`
+returns `PreviousAttemptIncomplete` and sends nothing. The caller has to tell
+the user and then call `abandon_attempt`, which discards that attempt's keys.
+The next registration creates a new device; the earlier one, if the server
+made it, remains on the account until removed.
+
+Two answers are treated as a definitive refusal and clear the marker (keys
+kept): HTTP 401 and an inner `status` other than 200. Timeouts, 5xx and
+garbled bodies keep it.
+
+An expired CAT is refreshed with the `MAWCatQuery` first; a 401 on the
+harmless identity fetch triggers one refresh and one retry of the fetch, not
+of the register.
+
+### Connect (§2.4)
+
+Handshake with the client payload, `<success>`, then: prekey count query; if
+under 5, store and upload a batch (812 the first time, 50 afterwards);
+presence IQ; `ClientEvent::Ready`. Presence defaults to **passive**
+(`<passive/>`) because whether `<active/>` silences the phone's push
+notifications is unverified (§7). `ClientConfig::activity` opts in.
+
+The server asks for follow-up actions through `ClientEvent::Closed { action }`
+(`RefreshCatThenReconnect`, `RegisterNewDevice`, `StopLoggedOut`, ...). The
+client never acts on them itself: re-registration in particular is the
+caller's decision. `discard_device_state` erases the store for a device the
+server evicted.
+
+### Receiving (§3, §5)
+
+`pkmsg` / `msg` go through `messenger-signal`'s session layer; `skmsg`
+through the sender-key group session. Pairwise `<enc>`s are handled before
+`skmsg`, and a sender-key distribution inside a pairwise plaintext is
+installed for its group. The plaintext is decoded by
+`messenger_protocol::e2ee_message` into `IncomingMessage { chat,
+thread_key, sender, message_id, timestamp, from_me, is_group, content }`.
+`thread_key` is the chat JID's user part (§5); the owner applies the hybrid
+mapping if needed.
+
+Replies: a `<receipt>` after a readable message (`type="sender"` for our own
+devices, `inactive` while passive, none when active); an `<ack class="message"
+error="487">` when nothing could be read, together with
+`ClientEvent::DecryptFailed { kind }`. A redelivered id gets the receipt
+again and no event.
+
+### Sign-out (§7)
+
+`Client::sign_out` sends `<iq xmlns="fbid:devices" type="set"><remove id=N>`
+`<identity>..</identity></remove></iq>`. Only on a result does it erase the
+store, replace the in-memory secrets and close. A refusal or no answer erases
+nothing.
+
+### Not done
+
+- Sending (the encode path in `messenger-protocol` is unused).
+- `<notification>` acks, read receipts, typing, history (§6).
+- Reconnect policy and CAT lifecycle scheduling (the owner loops on `Closed`).
+- Device-list refresh for contacts, groups metadata.
+
+## Privacy
+
+`Debug` for the client, device state, events and diagnostics prints counts,
+phases and error codes only. JIDs, ids, keys, the CAT and content are
+redacted. `Diagnostics` and `ErrorCode` hold no identifiers at all.
+
+## Assumptions that need a live check, in priority order
+
+1. **Signal wire compatibility** of the clean-room session layer with real
+   Messenger ciphertexts (notes §10.3). Everything here is round-tripped
+   only against our own implementation.
+2. **Registration:** that `fb_register_v2` accepts our fields, whether the
+   cookies are needed (`RegistrationOptions::cookies`), that 401 and an inner
+   non-200 status mean "no device created", and that `ihash` is taken over all
+   keys including ours.
+3. **Handshake chain:** that Meta's E2EE servers present a chain rooted at
+   the pinned WhatsApp root (§2.2).
+4. **Group payloads:** that an `skmsg` plaintext is a `MessageTransport`
+   (like the pairwise ones) and that an skdm's `groupID` equals the group
+   JID string.
+5. **Receipts:** the `inactive` type while passive, `sender` for own
+   devices, and `487` as the nack code. A wrong choice only affects what
+   senders see as "delivered".
+6. **Prekeys:** the count reply shape (`<count value=N>`), upload shape and
+   thresholds (5 / 812 / 50).
+7. **Sign-out:** that `<identity>` takes the raw 32-byte key.
+8. **Passive vs active** effect on push notifications (§7), and
+   `ThreadKey == jid.user` for types 15/16 (§5).

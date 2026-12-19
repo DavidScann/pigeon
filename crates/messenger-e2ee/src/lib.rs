@@ -16,6 +16,11 @@
 //! - `connection`: the state machine that ties them together.
 //! - `verifier`: the real (XEdDSA) certificate-signature check.
 //!
+//! On top of that sit the pieces of the chat client: `device` (keys and
+//! sessions, with a caller-supplied `StateStore`), `registration` (at most
+//! once), `client` (the blocking driver), `receive` (stanza to typed events)
+//! and the I/O seams `http` and `websocket`. See `docs/e2ee-client.md`.
+//!
 //! Licence: the crate is MIT, except `tokens.rs`, which holds string tables
 //! taken from whatsmeow and stays MPL-2.0.
 
