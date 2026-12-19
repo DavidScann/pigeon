@@ -1,0 +1,21 @@
+//! Meta web session: cookies, bootstrap request and page, GraphQL form fields.
+//!
+//! Everything here builds or parses data. Nothing sends a request.
+
+pub mod cookies;
+pub mod graphql;
+mod json;
+pub mod page;
+pub mod request;
+pub mod response;
+
+pub use cookies::{CookieError, CookieSlot, RequiredCookie, WebSessionCookies};
+pub use graphql::{
+    FormFields, GraphqlOperation, GraphqlRequest, common_form_fields, prepare_graphql_request,
+};
+pub use page::{BootstrapError, BootstrapField, BootstrapPage, parse_bootstrap_page};
+pub use request::{BootstrapRequest, RequestBuildError, WebHost, prepare_bootstrap_request};
+pub use response::{
+    BootstrapOutcome, BootstrapResponseMeta, CheckpointKind, LoggedOutReason, UnexpectedResponse,
+    classify_bootstrap_response,
+};
