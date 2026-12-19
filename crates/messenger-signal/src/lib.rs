@@ -18,8 +18,10 @@ pub mod error;
 pub mod kdf;
 pub mod keys;
 pub mod secret;
+pub mod protobuf;
 pub mod ratchet;
 pub mod sender_key;
+pub mod wire;
 pub mod x3dh;
 pub mod xeddsa;
 
