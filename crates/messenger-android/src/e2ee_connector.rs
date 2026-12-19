@@ -235,7 +235,7 @@ fn unix_now() -> i64 {
 
 /// Where the stored state says the device stands.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Initial { Fresh, NotRegistered, Attempted, Registered }
+pub(crate) enum Initial { NotRegistered, Attempted, Registered }
 
 pub(crate) fn classify(status: RegistrationStatus) -> Initial {
     match status {
@@ -399,7 +399,7 @@ fn run(start: E2eeStart, shared: &Shared) {
             return status.e2ee.fail("previous_attempt_incomplete");
         }
         Initial::Registered => lock(&shared.status).e2ee.registered = true,
-        Initial::Fresh | Initial::NotRegistered => {
+        Initial::NotRegistered => {
             lock(&shared.status).e2ee.phase = E2eePhase::NotRegistered;
             // Wait for the tap. Stopping the session ends the wait.
             loop {

@@ -76,6 +76,7 @@ impl EncryptedFileStore {
             key: Arc::new(Zeroizing::new(key)) })
     }
 
+    #[cfg(test)]
     pub(crate) fn path(&self) -> &Path { &self.path }
 
     fn temporary(&self) -> PathBuf {
