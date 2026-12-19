@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Result, SignalError};
 use crate::keys::{IdentityKeyPair, KeyPair, PublicKey};
 use crate::ratchet::SessionState;
+use crate::sender_key::SenderKeyRecord;
 
 /// Archived sessions kept per address.
 pub const MAX_ARCHIVED_SESSIONS: usize = 40;
@@ -110,6 +111,14 @@ pub trait SessionStore {
     fn store_session(&mut self, address: &ProtocolAddress, record: &SessionRecord) -> Result<()>;
 }
 
+/// Sender-key records, one per `(group id, sender address)`.
+pub trait SenderKeyStore {
+    /// Load the record for `sender` in `group_id`.
+    fn load_sender_key(&self, group_id: &str, sender: &ProtocolAddress) -> Result<Option<SenderKeyRecord>>;
+    /// Store the record for `sender` in `group_id`.
+    fn store_sender_key(&mut self, group_id: &str, sender: &ProtocolAddress, record: &SenderKeyRecord) -> Result<()>;
+}
+
 /// In-memory [`IdentityStore`].
 pub struct InMemoryIdentityStore {
     pair: IdentityKeyPair,
@@ -194,7 +203,45 @@ impl InMemorySessionStore {
     }
 }
 
-/// The three stores for one local device.
+/// In-memory [`SenderKeyStore`] holding serialised records.
+#[derive(Default)]
+pub struct InMemorySenderKeyStore {
+    records: HashMap<(String, ProtocolAddress), Vec<u8>>,
+}
+
+impl SenderKeyStore for InMemorySenderKeyStore {
+    fn load_sender_key(&self, group_id: &str, sender: &ProtocolAddress) -> Result<Option<SenderKeyRecord>> {
+        self.records
+            .get(&(group_id.to_owned(), sender.clone()))
+            .map(|b| SenderKeyRecord::from_bytes(b))
+            .transpose()
+    }
+    fn store_sender_key(&mut self, group_id: &str, sender: &ProtocolAddress, record: &SenderKeyRecord) -> Result<()> {
+        self.records.insert((group_id.to_owned(), sender.clone()), record.to_bytes()?);
+        Ok(())
+    }
+}
+
+impl InMemorySenderKeyStore {
+    /// Raw serialised record, for persistence tests and export.
+    pub fn export(&self, group_id: &str, sender: &ProtocolAddress) -> Option<Vec<u8>> {
+        self.records.get(&(group_id.to_owned(), sender.clone())).cloned()
+    }
+    /// Import a serialised record.
+    pub fn import(&mut self, group_id: &str, sender: ProtocolAddress, bytes: Vec<u8>) {
+        self.records.insert((group_id.to_owned(), sender), bytes);
+    }
+    /// Number of stored records.
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+    /// Is the store empty?
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+}
+
+/// The stores for one local device.
 pub struct InMemoryStore {
     /// Sessions.
     pub sessions: InMemorySessionStore,
@@ -202,6 +249,8 @@ pub struct InMemoryStore {
     pub identities: InMemoryIdentityStore,
     /// Prekeys.
     pub prekeys: InMemoryPreKeyStore,
+    /// Group sender keys.
+    pub sender_keys: InMemorySenderKeyStore,
 }
 
 impl InMemoryStore {
@@ -211,6 +260,7 @@ impl InMemoryStore {
             sessions: InMemorySessionStore::default(),
             identities: InMemoryIdentityStore::new(identity, registration_id),
             prekeys: InMemoryPreKeyStore::default(),
+            sender_keys: InMemorySenderKeyStore::default(),
         }
     }
 }
@@ -252,5 +302,28 @@ mod tests {
         assert!(s.load_session(&ProtocolAddress::new("x", 1)).unwrap().is_none());
         let r = SessionRecord::default();
         assert!(SessionRecord::from_bytes(&r.to_bytes().unwrap()).unwrap().current.is_none());
+    }
+
+    #[test]
+    fn sender_key_store_is_keyed_by_group_and_sender() {
+        use crate::sender_key::SenderKeyState;
+        let mut s = InMemorySenderKeyStore::default();
+        let (a, b) = (ProtocolAddress::new("1", 1), ProtocolAddress::new("2", 1));
+        assert!(s.load_sender_key("g1", &a).unwrap().is_none());
+        let mut rec = SenderKeyRecord::new();
+        rec.push_current(SenderKeyState::generate(&mut OsRng));
+        let id = rec.current().unwrap().key_id();
+        s.store_sender_key("g1", &a, &rec).unwrap();
+        assert_eq!(s.load_sender_key("g1", &a).unwrap().unwrap().current().unwrap().key_id(), id);
+        assert!(s.load_sender_key("g2", &a).unwrap().is_none(), "other group");
+        assert!(s.load_sender_key("g1", &b).unwrap().is_none(), "other sender");
+        assert!(s.load_sender_key("g1", &ProtocolAddress::new("1", 2)).unwrap().is_none(), "other device");
+        // export / import
+        let bytes = s.export("g1", &a).unwrap();
+        let mut t = InMemorySenderKeyStore::default();
+        assert!(t.is_empty());
+        t.import("g1", a.clone(), bytes);
+        assert_eq!(t.len(), 1);
+        assert!(t.load_sender_key("g1", &a).unwrap().is_some());
     }
 }
