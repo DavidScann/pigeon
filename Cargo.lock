@@ -3292,10 +3292,13 @@ dependencies = [
 name = "messenger-android"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "flate2",
  "jni",
  "messenger-core",
+ "messenger-e2ee",
  "messenger-protocol",
+ "rand 0.8.8",
  "serde",
  "serde_json",
  "zeroize",

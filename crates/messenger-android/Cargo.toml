@@ -11,6 +11,9 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 messenger-protocol = { path = "../messenger-protocol" }
 messenger-core = { path = "../messenger-core", features = ["sqlite"] }
+messenger-e2ee = { path = "../messenger-e2ee" }
+aes-gcm = "=0.10.3"
+rand = "=0.8.8"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 zeroize = "=1.9.2"

@@ -17,6 +17,7 @@ mod authentication;
 mod session;
 pub mod incoming_message;
 mod web_connector;
+mod e2ee_store;
 
 /// Compatibility exports of shared protocol code, independent of local JSON/JNI commands.
 pub use messenger_protocol::{auth_codec, auth_form, auth_request};
