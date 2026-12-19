@@ -1,0 +1,543 @@
+//! Innermost layer: `ConsumerApplication` content.
+//!
+//! Mirrors `WAConsumerApplication.proto` (whatsmeow):
+//! - `ConsumerApplication.payload (1)`: `Payload`, a oneof of `content (1)`,
+//!   `applicationData (2)`, `signal (3)` and `subProtocol (4)`.
+//! - `Content` oneof: `messageText (1)`, `imageMessage (2)`, `extendedTextMessage (5)`,
+//!   `documentMessage (7)`, `audioMessage (8)`, `videoMessage (9)`, `stickerMessage (12)`,
+//!   `reactionMessage (16)`, `editMessage (19)`; other members are reported unsupported.
+//! - `ApplicationData.revoke (1)`: `RevokeMessage { key (1) }`.
+//!
+//! Media messages are stubs: the kind, caption or file name, and the opaque
+//! `WACommon.SubProtocol` that carries the transport details. Nothing is downloaded.
+//!
+//! Every `Debug` impl here hides message text, emoji, links and file names.
+
+use core::fmt;
+
+use super::common::{
+    MessageKey, MessageText, Redacted, decode_message_key, decode_message_text, decode_sub_protocol,
+};
+use super::wire::{Reader, WireError};
+
+/// Decoded message content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Content {
+    /// `Content.messageText`.
+    Text(MessageText),
+    /// `Content.extendedTextMessage` (link previews and similar).
+    ExtendedText(ExtendedText),
+    /// `Content.reactionMessage`.
+    Reaction(Reaction),
+    /// `Content.editMessage`.
+    Edit(Edit),
+    /// `ApplicationData.revoke`: delete for everyone.
+    Revoke(Revoke),
+    /// Image, video, audio, document or sticker. No download.
+    Media(MediaStub),
+    /// Anything else, by name.
+    Unsupported(&'static str),
+}
+
+impl Content {
+    /// Plain text of a text or extended-text message.
+    pub fn plain_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(t) => Some(&t.text),
+            Self::ExtendedText(e) => Some(&e.text.text),
+            _ => None,
+        }
+    }
+}
+
+/// `ExtendedTextMessage`.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ExtendedText {
+    /// `text = 1`.
+    pub text: MessageText,
+    /// `matchedText = 2`.
+    pub matched_text: Option<String>,
+    /// `canonicalURL = 3`.
+    pub canonical_url: Option<String>,
+    /// `description = 4`.
+    pub description: Option<String>,
+    /// `title = 5`.
+    pub title: Option<String>,
+}
+
+impl fmt::Debug for ExtendedText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExtendedText")
+            .field("text", &self.text)
+            .field("matched_text", &Redacted(&self.matched_text))
+            .field("canonical_url", &Redacted(&self.canonical_url))
+            .field("description", &Redacted(&self.description))
+            .field("title", &Redacted(&self.title))
+            .finish()
+    }
+}
+
+/// `ReactionMessage`.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Reaction {
+    /// `key = 1`: the reacted-to message; `key.id` is the target id.
+    pub key: MessageKey,
+    /// `text = 2`: the emoji. Empty means the reaction was removed.
+    pub emoji: String,
+    /// `senderTimestampMS = 4`.
+    pub sender_timestamp_ms: Option<i64>,
+}
+
+impl Reaction {
+    pub fn target_id(&self) -> Option<&str> {
+        self.key.id.as_deref()
+    }
+}
+
+impl fmt::Debug for Reaction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reaction")
+            .field("key", &self.key)
+            .field("emoji", &format_args!("<redacted {} bytes>", self.emoji.len()))
+            .field("sender_timestamp_ms", &self.sender_timestamp_ms)
+            .finish()
+    }
+}
+
+/// `EditMessage`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Edit {
+    /// `key = 1`: the edited message; `key.id` is the target id.
+    pub key: MessageKey,
+    /// `message = 2`: the replacement text.
+    pub new_text: MessageText,
+    /// `timestampMS = 3`.
+    pub timestamp_ms: Option<i64>,
+}
+
+impl Edit {
+    pub fn target_id(&self) -> Option<&str> {
+        self.key.id.as_deref()
+    }
+}
+
+/// `RevokeMessage`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Revoke {
+    /// `key = 1`: the deleted message; `key.id` is the target id.
+    pub key: MessageKey,
+}
+
+impl Revoke {
+    pub fn target_id(&self) -> Option<&str> {
+        self.key.id.as_deref()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKind {
+    Image,
+    Video,
+    Audio,
+    Document,
+    Sticker,
+}
+
+/// Media message without any download. The `WACommon.SubProtocol` payload is kept
+/// opaque for a later media layer.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct MediaStub {
+    pub kind: Option<MediaKind>,
+    /// `caption` for image and video.
+    pub caption: Option<MessageText>,
+    /// `DocumentMessage.fileName = 2`.
+    pub file_name: Option<String>,
+    /// `AudioMessage.PTT = 2`.
+    pub voice_note: Option<bool>,
+    /// Version of the opaque media sub-protocol message.
+    pub transport_version: Option<i32>,
+    /// Opaque media sub-protocol payload bytes.
+    pub transport_payload: Vec<u8>,
+}
+
+impl fmt::Debug for MediaStub {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MediaStub")
+            .field("kind", &self.kind)
+            .field("caption", &self.caption)
+            .field("file_name", &Redacted(&self.file_name))
+            .field("voice_note", &self.voice_note)
+            .field("transport_version", &self.transport_version)
+            .field("transport_payload_len", &self.transport_payload.len())
+            .finish()
+    }
+}
+
+/// Decode a `ConsumerApplication`.
+pub fn decode_consumer(r: &mut Reader<'_>) -> Result<Content, WireError> {
+    let mut out = Content::Unsupported("empty");
+    while let Some(f) = r.next_field()? {
+        if f.number == 1 {
+            let mut payload = f.nested(r)?;
+            out = decode_payload(&mut payload)?;
+        }
+    }
+    Ok(out)
+}
+
+fn decode_payload(r: &mut Reader<'_>) -> Result<Content, WireError> {
+    // `Payload.payload` is a oneof: the last member present wins.
+    let mut out = Content::Unsupported("empty");
+    while let Some(f) = r.next_field()? {
+        match f.number {
+            1 => {
+                let mut c = f.nested(r)?;
+                out = decode_content(&mut c)?;
+            }
+            2 => {
+                let mut data = f.nested(r)?;
+                out = decode_application_data(&mut data)?;
+            }
+            3 => out = Content::Unsupported("signal"),
+            4 => out = Content::Unsupported("subProtocol"),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+fn decode_application_data(r: &mut Reader<'_>) -> Result<Content, WireError> {
+    let mut out = Content::Unsupported("applicationData");
+    while let Some(f) = r.next_field()? {
+        if f.number == 1 {
+            let mut revoke = f.nested(r)?;
+            let mut value = Revoke::default();
+            while let Some(rf) = revoke.next_field()? {
+                if rf.number == 1 {
+                    let mut key = rf.nested(&revoke)?;
+                    value.key = decode_message_key(&mut key)?;
+                }
+            }
+            out = Content::Revoke(value);
+        }
+    }
+    Ok(out)
+}
+
+fn decode_content(r: &mut Reader<'_>) -> Result<Content, WireError> {
+    // `Content.content` is a oneof: the last member present wins.
+    let mut out = Content::Unsupported("empty");
+    while let Some(f) = r.next_field()? {
+        let mut body = match f.number {
+            1..=14 | 16..=19 => f.nested(r)?,
+            _ => continue,
+        };
+        out = match f.number {
+            1 => Content::Text(decode_message_text(&mut body)?),
+            2 => decode_media(MediaKind::Image, &mut body)?,
+            5 => Content::ExtendedText(decode_extended_text(&mut body)?),
+            7 => decode_media(MediaKind::Document, &mut body)?,
+            8 => decode_media(MediaKind::Audio, &mut body)?,
+            9 => decode_media(MediaKind::Video, &mut body)?,
+            12 => decode_media(MediaKind::Sticker, &mut body)?,
+            16 => Content::Reaction(decode_reaction(&mut body)?),
+            19 => Content::Edit(decode_edit(&mut body)?),
+            3 => Content::Unsupported("contactMessage"),
+            4 => Content::Unsupported("locationMessage"),
+            6 => Content::Unsupported("statusTextMessage"),
+            10 => Content::Unsupported("contactsArrayMessage"),
+            11 => Content::Unsupported("liveLocationMessage"),
+            13 => Content::Unsupported("groupInviteMessage"),
+            14 => Content::Unsupported("viewOnceMessage"),
+            17 => Content::Unsupported("pollCreationMessage"),
+            _ => Content::Unsupported("pollUpdateMessage"),
+        };
+    }
+    Ok(out)
+}
+
+fn decode_extended_text(r: &mut Reader<'_>) -> Result<ExtendedText, WireError> {
+    let mut out = ExtendedText::default();
+    while let Some(f) = r.next_field()? {
+        match f.number {
+            1 => {
+                let mut t = f.nested(r)?;
+                out.text = decode_message_text(&mut t)?;
+            }
+            2 => out.matched_text = Some(f.owned_string()?),
+            3 => out.canonical_url = Some(f.owned_string()?),
+            4 => out.description = Some(f.owned_string()?),
+            5 => out.title = Some(f.owned_string()?),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+fn decode_reaction(r: &mut Reader<'_>) -> Result<Reaction, WireError> {
+    let mut out = Reaction::default();
+    while let Some(f) = r.next_field()? {
+        match f.number {
+            1 => {
+                let mut k = f.nested(r)?;
+                out.key = decode_message_key(&mut k)?;
+            }
+            2 => out.emoji = f.owned_string()?,
+            4 => out.sender_timestamp_ms = Some(f.int64()?),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+fn decode_edit(r: &mut Reader<'_>) -> Result<Edit, WireError> {
+    let mut out = Edit::default();
+    while let Some(f) = r.next_field()? {
+        match f.number {
+            1 => {
+                let mut k = f.nested(r)?;
+                out.key = decode_message_key(&mut k)?;
+            }
+            2 => {
+                let mut t = f.nested(r)?;
+                out.new_text = decode_message_text(&mut t)?;
+            }
+            3 => out.timestamp_ms = Some(f.int64()?),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Image/Video/Audio/Document/Sticker messages share a shape: field 1 is the
+/// opaque `SubProtocol`; field 2 is a caption (image, video), a file name
+/// (document) or the voice-note flag (audio).
+fn decode_media(kind: MediaKind, r: &mut Reader<'_>) -> Result<Content, WireError> {
+    let mut out = MediaStub { kind: Some(kind), ..MediaStub::default() };
+    while let Some(f) = r.next_field()? {
+        match (f.number, kind) {
+            (1, _) => {
+                let mut sp = f.nested(r)?;
+                let sub = decode_sub_protocol(&mut sp)?;
+                out.transport_version = sub.version;
+                out.transport_payload = sub.payload.to_vec();
+            }
+            (2, MediaKind::Image | MediaKind::Video) => {
+                let mut c = f.nested(r)?;
+                out.caption = Some(decode_message_text(&mut c)?);
+            }
+            (2, MediaKind::Document) => out.file_name = Some(f.owned_string()?),
+            (2, MediaKind::Audio) => out.voice_note = Some(f.boolean()?),
+            _ => {}
+        }
+    }
+    Ok(Content::Media(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::e2ee_message::wire::{Limits, Writer};
+
+    fn decode(bytes: &[u8]) -> Result<Content, WireError> {
+        decode_consumer(&mut Reader::new(bytes, Limits::default()).unwrap())
+    }
+
+    /// `ConsumerApplication{ payload{ content{ <field> = body } } }`
+    fn content(field: u32, body: &Writer) -> Vec<u8> {
+        let mut c = Writer::new();
+        c.message(field, body);
+        let mut p = Writer::new();
+        p.message(1, &c);
+        let mut top = Writer::new();
+        top.message(1, &p);
+        top.finish()
+    }
+
+    fn text(s: &str) -> Writer {
+        let mut w = Writer::new();
+        w.string(1, s);
+        w
+    }
+
+    fn key(id: &str) -> Writer {
+        let mut w = Writer::new();
+        w.string(1, "55@msgr").boolean(2, false).string(3, id).string(4, "66@msgr");
+        w
+    }
+
+    fn sub(payload: &[u8], version: i32) -> Writer {
+        let mut w = Writer::new();
+        w.bytes(1, payload).int32(2, version);
+        w
+    }
+
+    #[test]
+    fn text_with_mentions() {
+        let mut mention = Writer::new();
+        mention.int32(1, 0).string(2, "77@msgr").uint64(3, 4).uint64(4, 5);
+        let mut t = text("hey @bob");
+        t.string(2, "77@msgr").message(4, &mention).uint64(99, 1);
+        let c = decode(&content(1, &t)).unwrap();
+        let Content::Text(t) = &c else { panic!("{c:?}") };
+        assert_eq!(t.text, "hey @bob");
+        assert_eq!(t.mentioned_jids, vec!["77@msgr"]);
+        assert_eq!(t.mentions.len(), 1);
+        assert_eq!((t.mentions[0].offset, t.mentions[0].length), (4, 5));
+        assert_eq!(c.plain_text(), Some("hey @bob"));
+    }
+
+    #[test]
+    fn extended_text() {
+        let mut e = Writer::new();
+        e.message(1, &text("look https://x.test")).string(2, "https://x.test").string(3, "https://x.test/c").string(4, "d").string(5, "t");
+        let c = decode(&content(5, &e)).unwrap();
+        let Content::ExtendedText(e) = &c else { panic!("{c:?}") };
+        assert_eq!(e.text.text, "look https://x.test");
+        assert_eq!(e.canonical_url.as_deref(), Some("https://x.test/c"));
+        assert_eq!(e.title.as_deref(), Some("t"));
+        assert_eq!(c.plain_text(), Some("look https://x.test"));
+    }
+
+    #[test]
+    fn reaction() {
+        let mut r = Writer::new();
+        r.message(1, &key("mid.target")).string(2, "👍").uint64(4, 1_700_000_000_123);
+        let c = decode(&content(16, &r)).unwrap();
+        let Content::Reaction(r) = c else { panic!() };
+        assert_eq!(r.target_id(), Some("mid.target"));
+        assert_eq!(r.emoji, "👍");
+        assert_eq!(r.sender_timestamp_ms, Some(1_700_000_000_123));
+        assert_eq!(r.key.participant.as_deref(), Some("66@msgr"));
+        assert_eq!(r.key.from_me, Some(false));
+    }
+
+    #[test]
+    fn edit() {
+        let mut e = Writer::new();
+        e.message(1, &key("mid.edit")).message(2, &text("fixed")).uint64(3, 42);
+        let c = decode(&content(19, &e)).unwrap();
+        let Content::Edit(e) = c else { panic!() };
+        assert_eq!(e.target_id(), Some("mid.edit"));
+        assert_eq!(e.new_text.text, "fixed");
+        assert_eq!(e.timestamp_ms, Some(42));
+    }
+
+    #[test]
+    fn revoke_lives_in_application_data() {
+        let mut revoke = Writer::new();
+        revoke.message(1, &key("mid.gone"));
+        let mut data = Writer::new();
+        data.message(1, &revoke);
+        let mut p = Writer::new();
+        p.message(2, &data);
+        let mut top = Writer::new();
+        top.message(1, &p);
+        let c = decode(top.as_slice()).unwrap();
+        let Content::Revoke(r) = c else { panic!() };
+        assert_eq!(r.target_id(), Some("mid.gone"));
+    }
+
+    #[test]
+    fn media_stubs() {
+        let mut image = Writer::new();
+        image.message(1, &sub(b"IMG", 1)).message(2, &text("cap"));
+        let Content::Media(m) = decode(&content(2, &image)).unwrap() else { panic!() };
+        assert_eq!(m.kind, Some(MediaKind::Image));
+        assert_eq!(m.caption.unwrap().text, "cap");
+        assert_eq!((m.transport_payload, m.transport_version), (b"IMG".to_vec(), Some(1)));
+
+        let mut video = Writer::new();
+        video.message(1, &sub(b"VID", 1)).message(2, &text("clip"));
+        let Content::Media(m) = decode(&content(9, &video)).unwrap() else { panic!() };
+        assert_eq!(m.kind, Some(MediaKind::Video));
+        assert_eq!(m.caption.unwrap().text, "clip");
+
+        let mut audio = Writer::new();
+        audio.message(1, &sub(b"AUD", 1)).boolean(2, true);
+        let Content::Media(m) = decode(&content(8, &audio)).unwrap() else { panic!() };
+        assert_eq!((m.kind, m.voice_note), (Some(MediaKind::Audio), Some(true)));
+
+        let mut doc = Writer::new();
+        doc.message(1, &sub(b"DOC", 1)).string(2, "report.pdf");
+        let Content::Media(m) = decode(&content(7, &doc)).unwrap() else { panic!() };
+        assert_eq!((m.kind, m.file_name.as_deref()), (Some(MediaKind::Document), Some("report.pdf")));
+
+        let mut sticker = Writer::new();
+        sticker.message(1, &sub(b"STK", 1));
+        let Content::Media(m) = decode(&content(12, &sticker)).unwrap() else { panic!() };
+        assert_eq!(m.kind, Some(MediaKind::Sticker));
+        assert!(m.caption.is_none());
+    }
+
+    #[test]
+    fn everything_else_is_unsupported() {
+        let empty = Writer::new();
+        for (field, name) in [
+            (3, "contactMessage"),
+            (4, "locationMessage"),
+            (6, "statusTextMessage"),
+            (10, "contactsArrayMessage"),
+            (11, "liveLocationMessage"),
+            (13, "groupInviteMessage"),
+            (14, "viewOnceMessage"),
+            (17, "pollCreationMessage"),
+            (18, "pollUpdateMessage"),
+        ] {
+            assert_eq!(decode(&content(field, &empty)).unwrap(), Content::Unsupported(name));
+        }
+        // Unknown content member and empty messages.
+        assert_eq!(decode(&content(40, &empty)).unwrap(), Content::Unsupported("empty"));
+        assert_eq!(decode(&[]).unwrap(), Content::Unsupported("empty"));
+    }
+
+    #[test]
+    fn unknown_fields_are_skipped_at_every_level() {
+        let mut t = text("kept");
+        t.uint64(50, 1).bytes(51, b"zz");
+        let mut c = Writer::new();
+        c.message(1, &t).fixed32(60, 1);
+        let mut p = Writer::new();
+        p.message(1, &c).fixed64(61, 1);
+        let mut top = Writer::new();
+        top.message(1, &p).string(62, "x");
+        assert_eq!(decode(top.as_slice()).unwrap().plain_text(), Some("kept"));
+    }
+
+    #[test]
+    fn malformed_and_truncated_inputs_error_without_panicking() {
+        let mut r = Writer::new();
+        r.message(1, &key("mid")).string(2, "👍");
+        let bytes = content(16, &r);
+        let mut errors = 0;
+        for cut in 0..bytes.len() {
+            if decode(&bytes[..cut]).is_err() {
+                errors += 1;
+            }
+        }
+        assert!(errors > 0);
+        // text field with the wrong wire type
+        let mut bad = Writer::new();
+        bad.uint64(1, 5);
+        assert_eq!(decode(&content(1, &bad)).unwrap_err(), WireError::UnexpectedWireType { field: 1 });
+        // invalid UTF-8 in text
+        let mut bad = Writer::new();
+        bad.bytes(1, &[0xff, 0xfe]);
+        assert_eq!(decode(&content(1, &bad)).unwrap_err(), WireError::InvalidUtf8 { field: 1 });
+    }
+
+    #[test]
+    fn debug_hides_text_emoji_and_file_names() {
+        let c = Content::Text(MessageText::plain("secret words"));
+        assert!(!format!("{c:?}").contains("secret"));
+        let r = Reaction { emoji: "🔥".into(), ..Reaction::default() };
+        assert!(!format!("{r:?}").contains('🔥'));
+        let m = MediaStub { file_name: Some("tax-return.pdf".into()), caption: Some(MessageText::plain("private cap")), ..Default::default() };
+        let shown = format!("{m:?}");
+        assert!(!shown.contains("tax-return") && !shown.contains("private"));
+        let e = ExtendedText { text: MessageText::plain("hidden"), title: Some("hidden title".into()), ..Default::default() };
+        assert!(!format!("{e:?}").contains("hidden"));
+        let edit = Edit { new_text: MessageText::plain("new secret"), ..Default::default() };
+        assert!(!format!("{edit:?}").contains("secret"));
+    }
+}
