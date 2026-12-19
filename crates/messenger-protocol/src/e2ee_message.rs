@@ -10,6 +10,9 @@
 //! `.proto` files themselves are not copied and no protobuf code generator is
 //! used.
 
+pub mod application;
+pub mod common;
+pub mod transport;
 pub mod wire;
 
 pub use wire::{Limits, WireError};
