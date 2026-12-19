@@ -195,9 +195,20 @@ public final class WebSessionStatusActivity extends Activity {
         }
         long errors = s.optLong("protocol_errors");
         long synced = s.optLong("databases_synced");
-        detail.setText(counts + "\nSync groups finished: " + synced + "/3."
-                + (errors > 0 ? "\nUnreadable server messages: " + errors + "." : "")
-                + "\nEncrypted chats are not readable in this version.");
+        StringBuilder text = new StringBuilder(counts).append("\nSync groups finished: ").append(synced).append("/3");
+        org.json.JSONArray databases = s.optJSONArray("synced_databases");
+        if (databases != null && databases.length() > 0) {
+            text.append(" (");
+            for (int i = 0; i < databases.length(); i++) text.append(i == 0 ? "" : ", ").append(databases.optLong(i));
+            text.append(')');
+        }
+        text.append('.');
+        if (errors > 0) text.append("\nUnreadable server messages: ").append(errors).append('.');
+        // Details name protocol fields and numbers only, never conversation content.
+        org.json.JSONArray details = s.optJSONArray("error_details");
+        if (details != null) for (int i = 0; i < details.length(); i++) text.append("\n• ").append(details.optString(i));
+        text.append("\nEncrypted chats are not readable in this version.");
+        detail.setText(text);
         if (phase.equals("failed") || phase.equals("disconnected") || phase.equals("stopped")) main.removeCallbacks(poll);
     }
 

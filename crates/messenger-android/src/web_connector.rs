@@ -28,6 +28,8 @@ const MAX_TRACKED_SENDS: usize = 64;
 const MAX_TEXT_BYTES: usize = 20_000;
 const MAX_BATCH_MESSAGES: usize = 500;
 const SYNC_DATABASES: u64 = 3;
+const MAX_ERROR_DETAILS: usize = 8;
+const MAX_ERROR_DETAIL_BYTES: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase { Starting, Bootstrapping, Connecting, Syncing, Live, Stopped, Disconnected, Failed }
@@ -55,13 +57,17 @@ pub(crate) struct Status {
     messages: u64,
     databases_synced: u64,
     protocol_errors: u64,
+    /// Distinct connector error details. These name protocol fields and numbers, never content.
+    error_details: Vec<String>,
+    synced_databases: Vec<i64>,
     sends: BTreeMap<u64, SendState>,
 }
 
 impl Status {
     fn new() -> Self {
         Self { phase: Phase::Starting, error: None, permanent: false, threads: 0, encrypted_threads: 0, messages: 0,
-            databases_synced: 0, protocol_errors: 0, sends: BTreeMap::new() }
+            databases_synced: 0, protocol_errors: 0, error_details: Vec::new(), synced_databases: Vec::new(),
+            sends: BTreeMap::new() }
     }
 
     /// Content-free JSON for the Java status screen.
@@ -76,8 +82,20 @@ impl Status {
         serde_json::json!({
             "phase": self.phase.name(), "error": self.error, "permanent": self.permanent,
             "threads": self.threads, "encrypted_threads": self.encrypted_threads, "messages": self.messages,
-            "databases_synced": self.databases_synced, "protocol_errors": self.protocol_errors, "sends": sends,
+            "databases_synced": self.databases_synced, "protocol_errors": self.protocol_errors,
+            "error_details": self.error_details, "synced_databases": self.synced_databases, "sends": sends,
         }).to_string()
+    }
+
+    /// Counts a protocol error and keeps a bounded set of distinct details for diagnosis.
+    fn note_error(&mut self, detail: &str) {
+        self.protocol_errors += 1;
+        let mut end = detail.len().min(MAX_ERROR_DETAIL_BYTES);
+        while !detail.is_char_boundary(end) { end -= 1; }
+        let detail = &detail[..end];
+        if self.error_details.len() < MAX_ERROR_DETAILS && !self.error_details.iter().any(|seen| seen == detail) {
+            self.error_details.push(detail.to_owned());
+        }
     }
 
     fn fail(&mut self, code: &'static str, permanent: bool) {
@@ -244,9 +262,10 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, shared: Arc<Shared>) {
                         Err(code) => { connector.disconnect(); return fail(code, false); }
                     }
                 }
-                ConnectorEvent::Synced { .. } => {
+                ConnectorEvent::Synced { database, .. } => {
                     let mut status = lock(&shared.status);
                     status.databases_synced += 1;
+                    status.synced_databases.push(database);
                     if status.databases_synced >= SYNC_DATABASES && status.phase == Phase::Syncing { status.phase = Phase::Live; }
                 }
                 ConnectorEvent::SendConfirmed { otid, .. } => if let Some(request) = otids.remove(&otid) {
@@ -255,7 +274,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, shared: Arc<Shared>) {
                 ConnectorEvent::SendFailed { otid, .. } => if let Some(request) = otids.remove(&otid) {
                     lock(&shared.status).track_send(request, SendState::Failed("rejected"));
                 },
-                ConnectorEvent::Error { .. } => lock(&shared.status).protocol_errors += 1,
+                ConnectorEvent::Error { detail } => lock(&shared.status).note_error(&detail),
                 ConnectorEvent::Draining => {}
                 ConnectorEvent::Disconnected { permanent } => {
                     let mut status = lock(&shared.status);
@@ -428,6 +447,25 @@ mod tests {
         assert_eq!(json["permanent"], true);
         assert_eq!(json["sends"].as_array().unwrap().len(), MAX_TRACKED_SENDS);
         assert_eq!(json["sends"][0]["request"], 5);
+    }
+
+    #[test]
+    fn error_details_are_distinct_bounded_and_cut_on_char_boundaries() {
+        let mut status = Status::new();
+        status.note_error("lightspeed payload: UnsupportedOpcode(9)");
+        status.note_error("lightspeed payload: UnsupportedOpcode(9)");
+        for index in 0..20 { status.note_error(&format!("stream: AckTimeout {index}")); }
+        assert_eq!(status.protocol_errors, 22);
+        assert_eq!(status.error_details.len(), MAX_ERROR_DETAILS);
+        assert_eq!(status.error_details[0], "lightspeed payload: UnsupportedOpcode(9)");
+        let mut long = Status::new();
+        long.note_error(&"é".repeat(MAX_ERROR_DETAIL_BYTES));
+        assert!(long.error_details[0].len() <= MAX_ERROR_DETAIL_BYTES);
+        assert!(long.error_details[0].chars().all(|c| c == 'é'));
+        long.synced_databases.push(95);
+        let json: serde_json::Value = serde_json::from_str(&long.to_json()).unwrap();
+        assert_eq!(json["synced_databases"][0], 95);
+        assert_eq!(json["error_details"].as_array().unwrap().len(), 1);
     }
 
     #[test]
