@@ -62,6 +62,21 @@ public final class WebSessionCookiesTest {
         rejects("datr=a; xs=b; c_user=1; xs=c", WebSessionCookies.Failure.CONFLICT);
         rejects("datr=a; xs=b; c_user=1; c_user=2", WebSessionCookies.Failure.CONFLICT);
 
+        // Capture waits while Meta's sign-in, security-check or recovery pages are open.
+        for (String flow : new String[] {
+                "https://m.facebook.com/login/", "https://m.facebook.com/login.php?next=x",
+                "https://m.facebook.com/login/save-device/", "https://www.facebook.com/checkpoint/?next",
+                "https://m.facebook.com/two_step_verification/two_factor/", "https://m.facebook.com/recover/initiate/",
+                "https://m.facebook.com/auth_platform/codesubmit/", "https://m.facebook.com/LOGIN/",
+                null, "not a url", "about:blank"}) {
+            check(WebSessionLoginActivity.inSignInFlow(flow), "in sign-in flow " + flow);
+        }
+        for (String done : new String[] {
+                "https://m.facebook.com/", "https://m.facebook.com", "https://m.facebook.com/home.php",
+                "https://m.facebook.com/?_rdr", "https://m.facebook.com/messages/", "https://m.facebook.com/loginhelp-faq/"}) {
+            check(!WebSessionLoginActivity.inSignInFlow(done), "left sign-in flow " + done);
+        }
+
         StringBuilder many = new StringBuilder("datr=a; xs=b; c_user=1");
         for (int i = 0; i < WebSessionCookies.MAX_COOKIES; i++) many.append("; k").append(i).append("=v");
         rejects(many.toString(), WebSessionCookies.Failure.TOO_LARGE);

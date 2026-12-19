@@ -122,9 +122,32 @@ public final class WebSessionLoginActivity extends Activity {
         wipeBrowserState(() -> { setResult(RESULT_CANCELED); finish(); });
     }
 
-    /** Called after every main-frame navigation; captures exactly once. */
-    private void checkSignedIn() {
-        if (captured || web == null) return;
+    /** Meta's sign-in, security-check and recovery pages; the session is not final while one is open. */
+    private static final String[] SIGN_IN_FLOW_PATHS = {
+        "/login", "/checkpoint", "/two_step_verification", "/two_factor", "/recover",
+        "/auth_platform", "/confirmemail", "/device-based",
+    };
+
+    /** True while {@code url} is still part of Meta's sign-in flow, or cannot be read. */
+    static boolean inSignInFlow(String url) {
+        if (url == null) return true;
+        String path;
+        try { path = new java.net.URI(url).getPath(); }
+        catch (java.net.URISyntaxException unreadable) { return true; }
+        if (path == null || path.isEmpty()) return path == null;
+        path = path.toLowerCase(Locale.ROOT);
+        for (String prefix : SIGN_IN_FLOW_PATHS) {
+            if (path.equals(prefix) || path.startsWith(prefix + "/") || path.startsWith(prefix + ".")) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Called after every main-frame navigation; captures exactly once. Cookies can appear before a
+     * two-factor or "was this you?" step finishes, so capture waits until the user has left those pages.
+     */
+    private void checkSignedIn(String url) {
+        if (captured || web == null || inSignInFlow(url)) return;
         String header = CookieManager.getInstance().getCookie(COOKIE_URL);
         if (!WebSessionCookies.looksSignedIn(header)) return;
         captured = true;
@@ -193,14 +216,14 @@ public final class WebSessionLoginActivity extends Activity {
         }
         @Override public void onPageStarted(WebView view, String url, Bitmap favicon) {
             if (!captured) progress.setVisibility(View.VISIBLE);
-            checkSignedIn();
+            checkSignedIn(url);
         }
         @Override public void onPageFinished(WebView view, String url) {
             if (!captured) progress.setVisibility(View.GONE);
-            checkSignedIn();
+            checkSignedIn(url);
         }
         @Override public void doUpdateVisitedHistory(WebView view, String url, boolean reload) {
-            checkSignedIn();
+            checkSignedIn(url);
         }
     }
 }
