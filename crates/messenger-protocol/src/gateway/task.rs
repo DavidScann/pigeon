@@ -1,0 +1,658 @@
+//! Task batches: the payload of a type-3 LightSpeed request.
+//!
+//! Facts taken from the protocol reference (see `docs/web-session-connector.md`):
+//!
+//! - A batch is `{"epoch_id", "data_trace_id"?, "tasks", "version_id"}`.
+//!   `epoch_id` is a number from the time-ordered generator, `version_id` is
+//!   the bootstrap LightSpeed version as a decimal string, and
+//!   `data_trace_id` is left out unless set.
+//! - Each task is `{"failure_count": null, "label", "payload", "queue_name",
+//!   "task_id"}`. The label is a decimal string, the payload is the task's own
+//!   JSON serialised into a string, and `task_id` is a number.
+//! - Labels and queues used here: send message `46` on the thread-key queue,
+//!   mark read `21` on the thread-key queue, fetch threads `145` on `trq`, and
+//!   fetch messages `228` on `mrq.<thread key>`.
+//! - A plain text send sets `source` 65537 (in-thread inbox; 65546 when
+//!   answering a message request), `send_type` 1 (text), `initiating_source`
+//!   1 (Facebook inbox), `sync_group` 1, the link flags 0 and `multitab_env`
+//!   0. `otid` is written as a decimal string. Reply, mention, attachment and
+//!   sticker fields are left out.
+//! - The initial thread fetch asks for parent thread key -1 at reference
+//!   timestamp 9999999999999, once for sync group 1 with the mailbox cursor
+//!   (an empty string when there is none) and once for sync group 95 with a
+//!   null cursor.
+//!
+//! Field order follows the reference so output is byte-for-byte stable.
+
+use super::{json::JsonObject, request::RequestError};
+use std::fmt;
+
+pub const LABEL_SEND_MESSAGE: &str = "46";
+pub const LABEL_MARK_THREAD_READ: &str = "21";
+pub const LABEL_FETCH_THREADS: &str = "145";
+pub const LABEL_FETCH_MESSAGES: &str = "228";
+/// Reference timestamp meaning "newest first, from the top".
+pub const NEWEST_ACTIVITY_TIMESTAMP: i64 = 9_999_999_999_999;
+/// Local caps, not protocol limits.
+pub const MAX_TASKS: usize = 32;
+pub const MAX_TEXT_BYTES: usize = 64 * 1024;
+const MAX_TOKEN_BYTES: usize = 64 * 1024;
+
+/// One LightSpeed task: a label, a queue and a JSON payload.
+pub trait Task {
+    fn label(&self) -> &'static str;
+    fn queue_name(&self) -> String;
+    fn payload(&self) -> Result<String, RequestError>;
+}
+
+struct QueuedTask {
+    label: &'static str,
+    queue_name: String,
+    payload: String,
+    task_id: i64,
+}
+
+/// Tasks to send together in one request. Holds message text, so `Debug`
+/// shows only labels.
+#[derive(Default)]
+pub struct TaskBatch {
+    tasks: Vec<QueuedTask>,
+}
+
+impl fmt::Debug for TaskBatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let labels: Vec<_> = self.tasks.iter().map(|task| task.label).collect();
+        f.debug_struct("TaskBatch")
+            .field("labels", &labels)
+            .finish()
+    }
+}
+
+impl TaskBatch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.tasks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tasks.is_empty()
+    }
+
+    /// Add a task. `task_id` comes from [`super::ids::TaskIdAllocator`].
+    pub fn push(&mut self, task: &dyn Task, task_id: i64) -> Result<(), RequestError> {
+        if self.tasks.len() >= MAX_TASKS {
+            return Err(RequestError::TooManyTasks);
+        }
+        if task_id < 0 {
+            return Err(RequestError::InvalidField("task_id"));
+        }
+        let payload = task.payload()?;
+        self.tasks.push(QueuedTask {
+            label: task.label(),
+            queue_name: task.queue_name(),
+            payload,
+            task_id,
+        });
+        Ok(())
+    }
+
+    /// Serialise the batch as the inner payload of a type-3 request.
+    pub fn encode(
+        &self,
+        epoch_id: i64,
+        version_id: i64,
+        data_trace_id: Option<&str>,
+    ) -> Result<String, RequestError> {
+        if self.tasks.is_empty() {
+            return Err(RequestError::EmptyBatch);
+        }
+        if epoch_id <= 0 {
+            return Err(RequestError::InvalidField("epoch_id"));
+        }
+        if version_id <= 0 {
+            return Err(RequestError::InvalidField("version_id"));
+        }
+        let mut tasks = String::from("[");
+        for (index, task) in self.tasks.iter().enumerate() {
+            if index > 0 {
+                tasks.push(',');
+            }
+            let entry = JsonObject::new()
+                .null("failure_count")
+                .string("label", task.label)
+                .string("payload", &task.payload)
+                .string("queue_name", &task.queue_name)
+                .int("task_id", task.task_id)
+                .finish();
+            tasks.push_str(&entry);
+        }
+        tasks.push(']');
+        let mut batch = JsonObject::new().int("epoch_id", epoch_id);
+        match data_trace_id {
+            Some("") => return Err(RequestError::InvalidField("data_trace_id")),
+            Some(trace) => batch = batch.string("data_trace_id", trace),
+            None => {}
+        }
+        Ok(batch
+            .raw("tasks", &tasks)
+            .string("version_id", &version_id.to_string())
+            .finish())
+    }
+}
+
+/// Where a send was started from (`source`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageSource {
+    /// 65537, an ordinary open thread.
+    InboxInThread,
+    /// 65546, replying from the message-request inbox, which accepts it.
+    InboxPendingRequests,
+}
+
+impl MessageSource {
+    pub fn code(self) -> i64 {
+        match self {
+            Self::InboxInThread => 65537,
+            Self::InboxPendingRequests => 65546,
+        }
+    }
+}
+
+/// Send a plain text message (label 46).
+#[derive(Clone, PartialEq, Eq)]
+pub struct SendTextMessage {
+    pub thread_key: i64,
+    /// Offline threading ID from [`super::ids::TimeIdGenerator`]. The server
+    /// echoes it when it replaces the optimistic message.
+    pub otid: i64,
+    pub text: String,
+    pub source: MessageSource,
+    pub sync_group: i64,
+    pub skip_url_preview_gen: bool,
+    pub text_has_links: bool,
+}
+
+impl SendTextMessage {
+    pub fn new(thread_key: i64, otid: i64, text: impl Into<String>) -> Self {
+        Self {
+            thread_key,
+            otid,
+            text: text.into(),
+            source: MessageSource::InboxInThread,
+            sync_group: 1,
+            skip_url_preview_gen: false,
+            text_has_links: false,
+        }
+    }
+}
+
+impl fmt::Debug for SendTextMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SendTextMessage")
+            .field("source", &self.source)
+            .field("text_bytes", &self.text.len())
+            .field("ids", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Task for SendTextMessage {
+    fn label(&self) -> &'static str {
+        LABEL_SEND_MESSAGE
+    }
+
+    fn queue_name(&self) -> String {
+        self.thread_key.to_string()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread_key(self.thread_key)?;
+        check_sync_group(self.sync_group)?;
+        if self.otid <= 0 {
+            return Err(RequestError::InvalidOtid);
+        }
+        if self.text.is_empty() {
+            return Err(RequestError::EmptyText);
+        }
+        if self.text.len() > MAX_TEXT_BYTES {
+            return Err(RequestError::TextTooLarge);
+        }
+        Ok(JsonObject::new()
+            .int("thread_id", self.thread_key)
+            .string("otid", &self.otid.to_string())
+            .int("source", self.source.code())
+            .int("send_type", 1)
+            .int("sync_group", self.sync_group)
+            .string("text", &self.text)
+            .int("initiating_source", 1)
+            .int("skip_url_preview_gen", i64::from(self.skip_url_preview_gen))
+            .int("text_has_links", i64::from(self.text_has_links))
+            .int("multitab_env", 0)
+            .finish())
+    }
+}
+
+/// Move the read watermark of a thread (label 21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarkThreadRead {
+    pub thread_key: i64,
+    /// Unix milliseconds of the newest message read.
+    pub last_read_watermark_ms: i64,
+    pub sync_group: i64,
+}
+
+impl MarkThreadRead {
+    pub fn new(thread_key: i64, last_read_watermark_ms: i64) -> Self {
+        Self {
+            thread_key,
+            last_read_watermark_ms,
+            sync_group: 1,
+        }
+    }
+}
+
+impl Task for MarkThreadRead {
+    fn label(&self) -> &'static str {
+        LABEL_MARK_THREAD_READ
+    }
+
+    fn queue_name(&self) -> String {
+        self.thread_key.to_string()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread_key(self.thread_key)?;
+        check_sync_group(self.sync_group)?;
+        if self.last_read_watermark_ms <= 0 {
+            return Err(RequestError::InvalidField("last_read_watermark_ts"));
+        }
+        Ok(JsonObject::new()
+            .int("thread_id", self.thread_key)
+            .int("last_read_watermark_ts", self.last_read_watermark_ms)
+            .int("sync_group", self.sync_group)
+            .finish())
+    }
+}
+
+/// Fetch a page of threads (label 145).
+#[derive(Clone, PartialEq, Eq)]
+pub struct FetchThreads {
+    pub is_after: bool,
+    pub parent_thread_key: i64,
+    pub reference_thread_key: i64,
+    pub reference_activity_timestamp: i64,
+    pub additional_pages_to_fetch: i64,
+    /// `None` is sent as JSON null.
+    pub cursor: Option<String>,
+    pub sync_group: i64,
+}
+
+impl fmt::Debug for FetchThreads {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FetchThreads")
+            .field("parent_thread_key", &self.parent_thread_key)
+            .field("sync_group", &self.sync_group)
+            .field("cursor", &self.cursor.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+impl FetchThreads {
+    /// The first page under `parent_thread_key`, newest activity first.
+    pub fn first_page(parent_thread_key: i64, sync_group: i64, cursor: Option<String>) -> Self {
+        Self {
+            is_after: false,
+            parent_thread_key,
+            reference_thread_key: 0,
+            reference_activity_timestamp: NEWEST_ACTIVITY_TIMESTAMP,
+            additional_pages_to_fetch: 0,
+            cursor,
+            sync_group,
+        }
+    }
+}
+
+impl Task for FetchThreads {
+    fn label(&self) -> &'static str {
+        LABEL_FETCH_THREADS
+    }
+
+    fn queue_name(&self) -> String {
+        "trq".to_owned()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_sync_group(self.sync_group)?;
+        check_token(self.cursor.as_deref(), "cursor")?;
+        if self.additional_pages_to_fetch < 0 {
+            return Err(RequestError::InvalidField("additional_pages_to_fetch"));
+        }
+        Ok(JsonObject::new()
+            .int("is_after", i64::from(self.is_after))
+            .int("parent_thread_key", self.parent_thread_key)
+            .int("reference_thread_key", self.reference_thread_key)
+            .int(
+                "reference_activity_timestamp",
+                self.reference_activity_timestamp,
+            )
+            .int("additional_pages_to_fetch", self.additional_pages_to_fetch)
+            .optional_string("cursor", self.cursor.as_deref())
+            .null("messaging_tag")
+            .int("sync_group", self.sync_group)
+            .finish())
+    }
+}
+
+/// The thread fetch sent right after the first connection. Parent key -1 is
+/// always included, as in the reference.
+pub fn initial_thread_fetch(
+    parent_thread_keys: &[i64],
+    mailbox_cursor: Option<&str>,
+) -> Vec<FetchThreads> {
+    let mut keys = parent_thread_keys.to_vec();
+    if !keys.contains(&-1) {
+        keys.push(-1);
+    }
+    let mut tasks = Vec::with_capacity(keys.len() * 2);
+    for key in keys {
+        tasks.push(FetchThreads::first_page(
+            key,
+            1,
+            Some(mailbox_cursor.unwrap_or("").to_owned()),
+        ));
+        tasks.push(FetchThreads::first_page(key, 95, None));
+    }
+    tasks
+}
+
+/// Fetch older messages of one thread (label 228).
+#[derive(Clone, PartialEq, Eq)]
+pub struct FetchMessages {
+    pub thread_key: i64,
+    pub direction: i64,
+    pub reference_timestamp_ms: i64,
+    pub reference_message_id: String,
+    pub sync_group: i64,
+    pub cursor: String,
+}
+
+impl fmt::Debug for FetchMessages {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FetchMessages")
+            .field("direction", &self.direction)
+            .field("sync_group", &self.sync_group)
+            .field("ids", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl FetchMessages {
+    /// Messages older than the given one, using the mailbox cursor.
+    pub fn before(
+        thread_key: i64,
+        reference_timestamp_ms: i64,
+        reference_message_id: String,
+        cursor: String,
+    ) -> Self {
+        Self {
+            thread_key,
+            direction: 0,
+            reference_timestamp_ms,
+            reference_message_id,
+            sync_group: 1,
+            cursor,
+        }
+    }
+}
+
+impl Task for FetchMessages {
+    fn label(&self) -> &'static str {
+        LABEL_FETCH_MESSAGES
+    }
+
+    fn queue_name(&self) -> String {
+        format!("mrq.{}", self.thread_key)
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread_key(self.thread_key)?;
+        check_sync_group(self.sync_group)?;
+        check_token(Some(&self.reference_message_id), "reference_message_id")?;
+        check_token(Some(&self.cursor), "cursor")?;
+        Ok(JsonObject::new()
+            .int("thread_key", self.thread_key)
+            .int("direction", self.direction)
+            .int("reference_timestamp_ms", self.reference_timestamp_ms)
+            .string("reference_message_id", &self.reference_message_id)
+            .int("sync_group", self.sync_group)
+            .string("cursor", &self.cursor)
+            .finish())
+    }
+}
+
+fn check_thread_key(key: i64) -> Result<(), RequestError> {
+    if key == 0 {
+        return Err(RequestError::InvalidThreadKey);
+    }
+    Ok(())
+}
+
+fn check_sync_group(group: i64) -> Result<(), RequestError> {
+    if group <= 0 {
+        return Err(RequestError::InvalidField("sync_group"));
+    }
+    Ok(())
+}
+
+fn check_token(value: Option<&str>, field: &'static str) -> Result<(), RequestError> {
+    if value.is_some_and(|value| value.len() > MAX_TOKEN_BYTES) {
+        return Err(RequestError::InvalidField(field));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::{
+        ids::{TaskIdAllocator, TimeIdGenerator},
+        request::{RequestType, encode_request},
+    };
+    use serde_json::{Value, json};
+
+    // Synthetic values only.
+    const T: u64 = 1_797_638_400_000;
+    const THREAD: i64 = 900_000_000_000_001;
+    const VERSION: i64 = 9_000_000_000_000_001;
+
+    #[test]
+    fn gateway_send_text_task_exact_json() {
+        let mut clock = TimeIdGenerator::new();
+        let epoch_id = clock.next_id(T).unwrap();
+        let otid = clock.next_id(T).unwrap();
+        let mut task_ids = TaskIdAllocator::new();
+        let mut batch = TaskBatch::new();
+        batch
+            .push(
+                &SendTextMessage::new(THREAD, otid, "Hello \"world\"\n"),
+                task_ids.next_id(),
+            )
+            .unwrap();
+        let payload = batch.encode(epoch_id, VERSION, None).unwrap();
+        assert_eq!(epoch_id, 7539841931673600042);
+        assert_eq!(otid, 7539841931673604138);
+        assert_eq!(
+            payload,
+            concat!(
+                r#"{"epoch_id":7539841931673600042,"tasks":[{"failure_count":null,"label":"46","#,
+                r#""payload":"{\"thread_id\":900000000000001,\"otid\":\"7539841931673604138\","#,
+                r#"\"source\":65537,\"send_type\":1,\"sync_group\":1,"#,
+                r#"\"text\":\"Hello \\\"world\\\"\\n\",\"initiating_source\":1,"#,
+                r#"\"skip_url_preview_gen\":0,\"text_has_links\":0,\"multitab_env\":0}","#,
+                r#""queue_name":"900000000000001","task_id":0}],"version_id":"9000000000000001"}"#,
+            )
+        );
+        // Decoding the string-in-string layers gives the expected objects.
+        let outer: Value = serde_json::from_str(&payload).unwrap();
+        let inner: Value =
+            serde_json::from_str(outer["tasks"][0]["payload"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            inner,
+            json!({
+                "thread_id": THREAD, "otid": otid.to_string(), "source": 65537, "send_type": 1,
+                "sync_group": 1, "text": "Hello \"world\"\n", "initiating_source": 1,
+                "skip_url_preview_gen": 0, "text_has_links": 0, "multitab_env": 0,
+            })
+        );
+        for absent in [
+            "reply_metadata",
+            "mention_data",
+            "attachment_fbids",
+            "sticker_id",
+        ] {
+            assert!(inner.get(absent).is_none());
+        }
+        let envelope = encode_request("1000000000000001", 1, RequestType::Tasks, &payload).unwrap();
+        let wrapped: Value = serde_json::from_slice(envelope.as_bytes()).unwrap();
+        assert_eq!(wrapped["payload"].as_str(), Some(payload.as_str()));
+        assert_eq!(wrapped["type"], 3);
+    }
+
+    #[test]
+    fn gateway_send_text_options_and_validation() {
+        let mut task = SendTextMessage::new(THREAD, 1 << 22 | 42, "x");
+        task.source = MessageSource::InboxPendingRequests;
+        task.text_has_links = true;
+        task.skip_url_preview_gen = true;
+        let inner: Value = serde_json::from_str(&task.payload().unwrap()).unwrap();
+        assert_eq!(
+            (inner["source"].as_i64(), inner["text_has_links"].as_i64()),
+            (Some(65546), Some(1))
+        );
+        assert_eq!(inner["skip_url_preview_gen"], 1);
+        let bad = |edit: fn(&mut SendTextMessage)| {
+            let mut task = SendTextMessage::new(THREAD, 1 << 22 | 42, "x");
+            edit(&mut task);
+            task.payload().unwrap_err()
+        };
+        assert_eq!(bad(|t| t.text.clear()), RequestError::EmptyText);
+        assert_eq!(
+            bad(|t| t.text = "x".repeat(MAX_TEXT_BYTES + 1)),
+            RequestError::TextTooLarge
+        );
+        assert_eq!(bad(|t| t.otid = 0), RequestError::InvalidOtid);
+        assert_eq!(bad(|t| t.thread_key = 0), RequestError::InvalidThreadKey);
+        assert_eq!(
+            bad(|t| t.sync_group = 0),
+            RequestError::InvalidField("sync_group")
+        );
+        let secret = SendTextMessage::new(THREAD, 1 << 22 | 42, "SECRET_SENTINEL");
+        assert!(!format!("{secret:?}").contains("SECRET_SENTINEL"));
+        assert!(!format!("{secret:?}").contains(&THREAD.to_string()));
+    }
+
+    #[test]
+    fn gateway_mark_read_and_fetch_messages_shapes() {
+        let read = MarkThreadRead::new(THREAD, 1_797_638_400_123);
+        assert_eq!(
+            (read.label(), read.queue_name()),
+            ("21", THREAD.to_string())
+        );
+        assert_eq!(
+            read.payload().unwrap(),
+            r#"{"thread_id":900000000000001,"last_read_watermark_ts":1797638400123,"sync_group":1}"#
+        );
+        assert_eq!(
+            MarkThreadRead::new(THREAD, 0).payload(),
+            Err(RequestError::InvalidField("last_read_watermark_ts"))
+        );
+
+        let fetch = FetchMessages::before(
+            THREAD,
+            1_797_638_400_000,
+            "mid.$synthetic".into(),
+            "cur".into(),
+        );
+        assert_eq!(
+            (fetch.label(), fetch.queue_name()),
+            ("228", format!("mrq.{THREAD}"))
+        );
+        assert_eq!(
+            fetch.payload().unwrap(),
+            concat!(
+                r#"{"thread_key":900000000000001,"direction":0,"reference_timestamp_ms":1797638400000,"#,
+                r#""reference_message_id":"mid.$synthetic","sync_group":1,"cursor":"cur"}"#
+            )
+        );
+    }
+
+    #[test]
+    fn gateway_initial_thread_fetch_matches_reference_plan() {
+        let tasks = initial_thread_fetch(&[], None);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(
+            (tasks[0].label(), tasks[0].queue_name()),
+            ("145", "trq".to_owned())
+        );
+        assert_eq!(
+            tasks[0].payload().unwrap(),
+            concat!(
+                r#"{"is_after":0,"parent_thread_key":-1,"reference_thread_key":0,"#,
+                r#""reference_activity_timestamp":9999999999999,"additional_pages_to_fetch":0,"#,
+                r#""cursor":"","messaging_tag":null,"sync_group":1}"#
+            )
+        );
+        assert!(
+            tasks[1]
+                .payload()
+                .unwrap()
+                .contains(r#""cursor":null,"messaging_tag":null,"sync_group":95}"#)
+        );
+        let tasks = initial_thread_fetch(&[0], Some("c1"));
+        let keys: Vec<_> = tasks
+            .iter()
+            .map(|t| (t.parent_thread_key, t.sync_group))
+            .collect();
+        assert_eq!(keys, [(0, 1), (0, 95), (-1, 1), (-1, 95)]);
+        assert_eq!(tasks[0].cursor.as_deref(), Some("c1"));
+        assert_eq!(initial_thread_fetch(&[-1, 5], None).len(), 4);
+    }
+
+    #[test]
+    fn gateway_batch_limits_and_optional_trace() {
+        let mut batch = TaskBatch::new();
+        assert_eq!(batch.encode(1, 1, None), Err(RequestError::EmptyBatch));
+        let read = MarkThreadRead::new(THREAD, 1);
+        assert_eq!(
+            batch.push(&read, -1),
+            Err(RequestError::InvalidField("task_id"))
+        );
+        for id in 0..MAX_TASKS as i64 {
+            batch.push(&read, id).unwrap();
+        }
+        assert_eq!(batch.push(&read, 99), Err(RequestError::TooManyTasks));
+        assert_eq!(batch.len(), MAX_TASKS);
+        let traced = batch.encode(5, 6, Some("#trace")).unwrap();
+        assert!(traced.starts_with(r##"{"epoch_id":5,"data_trace_id":"#trace","tasks":[{"##));
+        assert!(traced.ends_with(r#""task_id":31}],"version_id":"6"}"#));
+        assert_eq!(
+            batch.encode(5, 6, Some("")),
+            Err(RequestError::InvalidField("data_trace_id"))
+        );
+        assert_eq!(
+            batch.encode(0, 6, None),
+            Err(RequestError::InvalidField("epoch_id"))
+        );
+        assert_eq!(
+            batch.encode(5, 0, None),
+            Err(RequestError::InvalidField("version_id"))
+        );
+        // A failing task leaves the batch unchanged.
+        let mut batch = TaskBatch::new();
+        assert!(batch.push(&SendTextMessage::new(THREAD, 1, ""), 0).is_err());
+        assert!(batch.is_empty());
+    }
+}

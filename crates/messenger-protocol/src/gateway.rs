@@ -1,0 +1,16 @@
+//! Sans-I/O client for the Meta gateway LightSpeed socket.
+//!
+//! Layers, from the wire upward: [`frame`] (binary codec), [`connect`]
+//! (URL, headers, close codes), [`machine`] (stream state machine with no
+//! sockets or threads), [`request`], [`task`] and [`sync`] (LightSpeed
+//! payloads) and [`response`] (published-response parser).
+
+pub mod connect;
+pub mod frame;
+pub mod ids;
+mod json;
+pub mod machine;
+pub mod request;
+pub mod response;
+pub mod sync;
+pub mod task;
