@@ -24,5 +24,6 @@ pub mod handshake;
 pub mod jid;
 pub mod node;
 pub mod noise;
+pub mod payload;
 pub mod proto;
 pub mod tokens;
