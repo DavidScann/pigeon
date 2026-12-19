@@ -19,6 +19,7 @@
 //! taken from whatsmeow and stays MPL-2.0.
 
 pub mod cert;
+pub mod frame;
 pub mod handshake;
 pub mod noise;
 pub mod proto;
