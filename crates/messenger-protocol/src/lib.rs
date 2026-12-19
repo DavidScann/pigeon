@@ -14,3 +14,4 @@ pub mod lightspeed;
 pub mod web_session;
 pub mod gateway;
 pub mod connector;
+pub mod e2ee_message;
