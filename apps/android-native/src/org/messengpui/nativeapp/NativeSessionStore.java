@@ -41,7 +41,9 @@ final class NativeSessionStore {
     private static final int MAX_ENVELOPE_BYTES = HEADER_BYTES + 2 + MAX_ACCOUNT_BYTES + MAX_CANDIDATE_BYTES + 16;
     private static final String KEY_PREFIX = "messengpui.native.session.v1.";
     /** Separate Keystore namespace so the web session never retires or reads native-candidate keys. */
-    private static final String WEB_KEY_PREFIX = "messengpui.web.session.v1.";
+    static final String WEB_KEY_PREFIX = "messengpui.web.session.v1.";
+    /** Own Keystore namespace for the end-to-end chat device-state data key. */
+    static final String E2EE_KEY_PREFIX = "messengpui.e2ee.devicekey.v1.";
     private static final Object PROCESS_LOCK = new Object();
     private static final SecureRandom RANDOM = new SecureRandom();
     private final Path directory, destination;
@@ -100,6 +102,12 @@ final class NativeSessionStore {
     static NativeSessionStore forWebSession(Context context) {
         return new NativeSessionStore(context.getNoBackupFilesDir().toPath().resolve("web-session-v1"),
                 context.getPackageName() + "/web-session", WEB_KEY_PREFIX, new AndroidKeys(), new AndroidPublication());
+    }
+    /** The random data key that encrypts the end-to-end chat device state. Distinct directory, AAD
+     * domain and Keystore aliases from the web session, so neither can read or retire the other's key. */
+    static NativeSessionStore forE2eeDeviceKey(Context context) {
+        return new NativeSessionStore(context.getNoBackupFilesDir().toPath().resolve("e2ee-key-v1"),
+                context.getPackageName() + "/e2ee-device-key", E2EE_KEY_PREFIX, new AndroidKeys(), new AndroidPublication());
     }
     NativeSessionStore(Path directory, String applicationId, String keyPrefix, Keys keys, Publication publication) {
         if (directory == null || applicationId == null || applicationId.isEmpty() || keyPrefix == null || keyPrefix.isEmpty()
