@@ -33,7 +33,7 @@ public final class WebSessionStatusActivity extends Activity {
     private LinearLayout statusRoot;
     private long handle;
     private String accountId;
-    private boolean signInAttempted;
+    private boolean signInAttempted, e2eeKeyUnavailable;
     // The inbox replaces this screen's content but never ends the session this activity owns.
     private NativeInboxView inboxView;
     private String inboxPath, lastSignature = "";
@@ -103,19 +103,24 @@ public final class WebSessionStatusActivity extends Activity {
         worker.execute(() -> {
             long started = 0;
             String account = null;
-            boolean missing = false, failed = false;
+            boolean missing = false, failed = false, keyFailed = false;
             try (NativeSessionStore.Candidate candidate = store.readCandidate()) {
                 if (candidate == null) {
                     missing = true;
                 } else {
                     account = candidate.accountId();
                     byte[] bytes = candidate.takeBytes();
+                    byte[] e2eeKey = null;
                     try {
+                        // Its own Keystore namespace. If the key cannot be opened the encrypted client stays off.
+                        try { e2eeKey = NativeE2eeKey.loadOrCreate(NativeSessionStore.forE2eeDeviceKey(getApplicationContext()), account); }
+                        catch (NativeSessionStore.StoreException e) { keyFailed = true; }
                         // The account is a validated decimal ID, so it is safe in a file name.
                         String inbox = new File(dir, "web-inbox-" + account + ".sqlite").getAbsolutePath();
-                        started = NativeWebSession.startNative(bytes, inbox, false);
+                        started = NativeWebSession.startNative(bytes, inbox, false, e2eeKey);
                     } finally {
                         Arrays.fill(bytes, (byte) 0);
+                        if (e2eeKey != null) Arrays.fill(e2eeKey, (byte) 0);
                     }
                     failed = started == 0;
                 }
@@ -124,13 +129,14 @@ public final class WebSessionStatusActivity extends Activity {
             }
             final long result = started;
             final String owner = account;
-            final boolean none = missing, broken = failed;
+            final boolean none = missing, broken = failed, noKey = keyFailed;
             main.post(() -> {
                 if (isDestroyed()) { if (result != 0) NativeWebSession.stopNative(result); return; }
                 if (none) { requestSignIn(); return; }
                 if (broken) { status.setText("The saved session could not be read. Sign out, then sign in again."); return; }
                 handle = result;
                 accountId = owner;
+                e2eeKeyUnavailable = noKey;
                 main.post(poll);
             });
         });

@@ -6,6 +6,7 @@
 //! (phase, counts, error codes and send states) and never message text.
 //! Sending is refused unless the session was started with sending allowed.
 
+use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
 use messenger_core::sqlite::inbox::{
     ContactName, InboxBatch, InboxMessage, InboxStore, MAX_DIRECTORY_UPDATES, MAX_NAME_BYTES, ParticipantChange, ThreadMeta,
 };
@@ -23,6 +24,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use zeroize::Zeroizing;
 
 const POLL_BUDGET: Duration = Duration::from_millis(500);
 const MAX_PENDING_SENDS: usize = 16;
@@ -63,13 +65,15 @@ pub(crate) struct Status {
     error_details: Vec<String>,
     synced_databases: Vec<i64>,
     sends: BTreeMap<u64, SendState>,
+    /// The encrypted chat client's progress; it writes this from its own thread.
+    pub(crate) e2ee: E2eeStatus,
 }
 
 impl Status {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { phase: Phase::Starting, error: None, permanent: false, threads: 0, encrypted_threads: 0, messages: 0,
             databases_synced: 0, protocol_errors: 0, error_details: Vec::new(), synced_databases: Vec::new(),
-            sends: BTreeMap::new() }
+            sends: BTreeMap::new(), e2ee: E2eeStatus::new() }
     }
 
     /// Content-free JSON for the Java status screen.
@@ -86,6 +90,7 @@ impl Status {
             "threads": self.threads, "encrypted_threads": self.encrypted_threads, "messages": self.messages,
             "databases_synced": self.databases_synced, "protocol_errors": self.protocol_errors,
             "error_details": self.error_details, "synced_databases": self.synced_databases, "sends": sends,
+            "e2ee": self.e2ee.to_value(),
         }).to_string()
     }
 
@@ -113,19 +118,20 @@ impl Status {
 struct Outgoing { request: u64, thread_key: i64, text: String }
 
 pub(crate) struct Shared {
-    status: Mutex<Status>,
+    pub(crate) status: Mutex<Status>,
     outgoing: Mutex<VecDeque<Outgoing>>,
-    stop: AtomicBool,
+    pub(crate) stop: AtomicBool,
+    pub(crate) e2ee: E2eeControl,
     allow_send: bool,
     next_request: AtomicU64,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
 
 impl Shared {
-    fn new(allow_send: bool) -> Self {
+    pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), stop: AtomicBool::new(false),
-            allow_send, next_request: AtomicU64::new(1) }
+            e2ee: E2eeControl::new(), allow_send, next_request: AtomicU64::new(1) }
     }
 
     pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }
@@ -185,6 +191,12 @@ pub(crate) fn map_records(records: &[Record]) -> (Vec<ThreadMeta>, Vec<InboxMess
     (threads, latest)
 }
 
+/// Both connector threads write the same inbox file and the same checkpoint chain. One writer at a
+/// time keeps every read-checkpoint-then-apply step consistent.
+static INBOX_WRITE: Mutex<()> = Mutex::new(());
+
+pub(crate) fn inbox_write_lock() -> MutexGuard<'static, ()> { lock(&INBOX_WRITE) }
+
 /// Contact names and thread participants from one batch of records, in arrival order.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Directory { contacts: Vec<ContactName>, participants: Vec<ParticipantChange> }
@@ -220,6 +232,7 @@ pub(crate) fn map_directory(records: &[Record]) -> Directory {
 /// Writes contacts, then participants. Errors name the failed step and the store's error code.
 pub(crate) fn persist_directory(store: &mut InboxStore, account: &str, directory: &Directory)
     -> Result<(), (&'static str, &'static str)> {
+    let _writer = inbox_write_lock();
     for chunk in directory.contacts.chunks(MAX_DIRECTORY_UPDATES) {
         store.upsert_contacts(account, chunk).map_err(|e| ("contacts", e.code()))?;
     }
@@ -233,6 +246,14 @@ pub(crate) fn persist_directory(store: &mut InboxStore, account: &str, directory
 /// Errors name the failed step and the store's content-free error code.
 pub(crate) fn persist(store: &mut InboxStore, account: &str, threads: &[ThreadMeta], messages: &[InboxMessage],
     sequence: &mut u64) -> Result<usize, (&'static str, &'static str)> {
+    persist_labelled(store, account, threads, messages, sequence, "web")
+}
+
+/// Like [`persist`], with the checkpoint label of the writer. Each thread has its own label, so
+/// two writers never mint the same checkpoint even in the same millisecond.
+pub(crate) fn persist_labelled(store: &mut InboxStore, account: &str, threads: &[ThreadMeta], messages: &[InboxMessage],
+    sequence: &mut u64, label: &str) -> Result<usize, (&'static str, &'static str)> {
+    let _writer = inbox_write_lock();
     for chunk in threads.chunks(1_000) { store.upsert_threads(account, chunk).map_err(|e| ("threads", e.code()))?; }
     let mut inserted = 0;
     for chunk in messages.chunks(MAX_BATCH_MESSAGES) {
@@ -240,7 +261,7 @@ pub(crate) fn persist(store: &mut InboxStore, account: &str, threads: &[ThreadMe
         *sequence += 1;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let batch = InboxBatch { account: account.to_owned(), expected_checkpoint: expected,
-            next_checkpoint: format!("web:{stamp}:{sequence}"), messages: chunk.to_vec() };
+            next_checkpoint: format!("{label}:{stamp}:{sequence}"), messages: chunk.to_vec() };
         inserted += store.apply_batch(&batch).map_err(|e| ("messages", e.code()))?.inserted;
     }
     Ok(inserted)
@@ -262,7 +283,7 @@ fn connector_code(error: &ConnectorError) -> (&'static str, bool) {
     }
 }
 
-fn run(cookies: WebSessionCookies, inbox: PathBuf, shared: Arc<Shared>) {
+fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u8>>, WebSessionCookies)>, shared: Arc<Shared>) {
     let account = cookies.c_user().to_owned();
     let fail = |code, permanent| lock(&shared.status).fail(code, permanent);
     shared.set_phase(Phase::Bootstrapping);
@@ -274,7 +295,11 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, shared: Arc<Shared>) {
     if shared.stop.load(Ordering::Acquire) { return shared.set_phase(Phase::Stopped); }
     shared.set_phase(Phase::Connecting);
     let mut connector = Connector::new(&cookies, &bootstrap);
-    drop(bootstrap);
+    // The encrypted client reuses the page and the cookies. Its files sit beside the inbox.
+    if let (Some((key, e2ee_cookies)), Some(directory)) = (e2ee, inbox.parent()) {
+        e2ee_connector::spawn(E2eeStart { account: account.clone(), cookies: e2ee_cookies, page: bootstrap.page, key,
+            directory: directory.to_path_buf(), inbox: inbox.clone() }, Arc::clone(&shared));
+    }
     let transport = match connector.connect_request().and_then(|request|
         TungsteniteTransport::connect(&request).map_err(ConnectorError::Transport)) {
         Ok(transport) => transport,
@@ -284,7 +309,8 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, shared: Arc<Shared>) {
     if let Err(error) = connector.request_initial_sync() {
         let (code, permanent) = connector_code(&error); connector.disconnect(); return fail(code, permanent);
     }
-    let Ok(mut store) = InboxStore::open(&inbox, &account) else { connector.disconnect(); return fail("storage", false) };
+    let opened = { let _writer = inbox_write_lock(); InboxStore::open(&inbox, &account) };
+    let Ok(mut store) = opened else { connector.disconnect(); return fail("storage", false) };
     shared.set_phase(Phase::Syncing);
     let mut otids: HashMap<i64, u64> = HashMap::new();
     // A thread can appear in several batches; status counts distinct threads.
@@ -355,7 +381,8 @@ fn sessions() -> MutexGuard<'static, HashMap<u64, Arc<Shared>>> { lock(SESSIONS.
 
 /// Starts the single background session. Any earlier session is stopped first.
 /// Returns 0 when the stored record is not a valid web session.
-pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool) -> u64 {
+/// `e2ee_key` is the 32-byte data key for the encrypted chat state; without it that client stays off.
+pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool, e2ee_key: Option<&[u8]>) -> u64 {
     let Ok(cookies) = WebSessionCookies::from_android_record(record) else { return 0 };
     let shared = Arc::new(Shared::new(allow_send));
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
@@ -365,7 +392,9 @@ pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool) -> u64 {
         all.insert(handle, Arc::clone(&shared));
     }
     let worker = Arc::clone(&shared);
-    if std::thread::Builder::new().name("web-session".into()).spawn(move || run(cookies, inbox, worker)).is_err() {
+    // The cookie type is deliberately not Clone; the encrypted client parses its own copy.
+    let key = e2ee_key.and_then(|key| Some((Zeroizing::new(key.to_vec()), WebSessionCookies::from_android_record(record).ok()?)));
+    if std::thread::Builder::new().name("web-session".into()).spawn(move || run(cookies, inbox, key, worker)).is_err() {
         lock(&shared.status).fail("thread", false);
     }
     handle
@@ -386,11 +415,14 @@ mod jni_boundary {
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_startNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, record: JByteArray<'_>, inbox: JString<'_>, allow_send: jboolean,
+        e2ee_key: JByteArray<'_>,
     ) -> jlong {
         catch_unwind(AssertUnwindSafe(|| {
             let Ok(bytes) = env.convert_byte_array(&record).map(Zeroizing::new) else { return 0 };
             let Ok(path) = env.get_string(&inbox).map(String::from) else { return 0 };
-            super::start(&bytes, path.into(), allow_send != JNI_FALSE) as jlong
+            // A null key leaves the encrypted client off.
+            let key = if e2ee_key.is_null() { None } else { env.convert_byte_array(&e2ee_key).map(Zeroizing::new).ok() };
+            super::start(&bytes, path.into(), allow_send != JNI_FALSE, key.as_deref().map(|key| key.as_slice())) as jlong
         })).unwrap_or(0)
     }
 
@@ -413,6 +445,16 @@ mod jni_boundary {
             let Ok(text) = env.get_string(&text).map(String::from) else { return 0 };
             shared.queue_text(thread_key, &text).map_or(0, |request| request as jlong)
         })).unwrap_or(0)
+    }
+
+    /// Asks the encrypted client to register this device. True only for the first request made while
+    /// the phase is `not_registered`; Java calls it from the "Enable encrypted chats" button only.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_registerE2eeNative(
+        _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
+    ) -> jboolean {
+        catch_unwind(|| super::session(handle as u64).is_some_and(|shared| shared.request_e2ee_registration()))
+            .unwrap_or(false) as jboolean
     }
 
     #[unsafe(no_mangle)]
@@ -598,7 +640,7 @@ mod tests {
 
     #[test]
     fn start_rejects_invalid_records_without_spawning() {
-        assert_eq!(start(b"{\"schema\":1}", std::env::temp_dir().join("unused.sqlite"), false), 0);
-        assert_eq!(start(b"not json", std::env::temp_dir().join("unused.sqlite"), false), 0);
+        assert_eq!(start(b"{\"schema\":1}", std::env::temp_dir().join("unused.sqlite"), false, None), 0);
+        assert_eq!(start(b"not json", std::env::temp_dir().join("unused.sqlite"), false, Some(&[0; 32])), 0);
     }
 }

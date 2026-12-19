@@ -11,8 +11,18 @@ final class NativeWebSession {
 
     private NativeWebSession() {}
 
-    /** Starts the single background session; 0 means the stored record was rejected. */
-    static native long startNative(byte[] storedRecord, String inboxPath, boolean allowSend);
+    /**
+     * Starts the single background session; 0 means the stored record was rejected. {@code e2eeKey} is
+     * the 32-byte data key for the encrypted-chat device state, or null to leave that client off. Rust
+     * copies it; the caller zeroes its own array afterwards.
+     */
+    static native long startNative(byte[] storedRecord, String inboxPath, boolean allowSend, byte[] e2eeKey);
+
+    /**
+     * Asks the encrypted-chat client to register this device. True only for the first request made while
+     * the status phase is {@code not_registered}. Call it from the explicit button and nowhere else.
+     */
+    static native boolean registerE2eeNative(long handle);
 
     static native String statusNative(long handle);
 
