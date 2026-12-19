@@ -8,5 +8,6 @@
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
         <activity android:name=".WebSessionLoginActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".WebSessionStatusActivity" android:exported="false" />
     </application>
 </manifest>

@@ -294,22 +294,13 @@ public final class MainActivity extends Activity {
         }
         loginRoot.requestFocus();
     }
-    private static final int WEB_SIGN_IN_REQUEST = 41;
     /** Personal chats use Meta's web session; the password is typed on Meta's page, never here. */
     private void submitLogin() {
         if(loginAttachment==0 || demo || !"login".equals(authRoute))return;
         if(password!=null)password.getText().clear();
         hideAuthKeyboard();
-        startActivityForResult(new android.content.Intent(this, WebSessionLoginActivity.class), WEB_SIGN_IN_REQUEST);
-    }
-    @Override protected void onActivityResult(int request, int result, android.content.Intent data) {
-        super.onActivityResult(request, result, data);
-        if(request!=WEB_SIGN_IN_REQUEST || result==RESULT_CANCELED || isDestroyed())return;
-        String message=result==RESULT_OK
-            ?"Your Facebook session is saved on this device, encrypted. Chats will connect once the session is confirmed."
-            :"The session could not be saved on this device. If another account is saved, remove it first.";
-        if(loginResultDialog!=null)loginResultDialog.dismiss();
-        loginResultDialog=new AlertDialog.Builder(this).setTitle("Sign in").setMessage(message).setPositiveButton("Close",null).show();
+        // The status screen signs in first when no session is saved, then connects read-only.
+        startActivity(new android.content.Intent(this, WebSessionStatusActivity.class));
     }
     private void attachLogin(){
         if(loginCoordinator==null || loginSubmit==null || loginAttachment!=0 || !loginResumed || demo || !"login".equals(authRoute))return;

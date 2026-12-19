@@ -13,5 +13,6 @@ web_src="$web_repo/apps/android-native/src/org/messengpui/nativeapp"
 # The activity compiles against the real API surface; only the pure validator and store run here.
 javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -d "$web_build" \
     "$web_src/WebSessionCookies.java" "$web_src/NativeSessionStore.java" "$web_src/WebSessionLoginActivity.java" \
+    "$web_src/NativeWebSession.java" "$web_src/WebSessionStatusActivity.java" \
     "$web_repo/tests/web-session-host/WebSessionCookiesTest.java"
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebSessionCookiesTest

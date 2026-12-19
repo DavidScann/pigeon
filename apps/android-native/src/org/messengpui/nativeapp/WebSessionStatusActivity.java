@@ -1,0 +1,219 @@
+package org.messengpui.nativeapp;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.io.File;
+import java.util.Arrays;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONObject;
+
+/**
+ * Starts the saved Facebook web session in read-only mode and reports progress.
+ *
+ * <p>If no session is saved, this opens {@link WebSessionLoginActivity} first. The screen shows
+ * only counts and states. Threads and plain-text messages go into a per-account inbox database.
+ * Sending stays disabled here.
+ */
+public final class WebSessionStatusActivity extends Activity {
+    private static final int SIGN_IN_REQUEST = 1;
+    private static final long POLL_MS = 1000;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private TextView status, detail;
+    private long handle;
+    private String accountId;
+    private boolean signInAttempted;
+
+    private final Runnable poll = new Runnable() {
+        @Override public void run() {
+            if (handle == 0 || isDestroyed()) return;
+            render(NativeWebSession.statusNative(handle));
+            main.postDelayed(this, POLL_MS);
+        }
+    };
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        float density = getResources().getDisplayMetrics().density;
+        int pad = Math.round(20 * density);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.WHITE);
+        root.setFitsSystemWindows(true);
+        root.setPadding(pad, pad, pad, pad);
+        TextView title = new TextView(this);
+        title.setText("Facebook connection");
+        title.setTextColor(0xff050505);
+        title.setTextSize(22);
+        status = new TextView(this);
+        status.setTextColor(0xff050505);
+        status.setTextSize(17);
+        status.setPadding(0, pad, 0, pad / 2);
+        detail = new TextView(this);
+        detail.setTextColor(0xff65676b);
+        detail.setTextSize(14);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.END);
+        actions.setPadding(0, pad, 0, 0);
+        actions.addView(action("Sign out", this::signOut));
+        actions.addView(action("Close", this::finish));
+        root.addView(title);
+        root.addView(status);
+        root.addView(detail);
+        root.addView(actions);
+        setContentView(root);
+        status.setText("Loading the saved session…");
+        loadAndStart();
+    }
+
+    private TextView action(String label, Runnable click) {
+        TextView view = new TextView(this);
+        int pad = Math.round(12 * getResources().getDisplayMetrics().density);
+        view.setText(label);
+        view.setTextColor(0xff0064e0);
+        view.setTextSize(16);
+        view.setPadding(pad, pad, pad, pad);
+        view.setOnClickListener(v -> click.run());
+        return view;
+    }
+
+    private void loadAndStart() {
+        final NativeSessionStore store = NativeSessionStore.forWebSession(getApplicationContext());
+        final File dir = getNoBackupFilesDir();
+        worker.execute(() -> {
+            long started = 0;
+            String account = null;
+            boolean missing = false, failed = false;
+            try (NativeSessionStore.Candidate candidate = store.readCandidate()) {
+                if (candidate == null) {
+                    missing = true;
+                } else {
+                    account = candidate.accountId();
+                    byte[] bytes = candidate.takeBytes();
+                    try {
+                        // The account is a validated decimal ID, so it is safe in a file name.
+                        String inbox = new File(dir, "web-inbox-" + account + ".sqlite").getAbsolutePath();
+                        started = NativeWebSession.startNative(bytes, inbox, false);
+                    } finally {
+                        Arrays.fill(bytes, (byte) 0);
+                    }
+                    failed = started == 0;
+                }
+            } catch (NativeSessionStore.StoreException e) {
+                failed = true;
+            }
+            final long result = started;
+            final String owner = account;
+            final boolean none = missing, broken = failed;
+            main.post(() -> {
+                if (isDestroyed()) { if (result != 0) NativeWebSession.stopNative(result); return; }
+                if (none) { requestSignIn(); return; }
+                if (broken) { status.setText("The saved session could not be read. Sign out, then sign in again."); return; }
+                handle = result;
+                accountId = owner;
+                main.post(poll);
+            });
+        });
+    }
+
+    private void requestSignIn() {
+        if (signInAttempted) { status.setText("Not signed in."); return; }
+        signInAttempted = true;
+        startActivityForResult(new Intent(this, WebSessionLoginActivity.class), SIGN_IN_REQUEST);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != SIGN_IN_REQUEST) return;
+        if (result == RESULT_OK) { status.setText("Signed in. Starting…"); loadAndStart(); }
+        else if (result == WebSessionLoginActivity.RESULT_STORAGE_FAILED)
+            status.setText("The session could not be saved on this device. If another account is saved, sign out first.");
+        else finish();
+    }
+
+    private void signOut() {
+        stopSession();
+        final String account = accountId;
+        final NativeSessionStore store = NativeSessionStore.forWebSession(getApplicationContext());
+        worker.execute(() -> {
+            boolean cleared = false;
+            try {
+                if (account != null) { store.clear(account); cleared = true; }
+                else {
+                    try (NativeSessionStore.Candidate candidate = store.readCandidate()) {
+                        if (candidate != null) store.clear(candidate.accountId());
+                        cleared = true;
+                    }
+                }
+            } catch (NativeSessionStore.StoreException ignored) { }
+            final boolean ok = cleared;
+            main.post(() -> {
+                if (isDestroyed()) return;
+                status.setText(ok ? "Signed out on this device." : "Sign-out could not finish. Try again.");
+                detail.setText("");
+            });
+        });
+    }
+
+    private void stopSession() {
+        main.removeCallbacks(poll);
+        if (handle != 0) { NativeWebSession.stopNative(handle); handle = 0; }
+    }
+
+    @Override protected void onDestroy() {
+        stopSession();
+        worker.shutdown();
+        super.onDestroy();
+    }
+
+    private void render(String json) {
+        JSONObject s;
+        try { s = new JSONObject(json); } catch (Exception e) { status.setText("Status unavailable."); return; }
+        String phase = s.optString("phase");
+        long threads = s.optLong("threads"), encrypted = s.optLong("encrypted_threads"), messages = s.optLong("messages");
+        String counts = threads + " conversations (" + (threads - encrypted) + " without end-to-end encryption, "
+                + encrypted + " encrypted). " + messages + " messages saved on this device.";
+        switch (phase) {
+            case "starting": case "bootstrapping": status.setText("Loading your Facebook session…"); break;
+            case "connecting": status.setText("Connecting to Messenger…"); break;
+            case "syncing": status.setText("Syncing…"); break;
+            case "live": status.setText("Connected (read-only)."); break;
+            case "stopped": status.setText("Stopped."); break;
+            case "disconnected": status.setText(s.optBoolean("permanent")
+                    ? "Facebook ended this session. Sign out, then sign in again." : "The connection closed."); break;
+            case "failed": status.setText(explain(s.optString("error"))); break;
+            default: status.setText("Not running.");
+        }
+        long errors = s.optLong("protocol_errors");
+        long synced = s.optLong("databases_synced");
+        detail.setText(counts + "\nSync groups finished: " + synced + "/3."
+                + (errors > 0 ? "\nUnreadable server messages: " + errors + "." : "")
+                + "\nEncrypted chats are not readable in this version.");
+        if (phase.equals("failed") || phase.equals("disconnected") || phase.equals("stopped")) main.removeCallbacks(poll);
+    }
+
+    private static String explain(String error) {
+        switch (error) {
+            case "logged_out": return "Facebook says this session is signed out. Sign out here, then sign in again.";
+            case "checkpoint": return "Facebook wants you to confirm this sign-in. Complete the check on facebook.com, then sign in again.";
+            case "account_mismatch": return "Facebook returned a different account than the saved session.";
+            case "invalid_session": return "The saved session is incomplete. Sign out, then sign in again.";
+            case "bootstrap_parse": return "Facebook's page changed in a way this version cannot read yet.";
+            case "unexpected_page": return "Facebook returned an unexpected page.";
+            case "connect": return "The Messenger connection could not be opened.";
+            case "gateway": return "The Messenger connection rejected a request.";
+            case "http": return "Network error while loading Facebook.";
+            case "storage": return "Messages could not be saved on this device.";
+            default: return "The connection failed (" + error + ").";
+        }
+    }
+}
