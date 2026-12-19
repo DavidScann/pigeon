@@ -17,3 +17,8 @@
 //!
 //! Licence: the crate is MIT, except `tokens.rs`, which holds string tables
 //! taken from whatsmeow and stays MPL-2.0.
+
+pub mod cert;
+pub mod handshake;
+pub mod noise;
+pub mod proto;
