@@ -175,7 +175,12 @@ pub(crate) fn map_records(records: &[Record]) -> (Vec<ThreadMeta>, Vec<InboxMess
             _ => {}
         }
     }
-    (threads, messages)
+    // One response can carry a message more than once (insert, then upsert). The store
+    // rejects repeated ids in a batch, so keep only the latest copy of each.
+    let mut seen = std::collections::HashSet::new();
+    let mut latest: Vec<InboxMessage> = messages.into_iter().rev().filter(|m| seen.insert(m.id.clone())).collect();
+    latest.reverse();
+    (threads, latest)
 }
 
 /// Writes one decoded batch. Each message chunk gets a fresh, never-reused checkpoint.
@@ -407,6 +412,18 @@ mod tests {
         assert!(threads[1].encrypted);
         assert_eq!(messages, vec![InboxMessage { id: "mid.1".into(), thread_id: "42".into(),
             sender_id: "100000000000002".into(), body: "synthetic hello".into(), timestamp_ms: 1_700_000_000_500 }]);
+    }
+
+    #[test]
+    fn repeated_message_ids_keep_the_latest_copy() {
+        let records = vec![
+            Record::Message(message("mid.1", 42, Some("synthetic first"))),
+            Record::Message(message("mid.2", 42, Some("synthetic other"))),
+            Record::Message(message("mid.1", 42, Some("synthetic edited"))),
+        ];
+        let (_, messages) = map_records(&records);
+        let shown: Vec<(&str, &str)> = messages.iter().map(|m| (m.id.as_str(), m.body.as_str())).collect();
+        assert_eq!(shown, [("mid.2", "synthetic other"), ("mid.1", "synthetic edited")]);
     }
 
     #[test]
