@@ -14,9 +14,11 @@ pub mod application;
 pub mod common;
 pub mod content;
 pub mod decode;
+pub mod encode;
 pub mod transport;
 pub mod wire;
 
 pub use content::{Content, Edit, ExtendedText, MediaKind, MediaStub, Reaction, Revoke};
 pub use decode::{DecodeError, DecodedMessage, decode_message, decode_message_with_limits};
+pub use encode::{EncodeError, EncodedText, encode_text_application, encode_text_message, encode_transport};
 pub use wire::{Limits, WireError};

@@ -1,0 +1,293 @@
+//! Encode a plain text message through the same layers, for sending.
+//!
+//! Field numbers mirror the decode side (see [`super::transport`],
+//! [`super::application`], [`super::content`]); the layering follows the
+//! notes §4.2 and §4.5:
+//!
+//! 1. `ConsumerApplication{ payload.content.messageText{ text } }`, wrapped in
+//!    `SubProtocol{ payload, version = 1 }`.
+//! 2. `MessageApplication{ payload.subProtocol{ futureProof = PLACEHOLDER, consumerMessage },
+//!    metadata{ frankingKey = 32 random bytes, frankingVersion = 0 } }`.
+//!    The same bytes go to every device, and the franking tag is an HMAC-SHA256
+//!    over them, computed by the caller.
+//! 3. `MessageTransport{ payload{ applicationPayload{ payload, version = 2 },
+//!    futureProof = PLACEHOLDER }, protocol.integral{ padding, DSM } }`, built per
+//!    target device. `DSM` is set only for the sender's own other devices.
+//!
+//! Padding is `n` bytes, each equal to `n`, with `n` random in 1..=15.
+
+use core::fmt;
+
+use rand::{Rng, RngCore};
+
+use super::decode::{APPLICATION_PAYLOAD_VERSION, CONSUMER_APPLICATION_VERSION};
+use super::wire::Writer;
+
+/// `FutureProofBehavior.PLACEHOLDER` (`WACommon.proto`).
+const FUTURE_PROOF_PLACEHOLDER: i32 = 0;
+
+/// Length of `Metadata.frankingKey`.
+pub const FRANKING_KEY_LEN: usize = 32;
+/// Largest text this encoder accepts, in UTF-8 bytes.
+pub const MAX_TEXT_BYTES: usize = 64 * 1024;
+/// Padding length bounds (inclusive).
+pub const MIN_PADDING_LEN: usize = 1;
+pub const MAX_PADDING_LEN: usize = 15;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EncodeError {
+    EmptyText,
+    TextTooLong { len: usize, max: usize },
+    /// Padding must be 1..=15 bytes.
+    InvalidPaddingLen(usize),
+    EmptyDestination,
+}
+
+impl fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyText => write!(f, "message text is empty"),
+            Self::TextTooLong { len, max } => write!(f, "message text of {len} bytes exceeds {max}"),
+            Self::InvalidPaddingLen(n) => write!(f, "padding length {n} is outside 1..=15"),
+            Self::EmptyDestination => write!(f, "device-sent destination is empty"),
+        }
+    }
+}
+
+impl std::error::Error for EncodeError {}
+
+/// Build the `MessageApplication` bytes for a text message.
+pub fn encode_text_application(text: &str, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+    if text.is_empty() {
+        return Err(EncodeError::EmptyText);
+    }
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(EncodeError::TextTooLong { len: text.len(), max: MAX_TEXT_BYTES });
+    }
+
+    // WAConsumerApplication.ConsumerApplication.payload(1).content(1).messageText(1).text(1)
+    let mut message_text = Writer::new();
+    message_text.string(1, text);
+    let mut content = Writer::new();
+    content.message(1, &message_text);
+    let mut payload = Writer::new();
+    payload.message(1, &content);
+    let mut consumer = Writer::new();
+    consumer.message(1, &payload);
+
+    // WACommon.SubProtocol { payload = 1, version = 2 }
+    let mut consumer_sub = Writer::new();
+    consumer_sub.bytes(1, consumer.as_slice()).int32(2, CONSUMER_APPLICATION_VERSION);
+
+    // WAMsgApplication.MessageApplication.SubProtocolPayload { futureProof = 1, consumerMessage = 2 }
+    let mut sub_payload = Writer::new();
+    sub_payload.int32(1, FUTURE_PROOF_PLACEHOLDER).message(2, &consumer_sub);
+    // MessageApplication.Payload.subProtocol = 4; MessageApplication.payload = 1
+    let mut app_payload = Writer::new();
+    app_payload.message(4, &sub_payload);
+    // MessageApplication.Metadata { frankingKey = 8, frankingVersion = 9 }
+    let mut metadata = Writer::new();
+    metadata.bytes(8, franking_key).int32(9, 0);
+
+    let mut app = Writer::new();
+    app.message(1, &app_payload).message(2, &metadata);
+    Ok(app.finish())
+}
+
+/// Wrap `MessageApplication` bytes in a `MessageTransport` with explicit padding length.
+///
+/// `dsm_destination` is the chat the message belongs to; pass it only for the
+/// sender's own other devices.
+pub fn encode_transport(
+    application: &[u8],
+    padding_len: usize,
+    dsm_destination: Option<&str>,
+) -> Result<Vec<u8>, EncodeError> {
+    if !(MIN_PADDING_LEN..=MAX_PADDING_LEN).contains(&padding_len) {
+        return Err(EncodeError::InvalidPaddingLen(padding_len));
+    }
+    if dsm_destination == Some("") {
+        return Err(EncodeError::EmptyDestination);
+    }
+
+    // WACommon.SubProtocol, version 2 for the Messenger application payload.
+    let mut app_sub = Writer::new();
+    app_sub.bytes(1, application).int32(2, APPLICATION_PAYLOAD_VERSION);
+    // MessageTransport.Payload { applicationPayload = 1, futureProof = 3 }
+    let mut payload = Writer::new();
+    payload.message(1, &app_sub).int32(3, FUTURE_PROOF_PLACEHOLDER);
+
+    // MessageTransport.Protocol.Integral { padding = 1, DSM = 2 { destinationJID = 1 } }
+    let mut integral = Writer::new();
+    integral.bytes(1, &vec![padding_len as u8; padding_len]);
+    if let Some(destination) = dsm_destination {
+        let mut dsm = Writer::new();
+        dsm.string(1, destination);
+        integral.message(2, &dsm);
+    }
+    let mut protocol = Writer::new();
+    protocol.message(1, &integral);
+
+    let mut transport = Writer::new();
+    transport.message(1, &payload).message(2, &protocol);
+    Ok(transport.finish())
+}
+
+/// Random padding length in 1..=15.
+pub fn random_padding_len<R: RngCore + ?Sized>(rng: &mut R) -> usize {
+    rng.gen_range(MIN_PADDING_LEN..=MAX_PADDING_LEN)
+}
+
+/// Fresh franking key.
+pub fn random_franking_key<R: RngCore + ?Sized>(rng: &mut R) -> [u8; FRANKING_KEY_LEN] {
+    let mut key = [0u8; FRANKING_KEY_LEN];
+    rng.fill_bytes(&mut key);
+    key
+}
+
+/// A text message encoded for one target device. `Debug` hides every byte.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EncodedText {
+    /// Serialized `MessageApplication`: input to the franking HMAC, shared by all devices.
+    pub application: Vec<u8>,
+    /// Serialized `MessageTransport`: the plaintext to Signal-encrypt for this device.
+    pub transport: Vec<u8>,
+    /// The franking key embedded in `application`.
+    pub franking_key: [u8; FRANKING_KEY_LEN],
+}
+
+impl fmt::Debug for EncodedText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EncodedText")
+            .field("application_len", &self.application.len())
+            .field("transport_len", &self.transport.len())
+            .field("franking_key", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Encode a text message for one device: fresh franking key, random padding.
+///
+/// For several devices, call [`encode_text_application`] once, then
+/// [`encode_transport`] per device so the franking key and tag stay shared.
+pub fn encode_text_message<R: RngCore + ?Sized>(
+    text: &str,
+    dsm_destination: Option<&str>,
+    rng: &mut R,
+) -> Result<EncodedText, EncodeError> {
+    let franking_key = random_franking_key(rng);
+    let application = encode_text_application(text, &franking_key)?;
+    let transport = encode_transport(&application, random_padding_len(rng), dsm_destination)?;
+    Ok(EncodedText { application, transport, franking_key })
+}
+
+#[cfg(test)]
+mod tests {
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+
+    use super::*;
+    use crate::e2ee_message::content::Content;
+    use crate::e2ee_message::decode::decode_message;
+
+    #[test]
+    fn text_round_trips_through_every_layer() {
+        let mut rng = StdRng::seed_from_u64(7);
+        for text in ["hello", "héllo wörld 👍", "multi\nline\ttext", &"x".repeat(MAX_TEXT_BYTES)] {
+            let enc = encode_text_message(text, None, &mut rng).unwrap();
+            let msg = decode_message(&enc.transport).unwrap();
+            assert_eq!(msg.content, Content::Text(crate::e2ee_message::common::MessageText::plain(text)));
+            assert_eq!(msg.application.franking_key.as_deref(), Some(&enc.franking_key[..]));
+            assert_eq!(msg.application.franking_version, Some(0));
+            assert!(msg.transport.dsm.is_none());
+            assert!((1..=15).contains(&msg.transport.padding_len));
+        }
+    }
+
+    #[test]
+    fn dsm_is_emitted_only_when_asked() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let enc = encode_text_message("hi", Some("4242@msgr"), &mut rng).unwrap();
+        let msg = decode_message(&enc.transport).unwrap();
+        assert_eq!(msg.transport.dsm.unwrap().destination_jid.as_deref(), Some("4242@msgr"));
+        assert_eq!(msg.content.plain_text(), Some("hi"));
+    }
+
+    #[test]
+    fn padding_bytes_equal_their_length() {
+        for n in 1..=15usize {
+            let t = encode_transport(b"", n, None).unwrap();
+            // padding is the 1..=15 byte value `n` repeated; find the run in the output
+            let needle = vec![n as u8; n];
+            assert!(t.windows(n).any(|w| w == needle.as_slice()), "n = {n}");
+            let msg = decode_message(&t).unwrap();
+            assert_eq!(msg.transport.padding_len, n);
+            assert_eq!(msg.content, Content::Unsupported("empty"));
+        }
+    }
+
+    #[test]
+    fn shared_application_bytes_across_devices() {
+        let mut rng = StdRng::seed_from_u64(3);
+        let key = random_franking_key(&mut rng);
+        let app = encode_text_application("same", &key).unwrap();
+        let own = encode_transport(&app, 4, Some("1@msgr")).unwrap();
+        let peer = encode_transport(&app, 9, None).unwrap();
+        assert_ne!(own, peer);
+        let (own, peer) = (decode_message(&own).unwrap(), decode_message(&peer).unwrap());
+        assert_eq!(own.content, peer.content);
+        assert_eq!(own.application, peer.application);
+        assert!(own.transport.dsm.is_some() && peer.transport.dsm.is_none());
+    }
+
+    #[test]
+    fn exact_bytes_for_minimal_message() {
+        let app = encode_text_application("hi", &[0u8; 32]).unwrap();
+        let mut expected = vec![0x0a, 0x14]; // payload(1)
+        expected.extend([0x22, 0x12]); // subProtocol(4)
+        expected.extend([0x08, 0x00]); // futureProof = 0
+        expected.extend([0x12, 0x0e]); // consumerMessage(2)
+        expected.extend([0x0a, 0x0a, 0x0a, 0x08, 0x0a, 0x06, 0x0a, 0x04, 0x0a, 0x02, b'h', b'i']);
+        expected.extend([0x10, 0x01]);
+        // metadata(2){ frankingKey(8) 32 zero bytes, frankingVersion(9)=0 }
+        expected.extend([0x12, 0x24, 0x42, 0x20]);
+        expected.extend([0u8; 32]);
+        expected.extend([0x48, 0x00]);
+        assert_eq!(app, expected);
+    }
+
+    #[test]
+    fn rejects_bad_inputs() {
+        let key = [0u8; 32];
+        assert_eq!(encode_text_application("", &key), Err(EncodeError::EmptyText));
+        assert_eq!(
+            encode_text_application(&"x".repeat(MAX_TEXT_BYTES + 1), &key),
+            Err(EncodeError::TextTooLong { len: MAX_TEXT_BYTES + 1, max: MAX_TEXT_BYTES })
+        );
+        assert_eq!(encode_transport(b"", 0, None), Err(EncodeError::InvalidPaddingLen(0)));
+        assert_eq!(encode_transport(b"", 16, None), Err(EncodeError::InvalidPaddingLen(16)));
+        assert_eq!(encode_transport(b"", 3, Some("")), Err(EncodeError::EmptyDestination));
+    }
+
+    #[test]
+    fn random_helpers_stay_in_range() {
+        let mut rng = StdRng::seed_from_u64(99);
+        let mut seen = [false; 16];
+        for _ in 0..2000 {
+            let n = random_padding_len(&mut rng);
+            assert!((1..=15).contains(&n));
+            seen[n] = true;
+        }
+        assert!(seen[1..].iter().all(|s| *s));
+        assert_ne!(random_franking_key(&mut rng), random_franking_key(&mut rng));
+    }
+
+    #[test]
+    fn debug_hides_everything() {
+        let mut rng = StdRng::seed_from_u64(5);
+        let enc = encode_text_message("top secret text", None, &mut rng).unwrap();
+        let shown = format!("{enc:?}");
+        assert!(!shown.contains("secret"));
+        assert!(shown.contains("redacted"));
+    }
+}
