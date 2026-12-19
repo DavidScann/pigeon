@@ -357,6 +357,15 @@ impl InboxStore {
     /// Page thread metadata, newest activity first, then descending ID.
     pub fn thread_metas(&self, account: &str, cursor: Option<&str>, limit: usize) -> Result<ThreadMetaPage, StorageError> {
         if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        let tx = self.connection.unchecked_transaction()?;
+        let page = Self::thread_metas_in_transaction(&tx, account, cursor, limit)?;
+        tx.commit()?;
+        Ok(page)
+    }
+
+    pub(crate) fn thread_metas_in_transaction(
+        tx: &rusqlite::Transaction<'_>, account: &str, cursor: Option<&str>, limit: usize,
+    ) -> Result<ThreadMetaPage, StorageError> {
         if !(1..=100).contains(&limit) { return Err(error("input_invalid", "Invalid inbox page size")); }
         let invalid = || error("input_invalid", "Invalid inbox page cursor");
         let after = match cursor {
@@ -369,10 +378,9 @@ impl InboxStore {
                 Some((time, id))
             }
         };
-        let tx = self.connection.unchecked_transaction()?;
-        read_progress(&tx, account)?;
+        read_progress(tx, account)?;
         let mut threads = Vec::with_capacity(limit);
-        if threads_schema(&tx)?.is_some() {
+        if threads_schema(tx)?.is_some() {
             let mut statement = tx.prepare(
                 "SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count FROM inbox_threads
                  WHERE ?1 IS NULL OR (last_activity_ms,thread_id)<(?1,?2)
@@ -381,7 +389,6 @@ impl InboxStore {
             let mut rows = statement.query(params![after.as_ref().map(|a| a.0), after.as_ref().map(|a| a.1.as_str()), (limit + 1) as i64])?;
             while let Some(row) = rows.next()? { threads.push(thread_from_row(row)?); }
         }
-        tx.commit()?;
         let next_cursor = if threads.len() > limit {
             threads.truncate(limit);
             let last = &threads[limit - 1];

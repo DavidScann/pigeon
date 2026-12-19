@@ -356,3 +356,43 @@ fn foreign_cursors_are_rejected() {
         "input_invalid"
     );
 }
+
+#[test]
+fn reader_pages_thread_metadata_for_a_live_writer_file() {
+    use messenger_core::sqlite::inbox::InboxReader;
+    let db = Database::new();
+    let mut store = db.open();
+    store
+        .upsert_threads(
+            "account-a",
+            &[
+                meta("t1", Some("Alpha"), 10),
+                meta("t2", None, 30),
+                meta("t3", Some("Gamma"), 20),
+            ],
+        )
+        .unwrap();
+    let mut reader = InboxReader::default();
+    let first = reader.thread_metas_page(&db.path(), "account-a", None, 2).unwrap();
+    let ids: Vec<_> = first.threads.iter().map(|t| t.thread_id.as_str()).collect();
+    assert_eq!(ids, ["t2", "t3"]);
+    assert!(first.threads[0].encrypted && first.threads[0].name.is_none());
+    let cursor = first.next_cursor.expect("another page");
+    let second = reader
+        .thread_metas_page(&db.path(), "account-a", Some(&cursor), 2)
+        .unwrap();
+    assert_eq!(second.threads.len(), 1);
+    assert_eq!(second.threads[0].name.as_deref(), Some("Alpha"));
+    assert!(second.next_cursor.is_none());
+    // New data written after a read is visible to the next read.
+    store.upsert_threads("account-a", &[meta("t4", Some("Delta"), 99)]).unwrap();
+    let fresh = reader.thread_metas_page(&db.path(), "account-a", None, 1).unwrap();
+    assert_eq!(fresh.threads[0].thread_id, "t4");
+    // Another account never reads this file.
+    assert!(reader.thread_metas_page(&db.path(), "account-b", None, 1).is_err());
+    // An old store without the table reads as empty.
+    let old = Database::new();
+    old.old();
+    let none = reader.thread_metas_page(&old.path(), "account-a", None, 5).unwrap();
+    assert!(none.threads.is_empty() && none.next_cursor.is_none());
+}

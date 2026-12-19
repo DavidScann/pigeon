@@ -3,7 +3,7 @@
 //! metadata checks, any required integrity scan, and the actual rows.
 
 use super::{
-    InboxPage, InboxStore, PageRequest, StorageError, error, recovery_required,
+    InboxPage, InboxStore, PageRequest, StorageError, ThreadMetaPage, error, recovery_required,
     resolve_existing_path, rollback_pending, valid_id,
 };
 use rusqlite::{Connection, OpenFlags, ffi};
@@ -244,6 +244,20 @@ impl InboxReader {
         limit: usize,
     ) -> Result<InboxPage, StorageError> {
         self.page(path, account, PageRequest::Threads, cursor, limit)
+    }
+
+    /// Thread metadata (name, kind, encryption, activity) from the web session's
+    /// `inbox_threads`, newest activity first. An inbox that predates the table has none.
+    pub fn thread_metas_page(
+        &mut self,
+        path: &Path,
+        account: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<ThreadMetaPage, StorageError> {
+        self.read_checked(path, account, |tx| {
+            InboxStore::thread_metas_in_transaction(tx, account, cursor, limit)
+        })
     }
 
     pub fn history_page(
