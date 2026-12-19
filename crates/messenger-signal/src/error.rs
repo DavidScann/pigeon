@@ -24,6 +24,8 @@ pub enum SignalError {
     TooFarAhead,
     /// No session exists for this address.
     NoSession,
+    /// No sender key exists for this group, sender, or key id.
+    NoSenderKey,
     /// The identity key for this address changed or is not trusted.
     UntrustedIdentity,
     /// A prekey or signed prekey referenced by a message is missing.
@@ -47,6 +49,7 @@ impl fmt::Display for SignalError {
             Self::DuplicateMessage => f.write_str("duplicate or already-consumed message"),
             Self::TooFarAhead => f.write_str("message counter too far ahead"),
             Self::NoSession => f.write_str("no session for address"),
+            Self::NoSenderKey => f.write_str("no sender key for group, sender or key id"),
             Self::UntrustedIdentity => f.write_str("untrusted identity key"),
             Self::MissingPreKey(m) => write!(f, "missing prekey: {m}"),
             Self::DecryptionFailed => f.write_str("message decryption failed"),

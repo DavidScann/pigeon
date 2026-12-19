@@ -15,6 +15,7 @@
 //! `CLEAN-ROOM.md` for the list of sources. Sender keys (groups) live in [`sender_key`], [`sender_wire`], and [`group`].
 
 pub mod error;
+pub mod group;
 pub mod kdf;
 pub mod keys;
 pub mod secret;
