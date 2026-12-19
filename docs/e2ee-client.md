@@ -115,6 +115,39 @@ nothing.
 - Reconnect policy and CAT lifecycle scheduling (the owner loops on `Closed`).
 - Device-list refresh for contacts, groups metadata.
 
+## In the Android app
+
+The web-session thread starts the client on its own thread once the bootstrap page is loaded
+(`crates/messenger-android/src/e2ee_connector.rs`).
+
+- **Key.** Java keeps a random 32-byte data key in its own `NativeSessionStore` namespace
+  (`forE2eeDeviceKey`, directory `e2ee-key-v1`, alias prefix `messengpui.e2ee.devicekey.v1.`),
+  passes it to `NativeWebSession.startNative` and zeroes its copy. Without a key the client stays `off`.
+- **State.** `e2ee-device-<account>.bin` in the no-backup directory: `ME2S | version | nonce |
+  AES-256-GCM`, the header and account as associated data, replaced through a temporary file and a
+  rename. A wrong key, a damaged file or a newer version stops the client with a typed code
+  (`state_wrong_key`, `state_corrupt`, `state_unsupported_version`, ...). Nothing is regenerated.
+- **Registration** happens only on the "Enable encrypted chats" tap (`registerE2eeNative`, accepted
+  once while the phase is `not_registered`). `PreviousAttemptIncomplete` and `Uncertain` become the
+  status errors `previous_attempt_incomplete` and `registration_uncertain`; they are never retried and
+  there is no UI to call `abandon_attempt` yet. A refusal that created nothing returns to
+  `not_registered` with an error code, and the person may tap again.
+- **Receive.** Text with a thread key is saved through the web connector's checkpoint chain (label
+  `e2ee`, one shared write lock). Messages without a thread key count as `unmapped`; edits, revokes,
+  reactions, media and unusable text count as `other`; decrypt failures are counted with their kind code.
+- **Status.** The status JSON has an `e2ee` object: `phase` (`off`, `not_registered`, `registering`,
+  `connecting`, `online`, `failed`), `registered`, `error`, `saved`, `decrypt_failures`, `unmapped`,
+  `other` and up to eight `error_details` of at most 200 bytes.
+- **Inbox.** An encrypted thread with saved messages (`ThreadMeta::has_messages`) opens read-only like a
+  plain thread and says "End-to-end encrypted".
+- **Sign-out.** `signOutE2eeNative` sends the device removal when registered and online, stops the
+  client and erases the state file; Java then discards the key and clears the web session. The result
+  (0 none, 1 removed, 2 not connected, 3 refused, 4 no answer, +16 local erase failed) is shown plainly
+  and never blocks the local sign-out.
+- **Not done.** No reconnect after a close (the person reopens the screen), no abandon-attempt UI, and
+  a message is saved only after the client has already acknowledged it, so a failed inbox write loses it
+  (`storage` error, client closed).
+
 ## Privacy
 
 `Debug` for the client, device state, events and diagnostics prints counts,
