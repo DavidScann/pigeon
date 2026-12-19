@@ -6,7 +6,9 @@
 //! (phase, counts, error codes and send states) and never message text.
 //! Sending is refused unless the session was started with sending allowed.
 
-use messenger_core::sqlite::inbox::{InboxBatch, InboxMessage, InboxStore, ThreadMeta};
+use messenger_core::sqlite::inbox::{
+    ContactName, InboxBatch, InboxMessage, InboxStore, MAX_DIRECTORY_UPDATES, MAX_NAME_BYTES, ParticipantChange, ThreadMeta,
+};
 use messenger_protocol::{
     connector::{Connector, ConnectorError, ConnectorEvent, ReqwestHttp, TungsteniteTransport, fetch_bootstrap},
     lightspeed::Record,
@@ -183,6 +185,50 @@ pub(crate) fn map_records(records: &[Record]) -> (Vec<ThreadMeta>, Vec<InboxMess
     (threads, latest)
 }
 
+/// Contact names and thread participants from one batch of records, in arrival order.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Directory { contacts: Vec<ContactName>, participants: Vec<ParticipantChange> }
+
+/// Contact and participant rows. Encrypted threads keep their participants: names are
+/// not message content. A name the store would reject (too long, blank) is dropped, never
+/// allowed to fail a whole batch.
+pub(crate) fn map_directory(records: &[Record]) -> Directory {
+    let mut directory = Directory::default();
+    for record in records {
+        match record {
+            Record::Contact(contact) if contact.contact_id > 0 => directory.contacts.push(ContactName {
+                contact_id: contact.contact_id.to_string(),
+                name: contact.name.clone().filter(|name| !name.trim().is_empty() && name.len() <= MAX_NAME_BYTES),
+            }),
+            Record::ParticipantAdded(added) if added.thread_key > 0 && added.contact_id > 0 => {
+                directory.participants.push(ParticipantChange::Add {
+                    thread_id: added.thread_key.to_string(), contact_id: added.contact_id.to_string() });
+            }
+            Record::ParticipantRemoved { thread_key, contact_id } if *thread_key > 0 && *contact_id > 0 => {
+                directory.participants.push(ParticipantChange::Remove {
+                    thread_id: thread_key.to_string(), contact_id: contact_id.to_string() });
+            }
+            Record::ParticipantsCleared { thread_key } if *thread_key > 0 => {
+                directory.participants.push(ParticipantChange::Clear { thread_id: thread_key.to_string() });
+            }
+            _ => {}
+        }
+    }
+    directory
+}
+
+/// Writes contacts, then participants. Errors name the failed step and the store's error code.
+pub(crate) fn persist_directory(store: &mut InboxStore, account: &str, directory: &Directory)
+    -> Result<(), (&'static str, &'static str)> {
+    for chunk in directory.contacts.chunks(MAX_DIRECTORY_UPDATES) {
+        store.upsert_contacts(account, chunk).map_err(|e| ("contacts", e.code()))?;
+    }
+    for chunk in directory.participants.chunks(MAX_DIRECTORY_UPDATES) {
+        store.apply_participants(account, chunk).map_err(|e| ("participants", e.code()))?;
+    }
+    Ok(())
+}
+
 /// Writes one decoded batch. Each message chunk gets a fresh, never-reused checkpoint.
 /// Errors name the failed step and the store's content-free error code.
 pub(crate) fn persist(store: &mut InboxStore, account: &str, threads: &[ThreadMeta], messages: &[InboxMessage],
@@ -257,7 +303,9 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, shared: Arc<Shared>) {
             match event {
                 ConnectorEvent::Records { records, .. } => {
                     let (threads, messages) = map_records(&records);
-                    match persist(&mut store, &account, &threads, &messages, &mut sequence) {
+                    let directory = map_directory(&records);
+                    match persist_directory(&mut store, &account, &directory)
+                        .and_then(|()| persist(&mut store, &account, &threads, &messages, &mut sequence)) {
                         Ok(inserted) => {
                             for thread in &threads { seen_threads.insert(thread.thread_id.clone(), thread.encrypted); }
                             let mut status = lock(&shared.status);
@@ -378,7 +426,9 @@ mod jni_boundary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use messenger_protocol::lightspeed::{Message, MessageSource, Thread, ThreadSource, ThreadType};
+    use messenger_protocol::lightspeed::{
+        Contact, ContactSource, Message, MessageSource, Thread, ThreadParticipant, ThreadSource, ThreadType,
+    };
 
     fn thread(key: i64, kind: i64, name: &str) -> Record {
         Record::Thread(Thread { source: ThreadSource::DeleteThenInsert, thread_key: key, thread_type: Some(ThreadType(kind)),
@@ -412,6 +462,61 @@ mod tests {
         assert!(threads[1].encrypted);
         assert_eq!(messages, vec![InboxMessage { id: "mid.1".into(), thread_id: "42".into(),
             sender_id: "100000000000002".into(), body: "synthetic hello".into(), timestamp_ms: 1_700_000_000_500 }]);
+    }
+
+    fn contact(id: i64, name: Option<&str>) -> Record {
+        Record::Contact(Contact { source: ContactSource::VerifyRowExists, contact_id: id, name: name.map(Into::into),
+            profile_picture_url: Some("https://example.invalid/p.jpg".into()) })
+    }
+
+    fn participant(thread: i64, id: i64) -> Record {
+        Record::ParticipantAdded(ThreadParticipant { thread_key: thread, contact_id: id,
+            nickname: Some("synthetic nick".into()), is_admin: false })
+    }
+
+    #[test]
+    fn maps_contacts_and_participants_in_order_and_drops_unusable_rows() {
+        let records = vec![
+            contact(7, Some("Synthetic Seven")), contact(8, None), contact(9, Some("  ")), contact(0, Some("Nobody")),
+            contact(10, Some(&"n".repeat(MAX_NAME_BYTES + 1))),
+            participant(42, 7), participant(0, 7), participant(42, 0),
+            Record::ParticipantRemoved { thread_key: 42, contact_id: 7 },
+            Record::ParticipantsCleared { thread_key: 42 }, Record::ParticipantsCleared { thread_key: -1 },
+        ];
+        let directory = map_directory(&records);
+        let contacts: Vec<_> = directory.contacts.iter().map(|c| (c.contact_id.as_str(), c.name.as_deref())).collect();
+        assert_eq!(contacts, [("7", Some("Synthetic Seven")), ("8", None), ("9", None), ("10", None)]);
+        assert_eq!(directory.participants, vec![
+            ParticipantChange::Add { thread_id: "42".into(), contact_id: "7".into() },
+            ParticipantChange::Remove { thread_id: "42".into(), contact_id: "7".into() },
+            ParticipantChange::Clear { thread_id: "42".into() },
+        ]);
+        assert!(!format!("{directory:?}").is_empty());
+    }
+
+    #[test]
+    fn persists_directory_in_chunks_without_erasing_known_names() {
+        let dir = std::env::temp_dir().join(format!("messengpui-web-directory-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let account = "100000000000001";
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"), account).unwrap();
+        let mut records: Vec<Record> = (1..=(MAX_DIRECTORY_UPDATES as i64 + 5)).map(|id| contact(id, Some("Synthetic"))).collect();
+        records.push(participant(42, 100000000000001));
+        records.push(participant(42, 7));
+        let directory = map_directory(&records);
+        assert_eq!(persist_directory(&mut store, account, &directory), Ok(()));
+        // A later row without a name keeps the known one.
+        assert_eq!(persist_directory(&mut store, account, &map_directory(&[contact(7, None)])), Ok(()));
+        assert_eq!(store.contact_name("7").unwrap().as_deref(), Some("Synthetic"));
+        let (threads, _) = map_records(&[thread(42, 2, "")]);
+        assert_eq!(persist(&mut store, account, &threads, &[], &mut 0), Ok(0));
+        assert_eq!(persist_directory(&mut store, "100000000000009", &directory), Err(("contacts", "owner_mismatch")));
+        drop(store);
+        let mut reader = messenger_core::sqlite::inbox::InboxReader::default();
+        let page = reader.thread_metas_page(&dir.join("inbox.sqlite"), account, None, 10).unwrap();
+        assert_eq!(page.threads[0].name.as_deref(), Some("Synthetic"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
