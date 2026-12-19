@@ -40,10 +40,13 @@ final class NativeSessionStore {
     private static final int MAGIC = 0x4d535331, VERSION = 1, HEADER_BYTES = 40;
     private static final int MAX_ENVELOPE_BYTES = HEADER_BYTES + 2 + MAX_ACCOUNT_BYTES + MAX_CANDIDATE_BYTES + 16;
     private static final String KEY_PREFIX = "messengpui.native.session.v1.";
+    /** Separate Keystore namespace so the web session never retires or reads native-candidate keys. */
+    private static final String WEB_KEY_PREFIX = "messengpui.web.session.v1.";
     private static final Object PROCESS_LOCK = new Object();
     private static final SecureRandom RANDOM = new SecureRandom();
     private final Path directory, destination;
     private final byte[] domain;
+    private final String keyPrefix;
     private final Keys keys;
     private final Publication publication;
 
@@ -91,11 +94,20 @@ final class NativeSessionStore {
     }
     /** Host seam: production uses the app's noBackup directory and AndroidKeystore exclusively. */
     NativeSessionStore(Path directory, String applicationId, Keys keys, Publication publication) {
-        if (directory == null || applicationId == null || applicationId.isEmpty() || keys == null || publication == null)
+        this(directory, applicationId, KEY_PREFIX, keys, publication);
+    }
+    /** Encrypted Meta web-session cookies. Distinct directory, AAD domain and Keystore aliases. */
+    static NativeSessionStore forWebSession(Context context) {
+        return new NativeSessionStore(context.getNoBackupFilesDir().toPath().resolve("web-session-v1"),
+                context.getPackageName() + "/web-session", WEB_KEY_PREFIX, new AndroidKeys(), new AndroidPublication());
+    }
+    NativeSessionStore(Path directory, String applicationId, String keyPrefix, Keys keys, Publication publication) {
+        if (directory == null || applicationId == null || applicationId.isEmpty() || keyPrefix == null || keyPrefix.isEmpty()
+                || keys == null || publication == null)
             throw new IllegalArgumentException("Missing protected session dependency");
         this.directory = directory; this.destination = directory.resolve("candidate.bin");
         this.domain = ("NativeSessionStore/v1/" + applicationId).getBytes(StandardCharsets.UTF_8);
-        this.keys = keys; this.publication = publication;
+        this.keyPrefix = keyPrefix; this.keys = keys; this.publication = publication;
     }
 
     /** Existing state must belong to accountId. Account switches require an explicit clear first.
@@ -255,7 +267,7 @@ final class NativeSessionStore {
     private List<String> aliases() throws StoreException {
         try {
             List<String> result = new ArrayList<>();
-            for (String name : keys.aliases()) if (name.startsWith(KEY_PREFIX)) result.add(name);
+            for (String name : keys.aliases()) if (name.startsWith(keyPrefix)) result.add(name);
             Collections.sort(result); return result;
         } catch (Exception e) { throw new StoreException(Failure.CRYPTO); }
     }
@@ -291,8 +303,8 @@ final class NativeSessionStore {
             if (accountId.charAt(i) < 33 || accountId.charAt(i) > 126) throw new StoreException(Failure.INVALID_INPUT);
         return bytes;
     }
-    private static String alias(byte[] generation) {
-        StringBuilder result = new StringBuilder(KEY_PREFIX);
+    private String alias(byte[] generation) {
+        StringBuilder result = new StringBuilder(keyPrefix);
         for (byte value : generation) result.append(Character.forDigit((value >>> 4) & 15, 16)).append(Character.forDigit(value & 15, 16));
         return result.toString();
     }
