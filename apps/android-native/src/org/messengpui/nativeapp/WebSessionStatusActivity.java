@@ -29,7 +29,7 @@ public final class WebSessionStatusActivity extends Activity {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private TextView status, detail, openInbox;
+    private TextView status, detail, openInbox, enableE2ee;
     private LinearLayout statusRoot;
     private long handle;
     private String accountId;
@@ -74,6 +74,10 @@ public final class WebSessionStatusActivity extends Activity {
         openInbox = action("Open inbox", this::showInbox);
         openInbox.setVisibility(View.GONE);
         actions.addView(openInbox);
+        // Shown only while the device is not registered. Registration happens on this tap and nowhere else.
+        enableE2ee = action("Enable encrypted chats", this::enableEncryptedChats);
+        enableE2ee.setVisibility(View.GONE);
+        actions.addView(enableE2ee);
         actions.addView(action("Sign out", this::signOut));
         actions.addView(action("Close", this::finish));
         root.addView(title);
@@ -140,6 +144,13 @@ public final class WebSessionStatusActivity extends Activity {
                 main.post(poll);
             });
         });
+    }
+
+    private void enableEncryptedChats() {
+        if (handle == 0) return;
+        // Hide at once so a second tap cannot be made; Rust accepts only the first request anyway.
+        enableE2ee.setVisibility(View.GONE);
+        if (!NativeWebSession.registerE2eeNative(handle)) status.setText("Encrypted chats could not be enabled right now.");
     }
 
     private void requestSignIn() {
@@ -222,7 +233,9 @@ public final class WebSessionStatusActivity extends Activity {
     static String signature(String snapshot) {
         try {
             JSONObject s = new JSONObject(snapshot);
-            return s.optLong("threads") + ":" + s.optLong("encrypted_threads") + ":" + s.optLong("messages");
+            JSONObject e = s.optJSONObject("e2ee");
+            return s.optLong("threads") + ":" + s.optLong("encrypted_threads") + ":" + s.optLong("messages")
+                    + ":" + (e == null ? 0 : e.optLong("saved"));
         } catch (Exception e) {
             return "";
         }
@@ -278,11 +291,24 @@ public final class WebSessionStatusActivity extends Activity {
         // Details name protocol fields and numbers only, never conversation content.
         org.json.JSONArray details = s.optJSONArray("error_details");
         if (details != null) for (int i = 0; i < details.length(); i++) text.append("\n• ").append(details.optString(i));
-        text.append("\nEncrypted chats are not readable in this version.");
+        JSONObject e2ee = s.optJSONObject("e2ee");
+        String e2eePhase = e2ee == null ? "off" : e2ee.optString("phase", "off");
+        if (e2eeKeyUnavailable) {
+            text.append("\nEncrypted chats are unavailable: this phone's key for them could not be opened.");
+        } else {
+            text.append('\n').append(NativeE2eeText.summary(e2eePhase, e2ee == null || e2ee.isNull("error") ? null : e2ee.optString("error"),
+                    e2ee == null ? 0 : e2ee.optLong("saved"), e2ee == null ? 0 : e2ee.optLong("decrypt_failures"),
+                    e2ee == null ? 0 : e2ee.optLong("unmapped"), e2ee == null ? 0 : e2ee.optLong("other")));
+        }
+        org.json.JSONArray e2eeDetails = e2ee == null ? null : e2ee.optJSONArray("error_details");
+        if (e2eeDetails != null) for (int i = 0; i < e2eeDetails.length(); i++) text.append("\n• ").append(e2eeDetails.optString(i));
         detail.setText(text);
+        enableE2ee.setVisibility(NativeE2eeText.canEnable(e2eePhase) ? View.VISIBLE : View.GONE);
         // Open the inbox only when the session is live. An already open inbox stays open.
         openInbox.setVisibility(phase.equals("live") ? View.VISIBLE : View.GONE);
-        if (phase.equals("failed") || phase.equals("disconnected") || phase.equals("stopped")) main.removeCallbacks(poll);
+        // The encrypted client runs on its own thread, so keep polling while it is still active.
+        if ((phase.equals("failed") || phase.equals("disconnected") || phase.equals("stopped")) && !NativeE2eeText.active(e2eePhase))
+            main.removeCallbacks(poll);
     }
 
     private static String explain(String error) {
