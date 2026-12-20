@@ -46,6 +46,29 @@ final class MessageNotifier {
         messages.setDescription("New messages");
         manager.createNotificationChannel(sync);
         manager.createNotificationChannel(messages);
+        manager.createNotificationChannel(new NotificationChannel("calls","Incoming calls",NotificationManager.IMPORTANCE_HIGH));
+    }
+
+    static Intent official(Context context) {
+        return context.getPackageManager().getLaunchIntentForPackage("com.facebook.orca");
+    }
+
+    static void call(Context context, long until, boolean video) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        long left = until - System.currentTimeMillis();
+        if (left <= 0) { manager.cancel(3); return; }
+        if (!allowed(context)) return;
+        Intent intent = official(context);
+        Notification.Builder notice = new Notification.Builder(context, "calls")
+                .setSmallIcon(android.R.drawable.sym_call_incoming)
+                .setCategory(Notification.CATEGORY_CALL).setVisibility(Notification.VISIBILITY_SECRET)
+                .setContentTitle(video ? "Incoming Messenger video call" : "Incoming Messenger call")
+                .setContentText(intent == null ? "Answer on another device" : "Open Meta’s Messenger to answer")
+                .setTimeoutAfter(Math.min(45000, left)).setAutoCancel(true).setOnlyAlertOnce(true);
+        if (intent != null) notice.setContentIntent(PendingIntent.getActivity(context,3,intent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+        manager.notify(3, notice.build());
     }
 
     /** True unless the person has switched this app's notifications off (or has not allowed them yet). */

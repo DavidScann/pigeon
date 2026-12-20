@@ -49,6 +49,7 @@ public final class MessengerSyncService extends Service {
     /** Whether notifications were allowed at the last refresh: a post made before the person
      *  allowed them was dropped, so the first refresh after they do posts again. */
     private boolean notificationsAllowed;
+    private long callUntil;
     private boolean keyUnavailable, everLive, announcedPermanent;
     private NotificationPlanner planner;
     private long lastQuery, retryAt, backoff = RETRY_FIRST_MS;
@@ -111,6 +112,7 @@ public final class MessengerSyncService extends Service {
 
     @Override public void onDestroy() {
         stopped = true;
+        MessageNotifier.call(this, 0, false);
         if (worker != null) worker.removeCallbacksAndMessages(null);
         long session = handle;
         handle = 0;
@@ -220,6 +222,13 @@ public final class MessengerSyncService extends Service {
             phase = s.optString("phase");
             error = s.optString("error");
             permanent = s.optBoolean("permanent");
+            JSONObject encrypted = s.optJSONObject("e2ee");
+            long until = encrypted == null ? 0 : encrypted.optLong("call_until_ms");
+            if (until <= System.currentTimeMillis() || MessengerSyncState.signingOut) until = 0;
+            if (!stopped && callUntil != until) {
+                callUntil = until;
+                MessageNotifier.call(this, until, encrypted != null && encrypted.optBoolean("video_call"));
+            }
         } catch (Exception ignored) { }
         String text;
         if (phase.equals("live") || phase.equals("syncing")) { everLive = true; text = "Connected to Messenger"; }

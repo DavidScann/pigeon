@@ -29,6 +29,16 @@ import static org.messengpui.nativeapp.NativeInboxController.State;
 
 /** One view and one controller per explicit local account selection. */
 final class NativeInboxView {
+    interface Features {
+        void avatar(TextView view, String thread);
+        void openMedia(NativeInbox.Message row);
+        void pick(String thread, NativeSendBar bar);
+        void emoji(EditText input);
+        int accent(String thread);
+        void options(String thread, Runnable refresh);
+        void dispose();
+    }
+    private final Features features;
     private static final int BLUE = Color.rgb(0, 91, 213);
     private static final int INK = Color.rgb(17, 17, 17);
     private static final int MUTED = Color.rgb(86, 89, 94);
@@ -49,6 +59,7 @@ final class NativeInboxView {
     /** Null unless the source supports sending. */
     private final NativeSendBar sendBar;
     private String baseBanner = "", sendThread, readOnlyLabel = NativeWebInbox.READ_ONLY_NOTICE;
+    private TextView chatMenu;
     private NativeInbox.Message choosing;
     private long optionGeneration;
     private String attemptedHead;
@@ -59,6 +70,12 @@ final class NativeInboxView {
 
     NativeInboxView(Context context, LinearLayout root, NativeInboxController controller,
             float density, Runnable onExit) {
+        this(context, root, controller, density, onExit, null);
+    }
+
+    NativeInboxView(Context context, LinearLayout root, NativeInboxController controller,
+            float density, Runnable onExit, Features features) {
+        this.features = features;
         this.context = context;
         this.controller = controller;
         this.density = density;
@@ -91,6 +108,18 @@ final class NativeInboxView {
         find = action("Find", this::findInConversation);
         find.setContentDescription("Find in conversation");
         header.addView(find, new LinearLayout.LayoutParams(-2, -2));
+        if (features != null) {
+            TextView menu = action("•••", () -> {
+                if (displayed != null && current() && displayed.screen == Screen.HISTORY) {
+                    String thread = displayed.selectedThreadId;
+                    features.options(thread, () -> applyTheme(thread));
+                }
+            });
+            menu.setContentDescription("Chat options and theme");
+            menu.setVisibility(View.GONE);
+            header.addView(menu, new LinearLayout.LayoutParams(-2, -2));
+            chatMenu = menu;
+        }
         root.addView(header);
         banner = label("", 13, MUTED, false);
         banner.setPadding(dp(16), 0, dp(16), dp(8));
@@ -155,6 +184,7 @@ final class NativeInboxView {
             if (composer != null) composer.confirmRemoval(item);
         }, this::showOptions, this::openReply);
         if (readOnly) adapter.showWebThreads(controller::fromOwner);
+        adapter.features = features;
         rows.setAdapter(adapter);
         root.addView(rows, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout footer = new LinearLayout(context);
@@ -172,7 +202,7 @@ final class NativeInboxView {
         composition.setVisibility(View.GONE);
         root.addView(composition, new LinearLayout.LayoutParams(-1, -2));
         NativeSendFlow.Sender sender = controller.sender();
-        sendBar = sender == null ? null : new NativeSendBar(context, root, density, sender, this::showBanner);
+        sendBar = sender == null ? null : new NativeSendBar(context, root, density, sender, this::showBanner, features);
         options = new LinearLayout(context);
         options.setOrientation(LinearLayout.VERTICAL);
         options.setVisibility(View.GONE);
@@ -259,6 +289,10 @@ final class NativeInboxView {
             rows.setStackFromBottom(history);
             editor.setVisibility(history ? View.GONE : View.VISIBLE);
             search.setVisibility(history ? View.GONE : View.VISIBLE);
+            if (chatMenu != null) {
+                chatMenu.setVisibility(history ? View.VISIBLE : View.GONE);
+                applyTheme(history ? state.selectedThreadId : null);
+            }
             heading.setTextSize(history || scoped ? 18 : 21);
             NativeInbox.Message thread = readOnly && history ? threadRow(state) : null;
             String chatTitle = thread == null ? state.selectedThreadId : NativeWebInbox.title(thread);
@@ -1011,6 +1045,17 @@ final class NativeInboxView {
     }
 
     /** The line under the heading: the read-only note, or the sending note while the send bar is up. */
+    private void applyTheme(String thread) {
+        if (disposed || features == null) return;
+        int accent = features.accent(thread);
+        adapter.accent = accent;
+        adapter.notifyDataSetChanged();
+        if (sendBar != null) sendBar.setAccent(accent);
+        back.setTextColor(accent);
+        find.setTextColor(accent);
+        chatMenu.setTextColor(accent);
+    }
+
     private void showBanner() {
         String text = sendBar != null && sendBar.visible() ? sendBar.notice() : baseBanner;
         if (!text.contentEquals(banner.getText())) banner.setText(text);
@@ -1033,6 +1078,7 @@ final class NativeInboxView {
 
     void dispose() {
         if (disposed) return;
+        if (features != null) features.dispose();
         if (sendBar != null) sendBar.dispose();
         rows.watchHead(null);
         dismissOptions();

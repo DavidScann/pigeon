@@ -34,6 +34,10 @@ public final class NativeSendFlowTest {
             sent.add(thread + "|" + text);
             return next++;
         }
+        @Override public long sendFile(String thread, NativeSendFlow.File file) {
+            sent.add(thread + "|file");
+            return next++;
+        }
         @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
         @Override public boolean live() { return live; }
         void answerCheck() { pendingChecks.remove(0).accept(kind); }
@@ -185,6 +189,23 @@ public final class NativeSendFlowTest {
         flow = ready(fake, redraws);
         fake.allowed = false;
         check(!flow.submit("g") && fake.sent.isEmpty(), "off means no send");
+
+        // A picker result belongs only to the chat it was opened in, with sending still enabled.
+        NativeSendFlow.File file = new NativeSendFlow.File("pic.webp","image/webp",new byte[]{1},true,1,1,new byte[0]);
+        fake = new Fake();
+        flow = ready(fake,redraws);
+        check(!flow.submitFile("200",file) && fake.sent.isEmpty(), "never attach to another chat");
+        fake.allowed = false;
+        check(!flow.submitFile("100",file) && fake.sent.isEmpty(), "switch rechecked on confirmation");
+        fake.allowed = true;
+        check(flow.submitFile("100",file) && !flow.submitFile("100",file) && !flow.submit("again"), "one request at a time");
+        fake.outcomes.put(1L,out("unconfirmed","timed_out",0));
+        flow.refresh();
+        check(flow.unknown() && flow.takeRestore() == null && fake.sent.size() == 1, "no automatic attachment retry");
+        fake.kind = Kind.PLAIN;
+        flow.open("100");
+        fake.answerCheck();
+        check(!flow.submitFile("100",file) && fake.sent.size()==1, "no file upload through a plain chat");
 
         // Texts for the status screen.
         check(NativeE2eeText.sendState("queued", null, 0).equals("Sending…"), "queued");

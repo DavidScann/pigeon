@@ -100,6 +100,7 @@ final class NativeE2eeText {
             case "no_devices": return "the recipient has no devices to send to";
             case "bundle_unavailable": case "bundle_timed_out": case "bad_bundle": return "the recipient's keys could not be fetched";
             case "identity_changed": return "a device's security key changed; nothing was sent";
+            case "upload_failed": return "attachment upload failed";
             case "encrypt_failed": return "the message could not be encrypted";
             case "storage": return "this phone could not save its encryption state";
             case "connection_closed": case "transmit_failed": return "the connection closed before it was sent";

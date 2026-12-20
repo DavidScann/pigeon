@@ -76,6 +76,15 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         return request;
     }
 
+    @Override public long sendFile(String thread, NativeSendFlow.File file) {
+        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
+        if (!allowed(snapshot)) return 0;
+        long request = NativeWebSession.sendMediaNative(snapshot.handle, thread, file.name, file.mime, file.bytes,
+                file.sticker, file.width, file.height, file.thumbnail);
+        if (request != 0) sentOn = snapshot.handle;
+        return request;
+    }
+
     @Override public NativeSendFlow.Outcome outcome(long request) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (snapshot.status == null || snapshot.handle != sentOn) return null;

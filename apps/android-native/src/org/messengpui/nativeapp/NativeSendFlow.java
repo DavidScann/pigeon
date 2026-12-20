@@ -12,6 +12,17 @@ import java.util.function.Consumer;
  * returns its text to the box so it can be sent again by hand.
  */
 final class NativeSendFlow {
+    static final class File {
+        final String name, mime;
+        final byte[] bytes, thumbnail;
+        final boolean sticker;
+        final int width, height;
+        File(String name, String mime, byte[] bytes, boolean sticker, int width, int height, byte[] thumbnail) {
+            this.name = name; this.mime = mime; this.bytes = bytes; this.sticker = sticker;
+            this.width = width; this.height = height; this.thumbnail = thumbnail;
+        }
+    }
+
     enum Kind { READ_ONLY, PLAIN, ENCRYPTED }
 
     /** What the session behind the bar can do. Every call is made on the main thread. */
@@ -24,6 +35,8 @@ final class NativeSendFlow {
 
         /** Hands one text to the session once. 0 means it was refused and nothing was queued. */
         long send(String threadId, Kind kind, String text);
+
+        default long sendFile(String thread, File file) { return 0; }
 
         /** The newest known state of one request, or null while the session has not reported it yet. */
         Outcome outcome(long request);
@@ -114,7 +127,16 @@ final class NativeSendFlow {
     boolean submit(String text) {
         if (!canSend() || sender == null || !sender.allowed()) return false;
         if (text == null || text.trim().isEmpty()) return false;
-        long id = sender.send(threadId, kind, text);
+        return accepted(sender.send(threadId, kind, text), text);
+    }
+
+    boolean submitFile(String target, File file) {
+        if (!canSend() || !threadId.equals(target) || kind != Kind.ENCRYPTED || !sender.allowed()
+                || file == null || file.bytes == null || file.bytes.length == 0 || file.bytes.length > 8 * 1024 * 1024) return false;
+        return accepted(sender.sendFile(target, file), null);
+    }
+
+    private boolean accepted(long id, String text) {
         lineThread = threadId;
         unknown = false;
         if (id == 0) {

@@ -52,6 +52,8 @@ final class NativeE2eeKey {
             java.io.File file = new java.io.File(directory, name);
             if (file.exists() && !file.delete()) clean = false;
         }
+        java.io.File[] descriptors = directory.listFiles((dir, name) -> name.startsWith("media-" + accountId + "-"));
+        if (descriptors != null) for (java.io.File file : descriptors) if (!file.delete()) clean = false;
         return clean;
     }
 

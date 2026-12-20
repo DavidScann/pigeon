@@ -24,6 +24,11 @@ final class NativeWebSession {
      */
     static native boolean registerE2eeNative(long handle);
 
+    /** Null message ID requests the conversation picture. Always call off the main thread. */
+    static native byte[] mediaNative(long handle, String thread, String messageId);
+    static native long sendMediaNative(long handle, String thread, String name, String mime, byte[] bytes, boolean sticker,
+            int width, int height, byte[] thumbnail);
+
     static native String statusNative(long handle);
 
     /** Queues one text for a thread; 0 means refused (read-only session, invalid input or full queue). */

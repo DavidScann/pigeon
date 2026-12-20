@@ -55,6 +55,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     private static final DateTimeFormatter MONTH_DAY = DateTimeFormatter.ofPattern("MMM d");
     private static final DateTimeFormatter SHORT_DATE = DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT);
     private static final int[] AVATAR_COLORS = {0xff195fa5, 0xff7251a3, 0xff08756a, 0xffa04160, 0xffa44f22};
+    NativeInboxView.Features features;
+    int accent = Color.rgb(0, 96, 223);
     private long generation;
 
     NativeInboxAdapter(Context context, float density, Consumer<NativeInbox.Message> open,
@@ -280,8 +282,9 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.setBackgroundColor(selected ? Color.rgb(232, 242, 255) : Color.WHITE);
             container.setPadding(dp(14), dp(start ? 5 : 1), dp(14), dp(2));
             boolean blue = own && !message.unsent && !selected;
-            bubble.setColor(blue ? Color.rgb(0, 96, 223) : selected ? Color.rgb(201, 226, 255) : Color.rgb(239, 240, 242));
-            String shown = message.display();
+            bubble.setColor(blue ? accent : selected ? Color.rgb(201, 226, 255) : Color.rgb(239, 240, 242));
+            boolean attachment = features != null && !message.unsent && message.kind != NativeInbox.KIND_TEXT;
+            String shown = message.display() + (attachment ? "\nTap to open" : "");
             body.setText(shown);
             // An unsent message is a notice, not text: quieter than the rest.
             body.setTextColor(blue ? Color.WHITE : message.unsent ? Color.rgb(90, 94, 101) : Color.rgb(16, 17, 20));
@@ -301,7 +304,9 @@ final class NativeInboxAdapter extends BaseAdapter {
             long bound = generation;
             // Keep Android's own long press for text selection. A tap opens reactions.
             body.setOnClickListener(view -> {
-                if (bound == generation && !body.hasSelection()) actions.accept(message);
+                if (bound != generation || body.hasSelection()) return;
+                if (attachment) features.openMedia(message);
+                else actions.accept(message);
             });
             reaction.setOnClickListener(emoji == 0 ? null : view -> {
                 if (bound == generation) actions.accept(message);
@@ -433,7 +438,9 @@ final class NativeInboxAdapter extends BaseAdapter {
             String title = NativeWebInbox.title(row);
             boolean fresh = row.unread > 0;
             circle.setColor(AVATAR_COLORS[Math.floorMod(row.threadId.hashCode(), AVATAR_COLORS.length)]);
+            avatar.setBackground(circle);
             avatar.setText(title.substring(0, title.offsetByCodePoints(0, 1)).toUpperCase(Locale.getDefault()));
+            if (features != null) features.avatar(avatar, row.threadId);
             identity.setText(title);
             identity.setTypeface(fresh ? bold : medium);
             String preview = NativeWebInbox.preview(row, mine(row));

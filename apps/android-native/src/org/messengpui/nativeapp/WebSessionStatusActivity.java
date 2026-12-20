@@ -60,6 +60,7 @@ public final class WebSessionStatusActivity extends Activity {
     private long requestedAt;
     // The inbox replaces this screen's content but never ends the session the service owns.
     private NativeInboxView inboxView;
+    private WebChatTools chatTools;
     private NativeInboxController inboxController;
     private String inboxPath, lastSignature = "", pendingThread, announcedThread;
 
@@ -125,7 +126,7 @@ public final class WebSessionStatusActivity extends Activity {
         sendNote = new TextView(this);
         sendNote.setTextColor(0xff65676b);
         sendNote.setTextSize(13);
-        sendNote.setText("Send text in encrypted one-to-one chats and in chats or groups without end-to-end encryption. "
+        sendNote.setText("Send text in supported chats and groups. In encrypted one-to-one chats, use + for attachments up to 8 MiB. "
                 + "If Messenger doesn't confirm a send, check your phone. The app never retries automatically.");
         sendNote.setVisibility(View.GONE);
         root.addView(allowSend);
@@ -283,6 +284,7 @@ public final class WebSessionStatusActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (chatTools != null && chatTools.result(request, result, data)) return;
         if (request != SIGN_IN_REQUEST) return;
         if (result == RESULT_OK) { status.setText("Signed in. Starting…"); startService(); }
         else if (result == WebSessionLoginActivity.RESULT_STORAGE_FAILED)
@@ -329,6 +331,7 @@ public final class WebSessionStatusActivity extends Activity {
                 }
                 // The device state and its key go with the session. The web cookies are cleared last.
                 if (owner != null) {
+                    app.getSharedPreferences("chat-colors-" + owner, MODE_PRIVATE).edit().clear().apply();
                     SharedPreferences.Editor forget = app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE).edit()
                             .remove(MessengerSyncService.cursorKey(owner)).remove(SyncRestart.KEY);
                     // The choice to send belongs to the account that is leaving; the next one starts with sending off.
@@ -375,7 +378,8 @@ public final class WebSessionStatusActivity extends Activity {
         controller.start();
         setContentView(root);
         inboxController = controller;
-        inboxView = new NativeInboxView(this, root, controller, density, this::closeInbox);
+        chatTools = new WebChatTools(this, accountId);
+        inboxView = new NativeInboxView(this, root, controller, density, this::closeInbox, chatTools);
     }
 
     /** Opens the conversation a notification asked for, once the session is up, and clears its notification. */
@@ -403,6 +407,7 @@ public final class WebSessionStatusActivity extends Activity {
     private void closeInbox() {
         if (inboxView == null) return;
         inboxView.dispose();
+        chatTools = null;
         inboxView = null;
         inboxController = null;
         MessengerSyncState.openThread = null;
@@ -437,6 +442,7 @@ public final class WebSessionStatusActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        if (chatTools != null) chatTools.pause();
         // The service keeps running; it only notifies for a conversation again once this screen is not on it.
         MessengerSyncState.watched = false;
         MessengerSyncState.openThread = null;

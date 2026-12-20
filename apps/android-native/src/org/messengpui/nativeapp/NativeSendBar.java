@@ -36,12 +36,19 @@ final class NativeSendBar {
     private final LinearLayout root;
     private final EditText input;
     private final TextView send, line;
+    private TextView attach, emojis;
+    private int accent = BLUE;
     private final Runnable changed;
     // Only for the lifetime of this inbox. Never move a draft between threads or send paths.
     private final Map<String, String> drafts = new HashMap<>();
     private String thread, draftKey;
 
     NativeSendBar(Context context, LinearLayout parent, float density, NativeSendFlow.Sender sender, Runnable changed) {
+        this(context, parent, density, sender, changed, null);
+    }
+
+    NativeSendBar(Context context, LinearLayout parent, float density, NativeSendFlow.Sender sender, Runnable changed,
+            NativeInboxView.Features features) {
         this.context = context;
         this.density = density;
         this.changed = changed;
@@ -75,6 +82,14 @@ final class NativeSendBar {
         background.setCornerRadius(dp(23));
         input.setBackground(background);
         input.setPadding(dp(16), dp(12), dp(16), dp(12));
+        if (features != null) {
+            attach = tool("＋", "Attach a photo, sticker, GIF, video or file");
+            attach.setOnClickListener(v -> { if (flow.canSend()) features.pick(thread, this); });
+            bar.addView(attach, new LinearLayout.LayoutParams(dp(44), dp(48)));
+            emojis = tool("☺", "Insert emoji");
+            emojis.setOnClickListener(v -> features.emoji(input));
+            bar.addView(emojis, new LinearLayout.LayoutParams(dp(44), dp(48)));
+        }
         bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
         send = new TextView(context) {
             @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
@@ -89,6 +104,29 @@ final class NativeSendBar {
         bar.addView(send);
         root.addView(bar);
         parent.addView(root, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private TextView tool(String symbol, String description) {
+        TextView button = new TextView(context);
+        button.setText(symbol);
+        button.setTextSize(26);
+        button.setGravity(Gravity.CENTER);
+        button.setTextColor(accent);
+        button.setFocusable(true);
+        button.setContentDescription(description);
+        return button;
+    }
+
+    void setAccent(int color) {
+        accent = color;
+        if (attach != null) { attach.setTextColor(color); emojis.setTextColor(color); }
+        send.setTextColor(flow.canSend() ? color : MUTED);
+    }
+
+    boolean acceptsFile(String target) { return target != null && target.equals(thread) && flow.canSend() && flow.kind() == NativeSendFlow.Kind.ENCRYPTED; }
+
+    boolean sendFile(String target, NativeSendFlow.File file) {
+        return flow.submitFile(target, file);
     }
 
     /** True while the bar is shown. */
@@ -154,7 +192,12 @@ final class NativeSendBar {
         line.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
         boolean enabled = flow.canSend();
         send.setEnabled(enabled);
-        send.setTextColor(enabled ? BLUE : MUTED);
+        send.setTextColor(enabled ? accent : MUTED);
+        if (attach != null) {
+            attach.setVisibility(flow.kind() == NativeSendFlow.Kind.ENCRYPTED ? View.VISIBLE : View.GONE);
+            attach.setEnabled(enabled);
+            attach.setTextColor(enabled ? accent : MUTED);
+        }
         send.setContentDescription(flow.sending() ? "Sending, wait for the result" : "Send");
         changed.run();
     }
