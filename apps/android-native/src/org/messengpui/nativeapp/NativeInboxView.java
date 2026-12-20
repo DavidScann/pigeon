@@ -443,8 +443,14 @@ final class NativeInboxView {
         controller.openReply(displayed, target);
     }
 
+    /** In the read-only web inbox the only action a message offers is sending a reaction, and only where sending is allowed. */
+    private boolean canReactTo(NativeInbox.Message message) {
+        return sendBar != null && sendBar.visible() && !message.unsent && displayed != null
+                && displayed.screen == Screen.HISTORY && sendBar.canReact(message.threadId);
+    }
+
     private void showOptions(NativeInbox.Message message) {
-        if (readOnly) return;
+        if (readOnly && !canReactTo(message)) return;
         if (!current() || displayed.loading || displayed.savingActivity || displayed.screen == Screen.SEARCH
                 || !displayed.active().rows.contains(message)) return;
         dismissOptions();
@@ -461,9 +467,9 @@ final class NativeInboxView {
         target.setEllipsize(TextUtils.TruncateAt.END);
         target.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         top.addView(target, new LinearLayout.LayoutParams(0, -2, 1));
-        Runnable fromSearch = history && displayed.selectedMessageId != null
+        Runnable fromSearch = !readOnly && history && displayed.selectedMessageId != null
                 ? controller.replyFromSearch(displayed, message) : null;
-        if (fromSearch != null || history && composer != null && composer.current() && composer.model.canReply()) {
+        if (!readOnly && (fromSearch != null || history && composer != null && composer.current() && composer.model.canReply())) {
             top.addView(action("Reply", () -> {
                 if (generation != optionGeneration || choosing != message || !current()) return;
                 if (fromSearch != null) {
@@ -480,7 +486,9 @@ final class NativeInboxView {
             if (generation == optionGeneration && current()) dismissOptions();
         }));
         options.addView(top);
-        if (history) {
+        if (readOnly) {
+            addReactionRow(message, generation);
+        } else if (history) {
             LinearLayout choices = new LinearLayout(context);
             for (int i = 1; i <= 6; i++) {
                 boolean remove = message.activity.reaction == i;

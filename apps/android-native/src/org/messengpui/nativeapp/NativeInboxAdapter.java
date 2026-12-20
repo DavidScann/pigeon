@@ -300,7 +300,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setVisibility(previewed && caption.isEmpty() ? View.GONE : View.VISIBLE);
             // One to three emoji and nothing else: large, with no bubble. An implementation choice.
             boolean big = message.kind == NativeInbox.KIND_TEXT && !message.unsent && EmojiText.isBig(message.display());
-            if (big) bubble.setColor(Color.TRANSPARENT);
+            if (big) bubble.setColor(0); // transparent
             body.setTextSize(big ? 16 * EmojiText.BIG_SCALE : 16);
             body.setText(shown);
             // An unsent message is a notice, not text: quieter than the rest.

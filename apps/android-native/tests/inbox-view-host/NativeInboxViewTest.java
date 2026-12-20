@@ -1933,6 +1933,7 @@ public final class NativeInboxViewTest {
         @Override public boolean allowed() { return true; }
         @Override public void checkThread(String id, Consumer<Kind> done) { checks.add(done); }
         @Override public long send(String thread, Kind kind, String text) { sent.add(thread + "|" + text); return next++; }
+        @Override public long react(String thread, String messageId, String emoji) { sent.add(thread + "|react|" + messageId + "|" + emoji); return next++; }
         @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
         @Override public boolean live() { return true; }
     }
@@ -1959,8 +1960,10 @@ public final class NativeInboxViewTest {
             check(bar.getVisibility() == View.VISIBLE && h.banner.getText().toString().equals(NativeSendBar.ENCRYPTED_NOTICE),
                     "bar shown and the read-only note replaced");
             check(send.isEnabled() && line.getVisibility() == View.GONE, "ready, nothing to say yet");
-            check(!send.performClick() || session.sent.isEmpty(), "an empty box sends nothing");
+            // An empty box turns the button into a like (implementation choice); typing turns it back into Send.
+            check(send.getText().toString().equals(NativeSendBar.LIKE) && session.sent.isEmpty(), "an empty box offers a like and sends nothing by itself");
             input.setText("hello");
+            check(send.getText().toString().equals("Send"), "typing turns the like back into Send");
             check(send.performClick(), "pressed");
             check(session.sent.size() == 1 && session.sent.get(0).equals(SECOND.threadId + "|hello"), "one request for that thread");
             check(input.getText().length() == 0 && !send.isEnabled() && line.getText().toString().equals("Sending…"),
@@ -1974,10 +1977,64 @@ public final class NativeInboxViewTest {
             check(line.getText().toString().equals("Not confirmed — check your phone") && send.isEnabled(), "unknown outcome shown");
             for (int i = 0; i < 4; i++) h.view.refreshSend();
             check(session.sent.size() == 1, "the unconfirmed text is never sent again by the view");
+            // The like is one ordinary text request, once, through the same path.
+            input.setText("");
+            check(send.getText().toString().equals(NativeSendBar.LIKE) && send.isEnabled(), "empty again: like offered");
+            check(send.performClick() && session.sent.size() == 2 && session.sent.get(1).equals(SECOND.threadId + "|" + NativeSendBar.LIKE),
+                    "the like goes as one text");
+            check(!send.performClick() && session.sent.size() == 2, "and the locked button does not repeat it");
             // Back out of the chat: the bar goes away.
             h.view.back();
             h.drain();
             check(bar.getVisibility() == View.GONE && h.banner.getText().toString().indexOf("Sending is on") < 0, "left the chat");
+        }
+        // Tapping a message in an allowed encrypted chat offers reactions to send, and nothing local.
+        ScriptedSender reacting = new ScriptedSender();
+        senderForNext = reacting;
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);
+            TextView body = (TextView) h.row(0, null).getChildAt(2);
+            body.performClick();
+            check(options.getVisibility() == View.GONE, "no reaction row before the thread is known to be sendable");
+            reacting.checks.remove(0).accept(Kind.ENCRYPTED);
+            body.performClick();
+            check(options.getVisibility() == View.VISIBLE, "options shown");
+            check(options.getChildCount() == 3, "target line, reaction header and one row of reactions, got " + options.getChildCount());
+            LinearLayout header = (LinearLayout) options.getChildAt(1);
+            check("Send a reaction".contentEquals(((TextView) header.getChildAt(0)).getText()), "labelled as a reaction sent to the other person");
+            LinearLayout row = (LinearLayout) options.getChildAt(2);
+            check(row.getChildCount() == 7 && "+".contentEquals(((TextView) row.getChildAt(6)).getText()), "six defaults and a plus");
+            ((TextView) row.getChildAt(0)).performClick();
+            check(reacting.sent.size() == 1 && reacting.sent.get(0).startsWith(SECOND.threadId + "|react|")
+                    && reacting.sent.get(0).endsWith("|\uD83D\uDC4D") && options.getVisibility() == View.GONE, "one reaction request, panel closed");
+            body.performClick();
+            check(options.getVisibility() == View.GONE, "nothing more while it is in flight");
+            reacting.outcomes.put(1L, new NativeSendFlow.Outcome("confirmed", null, 0));
+            h.view.refreshSend();
+            body.performClick();
+            check(options.getVisibility() == View.VISIBLE, "options open again once the first request ended");
+            ((TextView) ((LinearLayout) options.getChildAt(1)).getChildAt(1)).performClick();
+            check(reacting.sent.size() == 2 && reacting.sent.get(1).startsWith(SECOND.threadId + "|react|") && reacting.sent.get(1).endsWith("|"),
+                    "the remove action sends an empty emoji");
+        }
+        // A plain-thread or read-only chat has no reaction row and, being read-only, no options.
+        ScriptedSender plainChat = new ScriptedSender();
+        senderForNext = plainChat;
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            plainChat.checks.remove(0).accept(Kind.PLAIN);
+            LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);
+            ((TextView) h.row(0, null).getChildAt(2)).performClick();
+            check(options.getVisibility() == View.GONE && plainChat.sent.isEmpty(), "no reactions in a plain thread");
         }
         // Encrypted groups are still read-only.
         ScriptedSender group = new ScriptedSender();
