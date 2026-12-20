@@ -8,8 +8,8 @@
 
 use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
 use messenger_core::sqlite::inbox::{
-    ContactName, InboxBatch, InboxMessage, InboxStore, MAX_DIRECTORY_UPDATES, MAX_NAME_BYTES, MAX_PICTURE_UPDATES, ParticipantChange,
-    PictureOwner, PictureUpdate, StoredPictures, ThreadMeta,
+    ContactName, InboxBatch, InboxMessage, InboxStore, MAX_DIRECTORY_UPDATES, MAX_NAME_BYTES, MAX_PICTURE_UPDATES, MAX_THEME_UPDATES, ParticipantChange,
+    PictureOwner, PictureUpdate, StoredPictures, ThemeUpdate, ThreadMeta,
 };
 use messenger_protocol::{
     connector::{Connector, ConnectorError, ConnectorEvent, ReqwestHttp, TungsteniteTransport, fetch_bootstrap},
@@ -209,11 +209,22 @@ fn save_pictures(shared: &Shared, store: &mut InboxStore, account: &str) {
     if !forgotten.is_empty() { let _ = store.forget_pictures(account,&forgotten); }
 }
 
-/// The chat colors participants chose, newest wins. Memory only: the SQLite schema stays as it is, and a
-/// restart waits for the next thread record. Display-only; nothing here is ever sent.
+/// Best effort: a failed color write never ends the sync. Colors lost that way come back with the next thread row.
+fn save_themes(shared: &Shared, store: &mut InboxStore, account: &str) {
+    let learned = lock(&shared.themes).take_pending();
+    if learned.is_empty() { return; }
+    let _writer = inbox_write_lock();
+    let _ = store.apply_themes(account, &learned);
+}
+
+/// The chat colors participants chose, newest wins. Changes queue in `pending` and go to the inbox store
+/// (`save_themes`), and the stored colors load at session start, so a resumed sync that does not resend a
+/// thread row still has its color. Display-only; nothing here is ever sent.
 #[derive(Default)]
 struct Themes {
     bubbles: HashMap<i64, i32>,
+    /// Latest change per thread since the last save: `None` clears the stored color.
+    pending: HashMap<i64, Option<i32>>,
 }
 
 impl Themes {
@@ -233,16 +244,39 @@ impl Themes {
             let Record::Thread(thread) = record else { continue };
             match thread.outgoing_bubble_color.and_then(Self::bubble_color) {
                 Some(color) if thread.thread_key > 0 => {
-                    if self.bubbles.len() < Self::LIMIT || self.bubbles.contains_key(&thread.thread_key) {
-                        self.bubbles.insert(thread.thread_key, color);
+                    if (self.bubbles.len() < Self::LIMIT || self.bubbles.contains_key(&thread.thread_key))
+                        && self.bubbles.insert(thread.thread_key, color) != Some(color)
+                        && (self.pending.len() < MAX_THEME_UPDATES || self.pending.contains_key(&thread.thread_key)) {
+                        self.pending.insert(thread.thread_key, Some(color));
                     }
                 }
                 // A delete-then-insert row replaces the whole thread, so an empty color clears it. An
                 // update row may be short, so an empty color there says nothing.
-                _ if thread.source == ThreadSource::DeleteThenInsert => { self.bubbles.remove(&thread.thread_key); }
+                _ if thread.source == ThreadSource::DeleteThenInsert => {
+                    if self.bubbles.remove(&thread.thread_key).is_some()
+                        && (self.pending.len() < MAX_THEME_UPDATES || self.pending.contains_key(&thread.thread_key)) {
+                        self.pending.insert(thread.thread_key, None);
+                    }
+                }
                 _ => {}
             }
         }
+    }
+
+    /// Adds what an earlier launch saved. A color that arrived in this launch is newer and stays.
+    fn load(&mut self, stored: Vec<(String, i32)>) {
+        for (id, color) in stored {
+            let Ok(key) = id.parse::<i64>() else { continue };
+            if key > 0 && self.bubbles.len() < Self::LIMIT && Self::bubble_color(i64::from(color)) == Some(color)
+                && !self.pending.contains_key(&key) {
+                self.bubbles.entry(key).or_insert(color);
+            }
+        }
+    }
+
+    fn take_pending(&mut self) -> Vec<ThemeUpdate> {
+        std::mem::take(&mut self.pending).into_iter()
+            .map(|(key, color)| ThemeUpdate { thread_id: key.to_string(), color }).collect()
     }
 
     /// 0 when the chat has no usable color.
@@ -508,12 +542,14 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
     let Ok(mut store) = opened else { connector.disconnect(); return fail("storage", false) };
     shared.set_phase(Phase::Syncing);
     if let Ok(stored) = store.stored_pictures(&account) { lock(&shared.pictures).load(stored); }
+    if let Ok(stored) = store.stored_themes(&account) { lock(&shared.themes).load(stored); }
     let mut otids: HashMap<i64, u64> = HashMap::new();
     // A thread can appear in several batches; status counts distinct threads.
     let mut seen_threads: HashMap<String, bool> = HashMap::new();
     let mut sequence = 0u64;
     while !shared.stop.load(Ordering::Acquire) {
         save_pictures(&shared, &mut store, &account);
+        save_themes(&shared, &mut store, &account);
         let outgoing: Vec<_> = lock(&shared.outgoing).drain(..).collect();
         for send in outgoing {
             let state = match connector.send_text(send.thread_key, &send.text) {
@@ -528,6 +564,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                     lock(&shared.pictures).update(&records, &account);
                     lock(&shared.themes).update(&records);
                     save_pictures(&shared, &mut store, &account);
+                    save_themes(&shared, &mut store, &account);
                     let (threads, mut messages) = map_records(&records);
                     let directory = map_directory(&records);
                     match persist_directory(&mut store, &account, &directory)
@@ -1035,6 +1072,44 @@ mod tests {
         // Not a thread, or no positive key.
         themes.update(&[Record::Message(message("m", 42, None)), themed(-1, ThreadSource::DeleteThenInsert, Some(first))]);
         assert_eq!(themes.bubble(-1), 0);
+    }
+
+    #[test]
+    fn themes_are_stored_and_loaded_at_start() {
+        let dir = std::env::temp_dir().join(format!("messengpui-themes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let account = "100000000000001";
+        let mut store = InboxStore::open(&path, account).unwrap();
+        let (a, b) = (0xFF11_2233u32 as i32, 0xFF44_5566u32 as i32);
+        let mut first = Themes::default();
+        first.update(&[themed(42, ThreadSource::DeleteThenInsert, Some(0xFF11_2233)), themed(43, ThreadSource::DeleteThenInsert, Some(0xFF44_5566))]);
+        // The same color again queues nothing new.
+        first.update(&[themed(42, ThreadSource::UpdateOrInsert, Some(0xFF11_2233))]);
+        store.apply_themes(account, &first.take_pending()).unwrap();
+        assert!(first.take_pending().is_empty());
+        // A new launch answers before any record arrives.
+        let mut next = Themes::default();
+        next.load(store.stored_themes(account).unwrap());
+        assert_eq!((next.bubble(42), next.bubble(43), next.bubble(44)), (a, b, 0));
+        // A color from this launch beats the stored one; a full row without a color clears both memory and store.
+        let mut fresh = Themes::default();
+        fresh.update(&[themed(42, ThreadSource::UpdateOrInsert, Some(0xFF77_8899))]);
+        fresh.load(store.stored_themes(account).unwrap());
+        assert_eq!(fresh.bubble(42), 0xFF77_8899u32 as i32);
+        next.update(&[themed(43, ThreadSource::DeleteThenInsert, None)]);
+        assert_eq!(next.bubble(43), 0);
+        store.apply_themes(account, &next.take_pending()).unwrap();
+        let mut last = Themes::default();
+        last.load(store.stored_themes(account).unwrap());
+        assert_eq!((last.bubble(42), last.bubble(43)), (a, 0));
+        // Values that are not opaque colors never load.
+        let mut stranger = Themes::default();
+        stranger.load(vec![("42".into(), 7), ("x".into(), a), ("-3".into(), a)]);
+        assert!(stranger.bubbles.is_empty());
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

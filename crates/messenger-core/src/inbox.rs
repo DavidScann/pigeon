@@ -42,6 +42,10 @@ pub use directory::{CallTarget, ContactName, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPD
 mod pictures;
 pub use pictures::{MAX_PICTURE_ROWS, MAX_PICTURE_UPDATES, MAX_PICTURE_URL_BYTES, PictureOwner, PictureUpdate, StoredPictures};
 
+#[path = "inbox_themes.rs"]
+mod themes;
+pub use themes::{MAX_THEME_ROWS, MAX_THEME_UPDATES, ThemeUpdate};
+
 #[path = "inbox_notify.rs"]
 mod notify;
 pub use notify::{AfterMessage, IncomingNotice, MAX_INCOMING};
@@ -268,6 +272,7 @@ impl InboxStore {
             tx.execute_batch(THREADS_INDEX)?;
             directory::migrate(&tx)?;
             pictures::migrate(&tx)?;
+            themes::migrate(&tx)?;
             state::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
@@ -333,6 +338,7 @@ impl InboxStore {
         }
         directory::migrate(&tx)?;
         pictures::migrate(&tx)?;
+        themes::migrate(&tx)?;
         state::migrate(&tx)?;
         tx.commit()?;
         Ok(())
