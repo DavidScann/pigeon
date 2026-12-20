@@ -108,3 +108,54 @@ signed in on Meta's page and solved a reCAPTCHA themselves. No message was sent.
 - **Not yet handled.** Stickers and other non-text messages are skipped.
   One-to-one titles and sender names need contact and participant rows.
   Encrypted chats need the separate encrypted-chat socket.
+
+## Background sync and notifications
+
+`MessengerSyncService` owns the native session so it keeps receiving while no
+screen is open. It is a foreground service (`foregroundServiceType`
+`remoteMessaging`, passed to `startForeground` on Android 14+ only; Android
+8–13 get the two-argument call). It runs until the person taps **Disconnect** on
+its ongoing notification or signs out. That notification is low importance and
+content-free: "Connected to Messenger", "Reconnecting…", or a prompt to sign in
+again. A transient loss (`disconnected` without `permanent`, or a `failed`
+status of `http`, `connect`, `gateway`, `clock`, `not_connected`,
+`unexpected_page`) ends the session and opens a new one after 10 s, doubling to
+5 min and resetting when the phase is `live`. A permanent one waits for the
+person.
+
+`WebSessionStatusActivity` is only a view. It starts the service and reads the
+status the service copies into `MessengerSyncState`, a process-wide immutable
+snapshot with no view or context in it. Leaving the screen does not stop the
+session. Sign-out sets `MessengerSyncState.signingOut` (so the service does not
+reconnect), runs the encrypted-chat removal as before, then stops the service,
+clears message notifications and the stored cursor, and erases local state.
+Android 13+ asks for `POST_NOTIFICATIONS` once, the first time the service is
+started. If it is refused the service still runs; the status screen says
+notifications are off and offers a shortcut to the system settings.
+
+**Message notifications.** The service reads the status once a second (every
+3 s with no screen open). When the saved counts change, and at least every
+15 s, it calls `NativeNotify.incomingNative`, backed by
+`InboxReader::incoming_after` in `inbox_notify.rs`: messages after a
+`(timestamp_ms, id)` cursor from anyone but the account, the newest 20, oldest
+first, each with the thread title (saved name, else up to three other
+participants) and the sender's contact name. `NotificationPlanner` then decides:
+
+- never the account's own messages;
+- never a message older than the service start (history arriving at connect);
+- never twice: the cursor is the newest `(timestamp_ms, id)` examined, kept per
+  account in app-private `SharedPreferences` (`message_notifications`,
+  `cursor.<account>`) and written after posting. The query starts at the later
+  of the stored cursor and the service start time.
+- not while that conversation is open on screen.
+
+Each conversation has one `MessagingStyle` notification on the high-importance
+"Messages" channel, titled with the conversation and showing the last few
+messages. The lock screen shows only "New message". Tapping it opens the status
+screen on that conversation's history; opening a conversation in the inbox
+reader clears its notification.
+
+Known limits: a message that is stored with a timestamp older than the cursor
+(a late-arriving record) is not announced; history that arrives after the
+service was killed and restarted counts as older than the new start; stickers
+and other non-text messages are not stored and so not announced.
