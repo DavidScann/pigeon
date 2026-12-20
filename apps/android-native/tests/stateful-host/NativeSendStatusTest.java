@@ -38,6 +38,11 @@ public final class NativeSendStatusTest {
         check(NativeSendStatus.find("{}", 1) == null, "no lists");
         check(NativeSendStatus.find("not json", 1) == null, "unreadable status");
         check(NativeSendStatus.find(null, 1) == null, "no status");
+        String base = MessengerSyncState.signature("{\"e2ee\":{}}");
+        for (String field : new String[]{"edited", "unsent", "reacted"}) {
+            String changed = MessengerSyncState.signature("{\"e2ee\":{\"" + field + "\":1}}");
+            check(!changed.equals(base), "refresh for " + field + " without an insert");
+        }
         System.out.println("NativeSendStatusTest ok");
     }
 }

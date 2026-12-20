@@ -193,10 +193,12 @@ public final class MessengerSyncService extends Service {
     private void tick() {
         if (stopped || handle == 0) return;
         String status = NativeWebSession.statusNative(handle);
-        MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING, handle, account, status, keyUnavailable));
+        MessengerSyncState.Snapshot snapshot = new MessengerSyncState.Snapshot(
+                MessengerSyncState.Phase.RUNNING, handle, account, status, keyUnavailable);
+        MessengerSyncState.set(snapshot);
         refreshNotification(status);
         long now = SystemClock.elapsedRealtime();
-        String signature = MessengerSyncState.signature(status);
+        String signature = snapshot.inboxSignature;
         // New messages move the saved counts; the periodic read also covers anything the counts miss.
         if (!signature.equals(lastSignature) || now - lastQuery >= SAFETY_POLL_MS) {
             lastSignature = signature;

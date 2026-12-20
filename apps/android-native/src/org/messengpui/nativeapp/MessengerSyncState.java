@@ -29,6 +29,8 @@ final class MessengerSyncState {
         final String account;
         /** Latest status JSON, or null before the first poll. */
         final String status;
+        /** Computed once by the service worker and reused on the UI thread. */
+        final String inboxSignature;
         /** True when this phone's key for encrypted chats could not be opened. */
         final boolean e2eeKeyUnavailable;
 
@@ -37,6 +39,7 @@ final class MessengerSyncState {
             this.handle = handle;
             this.account = account;
             this.status = status;
+            this.inboxSignature = status == null ? "" : signature(status);
             this.e2eeKeyUnavailable = e2eeKeyUnavailable;
         }
     }
@@ -68,7 +71,9 @@ final class MessengerSyncState {
             JSONObject s = new JSONObject(snapshot);
             JSONObject e = s.optJSONObject("e2ee");
             return s.optLong("threads") + ":" + s.optLong("encrypted_threads") + ":" + s.optLong("messages")
-                    + ":" + (e == null ? 0 : e.optLong("saved")) + ":" + (e == null ? 0 : e.optLong("sent"));
+                    + ":" + (e == null ? 0 : e.optLong("saved")) + ":" + (e == null ? 0 : e.optLong("sent"))
+                    + ":" + (e == null ? 0 : e.optLong("edited")) + ":" + (e == null ? 0 : e.optLong("unsent"))
+                    + ":" + (e == null ? 0 : e.optLong("reacted"));
         } catch (Exception e) {
             return "";
         }

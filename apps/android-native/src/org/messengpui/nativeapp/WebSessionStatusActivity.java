@@ -39,6 +39,7 @@ import org.json.JSONObject;
 public final class WebSessionStatusActivity extends Activity {
     /** Extra naming the conversation a message notification opens. */
     static final String EXTRA_THREAD = "thread_id";
+    static final String EXTRA_CHATS = "open_chats";
     private static final int SIGN_IN_REQUEST = 1, NOTIFICATION_REQUEST = 2;
     private static final long POLL_MS = 1000;
     /** How long a freshly requested service may take to report in before the screen calls it disconnected. */
@@ -55,6 +56,7 @@ public final class WebSessionStatusActivity extends Activity {
     private LinearLayout statusRoot;
     private String accountId;
     private boolean signInAttempted, e2eeKeyUnavailable, signedOut;
+    private boolean openChatsWhenLive;
     private long requestedAt;
     // The inbox replaces this screen's content but never ends the session the service owns.
     private NativeInboxView inboxView;
@@ -133,14 +135,22 @@ public final class WebSessionStatusActivity extends Activity {
         setContentView(root);
         status.setText("Loading the saved session…");
         pendingThread = state == null ? getIntent().getStringExtra(EXTRA_THREAD) : null;
+        openChatsWhenLive = state == null ? getIntent().getBooleanExtra(EXTRA_CHATS, false)
+                : state.getBoolean(EXTRA_CHATS, false);
         startService();
         main.post(poll);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean(EXTRA_CHATS, !signedOut && (openChatsWhenLive || inboxView != null));
     }
 
     /** A tap on a message notification while this screen is already open. */
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        openChatsWhenLive = intent.getBooleanExtra(EXTRA_CHATS, false);
         String thread = intent.getStringExtra(EXTRA_THREAD);
         if (thread != null) { pendingThread = thread; apply(MessengerSyncState.get()); }
     }
@@ -227,8 +237,8 @@ public final class WebSessionStatusActivity extends Activity {
                 e2eeKeyUnavailable = snapshot.e2eeKeyUnavailable;
                 connect.setVisibility(View.GONE);
                 if (snapshot.status != null) {
-                    render(snapshot.status);
-                    publishIfChanged(snapshot.status);
+                    if (inboxView == null) render(snapshot.status);
+                    else publishIfChanged(snapshot.inboxSignature);
                 }
                 openPendingThread();
                 break;
@@ -344,8 +354,11 @@ public final class WebSessionStatusActivity extends Activity {
 
     /** Show the saved conversations. The session keeps syncing underneath while this is open. */
     private void showInbox() {
-        if (inboxView != null || MessengerSyncState.get().phase != MessengerSyncState.Phase.RUNNING || accountId == null
+        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
+        if (inboxView != null || snapshot.phase != MessengerSyncState.Phase.RUNNING || accountId == null
+                || !accountId.equals(snapshot.account)
                 || signedOut || isDestroyed()) return;
+        openChatsWhenLive = false;
         float density = getResources().getDisplayMetrics().density;
         inboxPath = new File(getNoBackupFilesDir(), "web-inbox-" + accountId + ".sqlite").getAbsolutePath();
         LinearLayout root = new LinearLayout(this);
@@ -357,11 +370,12 @@ public final class WebSessionStatusActivity extends Activity {
                 new File(inboxPath), worker, task -> main.post(task));
         NativeInboxController controller = NativeInboxController.forReader(
                 inboxPath, accountId, new NativeWebInbox.Reader(sender), null);
+        // The initial page already includes these writes. Only later changes require a refresh.
+        lastSignature = snapshot.inboxSignature;
         controller.start();
         setContentView(root);
         inboxController = controller;
         inboxView = new NativeInboxView(this, root, controller, density, this::closeInbox);
-        lastSignature = "";
     }
 
     /** Opens the conversation a notification asked for, once the session is up, and clears its notification. */
@@ -393,7 +407,10 @@ public final class WebSessionStatusActivity extends Activity {
         inboxController = null;
         MessengerSyncState.openThread = null;
         announcedThread = null;
-        if (!isDestroyed()) setContentView(statusRoot);
+        if (!isDestroyed()) {
+            setContentView(statusRoot);
+            if (!signedOut) apply(MessengerSyncState.get());
+        }
     }
 
     @Override public void onBackPressed() {
@@ -402,11 +419,10 @@ public final class WebSessionStatusActivity extends Activity {
     }
 
     // The sync writes without going through Java, so tell the open inbox when its counts moved.
-    private void publishIfChanged(String snapshot) {
+    private void publishIfChanged(String signature) {
         if (inboxView == null || inboxPath == null) return;
         // A send in flight is answered through the status; look every poll, it costs one small JSON read.
         inboxView.refreshSend();
-        String signature = MessengerSyncState.signature(snapshot);
         if (signature.equals(lastSignature)) return;
         lastSignature = signature;
         NativeInbox.Changes.publish(inboxPath, accountId);
@@ -500,6 +516,7 @@ public final class WebSessionStatusActivity extends Activity {
         enableE2ee.setVisibility(NativeE2eeText.canEnable(e2eePhase) ? View.VISIBLE : View.GONE);
         // Open the inbox only when the session is live. An already open inbox stays open.
         openInbox.setVisibility(phase.equals("live") ? View.VISIBLE : View.GONE);
+        if (openChatsWhenLive && pendingThread == null && phase.equals("live")) showInbox();
     }
 
     private static String explain(String error) {

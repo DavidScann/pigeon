@@ -12,12 +12,22 @@ public final class SyncRestartReceiver extends BroadcastReceiver {
         if (!Intent.ACTION_BOOT_COMPLETED.equals(action) && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) return;
         try {
             Context app = context.getApplicationContext();
-            SyncRestart.Store store = store(app.getSharedPreferences(MessengerSyncService.PREFERENCES, Context.MODE_PRIVATE));
-            if (!SyncRestart.shouldStart(store, NativeSessionStore.forWebSession(app).hasRecord())) return;
+            if (!wanted(app)) return;
             MessengerSyncService.start(app);
         } catch (RuntimeException e) {
             // Not allowed to start from here (Android 12+ limits) or storage unreadable: stay stopped.
             MessengerSyncState.set(MessengerSyncState.IDLE);
+        }
+    }
+
+    /** A routing hint only. The service opens and validates the saved account. */
+    static boolean wanted(Context context) {
+        try {
+            String owner = context.getSharedPreferences(MessengerSyncService.PREFERENCES, Context.MODE_PRIVATE)
+                    .getString(SyncRestart.KEY, null);
+            return owner != null && SyncRestart.shouldStart(owner, NativeSessionStore.forWebSession(context).hasRecord());
+        } catch (RuntimeException unavailable) {
+            return false;
         }
     }
 
