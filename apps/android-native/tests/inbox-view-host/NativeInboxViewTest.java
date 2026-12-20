@@ -5,6 +5,7 @@ import android.text.TextUtils;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -383,7 +384,7 @@ public final class NativeInboxViewTest {
             h.anchor(1, 0);
             LinearLayout message = h.row(0, row);
             identity = (TextView) message.getChildAt(1);
-            body = (TextView) message.getChildAt(2);
+            body = (TextView) message.getChildAt(3);
             check(message != row && OLDER.senderId.contentEquals(identity.getText())
                     && OLDER.body.contentEquals(body.getText()), "history row shows sender and full message");
             check(!message.performClick() && !message.isClickable() && !message.isFocusable()
@@ -1065,14 +1066,14 @@ public final class NativeInboxViewTest {
                 h.row(0, null).performClick();
                 h.complete(SECOND.threadId, null, CENTER);
             } else openWithContext(h);
-            h.row(1, null).getChildAt(2).performClick();
+            h.row(1, null).getChildAt(3).performClick();
             TextView stale = h.reply();
             check("Reply".contentEquals(stale.getText()) && store.command == null,
                     "viewing a search action does not change the draft");
             h.view.back();
             stale.performClick();
             check(h.worker.isEmpty() && store.command == null, "dismissed reply action does nothing");
-            h.row(0, null).getChildAt(2).performClick();
+            h.row(0, null).getChildAt(3).performClick();
             TextView open = h.reply();
             open.performClick();
             open.performClick();
@@ -1122,7 +1123,7 @@ public final class NativeInboxViewTest {
             DraftStore store = new DraftStore();
             try (Inbox h = new Inbox(null, store)) {
                 openWithContext(h);
-                h.row(0, null).getChildAt(2).performClick();
+                h.row(0, null).getChildAt(3).performClick();
                 h.reply().performClick();
                 h.drain();
                 if (latest) h.complete(SECOND.threadId, null, page(null, HEAD));
@@ -1225,16 +1226,16 @@ public final class NativeInboxViewTest {
         NativeInboxCompose.Reply source = NativeInboxCompose.Reply.from(OLDER);
         try (Inbox h = new Inbox(null, store)) {
             h.openComposer();
-            h.row(0, null).getChildAt(2).performClick();
+            h.row(0, null).getChildAt(3).performClick();
             check("Cancel".contentEquals(h.reply().getText()), "no reply until draft is loaded");
             h.view.back();
             store.ok(Command.LOAD, 0, "typed first");
             h.input().setSelection(6, 1);
-            h.row(0, null).getChildAt(2).performClick();
+            h.row(0, null).getChildAt(3).performClick();
             TextView stale = h.reply();
             check("Reply".contentEquals(stale.getText()), "received bubble offers reply");
             h.view.back();
-            h.row(1, null).getChildAt(2).performClick();
+            h.row(1, null).getChildAt(3).performClick();
             stale.performClick();
             check(store.command == null && h.options.getVisibility() == View.VISIBLE,
                     "retired Reply cannot choose a second target");
@@ -1245,7 +1246,7 @@ public final class NativeInboxViewTest {
             check(store.command.replyId.equals(SECOND.id) && store.command.text.equals("typed first"),
                     "save the exact target with existing text");
             retiredClear = h.quote().getChildAt(1);
-            h.row(0, null).getChildAt(2).performClick();
+            h.row(0, null).getChildAt(3).performClick();
             h.reply().performClick();
             retiredClear.performClick();
             check(((TextView) h.quote().getChildAt(0)).getText().toString().contains(OLDER.body),
@@ -1265,7 +1266,7 @@ public final class NativeInboxViewTest {
             check(h.quote().getVisibility() == View.GONE && store.command.replyId == null
                     && store.command.text.equals("typed first"), "cancel keeps draft");
             store.ok(Command.SAVE, 3, "typed first");
-            h.row(0, null).getChildAt(2).performClick();
+            h.row(0, null).getChildAt(3).performClick();
             h.reply().performClick();
             h.queue().performClick();
             store.finish(Command.SAVE, new Snapshot(4, "typed first", source, new Pending[0], 0));
@@ -1567,7 +1568,7 @@ public final class NativeInboxViewTest {
             h.drain();
             h.rows.runPosted();
             check(choices.callback == null, "a read acknowledgement cannot trigger itself");
-            TextView first = (TextView) h.row(0, null).getChildAt(2);
+            TextView first = (TextView) h.row(0, null).getChildAt(3);
             first.setHasSelectionForTest(true);
             first.performClick();
             check(h.options.getVisibility() == View.GONE, "text selection takes priority");
@@ -1588,7 +1589,7 @@ public final class NativeInboxViewTest {
             h.view.back();
             check(h.options.getVisibility() == View.GONE && h.composition.getVisibility() == View.VISIBLE
                     && "untouched".contentEquals(h.input().getText()), "Back cancels picker only");
-            h.row(1, null).getChildAt(2).performClick();
+            h.row(1, null).getChildAt(3).performClick();
             staleLike.performClick();
             check(choices.callback == null, "retired palette cannot act on a new target");
             TextView clicked = h.reaction(2);
@@ -1598,7 +1599,7 @@ public final class NativeInboxViewTest {
             choices.finish(NativeInboxActivity.OK, new NativeInbox.Activity(1, 2, 0, 0));
             h.drain();
             LinearLayout row = h.row(1, null);
-            TextView badge = (TextView) row.getChildAt(3);
+            TextView badge = (TextView) row.getChildAt(4);
             check("👍".contentEquals(badge.getText()) && badge.isClickable()
                     && badge.getContentDescription().toString().contains("Like"), "local badge");
             badge.performClick();
@@ -1608,7 +1609,7 @@ public final class NativeInboxViewTest {
             choices.finish(NativeInboxActivity.CONFLICT, new NativeInbox.Activity(2, 1, 0, 0));
             h.drain();
             check(h.status.getText().toString().contains("changed elsewhere")
-                    && "❤️".contentEquals(((TextView) h.row(1, row).getChildAt(3)).getText()),
+                    && "❤️".contentEquals(((TextView) h.row(1, row).getChildAt(4)).getText()),
                     "conflict displays newer reaction");
             check(h.row(0, row) == row && badge.getVisibility() == View.GONE && !badge.isClickable()
                     && badge.getContentDescription() == null, "recycling clears old reaction");
@@ -1649,13 +1650,13 @@ public final class NativeInboxViewTest {
             openWithContext(h);
             h.rows.runPosted();
             check(choices.callback == null, "exact result never marks conversation read");
-            h.row(1, null).getChildAt(2).performClick();
+            h.row(1, null).getChildAt(3).performClick();
             TextView stale = h.reaction(1);
             h.more.performClick();
             h.complete(SECOND.threadId, HISTORY, page(null, OLDEST));
             stale.performClick();
             check(h.options.getVisibility() == View.GONE && choices.callback == null, "paging retires picker");
-            h.row(2, null).getChildAt(2).performClick();
+            h.row(2, null).getChildAt(3).performClick();
             h.reaction(6).performClick();
             choices.finish(NativeInboxActivity.OK, new NativeInbox.Activity(1, 6, 0, 0));
             h.drain();
@@ -1682,7 +1683,7 @@ public final class NativeInboxViewTest {
                 check(row == null || row == bound, "history reuses bubble holder");
                 row = bound;
                 TextView date = (TextView) row.getChildAt(0), sender = (TextView) row.getChildAt(1);
-                TextView body = (TextView) row.getChildAt(2);
+                TextView body = (TextView) row.getChildAt(3);
                 boolean stamp = i == 0 || i == 3;
                 check((date.getVisibility() == View.VISIBLE) == stamp && (date.getText().length() > 0) == stamp,
                         "timestamp on first row and after 15 minutes");
@@ -1701,7 +1702,7 @@ public final class NativeInboxViewTest {
             h.adapter.submit(NativeInboxController.Screen.HISTORY, java.util.Collections.singletonList(direct),
                     null, java.util.Collections.emptyList());
             check(h.row(0, row).getChildAt(1).getVisibility() == View.GONE
-                    && "Mai. hi".contentEquals(row.getChildAt(2).getContentDescription()),
+                    && "Mai. hi".contentEquals(row.getChildAt(3).getContentDescription()),
                     "a sender matching the title is still identified to accessibility");
         }
     }
@@ -1729,7 +1730,7 @@ public final class NativeInboxViewTest {
             String[] reactions = {null, "❤️ 2  😂 1", null, null, null};
             for (int position = 0; position < 5; position++) {
                 row = h.row(position, row);
-                TextView body = (TextView) row.getChildAt(2), label = (TextView) row.getChildAt(4), summary = (TextView) row.getChildAt(5);
+                TextView body = (TextView) row.getChildAt(3), label = (TextView) row.getChildAt(5), summary = (TextView) row.getChildAt(6);
                 check(shown[position].contentEquals(body.getText()), "position " + position + " shows " + shown[position]);
                 check((label.getVisibility() == View.VISIBLE) == edited[position]
                         && (!edited[position] || "Edited".contentEquals(label.getText())), "edited label " + position);
@@ -1739,15 +1740,15 @@ public final class NativeInboxViewTest {
             }
             // An unsent message that was edited and reacted to first shows only the notice.
             row = h.row(2, row);
-            check("Message unsent".contentEquals(((TextView) row.getChildAt(2)).getText())
-                    && row.getChildAt(4).getVisibility() == View.GONE && row.getChildAt(5).getVisibility() == View.GONE,
+            check("Message unsent".contentEquals(((TextView) row.getChildAt(3)).getText())
+                    && row.getChildAt(5).getVisibility() == View.GONE && row.getChildAt(6).getVisibility() == View.GONE,
                     "an unsent message shows only the notice");
             // Recycling a reacted row for a plain message clears everything.
             row = h.row(1, row);
-            check(row.getChildAt(5).getVisibility() == View.VISIBLE, "reactions shown");
+            check(row.getChildAt(6).getVisibility() == View.VISIBLE, "reactions shown");
             row = h.row(4, row);
-            check(row.getChildAt(5).getVisibility() == View.GONE && row.getChildAt(4).getVisibility() == View.GONE
-                    && "plain".contentEquals(((TextView) row.getChildAt(2)).getText()), "a recycled row keeps nothing");
+            check(row.getChildAt(6).getVisibility() == View.GONE && row.getChildAt(5).getVisibility() == View.GONE
+                    && "plain".contentEquals(((TextView) row.getChildAt(3)).getText()), "a recycled row keeps nothing");
         }
     }
 
@@ -2028,7 +2029,7 @@ public final class NativeInboxViewTest {
             NativeInbox.Message peer = new NativeInbox.Message("b", "team", "other", "Hello", 2);
             h.complete("team", null, page(null, peer, mine));
             LinearLayout bubble = h.row(0, null);
-            TextView text = (TextView) bubble.getChildAt(2);
+            TextView text = (TextView) bubble.getChildAt(3);
             check(bubble.getGravity() == android.view.Gravity.END && text.getCurrentTextColor() == android.graphics.Color.WHITE
                     && "You. Hi".contentEquals(text.getContentDescription()), "outgoing message aligned and labelled");
             check(h.row(1, bubble) == bubble && bubble.getGravity() == android.view.Gravity.START
@@ -2115,8 +2116,66 @@ public final class NativeInboxViewTest {
         }
     }
 
+    /** Attachment rows hand their picture view to the features hook and keep the bubble for captions only. */
+    private static void attachmentPreviews() {
+        final java.util.List<String> opened = new java.util.ArrayList<>();
+        NativeInboxAdapter adapter = new NativeInboxAdapter(new Context(), 1f, m -> { }, p -> { }, m -> { }, r -> { });
+        adapter.features = new NativeInboxView.Features() {
+            @Override public void avatar(TextView view, String thread) { }
+            @Override public void openMedia(NativeInbox.Message row) { opened.add(row.id); }
+            @Override public void pick(String thread, NativeSendBar bar) { }
+            @Override public void emoji(EditText input) { }
+            @Override public int accent(String thread) { return 0; }
+            @Override public void options(String thread, Runnable refresh) { }
+            @Override public void dispose() { }
+            @Override public boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx) {
+                if (row.kind != NativeInbox.KIND_IMAGE && row.kind != NativeInbox.KIND_STICKER && row.kind != NativeInbox.KIND_VIDEO) { view.setTag(null); return false; }
+                view.setTag(row.id);
+                view.setVisibility(View.VISIBLE);
+                return true;
+            }
+        };
+        java.util.List<NativeInbox.Message> rows = new java.util.ArrayList<>();
+        int[] kinds = {NativeInbox.KIND_IMAGE, NativeInbox.KIND_IMAGE, NativeInbox.KIND_STICKER, NativeInbox.KIND_DOCUMENT,
+                NativeInbox.KIND_TEXT};
+        String[] bodies = {"", "a caption", "", "", "plain"};
+        for (int i = 0; i < kinds.length; i++) {
+            rows.add(new NativeInbox.Message("m" + i, "t", "s", bodies[i], 1000L * (i + 1), null, null, null, false, -1,
+                    null, false, kinds[i], false, false, null));
+        }
+        adapter.submit(NativeInboxController.Screen.HISTORY, rows, null, java.util.Collections.<NativeInboxCompose.Pending>emptyList());
+        LinearLayout bare = (LinearLayout) adapter.getView(4, null, null);
+        ImageView picture = (ImageView) bare.getChildAt(2);
+        TextView bubble = (TextView) bare.getChildAt(3);
+        check("m0".equals(picture.getTag()) && picture.getVisibility() == View.VISIBLE
+                && bubble.getVisibility() == View.GONE, "a photo without caption shows only its picture");
+        check(picture.getContentDescription().toString().contains("Photo")
+                && picture.getContentDescription().toString().contains("Tap to open"), "picture is labelled");
+        picture.performClick();
+        check(opened.equals(java.util.Collections.singletonList("m0")), "tapping the picture opens that attachment");
+        LinearLayout captioned = (LinearLayout) adapter.getView(3, bare, null);
+        check(captioned == bare && "m1".equals(picture.getTag()) && bubble.getVisibility() == View.VISIBLE
+                && "a caption".contentEquals(bubble.getText()), "a caption stays in the bubble beside the picture");
+        adapter.getView(2, bare, null);
+        check("m2".equals(picture.getTag()) && bubble.getVisibility() == View.GONE, "a sticker draws no bubble");
+        adapter.getView(1, bare, null);
+        check(picture.getTag() == null && picture.getVisibility() == View.GONE && bubble.getVisibility() == View.VISIBLE
+                && bubble.getText().toString().contains("Tap to open"), "a document keeps the text row and clears the picture");
+        picture.performClick();
+        check(opened.size() == 1, "a recycled row no longer opens the previous attachment");
+        adapter.getView(0, bare, null);
+        check(picture.getTag() == null && picture.getVisibility() == View.GONE && "plain".contentEquals(bubble.getText()),
+                "text clears the picture");
+        // Without the hook (no features) attachments keep the text row.
+        NativeInboxAdapter plain = new NativeInboxAdapter(new Context(), 1f, m -> { }, p -> { }, m -> { }, r -> { });
+        plain.submit(NativeInboxController.Screen.HISTORY, rows, null, java.util.Collections.<NativeInboxCompose.Pending>emptyList());
+        LinearLayout text = (LinearLayout) plain.getView(4, null, null);
+        check(text.getChildAt(2).getVisibility() == View.GONE, "no picture without features");
+    }
+
     public static void main(String[] args) {
         paletteFollowsTheFeatures();
+        attachmentPreviews();
         signedInRows();
         draftsStayInTheirChat();
         sendBarInEncryptedChat();

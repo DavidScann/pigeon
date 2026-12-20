@@ -11,6 +11,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AbsListView;
 import android.widget.BaseAdapter;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.text.DateFormat;
@@ -221,6 +222,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             }
         };
         final GradientDrawable bubble = new GradientDrawable();
+        /** Inline picture of an attachment. Hidden for text and for kinds without a preview. */
+        final ImageView preview = new ImageView(context);
         final TextView edited = new TextView(context);
         final TextView reactions = new TextView(context);
         final TextView reaction = new TextView(context) {
@@ -240,6 +243,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             identity.setMaxLines(2);
             identity.setEllipsize(TextUtils.TruncateAt.END);
             container.addView(identity, new LinearLayout.LayoutParams(-1, -2));
+            preview.setVisibility(View.GONE);
+            container.addView(preview, new LinearLayout.LayoutParams(-2, -2));
             bubble.setCornerRadius(dp(19));
             body.setBackground(bubble);
             body.setPadding(dp(14), dp(9), dp(14), dp(9));
@@ -287,11 +292,18 @@ final class NativeInboxAdapter extends BaseAdapter {
             bubble.setColor(blue ? accent : selected ? palette.selectionBubble : palette.incoming);
             boolean attachment = features != null && !message.unsent && message.kind != NativeInbox.KIND_TEXT;
             if (attachment && message.kind == NativeInbox.KIND_STICKER) features.seen(message);
-            String shown = message.display() + (attachment ? "\nTap to open" : "");
+            boolean previewed = attachment && features.preview(preview, message, dp(260));
+            if (!previewed) { preview.setTag(null); preview.setVisibility(View.GONE); }
+            String caption = message.body == null ? "" : message.body;
+            // A preview already says what the attachment is; only a caption goes in the bubble below it.
+            String shown = previewed ? caption : message.display() + (attachment ? "\nTap to open" : "");
+            body.setVisibility(previewed && caption.isEmpty() ? View.GONE : View.VISIBLE);
             body.setText(shown);
             // An unsent message is a notice, not text: quieter than the rest.
             body.setTextColor(blue ? palette.inkOn(accent) : message.unsent ? palette.subtle : palette.ink);
             body.setContentDescription(showName ? null : author + ". " + shown);
+            preview.setContentDescription(previewed ? (showName ? "" : author + ". ") + kindLabel(message.kind)
+                    + (caption.isEmpty() ? "" : ". " + caption) + ". Tap to open" : null);
             boolean wasEdited = message.edited && !message.unsent;
             edited.setVisibility(wasEdited ? View.VISIBLE : View.GONE);
             // The store already omits them for an unsent message; do not rely on it here.
@@ -310,6 +322,14 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (bound != generation || body.hasSelection()) return;
                 if (attachment) features.openMedia(message);
                 else actions.accept(message);
+            });
+            preview.setOnClickListener(!previewed ? null : view -> {
+                if (bound == generation) features.openMedia(message);
+            });
+            preview.setOnLongClickListener(!previewed ? null : view -> {
+                if (bound != generation) return false;
+                actions.accept(message);
+                return true;
             });
             reaction.setOnClickListener(emoji == 0 ? null : view -> {
                 if (bound == generation) actions.accept(message);
@@ -374,6 +394,15 @@ final class NativeInboxAdapter extends BaseAdapter {
     }
 
     private int dp(int value) { return Math.round(value * density); }
+
+    /** The colour behind a conversation's initial, shared with the header so the two agree. */
+    static int avatarColor(String thread) {
+        return AVATAR_COLORS[Math.floorMod(thread.hashCode(), AVATAR_COLORS.length)];
+    }
+
+    private static String kindLabel(int kind) {
+        return kind == NativeInbox.KIND_STICKER ? "Sticker" : kind == NativeInbox.KIND_VIDEO ? "Video or GIF" : "Photo";
+    }
 
     static String chatTime(long timestampMs, LocalDate today, ZoneId zone) {
         if (timestampMs <= 0) return "";
@@ -440,7 +469,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         void bind(NativeInbox.Message row) {
             String title = NativeWebInbox.title(row);
             boolean fresh = row.unread > 0;
-            circle.setColor(AVATAR_COLORS[Math.floorMod(row.threadId.hashCode(), AVATAR_COLORS.length)]);
+            circle.setColor(avatarColor(row.threadId));
             avatar.setBackground(circle);
             avatar.setText(title.substring(0, title.offsetByCodePoints(0, 1)).toUpperCase(Locale.getDefault()));
             if (features != null) features.avatar(avatar, row.threadId);

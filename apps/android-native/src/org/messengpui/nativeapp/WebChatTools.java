@@ -11,16 +11,12 @@ import android.graphics.drawable.*;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.OpenableColumns;
-import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
-import java.util.HashSet;
-import java.util.Set;
-import java.util.WeakHashMap;
 import java.util.concurrent.*;
 
 /** Account-scoped UI for one inbox. No storage permission or persistent plaintext media cache. */
@@ -36,14 +32,8 @@ final class WebChatTools implements NativeInboxView.Features {
     private final String account;
     private final SharedPreferences themes;
     private final Palette palette;
-    private final ThreadPoolExecutor pictures = new ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(20), new ThreadPoolExecutor.AbortPolicy());
     private final ExecutorService files = Executors.newSingleThreadExecutor();
-    private final WeakHashMap<TextView,String> bound = new WeakHashMap<>();
-    private final Set<String> loading = new HashSet<>();
-    private final LruCache<String,Bitmap> cache = new LruCache<String,Bitmap>(2 * 1024 * 1024) {
-        @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getAllocationByteCount(); }
-    };
+    private final ChatMedia media;
     private volatile boolean disposed;
     private AlertDialog dialog;
     private AlertDialog playback;
@@ -65,10 +55,10 @@ final class WebChatTools implements NativeInboxView.Features {
             public String read() { return stickerPrefs == null ? null : stickerPrefs.getString("recent", null); }
             public void write(String value) { if (stickerPrefs != null) stickerPrefs.edit().putString("recent", value).apply(); }
         });
-        pictures.allowCoreThreadTimeOut(true);
+        media = new ChatMedia(activity, account, this::handle);
     }
 
-    private long handle() {
+    long handle() {
         MessengerSyncState.Snapshot s = MessengerSyncState.get();
         return !disposed && !MessengerSyncState.signingOut && account.equals(s.account) ? s.handle : 0;
     }
@@ -90,10 +80,8 @@ final class WebChatTools implements NativeInboxView.Features {
         disposed = true;
         if (dialog != null) dialog.dismiss();
         closeTray();
-        pictures.shutdownNow();
+        media.dispose();
         files.shutdownNow();
-        bound.clear();
-        cache.evictAll();
         exporting = null;
         target = null;
     }
@@ -180,37 +168,12 @@ final class WebChatTools implements NativeInboxView.Features {
         show(picker);
     }
 
-    @Override public void avatar(TextView view, String thread) {
-        bound.put(view,thread);
-        Bitmap saved = cache.get(thread);
-        if (saved != null) { paint(view,saved); return; }
-        long session = handle();
-        if (session == 0 || !loading.add(thread)) return;
-        try {
-            pictures.execute(() -> {
-                Bitmap decoded = null;
-                try {
-                    if (session == handle()) {
-                        byte[] data = NativeWebSession.mediaNative(session,thread,null);
-                        if (data != null) decoded = round(data);
-                    }
-                } catch (RuntimeException ignored) { }
-                Bitmap result = decoded;
-                activity.runOnUiThread(() -> {
-                    loading.remove(thread);
-                    if (session != handle() || result == null) return;
-                    cache.put(thread,result);
-                    for (java.util.Map.Entry<TextView,String> entry : bound.entrySet()) {
-                        if (thread.equals(entry.getValue())) paint(entry.getKey(),result);
-                    }
-                });
-            });
-        } catch (RejectedExecutionException full) { loading.remove(thread); }
-    }
+    @Override public void avatar(TextView view, String thread) { media.avatar(view, thread); }
 
-    private void paint(TextView view, Bitmap image) {
-        view.setText("");
-        view.setBackground(new BitmapDrawable(activity.getResources(),image));
+    @Override public void headerAvatar(TextView title, String thread) { media.headerAvatar(title, thread); }
+
+    @Override public boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx) {
+        return media.preview(view, row, maxWidthPx);
     }
 
     static Bitmap sample(byte[] data, int edge) {
@@ -222,24 +185,6 @@ final class WebChatTools implements NativeInboxView.Features {
         while (Math.max(o.outWidth,o.outHeight)/o.inSampleSize > edge) o.inSampleSize *= 2;
         o.inJustDecodeBounds = false;
         return BitmapFactory.decodeByteArray(data,0,data.length,o);
-    }
-
-    private Bitmap round(byte[] data) {
-        int size = Math.min(192,dp(56));
-        Bitmap raw = sample(data,size*2);
-        if (raw == null) return null;
-        Bitmap out = Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888);
-        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        BitmapShader shader = new BitmapShader(raw,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP);
-        Matrix transform = new Matrix();
-        float scale = (float)size/Math.min(raw.getWidth(),raw.getHeight());
-        transform.setScale(scale,scale);
-        transform.postTranslate((size-raw.getWidth()*scale)/2,(size-raw.getHeight()*scale)/2);
-        shader.setLocalMatrix(transform);
-        paint.setShader(shader);
-        new Canvas(out).drawCircle(size/2f,size/2f,size/2f,paint);
-        raw.recycle();
-        return out;
     }
 
     @Override public void pick(String thread, NativeSendBar bar) {

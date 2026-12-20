@@ -336,6 +336,7 @@ public final class WebSessionStatusActivity extends Activity {
                     app.getSharedPreferences("chat-colors-" + owner, MODE_PRIVATE).edit().clear().apply();
                     String stickers = StickerRecents.preferencesName(owner);
                     if (stickers != null) app.getSharedPreferences(stickers, MODE_PRIVATE).edit().clear().apply();
+                    ChatMedia.clearAvatars(app, owner);
                     SharedPreferences.Editor forget = app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE).edit()
                             .remove(MessengerSyncService.cursorKey(owner)).remove(SyncRestart.KEY);
                     // The choice to send belongs to the account that is leaving; the next one starts with sending off.

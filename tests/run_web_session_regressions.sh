@@ -14,7 +14,7 @@ web_src="$web_repo/apps/android-native/src/org/messengpui/nativeapp"
 javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_repo/apps/android-native/src" -d "$web_build" \
     "$web_src/WebSessionCookies.java" "$web_src/NativeSessionStore.java" "$web_src/WebSessionLoginActivity.java" \
     "$web_src/NativeE2eeKey.java" "$web_src/NativeE2eeText.java" "$web_src/NativeWebSession.java" "$web_src/WebSessionStatusActivity.java" \
-    "$web_src/NotificationPlanner.java" "$web_src/MessengerSyncService.java" "$web_src/Palette.java" "$web_src/WebChatTools.java" \
+    "$web_src/NotificationPlanner.java" "$web_src/MessengerSyncService.java" "$web_src/Palette.java" "$web_src/WebChatTools.java" "$web_src/ChatMedia.java" \
     "$web_src/CallPlanner.java" "$web_src/CallHandoff.java" "$web_src/CallOpenActivity.java" "$web_src/NativeCalls.java" \
     "$web_repo/tests/web-session-host/WebSessionCookiesTest.java" \
     "$web_repo/tests/web-session-host/WebInboxTextTest.java" \
@@ -28,7 +28,8 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/PaletteTest.java" \
     "$web_src/GifTranscoder.java" "$web_src/StickerRecents.java" "$web_src/StickerTray.java" \
     "$web_repo/tests/web-session-host/GifTranscoderTest.java" \
-    "$web_repo/tests/web-session-host/StickerRecentsTest.java"
+    "$web_repo/tests/web-session-host/StickerRecentsTest.java" \
+    "$web_repo/tests/web-session-host/ChatMediaTest.java"
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebSessionCookiesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebInboxTextTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeKeyNamespaceTest
@@ -41,3 +42,4 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeSendSe
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PaletteTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.GifTranscoderTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.StickerRecentsTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatMediaTest

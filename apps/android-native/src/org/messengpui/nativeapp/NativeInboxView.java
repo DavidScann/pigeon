@@ -12,6 +12,7 @@ import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -30,6 +31,13 @@ import static org.messengpui.nativeapp.NativeInboxController.State;
 final class NativeInboxView {
     interface Features {
         void avatar(TextView view, String thread);
+        /** Puts the conversation picture next to {@code title}; a null thread removes it. */
+        default void headerAvatar(TextView title, String thread) {}
+        /**
+         * Fills {@code view} with an inline preview of the attachment and returns true, or returns false
+         * and leaves it hidden when the row has none. {@code maxWidthPx} is the widest box wanted.
+         */
+        default boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx) { return false; }
         void openMedia(NativeInbox.Message row);
         /** A row was drawn. Lets the host note stickers for its recents tray; must be cheap. */
         default void seen(NativeInbox.Message row) { }
@@ -317,6 +325,7 @@ final class NativeInboxView {
                     : NativeWebInbox.READ_ONLY_NOTICE;
             heading.setText(scoped ? state.searchThreadId : searching ? "Messages"
                     : history ? chatTitle : readOnly ? "Chats" : "Local inbox");
+            if (features != null) features.headerAvatar(heading, history && !scoped ? state.selectedThreadId : null);
             showAction(messages, state.screen == Screen.THREADS);
             showAction(latest, state.selectedMessageId != null && !state.viewingReply);
             match.setText(state.viewingReply ? "Show original" : "Return to match");
