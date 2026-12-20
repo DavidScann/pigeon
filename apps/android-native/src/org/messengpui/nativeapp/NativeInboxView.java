@@ -454,7 +454,7 @@ final class NativeInboxView {
         controller.openReply(displayed, target);
     }
 
-    /** In the read-only web inbox the only action a message offers is sending a reaction, and only where sending is allowed. */
+    /** Only saved, active messages in a sendable conversation offer network actions. */
     private boolean canReactTo(NativeInbox.Message message) {
         return sendBar != null && sendBar.visible() && !message.unsent && displayed != null
                 && displayed.screen == Screen.HISTORY && sendBar.canReact(message.threadId);
@@ -569,7 +569,7 @@ final class NativeInboxView {
     /** Defaults for a reaction sent to the other person. An implementation choice, not Messenger's own order. */
     private static final String[] QUICK = {"\uD83D\uDC4D", "\u2764\uFE0F", "\uD83D\uDE02", "\uD83D\uDE2E", "\uD83D\uDE22", "\uD83D\uDE4F"};
 
-    /** A row that sends a reaction into an allowed encrypted one-to-one chat. Absent everywhere else. */
+    /** A row that sends a reaction into a checked, sendable chat. */
     private void addReactionRow(NativeInbox.Message message, long generation) {
         if (sendBar == null || message.unsent || !sendBar.visible() || !sendBar.canReact(message.threadId)) return;
         LinearLayout header = new LinearLayout(context);

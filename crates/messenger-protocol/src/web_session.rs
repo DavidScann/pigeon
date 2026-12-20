@@ -10,6 +10,7 @@ mod json;
 pub mod page;
 pub mod request;
 pub mod response;
+pub mod upload;
 
 pub use cat::{
     CatRefreshError, MAW_CAT_QUERY_DOC_ID, MAW_CAT_QUERY_NAME, parse_cat_refresh_response,

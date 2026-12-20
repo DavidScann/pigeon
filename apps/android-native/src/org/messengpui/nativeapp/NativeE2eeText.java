@@ -106,6 +106,7 @@ final class NativeE2eeText {
             case "connection_closed": case "transmit_failed": return "the connection closed before it was sent";
             case "not_encrypted": return "this is not an encrypted chat";
             case "not_one_to_one": return "only chats with one other person are supported";
+            case "thread_changed": return "sending was turned off or the chat changed";
             case "unknown_thread": return "this conversation is not known";
             case "unknown_message": return "that message is not saved in this chat";
             case "not_your_message": return "that is not your message to change";

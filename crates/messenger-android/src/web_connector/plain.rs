@@ -1,0 +1,821 @@
+//! Plain sends stay on the socket thread except for a single bounded HTTP
+//! upload. Only that thread can turn a completed upload into a message.
+
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+use super::*;
+use messenger_core::sqlite::inbox::{MAX_EMOJI_BYTES, ThreadPeer};
+use messenger_protocol::{
+    connector::ReactionOutcome,
+    lightspeed::{ReactionAction, ThreadType},
+    web_session::upload::{PlainUploads, valid_file},
+};
+
+const MAX_WAIT: Duration = Duration::from_secs(45);
+
+pub(super) struct File {
+    pub name: String,
+    pub mime: String,
+    pub voice_note: bool,
+    pub bytes: Zeroizing<Vec<u8>>,
+}
+
+enum Action {
+    Message { text: String, reply: Option<String> },
+    Reaction { target: String, emoji: String },
+    Upload(File),
+}
+
+pub(super) struct Outgoing {
+    request: u64,
+    thread_key: i64,
+    action: Action,
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
+}
+
+pub(super) fn key(id: &str) -> Option<i64> {
+    id.parse::<i64>()
+        .ok()
+        .filter(|k| *k > 0 && k.to_string() == id)
+}
+
+fn usable_emoji(emoji: &str) -> bool {
+    emoji.len() <= MAX_EMOJI_BYTES && !emoji.chars().any(char::is_control)
+}
+
+pub(super) fn plain_thread(store: &InboxStore, account: &str, thread: &str) -> bool {
+    matches!(
+        store.encrypted_peer(account, thread),
+        Ok(ThreadPeer::NotEncrypted)
+    ) && store.thread_meta(thread).is_ok_and(|m| {
+        m.is_some_and(|t| {
+            !t.encrypted
+                && matches!(
+                    ThreadType(t.kind),
+                    ThreadType::ONE_TO_ONE | ThreadType::GROUP
+                )
+        })
+    })
+}
+
+fn valid_target(store: &InboxStore, thread: &str, id: &str) -> bool {
+    valid_id(id)
+        && matches!(store.message(id),Ok(Some(m)) if m.thread_id == thread)
+        && store.message_detail(id).is_ok_and(|d| !d.unsent)
+}
+
+impl Shared {
+    pub(crate) fn queue_text(&self, thread_key: i64, text: &str) -> Option<u64> {
+        self.queue_message(thread_key, text, None)
+    }
+
+    pub(super) fn queue_message(
+        &self,
+        thread_key: i64,
+        text: &str,
+        reply: Option<&str>,
+    ) -> Option<u64> {
+        if text.trim().is_empty()
+            || text.len() > MAX_TEXT_BYTES
+            || reply.is_some_and(|id| !valid_id(id))
+        {
+            return None;
+        }
+        self.queue_plain(
+            thread_key,
+            Action::Message {
+                text: text.into(),
+                reply: reply.map(str::to_owned),
+            },
+        )
+    }
+
+    pub(super) fn queue_plain_file(&self, thread: &str, file: File) -> Option<u64> {
+        if !valid_file(&file.name, &file.mime, file.voice_note, file.bytes.len()) {
+            return None;
+        }
+        self.queue_plain(key(thread)?, Action::Upload(file))
+    }
+
+    pub(super) fn queue_plain_reaction(
+        &self,
+        thread: &str,
+        target: &str,
+        emoji: &str,
+    ) -> Option<u64> {
+        if !valid_id(target) || !usable_emoji(emoji) {
+            return None;
+        }
+        self.queue_plain(
+            key(thread)?,
+            Action::Reaction {
+                target: target.into(),
+                emoji: emoji.into(),
+            },
+        )
+    }
+
+    fn queue_plain(&self, thread_key: i64, action: Action) -> Option<u64> {
+        if !self.sending_allowed() || thread_key <= 0 || self.stop.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut queue = lock(&self.outgoing);
+        let mut status = lock(&self.status);
+        if matches!(
+            status.phase,
+            Phase::Failed | Phase::Disconnected | Phase::Stopped
+        ) || status.sends.values().filter(|s| s.pending()).count() >= MAX_PENDING_SENDS
+        {
+            return None;
+        }
+        // Include an in-flight transfer in the memory bound, even after the queue drains.
+        let state = if matches!(action, Action::Upload(_)) {
+            if status.sends.values().any(|s| *s == SendState::Uploading) {
+                return None;
+            }
+            SendState::Uploading
+        } else {
+            SendState::Queued
+        };
+        let request = self.next_request.fetch_add(1, Ordering::Relaxed);
+        status.track_send(request, state);
+        queue.push_back(Outgoing {
+            request,
+            thread_key,
+            action,
+        });
+        Some(request)
+    }
+
+    fn plain_state(&self, request: u64, state: SendState) {
+        lock(&self.status).track_send(request, state);
+    }
+
+    pub(super) fn finish_plain(&self) {
+        lock(&self.outgoing).clear();
+        let mut status = lock(&self.status);
+        for state in status.sends.values_mut() {
+            if state.pending() {
+                *state = SendState::Failed("session_ended");
+            }
+        }
+    }
+}
+
+trait Gateway {
+    fn allowed(&self, key: i64) -> bool;
+    fn message(&mut self, key: i64, text: &str, reply: Option<&str>) -> Option<i64>;
+    fn attachment(&mut self, key: i64, id: i64) -> Option<i64>;
+    fn reaction(&mut self, key: i64, id: &str, emoji: &str) -> Option<(i64, i64)>;
+}
+
+impl Gateway for Connector {
+    fn allowed(&self, key: i64) -> bool {
+        self.allows_plain(key)
+    }
+    fn message(&mut self, key: i64, text: &str, reply: Option<&str>) -> Option<i64> {
+        match reply {
+            Some(target) => self.send_reply(key, target, text),
+            None => self.send_text(key, text),
+        }
+        .ok()
+    }
+    fn attachment(&mut self, key: i64, id: i64) -> Option<i64> {
+        self.send_attachment(key, id).ok()
+    }
+    fn reaction(&mut self, key: i64, id: &str, emoji: &str) -> Option<(i64, i64)> {
+        self.send_reaction(key, id, emoji).ok()
+    }
+}
+
+struct Reaction {
+    request: u64,
+    thread: String,
+    target: String,
+    emoji: String,
+    stamp: i64,
+    expires: Instant,
+}
+
+struct Transfer {
+    request: u64,
+    thread_key: i64,
+    result: Receiver<Option<i64>>,
+}
+
+type Upload = dyn Fn(i64, File) -> Option<i64> + Send + Sync;
+
+#[derive(Default)]
+pub(super) struct Outbox {
+    upload: Option<Arc<Upload>>,
+    transfer: Option<Transfer>,
+    messages: HashMap<i64, (u64, Instant)>,
+    reactions: HashMap<i64, Reaction>,
+}
+
+impl Outbox {
+    pub(super) fn new(uploads: Option<PlainUploads>, http: ReqwestHttp) -> Self {
+        let upload = uploads.map(|uploads| {
+            Arc::new(move |key, file: File| {
+                uploads
+                    .upload(
+                        &http,
+                        key,
+                        &file.name,
+                        &file.mime,
+                        file.voice_note,
+                        file.bytes,
+                    )
+                    .ok()
+            }) as Arc<Upload>
+        });
+        Self {
+            upload,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn drain(
+        &mut self,
+        connector: &mut Connector,
+        store: &InboxStore,
+        account: &str,
+        shared: &Arc<Shared>,
+    ) {
+        self.dispatch(connector, store, account, shared, Instant::now());
+    }
+
+    fn dispatch(
+        &mut self,
+        gateway: &mut impl Gateway,
+        store: &InboxStore,
+        account: &str,
+        shared: &Arc<Shared>,
+        now: Instant,
+    ) {
+        let expire = |id, until| {
+            if now < until {
+                return true;
+            }
+            shared.plain_state(id, SendState::Failed("unconfirmed"));
+            false
+        };
+        self.messages.retain(|_, (id, until)| expire(*id, *until));
+        self.reactions.retain(|_, r| expire(r.request, r.expires));
+        let allowed = |gateway: &_, key: i64| {
+            shared.sending_allowed()
+                && !shared.stop.load(Ordering::Acquire)
+                && Gateway::allowed(gateway, key)
+                && plain_thread(store, account, &key.to_string())
+        };
+        if let Some(transfer) = self.transfer.take() {
+            let Transfer {
+                request,
+                thread_key,
+                ..
+            } = transfer;
+            match transfer.result.try_recv() {
+                Err(TryRecvError::Empty) => self.transfer = Some(transfer),
+                Ok(Some(id)) if id > 0 && allowed(gateway, thread_key) => {
+                    self.track_message(shared, request, gateway.attachment(thread_key, id), now);
+                }
+                Ok(Some(_)) => shared.plain_state(request, SendState::Failed("thread_changed")),
+                _ => shared.plain_state(request, SendState::Failed("upload_failed")),
+            }
+        }
+        let outgoing = std::mem::take(&mut *lock(&shared.outgoing));
+        for Outgoing {
+            request,
+            thread_key,
+            action,
+        } in outgoing
+        {
+            if !allowed(gateway, thread_key) {
+                shared.plain_state(request, SendState::Failed("thread_changed"));
+                continue;
+            }
+            let thread = thread_key.to_string();
+            match action {
+                Action::Message { text, reply } => {
+                    if reply
+                        .as_deref()
+                        .is_some_and(|target| !valid_target(store, &thread, target))
+                    {
+                        shared.plain_state(request, SendState::Failed("unknown_message"));
+                        continue;
+                    }
+                    self.track_message(
+                        shared,
+                        request,
+                        gateway.message(thread_key, &text, reply.as_deref()),
+                        now,
+                    );
+                }
+                Action::Reaction { target, emoji } => {
+                    if !valid_target(store, &thread, &target) {
+                        shared.plain_state(request, SendState::Failed("unknown_message"));
+                        continue;
+                    }
+                    if let Some((task, stamp)) = gateway.reaction(thread_key, &target, &emoji) {
+                        self.reactions.insert(
+                            task,
+                            Reaction {
+                                request,
+                                thread,
+                                target,
+                                emoji,
+                                stamp,
+                                expires: now + MAX_WAIT,
+                            },
+                        );
+                        shared.plain_state(request, SendState::Sent);
+                    } else {
+                        shared.plain_state(request, SendState::Failed("not_sent"));
+                    }
+                }
+                Action::Upload(file) => {
+                    let Some(upload) = self.upload.clone().filter(|_| self.transfer.is_none())
+                    else {
+                        shared.plain_state(request, SendState::Failed("upload_failed"));
+                        continue;
+                    };
+                    let (tx, result) = mpsc::sync_channel(1);
+                    let session = Arc::clone(shared);
+                    let worker = std::thread::Builder::new()
+                        .name("plain-upload".into())
+                        .spawn(move || {
+                            if !session.stop.load(Ordering::Acquire) && session.sending_allowed() {
+                                let _ = tx.send(upload(thread_key, file));
+                            }
+                        });
+                    if worker.is_err() {
+                        shared.plain_state(request, SendState::Failed("upload_failed"));
+                    } else {
+                        self.transfer = Some(Transfer {
+                            request,
+                            thread_key,
+                            result,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn track_message(&mut self, shared: &Shared, request: u64, otid: Option<i64>, now: Instant) {
+        if let Some(id) = otid {
+            self.messages.insert(id, (request, now + MAX_WAIT));
+            shared.plain_state(request, SendState::Sent);
+        } else {
+            shared.plain_state(request, SendState::Failed("not_sent"));
+        }
+    }
+
+    pub(super) fn message_result(&mut self, shared: &Shared, otid: i64, state: SendState) {
+        if let Some((request, _)) = self.messages.remove(&otid) {
+            shared.plain_state(request, state);
+        }
+    }
+
+    pub(super) fn reaction_result(
+        &mut self,
+        shared: &Shared,
+        store: &mut InboxStore,
+        account: &str,
+        task: i64,
+        outcome: ReactionOutcome,
+    ) {
+        let Some(r) = self.reactions.remove(&task) else {
+            return;
+        };
+        let state = match outcome {
+            ReactionOutcome::Rejected => SendState::Failed("rejected"),
+            ReactionOutcome::Unconfirmed => SendState::Failed("unconfirmed"),
+            ReactionOutcome::Confirmed => {
+                if plain_thread(store, account, &r.thread)
+                    && valid_target(store, &r.thread, &r.target)
+                {
+                    let _writer = inbox_write_lock();
+                    match store.apply_reaction(
+                        account,
+                        &r.target,
+                        account,
+                        &r.emoji,
+                        r.stamp as u64,
+                    ) {
+                        Ok(messenger_core::sqlite::inbox::ChangeOutcome::Applied) => {
+                            lock(&shared.status).changes += 1
+                        }
+                        Ok(_) => (),
+                        Err(_) => {
+                            lock(&shared.status).note_error("storage: sent reaction unavailable")
+                        }
+                    }
+                }
+                SendState::Confirmed
+            }
+        };
+        shared.plain_state(r.request, state);
+    }
+}
+
+/// Apply only after the batch's messages and metadata have been stored.
+pub(super) fn incoming(
+    store: &mut InboxStore,
+    account: &str,
+    records: &[Record],
+) -> Result<usize, (&'static str, &'static str)> {
+    let mut changes = Vec::new();
+    let mut checked = HashMap::new();
+    for record in records {
+        let Record::Reaction(r) = record else {
+            continue;
+        };
+        let (emoji, stamp) = match &r.action {
+            ReactionAction::Set {
+                emoji,
+                timestamp_ms,
+            } if *timestamp_ms > 0 && usable_emoji(emoji) => {
+                (emoji.as_str(), Some(*timestamp_ms as u64))
+            }
+            ReactionAction::Delete => ("", None),
+            _ => continue,
+        };
+        if r.actor_id <= 0 || r.thread_key <= 0 || !valid_id(&r.message_id) {
+            continue;
+        }
+        let thread = r.thread_key.to_string();
+        if !*checked
+            .entry(r.thread_key)
+            .or_insert_with(|| plain_thread(store, account, &thread))
+        {
+            continue;
+        }
+        changes.push(messenger_core::sqlite::inbox::ThreadReaction {
+            thread_id: thread,
+            message_id: r.message_id.clone(),
+            sender_id: r.actor_id.to_string(),
+            emoji: emoji.to_owned(),
+            timestamp_ms: stamp,
+        });
+    }
+    let mut count = 0;
+    if !changes.is_empty() {
+        let _writer = inbox_write_lock();
+        for chunk in changes.chunks(messenger_core::sqlite::inbox::MAX_CHANGES) {
+            count += store
+                .apply_thread_reactions(account, chunk)
+                .map_err(|e| ("reactions", e.code()))?;
+        }
+    }
+    Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use messenger_protocol::lightspeed::ReactionUpdate;
+
+    const OWNER: &str = "101";
+    fn sample() -> File {
+        File {
+            name: "private.webp".into(),
+            mime: "image/webp".into(),
+            voice_note: false,
+            bytes: Zeroizing::new(vec![1, 2]),
+        }
+    }
+
+    fn fixture(test: impl FnOnce(&mut InboxStore, &Arc<Shared>)) {
+        let dir = std::env::temp_dir().join(format!(
+            "plain-send-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"), OWNER).unwrap();
+        let meta = |id: &str, kind, encrypted| ThreadMeta {
+            thread_id: id.into(),
+            name: None,
+            kind,
+            encrypted,
+            last_activity_ms: 100,
+            unread_count: None,
+            has_messages: false,
+        };
+        let message = |id: &str, thread: &str| InboxMessage {
+            id: id.into(),
+            thread_id: thread.into(),
+            sender_id: "202".into(),
+            body: "example".into(),
+            timestamp_ms: 100,
+        };
+        persist(
+            &mut store,
+            OWNER,
+            &[
+                meta("11", 1, false),
+                meta("12", 2, false),
+                meta("13", 15, true),
+                meta("14", 16, true),
+                meta("15", 0, false),
+                meta("16", 15, false),
+            ],
+            &[
+                message("synthetic-target-id", "11"),
+                message("removed", "11"),
+                message("other", "12"),
+                message("private", "13"),
+            ],
+            &mut 0,
+        )
+        .unwrap();
+        store.apply_unsend(OWNER, "removed", "202").unwrap();
+        test(&mut store, &Arc::new(Shared::new(true)));
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[derive(Default)]
+    struct Mock {
+        cutover: bool,
+        messages: Vec<(i64, Option<String>)>,
+        attachments: Vec<(i64, i64)>,
+        reactions: Vec<(i64, String, String)>,
+    }
+
+    impl Gateway for Mock {
+        fn allowed(&self, _: i64) -> bool {
+            !self.cutover
+        }
+        fn message(&mut self, key: i64, _: &str, reply: Option<&str>) -> Option<i64> {
+            self.messages.push((key, reply.map(str::to_owned)));
+            Some(self.messages.len() as i64)
+        }
+        fn attachment(&mut self, key: i64, id: i64) -> Option<i64> {
+            self.attachments.push((key, id));
+            Some(73)
+        }
+        fn reaction(&mut self, key: i64, id: &str, emoji: &str) -> Option<(i64, i64)> {
+            self.reactions.push((key, id.into(), emoji.into()));
+            let task = self.reactions.len() as i64;
+            Some((task, 1000 + task))
+        }
+    }
+    fn state(shared: &Shared, request: u64) -> SendState {
+        lock(&shared.status).sends[&request].clone()
+    }
+
+    #[test]
+    fn plain_dispatch_rechecks_switch_thread_owner_and_target() {
+        fixture(|store, shared| {
+            let mut gateway = Mock::default();
+            let mut outbox = Outbox::default();
+            let now = Instant::now();
+            for thread in ["", "-1", "+1", "011", "0", "garbage"] {
+                assert!(
+                    shared
+                        .queue_plain_reaction(thread, "synthetic-target-id", "")
+                        .is_none()
+                );
+                assert!(shared.queue_plain_file(thread, sample()).is_none());
+            }
+            assert!(
+                shared
+                    .queue_plain_reaction("11", "synthetic-target-id", "\n")
+                    .is_none()
+            );
+            assert!(
+                shared
+                    .queue_plain_reaction("11", "synthetic-target-id", &"x".repeat(65))
+                    .is_none()
+            );
+            assert!(shared.queue_plain_reaction("11", "", "").is_none());
+            let queued = shared.queue_plain_file("11", sample()).unwrap();
+            shared.set_sending_allowed(false);
+            assert!(
+                shared
+                    .queue_plain_reaction("11", "synthetic-target-id", "")
+                    .is_none()
+            );
+            assert!(shared.queue_plain_file("11", sample()).is_none());
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(state(shared, queued), SendState::Failed("thread_changed"));
+            shared.set_sending_allowed(true);
+            shared.queue_text(11, "private").unwrap();
+            outbox.dispatch(&mut gateway, store, "999", shared, now);
+            for key in [13, 14, 15, 16, 99] {
+                shared.queue_text(key, "private").unwrap();
+                shared
+                    .queue_plain_reaction(&key.to_string(), "private", "")
+                    .unwrap();
+            }
+            shared.queue_plain_file("13", sample()).unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            for target in ["removed", "other", "missing", "private"] {
+                shared.queue_plain_reaction("11", target, "👍").unwrap();
+                shared.queue_message(11, "test", Some(target)).unwrap();
+            }
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert!(
+                gateway.messages.is_empty()
+                    && gateway.reactions.is_empty()
+                    && gateway.attachments.is_empty()
+            );
+            assert!(outbox.transfer.is_none());
+            assert!(!shared.status_json().contains("private"));
+            shared
+                .queue_message(11, "test", Some("synthetic-target-id"))
+                .unwrap();
+            let text = shared.queue_text(12, "test").unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(
+                gateway.messages,
+                [(11, Some("synthetic-target-id".into())), (12, None)]
+            );
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now + MAX_WAIT);
+            assert_eq!(state(shared, text), SendState::Failed("unconfirmed"));
+            assert!(outbox.messages.is_empty());
+            assert_eq!(gateway.messages.len(), 2);
+        });
+    }
+
+    #[test]
+    fn an_upload_can_only_dispatch_once_after_a_second_route_check() {
+        fixture(|store, shared| {
+            for (mode, success) in [
+                ("complete", true),
+                ("cutover", false),
+                ("off", false),
+                ("failed", false),
+                ("stop", false),
+            ] {
+                let mut gateway = Mock::default();
+                let (started, rx) = mpsc::channel();
+                let (resume, wait) = mpsc::sync_channel(1);
+                let wait = Mutex::new(wait);
+                let mut outbox = Outbox {
+                    upload: Some(Arc::new(move |key, file| {
+                        started.send((key, file.bytes.len())).unwrap();
+                        lock(&wait).recv_timeout(Duration::from_secs(3)).ok()?;
+                        if mode == "failed" { None } else { Some(912) }
+                    })),
+                    ..Outbox::default()
+                };
+                let now = Instant::now();
+                let request = shared.queue_plain_file("11", sample()).unwrap();
+                assert!(shared.queue_plain_file("12", sample()).is_none());
+                outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+                assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), (11, 2));
+                assert!(shared.queue_plain_file("12", sample()).is_none());
+                let text = shared.queue_text(12, "sample").unwrap();
+                outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+                assert_eq!(state(shared, text), SendState::Sent);
+                assert!(gateway.attachments.is_empty());
+                gateway.cutover = mode == "cutover";
+                shared.set_sending_allowed(mode != "off");
+                shared.stop.store(mode == "stop", Ordering::Release);
+                resume.send(()).unwrap();
+                while outbox.transfer.is_some() && now.elapsed() < Duration::from_secs(5) {
+                    std::thread::yield_now();
+                    outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+                }
+                assert!(outbox.transfer.is_none());
+                assert_eq!(gateway.attachments.len(), usize::from(success));
+                if success {
+                    assert_eq!(gateway.attachments, [(11, 912)]);
+                    assert_eq!(state(shared, request), SendState::Sent);
+                    outbox.message_result(shared, 73, SendState::Confirmed);
+                    assert_eq!(state(shared, request), SendState::Confirmed);
+                } else {
+                    assert!(matches!(state(shared, request), SendState::Failed(_)));
+                }
+                shared.stop.store(false, Ordering::Release);
+                shared.set_sending_allowed(true);
+                gateway.cutover = false;
+                outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+                assert_eq!(gateway.attachments.len(), usize::from(success));
+                assert!(rx.try_recv().is_err());
+                shared.finish_plain();
+            }
+        });
+    }
+
+    #[test]
+    fn only_matching_confirmed_reactions_change_the_inbox() {
+        fixture(|store, shared| {
+            let mut gateway = Mock::default();
+            let mut outbox = Outbox::default();
+            let now = Instant::now();
+            for (idx, (emoji, outcome, expected)) in [
+                ("👍", ReactionOutcome::Unconfirmed, ""),
+                ("👍", ReactionOutcome::Rejected, ""),
+                ("👍", ReactionOutcome::Confirmed, "👍 1"),
+                ("", ReactionOutcome::Confirmed, ""),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let request = shared
+                    .queue_plain_reaction("11", "synthetic-target-id", emoji)
+                    .unwrap();
+                outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+                outbox.reaction_result(shared, store, OWNER, 999, ReactionOutcome::Confirmed);
+                assert_eq!(state(shared, request), SendState::Sent);
+                outbox.reaction_result(shared, store, OWNER, idx as i64 + 1, outcome);
+                outbox.reaction_result(
+                    shared,
+                    store,
+                    OWNER,
+                    idx as i64 + 1,
+                    ReactionOutcome::Confirmed,
+                );
+                assert_eq!(
+                    state(shared, request) == SendState::Confirmed,
+                    outcome == ReactionOutcome::Confirmed
+                );
+                assert_eq!(
+                    store
+                        .message_detail("synthetic-target-id")
+                        .unwrap()
+                        .reaction_summary(),
+                    expected
+                );
+            }
+            assert_eq!(gateway.reactions.len(), 4);
+            assert!(!shared.status_json().contains("synthetic-target-id"));
+            assert!(!shared.status_json().contains("👍"));
+            assert_eq!(lock(&shared.status).changes, 2);
+        });
+    }
+
+    #[test]
+    fn received_reactions_require_plain_same_thread_and_obey_watermarks() {
+        fixture(|store, _| {
+            let row = |thread_key, id: &str, action| {
+                Record::Reaction(ReactionUpdate {
+                    thread_key,
+                    message_id: id.into(),
+                    actor_id: 202,
+                    action,
+                })
+            };
+            let set = |stamp| ReactionAction::Set {
+                timestamp_ms: stamp,
+                emoji: "👍".into(),
+            };
+            let apply =
+                |store: &mut InboxStore, rows: &[Record]| incoming(store, OWNER, rows).unwrap();
+            assert_eq!(
+                apply(
+                    store,
+                    &[
+                        row(11, "other", set(1)),
+                        row(11, "removed", set(1)),
+                        row(13, "private", set(1)),
+                        row(11, "synthetic-target-id", ReactionAction::Replaced)
+                    ]
+                ),
+                0
+            );
+            assert_eq!(
+                apply(
+                    store,
+                    &[
+                        row(11, "synthetic-target-id", set(2)),
+                        row(11, "synthetic-target-id", set(1))
+                    ]
+                ),
+                1
+            );
+            assert_eq!(
+                store
+                    .message_detail("synthetic-target-id")
+                    .unwrap()
+                    .reaction_summary(),
+                "👍 1"
+            );
+            assert_eq!(
+                apply(
+                    store,
+                    &[
+                        row(11, "synthetic-target-id", ReactionAction::Delete),
+                        row(11, "synthetic-target-id", set(2))
+                    ]
+                ),
+                1
+            );
+            assert!(
+                store
+                    .message_detail("synthetic-target-id")
+                    .unwrap()
+                    .reactions
+                    .is_empty()
+            );
+            assert_eq!(apply(store, &[row(11, "synthetic-target-id", set(3))]), 1);
+        });
+    }
+}

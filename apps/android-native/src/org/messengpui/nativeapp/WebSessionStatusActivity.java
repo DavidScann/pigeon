@@ -31,7 +31,7 @@ import org.json.JSONObject;
  * session. The screen reads the service's content-free status from {@link MessengerSyncState}. If no
  * session is saved, this opens {@link WebSessionLoginActivity} first. The screen shows only counts and
  * states. Threads and plain-text messages go into a per-account inbox database. The per-account
- * "Allow sending (beta)" switch enables text in plain chats and encrypted one-to-one chats.
+ * "Allow sending (beta)" enables outgoing messages, reactions and plain read marks.
  * See {@link NativeSendBar}. A tap on a message notification opens
  * this screen on that conversation.
  */
@@ -128,7 +128,8 @@ public final class WebSessionStatusActivity extends Activity {
         sendNote = new TextView(this);
         sendNote.setTextColor(palette.muted);
         sendNote.setTextSize(13);
-        sendNote.setText("Send text in supported chats and groups. In encrypted one-to-one chats, use + for attachments up to 8 MiB. "
+        sendNote.setText("Send messages, attachments up to 8 MiB and reactions in supported chats. "
+                + "Opening a chat without end-to-end encryption also marks it read for others. "
                 + "If Messenger doesn't confirm a send, check your phone. The app never retries automatically.");
         sendNote.setVisibility(View.GONE);
         root.addView(allowSend);

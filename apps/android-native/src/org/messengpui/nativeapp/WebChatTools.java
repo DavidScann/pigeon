@@ -45,6 +45,8 @@ final class WebChatTools implements NativeInboxView.Features {
     private NativeSendBar target;
     private String targetThread;
     private boolean asSticker;
+    private long targetGeneration, pendingVoiceGeneration, voiceGeneration;
+    private boolean targetEncrypted;
     private byte[] exporting;
     private final StickerRecents recents;
     private StickerTray tray;
@@ -227,9 +229,14 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void pick(String thread, NativeSendBar bar) {
-        show(new AlertDialog.Builder(activity).setTitle("Attach to encrypted chat")
+        final long opened = bar.generation();
+        if (!bar.acceptsFile(thread, opened)) return;
+        show(new AlertDialog.Builder(activity).setTitle(bar.encrypted() ? "Attach to encrypted chat" : "Attach without end-to-end encryption")
                 .setItems(new String[]{"Photo or GIF", "Video (MP4)", "Sticker file (WebP)", "File", "Camera (photo)", "Camera (video)", "Stickers"}, (d,which) -> {
-                    if (which == 6) { stickers(thread, bar); return; }
+                    if (!bar.acceptsFile(thread, opened)) return;
+                    targetGeneration = opened;
+                    targetEncrypted = bar.encrypted();
+                    if (which == 6) { stickers(thread, bar, opened); return; }
                     if (which == 4 || which == 5) { camera(thread, bar, which == 5); return; }
                     String type = new String[]{"image/*","video/mp4","image/webp","*/*"}[which];
                     targetThread = thread;
@@ -258,22 +265,24 @@ final class WebChatTools implements NativeInboxView.Features {
         catch (RuntimeException unavailable) { pendingCapture = null; target = null; note("No camera app is available"); }
     }
 
-    // ---- Voice notes (encrypted one-to-one) ---------------------------------------------------
+    // ---- Voice notes ---------------------------------------------------
 
     /** The mic was tapped: stop a recording in progress, or start one once the microphone is allowed. */
     @Override public void voice(String thread, NativeSendBar bar) {
         if (disposed) return;
         if (recorder != null) { stopVoiceNote(); return; }
         if (pendingVoiceBar != null) return; // a permission ask is already on screen
-        if (thread == null || !bar.acceptsFile(thread)) return;
+        long opened = bar.generation();
+        if (thread == null || !bar.acceptsFile(thread, opened)) return;
         if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingVoiceGeneration = opened;
             pendingVoiceBar = bar;
             pendingVoiceThread = thread;
             try { activity.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, VOICE_REQUEST); }
             catch (RuntimeException unavailable) { pendingVoiceBar = null; pendingVoiceThread = null; }
             return;
         }
-        startRecording(bar, thread);
+        startRecording(bar, thread, opened);
     }
 
     /** The cancel control was tapped: drop the recording without sending. */
@@ -289,14 +298,15 @@ final class WebChatTools implements NativeInboxView.Features {
         boolean granted = results != null && results.length > 0
                 && results[0] == PackageManager.PERMISSION_GRANTED;
         if (!granted) { note("Microphone permission is needed for a voice note"); return; }
-        startRecording(bar, thread);
+        startRecording(bar, thread, pendingVoiceGeneration);
     }
 
-    private void startRecording(NativeSendBar bar, String thread) {
-        if (disposed || recorder != null || !bar.acceptsFile(thread)) return;
+    private void startRecording(NativeSendBar bar, String thread, long opened) {
+        if (disposed || recorder != null || !bar.acceptsFile(thread, opened)) return;
         VoiceRecorder rec = new VoiceRecorder(activity);
         if (!rec.start()) { note("Could not start recording"); return; }
         recorder = rec;
+        voiceGeneration = opened;
         voiceBar = bar;
         voiceThread = thread;
         bar.voiceState(true, VoiceRecorder.elapsed(0));
@@ -315,6 +325,7 @@ final class WebChatTools implements NativeInboxView.Features {
         voiceThread = null;
         if (bar != null) bar.voiceState(false, null);
         if (rec == null) return;
+        final long opened = voiceGeneration;
         final long duration = rec.elapsed();
         final File file = rec.file();
         if (!rec.stop()) { if (file != null) file.delete(); return; }
@@ -339,22 +350,22 @@ final class WebChatTools implements NativeInboxView.Features {
             activity.runOnUiThread(() -> {
                 if (disposed) { if (data != null) Arrays.fill(data, (byte) 0); return; }
                 if (data == null || data.length == 0) { note("The recording could not be read"); return; }
-                confirmVoiceNote(bar, thread, data, duration);
+                confirmVoiceNote(bar, thread, opened, data, duration);
             });
         });
     }
 
-    private void confirmVoiceNote(NativeSendBar bar, String thread, byte[] bytes, long duration) {
-        if (!bar.acceptsFile(thread)) { Arrays.fill(bytes, (byte) 0); return; }
+    private void confirmVoiceNote(NativeSendBar bar, String thread, long opened, byte[] bytes, long duration) {
+        if (!bar.acceptsFile(thread, opened)) { Arrays.fill(bytes, (byte) 0); return; }
         boolean opus = VoiceRecorder.opusForSdk(Build.VERSION.SDK_INT);
         NativeSendFlow.File file = new NativeSendFlow.File(VoiceRecorder.recordingName(opus),
                 VoiceRecorder.mimeForSdk(Build.VERSION.SDK_INT), bytes, false, false, true, 0, 0, new byte[0]);
         AlertDialog choice = new AlertDialog.Builder(activity).setTitle("Send this voice note?")
                 .setMessage(VoiceRecorder.elapsed(duration) + " · "
                         + android.text.format.Formatter.formatFileSize(activity, bytes.length)
-                        + "\nIt is sent as an encrypted voice note.")
+                        + (bar.encrypted() ? "\nEnd-to-end encrypted" : "\nNo end-to-end encryption"))
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Send", (d, w) -> { if (!bar.sendFile(thread, file)) note("Voice note was not queued"); })
+                .setPositiveButton("Send", (d, w) -> { if (!bar.sendFile(thread, opened, file)) note("Voice note was not queued"); })
                 .create();
         choice.setOnDismissListener(d -> { Arrays.fill(bytes, (byte) 0); Arrays.fill(file.thumbnail, (byte) 0); if (dialog == choice) dialog = null; });
         show(choice);
@@ -383,12 +394,12 @@ final class WebChatTools implements NativeInboxView.Features {
         tray = null;
     }
 
-    private void stickers(String thread, NativeSendBar bar) {
+    private void stickers(String thread, NativeSendBar bar, long generation) {
         closeTray();
         StickerTray opened = new StickerTray(activity, new StickerTray.Host() {
             public long handle() { return WebChatTools.this.handle(); }
             public void note(String text) { WebChatTools.this.note(text); }
-            public void picked(StickerRecents.Entry entry, byte[] webp) { confirmSticker(thread, bar, webp); }
+            public void picked(StickerRecents.Entry entry, byte[] webp) { confirmSticker(thread, bar, generation, webp); }
         });
         tray = opened;
         AlertDialog grid = opened.build(recents.list());
@@ -396,8 +407,8 @@ final class WebChatTools implements NativeInboxView.Features {
         show(grid);
     }
 
-    private void confirmSticker(String thread, NativeSendBar bar, byte[] webp) {
-        if (disposed || !bar.acceptsFile(thread)) { Arrays.fill(webp,(byte)0); return; }
+    private void confirmSticker(String thread, NativeSendBar bar, long opened, byte[] webp) {
+        if (disposed || !bar.acceptsFile(thread, opened)) { Arrays.fill(webp,(byte)0); return; }
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(webp,0,webp.length,bounds);
@@ -415,15 +426,17 @@ final class WebChatTools implements NativeInboxView.Features {
             image.setImageDrawable(preview);
             if (preview instanceof Animatable) ((Animatable)preview).start();
         } catch (Exception ignored) { }
-        AlertDialog choice = new AlertDialog.Builder(activity).setTitle("Send this sticker?").setView(image)
+        AlertDialog choice = new AlertDialog.Builder(activity).setTitle(bar.encrypted() ? "Send this sticker?" : "Send WebP image without end-to-end encryption?").setView(image)
                 .setNegativeButton("Cancel",null).setPositiveButton("Send", (d,w) -> {
-                    if (!bar.sendFile(thread,file)) note("Sticker was not queued");
+                    if (!bar.sendFile(thread, opened, file)) note("Sticker was not queued");
                 }).create();
         choice.setOnDismissListener(d -> { Arrays.fill(webp,(byte)0); if (dialog == choice) dialog = null; });
         show(choice);
     }
 
     boolean result(int request, int code, Intent intent) {
+        final long opened = targetGeneration;
+        final boolean encrypted = targetEncrypted;
         if (request == CAPTURE) {
             // The camera writes to the file we named; its result carries no URI, so use the one we set.
             final Uri capture = pendingCapture;
@@ -438,7 +451,7 @@ final class WebChatTools implements NativeInboxView.Features {
             // prepare() reads the bytes into memory and shows the confirm; the cache file is then
             // deleted, so a capture never lingers on disk and is never sent twice from storage.
             files.execute(() -> {
-                try { prepare(capture, bar, thread, false); }
+                try { prepare(capture, bar, thread, opened, encrypted, false); }
                 finally { CaptureProvider.discard(activity, capture); }
             });
             return true;
@@ -465,11 +478,11 @@ final class WebChatTools implements NativeInboxView.Features {
         target = null;
         boolean sticker = asSticker;
         String thread = targetThread;
-        if (document != null && bar != null) files.execute(() -> prepare(document,bar,thread,sticker));
+        if (document != null && bar != null) files.execute(() -> prepare(document,bar,thread,opened,encrypted,sticker));
         return true;
     }
 
-    private void prepare(Uri uri, NativeSendBar bar, String thread, boolean sticker) {
+    private void prepare(Uri uri, NativeSendBar bar, String thread, long opened, boolean encrypted, boolean sticker) {
         try {
             String type = activity.getContentResolver().getType(uri);
             String mime = type == null ? "application/octet-stream" : type;
@@ -490,10 +503,11 @@ final class WebChatTools implements NativeInboxView.Features {
                 if (out.size() == 0) throw new IOException();
                 raw = out.toByteArray();
             }
-            // A GIF is sent the way Messenger's clients send one: a short looping MP4 flagged as a GIF.
+            // Only the encrypted route uses the looping MP4 flag. Plain uploads keep GIF bytes.
             // Both conversion and the first frame run here, off the main thread; the original bytes are cleared.
             GifTranscoder.Result converted = null;
-            if (!sticker && GifTranscoder.isGif(raw)) {
+            if (!encrypted && !sticker && GifTranscoder.isGif(raw)) mime = "image/gif";
+            if (encrypted && !sticker && GifTranscoder.isGif(raw)) {
                 activity.runOnUiThread(() -> note("Converting GIF…"));
                 try { converted = GifTranscoder.transcode(activity,raw); }
                 finally { Arrays.fill(raw,(byte)0); }
@@ -534,9 +548,10 @@ final class WebChatTools implements NativeInboxView.Features {
             NativeSendFlow.File file = new NativeSendFlow.File(name,mime,data,sticker,gif,
                     Math.max(0,bounds.outWidth),Math.max(0,bounds.outHeight),thumbnail);
             activity.runOnUiThread(() -> {
-                if (disposed || !bar.acceptsFile(thread)) { Arrays.fill(data,(byte)0); return; }
+                if (disposed || !bar.acceptsFile(thread, opened)) { Arrays.fill(data,(byte)0); return; }
                 AlertDialog.Builder confirm = new AlertDialog.Builder(activity)
-                        .setTitle(sticker ? "Send sticker?" : "Send attachment?")
+                        .setTitle(encrypted ? (sticker ? "Send sticker?" : "Send attachment?")
+                                : (sticker ? "Send WebP image without end-to-end encryption?" : "Send without end-to-end encryption?"))
                         .setMessage(name + " · " + android.text.format.Formatter.formatFileSize(activity,data.length)
                                 + (gif ? "\nThe GIF is converted to a short looping video. Its first frame is shown."
                                         : "\nThe original file may include location or other metadata."));
@@ -548,7 +563,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     confirm.setView(image);
                 }
                 AlertDialog choice = confirm.setNegativeButton("Cancel",null).setPositiveButton("Send", (d,w) -> {
-                    if (!bar.sendFile(thread,file)) note("Attachment was not queued");
+                    if (!bar.sendFile(thread, opened, file)) note("Attachment was not queued");
                 }).create();
                 choice.setOnDismissListener(d -> { Arrays.fill(data,(byte)0); Arrays.fill(file.thumbnail,(byte)0); if (dialog == choice) dialog = null; });
                 show(choice);
@@ -568,7 +583,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     private static String safeName(String value) {
-        String clean = value.replaceAll("[\\p{Cc}\\p{Cf}/\\\\]", "").trim();
+        String clean = value.replace("\"", "").replaceAll("[\\p{Cc}\\p{Cf}/\\\\]", "").trim();
         if (clean.isEmpty()) return "Attachment";
         return clean.substring(0,clean.offsetByCodePoints(0,Math.min(120,clean.codePointCount(0,clean.length()))));
     }

@@ -76,19 +76,24 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         return request;
     }
 
-    @Override public long sendFile(String thread, NativeSendFlow.File file) {
+    private static int route(Kind kind) {
+        return kind == Kind.ENCRYPTED ? NativeWebSession.SEND_E2EE_ONE_TO_ONE
+                : kind == Kind.PLAIN ? NativeWebSession.SEND_PLAIN : NativeWebSession.SEND_READ_ONLY;
+    }
+
+    @Override public long sendFile(String thread, Kind kind, NativeSendFlow.File file) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
-        if (!allowed(snapshot)) return 0;
-        long request = NativeWebSession.sendMediaNative(snapshot.handle, thread, file.name, file.mime, file.bytes,
+        if (!allowed(snapshot) || route(kind) == 0) return 0;
+        long request = NativeWebSession.sendMediaNative(snapshot.handle, route(kind), thread, file.name, file.mime, file.bytes,
                 file.sticker, file.gif, file.voiceNote, file.width, file.height, file.thumbnail);
         if (request != 0) sentOn = snapshot.handle;
         return request;
     }
 
-    @Override public long react(String thread, String messageId, String emoji) {
+    @Override public long react(String thread, Kind kind, String messageId, String emoji) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
-        if (!allowed(snapshot)) return 0;
-        long request = NativeWebSession.reactNative(snapshot.handle, thread, messageId, emoji);
+        if (!allowed(snapshot) || route(kind) == 0) return 0;
+        long request = NativeWebSession.reactNative(snapshot.handle, route(kind), thread, messageId, emoji);
         if (request != 0) sentOn = snapshot.handle;
         return request;
     }

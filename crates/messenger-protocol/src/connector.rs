@@ -18,7 +18,7 @@ mod transport;
 #[cfg(test)]
 mod tests;
 
-pub use self::core::{Connector, ConnectorError, ConnectorEvent};
+pub use self::core::{Connector, ConnectorError, ConnectorEvent, ReactionOutcome};
 pub use self::http::{
     Bootstrap, Http, HttpError, HttpResponse, MAX_BODY_BYTES, ReqwestHttp, fetch_bootstrap,
 };

@@ -6,6 +6,9 @@
 //! (phase, counts, error codes and send states) and never message text.
 //! Sending is refused unless the session was started with sending allowed.
 
+mod plain;
+use plain::Outgoing;
+
 use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
 use messenger_core::sqlite::inbox::{
     ContactName, InboxBatch, InboxMessage, InboxStore, MAX_DIRECTORY_UPDATES, MAX_NAME_BYTES, MAX_PICTURE_UPDATES, MAX_THEME_UPDATES, ParticipantChange,
@@ -53,7 +56,11 @@ impl Phase {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum SendState { Queued, Sent { otid: i64 }, Confirmed, Failed(&'static str) }
+pub(crate) enum SendState { Queued, Uploading, Sent, Confirmed, Failed(&'static str) }
+
+impl SendState {
+    fn pending(&self) -> bool { matches!(self, Self::Queued | Self::Uploading | Self::Sent) }
+}
 
 #[derive(Debug)]
 pub(crate) struct Status {
@@ -63,6 +70,7 @@ pub(crate) struct Status {
     threads: u64,
     encrypted_threads: u64,
     messages: u64,
+    changes: u64,
     databases_synced: u64,
     protocol_errors: u64,
     /// Distinct connector error details. These name protocol fields and numbers, never content.
@@ -75,7 +83,7 @@ pub(crate) struct Status {
 
 impl Status {
     pub(crate) fn new() -> Self {
-        Self { phase: Phase::Starting, error: None, permanent: false, threads: 0, encrypted_threads: 0, messages: 0,
+        Self { phase: Phase::Starting, error: None, permanent: false, threads: 0, encrypted_threads: 0, messages: 0, changes: 0,
             databases_synced: 0, protocol_errors: 0, error_details: Vec::new(), synced_databases: Vec::new(),
             sends: BTreeMap::new(), e2ee: E2eeStatus::new() }
     }
@@ -84,7 +92,7 @@ impl Status {
     pub(crate) fn to_json(&self) -> String {
         let sends: Vec<_> = self.sends.iter().map(|(request, state)| {
             let (name, reason) = match state {
-                SendState::Queued => ("queued", None), SendState::Sent { .. } => ("sent", None),
+                SendState::Queued => ("queued", None), SendState::Uploading | SendState::Sent => ("sent", None),
                 SendState::Confirmed => ("confirmed", None), SendState::Failed(reason) => ("failed", Some(*reason)),
             };
             serde_json::json!({ "request": request, "state": name, "reason": reason })
@@ -92,7 +100,7 @@ impl Status {
         serde_json::json!({
             "phase": self.phase.name(), "error": self.error, "permanent": self.permanent,
             "threads": self.threads, "encrypted_threads": self.encrypted_threads, "messages": self.messages,
-            "databases_synced": self.databases_synced, "protocol_errors": self.protocol_errors,
+            "changes": self.changes, "databases_synced": self.databases_synced, "protocol_errors": self.protocol_errors,
             "error_details": self.error_details, "synced_databases": self.synced_databases, "sends": sends,
             "e2ee": self.e2ee.to_value(),
         }).to_string()
@@ -115,7 +123,10 @@ impl Status {
 
     fn track_send(&mut self, request: u64, state: SendState) {
         self.sends.insert(request, state);
-        while self.sends.len() > MAX_TRACKED_SENDS { let oldest = *self.sends.keys().next().expect("nonempty"); self.sends.remove(&oldest); }
+        while self.sends.len() > MAX_TRACKED_SENDS {
+            let Some(oldest) = self.sends.iter().find_map(|(id,state)| (!state.pending()).then_some(*id)) else { break };
+            self.sends.remove(&oldest);
+        }
     }
 }
 
@@ -286,8 +297,6 @@ impl Themes {
     fn bubble(&self, thread_key: i64) -> i32 { self.bubbles.get(&thread_key).copied().unwrap_or(0) }
 }
 
-struct Outgoing { request: u64, thread_key: i64, text: String }
-
 pub(crate) struct Shared {
     pub(crate) status: Mutex<Status>,
     outgoing: Mutex<VecDeque<Outgoing>>,
@@ -298,8 +307,7 @@ pub(crate) struct Shared {
     pub(crate) e2ee: E2eeControl,
     pictures: Mutex<Pictures>,
     themes: Mutex<Themes>,
-    /// Whether texts may be queued. Set at start from the person's saved choice, and changed live when
-    /// they flip it; work already queued still runs.
+    /// Saved send preference. Plain sends check it again just before dispatch.
     allow_send: AtomicBool,
     pub(crate) next_request: AtomicU64,
 }
@@ -318,19 +326,6 @@ impl Shared {
     pub(crate) fn sending_allowed(&self) -> bool { self.allow_send.load(Ordering::Acquire) }
 
     pub(crate) fn set_sending_allowed(&self, allowed: bool) { self.allow_send.store(allowed, Ordering::Release); }
-
-    /// Queues one text. Returns a request ID, or `None` when sending is not
-    /// allowed for this session, the text is empty or too long, or the queue is full.
-    pub(crate) fn queue_text(&self, thread_key: i64, text: &str) -> Option<u64> {
-        if !self.sending_allowed() || thread_key <= 0 || text.trim().is_empty() || text.len() > MAX_TEXT_BYTES { return None; }
-        let mut queue = lock(&self.outgoing);
-        if queue.len() >= MAX_PENDING_SENDS { return None; }
-        let request = self.next_request.fetch_add(1, Ordering::Relaxed);
-        // Publish Queued before the worker can take the text and report a later state.
-        lock(&self.status).track_send(request, SendState::Queued);
-        queue.push_back(Outgoing { request, thread_key, text: text.to_owned() });
-        Some(request)
-    }
 
     /// Queues one plain thread to be marked read. Like every server-visible action it is refused
     /// while sending is off, so the app stays passive; a thread already waiting is not queued twice.
@@ -542,6 +537,8 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
     if shared.stop.load(Ordering::Acquire) { return shared.set_phase(Phase::Stopped); }
     shared.set_phase(Phase::Connecting);
     let mut connector = Connector::new(&cookies, &bootstrap);
+    let uploads = messenger_protocol::web_session::upload::PlainUploads::new(bootstrap.host, &cookies, &bootstrap.page).ok();
+    let mut outbox = plain::Outbox::new(uploads, http);
     // The encrypted client reuses the page and the cookies. Its files sit beside the inbox.
     if let (Some((key, e2ee_cookies)), Some(directory)) = (e2ee, inbox.parent()) {
         e2ee_connector::spawn(E2eeStart { account: account.clone(), cookies: e2ee_cookies, page: bootstrap.page, key,
@@ -561,27 +558,24 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
     shared.set_phase(Phase::Syncing);
     if let Ok(stored) = store.stored_pictures(&account) { lock(&shared.pictures).load(stored); }
     if let Ok(stored) = store.stored_themes(&account) { lock(&shared.themes).load(stored); }
-    let mut otids: HashMap<i64, u64> = HashMap::new();
     // A thread can appear in several batches; status counts distinct threads.
     let mut seen_threads: HashMap<String, bool> = HashMap::new();
     let mut sequence = 0u64;
+    let mut sequence_started = false;
     while !shared.stop.load(Ordering::Acquire) {
         save_pictures(&shared, &mut store, &account);
         save_themes(&shared, &mut store, &account);
-        let outgoing: Vec<_> = lock(&shared.outgoing).drain(..).collect();
-        for send in outgoing {
-            let state = match connector.send_text(send.thread_key, &send.text) {
-                Ok(otid) => { otids.insert(otid, send.request); SendState::Sent { otid } }
-                Err(_) => SendState::Failed("not_sent"),
-            };
-            lock(&shared.status).track_send(send.request, state);
+        // Apply the prefetched page before trusting thread metadata from a previous session.
+        if sequence_started {
+            outbox.drain(&mut connector,&store,&account,&shared);
+            let reads = std::mem::take(&mut *lock(&shared.read_requests));
+            for thread_key in reads {
+                if shared.sending_allowed() && plain::plain_thread(&store,&account,&thread_key.to_string()) {
+                    let _ = connector.mark_read(thread_key);
+                }
+            }
         }
-        // Read marks are best-effort and never retried: a failed mark is simply dropped, because the
-        // next open of the chat queues it again. They were only queued while sending was allowed.
-        let reads: Vec<_> = lock(&shared.read_requests).drain(..).collect();
-        for thread_key in reads {
-            let _ = connector.mark_read(thread_key);
-        }
+        sequence_started = true;
         for event in connector.poll(Instant::now(), POLL_BUDGET) {
             match event {
                 ConnectorEvent::Records { records, .. } => {
@@ -593,13 +587,15 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                     let directory = map_directory(&records);
                     match persist_directory(&mut store, &account, &directory)
                         .and_then(|()| save_plain_media(&shared, &mut store, &account, &records, &mut messages))
-                        .and_then(|media| persist(&mut store, &account, &threads, &messages, &mut sequence).map(|n| n+media)) {
-                        Ok(inserted) => {
+                        .and_then(|media| persist(&mut store, &account, &threads, &messages, &mut sequence).map(|n| n+media))
+                        .and_then(|n| plain::incoming(&mut store, &account, &records).map(|changes|(n,changes))) {
+                        Ok((inserted, changes)) => {
                             for thread in &threads { seen_threads.insert(thread.thread_id.clone(), thread.encrypted); }
                             let mut status = lock(&shared.status);
                             status.threads = seen_threads.len() as u64;
                             status.encrypted_threads = seen_threads.values().filter(|encrypted| **encrypted).count() as u64;
                             status.messages += inserted as u64;
+                            status.changes += changes as u64;
                         }
                         Err((step, code)) => {
                             connector.disconnect();
@@ -615,12 +611,10 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                     status.synced_databases.push(database);
                     if status.databases_synced >= SYNC_DATABASES && status.phase == Phase::Syncing { status.phase = Phase::Live; }
                 }
-                ConnectorEvent::SendConfirmed { otid, .. } => if let Some(request) = otids.remove(&otid) {
-                    lock(&shared.status).track_send(request, SendState::Confirmed);
-                },
-                ConnectorEvent::SendFailed { otid, .. } => if let Some(request) = otids.remove(&otid) {
-                    lock(&shared.status).track_send(request, SendState::Failed("rejected"));
-                },
+                ConnectorEvent::SendConfirmed { otid, .. } => outbox.message_result(&shared,otid,SendState::Confirmed),
+                ConnectorEvent::SendFailed { otid, rejected, .. } => outbox.message_result(&shared,otid,
+                    SendState::Failed(if rejected { "rejected" } else { "unconfirmed" })),
+                ConnectorEvent::ReactionResult { task_id,outcome } => outbox.reaction_result(&shared,&mut store,&account,task_id,outcome),
                 ConnectorEvent::Error { detail } => lock(&shared.status).note_error(&detail),
                 ConnectorEvent::Draining => {}
                 ConnectorEvent::Disconnected { permanent } => {
@@ -656,7 +650,7 @@ pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool, e2ee_key: O
     let worker = Arc::clone(&shared);
     // The cookie type is deliberately not Clone; the encrypted client parses its own copy.
     let key = e2ee_key.and_then(|key| Some((Zeroizing::new(key.to_vec()), WebSessionCookies::from_android_record(record).ok()?)));
-    if std::thread::Builder::new().name("web-session".into()).spawn(move || run(cookies, inbox, key, worker)).is_err() {
+    if std::thread::Builder::new().name("web-session".into()).spawn(move || { run(cookies, inbox, key, Arc::clone(&worker)); worker.finish_plain(); }).is_err() {
         lock(&shared.status).fail("thread", false);
     }
     handle
@@ -682,7 +676,7 @@ pub(crate) fn send_kind(inbox: &std::path::Path, account: &str, thread_id: &str)
     let Some(store) = InboxStore::open_existing(inbox, account).ok() else { return SEND_READ_ONLY };
     match store.encrypted_peer(account, thread_id) {
         Ok(ThreadPeer::Peer(_)) => SEND_E2EE_ONE_TO_ONE,
-        Ok(ThreadPeer::NotEncrypted) if thread_id.parse::<i64>().is_ok_and(|key| key > 0) => SEND_PLAIN,
+        Ok(ThreadPeer::NotEncrypted) if plain::key(thread_id).is_some() && plain::plain_thread(&store,account,thread_id) => SEND_PLAIN,
         _ => SEND_READ_ONLY,
     }
 }
@@ -736,7 +730,7 @@ mod jni_boundary {
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendMediaNative(
-        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, name: JString<'_>,
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, route: jint, thread: JString<'_>, name: JString<'_>,
         mime: JString<'_>, bytes: JByteArray<'_>, sticker: jboolean, gif: jboolean, voice_note: jboolean,
         width: jint, height: jint, thumbnail: JByteArray<'_>,
     ) -> jlong {
@@ -748,6 +742,13 @@ mod jni_boundary {
             let name = env.get_string(&name).ok().map(String::from)?;
             let mime = env.get_string(&mime).ok().map(String::from)?;
             if name.len()>512 || mime.len()>128 || name.chars().any(char::is_control) || !mime.is_ascii() {return None;}
+            if route == super::SEND_PLAIN {
+                if gif!=JNI_FALSE || (sticker!=JNI_FALSE && mime!="image/webp") { return None; }
+                let file = super::plain::File {name, mime, voice_note:voice_note!=JNI_FALSE,
+                    bytes: Zeroizing::new(env.convert_byte_array(&bytes).ok()?)};
+                return shared.queue_plain_file(&thread,file).map(|v| v as jlong);
+            }
+            if route != super::SEND_E2EE_ONE_TO_ONE { return None; }
             let kind = kind_for(&mime, sticker!=JNI_FALSE, gif!=JNI_FALSE, voice_note!=JNI_FALSE)?;
             if !(0..=32768).contains(&width) || !(0..=32768).contains(&height) || env.get_array_length(&thumbnail).ok()? > 32768 {return None;}
             let file = Upload {kind, name, mime, width:width as u32, height:height as u32,
@@ -822,21 +823,21 @@ mod jni_boundary {
         })).unwrap_or(0)
     }
 
-    /// Reacts to one stored message of an encrypted one-to-one thread (`thread_id`, `message_id` are
-    /// inbox ids; an empty `emoji` removes the account's reaction). Returns a request ID, or 0 when
-    /// refused, on exactly the terms of `sendE2eeTextNative`: allowed at session start, client
-    /// online, usable input. Executed at most once and never retried; its outcome is in the status
-    /// JSON (`e2ee.sends`).
+    /// React in the selected conversation. Each worker checks the stored target and route before dispatch.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_reactNative(
-        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_id: JString<'_>, message_id: JString<'_>, emoji: JString<'_>,
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, route: jint, thread_id: JString<'_>, message_id: JString<'_>, emoji: JString<'_>,
     ) -> jlong {
         catch_unwind(AssertUnwindSafe(|| {
             let Some(shared) = super::session(handle as u64) else { return 0 };
             let Ok(thread_id) = env.get_string(&thread_id).map(String::from) else { return 0 };
             let Ok(message_id) = env.get_string(&message_id).map(String::from) else { return 0 };
             let Ok(emoji) = env.get_string(&emoji).map(String::from) else { return 0 };
-            shared.queue_e2ee_reaction(&thread_id, &message_id, &emoji).map_or(0, |request| request as jlong)
+            match route {
+                super::SEND_PLAIN => shared.queue_plain_reaction(&thread_id,&message_id,&emoji),
+                super::SEND_E2EE_ONE_TO_ONE => shared.queue_e2ee_reaction(&thread_id,&message_id,&emoji),
+                _ => None,
+            }.map_or(0, |request| request as jlong)
         })).unwrap_or(0)
     }
 
@@ -1282,7 +1283,7 @@ mod tests {
         let path = dir.join("inbox.sqlite");
         let account = "100000000000001";
         let mut store = InboxStore::open(&path, account).unwrap();
-        let meta = |id: &str, encrypted: bool| ThreadMeta { thread_id: id.into(), name: None, kind: 15, encrypted,
+        let meta = |id: &str, encrypted: bool| ThreadMeta { thread_id: id.into(), name: None, kind: if encrypted {15} else if id=="12" {2} else {1}, encrypted,
             last_activity_ms: 1, unread_count: None, has_messages: false };
         store.upsert_threads(account, &[meta("a", true), meta("11", false), meta("c", true), meta("12", false), meta("d", true), meta("odd", false)]).unwrap();
         let add = |thread: &str, who: &str| ParticipantChange::Add { thread_id: thread.into(), contact_id: who.into() };

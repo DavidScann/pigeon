@@ -48,10 +48,10 @@ final class NativeSendFlow {
         /** Hands one text to the session once. 0 means it was refused and nothing was queued. */
         long send(String threadId, Kind kind, String text);
 
-        default long sendFile(String thread, File file) { return 0; }
+        default long sendFile(String thread, Kind kind, File file) { return 0; }
 
         /** Hands one reaction (an empty emoji removes it) to the session once. 0 means refused and nothing was queued. */
-        default long react(String thread, String messageId, String emoji) { return 0; }
+        default long react(String thread, Kind kind, String messageId, String emoji) { return 0; }
 
         /** Edits one of the account's own messages once, replacing its text. 0 means refused and nothing was queued. */
         default long edit(String thread, String messageId, String newText) { return 0; }
@@ -94,6 +94,9 @@ final class NativeSendFlow {
     boolean visible() { return threadId != null && kind != Kind.READ_ONLY; }
 
     Kind kind() { return kind; }
+
+    /** Identifies the open conversation, even across a close and reopen with the same ID. */
+    long generation() { return generation; }
 
     /** Whether Send can be pressed. It cannot while any request waits for its result. */
     boolean canSend() { return visible() && request == 0; }
@@ -152,28 +155,31 @@ final class NativeSendFlow {
     }
 
     boolean submitFile(String target, File file) {
-        if (!canSend() || !threadId.equals(target) || kind != Kind.ENCRYPTED || !sender.allowed()
+        if (!canSend() || !threadId.equals(target) || !sender.allowed()
                 || file == null || file.bytes == null || file.bytes.length == 0 || file.bytes.length > 8 * 1024 * 1024
-                || file.gif && (file.sticker || !"video/mp4".equals(file.mime)) || "image/gif".equals(file.mime)) return false;
-        return accepted(sender.sendFile(target, file), null);
+                || file.sticker && !"image/webp".equals(file.mime)
+                || file.gif && (kind != Kind.ENCRYPTED || file.sticker || !"video/mp4".equals(file.mime))
+                || file.voiceNote && (file.sticker || file.gif || !("audio/ogg; codecs=opus".equals(file.mime) || "audio/mp4".equals(file.mime)))
+                || kind == Kind.ENCRYPTED && "image/gif".equals(file.mime)) return false;
+        return accepted(sender.sendFile(target, kind, file), null);
     }
 
-    /** Whether a reaction can be sent into the open conversation now: an allowed encrypted one-to-one chat with nothing in flight. */
+    /** Whether a reaction can be sent into the open conversation now: a checked chat with nothing in flight. */
     boolean canReact(String target) {
-        return canSend() && threadId.equals(target) && kind == Kind.ENCRYPTED && sender != null && sender.allowed();
+        return canSend() && threadId.equals(target) && sender != null && sender.allowed();
     }
 
     /**
      * One reaction, one request, on the same terms as a text: nothing in flight, the switch on, the session
-     * takes it or refuses it, and it is never repeated. Only for an encrypted one-to-one chat. An empty
+     * takes it or refuses it, and it is never repeated. An empty
      * {@code emoji} removes the person's reaction.
      */
     boolean submitReaction(String target, String messageId, String emoji) {
         if (!canReact(target) || messageId == null || messageId.isEmpty() || emoji == null) return false;
-        return accepted(sender.react(target, messageId, emoji), null);
+        return accepted(sender.react(target, kind, messageId, emoji), null);
     }
 
-    /** Whether an edit or an unsend can be sent into the open conversation now: the same terms as a reaction. */
+    /** Whether an edit or an unsend can be sent into the open conversation now: encrypted one-to-one chats only. */
     boolean canModify(String target) {
         return canSend() && threadId.equals(target) && kind == Kind.ENCRYPTED && sender != null && sender.allowed();
     }
@@ -218,7 +224,7 @@ final class NativeSendFlow {
     void refresh() {
         if (request == 0 || sender == null) return;
         Outcome outcome = sender.outcome(request);
-        if (outcome == null) {
+        if (outcome == null || !sender.live() && !NativeE2eeText.sendIsFinal(outcome.state)) {
             // The session is gone without a word about this request: whether it arrived is not known.
             if (!sender.live()) finish("unconfirmed", "session_ended", 0);
             return;

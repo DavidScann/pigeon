@@ -320,7 +320,53 @@ pub(super) fn text_replaced(connection: &Connection, message: &InboxMessage) -> 
     )?)
 }
 
+/// A plain-thread reaction must match an existing target. A server deletion
+/// has no timestamp, so it clears the emoji without moving its last watermark.
+pub struct ThreadReaction {
+    pub thread_id: String,
+    pub message_id: String,
+    pub sender_id: String,
+    pub emoji: String,
+    pub timestamp_ms: Option<u64>,
+}
+
 impl InboxStore {
+    pub fn apply_thread_reactions(&mut self, account: &str, changes: &[ThreadReaction]) -> Result<usize, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        if changes.len() > MAX_CHANGES { return Err(error("input_invalid", "Too many inbox changes")); }
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        read_progress(&tx, account)?;
+        if !available(&tx)? || super::threads_schema(&tx)?.is_none() {
+            return Err(error("schema_unsupported", "Inbox message changes are unavailable"));
+        }
+        let mut count = 0;
+        {
+            let mut target = tx.prepare(
+                "SELECT EXISTS(SELECT 1 FROM inbox_messages m JOIN inbox_threads t ON t.thread_id=m.thread_id
+                    LEFT JOIN inbox_message_state s ON s.message_id=m.id
+                    WHERE m.id=?1 AND m.thread_id=?2 AND t.encrypted=0 AND coalesce(s.unsent,0)=0)")?;
+            let mut remove = tx.prepare("UPDATE inbox_reactions SET emoji='' WHERE message_id=?1 AND sender_id=?2 AND emoji<>''")?;
+            for change in changes {
+                valid_id(&change.thread_id)?;
+                valid_id(&change.message_id)?;
+                valid_id(&change.sender_id)?;
+                if !target.query_row([&change.message_id, &change.thread_id], |r| r.get::<_,bool>(0))? { continue; }
+                match change.timestamp_ms {
+                    Some(timestamp_ms) => {
+                        let row = InboxChange::Reaction { message_id: change.message_id.clone(), sender_id: change.sender_id.clone(),
+                            emoji: change.emoji.clone(), timestamp_ms };
+                        validate_change(&row)?;
+                        if apply_one(&tx, &row)? == ChangeOutcome::Applied { count += 1; }
+                    }
+                    None if change.emoji.is_empty() => count += remove.execute([&change.message_id, &change.sender_id])?,
+                    None => return Err(error("input_invalid", "Missing reaction time")),
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+
     /// Apply changes in order in one immediate transaction and report each outcome in the same
     /// order. Invalid input rejects the whole call; a missing target, a wrong sender or a stale
     /// timestamp is an outcome, never an error. A reaction whose message is not stored yet is kept.

@@ -33,11 +33,10 @@ final class NativeWebSession {
     static native byte[] thumbnailNative(long handle, String thread, String messageId);
 
     /**
-     * Queues one attachment for an encrypted one-to-one chat. {@code gif} marks an MP4 (mime video/mp4) as a
-     * looping GIF; {@code voiceNote} marks an OGG/Opus or AAC/MP4 audio upload as push-to-talk. A raw
-     * image/gif is refused, so convert first with {@link GifTranscoder}. 0 means refused.
+     * One confirmed attachment on the checked route. Encrypted GIFs use an MP4 with the GIF flag.
+     * A plain upload sends the original bytes. A zero result means nothing was queued.
      */
-    static native long sendMediaNative(long handle, String thread, String name, String mime, byte[] bytes, boolean sticker,
+    static native long sendMediaNative(long handle, int route, String thread, String name, String mime, byte[] bytes, boolean sticker,
             boolean gif, boolean voiceNote, int width, int height, byte[] thumbnail);
 
     static native String statusNative(long handle);
@@ -61,12 +60,10 @@ final class NativeWebSession {
     static native long sendE2eeTextNative(long handle, String threadId, String text);
 
     /**
-     * Queues one reaction to a stored message of an encrypted one-to-one chat (an empty emoji removes the
-     * account's reaction) and returns its request number; 0 means refused and nothing was queued, on the same
-     * terms as {@link #sendE2eeTextNative}. Sent at most once and never repeated; the outcome is in the status
-     * JSON under {@code e2ee.sends}.
+     * One reaction on the checked route. An empty emoji removes it. The worker verifies that
+     * the target belongs to this thread. A zero return means nothing was queued.
      */
-    static native long reactNative(long handle, String threadId, String messageId, String emoji);
+    static native long reactNative(long handle, int route, String threadId, String messageId, String emoji);
 
     /**
      * Edits one of the account's own messages (`messageId`) in an encrypted one-to-one chat,
@@ -85,7 +82,7 @@ final class NativeWebSession {
      */
     static native long unsendNative(long handle, String threadId, String messageId);
 
-    /** Switches sending on or off for the running session. Off refuses new requests; one already queued goes on. */
+    /** Switches sending on or off for the running session. Off refuses new requests and prevents dispatch of waiting plain sends. */
     static native void setAllowSendNative(long handle, boolean allowed);
 
     /**

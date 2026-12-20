@@ -246,7 +246,7 @@ pub(crate) fn prepare_graphql_request_with(
     })
 }
 
-fn base36(mut value: u32) -> String {
+pub(super) fn base36(mut value: u32) -> String {
     const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     let mut reversed = Vec::new();
     loop {

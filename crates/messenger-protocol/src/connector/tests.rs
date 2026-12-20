@@ -588,7 +588,10 @@ fn page_records_arrive_on_the_first_poll_without_sync_starts() {
 
 #[test]
 fn a_database_without_a_page_cursor_is_not_opened() {
-    let mut h = harness_with_page(page_html_with_calls(ACCOUNT, vec![thread_call(THREAD, 2, "Synthetic group")]));
+    let mut h = harness_with_page(page_html_with_calls(
+        ACCOUNT,
+        vec![thread_call(THREAD, 2, "Synthetic group")],
+    ));
     h.connector.request_initial_sync().unwrap();
     let frames = h.wire.take_sent();
     let establishes = frames
@@ -862,7 +865,7 @@ fn send_failure_from_the_server_and_from_the_stream() {
     assert!(
         events.iter().any(|e| matches!(
             e,
-            ConnectorEvent::SendFailed { otid, reason } if *otid == rejected && reason == "blocked"
+            ConnectorEvent::SendFailed { otid, reason, rejected: true } if *otid == rejected && reason == "blocked"
         )),
         "{events:?}"
     );
@@ -871,7 +874,7 @@ fn send_failure_from_the_server_and_from_the_stream() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, ConnectorEvent::SendFailed { otid, .. } if *otid == dropped)),
+            .any(|e| matches!(e, ConnectorEvent::SendFailed { otid, rejected: false, .. } if *otid == dropped)),
         "{events:?}"
     );
 }
@@ -1005,4 +1008,260 @@ fn malformed_frames_and_payloads_yield_error_events() {
         .count();
     assert_eq!(errors, bad_payloads.len(), "{events:?}");
     assert!(h.connector.is_connected());
+}
+
+fn answer(wire: &FakeTransport, stream: StreamId, request: Option<u16>, calls: Vec<Value>) {
+    wire.push(&[
+        establish_ok(stream),
+        Frame::Ack { stream, ack_id: 0 },
+        data(stream, 0, false, &envelope(request, calls)),
+    ]);
+}
+
+#[test]
+fn reaction_completion_requires_the_correct_stream_request_and_task() {
+    let complete = |id, ok| {
+        call(
+            "mailboxTaskCompletionApiOnTaskCompletion",
+            vec![int(id), json!(ok)],
+        )
+    };
+    let replace = |who| {
+        call(
+            "replaceOptimisticReaction",
+            vec![int(THREAD), int(who), json!(SERVER_MESSAGE_ID)],
+        )
+    };
+    let actor = ACCOUNT.parse::<i64>().unwrap();
+    use ReactionOutcome::*;
+    for (req, calls, expected) in [
+        (Some(1), vec![complete(0, true)], Confirmed),
+        (Some(1), vec![replace(actor)], Confirmed),
+        (Some(1), vec![replace(actor + 1)], Unconfirmed),
+        (Some(1), vec![complete(0, false)], Rejected),
+        (
+            Some(1),
+            vec![
+                complete(0, true),
+                call("issueNewError", vec![int(0), int(1), json!(""), json!("")]),
+            ],
+            Rejected,
+        ),
+        (Some(2), vec![complete(0, true)], Unconfirmed),
+        (None, vec![complete(0, true)], Unconfirmed),
+        (Some(1), vec![complete(1, true)], Unconfirmed),
+        (Some(1), vec![call("removeTask", vec![int(0)])], Unconfirmed),
+    ] {
+        let mut h = harness();
+        let (first, stamp) = h
+            .connector
+            .send_reaction(THREAD, SERVER_MESSAGE_ID, "👍")
+            .unwrap();
+        assert!(stamp > 0);
+        let (second, _) = h
+            .connector
+            .send_reaction(THREAD, SERVER_MESSAGE_ID, "")
+            .unwrap();
+        assert_ne!(first, second);
+        let frames = h.wire.take_sent();
+        let requests: Vec<Value> = frames
+            .iter()
+            .filter(|f| matches!(f, Frame::Data(_)))
+            .map(request_json)
+            .collect();
+        for (i, req) in requests.iter().enumerate() {
+            let batch: Value = serde_json::from_str(req["payload"].as_str().unwrap()).unwrap();
+            let task = &batch["tasks"][0];
+            let payload: Value = serde_json::from_str(task["payload"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["actor_id"], actor);
+            assert_eq!(payload["reaction"], ["👍", ""][i]);
+            assert_eq!(task["task_id"], i);
+        }
+        answer(&h.wire, StreamId(1), Some(2), vec![complete(1, true)]);
+        answer(&h.wire, StreamId(0), req, calls);
+        let results: Vec<_> = h
+            .poll(1)
+            .into_iter()
+            .filter_map(|e| match e {
+                ConnectorEvent::ReactionResult { task_id, outcome } => Some((task_id, outcome)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results, [(second, Confirmed), (first, expected)]);
+    }
+}
+
+#[test]
+fn reaction_timeout_is_uncertain_and_never_retried() {
+    let mut h = harness();
+    let (task_id, _) = h
+        .connector
+        .send_reaction(THREAD, SERVER_MESSAGE_ID, "👍")
+        .unwrap();
+    h.wire.take_sent();
+    assert!(h.poll(6).contains(&ConnectorEvent::ReactionResult {
+        task_id,
+        outcome: ReactionOutcome::Unconfirmed
+    }));
+    assert!(
+        !h.wire
+            .take_sent()
+            .iter()
+            .any(|f| matches!(f, Frame::Data(_)))
+    );
+}
+
+#[test]
+fn media_and_reply_use_message_confirmation_and_refuse_cutovers() {
+    let mut h = harness();
+    let media = h.connector.send_attachment(THREAD, i64::MAX).unwrap();
+    let reply = h
+        .connector
+        .send_reply(THREAD, SERVER_MESSAGE_ID, "reply")
+        .unwrap();
+    assert_ne!(media, reply);
+    let frames = h.wire.take_sent();
+    let tasks: Vec<Value> = frames
+        .iter()
+        .filter(|f| matches!(f, Frame::Data(_)))
+        .map(|frame| {
+            let req = request_json(frame);
+            let batch: Value = serde_json::from_str(req["payload"].as_str().unwrap()).unwrap();
+            serde_json::from_str(batch["tasks"][0]["payload"].as_str().unwrap()).unwrap()
+        })
+        .collect();
+    assert_eq!(tasks[0]["attachment_fbids"], json!([i64::MAX]));
+    assert_eq!(
+        tasks[1]["reply_metadata"]["reply_source_id"],
+        SERVER_MESSAGE_ID
+    );
+    answer(
+        &h.wire,
+        StreamId(0),
+        Some(1),
+        vec![
+            call(
+                "replaceOptimsiticMessage",
+                vec![json!(media.to_string()), json!(SERVER_MESSAGE_ID)],
+            ),
+            call("moveThreadToE2EECutoverFolder", vec![int(THREAD)]),
+            call(
+                "deleteReaction",
+                vec![int(THREAD), json!(SERVER_MESSAGE_ID), int(123)],
+            ),
+            call(
+                "updateTypingIndicator",
+                vec![int(THREAD), int(123), json!(true)],
+            ),
+        ],
+    );
+    let events = h.poll(1);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e,ConnectorEvent::SendConfirmed { otid, .. } if *otid == media))
+    );
+    assert!(!events.iter().any(|e|matches!(e,ConnectorEvent::Records { records, .. } if records.iter().any(|r| matches!(r,Record::Reaction(_) | Record::Typing(_))))));
+    h.wire.take_sent();
+    assert!(h.connector.send_attachment(THREAD, 1).is_err());
+    assert!(
+        h.connector
+            .send_reaction(THREAD, SERVER_MESSAGE_ID, "")
+            .is_err()
+    );
+    assert!(h.connector.send_text(THREAD, "plain").is_err());
+    assert!(h.connector.mark_read(THREAD).is_err());
+    assert!(h.wire.take_sent().is_empty());
+}
+
+#[test]
+fn plain_upload_is_account_bound_one_shot_and_same_origin() {
+    use crate::web_session::upload::{PlainUploads, UploadError, UploadRequest};
+    use std::cell::Cell;
+    use zeroize::Zeroizing;
+
+    struct UploadHttp(Cell<u32>);
+    impl Http for UploadHttp {
+        fn get(&self, _: &str, _: &HeaderMap) -> Result<HttpResponse, HttpError> {
+            panic!("unexpected GET")
+        }
+        fn post_upload(&self, mut request: UploadRequest) -> Result<HttpResponse, HttpError> {
+            let count = self.0.get() + 1;
+            self.0.set(count);
+            let url = reqwest::Url::parse(&request.url).unwrap();
+            assert_eq!(
+                url.origin().ascii_serialization(),
+                WebHost::Facebook.origin()
+            );
+            assert_eq!(url.path(), "/ajax/mercury/upload.php");
+            let fields: std::collections::HashMap<_, _> = url.query_pairs().collect();
+            assert_eq!(fields["__req"], count.to_string());
+            assert_eq!(fields["__user"], ACCOUNT);
+            assert_eq!(fields["fb_dtsg"], "synthetic-dtsg");
+            assert_eq!(fields["lsd"], "synthetic-lsd");
+            assert_eq!(fields["jazoest"], "25123");
+            assert_eq!(request.headers["sec-fetch-site"], "same-origin");
+            assert_eq!(request.headers["origin"], WebHost::Facebook.origin());
+            assert_eq!(
+                request.headers["referer"],
+                format!("{MESSAGES_URL}t/{THREAD}/")
+            );
+            assert!(request.headers["cookie"].is_sensitive());
+            assert!(request.headers["x-fb-lsd"].is_sensitive());
+            assert!(!format!("{request:?}").contains("synthetic"));
+            let boundary = request.headers["content-type"]
+                .to_str()
+                .unwrap()
+                .strip_prefix("multipart/form-data; boundary=")
+                .unwrap();
+            assert!(boundary.len() >= 32);
+            let bytes = request.body.buffer().unwrap();
+            let expected = format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"voice_clip\"\r\n\r\ntrue\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"farr\"; filename=\"sample.ogg\"\r\nContent-Type: audio/ogg; codecs=opus\r\n\r\na\0b\r\n--{boundary}--\r\n"
+            );
+            assert_eq!(bytes, expected.as_bytes());
+            if count == 4 {
+                return Err(HttpError::Timeout);
+            }
+            let body = br#"{"payload":{"metadata":[{"audio_id":"56"}]}}"#.to_vec();
+            Ok(response(
+                if count == 2 { 302 } else { 200 },
+                if count == 3 {
+                    "https://example.invalid/"
+                } else {
+                    &request.url
+                },
+                &[],
+                body,
+            ))
+        }
+    }
+
+    let bootstrap = fetch(vec![response(200, MESSAGES_URL, &[], page_html(ACCOUNT))]).unwrap();
+    let other = WebSessionCookies::from_cookie_header(&format!(
+        "c_user={OTHER_ACCOUNT}; xs=synthetic-xs; datr=synthetic-datr"
+    ))
+    .unwrap();
+    assert_eq!(
+        PlainUploads::new(bootstrap.host, &other, &bootstrap.page).unwrap_err(),
+        UploadError::AccountMismatch
+    );
+    let uploads = PlainUploads::new(bootstrap.host, &cookies(), &bootstrap.page).unwrap();
+    let http = UploadHttp(Cell::new(0));
+    let send = |key| {
+        uploads.upload(
+            &http,
+            key,
+            "sample.ogg",
+            "audio/ogg; codecs=opus",
+            true,
+            Zeroizing::new(b"a\0b".to_vec()),
+        )
+    };
+    assert_eq!(send(0), Err(UploadError::InvalidRequest));
+    assert_eq!(send(THREAD), Ok(56));
+    assert_eq!(send(THREAD), Err(UploadError::InvalidResponse));
+    assert_eq!(send(THREAD), Err(UploadError::InvalidResponse));
+    assert_eq!(send(THREAD), Err(UploadError::Http(HttpError::Timeout)));
+    assert_eq!(http.0.get(), 4);
 }

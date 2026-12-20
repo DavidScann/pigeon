@@ -1933,7 +1933,7 @@ public final class NativeInboxViewTest {
         @Override public boolean allowed() { return true; }
         @Override public void checkThread(String id, Consumer<Kind> done) { checks.add(done); }
         @Override public long send(String thread, Kind kind, String text) { sent.add(thread + "|" + text); return next++; }
-        @Override public long react(String thread, String messageId, String emoji) { sent.add(thread + "|react|" + messageId + "|" + emoji); return next++; }
+        @Override public long react(String thread, Kind kind, String messageId, String emoji) { sent.add(thread + "|react|" + messageId + "|" + emoji); return next++; }
         @Override public long edit(String thread, String messageId, String newText) { sent.add(thread + "|edit|" + messageId + "|" + newText); return next++; }
         @Override public long unsend(String thread, String messageId) { sent.add(thread + "|unsend|" + messageId); return next++; }
         @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
@@ -2024,7 +2024,7 @@ public final class NativeInboxViewTest {
             check(reacting.sent.size() == 2 && reacting.sent.get(1).startsWith(SECOND.threadId + "|react|") && reacting.sent.get(1).endsWith("|"),
                     "the remove action sends an empty emoji");
         }
-        // A plain-thread or read-only chat has no reaction row and, being read-only, no options.
+        // An allowed plain conversation offers the same reactions.
         ScriptedSender plainChat = new ScriptedSender();
         senderForNext = plainChat;
         try (Inbox h = new Inbox()) {
@@ -2036,7 +2036,9 @@ public final class NativeInboxViewTest {
             plainChat.checks.remove(0).accept(Kind.PLAIN);
             LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);
             ((TextView) h.row(0, null).getChildAt(3)).performClick();
-            check(options.getVisibility() == View.GONE && plainChat.sent.isEmpty(), "no reactions in a plain thread");
+            check(options.getVisibility() == View.VISIBLE && plainChat.sent.isEmpty(), "plain reaction row needs a deliberate press");
+            ((LinearLayout) options.getChildAt(2)).getChildAt(0).performClick();
+            check(plainChat.sent.size()==1 && options.getVisibility()==View.GONE, "plain reaction queued once");
         }
         // Encrypted groups are still read-only.
         ScriptedSender group = new ScriptedSender();
@@ -2177,6 +2179,8 @@ public final class NativeInboxViewTest {
         bar.open("100");
         session.checks.remove(0).accept(Kind.ENCRYPTED);
         check("Write an encrypted message".contentEquals(input.getHint()), "encrypted composer");
+        long picker = bar.generation();
+        check(bar.acceptsFile("100",picker), "picker bound to an allowed encrypted chat");
         input.setText("first draft");
         bar.open("200");
         check(!bar.visible() && input.getText().length() == 0, "clear immediately while checking");
@@ -2188,6 +2192,7 @@ public final class NativeInboxViewTest {
         bar.open("100");
         session.checks.remove(0).accept(Kind.PLAIN);
         check(input.getText().length() == 0, "no draft after a change in encryption");
+        check(!bar.acceptsFile("100",picker) && bar.acceptsFile("100",bar.generation()), "stale picker rejected even on a matching chat ID");
         bar.open("100");
         session.checks.remove(0).accept(Kind.ENCRYPTED);
         check("first draft".contentEquals(input.getText()), "encrypted draft returns to its own chat");

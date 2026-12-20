@@ -100,7 +100,7 @@ final class NativeSendBar {
         });
         if (features != null) {
             attach = tool("＋", "Attach a photo, sticker, GIF, video or file");
-            attach.setOnClickListener(v -> { if (flow.canSend()) features.pick(thread, this); });
+            attach.setOnClickListener(v -> { if (acceptsFile(thread, generation())) features.pick(thread, this); });
             bar.addView(attach, new LinearLayout.LayoutParams(dp(44), dp(48)));
             emojis = tool("☺", "Insert emoji");
             emojis.setOnClickListener(v -> features.emoji(input));
@@ -109,7 +109,7 @@ final class NativeSendBar {
         bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
         if (features != null) {
             // The mic and its discard control sit between the box and Send. They show only for an
-            // encrypted chat, and only while the box is empty or a recording is in flight.
+            // enabled chat, and only while the box is empty or a recording is in flight.
             micCancel = tool(DISCARD, "Discard the voice note");
             micCancel.setTextSize(22);
             micCancel.setVisibility(View.GONE);
@@ -156,7 +156,7 @@ final class NativeSendBar {
     /**
      * The recording state the voice-note host drives. While recording, the mic reads the elapsed time
      * and the discard control shows; stopping hands the finished note to the host for confirmation.
-     * The mic is only offered for an encrypted chat, and only while the box is empty or recording.
+     * The mic is only offered while the box is empty or recording.
      */
     void voiceState(boolean isRecording, String elapsed) {
         recording = isRecording;
@@ -174,28 +174,34 @@ final class NativeSendBar {
         refreshMic();
     }
 
-    /** The mic shows for an encrypted chat while the box is empty or a recording is in flight. */
+    /** The mic shows while the box is empty or a recording is in flight. */
     private void refreshMic() {
         if (mic == null) return;
-        boolean encrypted = flow.kind() == NativeSendFlow.Kind.ENCRYPTED;
-        mic.setVisibility(encrypted && (recording || input.getText().length() == 0) ? View.VISIBLE : View.GONE);
+        mic.setVisibility(flow.visible() && (recording || flow.canSend() && !editing() && input.getText().length() == 0)
+                ? View.VISIBLE : View.GONE);
     }
 
     /** Whether the mic control exists (an encrypted-capable inbox with a features host). */
     boolean hasVoice() { return mic != null; }
 
-    boolean acceptsFile(String target) { return target != null && target.equals(thread) && flow.canSend() && flow.kind() == NativeSendFlow.Kind.ENCRYPTED; }
+    /** The original picker or recorder must still belong to this exact open conversation. */
+    long generation() { return flow.generation(); }
+    boolean encrypted() { return flow.kind() == NativeSendFlow.Kind.ENCRYPTED; }
 
-    boolean sendFile(String target, NativeSendFlow.File file) {
-        return flow.submitFile(target, file);
+    boolean acceptsFile(String target, long opened) {
+        return generation() == opened && !editing() && !recording && flow.canReact(target);
+    }
+
+    boolean sendFile(String target, long opened, NativeSendFlow.File file) {
+        return acceptsFile(target, opened) && flow.submitFile(target, file);
     }
 
     /** Whether a reaction can be sent into {@code target} now. */
-    boolean canReact(String target) { return flow.canReact(target); }
+    boolean canReact(String target) { return !recording && flow.canReact(target); }
 
     /** One reaction (empty removes it) as one request. Its outcome shows on the line under the box. */
     boolean react(String target, String messageId, String emoji) {
-        return flow.submitReaction(target, messageId, emoji);
+        return canReact(target) && flow.submitReaction(target, messageId, emoji);
     }
 
     /** Whether one of the account's own messages in {@code target} can be edited or unsent now. */
@@ -256,6 +262,7 @@ final class NativeSendBar {
     }
 
     private void leaveThread() {
+        if (recording && features != null) features.voiceDiscard();
         // Leaving the thread cancels an edit in progress; its text is not a message draft, so it is
         // not carried over. A normal draft is saved as before.
         boolean wasEditing = editTarget != null;
@@ -282,7 +289,7 @@ final class NativeSendBar {
     }
 
     private void press() {
-        if (!flow.canSend()) return;
+        if (!flow.canSend() || recording) return;
         String text = input.getText().toString();
         if (editTarget != null) {
             // An edit needs text; an empty box saves nothing. One press, one request, never repeated.
@@ -326,7 +333,7 @@ final class NativeSendBar {
         send.setEnabled(enabled);
         send.setTextColor(enabled ? accent : palette.muted);
         if (attach != null) {
-            attach.setVisibility(flow.kind() == NativeSendFlow.Kind.ENCRYPTED ? View.VISIBLE : View.GONE);
+            attach.setVisibility(visible ? View.VISIBLE : View.GONE);
             attach.setEnabled(enabled);
             attach.setTextColor(enabled ? accent : palette.muted);
         }

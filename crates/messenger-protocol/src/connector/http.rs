@@ -9,6 +9,7 @@ use crate::web_session::{
     BootstrapError, BootstrapOutcome, BootstrapPage, BootstrapResponseMeta, WebHost,
     WebSessionCookies, classify_bootstrap_response, parse_bootstrap_page,
     prepare_bootstrap_request,
+    upload::{MAX_RESPONSE_BYTES, UploadRequest},
 };
 
 /// Largest response body accepted.
@@ -72,9 +73,13 @@ impl fmt::Debug for HttpResponse {
     }
 }
 
-/// One GET with headers. Implementations must not follow redirects.
+/// Single-attempt HTTP operations. Never follow redirects or retry a POST.
 pub trait Http {
     fn get(&self, url: &str, headers: &HeaderMap) -> Result<HttpResponse, HttpError>;
+
+    fn post_upload(&self, _request: UploadRequest) -> Result<HttpResponse, HttpError> {
+        Err(HttpError::Other)
+    }
 }
 
 /// [`Http`] over the blocking `reqwest` client: HTTPS only, no redirects,
@@ -87,6 +92,7 @@ impl ReqwestHttp {
     pub fn new() -> Result<Self, HttpError> {
         let client = reqwest::blocking::Client::builder()
             .https_only(true)
+            .retry(reqwest::retry::never())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(REQUEST_TIMEOUT)
             .build()
@@ -100,44 +106,59 @@ impl Http for ReqwestHttp {
         if !url.starts_with("https://") {
             return Err(HttpError::InsecureUrl);
         }
-        let response = self
-            .client
-            .get(url)
-            .headers(headers.clone())
-            .send()
-            .map_err(|error| {
-                if error.is_timeout() {
-                    HttpError::Timeout
-                } else if error.is_connect() {
-                    HttpError::Connection
-                } else {
-                    HttpError::Other
-                }
-            })?;
-        let status = response.status().as_u16();
-        let final_url = response.url().to_string();
-        let headers = response
-            .headers()
-            .iter()
-            .filter_map(|(name, value)| {
-                Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
-            })
-            .collect();
-        let mut body = Vec::new();
-        response
-            .take(MAX_BODY_BYTES as u64 + 1)
-            .read_to_end(&mut body)
-            .map_err(|_| HttpError::Connection)?;
-        if body.len() > MAX_BODY_BYTES {
-            return Err(HttpError::BodyTooLarge);
-        }
-        Ok(HttpResponse {
-            status,
-            headers,
-            final_url,
-            body,
-        })
+        read_response(
+            self.client.get(url).headers(headers.clone()),
+            MAX_BODY_BYTES,
+        )
     }
+
+    fn post_upload(&self, request: UploadRequest) -> Result<HttpResponse, HttpError> {
+        read_response(
+            self.client
+                .post(request.url.as_str())
+                .headers(request.headers)
+                .body(request.body),
+            MAX_RESPONSE_BYTES,
+        )
+    }
+}
+
+fn read_response(
+    request: reqwest::blocking::RequestBuilder,
+    limit: usize,
+) -> Result<HttpResponse, HttpError> {
+    let response = request.send().map_err(|error| {
+        if error.is_timeout() {
+            HttpError::Timeout
+        } else if error.is_connect() {
+            HttpError::Connection
+        } else {
+            HttpError::Other
+        }
+    })?;
+    let status = response.status().as_u16();
+    let final_url = response.url().to_string();
+    let headers = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+        })
+        .collect();
+    let mut body = Vec::new();
+    response
+        .take(limit as u64 + 1)
+        .read_to_end(&mut body)
+        .map_err(|_| HttpError::Connection)?;
+    if body.len() > limit {
+        return Err(HttpError::BodyTooLarge);
+    }
+    Ok(HttpResponse {
+        status,
+        headers,
+        final_url,
+        body,
+    })
 }
 
 /// A parsed messages page plus the host it came from.

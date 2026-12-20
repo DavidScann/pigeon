@@ -35,12 +35,14 @@ public final class NativeSendFlowTest {
             return next++;
         }
         final List<NativeSendFlow.File> files = new ArrayList<>();
-        @Override public long sendFile(String thread, NativeSendFlow.File file) {
+        @Override public long sendFile(String thread, Kind kind, NativeSendFlow.File file) {
+            sentKind = kind;
             files.add(file);
             sent.add(thread + "|file");
             return next++;
         }
-        @Override public long react(String thread, String messageId, String emoji) {
+        @Override public long react(String thread, Kind kind, String messageId, String emoji) {
+            sentKind = kind;
             if (refuse) return 0;
             sent.add(thread + "|react|" + messageId + "|" + emoji);
             return next++;
@@ -222,7 +224,16 @@ public final class NativeSendFlowTest {
         fake.kind = Kind.PLAIN;
         flow.open("100");
         fake.answerCheck();
-        check(!flow.submitFile("100",file) && fake.sent.size()==1, "no file upload through a plain chat");
+        check(flow.submitFile("100",file) && fake.sent.size()==2 && fake.sentKind == Kind.PLAIN, "plain WebP routes to the plain session");
+        check(!flow.submitFile("100",file), "double press cannot submit twice");
+        fake.outcomes.put(2L,out("confirmed",null,0));
+        flow.refresh();
+        check(flow.submitFile("100",new NativeSendFlow.File("raw.gif","image/gif",new byte[]{1},false,2,2,new byte[0])),
+                "plain uploads keep the original GIF");
+        fake.outcomes.put(3L,out("sending",null,0));
+        fake.live = false;
+        flow.refresh();
+        check(flow.unknown() && !flow.sending(), "a stale sending status cannot lock the composer after disconnect");
 
         // A converted GIF goes up as an MP4 with the explicit flag; a raw GIF or a mismatched flag never does.
         NativeSendFlow.File loop = new NativeSendFlow.File("loop.mp4","video/mp4",new byte[]{1},false,true,2,2,new byte[0]);
@@ -261,7 +272,11 @@ public final class NativeSendFlowTest {
         Fake plain = new Fake();
         plain.kind = Kind.PLAIN;
         NativeSendFlow plainFlow = ready(plain, redraws);
-        check(!plainFlow.canReact("100") && !plainFlow.submitReaction("100", "m1", "x") && plain.sent.isEmpty(), "a plain thread has no reactions");
+        check(plainFlow.canReact("100") && plainFlow.submitReaction("100", "m1", "👍") && plain.sentKind == Kind.PLAIN, "reaction follows the checked plain route");
+        check(!plainFlow.submitReaction("100", "m1", "") && plain.sent.size()==1, "one plain reaction in flight");
+        plain.outcomes.put(1L,out("confirmed",null,0));
+        plainFlow.refresh();
+        check(plainFlow.submitReaction("100","m1","") && plain.sent.get(1).endsWith("|"), "plain removal");
         Fake switchedOff = new Fake();
         NativeSendFlow offFlow = ready(switchedOff, redraws);
         switchedOff.allowed = false;

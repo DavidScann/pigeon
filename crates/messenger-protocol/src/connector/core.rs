@@ -25,9 +25,11 @@ use crate::{
         request::{RequestError, RequestType, encode_request},
         response::parse_publish_response,
         sync::{DatabaseSync, INITIAL_DATABASES, SyncParams},
-        task::{MarkThreadRead, SendTextMessage, TaskBatch},
+        task::{MarkThreadRead, SendReaction, SendTextMessage, TaskBatch},
     },
-    lightspeed::{self, Record, SyncTransactionStart, TaskSignal, ThreadEncryption},
+    lightspeed::{
+        self, ReactionAction, Record, SyncTransactionStart, TaskSignal, ThreadEncryption,
+    },
     web_session::{
         BootstrapError, CheckpointKind, UnexpectedResponse, WebHost, WebSessionCookies,
         page::InitialLightspeedPayload, request::BROWSER_USER_AGENT,
@@ -95,6 +97,14 @@ impl From<ConnectError> for ConnectorError {
     }
 }
 
+/// The gateway accepted, explicitly rejected, or did not conclusively answer a reaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReactionOutcome {
+    Confirmed,
+    Rejected,
+    Unconfirmed,
+}
+
 /// What [`Connector::poll`] reports. `Debug` shows sizes, never content.
 #[derive(Clone, PartialEq)]
 pub enum ConnectorEvent {
@@ -113,7 +123,14 @@ pub enum ConnectorEvent {
     },
     SendFailed {
         otid: i64,
+        /// False for a transport error with unknown delivery.
+        rejected: bool,
         reason: String,
+    },
+    /// Identified by task ID because reactions have no optimistic message ID.
+    ReactionResult {
+        task_id: i64,
+        outcome: ReactionOutcome,
     },
     /// A sync database has no more pages.
     Synced {
@@ -144,15 +161,16 @@ impl fmt::Debug for ConnectorEvent {
                 .field("count", &records.len())
                 .field("encrypted_threads_skipped", encrypted_threads_skipped)
                 .finish(),
-            Self::SendConfirmed { otid, .. } => f
+            Self::SendConfirmed { .. } => f
                 .debug_struct("SendConfirmed")
-                .field("otid", otid)
                 .finish_non_exhaustive(),
-            Self::SendFailed { otid, reason } => f
+            Self::SendFailed { reason, .. } => f
                 .debug_struct("SendFailed")
-                .field("otid", otid)
                 .field("reason_bytes", &reason.len())
                 .finish(),
+            Self::ReactionResult { outcome, .. } => {
+                f.debug_tuple("ReactionResult").field(outcome).finish()
+            }
             Self::Synced { database, cursor } => f
                 .debug_struct("Synced")
                 .field("database", database)
@@ -169,13 +187,64 @@ impl fmt::Debug for ConnectorEvent {
 }
 
 enum PendingKind {
-    Send { otid: i64 },
+    Send {
+        otid: i64,
+    },
+    Reaction {
+        thread_key: i64,
+        actor_id: i64,
+        message_id: String,
+    },
     Other,
 }
 
 struct Pending {
+    task_id: i64,
     request_id: u16,
     kind: PendingKind,
+}
+
+impl Pending {
+    fn reaction_result(&self, records: &[Record]) -> Option<ConnectorEvent> {
+        let PendingKind::Reaction {
+            thread_key,
+            actor_id,
+            message_id,
+        } = &self.kind
+        else {
+            return None;
+        };
+        let mut outcome = ReactionOutcome::Unconfirmed;
+        for record in records {
+            let result = match record {
+                Record::Task(TaskSignal::Completed { task_id, success })
+                    if *task_id == self.task_id =>
+                {
+                    *success
+                }
+                Record::Task(TaskSignal::Failed(f)) if f.task_id == self.task_id => false,
+                Record::Task(TaskSignal::Error(e)) if e.task_id == self.task_id => false,
+                Record::Reaction(r)
+                    if r.thread_key == *thread_key
+                        && r.actor_id == *actor_id
+                        && r.message_id == *message_id
+                        && matches!(r.action, ReactionAction::Replaced) =>
+                {
+                    true
+                }
+                _ => continue,
+            };
+            if !result {
+                outcome = ReactionOutcome::Rejected;
+                break;
+            }
+            outcome = ReactionOutcome::Confirmed;
+        }
+        Some(ConnectorEvent::ReactionResult {
+            task_id: self.task_id,
+            outcome,
+        })
+    }
 }
 
 struct DatabaseState {
@@ -240,7 +309,8 @@ impl PageSync {
             let decoded = lightspeed::decode_payload(payload.payload_json(), &declared)
                 .map_err(|error| error_event("page payload", &error))
                 .and_then(|decoded| {
-                    lightspeed::records(&decoded).map_err(|error| error_event("page record", &error))
+                    lightspeed::records(&decoded)
+                        .map_err(|error| error_event("page record", &error))
                 });
             match decoded {
                 Ok(records) => {
@@ -393,23 +463,104 @@ impl Connector {
     /// Queue a text message. The returned `otid` identifies it in
     /// [`ConnectorEvent::SendConfirmed`] and [`ConnectorEvent::SendFailed`].
     pub fn send_text(&mut self, thread_key: i64, text: &str) -> Result<i64, ConnectorError> {
+        self.send_message(thread_key, text, None, None)
+    }
+
+    pub fn send_attachment(&mut self, thread_key: i64, fbid: i64) -> Result<i64, ConnectorError> {
+        self.send_message(thread_key, "", Some(fbid), None)
+    }
+
+    pub fn send_reply(
+        &mut self,
+        thread_key: i64,
+        message_id: &str,
+        text: &str,
+    ) -> Result<i64, ConnectorError> {
+        self.send_message(thread_key, text, None, Some(message_id))
+    }
+
+    /// This check also covers a cutover arriving while an upload was in flight.
+    /// A caller must independently check the stored thread type before submitting.
+    pub fn allows_plain(&self, thread_key: i64) -> bool {
+        thread_key > 0
+            && self
+                .live
+                .as_ref()
+                .is_some_and(|live| !live.dead && !live.encrypted_threads.contains(&thread_key))
+    }
+
+    fn check_plain(&self, thread_key: i64) -> Result<(), ConnectorError> {
+        if self.live.is_none() {
+            return Err(ConnectorError::NotConnected);
+        }
+        if !self.allows_plain(thread_key) {
+            return Err(RequestError::InvalidThreadKey.into());
+        }
+        Ok(())
+    }
+
+    fn send_message(
+        &mut self,
+        thread_key: i64,
+        text: &str,
+        fbid: Option<i64>,
+        reply: Option<&str>,
+    ) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
         let otid = self
             .time_ids
             .next_now()
             .map_err(|_| ConnectorError::Clock)?;
-        let task = SendTextMessage::new(thread_key, otid, text);
+        let mut task = SendTextMessage::new(thread_key, otid, text);
+        if let Some(fbid) = fbid {
+            task = task.with_attachments(vec![fbid]);
+        }
+        if let Some(target) = reply {
+            task = task.replying_to(target);
+        }
         self.open_task(&task, PendingKind::Send { otid })?;
         Ok(otid)
     }
 
+    /// Returns the task ID and the timestamp used for ordering a confirmed update.
+    pub fn send_reaction(
+        &mut self,
+        thread_key: i64,
+        message_id: &str,
+        reaction: &str,
+    ) -> Result<(i64, i64), ConnectorError> {
+        self.check_plain(thread_key)?;
+        let actor_id = self
+            .user_id
+            .parse::<i64>()
+            .map_err(|_| ConnectorError::InvalidSession)?;
+        let timestamp_ms = wall_millis()?;
+        let task = SendReaction {
+            thread_key,
+            timestamp_ms,
+            message_id,
+            actor_id,
+            reaction,
+        };
+        let task_id = self.open_task(
+            &task,
+            PendingKind::Reaction {
+                thread_key,
+                actor_id,
+                message_id: message_id.into(),
+            },
+        )?;
+        Ok((task_id, timestamp_ms))
+    }
+
     /// Mark a thread read up to now.
     pub fn mark_read(&mut self, thread_key: i64) -> Result<(), ConnectorError> {
-        let millis = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
-            .ok_or(ConnectorError::Clock)?;
-        self.open_task(&MarkThreadRead::new(thread_key, millis), PendingKind::Other)
+        self.check_plain(thread_key)?;
+        self.open_task(
+            &MarkThreadRead::new(thread_key, wall_millis()?),
+            PendingKind::Other,
+        )
+        .map(|_| ())
     }
 
     /// Drive the connection once: fire timers, wait up to `budget` for a
@@ -481,7 +632,7 @@ impl Connector {
         &mut self,
         task: &dyn crate::gateway::task::Task,
         kind: PendingKind,
-    ) -> Result<(), ConnectorError> {
+    ) -> Result<i64, ConnectorError> {
         let version = self.version()?;
         let epoch = self
             .time_ids
@@ -489,7 +640,8 @@ impl Connector {
             .map_err(|_| ConnectorError::Clock)?;
         let live = self.live.as_mut().ok_or(ConnectorError::NotConnected)?;
         let mut batch = TaskBatch::new();
-        batch.push(task, self.tasks.next_id())?;
+        let task_id = self.tasks.next_id();
+        batch.push(task, task_id)?;
         let payload = batch.encode(epoch, version, None)?;
         let request_id = self.requests.next_id();
         let envelope = encode_request(
@@ -503,9 +655,16 @@ impl Connector {
             OneOffMode::AwaitResponse,
             Instant::now(),
         )?;
-        live.pending.insert(stream, Pending { request_id, kind });
+        live.pending.insert(
+            stream,
+            Pending {
+                task_id,
+                request_id,
+                kind,
+            },
+        );
         flush(live);
-        Ok(())
+        Ok(task_id)
     }
 
     fn process_events(&mut self, live: &mut Live, now: Instant, out: &mut Vec<ConnectorEvent>) {
@@ -513,8 +672,7 @@ impl Connector {
             match event {
                 Event::Response { stream, payload } => {
                     let pending = live.pending.remove(&stream);
-                    let expected = pending.as_ref().map(|pending| pending.request_id);
-                    self.handle_payload(live, payload.as_bytes(), expected, now, out);
+                    self.handle_payload(live, payload.as_bytes(), pending.as_ref(), now, out);
                 }
                 Event::Data {
                     stream,
@@ -532,8 +690,19 @@ impl Connector {
                         ..
                     }) => out.push(ConnectorEvent::SendFailed {
                         otid,
+                        rejected: false,
                         reason: format!("stream failed: {error:?}"),
                     }),
+                    Some(Pending {
+                        kind: PendingKind::Reaction { .. },
+                        task_id,
+                        ..
+                    }) => {
+                        out.push(ConnectorEvent::ReactionResult {
+                            task_id,
+                            outcome: ReactionOutcome::Unconfirmed,
+                        });
+                    }
                     Some(_) => out.push(error_event("task stream", &error)),
                     None => out.push(error_event("stream", &error)),
                 },
@@ -562,35 +731,45 @@ impl Connector {
         &mut self,
         live: &mut Live,
         bytes: &[u8],
-        expected_request: Option<u16>,
+        pending: Option<&Pending>,
         now: Instant,
         out: &mut Vec<ConnectorEvent>,
     ) {
-        let envelope = match parse_publish_response(bytes) {
-            Ok(envelope) => envelope,
-            Err(error) => return out.push(error_event("response envelope", &error)),
-        };
-        if let Some(id) = expected_request
-            && envelope.request_id().is_some()
-            && !envelope.answers(id)
-        {
-            return out.push(ConnectorEvent::Error {
-                detail: "response request id does not match".into(),
-            });
-        }
-        let Some(payload) = envelope.payload() else {
-            return;
-        };
-        let records = lightspeed::decode_payload(payload, envelope.dependencies())
-            .map_err(|error| error_event("lightspeed payload", &error))
-            .and_then(|decoded| {
-                lightspeed::records(&decoded)
-                    .map_err(|error| error_event("lightspeed record", &error))
-            });
-        match records {
-            Ok(records) => self.handle_records(live, records, now, out),
+        let decoded = (|| {
+            let envelope =
+                parse_publish_response(bytes).map_err(|e| error_event("response envelope", &e))?;
+            if let Some(p) = pending
+                && (envelope.request_id().is_some()
+                    || matches!(p.kind, PendingKind::Reaction { .. }))
+                && !envelope.answers(p.request_id)
+            {
+                return Err(ConnectorEvent::Error {
+                    detail: "response request id does not match".into(),
+                });
+            }
+            let Some(payload) = envelope.payload() else {
+                return Ok(None);
+            };
+            let steps = lightspeed::decode_payload(payload, envelope.dependencies())
+                .map_err(|e| error_event("lightspeed payload", &e))?;
+            lightspeed::records(&steps)
+                .map(Some)
+                .map_err(|e| error_event("lightspeed record", &e))
+        })();
+        // A different stream, a missing request ID or an undecodable answer cannot
+        // acknowledge an optimistic reaction. Never treat removal from a queue as success.
+        let records = decoded
+            .as_ref()
+            .ok()
+            .and_then(Option::as_deref)
+            .unwrap_or_default();
+        let reaction = pending.and_then(|p| p.reaction_result(records));
+        match decoded {
+            Ok(Some(records)) => self.handle_records(live, records, now, out),
+            Ok(None) => (),
             Err(event) => out.push(event),
         }
+        out.extend(reaction);
     }
 
     fn handle_records(
@@ -618,6 +797,9 @@ impl Connector {
         let kept: Vec<Record> = records
             .into_iter()
             .filter(|record| match record {
+                Record::Reaction(r) => !encrypted.contains(&r.thread_key),
+                Record::Typing(t) => !encrypted.contains(&t.thread_key),
+                Record::ReadReceipt(r) => !encrypted.contains(&r.thread_key),
                 Record::Message(message) => !encrypted.contains(&message.thread_key),
                 Record::MessageUnsent(message) => !encrypted.contains(&message.thread_key),
                 Record::MessageDeleted(message) => !encrypted.contains(&message.thread_key),
@@ -645,6 +827,7 @@ impl Connector {
                     if let Ok(otid) = failure.offline_threading_id.parse::<i64>() {
                         derived.push(ConnectorEvent::SendFailed {
                             otid,
+                            rejected: true,
                             reason: failure
                                 .message
                                 .clone()
@@ -660,6 +843,7 @@ impl Connector {
                     {
                         derived.push(ConnectorEvent::SendFailed {
                             otid,
+                            rejected: true,
                             reason: failure
                                 .message
                                 .clone()
@@ -733,6 +917,14 @@ impl Connector {
             out.push(error_event("sync follow-up", &error));
         }
     }
+}
+
+fn wall_millis() -> Result<i64, ConnectorError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+        .ok_or(ConnectorError::Clock)
 }
 
 fn is_permanent(fatal: FatalError) -> bool {
