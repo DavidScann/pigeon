@@ -1,0 +1,135 @@
+package org.messengpui.nativeapp;
+
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+/**
+ * The text box and Send button for an encrypted one-to-one chat, with the line that says how the
+ * newest send ended. Its behaviour lives in {@link NativeSendFlow}.
+ *
+ * <p>There is no retry control. The button is disabled from the press until the session reports how
+ * the request ended, and an outcome that is not known is shown as such, never as a prompt to try again.
+ */
+final class NativeSendBar {
+    static final String NOTICE = "Sending is on (beta) · each message is sent once and never repeated";
+
+    private static final int BLUE = Color.rgb(0, 91, 213);
+    private static final int INK = Color.rgb(17, 17, 17);
+    private static final int MUTED = Color.rgb(86, 89, 94);
+
+    private final Context context;
+    private final float density;
+    private final NativeSendFlow flow;
+    private final LinearLayout root;
+    private final EditText input;
+    private final TextView send, line;
+    private final Runnable changed;
+
+    NativeSendBar(Context context, LinearLayout parent, float density, NativeSendFlow.Sender sender, Runnable changed) {
+        this.context = context;
+        this.density = density;
+        this.changed = changed;
+        flow = new NativeSendFlow(sender, this::render);
+        root = new LinearLayout(context);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setVisibility(View.GONE);
+        line = new TextView(context);
+        line.setTextSize(14);
+        line.setTextColor(MUTED);
+        line.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        line.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        line.setPadding(dp(16), dp(4), dp(16), 0);
+        root.addView(line);
+        LinearLayout bar = new LinearLayout(context);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(14), dp(5), dp(4), dp(7));
+        input = new EditText(context);
+        input.setHint("Write an encrypted message");
+        input.setSaveEnabled(false);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setImeOptions(EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        input.setMaxLines(4);
+        input.setTextSize(16);
+        input.setTextColor(INK);
+        input.setHintTextColor(MUTED);
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(Color.rgb(242, 243, 245));
+        background.setCornerRadius(dp(23));
+        input.setBackground(background);
+        input.setPadding(dp(16), dp(12), dp(16), dp(12));
+        bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+        send = new TextView(context) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+        };
+        send.setText("Send");
+        send.setTextSize(16);
+        send.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        send.setGravity(Gravity.CENTER);
+        send.setPadding(dp(14), dp(15), dp(14), dp(15));
+        send.setFocusable(true);
+        send.setOnClickListener(view -> press());
+        bar.addView(send);
+        root.addView(bar);
+        parent.addView(root, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    /** True while the bar is shown. */
+    boolean visible() { return flow.visible(); }
+
+    /** A conversation was opened: the bar checks it and shows itself for an encrypted chat of two. */
+    void open(String threadId) { flow.open(threadId); }
+
+    /** The conversation was closed. */
+    void close() { flow.close(); }
+
+    /** Asks the session for news about the request in flight. */
+    void refresh() { flow.refresh(); }
+
+    /** Removes the bar for good. A request in flight keeps being tracked by the session, not by this view. */
+    void dispose() {
+        flow.close();
+        input.setEnabled(false);
+        root.setVisibility(View.GONE);
+    }
+
+    private void press() {
+        if (!flow.canSend()) return;
+        String text = input.getText().toString();
+        // One press, one request. The box is emptied only once the session has taken it.
+        if (flow.submit(text)) {
+            input.setText("");
+            InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (keyboard != null) keyboard.hideSoftInputFromWindow(input.getWindowToken(), 0);
+        }
+    }
+
+    private void render() {
+        boolean visible = flow.visible();
+        root.setVisibility(visible ? View.VISIBLE : View.GONE);
+        String restored = flow.takeRestore();
+        if (restored != null && input.getText().length() == 0) input.setText(restored);
+        String text = flow.line();
+        if (!text.contentEquals(line.getText())) line.setText(text);
+        line.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+        boolean enabled = flow.canSend();
+        send.setEnabled(enabled);
+        send.setTextColor(enabled ? BLUE : MUTED);
+        send.setContentDescription(flow.sending() ? "Sending, wait for the result" : "Send");
+        changed.run();
+    }
+
+    private int dp(float value) { return Math.round(value * density); }
+}

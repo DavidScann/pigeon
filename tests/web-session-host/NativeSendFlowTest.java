@@ -1,0 +1,185 @@
+package org.messengpui.nativeapp;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+
+/** The send bar's rules with a scripted session. Synthetic ids and texts only. */
+public final class NativeSendFlowTest {
+    private static int checks;
+
+    private static void check(boolean condition, String label) {
+        if (!condition) throw new AssertionError(label);
+        checks++;
+    }
+
+    /** A session that records every call and answers only when told to. */
+    private static final class Fake implements NativeSendFlow.Sender {
+        boolean allowed = true, live = true, oneToOne = true;
+        long next = 1;
+        boolean refuse;
+        final List<String> sent = new ArrayList<>();
+        final Map<Long, NativeSendFlow.Outcome> outcomes = new HashMap<>();
+        final List<Consumer<Boolean>> pendingChecks = new ArrayList<>();
+
+        @Override public boolean allowed() { return allowed; }
+        @Override public void checkThread(String id, Consumer<Boolean> done) { pendingChecks.add(done); }
+        @Override public long send(String thread, String text) {
+            if (refuse) return 0;
+            sent.add(thread + "|" + text);
+            return next++;
+        }
+        @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
+        @Override public boolean live() { return live; }
+        void answerCheck() { pendingChecks.remove(0).accept(oneToOne); }
+    }
+
+    private static NativeSendFlow.Outcome out(String state, String reason, long code) {
+        return new NativeSendFlow.Outcome(state, reason, code);
+    }
+
+    private static NativeSendFlow ready(Fake fake, int[] redraws) {
+        NativeSendFlow flow = new NativeSendFlow(fake, () -> redraws[0]++);
+        flow.open("100");
+        check(!flow.visible(), "hidden until the thread was checked");
+        fake.answerCheck();
+        check(flow.visible() && flow.canSend(), "shown for a one-to-one chat");
+        return flow;
+    }
+
+    public static void main(String[] args) {
+        int[] redraws = { 0 };
+
+        // Off, or not a two-person encrypted chat: no bar and nothing is asked twice.
+        Fake off = new Fake();
+        off.allowed = false;
+        NativeSendFlow hidden = new NativeSendFlow(off, null);
+        hidden.open("100");
+        check(!hidden.visible() && off.pendingChecks.isEmpty(), "sending off: no bar and no inbox read");
+        Fake group = new Fake();
+        group.oneToOne = false;
+        hidden = new NativeSendFlow(group, null);
+        hidden.open("100");
+        group.answerCheck();
+        check(!hidden.visible() && !hidden.canSend() && !hidden.submit("hi") && group.sent.isEmpty(), "not one-to-one");
+        check(!new NativeSendFlow(null, null).canSend(), "no sender, no bar");
+
+        // A late answer for a thread that is no longer open does nothing.
+        Fake late = new Fake();
+        NativeSendFlow flow = new NativeSendFlow(late, null);
+        flow.open("100");
+        flow.open("200");
+        late.answerCheck();
+        check(!flow.visible(), "the first answer is stale");
+        late.answerCheck();
+        check(flow.visible(), "the second answer counts");
+        flow.close();
+        check(!flow.visible(), "closed");
+
+        // One press, one request; the button is locked until the outcome is known.
+        Fake fake = new Fake();
+        flow = ready(fake, redraws);
+        check(!flow.submit("") && !flow.submit("   ") && fake.sent.isEmpty(), "blank text is not sent");
+        check(flow.submit("hello"), "pressed");
+        check(fake.sent.size() == 1 && fake.sent.get(0).equals("100|hello"), "one request");
+        check(flow.sending() && !flow.canSend() && flow.line().equals("Sending…"), "locked and sending");
+        check(!flow.submit("again") && fake.sent.size() == 1, "a second press while sending does nothing");
+        flow.refresh();
+        check(flow.sending() && fake.sent.size() == 1, "no news changes nothing and sends nothing");
+        fake.outcomes.put(1L, out("sending", null, 0));
+        flow.refresh();
+        check(flow.sending() && flow.line().equals("Sending…"), "sending");
+        fake.outcomes.put(1L, out("confirmed", null, 0));
+        flow.refresh();
+        check(!flow.sending() && flow.canSend() && flow.line().equals("Sent") && flow.takeRestore() == null, "confirmed");
+        for (int i = 0; i < 5; i++) flow.refresh();
+        check(fake.sent.size() == 1, "refreshing never sends");
+
+        // Rejected: the server answered no. The text is not given back.
+        fake = new Fake();
+        flow = ready(fake, redraws);
+        flow.submit("a");
+        fake.outcomes.put(1L, out("rejected", null, 479));
+        flow.refresh();
+        check(flow.line().equals("Not delivered (Messenger refused it, code 479)") && flow.takeRestore() == null && !flow.unknown(), "rejected");
+
+        // Unconfirmed: nobody knows. The line says so, no text comes back, nothing is resent.
+        fake = new Fake();
+        flow = ready(fake, redraws);
+        flow.submit("b");
+        fake.outcomes.put(1L, out("unconfirmed", "timed_out", 0));
+        flow.refresh();
+        check(flow.line().equals("Not confirmed — check your phone") && flow.unknown() && flow.takeRestore() == null, "unconfirmed");
+        for (int i = 0; i < 5; i++) flow.refresh();
+        check(fake.sent.size() == 1 && flow.canSend(), "an unconfirmed request is never repeated");
+
+        // Not sent: nothing left the phone, so the text is handed back once, for a manual send.
+        fake = new Fake();
+        flow = ready(fake, redraws);
+        flow.submit("c");
+        fake.outcomes.put(1L, out("not_sent", "identity_changed", 9));
+        flow.refresh();
+        check(flow.line().startsWith("Not delivered (a device's security key changed"), "not sent says why");
+        check("c".equals(flow.takeRestore()) && flow.takeRestore() == null, "text back exactly once");
+        check(fake.sent.size() == 1, "not sent is not resent either");
+
+        // Refused by the session: nothing queued, text kept in the box, bar usable again.
+        fake = new Fake();
+        flow = ready(fake, redraws);
+        fake.refuse = true;
+        check(!flow.submit("d") && fake.sent.isEmpty() && flow.canSend() && flow.line().startsWith("Not sent."), "refused");
+        check("d".equals(flow.takeRestore()), "refused text restored");
+
+        // The session ended without a word about the request: not confirmed, never delivered by a guess.
+        fake = new Fake();
+        flow = ready(fake, redraws);
+        flow.submit("e");
+        flow.refresh();
+        check(flow.sending(), "still waiting while the session is up");
+        fake.live = false;
+        flow.refresh();
+        check(!flow.sending() && flow.line().equals("Not confirmed — check your phone") && flow.unknown(), "session gone");
+        check(fake.sent.size() == 1, "one request only");
+
+        // Leaving the chat and coming back keeps the request in flight locked, and shows its outcome there only.
+        fake = new Fake();
+        flow = ready(fake, redraws);
+        flow.submit("f");
+        flow.close();
+        flow.open("100");
+        fake.answerCheck();
+        check(flow.sending() && !flow.canSend() && flow.line().equals("Sending…"), "still locked after coming back");
+        flow.close();
+        flow.open("200");
+        fake.answerCheck();
+        check(!flow.canSend() && flow.line().isEmpty(), "another chat shows nothing of it and cannot send while one is in flight");
+        fake.outcomes.put(1L, out("confirmed", null, 0));
+        flow.refresh();
+        check(flow.canSend() && flow.line().isEmpty(), "the outcome belongs to the other chat's line");
+        flow.close();
+        flow.open("100");
+        fake.answerCheck();
+        check(flow.line().equals("Sent"), "its own chat shows Sent");
+
+        // Switched off while a request waits: the bar goes away at the next open; nothing is sent.
+        fake = new Fake();
+        flow = ready(fake, redraws);
+        fake.allowed = false;
+        check(!flow.submit("g") && fake.sent.isEmpty(), "off means no send");
+
+        // Texts for the status screen.
+        check(NativeE2eeText.sendState("queued", null, 0).equals("Sending…"), "queued");
+        check(NativeE2eeText.sendState("unknown_state", null, 0).equals("Not confirmed — check your phone"), "unknown states are never a success");
+        check(NativeE2eeText.sendState("not_sent", "storage", 12).contains("could not save"), "storage");
+        check(NativeE2eeText.sendState("not_sent", "not_connected", 105).contains("not connected"), "not connected");
+        check(NativeE2eeText.sendState("not_sent", "weird", 1).equals("Not delivered (weird)"), "unknown reasons are shown");
+        check(NativeE2eeText.sendIsFinal("confirmed") && NativeE2eeText.sendIsFinal("unconfirmed") && !NativeE2eeText.sendIsFinal("queued")
+                && !NativeE2eeText.sendIsFinal("sending") && !NativeE2eeText.sendIsFinal("nonsense"), "final states");
+        check(NativeE2eeText.sendNotSent("not_sent") && !NativeE2eeText.sendNotSent("unconfirmed") && !NativeE2eeText.sendNotSent("rejected"),
+                "only not_sent proves nothing left");
+
+        System.out.println("NativeSendFlowTest ok (" + checks + " checks)");
+    }
+}

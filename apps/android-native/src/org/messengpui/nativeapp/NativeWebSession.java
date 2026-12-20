@@ -30,6 +30,21 @@ final class NativeWebSession {
     static native long sendTextNative(long handle, long threadKey, String text);
 
     /**
+     * Queues one text for an encrypted one-to-one chat and returns its request number; 0 means refused and
+     * nothing was queued (sending is off, the session is not connected, the thread is not an encrypted chat of
+     * two, or the text is invalid or the queue is full). The request is sent at most once. Its outcome shows
+     * up in the status JSON under {@code e2ee.sends}; see {@link NativeE2eeText#sendState}. There is no
+     * way to ask for a repeat, and none must be built.
+     */
+    static native long sendE2eeTextNative(long handle, String threadId, String text);
+
+    /** Switches sending on or off for the running session. Off refuses new requests; one already queued goes on. */
+    static native void setAllowSendNative(long handle, boolean allowed);
+
+    /** Whether the thread is an encrypted chat of the account and exactly one other person. Reads the inbox; call off the main thread. */
+    static native boolean isE2eeOneToOneNative(String inboxPath, String account, String threadId);
+
+    /**
      * Explicit sign-out of the encrypted-chat device. Removes it from the Messenger account when it is
      * registered and connected, stops the client and erases its local state. Blocks for up to about
      * {@code timeoutMs} plus a few seconds, so call it off the main thread. Result: 0 nothing to remove,

@@ -60,6 +60,12 @@ public final class E2eeStatusTextTest {
         check(NativeE2eeText.removal(4).contains("did not answer"), "no answer");
         check(NativeE2eeText.removal(1 | 16).endsWith("could not be fully erased."), "removed, local erase failed");
         check(NativeE2eeText.removal(16).equals("The encrypted-chat data on this phone could not be fully erased."), "only local");
+        // The summary says whether sending is on, and counts what was sent from this phone.
+        check(NativeE2eeText.summary("online", null, 2, 0, 0, 0, 0, false, 5).contains("(read-only)")
+                && !NativeE2eeText.summary("online", null, 2, 0, 0, 0, 0, false, 5).contains("sent from"), "read-only wording when off");
+        String sending = NativeE2eeText.summary("online", null, 2, 0, 0, 0, 0, true, 1);
+        check(sending.contains("(sending is on)") && sending.contains("1 sent from this phone."), "sending wording");
+        check(NativeE2eeText.summary("online", null, 2, 0, 0, 0, 0, true, 0).endsWith("saved on this device."), "no sent count at zero");
         System.out.println("E2eeStatusTextTest ok (" + checks + " checks)");
     }
 }

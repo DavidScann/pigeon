@@ -39,6 +39,9 @@ final class NativeInboxController implements AutoCloseable {
             return null;
         }
 
+        /** The way to send into an encrypted one-to-one chat from this source, or null when it cannot send. */
+        default NativeSendFlow.Sender sender() { return null; }
+
         Future<NativeInbox.Page> readThreads(String path, String account, String cursor, int limit);
 
         Future<NativeInbox.Page> readHistory(
@@ -373,6 +376,8 @@ final class NativeInboxController implements AutoCloseable {
     }
 
     boolean readOnly() { return reader.readOnly(); }
+
+    NativeSendFlow.Sender sender() { return reader.sender(); }
 
     NativeInboxController(String path, String account, Reader reader, Executor worker,
             Executor mainExecutor, int pageSize, Listener listener) {

@@ -15,7 +15,9 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.CompoundButton;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 import java.io.File;
 import java.util.Arrays;
@@ -30,8 +32,11 @@ import org.json.JSONObject;
  * <p>Opening this screen starts the service if it is not running; leaving it does not stop the
  * session. The screen reads the service's content-free status from {@link MessengerSyncState}. If no
  * session is saved, this opens {@link WebSessionLoginActivity} first. The screen shows only counts and
- * states. Threads and plain-text messages go into a per-account inbox database. Sending stays disabled
- * here. A tap on a message notification opens this screen on that conversation.
+ * states. Threads and plain-text messages go into a per-account inbox database. The web session never
+ * sends. The one thing that can send is the encrypted-chat client, only after the person turns on
+ * "Allow sending (beta)" here (off by default, kept per account), and only one text at a time into an
+ * encrypted chat with one other person; see {@link NativeSendBar}. A tap on a message notification opens
+ * this screen on that conversation.
  */
 public final class WebSessionStatusActivity extends Activity {
     /** Extra naming the conversation a message notification opens. */
@@ -46,7 +51,9 @@ public final class WebSessionStatusActivity extends Activity {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private TextView status, detail, openInbox, enableE2ee, connect, notificationSettings;
+    private TextView status, detail, openInbox, enableE2ee, connect, notificationSettings, sendNote;
+    private Switch allowSend;
+    private boolean allowSendBound;
     private LinearLayout statusRoot;
     private String accountId;
     private boolean signInAttempted, e2eeKeyUnavailable, signedOut;
@@ -107,6 +114,22 @@ public final class WebSessionStatusActivity extends Activity {
         root.addView(title);
         root.addView(status);
         root.addView(detail);
+        // Off until the person turns it on. It only ever lets them send text they typed in an encrypted chat.
+        allowSend = new Switch(this);
+        allowSend.setText("Allow sending (beta)");
+        allowSend.setTextColor(0xff050505);
+        allowSend.setTextSize(16);
+        allowSend.setPadding(0, pad / 2, 0, 0);
+        allowSend.setVisibility(View.GONE);
+        allowSend.setOnCheckedChangeListener((button, checked) -> { if (allowSendBound) setSending(checked); });
+        sendNote = new TextView(this);
+        sendNote.setTextColor(0xff65676b);
+        sendNote.setTextSize(13);
+        sendNote.setText("Lets you send text from this phone in encrypted chats with one other person. Each message is sent once. "
+                + "If Messenger does not confirm it, you are told to check your phone; it is never sent again for you.");
+        sendNote.setVisibility(View.GONE);
+        root.addView(allowSend);
+        root.addView(sendNote);
         root.addView(actions);
         statusRoot = root;
         setContentView(root);
@@ -214,6 +237,28 @@ public final class WebSessionStatusActivity extends Activity {
         }
     }
 
+    /** Saves the choice for this account and applies it to the running session at once. */
+    private void setSending(boolean on) {
+        if (accountId == null || signedOut) return;
+        NativeSendSetting.set(NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId, on);
+        long handle = MessengerSyncState.get().handle;
+        if (handle != 0) NativeWebSession.setAllowSendNative(handle, on);
+        if (!on && inboxView != null) inboxView.refreshSend();
+    }
+
+    private boolean sendingOn() {
+        return NativeSendSetting.allowed(NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId);
+    }
+
+    private void showSwitch(boolean visible) {
+        allowSend.setVisibility(visible ? View.VISIBLE : View.GONE);
+        sendNote.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (visible && !allowSendBound) {
+            allowSend.setChecked(sendingOn());
+            allowSendBound = true;
+        }
+    }
+
     private void enableEncryptedChats() {
         long handle = MessengerSyncState.get().handle;
         if (handle == 0) return;
@@ -247,6 +292,8 @@ public final class WebSessionStatusActivity extends Activity {
         enableE2ee.setVisibility(View.GONE);
         connect.setVisibility(View.GONE);
         openInbox.setVisibility(View.GONE);
+        allowSend.setVisibility(View.GONE);
+        sendNote.setVisibility(View.GONE);
         status.setText("Signing out…");
         final String account = accountId;
         final File dir = getNoBackupFilesDir();
@@ -273,8 +320,12 @@ public final class WebSessionStatusActivity extends Activity {
                 }
                 // The device state and its key go with the session. The web cookies are cleared last.
                 if (owner != null) {
-                    app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE).edit()
-                            .remove(MessengerSyncService.cursorKey(owner)).apply();
+                    SharedPreferences.Editor forget = app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE).edit()
+                            .remove(MessengerSyncService.cursorKey(owner));
+                    // The choice to send belongs to the account that is leaving; the next one starts with sending off.
+                    String sendKey = NativeSendSetting.key(owner);
+                    if (sendKey != null) forget.remove(sendKey);
+                    forget.apply();
                     if (!NativeE2eeKey.eraseStateFiles(dir, owner)) removal |= 16;
                     try { NativeE2eeKey.discard(keyStore, owner); } catch (NativeSessionStore.StoreException e) { removal |= 16; }
                     store.clear(owner);
@@ -302,8 +353,11 @@ public final class WebSessionStatusActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.WHITE);
         root.setFitsSystemWindows(true);
+        NativeSendFlow.Sender sender = new NativeSessionSender(
+                NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId,
+                new File(inboxPath), worker, task -> main.post(task));
         NativeInboxController controller = NativeInboxController.forReader(
-                inboxPath, accountId, new NativeWebInbox.Reader(), null);
+                inboxPath, accountId, new NativeWebInbox.Reader(sender), null);
         controller.start();
         setContentView(root);
         inboxController = controller;
@@ -351,6 +405,8 @@ public final class WebSessionStatusActivity extends Activity {
     // The sync writes without going through Java, so tell the open inbox when its counts moved.
     private void publishIfChanged(String snapshot) {
         if (inboxView == null || inboxPath == null) return;
+        // A send in flight is answered through the status; look every poll, it costs one small JSON read.
+        inboxView.refreshSend();
         String signature = MessengerSyncState.signature(snapshot);
         if (signature.equals(lastSignature)) return;
         lastSignature = signature;
@@ -393,7 +449,7 @@ public final class WebSessionStatusActivity extends Activity {
             case "starting": case "bootstrapping": status.setText("Loading your Facebook session…"); break;
             case "connecting": status.setText("Connecting to Messenger…"); break;
             case "syncing": status.setText("Syncing…"); break;
-            case "live": status.setText("Connected (read-only)."); break;
+            case "live": status.setText("Connected."); break;
             case "stopped": status.setText("Stopped."); break;
             case "disconnected": status.setText(s.optBoolean("permanent")
                     ? "Facebook ended this session. Sign out, then sign in again." : "The connection closed."); break;
@@ -422,10 +478,22 @@ public final class WebSessionStatusActivity extends Activity {
             text.append('\n').append(NativeE2eeText.summary(e2eePhase, e2ee == null || e2ee.isNull("error") ? null : e2ee.optString("error"),
                     e2ee == null ? 0 : e2ee.optLong("saved"), e2ee == null ? 0 : e2ee.optLong("decrypt_failures"),
                     e2ee == null ? 0 : e2ee.optLong("unmapped"), e2ee == null ? 0 : e2ee.optLong("other"),
-                    e2ee == null ? 0 : e2ee.optLong("missing_target")));
+                    e2ee == null ? 0 : e2ee.optLong("missing_target"), sendingOn(), e2ee == null ? 0 : e2ee.optLong("sent")));
         }
         org.json.JSONArray e2eeDetails = e2ee == null ? null : e2ee.optJSONArray("error_details");
         if (e2eeDetails != null) for (int i = 0; i < e2eeDetails.length(); i++) text.append("\n• ").append(e2eeDetails.optString(i));
+        org.json.JSONArray sends = e2ee == null ? null : e2ee.optJSONArray("sends");
+        if (sends != null && sendingOn()) {
+            int shown = 0;
+            for (int i = sends.length() - 1; i >= 0 && shown < 5; i--) {
+                JSONObject entry = sends.optJSONObject(i);
+                if (entry == null || "confirmed".equals(entry.optString("state"))) continue;
+                shown++;
+                text.append("\n• Send ").append(entry.optLong("request")).append(": ").append(NativeE2eeText.sendState(entry.optString("state"),
+                        entry.isNull("reason") ? null : entry.optString("reason"), entry.isNull("code") ? 0 : entry.optLong("code")));
+            }
+        }
+        showSwitch(!e2eeKeyUnavailable && e2ee != null && !"off".equals(e2eePhase));
         boolean notifying = MessageNotifier.allowed(this);
         if (!notifying) text.append("\nMessage notifications are off. The connection stays on; allow notifications in Android settings to be told about new messages.");
         notificationSettings.setVisibility(notifying ? View.GONE : View.VISIBLE);

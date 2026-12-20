@@ -47,6 +47,9 @@ final class NativeInboxView {
     private final NativeInboxAdapter adapter;
     private final LinearLayout composition;
     private final LinearLayout options;
+    /** Null unless the source can send into encrypted one-to-one chats. */
+    private final NativeSendBar sendBar;
+    private String baseBanner = "", sendThread;
     private NativeInbox.Message choosing;
     private long optionGeneration;
     private String attemptedHead;
@@ -173,6 +176,8 @@ final class NativeInboxView {
         composition.setOrientation(LinearLayout.VERTICAL);
         composition.setVisibility(View.GONE);
         root.addView(composition, new LinearLayout.LayoutParams(-1, -2));
+        NativeSendFlow.Sender sender = controller.sender();
+        sendBar = sender == null ? null : new NativeSendBar(context, root, density, sender, this::showBanner);
         options = new LinearLayout(context);
         options.setOrientation(LinearLayout.VERTICAL);
         options.setVisibility(View.GONE);
@@ -292,7 +297,9 @@ final class NativeInboxView {
                 : pane.newerCount == 0 ? "Offline · No Messenger connection"
                 : "Offline · " + pane.newerCount + (pane.newerCount == 1 ? " newer message" : " newer messages")
                 + (state.viewingReply ? " loaded below the original" : " loaded below the match");
-        if (!summary.contentEquals(banner.getText())) banner.setText(summary);
+        baseBanner = summary;
+        trackSendBar(state);
+        showBanner();
         boolean failed = pane.error != NativeInbox.Error.NONE;
         boolean invalid = searching && pane.error == NativeInbox.Error.INVALID_REQUEST;
         boolean hasMore = pane.nextCursor != null;
@@ -1005,8 +1012,30 @@ final class NativeInboxView {
         }
     }
 
+    /** The line under the heading: the read-only note, or the sending note while the send bar is up. */
+    private void showBanner() {
+        String text = sendBar != null && sendBar.visible() ? NativeSendBar.NOTICE : baseBanner;
+        if (!text.contentEquals(banner.getText())) banner.setText(text);
+    }
+
+    /** The send bar belongs to one open conversation on the history screen, not to a search hit or a quoted message. */
+    private void trackSendBar(State state) {
+        if (sendBar == null) return;
+        String wanted = state.screen == Screen.HISTORY && state.selectedMessageId == null && state.searchThreadId == null
+                ? state.selectedThreadId : null;
+        if (Objects.equals(wanted, sendThread)) return;
+        sendThread = wanted;
+        if (wanted == null) sendBar.close(); else sendBar.open(wanted);
+    }
+
+    /** Looks for the outcome of a send in flight. The screen calls it when the session status moves. */
+    void refreshSend() {
+        if (!disposed && sendBar != null) sendBar.refresh();
+    }
+
     void dispose() {
         if (disposed) return;
+        if (sendBar != null) sendBar.dispose();
         rows.watchHead(null);
         dismissOptions();
         disposed = true;

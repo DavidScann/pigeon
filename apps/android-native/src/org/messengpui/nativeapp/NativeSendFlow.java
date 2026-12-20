@@ -1,0 +1,160 @@
+package org.messengpui.nativeapp;
+
+import java.util.function.Consumer;
+
+/**
+ * What the compose bar of an encrypted chat is doing, with no Android types so a host test can drive it.
+ *
+ * <p>The rule that matters: one press of Send is one request, and a request is never repeated by this
+ * class. After the press the bar is locked until the connection reports how it ended. Nothing here
+ * resends, and a message whose delivery is not known is never offered again; the person is told to look
+ * at their phone. Only a request that provably never left (the session refused it, or it was not sent)
+ * returns its text to the box so it can be sent again by hand.
+ */
+final class NativeSendFlow {
+    /** What the session behind the bar can do. Every call is made on the main thread. */
+    interface Sender {
+        /** Whether the person switched sending on for this account. */
+        boolean allowed();
+
+        /** Asks whether the thread is an encrypted chat with exactly one other person. {@code done} runs on the main thread. */
+        void checkThread(String threadId, Consumer<Boolean> done);
+
+        /** Hands one text to the session once. 0 means it was refused and nothing was queued. */
+        long send(String threadId, String text);
+
+        /** The newest known state of one request, or null while the session has not reported it yet. */
+        Outcome outcome(long request);
+
+        /** Whether the session can still report. False after it stopped or was signed out. */
+        boolean live();
+    }
+
+    /** One request's state as the session reports it: no message text, only a state and reasons. */
+    static final class Outcome {
+        final String state, reason;
+        final long code;
+
+        Outcome(String state, String reason, long code) {
+            this.state = state == null ? "" : state;
+            this.reason = reason;
+            this.code = code;
+        }
+    }
+
+    private final Sender sender;
+    private final Runnable changed;
+    private String threadId, line = "", lineThread, restore, requestThread, pendingText;
+    private boolean checked, unknown;
+    private long request, generation;
+
+    NativeSendFlow(Sender sender, Runnable changed) {
+        this.sender = sender;
+        this.changed = changed == null ? () -> { } : changed;
+    }
+
+    /** Whether the bar is shown: an allowed, checked, encrypted one-to-one conversation is open. */
+    boolean visible() { return threadId != null && checked; }
+
+    /** Whether Send can be pressed. It cannot while any request waits for its result. */
+    boolean canSend() { return visible() && request == 0; }
+
+    /** Whether a request is waiting for the session to say how it ended. */
+    boolean sending() { return request != 0; }
+
+    /** The line under the text box for the open conversation: empty, or the state of its newest send. */
+    String line() { return threadId != null && threadId.equals(lineThread) ? line : ""; }
+
+    /** True while the last outcome shown is "not confirmed", which is never resolved by sending again. */
+    boolean unknown() { return unknown && threadId != null && threadId.equals(lineThread); }
+
+    /** Text to put back in the box after a request that provably never left, once. Null otherwise. */
+    String takeRestore() {
+        String text = restore;
+        restore = null;
+        return text;
+    }
+
+    /** A conversation was opened. The bar appears only for an allowed encrypted chat of two people. */
+    void open(String thread) {
+        generation++;
+        threadId = thread == null || thread.isEmpty() ? null : thread;
+        checked = false;
+        if (threadId == null || sender == null || !sender.allowed()) { threadId = null; fire(); return; }
+        final long mine = generation;
+        final String opened = threadId;
+        sender.checkThread(opened, yes -> {
+            if (mine != generation || !opened.equals(threadId)) return;
+            checked = Boolean.TRUE.equals(yes) && sender.allowed();
+            if (!checked) threadId = null;
+            fire();
+        });
+        fire();
+    }
+
+    /** The conversation was closed. A request still in flight stays tracked. */
+    void close() {
+        generation++;
+        threadId = null;
+        checked = false;
+        fire();
+    }
+
+    /**
+     * One press of Send. True when one request was handed to the session. A blank text or a bar that
+     * cannot send hands nothing over; a refusal hands nothing over either, puts the text back and says so.
+     */
+    boolean submit(String text) {
+        if (!canSend() || sender == null || !sender.allowed()) return false;
+        if (text == null || text.trim().isEmpty()) return false;
+        long id = sender.send(threadId, text);
+        lineThread = threadId;
+        unknown = false;
+        if (id == 0) {
+            restore = text;
+            line = "Not sent. Encrypted chats are not connected, or the message was refused.";
+            fire();
+            return false;
+        }
+        request = id;
+        requestThread = threadId;
+        pendingText = text;
+        restore = null;
+        line = NativeE2eeText.sendState("queued", null, 0);
+        fire();
+        return true;
+    }
+
+    /** Looks for news about the request in flight. Call it whenever the session's status may have changed. */
+    void refresh() {
+        if (request == 0 || sender == null) return;
+        Outcome outcome = sender.outcome(request);
+        if (outcome == null) {
+            // The session is gone without a word about this request: whether it arrived is not known.
+            if (!sender.live()) finish("unconfirmed", "session_ended", 0);
+            return;
+        }
+        if (NativeE2eeText.sendIsFinal(outcome.state)) {
+            if (NativeE2eeText.sendNotSent(outcome.state) && threadId != null && threadId.equals(requestThread)) {
+                // Nothing left this phone, so the text may be sent again by hand.
+                restore = pendingText;
+            }
+            finish(outcome.state, outcome.reason, outcome.code);
+        } else {
+            String next = NativeE2eeText.sendState(outcome.state, outcome.reason, outcome.code);
+            if (!next.equals(line)) { line = next; fire(); }
+        }
+    }
+
+    private void finish(String state, String reason, long code) {
+        line = NativeE2eeText.sendState(state, reason, code);
+        lineThread = requestThread;
+        unknown = "unconfirmed".equals(state);
+        request = 0;
+        requestThread = null;
+        pendingText = null;
+        fire();
+    }
+
+    private void fire() { changed.run(); }
+}

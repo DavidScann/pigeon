@@ -23,6 +23,7 @@ state_database="$inbox_tmp/state.sqlite"
 (cd "$inbox_root" && cargo run --locked --offline --target-dir "$inbox_target" -p messenger-android --features host-jni --example inbox_state_fixture -- "$state_database")
 javac --release 8 -Xlint:-options -encoding UTF-8 -classpath "$inbox_json:$inbox_android" -d "$inbox_classes" \
     "$inbox_source/NativeInbox.java" "$inbox_source/NativeInboxRows.java" "$inbox_source/NativeInboxController.java" \
+    "$inbox_source/NativeSendFlow.java" "$inbox_source/NativeE2eeText.java" \
     "$inbox_source/NativeInboxCompose.java" "$inbox_test/NativeInboxComposeTest.java" \
     "$inbox_source/NativeInboxActivity.java" "$inbox_test/NativeInboxActivityTest.java" \
     "$inbox_source/NativeInboxEditor.java" "$inbox_test/NativeInboxEditorTest.java" \

@@ -38,7 +38,16 @@ final class NativeWebInbox {
     }
 
     static final class Reader implements NativeInboxController.Reader {
+        private final NativeSendFlow.Sender sender;
+
+        Reader() { this(null); }
+
+        /** @param sender how to send into an encrypted one-to-one chat, or null for a purely read-only inbox */
+        Reader(NativeSendFlow.Sender sender) { this.sender = sender; }
+
         @Override public boolean readOnly() { return true; }
+
+        @Override public NativeSendFlow.Sender sender() { return sender; }
 
         @Override public NativeInboxCompose.Store compose(String path, String account, String threadId,
                 Executor mainExecutor) { return null; }

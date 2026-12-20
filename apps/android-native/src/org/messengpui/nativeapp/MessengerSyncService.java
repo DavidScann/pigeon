@@ -150,7 +150,9 @@ public final class MessengerSyncService extends Service {
                     catch (NativeSessionStore.StoreException e) { keyFailed = true; }
                     // The account is a validated decimal ID, so it is safe in a file name.
                     inboxPath = new File(dir, "web-inbox-" + owner + ".sqlite").getAbsolutePath();
-                    started = NativeWebSession.startNative(bytes, inboxPath, false, e2eeKey);
+                    // Sending starts as the person last left the switch for this account, off until they turn it on.
+                    boolean allowSend = NativeSendSetting.allowed(NativeSendSetting.of(preferences()), owner);
+                    started = NativeWebSession.startNative(bytes, inboxPath, allowSend, e2eeKey);
                 } finally {
                     Arrays.fill(bytes, (byte) 0);
                     if (e2eeKey != null) Arrays.fill(e2eeKey, (byte) 0);

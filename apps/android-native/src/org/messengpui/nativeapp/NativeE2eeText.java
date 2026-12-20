@@ -28,6 +28,15 @@ final class NativeE2eeText {
      */
     static String summary(String phase, String error, long saved, long decryptFailures, long unmapped, long other,
             long missingTarget) {
+        return summary(phase, error, saved, decryptFailures, unmapped, other, missingTarget, false, 0);
+    }
+
+    /**
+     * @param sending whether the person switched "Allow sending (beta)" on, so "online" says it is not read-only
+     * @param sent texts from this phone that Messenger confirmed
+     */
+    static String summary(String phase, String error, long saved, long decryptFailures, long unmapped, long other,
+            long missingTarget, boolean sending, long sent) {
         StringBuilder text = new StringBuilder();
         switch (phase == null ? "" : phase) {
             case "not_registered":
@@ -37,8 +46,11 @@ final class NativeE2eeText {
                 break;
             case "registering": text.append("Adding this phone to your Messenger account…"); break;
             case "connecting": text.append("Connecting to encrypted chats…"); break;
-            case "online": text.append("Encrypted chats are connected (read-only). ").append(saved)
-                    .append(saved == 1 ? " message" : " messages").append(" saved on this device."); break;
+            case "online": text.append(sending ? "Encrypted chats are connected (sending is on). "
+                    : "Encrypted chats are connected (read-only). ").append(saved)
+                    .append(saved == 1 ? " message" : " messages").append(" saved on this device.");
+                if (sending && sent > 0) text.append(' ').append(sent).append(" sent from this phone.");
+                break;
             case "failed": text.append("Encrypted chats stopped. ").append(explain(error)); break;
             default: return "Encrypted chats: not running.";
         }
@@ -52,6 +64,52 @@ final class NativeE2eeText {
         if (other > 0) text.append("\n").append(other).append(other == 1
                 ? " message was skipped (unsupported or not accepted)." : " messages were skipped (unsupported or not accepted).");
         return text.toString();
+    }
+
+    /** Whether a send state is the end of that request. Queued and sending are not. */
+    static boolean sendIsFinal(String state) {
+        return "confirmed".equals(state) || "rejected".equals(state) || "unconfirmed".equals(state) || "not_sent".equals(state);
+    }
+
+    /** Whether the state proves that nothing was transmitted, which is the only case where the text may come back. */
+    static boolean sendNotSent(String state) { return "not_sent".equals(state); }
+
+    /**
+     * What to tell the person about one send. Never contains message text.
+     *
+     * @param code Messenger's error number for a refusal, or this app's reason number
+     */
+    static String sendState(String state, String reason, long code) {
+        switch (state == null ? "" : state) {
+            case "queued": case "sending": return "Sending…";
+            case "confirmed": return "Sent";
+            case "rejected": return "Not delivered (Messenger refused it" + (code > 0 ? ", code " + code : "") + ")";
+            case "unconfirmed": return "Not confirmed — check your phone";
+            case "not_sent": return "Not delivered (" + notSentReason(reason) + ")";
+            default: return "Not confirmed — check your phone";
+        }
+    }
+
+    /** Plain words for a reason the session reports for a send that never left this phone. */
+    static String notSentReason(String reason) {
+        switch (reason == null ? "" : reason) {
+            case "not_online": case "not_connected": return "encrypted chats are not connected";
+            case "invalid_recipient": return "the recipient is not valid";
+            case "invalid_text": return "the message is empty or too long";
+            case "device_lookup_failed": case "device_lookup_timed_out": return "Messenger did not list the recipient's devices";
+            case "no_devices": return "the recipient has no devices to send to";
+            case "bundle_unavailable": case "bundle_timed_out": case "bad_bundle": return "the recipient's keys could not be fetched";
+            case "identity_changed": return "a device's security key changed; nothing was sent";
+            case "encrypt_failed": return "the message could not be encrypted";
+            case "storage": return "this phone could not save its encryption state";
+            case "connection_closed": case "transmit_failed": return "the connection closed before it was sent";
+            case "not_encrypted": return "this is not an encrypted chat";
+            case "not_one_to_one": return "only chats with one other person are supported";
+            case "unknown_thread": return "this conversation is not known";
+            case "inbox_unavailable": return "the saved messages could not be opened";
+            case "": return "unknown reason";
+            default: return reason;
+        }
     }
 
     static String explain(String error) {

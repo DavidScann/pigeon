@@ -57,8 +57,13 @@ public final class NativeInboxViewTest {
                 && control.isEnabled() == available, control.getText() + " availability");
     }
 
+    /** Set before building an Inbox to give its reader a way to send; null for a plain read-only source. */
+    private static NativeSendFlow.Sender senderForNext;
+
     private static final class Inbox implements NativeInboxController.Reader, AutoCloseable {
         final LinearLayout composition, options;
+        final NativeSendFlow.Sender sender = senderForNext;
+        LinearLayout rootView;
         NativeInboxActivity.Store activity;
         private final DraftStore store;
         final ArrayDeque<Runnable> worker = new ArrayDeque<>();
@@ -92,6 +97,7 @@ public final class NativeInboxViewTest {
             LinearLayout root = new LinearLayout(context);
             if (saved == null) controller.start();
             else check(controller.restoreState(saved), "restore before attaching the new view");
+            rootView = root;
             view = new NativeInboxView(context, root, controller, 1f, this::exit);
             // Keep knowledge of the view hierarchy here, without adding production test hooks.
             LinearLayout header = (LinearLayout) root.getChildAt(0);
@@ -128,6 +134,8 @@ public final class NativeInboxViewTest {
         @Override public NativeInboxActivity.Store activity(String path, String account, Executor ui) {
             return activity;
         }
+
+        @Override public NativeSendFlow.Sender sender() { return sender; }
 
         TextView reaction(int code) {
             return (TextView) ((LinearLayout) options.getChildAt(1)).getChildAt(code - 1);
@@ -1909,7 +1917,85 @@ public final class NativeInboxViewTest {
         }
     }
 
+    /** A scripted session for the send bar: counts every request and answers only when told to. */
+    private static final class ScriptedSender implements NativeSendFlow.Sender {
+        boolean oneToOne = true;
+        long next = 1;
+        final java.util.List<String> sent = new java.util.ArrayList<>();
+        final java.util.List<Consumer<Boolean>> checks = new java.util.ArrayList<>();
+        final java.util.Map<Long, NativeSendFlow.Outcome> outcomes = new java.util.HashMap<>();
+
+        @Override public boolean allowed() { return true; }
+        @Override public void checkThread(String id, Consumer<Boolean> done) { checks.add(done); }
+        @Override public long send(String thread, String text) { sent.add(thread + "|" + text); return next++; }
+        @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
+        @Override public boolean live() { return true; }
+    }
+
+    private static void sendBarInEncryptedChat() {
+        ScriptedSender session = new ScriptedSender();
+        senderForNext = session;
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            check(h.rootView.getChildCount() == 10, "a send bar sits between the composer and the options");
+            LinearLayout bar = (LinearLayout) h.rootView.getChildAt(8);
+            TextView line = (TextView) bar.getChildAt(0);
+            LinearLayout entry = (LinearLayout) bar.getChildAt(1);
+            EditText input = (EditText) entry.getChildAt(0);
+            TextView send = (TextView) entry.getChildAt(1);
+            check(bar.getVisibility() == View.GONE, "no bar on the thread list");
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            check(session.checks.size() == 0 || bar.getVisibility() == View.GONE, "no bar before history");
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            check(session.checks.size() == 1 && bar.getVisibility() == View.GONE, "the thread is checked before the bar shows");
+            session.checks.remove(0).accept(true);
+            check(bar.getVisibility() == View.VISIBLE && h.banner.getText().toString().equals(NativeSendBar.NOTICE),
+                    "bar shown and the read-only note replaced");
+            check(send.isEnabled() && line.getVisibility() == View.GONE, "ready, nothing to say yet");
+            check(!send.performClick() || session.sent.isEmpty(), "an empty box sends nothing");
+            input.setText("hello");
+            check(send.performClick(), "pressed");
+            check(session.sent.size() == 1 && session.sent.get(0).equals(SECOND.threadId + "|hello"), "one request for that thread");
+            check(input.getText().length() == 0 && !send.isEnabled() && line.getText().toString().equals("Sending…"),
+                    "box emptied, button locked, sending shown");
+            input.setText("typed while waiting");
+            check(!send.performClick() && session.sent.size() == 1, "the locked button does nothing");
+            h.view.refreshSend();
+            check(session.sent.size() == 1 && !send.isEnabled(), "no news, nothing sent");
+            session.outcomes.put(1L, new NativeSendFlow.Outcome("unconfirmed", "timed_out", 0));
+            h.view.refreshSend();
+            check(line.getText().toString().equals("Not confirmed — check your phone") && send.isEnabled(), "unknown outcome shown");
+            for (int i = 0; i < 4; i++) h.view.refreshSend();
+            check(session.sent.size() == 1, "the unconfirmed text is never sent again by the view");
+            // Back out of the chat: the bar goes away.
+            h.view.back();
+            h.drain();
+            check(bar.getVisibility() == View.GONE && h.banner.getText().toString().indexOf("Sending is on") < 0, "left the chat");
+        }
+        // A chat that is not an encrypted pair never shows the bar.
+        ScriptedSender group = new ScriptedSender();
+        group.oneToOne = false;
+        senderForNext = group;
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            LinearLayout bar = (LinearLayout) h.rootView.getChildAt(8);
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            group.checks.remove(0).accept(false);
+            check(bar.getVisibility() == View.GONE && group.sent.isEmpty(), "no bar for a group or plain chat");
+        }
+        // No sender at all: the view is unchanged.
+        try (Inbox h = new Inbox()) {
+            check(h.rootView.getChildCount() == 9, "no bar without a sender");
+        }
+    }
+
     public static void main(String[] args) {
+        sendBarInEncryptedChat();
         findWithDraft(false);
         findWithDraft(true);
         findFailureAndBack();

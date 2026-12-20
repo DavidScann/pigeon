@@ -68,7 +68,7 @@ final class MessengerSyncState {
             JSONObject s = new JSONObject(snapshot);
             JSONObject e = s.optJSONObject("e2ee");
             return s.optLong("threads") + ":" + s.optLong("encrypted_threads") + ":" + s.optLong("messages")
-                    + ":" + (e == null ? 0 : e.optLong("saved"));
+                    + ":" + (e == null ? 0 : e.optLong("saved")) + ":" + (e == null ? 0 : e.optLong("sent"));
         } catch (Exception e) {
             return "";
         }
