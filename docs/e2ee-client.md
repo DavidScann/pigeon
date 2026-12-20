@@ -143,8 +143,19 @@ The web-session thread starts the client on its own thread once the bootstrap pa
 - **Receive.** Text with a thread key is saved through the web connector's checkpoint chain (label
   `e2ee`, one shared write lock). Messages without a thread key count as `unmapped`; edits, revokes,
   reactions, media and unusable text count as `other`; decrypt failures are counted with their kind code.
+  A one-to-one chat's thread key is the other person's account ID, which is not the web thread key, so
+  the message first lands under a key with no thread row. `adopt_orphan_messages` then moves it into
+  the one encrypted thread whose participants are exactly the account and that person, once at connect
+  and after every save (a failure shows as `storage: adopt <code>` and is not fatal). A moved message
+  delivered again is skipped, not a conflict.
+- **Reconnect.** After a close the client reconnects by the server's advice: `Reconnect` and failed
+  network connects retry after 1, 2, 5, 15, 30 s and then every 60 s (a connection online for 60 s
+  starts over); `RefreshCatThenReconnect` forces a token refresh first (`token_refresh` on failure);
+  `RegisterNewDevice` stops with `device_removed` and never registers on its own. Each attempt reloads
+  the device state from the store, where the client saved it. The phase reads `connecting` while
+  waiting, and `reconnects` counts the attempts.
 - **Status.** The status JSON has an `e2ee` object: `phase` (`off`, `not_registered`, `registering`,
-  `connecting`, `online`, `failed`), `registered`, `error`, `saved`, `decrypt_failures`, `unmapped`,
+  `connecting`, `online`, `failed`), `registered`, `error`, `saved`, `decrypt_failures`, `reconnects`, `unmapped`,
   `other` and up to eight `error_details` of at most 200 bytes.
 - **Inbox.** An encrypted thread with saved messages (`ThreadMeta::has_messages`) opens read-only like a
   plain thread and says "End-to-end encrypted".
@@ -152,7 +163,7 @@ The web-session thread starts the client on its own thread once the bootstrap pa
   client and erases the state file; Java then discards the key and clears the web session. The result
   (0 none, 1 removed, 2 not connected, 3 refused, 4 no answer, +16 local erase failed) is shown plainly
   and never blocks the local sign-out.
-- **Not done.** No reconnect after a close (the person reopens the screen), no abandon-attempt UI, and
+- **Not done.** No abandon-attempt UI, and
   a message is saved only after the client has already acknowledged it, so a failed inbox write loses it
   (`storage` error, client closed).
 

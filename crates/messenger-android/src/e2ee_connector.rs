@@ -67,6 +67,8 @@ pub(crate) struct E2eeStatus {
     /// Messages written to the inbox.
     pub(crate) saved: u64,
     pub(crate) decrypt_failures: u64,
+    /// Connection attempts after the first, from closes and failed connects alike.
+    pub(crate) reconnects: u64,
     /// Messages with no thread to put them in.
     pub(crate) unmapped: u64,
     /// Edits, revokes, reactions, media and anything else counted but not stored.
@@ -76,14 +78,14 @@ pub(crate) struct E2eeStatus {
 
 impl E2eeStatus {
     pub(crate) fn new() -> Self {
-        Self { phase: E2eePhase::Off, registered: false, error: None, saved: 0, decrypt_failures: 0, unmapped: 0,
-            other: 0, error_details: Vec::new() }
+        Self { phase: E2eePhase::Off, registered: false, error: None, saved: 0, decrypt_failures: 0, reconnects: 0,
+            unmapped: 0, other: 0, error_details: Vec::new() }
     }
 
     pub(crate) fn to_value(&self) -> serde_json::Value {
         serde_json::json!({
             "phase": self.phase.name(), "registered": self.registered, "error": self.error,
-            "saved": self.saved, "decrypt_failures": self.decrypt_failures, "unmapped": self.unmapped,
+            "saved": self.saved, "decrypt_failures": self.decrypt_failures, "reconnects": self.reconnects, "unmapped": self.unmapped,
             "other": self.other, "error_details": self.error_details,
         })
     }
@@ -450,36 +452,163 @@ fn wait_for_tap(shared: &Shared) -> bool {
     }
 }
 
-fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStore, web: &mut WebSession,
-    http: &ReqwestPost, account: &str, inbox: &std::path::Path) {
-    lock(&shared.status).e2ee.phase = E2eePhase::Connecting;
+/// What to do once a connection has closed.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// Wait out the backoff, then connect again with the same token.
+    Reconnect,
+    /// Wait out the backoff, force a token refresh, then connect again.
+    RefreshThenReconnect,
+    /// Give up with this code. A removed device is never registered again on its own.
+    Stop(&'static str),
+}
+
+pub(crate) fn next_step(action: &Action) -> Next {
+    match action {
+        Action::Reconnect => Next::Reconnect,
+        Action::RefreshCatThenReconnect => Next::RefreshThenReconnect,
+        Action::RegisterNewDevice | Action::StopLoggedOut | Action::Stop => Next::Stop(close_code(action)),
+    }
+}
+
+/// Only a network or handshake failure is worth another try; the rest will not change by waiting.
+pub(crate) fn retry_connect(error: &ClientError) -> bool { matches!(error, ClientError::Transport(_)) }
+
+/// A connection that stayed up this long counts as healthy: the next failure starts the backoff over.
+const HEALTHY: Duration = Duration::from_secs(60);
+
+/// The consecutive-failure count after a connection or connect attempt ended.
+pub(crate) fn failures_after(previous: u32, stayed_up: Duration) -> u32 {
+    if stayed_up >= HEALTHY { 1 } else { previous.saturating_add(1) }
+}
+
+/// How long to wait before the next attempt, given the consecutive failures so far (at least one).
+pub(crate) fn backoff(failures: u32) -> Duration {
+    Duration::from_secs(match failures {
+        0 | 1 => 1,
+        2 => 2,
+        3 => 5,
+        4 => 15,
+        5 => 30,
+        _ => 60,
+    })
+}
+
+/// A current token. `force` refreshes even a valid one. Records the failure and gives `None` when
+/// there is no usable token: a refresh that fails matters only if the token it would replace is gone.
+fn fresh_cat(shared: &Shared, http: &ReqwestPost, web: &mut WebSession, force: bool) -> Option<Zeroizing<String>> {
     let now = unix_now();
-    let expired = web.cat().is_none_or(|cat| cat.is_expired(now));
+    let expired = force || web.cat().is_none_or(|cat| cat.is_expired(now));
     match refresh_cat(http, web, now, expired) {
         Ok(CatRefresh::Refreshed) | Ok(CatRefresh::NotNeeded) => {}
         Err(_) if !expired => {}
-        Err(_) => return fail(shared, "token_refresh"),
+        Err(_) => { fail(shared, "token_refresh"); return None; }
     }
-    let Some(cat) = web.cat().map(|cat| Zeroizing::new(cat.as_str().to_owned())) else { return fail(shared, "no_token") };
-    let config = ClientConfig { poll_interval: POLL, ..ClientConfig::default() };
-    let mut client = match Client::connect_websocket(state, Box::new(store), &cat, config) {
-        Ok(client) => client,
-        Err(error) => {
-            let mut status = lock(&shared.status);
-            status.e2ee.note_detail(match &error {
-                ClientError::Transport(_) => "connect: network or handshake error",
-                ClientError::Storage(_) => "connect: state could not be stored",
-                ClientError::NotRegistered => "connect: device not registered",
-                _ => "connect: refused",
-            });
-            return status.e2ee.fail("connect_failed");
-        }
-    };
-    drop(cat);
-    let mut inbox_store = open_inbox(shared, inbox, account);
-    let mut sequence = 0u64;
+    let cat = web.cat().map(|cat| Zeroizing::new(cat.as_str().to_owned()));
+    if cat.is_none() { fail(shared, "no_token"); }
+    cat
+}
+
+/// Waits `total` in short slices. Returns `false` when the session is stopping. A sign-out asked
+/// for meanwhile is answered as "not connected", as when the phase is not online.
+fn wait_to_reconnect(shared: &Shared, total: Duration) -> bool {
+    let deadline = std::time::Instant::now() + total;
     loop {
-        if stopping(shared) { let _ = client.close(); lock(&shared.status).e2ee.phase = E2eePhase::Off; return; }
+        if stopping(shared) { lock(&shared.status).e2ee.phase = E2eePhase::Off; return false; }
+        let command = lock(&shared.e2ee.commands).pop_front();
+        if let Some(Command::SignOut { reply, .. }) = command { let _ = reply.send(SignOutOutcome::NotConnected); }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() { return true; }
+        std::thread::sleep(left.min(IDLE));
+    }
+}
+
+/// Where the messages go. Kept across reconnects.
+struct Sink {
+    store: Option<InboxStore>,
+    sequence: u64,
+}
+
+/// How one connection ended.
+enum Ended {
+    /// The status already says why, or the session is stopping.
+    Finished,
+    Closed { action: Action, detail: String, online_for: Duration },
+}
+
+/// Connects, and connects again after any close the server's own advice allows, until the session
+/// stops, the device is signed out or removed, or something that waiting will not fix happens.
+/// Device state is reloaded from the store for each attempt: the client consumes the state it is
+/// given and saves it as it goes, so the stored copy is the current one.
+fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStore, web: &mut WebSession,
+    http: &ReqwestPost, account: &str, inbox: &std::path::Path) {
+    let account_id = state.account_id();
+    let mut state = Some(state);
+    let mut sink = Sink { store: open_inbox(shared, inbox, account), sequence: 0 };
+    let (mut failures, mut force_refresh, mut first) = (0u32, false, true);
+    loop {
+        lock(&shared.status).e2ee.phase = E2eePhase::Connecting;
+        if !first { lock(&shared.status).e2ee.reconnects += 1; }
+        first = false;
+        let Some(cat) = fresh_cat(shared, http, web, force_refresh) else { return };
+        force_refresh = false;
+        let device = match state.take() {
+            Some(device) => device,
+            None => match load_state(&store, account_id) {
+                Ok(Some(device)) => device,
+                Ok(None) => return fail(shared, "device_removed"),
+                Err(code) => return fail(shared, code),
+            },
+        };
+        let config = ClientConfig { poll_interval: POLL, ..ClientConfig::default() };
+        let attempt = std::time::Instant::now();
+        match Client::connect_websocket(device, Box::new(store.clone()), &cat, config) {
+            Err(error) => {
+                drop(cat);
+                let detail = match &error {
+                    ClientError::Transport(_) => "connect: network or handshake error",
+                    ClientError::Storage(_) => "connect: state could not be stored",
+                    ClientError::NotRegistered => "connect: device not registered",
+                    _ => "connect: refused",
+                };
+                let mut status = lock(&shared.status);
+                status.e2ee.note_detail(detail);
+                if !retry_connect(&error) { return status.e2ee.fail("connect_failed"); }
+            }
+            Ok(mut client) => {
+                drop(cat);
+                match session(shared, &mut client, &mut sink, inbox, account) {
+                    Ended::Finished => return,
+                    Ended::Closed { action, detail, online_for } => {
+                        let lasted = attempt.elapsed();
+                        let mut status = lock(&shared.status);
+                        status.e2ee.note_detail(&format!("closed after {} s: {detail}", lasted.as_secs()));
+                        match next_step(&action) {
+                            Next::Stop(code) => return status.e2ee.fail(code),
+                            Next::Reconnect => {}
+                            Next::RefreshThenReconnect => force_refresh = true,
+                        }
+                        // Offline from here on, whatever the last phase was.
+                        status.e2ee.phase = E2eePhase::Connecting;
+                        drop(status);
+                        failures = failures_after(failures, online_for);
+                        if !wait_to_reconnect(shared, backoff(failures)) { return; }
+                        continue;
+                    }
+                }
+            }
+        }
+        failures = failures_after(failures, Duration::ZERO);
+        if !wait_to_reconnect(shared, backoff(failures)) { return; }
+    }
+}
+
+/// Pumps one connection until it closes, saving what arrives.
+fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeWebSocket>, sink: &mut Sink,
+    inbox: &std::path::Path, account: &str) -> Ended {
+    let mut online_since: Option<std::time::Instant> = None;
+    loop {
+        if stopping(shared) { let _ = client.close(); lock(&shared.status).e2ee.phase = E2eePhase::Off; return Ended::Finished; }
         let command = lock(&shared.e2ee.commands).pop_front();
         if let Some(Command::SignOut { timeout, reply }) = command {
             // Sends the removal request and waits for the answer. On success the client erases its
@@ -494,7 +623,10 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
             let mut status = lock(&shared.status);
             for event in events {
                 match event {
-                    ClientEvent::Ready => status.e2ee.phase = E2eePhase::Online,
+                    ClientEvent::Ready => {
+                        status.e2ee.phase = E2eePhase::Online;
+                        online_since.get_or_insert_with(std::time::Instant::now);
+                    }
                     ClientEvent::Closed { reason, action, code } => closed = Some((reason, action, code)),
                     other => absorb(&mut status.e2ee, other, now_ms(), &mut messages),
                 }
@@ -503,15 +635,15 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
         // Save before looking at a close: messages that arrived with it are already acknowledged.
         if !messages.is_empty() {
             let saved = dedupe(messages);
-            if inbox_store.is_none() { inbox_store = open_inbox(shared, inbox, account); }
-            let result = match inbox_store.as_mut() {
+            if sink.store.is_none() { sink.store = open_inbox(shared, inbox, account); }
+            let result = match sink.store.as_mut() {
                 Some(store) => {
                     let fresh = without_moved(saved, |id| store.message(id).ok().flatten());
-                    web_connector::persist_labelled(store, account, &[], &fresh, &mut sequence, "e2ee")
+                    web_connector::persist_labelled(store, account, &[], &fresh, &mut sink.sequence, "e2ee")
                 }
                 None => Err(("open", "unavailable")),
             };
-            let adopted = match (&result, inbox_store.as_mut()) {
+            let adopted = match (&result, sink.store.as_mut()) {
                 (Ok(_), Some(store)) => adopt(store, account).err(),
                 _ => None,
             };
@@ -522,21 +654,21 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
                 Err((step, code)) => {
                     status.e2ee.note_detail(&format!("storage: {step} {code}"));
                     let _ = client.close();
-                    return status.e2ee.fail("storage");
+                    return { status.e2ee.fail("storage"); Ended::Finished };
                 }
             }
         }
         if let Some((reason, action, code)) = closed {
             let mut status = lock(&shared.status);
             match reason {
-                ClientClose::SignedOut => { status.e2ee.registered = false; status.e2ee.phase = E2eePhase::Off; return; }
-                ClientClose::Storage => return status.e2ee.fail("state_io"),
+                ClientClose::SignedOut => { status.e2ee.registered = false; status.e2ee.phase = E2eePhase::Off; return Ended::Finished; }
+                ClientClose::Storage => { status.e2ee.fail("state_io"); return Ended::Finished; }
                 _ => {}
             }
-            status.e2ee.note_detail(&format!("closed: {action:?}, {:?} {:?}", code.kind, code.detail));
-            return status.e2ee.fail(close_code(&action));
+            let detail = format!("{action:?}, {:?} {:?}", code.kind, code.detail);
+            return Ended::Closed { action, detail, online_for: online_since.map_or(Duration::ZERO, |at| at.elapsed()) };
         }
-        if client.diagnostics().phase() == ClientPhase::Closed { return; }
+        if client.diagnostics().phase() == ClientPhase::Closed { return Ended::Finished; }
     }
 }
 
@@ -617,7 +749,7 @@ mod tests {
         assert_eq!(json["e2ee"]["phase"], "off");
         assert_eq!(json["e2ee"]["registered"], false);
         assert_eq!(json["e2ee"]["error"], serde_json::Value::Null);
-        for field in ["saved", "decrypt_failures", "unmapped", "other"] { assert_eq!(json["e2ee"][field], 0, "{field}"); }
+        for field in ["saved", "decrypt_failures", "reconnects", "unmapped", "other"] { assert_eq!(json["e2ee"][field], 0, "{field}"); }
         status.e2ee.phase = E2eePhase::NotRegistered;
         status.e2ee.registered = true;
         status.e2ee.saved = 3;
@@ -628,7 +760,7 @@ mod tests {
         assert_eq!(json["e2ee"]["saved"], 3);
         let mut keys: Vec<_> = json["e2ee"].as_object().unwrap().keys().cloned().collect();
         keys.sort();
-        assert_eq!(keys, ["decrypt_failures", "error", "error_details", "other", "phase", "registered", "saved", "unmapped"]);
+        assert_eq!(keys, ["decrypt_failures", "error", "error_details", "other", "phase", "reconnects", "registered", "saved", "unmapped"]);
     }
 
     #[test]
@@ -769,6 +901,48 @@ mod tests {
         assert_eq!(without_moved(vec![clash.clone()], |id| store.message(id).ok().flatten()), vec![clash]);
         assert_eq!(adopt(&mut store, &account), Ok(0));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_close_is_retried_only_when_the_server_advice_allows() {
+        assert_eq!(next_step(&Action::Reconnect), Next::Reconnect);
+        assert_eq!(next_step(&Action::RefreshCatThenReconnect), Next::RefreshThenReconnect);
+        // A removed device is never registered again on its own.
+        assert_eq!(next_step(&Action::RegisterNewDevice), Next::Stop("device_removed"));
+        assert_eq!(next_step(&Action::StopLoggedOut), Next::Stop("logged_out"));
+        assert_eq!(next_step(&Action::Stop), Next::Stop("closed"));
+        assert!(retry_connect(&ClientError::Transport(messenger_protocol::connector::TransportError::Closed { code: None })));
+        for error in [ClientError::NotRegistered, ClientError::NotOnline, ClientError::Closed] { assert!(!retry_connect(&error)); }
+    }
+
+    #[test]
+    fn backoff_grows_then_caps_and_a_healthy_connection_resets_it() {
+        let waits: Vec<u64> = (1..=8).map(|n| backoff(n).as_secs()).collect();
+        assert_eq!(waits, [1, 2, 5, 15, 30, 60, 60, 60]);
+        assert_eq!(backoff(u32::MAX).as_secs(), 60);
+        assert_eq!(backoff(0).as_secs(), 1);
+        let mut failures = 0;
+        for expected in 1..=3 { failures = failures_after(failures, Duration::from_secs(5)); assert_eq!(failures, expected); }
+        assert_eq!(failures_after(3, Duration::from_secs(59)), 4);
+        assert_eq!(failures_after(3, Duration::from_secs(60)), 1);
+        assert_eq!(failures_after(u32::MAX, Duration::ZERO), u32::MAX);
+    }
+
+    #[test]
+    fn waiting_to_reconnect_stops_promptly_and_answers_a_sign_out_as_not_connected() {
+        let shared = Shared::new(false);
+        let (reply, answer) = mpsc::channel();
+        lock(&shared.e2ee.commands).push_back(Command::SignOut { timeout: Duration::from_secs(1), reply });
+        let started = std::time::Instant::now();
+        assert!(wait_to_reconnect(&shared, Duration::from_millis(50)));
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        assert_eq!(answer.try_recv(), Ok(SignOutOutcome::NotConnected));
+        assert_eq!(SignOutOutcome::NotConnected.code(), 2);
+        shared.e2ee.stop.store(true, Ordering::Release);
+        let started = std::time::Instant::now();
+        assert!(!wait_to_reconnect(&shared, Duration::from_secs(60)));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(lock(&shared.status).e2ee.phase, E2eePhase::Off);
     }
 
     /// A thread that answers commands the way the connect loop does, for sign-out tests.
