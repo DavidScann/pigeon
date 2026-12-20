@@ -1,0 +1,291 @@
+package org.messengpui.nativeapp;
+
+import android.app.Notification;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Owns the native web session so it keeps receiving while no screen is open.
+ *
+ * <p>It runs as a foreground service ({@code remoteMessaging} on Android 14 and later) until the person
+ * taps Disconnect on its notification or signs out. A worker thread starts the saved session, mirrors
+ * its content-free status into {@link MessengerSyncState}, reconnects after a transient loss, and posts
+ * a notification for each new message from someone else (see {@link NotificationPlanner}).
+ */
+public final class MessengerSyncService extends Service {
+    static final String ACTION_DISCONNECT = "org.messengpui.nativeapp.DISCONNECT";
+    static final String PREFERENCES = "message_notifications";
+    private static final long TICK_WATCHED_MS = 1_000, TICK_BACKGROUND_MS = 3_000, SAFETY_POLL_MS = 15_000;
+    private static final long RETRY_FIRST_MS = 10_000, RETRY_MAX_MS = 300_000, STOP_GRACE_MS = 3_000;
+    private static final int QUERY_LIMIT = 20;
+    /** Failures that waiting can fix. The others (signed out, checkpoint, changed page) need the person. */
+    private static final List<String> TRANSIENT = Arrays.asList("http", "connect", "gateway", "clock", "not_connected", "unexpected_page");
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private HandlerThread thread;
+    private Handler worker;
+    private boolean begun;
+    private volatile boolean stopped;
+    private volatile long handle;
+
+    // Worker-thread state.
+    private String account, inboxPath, lastText = "", lastSignature = "";
+    private boolean keyUnavailable, everLive, announcedPermanent;
+    private NotificationPlanner planner;
+    private long lastQuery, retryAt, backoff = RETRY_FIRST_MS;
+
+    /** Starts the service, or reaches the one that runs. Call it from a visible activity. */
+    static void start(Context context) {
+        MessengerSyncState.requested();
+        context.startForegroundService(new Intent(context, MessengerSyncService.class));
+    }
+
+    /** Ends the session and the notification. */
+    static void stop(Context context) {
+        context.stopService(new Intent(context, MessengerSyncService.class));
+    }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        MessageNotifier.ensureChannels(this);
+    }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_DISCONNECT.equals(intent.getAction())) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        // Promptly, whatever else happens: the system gives a few seconds after startForegroundService.
+        if (!enterForeground(MessageNotifier.sync(this, "Connecting…"))) {
+            MessengerSyncState.set(MessengerSyncState.IDLE);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (!begun) {
+            begun = true;
+            thread = new HandlerThread("messenger-sync");
+            thread.start();
+            worker = new Handler(thread.getLooper());
+            worker.post(this::boot);
+        }
+        return START_STICKY;
+    }
+
+    private boolean enterForeground(Notification notification) {
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(MessageNotifier.SYNC_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING);
+            } else {
+                // Before Android 14 there is no type to give; the manifest's type is not used there.
+                startForeground(MessageNotifier.SYNC_ID, notification);
+            }
+            return true;
+        } catch (RuntimeException e) {
+            // The system refused a start from the background, or the permission is missing.
+            return false;
+        }
+    }
+
+    @Override public void onDestroy() {
+        stopped = true;
+        if (worker != null) worker.removeCallbacksAndMessages(null);
+        long session = handle;
+        handle = 0;
+        if (session != 0) NativeWebSession.stopNative(session);
+        if (thread != null) thread.quitSafely();
+        // A start that found no session or a broken one keeps saying so; the screen shows it.
+        MessengerSyncState.Snapshot last = MessengerSyncState.get();
+        if (last.phase == MessengerSyncState.Phase.RUNNING || last.phase == MessengerSyncState.Phase.STARTING)
+            MessengerSyncState.set(MessengerSyncState.IDLE);
+        super.onDestroy();
+    }
+
+    // ---- worker thread -------------------------------------------------------------------------
+
+    private void boot() {
+        if (!startSession()) return;
+        tick();
+    }
+
+    /** Opens the saved record and starts the native session. False after it ended the service. */
+    private boolean startSession() {
+        if (stopped) return false;
+        final Context app = getApplicationContext();
+        NativeSessionStore store = NativeSessionStore.forWebSession(app);
+        File dir = getNoBackupFilesDir();
+        long started = 0;
+        String owner = null;
+        boolean missing = false, failed = false, keyFailed = false;
+        try (NativeSessionStore.Candidate candidate = store.readCandidate()) {
+            if (candidate == null) {
+                missing = true;
+            } else {
+                owner = candidate.accountId();
+                byte[] bytes = candidate.takeBytes();
+                byte[] e2eeKey = null;
+                try {
+                    // Its own Keystore namespace. If the key cannot be opened the encrypted client stays off.
+                    try { e2eeKey = NativeE2eeKey.loadOrCreate(NativeSessionStore.forE2eeDeviceKey(app), owner); }
+                    catch (NativeSessionStore.StoreException e) { keyFailed = true; }
+                    // The account is a validated decimal ID, so it is safe in a file name.
+                    inboxPath = new File(dir, "web-inbox-" + owner + ".sqlite").getAbsolutePath();
+                    started = NativeWebSession.startNative(bytes, inboxPath, false, e2eeKey);
+                } finally {
+                    Arrays.fill(bytes, (byte) 0);
+                    if (e2eeKey != null) Arrays.fill(e2eeKey, (byte) 0);
+                }
+                failed = started == 0;
+            }
+        } catch (NativeSessionStore.StoreException e) {
+            failed = true;
+        }
+        if (stopped) {
+            if (started != 0) NativeWebSession.stopNative(started);
+            return false;
+        }
+        if (missing || failed) {
+            MessengerSyncState.set(new MessengerSyncState.Snapshot(
+                    missing ? MessengerSyncState.Phase.NO_SESSION : MessengerSyncState.Phase.BROKEN, 0, owner, null, keyFailed));
+            main.post(this::stopSelf);
+            return false;
+        }
+        account = owner;
+        keyUnavailable = keyFailed;
+        handle = started;
+        if (planner == null) planner = new NotificationPlanner(owner, System.currentTimeMillis(), storedCursor(owner));
+        MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING, started, owner, null, keyFailed));
+        return true;
+    }
+
+    private void tick() {
+        if (stopped || handle == 0) return;
+        String status = NativeWebSession.statusNative(handle);
+        MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING, handle, account, status, keyUnavailable));
+        refreshNotification(status);
+        long now = SystemClock.elapsedRealtime();
+        String signature = MessengerSyncState.signature(status);
+        // New messages move the saved counts; the periodic read also covers anything the counts miss.
+        if (!signature.equals(lastSignature) || now - lastQuery >= SAFETY_POLL_MS) {
+            lastSignature = signature;
+            lastQuery = now;
+            announce();
+        }
+        if (reconnectDue(status, now)) {
+            reconnect();
+            return;
+        }
+        worker.postDelayed(this::tick, MessengerSyncState.watched ? TICK_WATCHED_MS : TICK_BACKGROUND_MS);
+    }
+
+    private void refreshNotification(String status) {
+        String phase = "", error = "";
+        boolean permanent = false;
+        try {
+            JSONObject s = new JSONObject(status);
+            phase = s.optString("phase");
+            error = s.optString("error");
+            permanent = s.optBoolean("permanent");
+        } catch (Exception ignored) { }
+        String text;
+        if (phase.equals("live") || phase.equals("syncing")) { everLive = true; text = "Connected to Messenger"; }
+        else if (needsPerson(phase, error, permanent)) text = "Sign in again to keep receiving messages";
+        else text = everLive ? "Reconnecting…" : "Connecting…";
+        if (!text.equals(lastText)) {
+            lastText = text;
+            MessageNotifier.updateSync(this, text);
+        }
+    }
+
+    private static boolean needsPerson(String phase, String error, boolean permanent) {
+        return phase.equals("disconnected") && permanent || phase.equals("failed") && !TRANSIENT.contains(error);
+    }
+
+    /** True once a transient loss has lasted past its backoff. A permanent one, or a sign-out, never reconnects. */
+    private boolean reconnectDue(String status, long now) {
+        String phase = "", error = "";
+        boolean permanent = false;
+        try {
+            JSONObject s = new JSONObject(status);
+            phase = s.optString("phase");
+            error = s.optString("error");
+            permanent = s.optBoolean("permanent");
+        } catch (Exception ignored) { }
+        boolean lost = phase.equals("disconnected") && !permanent || phase.equals("failed") && TRANSIENT.contains(error);
+        if (phase.equals("live")) { backoff = RETRY_FIRST_MS; retryAt = 0; }
+        if (!lost || MessengerSyncState.signingOut) { if (!lost) retryAt = 0; return false; }
+        if (retryAt == 0) retryAt = now + backoff;
+        return now >= retryAt;
+    }
+
+    /** Ends the lost session and opens a fresh one after the encrypted client has had time to stop. */
+    private void reconnect() {
+        long old = handle;
+        handle = 0;
+        retryAt = 0;
+        backoff = Math.min(backoff * 2, RETRY_MAX_MS);
+        if (old != 0) NativeWebSession.stopNative(old);
+        MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.STARTING, 0, account, null, keyUnavailable));
+        lastSignature = "";
+        worker.postDelayed(() -> { if (!MessengerSyncState.signingOut && startSession()) tick(); }, STOP_GRACE_MS);
+    }
+
+    private void announce() {
+        if (planner == null || inboxPath == null) return;
+        NotificationPlanner.Cursor after = planner.queryCursor();
+        String json = NativeNotify.incomingNative(inboxPath, account, after.timestampMs, after.id, account, QUERY_LIMIT);
+        List<NotificationPlanner.Notice> found = parse(json);
+        if (found == null) return;
+        NotificationPlanner.Plan plan = planner.plan(found);
+        boolean allowed = MessageNotifier.allowed(this);
+        for (NotificationPlanner.Notice notice : plan.notices) {
+            // The person is reading this conversation right now.
+            if (!allowed || notice.threadId.equals(MessengerSyncState.openThread)) continue;
+            MessageNotifier.post(this, notice);
+        }
+        if (plan.persist != null) preferences().edit().putString(cursorKey(account), plan.persist.encode()).apply();
+    }
+
+    static List<NotificationPlanner.Notice> parse(String json) {
+        try {
+            JSONObject reply = new JSONObject(json);
+            if (!reply.optBoolean("ok")) return null;
+            JSONArray rows = reply.getJSONArray("messages");
+            List<NotificationPlanner.Notice> found = new ArrayList<>(rows.length());
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.getJSONObject(i);
+                found.add(new NotificationPlanner.Notice(row.getString("id"), row.getString("thread_id"),
+                        row.getString("sender_id"), row.optString("body"), row.getLong("timestamp_ms"),
+                        row.isNull("title") ? null : row.optString("title"),
+                        row.isNull("sender_name") ? null : row.optString("sender_name")));
+            }
+            return found;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private SharedPreferences preferences() { return getSharedPreferences(PREFERENCES, MODE_PRIVATE); }
+
+    private NotificationPlanner.Cursor storedCursor(String owner) {
+        return NotificationPlanner.Cursor.parse(preferences().getString(cursorKey(owner), null));
+    }
+
+    static String cursorKey(String owner) { return "cursor." + owner; }
+}

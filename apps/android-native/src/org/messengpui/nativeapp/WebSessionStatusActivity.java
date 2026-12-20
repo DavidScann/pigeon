@@ -1,11 +1,18 @@
 package org.messengpui.nativeapp;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -17,35 +24,43 @@ import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
 /**
- * Starts the saved Facebook web session in read-only mode and reports progress.
+ * Shows the saved Facebook web session, which {@link MessengerSyncService} owns and keeps running in
+ * read-only mode, and lets the person act on it.
  *
- * <p>If no session is saved, this opens {@link WebSessionLoginActivity} first. The screen shows
- * only counts and states. Threads and plain-text messages go into a per-account inbox database.
- * Sending stays disabled here.
+ * <p>Opening this screen starts the service if it is not running; leaving it does not stop the
+ * session. The screen reads the service's content-free status from {@link MessengerSyncState}. If no
+ * session is saved, this opens {@link WebSessionLoginActivity} first. The screen shows only counts and
+ * states. Threads and plain-text messages go into a per-account inbox database. Sending stays disabled
+ * here. A tap on a message notification opens this screen on that conversation.
  */
 public final class WebSessionStatusActivity extends Activity {
-    private static final int SIGN_IN_REQUEST = 1;
+    /** Extra naming the conversation a message notification opens. */
+    static final String EXTRA_THREAD = "thread_id";
+    private static final int SIGN_IN_REQUEST = 1, NOTIFICATION_REQUEST = 2;
     private static final long POLL_MS = 1000;
+    /** How long a freshly requested service may take to report in before the screen calls it disconnected. */
+    private static final long START_GRACE_MS = 4_000;
+    private static final String ASKED_NOTIFICATIONS = "asked_post_notifications";
     /** How long sign-out waits for Messenger to answer the request to remove this phone. */
     private static final long E2EE_REMOVAL_MS = 15_000;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private TextView status, detail, openInbox, enableE2ee;
+    private TextView status, detail, openInbox, enableE2ee, connect, notificationSettings;
     private LinearLayout statusRoot;
-    private long handle;
     private String accountId;
-    private boolean signInAttempted, e2eeKeyUnavailable;
-    // The inbox replaces this screen's content but never ends the session this activity owns.
+    private boolean signInAttempted, e2eeKeyUnavailable, signedOut;
+    private long requestedAt;
+    // The inbox replaces this screen's content but never ends the session the service owns.
     private NativeInboxView inboxView;
-    private String inboxPath, lastSignature = "";
+    private NativeInboxController inboxController;
+    private String inboxPath, lastSignature = "", pendingThread, announcedThread;
 
     private final Runnable poll = new Runnable() {
         @Override public void run() {
-            if (handle == 0 || isDestroyed()) return;
-            String snapshot = NativeWebSession.statusNative(handle);
-            render(snapshot);
-            publishIfChanged(snapshot);
+            if (isDestroyed() || signedOut) return;
+            apply(MessengerSyncState.get());
+            trackOpenThread();
             main.postDelayed(this, POLL_MS);
         }
     };
@@ -80,6 +95,13 @@ public final class WebSessionStatusActivity extends Activity {
         enableE2ee = action("Enable encrypted chats", this::enableEncryptedChats);
         enableE2ee.setVisibility(View.GONE);
         actions.addView(enableE2ee);
+        // Shown only when the service has stopped, for example after Disconnect on its notification.
+        connect = action("Connect", this::reconnectService);
+        connect.setVisibility(View.GONE);
+        actions.addView(connect);
+        notificationSettings = action("Notification settings", this::openNotificationSettings);
+        notificationSettings.setVisibility(View.GONE);
+        actions.addView(notificationSettings);
         actions.addView(action("Sign out", this::signOut));
         actions.addView(action("Close", this::finish));
         root.addView(title);
@@ -89,7 +111,17 @@ public final class WebSessionStatusActivity extends Activity {
         statusRoot = root;
         setContentView(root);
         status.setText("Loading the saved session…");
-        loadAndStart();
+        pendingThread = state == null ? getIntent().getStringExtra(EXTRA_THREAD) : null;
+        startService();
+        main.post(poll);
+    }
+
+    /** A tap on a message notification while this screen is already open. */
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String thread = intent.getStringExtra(EXTRA_THREAD);
+        if (thread != null) { pendingThread = thread; apply(MessengerSyncState.get()); }
     }
 
     private TextView action(String label, Runnable click) {
@@ -103,52 +135,87 @@ public final class WebSessionStatusActivity extends Activity {
         return view;
     }
 
-    private void loadAndStart() {
-        final NativeSessionStore store = NativeSessionStore.forWebSession(getApplicationContext());
-        final File dir = getNoBackupFilesDir();
-        worker.execute(() -> {
-            long started = 0;
-            String account = null;
-            boolean missing = false, failed = false, keyFailed = false;
-            try (NativeSessionStore.Candidate candidate = store.readCandidate()) {
-                if (candidate == null) {
-                    missing = true;
+    /** Starts the service, or reaches the one that runs, and asks once for permission to notify. */
+    private void startService() {
+        requestedAt = SystemClock.elapsedRealtime();
+        connect.setVisibility(View.GONE);
+        try {
+            MessengerSyncService.start(getApplicationContext());
+        } catch (RuntimeException e) {
+            MessengerSyncState.set(MessengerSyncState.IDLE);
+            status.setText("The connection service could not start.");
+            return;
+        }
+        askForNotifications();
+    }
+
+    private void reconnectService() {
+        status.setText("Connecting to Messenger…");
+        startService();
+    }
+
+    // Android 13 and later need a runtime permission. Ask the first time only; the service runs either way.
+    private void askForNotifications() {
+        if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
+        SharedPreferences preferences = getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE);
+        if (preferences.getBoolean(ASKED_NOTIFICATIONS, false)) return;
+        preferences.edit().putBoolean(ASKED_NOTIFICATIONS, true).apply();
+        requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATION_REQUEST);
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        // The next poll shows whether notifications are on.
+        if (request == NOTIFICATION_REQUEST && !signedOut) apply(MessengerSyncState.get());
+    }
+
+    private void openNotificationSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        } catch (RuntimeException e) {
+            status.setText("Notification settings could not be opened.");
+        }
+    }
+
+    /** Shows what the service reports. The service does the loading, so this only reads. */
+    private void apply(MessengerSyncState.Snapshot snapshot) {
+        switch (snapshot.phase) {
+            case STARTING:
+                openInbox.setVisibility(View.GONE);
+                enableE2ee.setVisibility(View.GONE);
+                status.setText("Loading the saved session…");
+                break;
+            case IDLE:
+                openInbox.setVisibility(View.GONE);
+                enableE2ee.setVisibility(View.GONE);
+                if (SystemClock.elapsedRealtime() - requestedAt < START_GRACE_MS) {
+                    status.setText("Loading the saved session…");
                 } else {
-                    account = candidate.accountId();
-                    byte[] bytes = candidate.takeBytes();
-                    byte[] e2eeKey = null;
-                    try {
-                        // Its own Keystore namespace. If the key cannot be opened the encrypted client stays off.
-                        try { e2eeKey = NativeE2eeKey.loadOrCreate(NativeSessionStore.forE2eeDeviceKey(getApplicationContext()), account); }
-                        catch (NativeSessionStore.StoreException e) { keyFailed = true; }
-                        // The account is a validated decimal ID, so it is safe in a file name.
-                        String inbox = new File(dir, "web-inbox-" + account + ".sqlite").getAbsolutePath();
-                        started = NativeWebSession.startNative(bytes, inbox, false, e2eeKey);
-                    } finally {
-                        Arrays.fill(bytes, (byte) 0);
-                        if (e2eeKey != null) Arrays.fill(e2eeKey, (byte) 0);
-                    }
-                    failed = started == 0;
+                    status.setText("Disconnected. Messages are not received until you connect again.");
+                    connect.setVisibility(View.VISIBLE);
                 }
-            } catch (NativeSessionStore.StoreException e) {
-                failed = true;
-            }
-            final long result = started;
-            final String owner = account;
-            final boolean none = missing, broken = failed, noKey = keyFailed;
-            main.post(() -> {
-                if (isDestroyed()) { if (result != 0) NativeWebSession.stopNative(result); return; }
-                if (none) { requestSignIn(); return; }
-                if (broken) { status.setText("The saved session could not be read. Sign out, then sign in again."); return; }
-                handle = result;
-                accountId = owner;
-                e2eeKeyUnavailable = noKey;
-                main.post(poll);
-            });
-        });
+                break;
+            case NO_SESSION:
+                requestSignIn();
+                break;
+            case BROKEN:
+                status.setText("The saved session could not be read. Sign out, then sign in again.");
+                break;
+            case RUNNING:
+                accountId = snapshot.account;
+                e2eeKeyUnavailable = snapshot.e2eeKeyUnavailable;
+                connect.setVisibility(View.GONE);
+                if (snapshot.status != null) {
+                    render(snapshot.status);
+                    publishIfChanged(snapshot.status);
+                }
+                openPendingThread();
+                break;
+        }
     }
 
     private void enableEncryptedChats() {
+        long handle = MessengerSyncState.get().handle;
         if (handle == 0) return;
         // Hide at once so a second tap cannot be made; Rust accepts only the first request anyway.
         enableE2ee.setVisibility(View.GONE);
@@ -164,18 +231,22 @@ public final class WebSessionStatusActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request != SIGN_IN_REQUEST) return;
-        if (result == RESULT_OK) { status.setText("Signed in. Starting…"); loadAndStart(); }
+        if (result == RESULT_OK) { status.setText("Signed in. Starting…"); startService(); }
         else if (result == WebSessionLoginActivity.RESULT_STORAGE_FAILED)
             status.setText("The session could not be saved on this device. If another account is saved, sign out first.");
         else finish();
     }
 
     private void signOut() {
-        // Take the session over from the poll loop; the worker below ends it.
+        // Take the session over from the poll loop and keep the service from reconnecting under it.
         main.removeCallbacks(poll);
-        final long session = handle;
-        handle = 0;
+        signedOut = true;
+        MessengerSyncState.signingOut = true;
+        final long session = MessengerSyncState.get().handle;
+        final Context app = getApplicationContext();
         enableE2ee.setVisibility(View.GONE);
+        connect.setVisibility(View.GONE);
+        openInbox.setVisibility(View.GONE);
         status.setText("Signing out…");
         final String account = accountId;
         final File dir = getNoBackupFilesDir();
@@ -189,6 +260,9 @@ public final class WebSessionStatusActivity extends Activity {
                 removal = NativeWebSession.signOutE2eeNative(session, E2EE_REMOVAL_MS);
                 NativeWebSession.stopNative(session);
             }
+            // The session is over: end the service and take its notifications down before the account goes.
+            MessengerSyncService.stop(app);
+            MessageNotifier.cancelAllMessages(app);
             boolean cleared = false;
             String owner = account;
             try {
@@ -199,6 +273,8 @@ public final class WebSessionStatusActivity extends Activity {
                 }
                 // The device state and its key go with the session. The web cookies are cleared last.
                 if (owner != null) {
+                    app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE).edit()
+                            .remove(MessengerSyncService.cursorKey(owner)).apply();
                     if (!NativeE2eeKey.eraseStateFiles(dir, owner)) removal |= 16;
                     try { NativeE2eeKey.discard(keyStore, owner); } catch (NativeSessionStore.StoreException e) { removal |= 16; }
                     store.clear(owner);
@@ -207,6 +283,7 @@ public final class WebSessionStatusActivity extends Activity {
             } catch (NativeSessionStore.StoreException ignored) { }
             final boolean ok = cleared;
             final String removed = NativeE2eeText.removal(removal);
+            MessengerSyncState.signingOut = false;
             main.post(() -> {
                 if (isDestroyed()) return;
                 status.setText(ok ? "Signed out on this device." : "Sign-out could not finish. Try again.");
@@ -217,7 +294,8 @@ public final class WebSessionStatusActivity extends Activity {
 
     /** Show the saved conversations. The session keeps syncing underneath while this is open. */
     private void showInbox() {
-        if (inboxView != null || handle == 0 || accountId == null || isDestroyed()) return;
+        if (inboxView != null || MessengerSyncState.get().phase != MessengerSyncState.Phase.RUNNING || accountId == null
+                || signedOut || isDestroyed()) return;
         float density = getResources().getDisplayMetrics().density;
         inboxPath = new File(getNoBackupFilesDir(), "web-inbox-" + accountId + ".sqlite").getAbsolutePath();
         LinearLayout root = new LinearLayout(this);
@@ -228,14 +306,40 @@ public final class WebSessionStatusActivity extends Activity {
                 inboxPath, accountId, new NativeWebInbox.Reader(), null);
         controller.start();
         setContentView(root);
+        inboxController = controller;
         inboxView = new NativeInboxView(this, root, controller, density, this::closeInbox);
         lastSignature = "";
+    }
+
+    /** Opens the conversation a notification asked for, once the session is up, and clears its notification. */
+    private void openPendingThread() {
+        if (pendingThread == null || signedOut) return;
+        showInbox();
+        if (inboxController == null) return;
+        String thread = pendingThread;
+        pendingThread = null;
+        inboxController.openThread(thread);
+        MessageNotifier.cancelThread(getApplicationContext(), thread);
+    }
+
+    // Reading a conversation clears its notification, and its new messages stop notifying while it is open.
+    private void trackOpenThread() {
+        // Only a resumed screen is being looked at; a paused one leaves every conversation free to notify.
+        if (!MessengerSyncState.watched) return;
+        NativeInboxController.State state = inboxController == null ? null : inboxController.state();
+        String thread = state == null ? null : state.selectedThreadId;
+        MessengerSyncState.openThread = thread;
+        if (thread != null && !thread.equals(announcedThread)) MessageNotifier.cancelThread(getApplicationContext(), thread);
+        announcedThread = thread;
     }
 
     private void closeInbox() {
         if (inboxView == null) return;
         inboxView.dispose();
         inboxView = null;
+        inboxController = null;
+        MessengerSyncState.openThread = null;
+        announcedThread = null;
         if (!isDestroyed()) setContentView(statusRoot);
     }
 
@@ -247,37 +351,33 @@ public final class WebSessionStatusActivity extends Activity {
     // The sync writes without going through Java, so tell the open inbox when its counts moved.
     private void publishIfChanged(String snapshot) {
         if (inboxView == null || inboxPath == null) return;
-        String signature = signature(snapshot);
+        String signature = MessengerSyncState.signature(snapshot);
         if (signature.equals(lastSignature)) return;
         lastSignature = signature;
         NativeInbox.Changes.publish(inboxPath, accountId);
     }
 
-    static String signature(String snapshot) {
-        try {
-            JSONObject s = new JSONObject(snapshot);
-            JSONObject e = s.optJSONObject("e2ee");
-            return s.optLong("threads") + ":" + s.optLong("encrypted_threads") + ":" + s.optLong("messages")
-                    + ":" + (e == null ? 0 : e.optLong("saved"));
-        } catch (Exception e) {
-            return "";
-        }
-    }
-
     @Override protected void onResume() {
         super.onResume();
+        MessengerSyncState.watched = true;
         // A pause can span several syncs. Re-read once when the screen returns.
         if (inboxView != null && inboxPath != null) NativeInbox.Changes.publish(inboxPath, accountId);
+        trackOpenThread();
     }
 
-    private void stopSession() {
-        main.removeCallbacks(poll);
-        if (handle != 0) { NativeWebSession.stopNative(handle); handle = 0; }
+    @Override protected void onPause() {
+        // The service keeps running; it only notifies for a conversation again once this screen is not on it.
+        MessengerSyncState.watched = false;
+        MessengerSyncState.openThread = null;
+        announcedThread = null;
+        super.onPause();
     }
 
     @Override protected void onDestroy() {
-        if (inboxView != null) { inboxView.dispose(); inboxView = null; }
-        stopSession();
+        main.removeCallbacks(poll);
+        if (inboxView != null) { inboxView.dispose(); inboxView = null; inboxController = null; }
+        MessengerSyncState.watched = false;
+        MessengerSyncState.openThread = null;
         worker.shutdown();
         super.onDestroy();
     }
@@ -325,13 +425,13 @@ public final class WebSessionStatusActivity extends Activity {
         }
         org.json.JSONArray e2eeDetails = e2ee == null ? null : e2ee.optJSONArray("error_details");
         if (e2eeDetails != null) for (int i = 0; i < e2eeDetails.length(); i++) text.append("\n• ").append(e2eeDetails.optString(i));
+        boolean notifying = MessageNotifier.allowed(this);
+        if (!notifying) text.append("\nMessage notifications are off. The connection stays on; allow notifications in Android settings to be told about new messages.");
+        notificationSettings.setVisibility(notifying ? View.GONE : View.VISIBLE);
         detail.setText(text);
         enableE2ee.setVisibility(NativeE2eeText.canEnable(e2eePhase) ? View.VISIBLE : View.GONE);
         // Open the inbox only when the session is live. An already open inbox stays open.
         openInbox.setVisibility(phase.equals("live") ? View.VISIBLE : View.GONE);
-        // The encrypted client runs on its own thread, so keep polling while it is still active.
-        if ((phase.equals("failed") || phase.equals("disconnected") || phase.equals("stopped")) && !NativeE2eeText.active(e2eePhase))
-            main.removeCallbacks(poll);
     }
 
     private static String explain(String error) {
