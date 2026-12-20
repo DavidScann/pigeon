@@ -1,0 +1,127 @@
+//! JNI bridge for message notifications: incoming messages after a cursor, as JSON.
+//!
+//! The text and names in the reply are personal data. Java hands them straight to a
+//! notification and keeps none; nothing here logs them.
+
+use messenger_core::sqlite::inbox::{AfterMessage, InboxReader, MAX_INCOMING};
+use serde_json::{Value, json};
+use std::path::Path;
+
+// Only the JNI boundary below calls it outside tests, and that exists on Android and host-jni builds.
+#[cfg_attr(not(any(target_os = "android", feature = "host-jni")), allow(dead_code))]
+/// `{"ok":true,"messages":[...]}` oldest first, or `{"ok":false,"error":"<code>"}`.
+pub(crate) fn incoming_json(
+    reader: &mut InboxReader,
+    path: &Path,
+    account: &str,
+    after_ms: i64,
+    after_id: &str,
+    exclude_sender: &str,
+    limit: i32,
+) -> String {
+    let after = u64::try_from(after_ms).ok();
+    let limit = usize::try_from(limit).ok().filter(|n| (1..=MAX_INCOMING).contains(n));
+    let (Some(timestamp_ms), Some(limit)) = (after, limit) else {
+        return json!({"ok": false, "error": "input_invalid"}).to_string();
+    };
+    match reader.incoming_after(path, account, AfterMessage { timestamp_ms, id: after_id }, exclude_sender, limit) {
+        Ok(rows) => {
+            let messages: Vec<Value> = rows
+                .into_iter()
+                .map(|m| json!({
+                    "id": m.id, "thread_id": m.thread_id, "sender_id": m.sender_id, "body": m.body,
+                    "timestamp_ms": m.timestamp_ms, "title": m.title, "sender_name": m.sender_name,
+                    "encrypted": m.encrypted,
+                }))
+                .collect();
+            json!({"ok": true, "messages": messages}).to_string()
+        }
+        Err(error) => json!({"ok": false, "error": error.code()}).to_string(),
+    }
+}
+
+#[cfg(any(target_os = "android", feature = "host-jni"))]
+mod jni_boundary {
+    use crate::inbox_jni::{READER, identifier, read_path, read_text};
+    use jni::{
+        JNIEnv,
+        objects::{JClass, JString},
+        sys::{jint, jlong, jstring},
+    };
+    use std::{
+        panic::{AssertUnwindSafe, catch_unwind},
+        path::Path,
+        ptr,
+    };
+
+    const FAILED: &str = "{\"ok\":false,\"error\":\"input_invalid\"}";
+
+    /// Messages from anyone but `exclude` after (`after_ms`, `after_id`), newest `limit`, oldest first.
+    /// `after_id` may be null or empty to start at a timestamp.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeNotify_incomingNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        path: JString<'_>,
+        account: JString<'_>,
+        after_ms: jlong,
+        after_id: JString<'_>,
+        exclude: JString<'_>,
+        limit: jint,
+    ) -> jstring {
+        let reply = catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let exclude = identifier(&mut env, &exclude).ok()?;
+            let after_id = if after_id.is_null() { String::new() } else { read_text(&mut env, &after_id, 512).ok()? };
+            Some(READER.with_borrow_mut(|reader| {
+                super::incoming_json(reader, Path::new(&path), &account, after_ms, &after_id, &exclude, limit)
+            }))
+        }));
+        let text = match reply {
+            Ok(Some(text)) => text,
+            _ => FAILED.to_owned(),
+        };
+        if env.exception_check().unwrap_or(true) {
+            return ptr::null_mut();
+        }
+        env.new_string(text).map(|value| value.into_raw()).unwrap_or(ptr::null_mut())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use messenger_core::sqlite::inbox::{InboxBatch, InboxMessage, InboxStore};
+
+    #[test]
+    fn replies_with_json_and_reports_refusals_by_code() {
+        let dir = std::env::temp_dir().join(format!("messenger-android-notify-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let mut store = InboxStore::open(&path, "100").unwrap();
+        let message = |id: &str, sender: &str, at: u64| InboxMessage {
+            id: id.into(), thread_id: "t1".into(), sender_id: sender.into(), body: format!("body {id}"), timestamp_ms: at,
+        };
+        store.apply_batch(&InboxBatch {
+            account: "100".into(), expected_checkpoint: None, next_checkpoint: "c1".into(),
+            messages: vec![message("a", "200", 5), message("b", "100", 6), message("c", "200", 7)],
+        }).unwrap();
+        let mut reader = InboxReader::default();
+        let reply: Value = serde_json::from_str(&incoming_json(&mut reader, &path, "100", 0, "", "100", 10)).unwrap();
+        assert_eq!(reply["ok"], true);
+        let ids: Vec<&str> = reply["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["a", "c"]);
+        assert_eq!(reply["messages"][1]["body"], "body c");
+        assert_eq!(reply["messages"][1]["timestamp_ms"], 7);
+        assert!(reply["messages"][1]["title"].is_null());
+        let after: Value = serde_json::from_str(&incoming_json(&mut reader, &path, "100", 5, "a", "100", 10)).unwrap();
+        assert_eq!(after["messages"].as_array().unwrap().len(), 1);
+        for (after_ms, limit, account) in [(-1, 5, "100"), (0, 0, "100"), (0, 51, "100"), (0, 5, "999")] {
+            let bad: Value = serde_json::from_str(&incoming_json(&mut reader, &path, account, after_ms, "", account, limit)).unwrap();
+            assert_eq!(bad["ok"], false);
+        }
+        let wrong: Value = serde_json::from_str(&incoming_json(&mut reader, &path, "999", 0, "", "999", 5)).unwrap();
+        assert_eq!(wrong["error"], "owner_mismatch");
+    }
+}
