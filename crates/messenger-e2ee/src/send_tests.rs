@@ -695,3 +695,69 @@ fn a_reaction_without_a_target_is_not_sent() {
     assert!(matches!(report.outcome, SendOutcome::NotSent(NotSentReason::InvalidText)), "{:?}", report.outcome);
     assert!(sent_messages(&h).is_empty());
 }
+
+fn synthetic_edit(text: &str) -> messenger_protocol::e2ee_message::Edit {
+    use messenger_protocol::e2ee_message::{Edit, common::{MessageKey, MessageText}};
+    Edit {
+        key: MessageKey { remote_jid: Some(format!("{PEER}@msgr")), from_me: Some(true),
+            id: Some("synthetic.target".into()), participant: None },
+        new_text: MessageText::plain(text),
+        timestamp_ms: Some(1_700_000_000_000),
+    }
+}
+
+fn synthetic_revoke() -> messenger_protocol::e2ee_message::Revoke {
+    use messenger_protocol::e2ee_message::{Revoke, common::MessageKey};
+    Revoke {
+        key: MessageKey { remote_jid: Some(format!("{PEER}@msgr")), from_me: Some(true),
+            id: Some("synthetic.target".into()), participant: None },
+    }
+}
+
+#[test]
+fn an_edit_is_sent_once_typed_and_opened_by_the_peer_and_own_other_device() {
+    use messenger_protocol::e2ee_message::Content;
+    let mut h = online_with(server_with(&[2], &[3]));
+    let edit = synthetic_edit("corrected");
+    assert!(matches!(h.client.send_edit(PEER, &edit, WAIT).outcome, SendOutcome::Confirmed(_)));
+    let sent = sent_messages(&h);
+    assert_eq!(sent.len(), 1, "one stanza, never repeated");
+    assert_eq!(sent[0].attr_string("type").as_deref(), Some("edit"));
+    let copies = open_all(&h, &sent[0]);
+    assert_eq!(copies.len(), 2);
+    for copy in copies { assert_eq!(copy.decoded.content, Content::Edit(edit.clone())); }
+}
+
+#[test]
+fn an_unsend_is_sent_once_typed_and_opened_by_the_peer_and_own_other_device() {
+    use messenger_protocol::e2ee_message::Content;
+    let mut h = online_with(server_with(&[2], &[3]));
+    let revoke = synthetic_revoke();
+    assert!(matches!(h.client.send_unsend(PEER, &revoke, WAIT).outcome, SendOutcome::Confirmed(_)));
+    let sent = sent_messages(&h);
+    assert_eq!(sent.len(), 1, "one stanza, never repeated");
+    assert_eq!(sent[0].attr_string("type").as_deref(), Some("revoke"));
+    let copies = open_all(&h, &sent[0]);
+    assert_eq!(copies.len(), 2);
+    for copy in copies { assert_eq!(copy.decoded.content, Content::Revoke(revoke.clone())); }
+}
+
+#[test]
+fn an_edit_without_a_target_is_not_sent() {
+    let mut h = online_with(server_with(&[2], &[]));
+    let mut edit = synthetic_edit("x");
+    edit.key.id = None;
+    let report = h.client.send_edit(PEER, &edit, WAIT);
+    assert!(matches!(report.outcome, SendOutcome::NotSent(NotSentReason::InvalidText)), "{:?}", report.outcome);
+    assert!(sent_messages(&h).is_empty());
+}
+
+#[test]
+fn an_unsend_without_a_target_is_not_sent() {
+    let mut h = online_with(server_with(&[2], &[]));
+    let mut revoke = synthetic_revoke();
+    revoke.key.id = None;
+    let report = h.client.send_unsend(PEER, &revoke, WAIT);
+    assert!(matches!(report.outcome, SendOutcome::NotSent(NotSentReason::InvalidText)), "{:?}", report.outcome);
+    assert!(sent_messages(&h).is_empty());
+}

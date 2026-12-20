@@ -443,6 +443,21 @@ pub(crate) fn reaction_stanza(
     stanza
 }
 
+/// The stanza for a content type that targets an existing message — an edit or an unsend: the same
+/// shape as a text, with a content-specific `type`. Implementation choice, and a guess: as with the
+/// reaction type, the exact attribute value is not confirmed against a live server; the encrypted
+/// payload (which the receiver decodes) carries the real edit/revoke content either way.
+pub(crate) fn content_type_stanza(
+    id: &str, peer: &Jid, ciphertexts: &[DeviceCiphertext], franking_tag: &[u8;32],
+    request_id: &[u8; REQUEST_ID_LEN], content_type: &str,
+) -> Node {
+    let mut stanza = typed_stanza(id, peer, ciphertexts, franking_tag, request_id, None);
+    for (key, value) in &mut stanza.attrs {
+        if key == "type" { *value = content_type.into(); }
+    }
+    stanza
+}
+
 pub(crate) fn typed_stanza(
     id: &str, peer: &Jid, ciphertexts: &[DeviceCiphertext], franking_tag: &[u8;32],
     request_id: &[u8; REQUEST_ID_LEN], media_type: Option<&str>,

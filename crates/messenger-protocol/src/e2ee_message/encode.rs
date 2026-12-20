@@ -126,11 +126,72 @@ pub fn encode_reaction_application(reaction: &super::Reaction, franking_key: &[u
     encode_content(&content, franking_key)
 }
 
+/// Encode an edit through the same application and franking envelope.
+///
+/// `EditMessage { key = 1 { remoteJID = 1, fromMe = 2, ID = 3, participant = 4 }, message = 2
+/// (MessageText), timestampMS = 3 }` is `Content.editMessage` (19), the member the receive side
+/// decodes. The key must carry the target message id; `new_text` is the replacement text. Mentions
+/// are not carried: an edit replaces the text only.
+pub fn encode_edit_application(edit: &super::Edit, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+    if edit.key.id.as_deref().is_none_or(str::is_empty) {
+        return Err(EncodeError::EmptyTarget);
+    }
+    if edit.new_text.text.is_empty() {
+        return Err(EncodeError::EmptyText);
+    }
+    if edit.new_text.text.len() > MAX_TEXT_BYTES {
+        return Err(EncodeError::TextTooLong { len: edit.new_text.text.len(), max: MAX_TEXT_BYTES });
+    }
+    let mut body = Writer::new();
+    body.message(1, &encode_message_key(&edit.key));
+    let mut text = Writer::new();
+    text.string(1, &edit.new_text.text);
+    body.message(2, &text);
+    if let Some(at) = edit.timestamp_ms { body.uint64(3, at as u64); }
+    let mut content = Writer::new();
+    content.message(19, &body);
+    encode_content(&content, franking_key)
+}
+
+/// Encode an unsend (revoke) through the same application and franking envelope.
+///
+/// `ApplicationData.revoke (1)` → `RevokeMessage { key = 1 }` is the `Payload.applicationData` (2)
+/// branch — a sibling of `Content`, not a member of it — which is why this does not go through
+/// [`encode_content`]. The key must carry the target message id.
+pub fn encode_revoke_application(revoke: &super::Revoke, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+    if revoke.key.id.as_deref().is_none_or(str::is_empty) {
+        return Err(EncodeError::EmptyTarget);
+    }
+    let mut revoke_msg = Writer::new();
+    revoke_msg.message(1, &encode_message_key(&revoke.key));
+    let mut app_data = Writer::new();
+    app_data.message(1, &revoke_msg);
+    let mut payload = Writer::new();
+    payload.message(2, &app_data);
+    encode_payload(&payload, franking_key)
+}
+
+/// `WACommon.MessageKey`, the target reference shared by reactions, edits and revokes.
+fn encode_message_key(key: &super::common::MessageKey) -> Writer {
+    let mut out = Writer::new();
+    if let Some(jid) = &key.remote_jid { out.string(1, jid); }
+    if let Some(from_me) = key.from_me { out.boolean(2, from_me); }
+    if let Some(id) = &key.id { out.string(3, id); }
+    if let Some(participant) = &key.participant { out.string(4, participant); }
+    out
+}
+
 fn encode_content(content: &Writer, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
     let mut payload = Writer::new();
     payload.message(1, content);
+    encode_payload(&payload, franking_key)
+}
+
+/// Wrap a built `Payload` — either its `content` (1) or its `applicationData` (2) branch — in the
+/// `ConsumerApplication` → `SubProtocol` → `MessageApplication` envelope.
+fn encode_payload(payload: &Writer, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
     let mut consumer = Writer::new();
-    consumer.message(1, &payload);
+    consumer.message(1, payload);
 
     // WACommon.SubProtocol { payload = 1, version = 2 }
     let mut consumer_sub = Writer::new();
@@ -346,6 +407,68 @@ mod tests {
             encode_reaction_application(&reaction("x", &"👍".repeat(17)), &key),
             Err(EncodeError::ReactionTooLong { len: 68, max: MAX_REACTION_BYTES })
         );
+    }
+
+    fn edit_target(id: &str, text: &str) -> crate::e2ee_message::Edit {
+        use crate::e2ee_message::common::{MessageKey, MessageText};
+        crate::e2ee_message::Edit {
+            key: MessageKey { remote_jid: Some("4242@msgr".into()), from_me: Some(true), id: Some(id.into()), participant: None },
+            new_text: MessageText::plain(text),
+            timestamp_ms: Some(1_700_000_000_456),
+        }
+    }
+
+    #[test]
+    fn edit_round_trips_through_every_layer() {
+        let mut rng = StdRng::seed_from_u64(13);
+        let key = random_franking_key(&mut rng);
+        let edit = edit_target("synthetic.target", "corrected text");
+        let app = encode_edit_application(&edit, &key).unwrap();
+        let transport = encode_transport(&app, 3, None).unwrap();
+        let msg = decode_message(&transport).unwrap();
+        assert_eq!(msg.content, Content::Edit(edit));
+        assert_eq!(msg.application.franking_key.as_deref(), Some(&key[..]));
+    }
+
+    #[test]
+    fn edit_needs_a_target_and_replacement_text() {
+        let key = [0u8; 32];
+        let mut none = edit_target("x", "y");
+        none.key.id = None;
+        assert_eq!(encode_edit_application(&none, &key), Err(EncodeError::EmptyTarget));
+        assert_eq!(encode_edit_application(&edit_target("x", ""), &key), Err(EncodeError::EmptyText));
+        assert_eq!(
+            encode_edit_application(&edit_target("x", &"y".repeat(MAX_TEXT_BYTES + 1)), &key),
+            Err(EncodeError::TextTooLong { len: MAX_TEXT_BYTES + 1, max: MAX_TEXT_BYTES })
+        );
+    }
+
+    fn revoke_target(id: &str) -> crate::e2ee_message::Revoke {
+        use crate::e2ee_message::common::MessageKey;
+        crate::e2ee_message::Revoke {
+            key: MessageKey { remote_jid: Some("4242@msgr".into()), from_me: Some(true), id: Some(id.into()), participant: None },
+        }
+    }
+
+    #[test]
+    fn revoke_round_trips_through_every_layer() {
+        let mut rng = StdRng::seed_from_u64(17);
+        let key = random_franking_key(&mut rng);
+        let revoke = revoke_target("synthetic.target");
+        let app = encode_revoke_application(&revoke, &key).unwrap();
+        let transport = encode_transport(&app, 3, None).unwrap();
+        let msg = decode_message(&transport).unwrap();
+        assert_eq!(msg.content, Content::Revoke(revoke));
+        assert_eq!(msg.application.franking_key.as_deref(), Some(&key[..]));
+    }
+
+    #[test]
+    fn revoke_needs_a_target() {
+        let key = [0u8; 32];
+        let mut none = revoke_target("x");
+        none.key.id = None;
+        assert_eq!(encode_revoke_application(&none, &key), Err(EncodeError::EmptyTarget));
+        assert_eq!(encode_revoke_application(&revoke_target(""), &key), Err(EncodeError::EmptyTarget));
     }
 
     #[test]
