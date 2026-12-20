@@ -18,6 +18,16 @@ final class NativeE2eeText {
     }
 
     static String summary(String phase, String error, long saved, long decryptFailures, long unmapped, long other) {
+        return summary(phase, error, saved, decryptFailures, unmapped, other, 0);
+    }
+
+    /**
+     * @param other messages that were not saved or applied: an unsupported kind, or an edit or unsend that was not
+     *     accepted
+     * @param missingTarget edits and unsends dropped because the message they change is not saved on this phone
+     */
+    static String summary(String phase, String error, long saved, long decryptFailures, long unmapped, long other,
+            long missingTarget) {
         StringBuilder text = new StringBuilder();
         switch (phase == null ? "" : phase) {
             case "not_registered":
@@ -36,8 +46,11 @@ final class NativeE2eeText {
                 ? " encrypted message could not be decrypted." : " encrypted messages could not be decrypted.");
         if (unmapped > 0) text.append("\n").append(unmapped).append(unmapped == 1
                 ? " encrypted message had no conversation to go in." : " encrypted messages had no conversation to go in.");
+        if (missingTarget > 0) text.append("\n").append(missingTarget).append(missingTarget == 1
+                ? " edit or unsent message referred to a message that is not saved here."
+                : " edits or unsent messages referred to messages that are not saved here.");
         if (other > 0) text.append("\n").append(other).append(other == 1
-                ? " edit, reaction or attachment was not saved." : " edits, reactions or attachments were not saved.");
+                ? " message was skipped (unsupported or not accepted)." : " messages were skipped (unsupported or not accepted).");
         return text.toString();
     }
 

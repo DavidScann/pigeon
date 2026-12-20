@@ -28,7 +28,12 @@ public final class E2eeStatusTextTest {
         check(online.contains("1 message saved"), "singular");
         check(online.contains("2 encrypted messages could not be decrypted"), "decrypt");
         check(online.contains("3 encrypted messages had no conversation"), "unmapped");
-        check(online.contains("4 edits, reactions or attachments were not saved"), "other");
+        check(online.contains("4 messages were skipped (unsupported or not accepted)"), "other");
+        check(!online.contains("not saved here"), "no missing-target line without the counter");
+        String missing = NativeE2eeText.summary("online", null, 0, 0, 0, 1, 2);
+        check(missing.contains("2 edits or unsent messages referred to messages that are not saved here"), "missing target");
+        check(missing.contains("1 message was skipped"), "singular other");
+        check(NativeE2eeText.summary("online", null, 0, 0, 0, 0, 1).contains("1 edit or unsent message referred to a message"), "singular missing");
         check(NativeE2eeText.summary("online", null, 2, 1, 1, 1).contains("2 messages saved"), "plural");
         check(NativeE2eeText.summary("online", null, 0, 1, 1, 1).contains("1 encrypted message could not"), "singular decrypt");
 
