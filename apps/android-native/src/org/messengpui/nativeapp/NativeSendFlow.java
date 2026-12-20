@@ -53,6 +53,12 @@ final class NativeSendFlow {
         /** Hands one reaction (an empty emoji removes it) to the session once. 0 means refused and nothing was queued. */
         default long react(String thread, String messageId, String emoji) { return 0; }
 
+        /** Edits one of the account's own messages once, replacing its text. 0 means refused and nothing was queued. */
+        default long edit(String thread, String messageId, String newText) { return 0; }
+
+        /** Unsends (deletes for everyone) one of the account's own messages once. 0 means refused and nothing was queued. */
+        default long unsend(String thread, String messageId) { return 0; }
+
         /** The newest known state of one request, or null while the session has not reported it yet. */
         Outcome outcome(long request);
 
@@ -165,6 +171,28 @@ final class NativeSendFlow {
     boolean submitReaction(String target, String messageId, String emoji) {
         if (!canReact(target) || messageId == null || messageId.isEmpty() || emoji == null) return false;
         return accepted(sender.react(target, messageId, emoji), null);
+    }
+
+    /** Whether an edit or an unsend can be sent into the open conversation now: the same terms as a reaction. */
+    boolean canModify(String target) {
+        return canSend() && threadId.equals(target) && kind == Kind.ENCRYPTED && sender != null && sender.allowed();
+    }
+
+    /**
+     * One edit, one request, on the same terms as a reaction: nothing in flight, the switch on, the
+     * session takes it or refuses it, and it is never repeated. The new text must be usable; its length
+     * bound is the send bound, checked by the session. Whether the target is really the person's own
+     * message in this thread is checked by the session before anything goes out.
+     */
+    boolean submitEdit(String target, String messageId, String newText) {
+        if (!canModify(target) || messageId == null || messageId.isEmpty() || newText == null || newText.trim().isEmpty()) return false;
+        return accepted(sender.edit(target, messageId, newText), null);
+    }
+
+    /** One unsend, one request, on the same terms as {@link #submitEdit}. Never repeated. */
+    boolean submitUnsend(String target, String messageId) {
+        if (!canModify(target) || messageId == null || messageId.isEmpty()) return false;
+        return accepted(sender.unsend(target, messageId), null);
     }
 
     private boolean accepted(long id, String text) {

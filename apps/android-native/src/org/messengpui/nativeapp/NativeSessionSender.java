@@ -93,6 +93,22 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         return request;
     }
 
+    @Override public long edit(String thread, String messageId, String newText) {
+        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
+        if (!allowed(snapshot)) return 0;
+        long request = NativeWebSession.editNative(snapshot.handle, thread, messageId, newText);
+        if (request != 0) sentOn = snapshot.handle;
+        return request;
+    }
+
+    @Override public long unsend(String thread, String messageId) {
+        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
+        if (!allowed(snapshot)) return 0;
+        long request = NativeWebSession.unsendNative(snapshot.handle, thread, messageId);
+        if (request != 0) sentOn = snapshot.handle;
+        return request;
+    }
+
     @Override public NativeSendFlow.Outcome outcome(long request) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (snapshot.status == null || snapshot.handle != sentOn) return null;

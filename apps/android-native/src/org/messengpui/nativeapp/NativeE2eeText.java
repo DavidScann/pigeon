@@ -108,6 +108,7 @@ final class NativeE2eeText {
             case "not_one_to_one": return "only chats with one other person are supported";
             case "unknown_thread": return "this conversation is not known";
             case "unknown_message": return "that message is not saved in this chat";
+            case "not_your_message": return "that is not your message to change";
             case "inbox_unavailable": return "the saved messages could not be opened";
             case "": return "unknown reason";
             default: return reason;

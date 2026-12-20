@@ -45,6 +45,16 @@ public final class NativeSendFlowTest {
             sent.add(thread + "|react|" + messageId + "|" + emoji);
             return next++;
         }
+        @Override public long edit(String thread, String messageId, String newText) {
+            if (refuse) return 0;
+            sent.add(thread + "|edit|" + messageId + "|" + newText);
+            return next++;
+        }
+        @Override public long unsend(String thread, String messageId) {
+            if (refuse) return 0;
+            sent.add(thread + "|unsend|" + messageId);
+            return next++;
+        }
         @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
         @Override public boolean live() { return live; }
         void answerCheck() { pendingChecks.remove(0).accept(kind); }
@@ -256,7 +266,42 @@ public final class NativeSendFlowTest {
         NativeSendFlow offFlow = ready(switchedOff, redraws);
         switchedOff.allowed = false;
         check(!offFlow.canReact("100") && !offFlow.submitReaction("100", "m1", "x") && switchedOff.sent.isEmpty(), "reactions need the switch on, like text");
+        // Edits and unsends follow the same rules: one request, one at a time, only for an allowed encrypted chat.
+        Fake modifying = new Fake();
+        NativeSendFlow editFlow = ready(modifying, redraws);
+        check(editFlow.canModify("100") && !editFlow.canModify("200"), "an edit targets the open chat only");
+        check(editFlow.submitEdit("100", "m1", "fixed") && modifying.sent.get(0).equals("100|edit|m1|fixed"), "one edit, one request");
+        check(!editFlow.canModify("100") && !editFlow.submitEdit("100", "m2", "x") && modifying.sent.size() == 1,
+                "nothing else goes while a request waits");
+        Fake badEdit = new Fake();
+        NativeSendFlow badEditFlow = ready(badEdit, redraws);
+        check(!badEditFlow.submitEdit("100", "", "x") && !badEditFlow.submitEdit("100", null, "x")
+                && !badEditFlow.submitEdit("100", "m1", "") && !badEditFlow.submitEdit("100", "m1", "   ") && badEdit.sent.isEmpty(),
+                "an edit needs a target and real text");
+        Fake unsending = new Fake();
+        NativeSendFlow unsendFlow = ready(unsending, redraws);
+        check(unsendFlow.submitUnsend("100", "m1") && unsending.sent.get(0).equals("100|unsend|m1"), "one unsend, one request");
+        Fake badUnsend = new Fake();
+        NativeSendFlow badUnsendFlow = ready(badUnsend, redraws);
+        check(!badUnsendFlow.submitUnsend("100", "") && !badUnsendFlow.submitUnsend("100", null) && badUnsend.sent.isEmpty(),
+                "an unsend needs a target");
+        Fake editRefused = new Fake();
+        editRefused.refuse = true;
+        NativeSendFlow editRefusedFlow = ready(editRefused, redraws);
+        check(!editRefusedFlow.submitEdit("100", "m1", "x") && editRefused.sent.isEmpty() && editRefusedFlow.line().startsWith("Not sent")
+                && editRefusedFlow.canSend(), "a refusal sends nothing and can be tried by hand");
+        Fake editPlain = new Fake();
+        editPlain.kind = Kind.PLAIN;
+        NativeSendFlow editPlainFlow = ready(editPlain, redraws);
+        check(!editPlainFlow.canModify("100") && !editPlainFlow.submitEdit("100", "m1", "x") && !editPlainFlow.submitUnsend("100", "m1")
+                && editPlain.sent.isEmpty(), "a plain thread has no edits or unsends");
+        Fake editOff = new Fake();
+        NativeSendFlow editOffFlow = ready(editOff, redraws);
+        editOff.allowed = false;
+        check(!editOffFlow.canModify("100") && !editOffFlow.submitEdit("100", "m1", "x") && !editOffFlow.submitUnsend("100", "m1")
+                && editOff.sent.isEmpty(), "edits and unsends need the switch on, like text");
         check(NativeE2eeText.sendState("not_sent", "unknown_message", 107).contains("not saved"), "unknown message text");
+        check(NativeE2eeText.sendState("not_sent", "not_your_message", 108).contains("not your message"), "not-your-message text");
 
         // Texts for the status screen.
         check(NativeE2eeText.sendState("queued", null, 0).equals("Sending…"), "queued");
