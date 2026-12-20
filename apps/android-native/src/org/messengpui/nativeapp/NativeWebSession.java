@@ -68,6 +68,23 @@ final class NativeWebSession {
      */
     static native long reactNative(long handle, String threadId, String messageId, String emoji);
 
+    /**
+     * Edits one of the account's own messages (`messageId`) in an encrypted one-to-one chat,
+     * replacing its text with `newText`, and returns its request number; 0 means refused, on the same
+     * terms as {@link #sendE2eeTextNative}. The client checks the target is the account's own message
+     * in that thread before anything goes out. Sent at most once and never repeated; the outcome is
+     * in the status JSON under {@code e2ee.sends}.
+     */
+    static native long editNative(long handle, String threadId, String messageId, String newText);
+
+    /**
+     * Unsends (deletes for everyone) one of the account's own messages (`messageId`) in an encrypted
+     * one-to-one chat and returns its request number; 0 means refused, on the same terms as
+     * {@link #editNative}. Sent at most once and never repeated; the outcome is in the status JSON
+     * under {@code e2ee.sends}.
+     */
+    static native long unsendNative(long handle, String threadId, String messageId);
+
     /** Switches sending on or off for the running session. Off refuses new requests; one already queued goes on. */
     static native void setAllowSendNative(long handle, boolean allowed);
 

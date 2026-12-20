@@ -28,7 +28,7 @@ use messenger_e2ee::{
 };
 use messenger_protocol::{
     connector::Transport,
-    e2ee_message::{Content, MediaKind, MediaStub, Reaction, common::MessageKey},
+    e2ee_message::{Content, Edit, MediaKind, MediaStub, Reaction, Revoke, common::{MessageKey, MessageText}},
     web_session::{BootstrapPage, WebHost, WebSessionCookies},
 };
 use rand::rngs::OsRng;
@@ -92,6 +92,8 @@ pub(crate) const UNKNOWN_THREAD: (&str, u32) = ("unknown_thread", 103);
 pub(crate) const INBOX_UNAVAILABLE: (&str, u32) = ("inbox_unavailable", 104);
 pub(crate) const NOT_CONNECTED: (&str, u32) = ("not_connected", 105);
 pub(crate) const UNKNOWN_MESSAGE: (&str, u32) = ("unknown_message", 107);
+/// An edit or unsend whose target message exists but was not written by this account in this thread.
+pub(crate) const NOT_YOUR_MESSAGE: (&str, u32) = ("not_your_message", 108);
 
 impl E2eeSend {
     fn not_sent((reason, code): (&'static str, u32)) -> Self { Self::NotSent { reason, code } }
@@ -272,7 +274,11 @@ pub(crate) enum Command {
 /// One accepted send request.
 pub(crate) struct SendJob { pub(crate) request: u64, pub(crate) thread_id: String, pub(crate) text: String, file: Option<Upload>,
     /// Set for a reaction: the id of the message it reacts to, with the emoji in `text` (empty removes it).
-    reaction_target: Option<String> }
+    reaction_target: Option<String>,
+    /// Set for an edit: the id of the account's own message being replaced, with the new text in `text`.
+    edit_target: Option<String>,
+    /// Set for an unsend: the id of the account's own message to delete for everyone. `text` is unused.
+    unsend_target: Option<String> }
 
 type Download = (media::Connection, MediaKind, Zeroizing<Vec<u8>>);
 
@@ -325,7 +331,7 @@ impl Shared {
         let request = self.next_request.fetch_add(1, Ordering::Relaxed);
         status.e2ee.track_send(request, E2eeSend::Queued);
         drop(status);
-        lock(&self.e2ee.commands).push_back(Command::SendText(SendJob { request, thread_id: thread_id.to_owned(), text: text.to_owned(), file, reaction_target: None }));
+        lock(&self.e2ee.commands).push_back(Command::SendText(SendJob { request, thread_id: thread_id.to_owned(), text: text.to_owned(), file, reaction_target: None, edit_target: None, unsend_target: None }));
         Some(request)
     }
 
@@ -342,7 +348,43 @@ impl Shared {
         status.e2ee.track_send(request, E2eeSend::Queued);
         drop(status);
         lock(&self.e2ee.commands).push_back(Command::SendText(SendJob { request, thread_id: thread_id.to_owned(),
-            text: emoji.to_owned(), file: None, reaction_target: Some(message_id.to_owned()) }));
+            text: emoji.to_owned(), file: None, reaction_target: Some(message_id.to_owned()), edit_target: None, unsend_target: None }));
+        Some(request)
+    }
+
+    /// Accepts one edit of the account's own message (`message_id`) in an encrypted one-to-one
+    /// thread, carrying `new_text`, or refuses it with `None` under exactly the rules of
+    /// [`Shared::queue_e2ee_text`]. The new text obeys the same bounds as a send. Whether the target
+    /// is really the account's own message in that thread is checked on the client thread, before
+    /// anything is sent. Executed at most once, never retried.
+    pub(crate) fn queue_e2ee_edit(&self, thread_id: &str, message_id: &str, new_text: &str) -> Option<u64> {
+        if !self.sending_allowed() || !usable_id(thread_id) || !usable_id(message_id)
+            || new_text.trim().is_empty() || new_text.len() > web_connector::MAX_TEXT_BYTES { return None; }
+        let mut status = lock(&self.status);
+        if status.e2ee.phase != E2eePhase::Online || self.e2ee.finished.load(Ordering::Acquire)
+            || status.e2ee.pending_sends() >= MAX_PENDING_SENDS { return None; }
+        let request = self.next_request.fetch_add(1, Ordering::Relaxed);
+        status.e2ee.track_send(request, E2eeSend::Queued);
+        drop(status);
+        lock(&self.e2ee.commands).push_back(Command::SendText(SendJob { request, thread_id: thread_id.to_owned(),
+            text: new_text.to_owned(), file: None, reaction_target: None, edit_target: Some(message_id.to_owned()), unsend_target: None }));
+        Some(request)
+    }
+
+    /// Accepts one unsend of the account's own message (`message_id`) in an encrypted one-to-one
+    /// thread, or refuses it with `None` under exactly the rules of [`Shared::queue_e2ee_text`].
+    /// Whether the target is really the account's own message in that thread is checked on the
+    /// client thread, before anything is sent. Executed at most once, never retried.
+    pub(crate) fn queue_e2ee_unsend(&self, thread_id: &str, message_id: &str) -> Option<u64> {
+        if !self.sending_allowed() || !usable_id(thread_id) || !usable_id(message_id) { return None; }
+        let mut status = lock(&self.status);
+        if status.e2ee.phase != E2eePhase::Online || self.e2ee.finished.load(Ordering::Acquire)
+            || status.e2ee.pending_sends() >= MAX_PENDING_SENDS { return None; }
+        let request = self.next_request.fetch_add(1, Ordering::Relaxed);
+        status.e2ee.track_send(request, E2eeSend::Queued);
+        drop(status);
+        lock(&self.e2ee.commands).push_back(Command::SendText(SendJob { request, thread_id: thread_id.to_owned(),
+            text: String::new(), file: None, reaction_target: None, edit_target: None, unsend_target: Some(message_id.to_owned()) }));
         Some(request)
     }
 
@@ -505,6 +547,12 @@ pub(crate) trait TextSender {
     fn send_reaction(&mut self, _peer: &str, _reaction: &Reaction, _timeout: Duration) -> SendReport {
         SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
     }
+    fn send_edit(&mut self, _peer: &str, _edit: &Edit, _timeout: Duration) -> SendReport {
+        SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
+    }
+    fn send_unsend(&mut self, _peer: &str, _revoke: &Revoke, _timeout: Duration) -> SendReport {
+        SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
+    }
     /// Content-free lines on why the last send stopped short, when it did.
     fn last_send_detail(&self) -> &[String] { &[] }
 }
@@ -516,6 +564,8 @@ impl<T: Transport> TextSender for Client<T> {
         Some((self.send_media(peer, &media, timeout), media))
     }
     fn send_reaction(&mut self, peer: &str, reaction: &Reaction, timeout: Duration) -> SendReport { Client::send_reaction(self, peer, reaction, timeout) }
+    fn send_edit(&mut self, peer: &str, edit: &Edit, timeout: Duration) -> SendReport { Client::send_edit(self, peer, edit, timeout) }
+    fn send_unsend(&mut self, peer: &str, revoke: &Revoke, timeout: Duration) -> SendReport { Client::send_unsend(self, peer, revoke, timeout) }
     fn last_send_detail(&self) -> &[String] { Client::last_send_detail(self) }
 }
 
@@ -525,7 +575,7 @@ impl<T: Transport> TextSender for Client<T> {
 /// account, keeping the id the message was sent with.
 pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str,
     sequence: &mut u64, job: &SendJob) -> E2eeSend {
-    let SendJob { request, thread_id, text, file, reaction_target } = job;
+    let SendJob { request, thread_id, text, file, reaction_target, edit_target, unsend_target } = job;
     let request = *request;
     let finish = |state: E2eeSend| { lock(&shared.status).e2ee.track_send(request, state.clone()); state };
     lock(&shared.status).e2ee.track_send(request, E2eeSend::Sending);
@@ -538,6 +588,12 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
     };
     if let Some(target) = reaction_target {
         return finish(execute_reaction(sender, store, shared, account, &peer, thread_id, target, text));
+    }
+    if let Some(target) = edit_target {
+        return finish(execute_edit(sender, store, shared, account, &peer, thread_id, target, text));
+    }
+    if let Some(target) = unsend_target {
+        return finish(execute_unsend(sender, store, shared, account, &peer, thread_id, target));
     }
     let (report, media) = if let Some(file) = file {
         if stopping(shared) { return finish(E2eeSend::not_sent(NOT_CONNECTED)); }
@@ -601,6 +657,60 @@ fn execute_reaction(sender: &mut impl TextSender, store: &mut InboxStore, shared
         if persist_changes(store, account, &[change]).is_err() { lock(&shared.status).e2ee.note_detail("storage: sent reaction unavailable"); }
     }
     E2eeSend::from_outcome(&report.outcome)
+}
+
+/// Edits one of the account's own messages. The target must be stored in this thread and written by
+/// this account; anything else is refused before the client is involved. Only a confirmed edit is
+/// recorded as the account's own, so the inbox shows the new text at once.
+fn execute_edit(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str, peer: &str,
+    thread_id: &str, target: &str, new_text: &str) -> E2eeSend {
+    if let Err(reason) = own_message(store, account, thread_id, target) { return E2eeSend::not_sent(reason); }
+    if stopping(shared) { return E2eeSend::not_sent(NOT_CONNECTED); }
+    let edit = Edit { key: MessageKey { remote_jid: None, from_me: Some(true), id: Some(target.to_owned()), participant: None },
+        new_text: MessageText::plain(new_text), timestamp_ms: Some(now_ms() as i64) };
+    let report = sender.send_edit(peer, &edit, SEND_TIMEOUT);
+    if matches!(report.outcome, SendOutcome::NotSent(_)) && !sender.last_send_detail().is_empty() {
+        let mut status = lock(&shared.status);
+        for line in sender.last_send_detail() { status.e2ee.note_detail(line); }
+    }
+    if matches!(report.outcome, SendOutcome::Confirmed(_)) {
+        let change = InboxChange::Edit { message_id: target.to_owned(), sender_id: account.to_owned(), text: new_text.to_owned(), edited_at_ms: now_ms() };
+        if persist_changes(store, account, &[change]).is_err() { lock(&shared.status).e2ee.note_detail("storage: sent edit unavailable"); }
+    }
+    E2eeSend::from_outcome(&report.outcome)
+}
+
+/// Unsends (deletes for everyone) one of the account's own messages. The target must be stored in
+/// this thread and written by this account; anything else is refused before the client is involved.
+/// Only a confirmed unsend is recorded, so the inbox drops the message at once.
+fn execute_unsend(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str, peer: &str,
+    thread_id: &str, target: &str) -> E2eeSend {
+    if let Err(reason) = own_message(store, account, thread_id, target) { return E2eeSend::not_sent(reason); }
+    if stopping(shared) { return E2eeSend::not_sent(NOT_CONNECTED); }
+    let revoke = Revoke { key: MessageKey { remote_jid: None, from_me: Some(true), id: Some(target.to_owned()), participant: None } };
+    let report = sender.send_unsend(peer, &revoke, SEND_TIMEOUT);
+    if matches!(report.outcome, SendOutcome::NotSent(_)) && !sender.last_send_detail().is_empty() {
+        let mut status = lock(&shared.status);
+        for line in sender.last_send_detail() { status.e2ee.note_detail(line); }
+    }
+    if matches!(report.outcome, SendOutcome::Confirmed(_)) {
+        let change = InboxChange::Unsend { message_id: target.to_owned(), sender_id: account.to_owned() };
+        if persist_changes(store, account, &[change]).is_err() { lock(&shared.status).e2ee.note_detail("storage: sent unsend unavailable"); }
+    }
+    E2eeSend::from_outcome(&report.outcome)
+}
+
+/// An edit or unsend target must be a message stored in this thread and sent by this account. A
+/// message that is not stored here is unknown; one stored here but written by someone else is not
+/// yours to change.
+fn own_message(store: &InboxStore, account: &str, thread_id: &str, target: &str) -> Result<(), (&'static str, u32)> {
+    match store.message(target) {
+        Ok(Some(message)) if message.thread_id == thread_id => {
+            if message.sender_id == account { Ok(()) } else { Err(NOT_YOUR_MESSAGE) }
+        }
+        Ok(_) => Err(UNKNOWN_MESSAGE),
+        Err(_) => Err(INBOX_UNAVAILABLE),
+    }
 }
 
 /// What one decrypted message becomes.
@@ -1802,10 +1912,13 @@ mod tests {
     use messenger_e2ee::send::{Confirmation, NotSentReason, UnconfirmedReason};
 
     /// Answers like the client would, and counts how often it was asked.
-    struct Scripted { outcome: SendOutcome, calls: Vec<(String, usize)>, detail: Vec<String>, reactions: Vec<(String, Reaction)> }
+    struct Scripted { outcome: SendOutcome, calls: Vec<(String, usize)>, detail: Vec<String>, reactions: Vec<(String, Reaction)>,
+        edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)> }
 
     impl Scripted {
-        fn new(outcome: SendOutcome) -> Self { Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new() } }
+        fn new(outcome: SendOutcome) -> Self {
+            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), edits: Vec::new(), unsends: Vec::new() }
+        }
     }
 
     impl TextSender for Scripted {
@@ -1816,6 +1929,14 @@ mod tests {
         fn send_reaction(&mut self, peer: &str, reaction: &Reaction, _timeout: Duration) -> SendReport {
             self.reactions.push((peer.to_owned(), reaction.clone()));
             SendReport { message_id: "7000000000000000043".into(), outcome: self.outcome.clone() }
+        }
+        fn send_edit(&mut self, peer: &str, edit: &Edit, _timeout: Duration) -> SendReport {
+            self.edits.push((peer.to_owned(), edit.clone()));
+            SendReport { message_id: "7000000000000000044".into(), outcome: self.outcome.clone() }
+        }
+        fn send_unsend(&mut self, peer: &str, revoke: &Revoke, _timeout: Duration) -> SendReport {
+            self.unsends.push((peer.to_owned(), revoke.clone()));
+            SendReport { message_id: "7000000000000000045".into(), outcome: self.outcome.clone() }
         }
         fn last_send_detail(&self) -> &[String] { &self.detail }
     }
@@ -1867,7 +1988,13 @@ mod tests {
         store
     }
 
-    fn job(request: u64, thread_id: &str, text: &str) -> SendJob { SendJob { request, thread_id: thread_id.into(), text: text.into(), file: None, reaction_target: None } }
+    fn job(request: u64, thread_id: &str, text: &str) -> SendJob { SendJob { request, thread_id: thread_id.into(), text: text.into(), file: None, reaction_target: None, edit_target: None, unsend_target: None } }
+    fn edit_job(request: u64, thread_id: &str, target: &str, text: &str) -> SendJob {
+        SendJob { edit_target: Some(target.into()), ..job(request, thread_id, text) }
+    }
+    fn unsend_job(request: u64, thread_id: &str, target: &str) -> SendJob {
+        SendJob { unsend_target: Some(target.into()), ..job(request, thread_id, "") }
+    }
 
     fn state_of(shared: &Shared, request: u64) -> E2eeSend { lock(&shared.status).e2ee.sends[&request].clone() }
 
@@ -2073,6 +2200,100 @@ mod tests {
         assert!(matches!(execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &reaction_job(10, THREAD, "m-peer", "👍")), E2eeSend::NotSent { .. }));
         assert_eq!(sender.reactions.len(), 1);
         assert!(store.message_detail("m-peer").unwrap().reaction_summary().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_edit_is_queued_only_on_the_terms_of_a_text() {
+        let online = |allow: bool| { let shared = Shared::new(allow); lock(&shared.status).e2ee.phase = E2eePhase::Online; shared };
+        // The switch is off: refused, nothing queued, whatever else is right.
+        let off = online(false);
+        assert_eq!(off.queue_e2ee_edit(THREAD, "m1", "new"), None);
+        assert!(lock(&off.e2ee.commands).is_empty());
+        // Not online, unusable ids, empty or oversized text.
+        assert_eq!(Shared::new(true).queue_e2ee_edit(THREAD, "m1", "new"), None);
+        let shared = online(true);
+        for (thread, message, text) in [("", "m1", "new"), (THREAD, "", "new"), (THREAD, "m\n1", "new"),
+            (THREAD, "m1", "   "), (THREAD, "m1", &"x".repeat(web_connector::MAX_TEXT_BYTES + 1))] {
+            assert_eq!(shared.queue_e2ee_edit(thread, message, text), None, "{thread:?} {message:?}");
+        }
+        // Accepted: one queued command that carries the target and the new text.
+        let request = shared.queue_e2ee_edit(THREAD, "m1", "new").unwrap();
+        assert_eq!(state_of(&shared, request), E2eeSend::Queued);
+        let Some(Command::SendText(queued)) = lock(&shared.e2ee.commands).pop_front() else { panic!("not queued") };
+        assert_eq!((queued.edit_target.as_deref(), queued.text.as_str()), (Some("m1"), "new"));
+        // It counts against the same limit as texts.
+        for _ in 0..MAX_PENDING_SENDS { let _ = shared.queue_e2ee_edit(THREAD, "m1", "new"); }
+        assert_eq!(shared.queue_e2ee_edit(THREAD, "m1", "new"), None);
+    }
+
+    #[test]
+    fn an_unsend_is_queued_only_on_the_terms_of_a_text() {
+        let online = |allow: bool| { let shared = Shared::new(allow); lock(&shared.status).e2ee.phase = E2eePhase::Online; shared };
+        let off = online(false);
+        assert_eq!(off.queue_e2ee_unsend(THREAD, "m1"), None);
+        assert!(lock(&off.e2ee.commands).is_empty());
+        assert_eq!(Shared::new(true).queue_e2ee_unsend(THREAD, "m1"), None);
+        let shared = online(true);
+        for (thread, message) in [("", "m1"), (THREAD, ""), (THREAD, "m\n1")] {
+            assert_eq!(shared.queue_e2ee_unsend(thread, message), None, "{thread:?} {message:?}");
+        }
+        let request = shared.queue_e2ee_unsend(THREAD, "m1").unwrap();
+        assert_eq!(state_of(&shared, request), E2eeSend::Queued);
+        let Some(Command::SendText(queued)) = lock(&shared.e2ee.commands).pop_front() else { panic!("not queued") };
+        assert_eq!(queued.unsend_target.as_deref(), Some("m1"));
+        for _ in 0..MAX_PENDING_SENDS { let _ = shared.queue_e2ee_unsend(THREAD, "m1"); }
+        assert_eq!(shared.queue_e2ee_unsend(THREAD, "m1"), None);
+    }
+
+    #[test]
+    fn a_confirmed_edit_and_unsend_are_sent_once_with_their_key_and_recorded() {
+        let dir = scratch("edit-unsend-confirmed");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        store_message(&mut store, &account, "m-peer", THREAD, PEER, 100);
+        store_message(&mut store, &account, "m-own", THREAD, &account, 200);
+        store_message(&mut store, &account, "m-own2", THREAD, &account, 300);
+        let shared = Shared::new(true);
+        let confirmed = SendOutcome::Confirmed(Confirmation { server_time: Some(1_700_000_050), server_id: None, devices_stale: false });
+        let mut sender = Scripted::new(confirmed);
+        let mut sequence = 0;
+        assert_eq!(execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &edit_job(1, THREAD, "m-own", "corrected")), E2eeSend::Confirmed);
+        assert_eq!(execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &unsend_job(2, THREAD, "m-own2")), E2eeSend::Confirmed);
+        assert_eq!(sender.edits.len(), 1, "one edit call, no repeat");
+        assert_eq!(sender.unsends.len(), 1, "one unsend call, no repeat");
+        assert!(sender.calls.is_empty(), "never sent as text");
+        let (peer, edit) = &sender.edits[0];
+        assert_eq!((peer.as_str(), edit.key.id.as_deref(), edit.key.from_me, edit.new_text.text.as_str()), (PEER, Some("m-own"), Some(true), "corrected"));
+        let (peer, revoke) = &sender.unsends[0];
+        assert_eq!((peer.as_str(), revoke.key.id.as_deref(), revoke.key.from_me), (PEER, Some("m-own2"), Some(true)));
+        // The inbox shows the edit and the unsend.
+        assert!(store.message_detail("m-own").unwrap().edited);
+        assert!(store.message_detail("m-own2").unwrap().unsent);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_edit_or_unsend_of_another_users_message_is_refused_before_the_client() {
+        let dir = scratch("edit-unsend-refused");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        store_message(&mut store, &account, "m-peer", THREAD, PEER, 100);
+        store_message(&mut store, &account, "m-plain", "plain", PEER, 300);
+        let shared = Shared::new(true);
+        let mut sequence = 0;
+        let mut sender = Scripted::new(SendOutcome::Confirmed(Confirmation { server_time: Some(1_700_000_050), server_id: None, devices_stale: false }));
+        // Someone else's message in this thread: not yours to change.
+        assert_eq!(execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &edit_job(1, THREAD, "m-peer", "x")), E2eeSend::not_sent(NOT_YOUR_MESSAGE));
+        assert_eq!(execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &unsend_job(2, THREAD, "m-peer")), E2eeSend::not_sent(NOT_YOUR_MESSAGE));
+        // Unknown here, or stored in another thread.
+        assert_eq!(execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &edit_job(3, THREAD, "nope", "x")), E2eeSend::not_sent(UNKNOWN_MESSAGE));
+        assert_eq!(execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &unsend_job(4, THREAD, "m-plain")), E2eeSend::not_sent(UNKNOWN_MESSAGE));
+        // Not an encrypted one-to-one thread.
+        assert_eq!(execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &edit_job(5, "plain", "m-plain", "x")), E2eeSend::not_sent(NOT_ENCRYPTED));
+        assert_eq!(execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &unsend_job(6, "group", "m-peer")), E2eeSend::not_sent(NOT_ONE_TO_ONE));
+        // None of it reached the client.
+        assert!(sender.edits.is_empty() && sender.unsends.is_empty() && sender.calls.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

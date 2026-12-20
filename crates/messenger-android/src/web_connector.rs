@@ -840,6 +840,41 @@ mod jni_boundary {
         })).unwrap_or(0)
     }
 
+    /// Edits one of the account's own messages (`message_id`) in an encrypted one-to-one thread
+    /// (`thread_id`), replacing its text with `new_text`. Refused on exactly the terms of
+    /// `sendE2eeTextNative`, and the target must be a message this account sent in that thread; the
+    /// client thread checks that before anything goes out. Executed at most once and never retried;
+    /// its outcome is in the status JSON (`e2ee.sends`). Returns a request ID, or 0 when refused.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_editNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_id: JString<'_>, message_id: JString<'_>, new_text: JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let Some(shared) = super::session(handle as u64) else { return 0 };
+            let Ok(thread_id) = env.get_string(&thread_id).map(String::from) else { return 0 };
+            let Ok(message_id) = env.get_string(&message_id).map(String::from) else { return 0 };
+            let Ok(new_text) = env.get_string(&new_text).map(String::from) else { return 0 };
+            shared.queue_e2ee_edit(&thread_id, &message_id, &new_text).map_or(0, |request| request as jlong)
+        })).unwrap_or(0)
+    }
+
+    /// Unsends (deletes for everyone) one of the account's own messages (`message_id`) in an
+    /// encrypted one-to-one thread (`thread_id`). Refused on exactly the terms of `editNative`; the
+    /// client thread checks the target is the account's own before anything goes out. Executed at
+    /// most once and never retried; its outcome is in the status JSON (`e2ee.sends`). Returns a
+    /// request ID, or 0 when refused.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_unsendNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_id: JString<'_>, message_id: JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let Some(shared) = super::session(handle as u64) else { return 0 };
+            let Ok(thread_id) = env.get_string(&thread_id).map(String::from) else { return 0 };
+            let Ok(message_id) = env.get_string(&message_id).map(String::from) else { return 0 };
+            shared.queue_e2ee_unsend(&thread_id, &message_id).map_or(0, |request| request as jlong)
+        })).unwrap_or(0)
+    }
+
     /// Turns sending on or off for the running session, as the person flipped it. Anything already
     /// queued still runs; nothing new is accepted while it is off.
     #[unsafe(no_mangle)]
