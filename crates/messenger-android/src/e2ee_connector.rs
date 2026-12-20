@@ -281,22 +281,6 @@ pub(crate) fn classify_registration(error: &RegistrationError) -> RegistrationOu
     }
 }
 
-fn registration_kind(error: &RegistrationError) -> &'static str {
-    match error {
-        RegistrationError::AlreadyRegistered => "already registered",
-        RegistrationError::PreviousAttemptIncomplete { .. } => "previous attempt incomplete",
-        RegistrationError::AccountMismatch => "account mismatch",
-        RegistrationError::Request(_) => "request not built",
-        RegistrationError::Cat(_) => "token refresh failed",
-        RegistrationError::FetchTransport(_) => "identity fetch network error",
-        RegistrationError::Fetch(_) => "identity fetch unusable",
-        RegistrationError::MarkerNotPersisted(_) => "marker not stored",
-        RegistrationError::Rejected(_) => "server refused",
-        RegistrationError::Uncertain(_) => "outcome unknown",
-        RegistrationError::ResultNotPersisted { .. } => "result not stored",
-    }
-}
-
 fn close_code(action: &Action) -> &'static str {
     match action {
         Action::Reconnect => "connection_lost",
@@ -400,38 +384,26 @@ fn run(start: E2eeStart, shared: &Shared) {
         }
         Initial::Registered => lock(&shared.status).e2ee.registered = true,
         Initial::NotRegistered => {
-            lock(&shared.status).e2ee.phase = E2eePhase::NotRegistered;
-            // Wait for the tap. Stopping the session ends the wait.
+            // Each attempt needs its own tap; a refusal that created nothing goes back to waiting.
             loop {
-                if stopping(shared) { lock(&shared.status).e2ee.phase = E2eePhase::Off; return; }
-                match lock(&shared.e2ee.commands).pop_front() {
-                    Some(Command::Register) => break,
-                    Some(Command::SignOut { reply, .. }) => { let _ = reply.send(SignOutOutcome::NotApplicable); }
-                    None => std::thread::sleep(IDLE),
-                }
-            }
-            let mut writer = store.clone();
-            match register(&mut state, &mut writer, &http, &mut web, &RegistrationOptions::default(), unix_now(), &mut OsRng) {
-                Ok(_) => {}
-                Err(error) => {
-                    let mut status = lock(&shared.status);
-                    status.e2ee.note_detail(&format!("registration: {}", registration_kind(&error)));
-                    match classify_registration(&error) {
-                        RegistrationOutcome::Registered => {}
-                        RegistrationOutcome::Unresolved(code) => return status.e2ee.fail(code),
-                        RegistrationOutcome::NothingCreated(code) => {
-                            status.e2ee.phase = E2eePhase::NotRegistered;
-                            status.e2ee.error = Some(code);
-                            return wait_idle(shared);
+                lock(&shared.status).e2ee.phase = E2eePhase::NotRegistered;
+                if !wait_for_tap(shared) { return; }
+                let mut writer = store.clone();
+                let Err(error) = register(&mut state, &mut writer, &http, &mut web, &RegistrationOptions::default(),
+                    unix_now(), &mut OsRng) else { break };
+                // The status lock is never held past this line: the screen reads it every second.
+                lock(&shared.status).e2ee.note_detail(&format!("registration: {error}"));
+                match classify_registration(&error) {
+                    RegistrationOutcome::Registered => break,
+                    RegistrationOutcome::Unresolved(code) => return fail(shared, code),
+                    RegistrationOutcome::NothingCreated(code) => lock(&shared.status).e2ee.error = Some(code),
+                    RegistrationOutcome::NotStored => {
+                        // The device exists. Storing the same state again is not a second
+                        // registration; anything else could orphan it.
+                        if messenger_e2ee::device::persist(&state, &mut writer).is_err() {
+                            return fail(shared, "registration_not_persisted");
                         }
-                        RegistrationOutcome::NotStored => {
-                            drop(status);
-                            // The device exists. Storing the same state again is not a second
-                            // registration; anything else could orphan it.
-                            if messenger_e2ee::device::persist(&state, &mut writer).is_err() {
-                                return fail(shared, "registration_not_persisted");
-                            }
-                        }
+                        break;
                     }
                 }
             }
@@ -441,15 +413,15 @@ fn run(start: E2eeStart, shared: &Shared) {
     connect_and_run(shared, state, store, &mut web, &http, &account, &inbox);
 }
 
-/// After a refused registration the thread idles so a later tap can try again; the explicit
-/// tap is the only retry. Stopping the session ends the wait.
-fn wait_idle(shared: &Shared) {
+/// Waits for the "Enable encrypted chats" tap. Returns `false` when the session stops first.
+fn wait_for_tap(shared: &Shared) -> bool {
     loop {
-        if stopping(shared) { lock(&shared.status).e2ee.phase = E2eePhase::Off; return; }
-        if let Some(Command::SignOut { reply, .. }) = lock(&shared.e2ee.commands).pop_front() {
-            let _ = reply.send(SignOutOutcome::NotApplicable);
+        if stopping(shared) { lock(&shared.status).e2ee.phase = E2eePhase::Off; return false; }
+        match lock(&shared.e2ee.commands).pop_front() {
+            Some(Command::Register) => return true,
+            Some(Command::SignOut { reply, .. }) => { let _ = reply.send(SignOutOutcome::NotApplicable); }
+            None => std::thread::sleep(IDLE),
         }
-        std::thread::sleep(IDLE);
     }
 }
 
