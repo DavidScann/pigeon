@@ -2,20 +2,15 @@ package org.messengpui.nativeapp;
 
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
+import java.util.regex.Pattern;
 
-/**
- * Read-only source for the Facebook web session's inbox database. Thread rows come from the
- * saved conversation metadata, history and search from the saved plain messages. It has no
- * composition store and no local activity store, so nothing can be written or sent through it.
- */
+/** The signed-in inbox reads local snapshots. Only its separate sender can transmit text. */
 final class NativeWebInbox {
-    static final String ENCRYPTED_NOTICE = "End-to-end encrypted conversations can't be read in this version yet.";
     static final String READ_ONLY_NOTICE = "Read-only · sending is not available here";
+    static final String EMPTY = "No messages saved on this device";
+    private static final Pattern SPACING = Pattern.compile("[\\s\\p{Z}]+");
 
     private NativeWebInbox() {}
-
-    /** An encrypted thread opens like a plain one once messages from the encrypted client are saved. */
-    static boolean readable(NativeInbox.Message thread) { return !thread.encrypted || thread.hasMessages; }
 
     /** The saved name, or the conversation ID when the server sent none. */
     static String title(NativeInbox.Message thread) {
@@ -23,18 +18,15 @@ final class NativeWebInbox {
         return name.isEmpty() ? thread.threadId : name;
     }
 
-    /**
-     * One line under the title. It only describes the thread (encryption, unread count, last
-     * activity). It never stands in for message content.
-     *
-     * @param when a formatted last-activity time, or null when unknown
-     */
-    static String subtitle(NativeInbox.Message thread, String when) {
-        StringBuilder text = new StringBuilder(!thread.encrypted ? "Open to read saved messages"
-                : readable(thread) ? "End-to-end encrypted" : "Encrypted · not readable yet");
-        if (thread.unread > 0) text.append(" · ").append(thread.unread).append(" unread");
-        if (when != null && !when.isEmpty()) text.append(" · ").append(when);
-        return text.toString();
+    /** Only the saved message can supply preview text. Never infer content from metadata. */
+    static String preview(NativeInbox.Message row, boolean mine) {
+        if (!row.hasMessages) return EMPTY;
+        if (row.unsent) return NativeInbox.UNSENT_TEXT;
+        String text = SPACING.matcher(row.display()).replaceAll(" ").trim();
+        if (text.isEmpty()) return "Message";
+        String name = row.senderName == null ? "" : row.senderName.trim();
+        String prefix = mine ? "You: " : name.isEmpty() || name.equals(title(row)) ? "" : name + ": ";
+        return prefix + text + (row.edited ? " · Edited" : "");
     }
 
     static final class Reader implements NativeInboxController.Reader {
@@ -42,7 +34,7 @@ final class NativeWebInbox {
 
         Reader() { this(null); }
 
-        /** @param sender how to send into an encrypted one-to-one chat, or null for a purely read-only inbox */
+        /** @param sender how to send into a supported chat, or null for a purely read-only inbox */
         Reader(NativeSendFlow.Sender sender) { this.sender = sender; }
 
         @Override public boolean readOnly() { return true; }

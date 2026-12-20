@@ -16,12 +16,8 @@ public final class WebInboxTextTest {
         eq("100", NativeWebInbox.title(thread("100", null, false, -1)));
         eq("100", NativeWebInbox.title(thread("100", "   ", false, -1)));
 
-        // Encrypted rows say so and never carry anything resembling content.
-        eq("Encrypted · not readable yet", NativeWebInbox.subtitle(thread("1", null, true, -1), null));
-        eq("Encrypted · not readable yet · 3 unread · Today",
-                NativeWebInbox.subtitle(thread("1", null, true, 3), "Today"));
-        eq("Open to read saved messages", NativeWebInbox.subtitle(thread("2", "A", false, 0), ""));
-        eq("Open to read saved messages · 1 unread", NativeWebInbox.subtitle(thread("2", "A", false, 1), null));
+        eq(NativeWebInbox.EMPTY, NativeWebInbox.preview(thread("1", null, true, -1), false));
+        eq(NativeWebInbox.EMPTY, NativeWebInbox.preview(thread("2", "Team", false, 0), false));
 
         // Thread rows keep their metadata when local state is applied, and a plain message has none.
         NativeInbox.Message kept = thread("3", "Kept", true, 2).with(null, NativeInbox.Activity.EMPTY);
@@ -36,17 +32,18 @@ public final class WebInboxTextTest {
         eq("s", plain.sender());
         eq("200", new NativeInbox.Message("m", "t", "200", "b", 5L, null, null, null, false, -1, "  ").sender());
         eq("Ada Synthetic", named.with(null, NativeInbox.Activity.EMPTY).sender());
-        // An encrypted thread with saved messages is readable, says so, and opens like a plain thread.
-        NativeInbox.Message sealedWithText = new NativeInbox.Message("1", "1", "1", "", 1_000L, null, null, "Sealed", true, 2,
-                null, true);
-        NativeInbox.Message sealedEmpty = thread("1", "Sealed", true, 2);
-        if (!NativeWebInbox.readable(sealedWithText) || NativeWebInbox.readable(sealedEmpty)) throw new AssertionError("readable");
-        if (!NativeWebInbox.readable(thread("2", "Plain", false, 0))) throw new AssertionError("plain readable");
-        eq("End-to-end encrypted", NativeWebInbox.subtitle(new NativeInbox.Message("1", "1", "1", "", 1_000L, null, null,
-                "Sealed", true, -1, null, true), null));
-        eq("End-to-end encrypted · 2 unread · Today", NativeWebInbox.subtitle(sealedWithText, "Today"));
-        eq("Encrypted · not readable yet · 2 unread", NativeWebInbox.subtitle(sealedEmpty, null));
-        if (!sealedWithText.with(null, NativeInbox.Activity.EMPTY).hasMessages) throw new AssertionError("flag lost by with()");
+        NativeInbox.Message sealed = new NativeInbox.Message("1", "1", "8", "Dinner\n   tonight?", 1_000L,
+                null, null, "Team", true, 2, "Ada", true, NativeInbox.KIND_TEXT, true, false, null);
+        eq("Ada: Dinner tonight? · Edited", NativeWebInbox.preview(sealed, false));
+        eq("You: Dinner tonight? · Edited", NativeWebInbox.preview(sealed, true));
+        NativeInbox.Message unsent = new NativeInbox.Message("1", "1", "8", "hidden", 1_000L,
+                null, null, "Team", true, 2, "Ada", true, NativeInbox.KIND_TEXT, true, true, null);
+        eq("Message unsent", NativeWebInbox.preview(unsent, false));
+        NativeInbox.Message photo = new NativeInbox.Message("1", "1", "8", "Day 1", 1_000L,
+                null, null, "Ada", true, 2, "Ada", true, NativeInbox.KIND_IMAGE, false, false, null);
+        eq("📷 Photo Day 1", NativeWebInbox.preview(photo, false));
+        eq("You: 📷 Photo Day 1", NativeWebInbox.preview(photo, true));
+        if (!sealed.with(null, NativeInbox.Activity.EMPTY).hasMessages) throw new AssertionError("flag lost by with()");
         System.out.println("WebInboxTextTest ok");
     }
 }

@@ -28,7 +28,7 @@ final class NativeInboxController implements AutoCloseable {
     enum Screen { THREADS, SEARCH, HISTORY }
 
     interface Reader {
-        /** True when this source offers no composition, reactions or read markers at all. */
+        /** True when this source offers no local composition, reactions or read markers. */
         default boolean readOnly() { return false; }
 
         // A read-only data source need not offer a writable composition store.
@@ -39,7 +39,7 @@ final class NativeInboxController implements AutoCloseable {
             return null;
         }
 
-        /** The way to send into an encrypted one-to-one chat from this source, or null when it cannot send. */
+        /** The way to send into a supported chat from this source, or null when it cannot send. */
         default NativeSendFlow.Sender sender() { return null; }
 
         Future<NativeInbox.Page> readThreads(String path, String account, String cursor, int limit);
@@ -376,6 +376,13 @@ final class NativeInboxController implements AutoCloseable {
     }
 
     boolean readOnly() { return reader.readOnly(); }
+
+    /** Web sender IDs share the signed-in account namespace. Demo IDs are opaque. */
+    boolean fromOwner(NativeInbox.Message row) {
+        synchronized (lock) {
+            return reader.readOnly() && account != null && account.equals(row.senderId);
+        }
+    }
 
     NativeSendFlow.Sender sender() { return reader.sender(); }
 

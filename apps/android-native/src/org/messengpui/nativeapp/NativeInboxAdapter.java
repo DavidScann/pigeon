@@ -16,6 +16,14 @@ import android.widget.TextView;
 import java.text.DateFormat;
 import java.util.Collections;
 import java.util.Date;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.FormatStyle;
+import java.util.Locale;
+import java.util.function.Predicate;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -41,7 +49,12 @@ final class NativeInboxAdapter extends BaseAdapter {
     private Screen screen;
     private String anchor;
     private boolean quoted;
-    private boolean webThreads;
+    private Predicate<NativeInbox.Message> fromOwner;
+    private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT);
+    private static final DateTimeFormatter WEEKDAY = DateTimeFormatter.ofPattern("EEE");
+    private static final DateTimeFormatter MONTH_DAY = DateTimeFormatter.ofPattern("MMM d");
+    private static final DateTimeFormatter SHORT_DATE = DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT);
+    private static final int[] AVATAR_COLORS = {0xff195fa5, 0xff7251a3, 0xff08756a, 0xffa04160, 0xffa44f22};
     private long generation;
 
     NativeInboxAdapter(Context context, float density, Consumer<NativeInbox.Message> open,
@@ -73,7 +86,11 @@ final class NativeInboxAdapter extends BaseAdapter {
     List<Pending> pending() { return pending; }
 
     /** Thread rows are web-session metadata: saved name, encryption state and last activity. */
-    void showWebThreads() { webThreads = true; }
+    void showWebThreads(Predicate<NativeInbox.Message> owns) { fromOwner = owns; }
+
+    private boolean mine(NativeInbox.Message message) {
+        return fromOwner != null && fromOwner.test(message);
+    }
 
     // Keep thread heads and search results newest first. History is read from top
     // to bottom. Reverse only the address calculation, never the immutable pages.
@@ -140,29 +157,14 @@ final class NativeInboxAdapter extends BaseAdapter {
             row.bind(message, previous, message.id.equals(anchor));
             return row.container;
         }
-        Row row = recycled != null && recycled.getTag() instanceof Row
-                ? (Row) recycled.getTag() : new Row();
-        if (webThreads && screen == Screen.THREADS) {
-            String title = NativeWebInbox.title(message);
-            String when = message.timestampMs > 0 ? time.format(new Date(message.timestampMs)) : null;
-            String subtitle = NativeWebInbox.subtitle(message, when);
-            boolean unreadThread = message.unread > 0;
-            row.identity.setText(unreadThread ? "●  " + title : title);
-            row.identity.setTextColor(unreadThread ? Color.rgb(0, 78, 184) : Color.rgb(17, 17, 17));
-            row.body.setTypeface(unreadThread ? row.bold : row.normal);
-            row.body.setText(subtitle);
-            row.body.setTextColor(!NativeWebInbox.readable(message) ? Color.rgb(166, 43, 57) : Color.rgb(71, 74, 79));
-            row.container.setContentDescription((!NativeWebInbox.readable(message) ? "Encrypted conversation " : message.encrypted
-                    ? "End-to-end encrypted conversation " : "Open conversation ")
-                    + title + ". " + subtitle);
-            long bound = generation;
-            row.container.setOnClickListener(view -> {
-                if (bound == generation) open.accept(message);
-            });
-            row.container.setOnLongClickListener(null);
-            row.container.setLongClickable(false);
+        if (fromOwner != null && screen == Screen.THREADS) {
+            WebRow row = recycled != null && recycled.getTag() instanceof WebRow
+                    ? (WebRow) recycled.getTag() : new WebRow();
+            row.bind(message);
             return row.container;
         }
+        Row row = recycled != null && recycled.getTag() instanceof Row
+                ? (Row) recycled.getTag() : new Row();
         boolean result = screen == Screen.SEARCH;
         NativeInbox.Preview local = screen == Screen.THREADS ? message.preview : null;
         boolean showLocal = local != null && (local.draft || local.pendingCount > 0);
@@ -267,21 +269,23 @@ final class NativeInboxAdapter extends BaseAdapter {
                     || !previous.senderId.equals(message.senderId);
             date.setVisibility(stamp ? View.VISIBLE : View.GONE);
             date.setText(stamp ? time.format(new Date(message.timestampMs)) : "");
-            // The explicit owner and an opaque sender are not interchangeable. Only
-            // the separately managed local pending items are known to be outgoing.
-            boolean showName = selected || start && !message.threadId.equals(message.senderId);
+            boolean own = mine(message);
+            boolean showName = selected || !own && start && !message.threadId.equals(message.senderId);
+            String author = own ? "You" : message.sender();
+            container.setGravity(own ? Gravity.END : Gravity.START);
+            identity.setGravity(own ? Gravity.END : Gravity.START);
             identity.setVisibility(showName ? View.VISIBLE : View.GONE);
-            identity.setText(!showName ? "" : selected ? (quoted ? "Original · " : "Match · ") + message.sender()
-                    : message.sender());
+            identity.setText(!showName ? "" : selected ? (quoted ? "Original · " : "Match · ") + author : author);
             identity.setTextColor(selected ? Color.rgb(0, 78, 184) : Color.rgb(86, 89, 94));
             container.setBackgroundColor(selected ? Color.rgb(232, 242, 255) : Color.WHITE);
             container.setPadding(dp(14), dp(start ? 5 : 1), dp(14), dp(2));
-            bubble.setColor(selected ? Color.rgb(201, 226, 255) : Color.rgb(239, 240, 242));
+            boolean blue = own && !message.unsent && !selected;
+            bubble.setColor(blue ? Color.rgb(0, 96, 223) : selected ? Color.rgb(201, 226, 255) : Color.rgb(239, 240, 242));
             String shown = message.display();
             body.setText(shown);
             // An unsent message is a notice, not text: quieter than the rest.
-            body.setTextColor(message.unsent ? Color.rgb(90, 94, 101) : Color.rgb(16, 17, 20));
-            body.setContentDescription(showName ? null : message.sender() + ". " + shown);
+            body.setTextColor(blue ? Color.WHITE : message.unsent ? Color.rgb(90, 94, 101) : Color.rgb(16, 17, 20));
+            body.setContentDescription(showName ? null : author + ". " + shown);
             boolean wasEdited = message.edited && !message.unsent;
             edited.setVisibility(wasEdited ? View.VISIBLE : View.GONE);
             // The store already omits them for an unsent message; do not rely on it here.
@@ -362,6 +366,92 @@ final class NativeInboxAdapter extends BaseAdapter {
     }
 
     private int dp(int value) { return Math.round(value * density); }
+
+    static String chatTime(long timestampMs, LocalDate today, ZoneId zone) {
+        if (timestampMs <= 0) return "";
+        ZonedDateTime at = Instant.ofEpochMilli(timestampMs).atZone(zone);
+        LocalDate day = at.toLocalDate();
+        if (day.equals(today)) return CLOCK.format(at);
+        if (day.isBefore(today) && day.isAfter(today.minusDays(7))) return WEEKDAY.format(day);
+        return (day.getYear() == today.getYear() ? MONTH_DAY : SHORT_DATE).format(day);
+    }
+
+    /** The signed-in inbox has separate recycled rows from the local demo and search results. */
+    private final class WebRow {
+        final LinearLayout container = new LinearLayout(context);
+        final TextView avatar = new TextView(context);
+        final GradientDrawable circle = new GradientDrawable();
+        final TextView identity = new TextView(context);
+        final TextView excerpt = new TextView(context);
+        final TextView stamp = new TextView(context);
+        final TextView unread = new TextView(context);
+        final Typeface bold = Typeface.create("sans-serif", Typeface.BOLD);
+        final Typeface normal = Typeface.create("sans-serif", Typeface.NORMAL);
+        final Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+
+        WebRow() {
+            container.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
+            container.setGravity(Gravity.CENTER_VERTICAL);
+            container.setPadding(dp(16), dp(8), dp(16), dp(8));
+            container.setFocusable(true);
+            circle.setCornerRadius(dp(28));
+            avatar.setBackground(circle);
+            avatar.setGravity(Gravity.CENTER);
+            avatar.setTypeface(medium);
+            avatar.setTextSize(22);
+            avatar.setTextColor(Color.WHITE);
+            container.addView(avatar, new LinearLayout.LayoutParams(dp(56), dp(56)));
+            LinearLayout lines = new LinearLayout(context);
+            lines.setOrientation(LinearLayout.VERTICAL);
+            lines.setPadding(dp(12), 0, dp(4), 0);
+            identity.setTextSize(17);
+            identity.setTextColor(Color.rgb(10, 10, 12));
+            identity.setMaxLines(1);
+            identity.setEllipsize(TextUtils.TruncateAt.END);
+            lines.addView(identity, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout detail = new LinearLayout(context);
+            detail.setGravity(Gravity.CENTER_VERTICAL);
+            excerpt.setTextSize(15);
+            excerpt.setMaxLines(1);
+            excerpt.setEllipsize(TextUtils.TruncateAt.END);
+            detail.addView(excerpt, new LinearLayout.LayoutParams(0, -2, 1));
+            stamp.setTextSize(13);
+            stamp.setTextColor(Color.rgb(92, 94, 100));
+            stamp.setPadding(dp(6), 0, 0, 0);
+            detail.addView(stamp, new LinearLayout.LayoutParams(-2, -2));
+            lines.addView(detail, new LinearLayout.LayoutParams(-1, -2));
+            container.addView(lines, new LinearLayout.LayoutParams(0, -2, 1));
+            GradientDrawable dot = new GradientDrawable();
+            dot.setColor(Color.rgb(0, 100, 224));
+            dot.setCornerRadius(dp(6));
+            unread.setBackground(dot);
+            container.addView(unread, new LinearLayout.LayoutParams(dp(12), dp(12)));
+            container.setTag(this);
+        }
+
+        void bind(NativeInbox.Message row) {
+            String title = NativeWebInbox.title(row);
+            boolean fresh = row.unread > 0;
+            circle.setColor(AVATAR_COLORS[Math.floorMod(row.threadId.hashCode(), AVATAR_COLORS.length)]);
+            avatar.setText(title.substring(0, title.offsetByCodePoints(0, 1)).toUpperCase(Locale.getDefault()));
+            identity.setText(title);
+            identity.setTypeface(fresh ? bold : medium);
+            String preview = NativeWebInbox.preview(row, mine(row));
+            excerpt.setText(preview);
+            excerpt.setTypeface(fresh ? bold : normal);
+            excerpt.setTextColor(fresh ? Color.rgb(12, 12, 14) : Color.rgb(92, 94, 100));
+            ZoneId zone = ZoneId.systemDefault();
+            String when = chatTime(row.timestampMs, LocalDate.now(zone), zone);
+            stamp.setText(when);
+            unread.setVisibility(fresh ? View.VISIBLE : View.GONE);
+            container.setContentDescription(title + (row.encrypted ? ". End-to-end encrypted" : "")
+                    + (fresh ? ". " + row.unread + " unread" : "") + ". " + preview + ". " + when);
+            long bound = generation;
+            container.setOnClickListener(view -> {
+                if (bound == generation) open.accept(row);
+            });
+        }
+    }
 
     private final class Row {
         final Typeface normal = Typeface.create("sans-serif", Typeface.NORMAL);

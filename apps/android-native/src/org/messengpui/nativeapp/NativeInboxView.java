@@ -16,7 +16,6 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
-import android.widget.Toast;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -47,9 +46,9 @@ final class NativeInboxView {
     private final NativeInboxAdapter adapter;
     private final LinearLayout composition;
     private final LinearLayout options;
-    /** Null unless the source can send into encrypted one-to-one chats. */
+    /** Null unless the source supports sending. */
     private final NativeSendBar sendBar;
-    private String baseBanner = "", sendThread;
+    private String baseBanner = "", sendThread, readOnlyLabel = NativeWebInbox.READ_ONLY_NOTICE;
     private NativeInbox.Message choosing;
     private long optionGeneration;
     private String attemptedHead;
@@ -71,7 +70,7 @@ final class NativeInboxView {
         // A completed page can be waiting for its render without changing where Back goes.
         back = action(readOnly ? "‹ Status" : "‹ Chats", () -> { if (sameRoute(controller.state())) back(); });
         header.addView(back, new LinearLayout.LayoutParams(-2, -2));
-        heading = label(readOnly ? "Facebook inbox" : "Local inbox", 21, INK, true);
+        heading = label(readOnly ? "Chats" : "Local inbox", 21, INK, true);
         heading.setMaxLines(2);
         heading.setEllipsize(TextUtils.TruncateAt.END);
         heading.setPadding(0, dp(4), dp(10), dp(4));
@@ -148,10 +147,6 @@ final class NativeInboxView {
         rows.setItemsCanFocus(true);
         adapter = new NativeInboxAdapter(context, density, message -> {
             if (!current() || displayed.screen == Screen.HISTORY) return;
-            if (readOnly && displayed.screen == Screen.THREADS && !NativeWebInbox.readable(message)) {
-                Toast.makeText(context, NativeWebInbox.ENCRYPTED_NOTICE, Toast.LENGTH_SHORT).show();
-                return;
-            }
             hideKeyboard();
             saveViewport();
             if (displayed.screen == Screen.SEARCH) controller.openResult(message);
@@ -159,7 +154,7 @@ final class NativeInboxView {
         }, item -> {
             if (composer != null) composer.confirmRemoval(item);
         }, this::showOptions, this::openReply);
-        if (readOnly) adapter.showWebThreads();
+        if (readOnly) adapter.showWebThreads(controller::fromOwner);
         rows.setAdapter(adapter);
         root.addView(rows, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout footer = new LinearLayout(context);
@@ -265,8 +260,12 @@ final class NativeInboxView {
             editor.setVisibility(history ? View.GONE : View.VISIBLE);
             search.setVisibility(history ? View.GONE : View.VISIBLE);
             heading.setTextSize(history || scoped ? 18 : 21);
+            NativeInbox.Message thread = readOnly && history ? threadRow(state) : null;
+            String chatTitle = thread == null ? state.selectedThreadId : NativeWebInbox.title(thread);
+            readOnlyLabel = thread != null && thread.encrypted ? "End-to-end encrypted · Read-only"
+                    : NativeWebInbox.READ_ONLY_NOTICE;
             heading.setText(scoped ? state.searchThreadId : searching ? "Messages"
-                    : history ? threadTitle(state) : readOnly ? "Facebook inbox" : "Local inbox");
+                    : history ? chatTitle : readOnly ? "Chats" : "Local inbox");
             showAction(messages, state.screen == Screen.THREADS);
             showAction(latest, state.selectedMessageId != null && !state.viewingReply);
             match.setText(state.viewingReply ? "Show original" : "Return to match");
@@ -275,7 +274,7 @@ final class NativeInboxView {
             back.setContentDescription(scoped || state.viewingReply ? "Back to conversation"
                     : state.returnToSearch ? "Back to message results"
                     : history || searching ? "Back to inbox threads" : "Back to local chats");
-            search.setHint(scoped ? "Find in conversation" : searching ? "Search all messages" : "Filter loaded threads");
+            search.setHint(scoped ? "Find in conversation" : searching ? "Search all messages" : readOnly ? "Search chats" : "Filter loaded threads");
             search.setContentDescription(scoped ? "Find received messages in this conversation"
                     : searching ? "Search all local message text"
                     : "Filter inbox threads starting with the first page");
@@ -292,12 +291,13 @@ final class NativeInboxView {
                 updatingSearch = false;
             }
         }
-        String summary = readOnly && pane.newerCount == 0 ? (state.screen == Screen.HISTORY
-                ? NativeWebInbox.READ_ONLY_NOTICE : "Read-only · saved on this device from your Facebook session")
-                : pane.newerCount == 0 ? "Offline · No Messenger connection"
-                : "Offline · " + pane.newerCount + (pane.newerCount == 1 ? " newer message" : " newer messages")
-                + (state.viewingReply ? " loaded below the original" : " loaded below the match");
-        baseBanner = summary;
+        baseBanner = readOnly ? (history ? readOnlyLabel : "Messages saved on this device")
+                : "Offline · No Messenger connection";
+        if (pane.newerCount > 0) {
+            baseBanner = (readOnly ? "" : "Offline · ") + pane.newerCount
+                    + (pane.newerCount == 1 ? " newer message" : " newer messages")
+                    + (state.viewingReply ? " loaded below the original" : " loaded below the match");
+        }
         trackSendBar(state);
         showBanner();
         boolean failed = pane.error != NativeInbox.Error.NONE;
@@ -344,14 +344,11 @@ final class NativeInboxView {
     }
 
     // The name comes from the thread row already loaded for the list, if any.
-    private String threadTitle(State state) {
-        String id = state.selectedThreadId;
-        if (readOnly && id != null) {
-            for (NativeInbox.Message row : state.threads.rows) {
-                if (id.equals(row.threadId)) return NativeWebInbox.title(row);
-            }
+    private static NativeInbox.Message threadRow(State state) {
+        for (NativeInbox.Message row : state.threads.rows) {
+            if (row.threadId.equals(state.selectedThreadId)) return row;
         }
-        return id;
+        return null;
     }
 
     private void restoreHistory(HistoryPosition position) {
@@ -741,7 +738,7 @@ final class NativeInboxView {
         }
     }
 
-    private static String notice(State state, NativeInboxController.Pane pane, boolean invalid) {
+    private String notice(State state, NativeInboxController.Pane pane, boolean invalid) {
         boolean searching = state.screen == Screen.SEARCH;
         if (state.loading) return searching ? "Searching local messages…" : "Loading local messages…";
         if (invalid) return "Try a shorter search or change the text.";
@@ -757,6 +754,7 @@ final class NativeInboxView {
         }
         boolean filtering = state.screen == Screen.THREADS && !state.query.trim().isEmpty();
         if (pane.loaded && pane.rows.isEmpty()) {
+            if (readOnly && state.screen == Screen.HISTORY) return NativeWebInbox.EMPTY + ".";
             if (!filtering) return "No local messages are available.";
             return pane.nextCursor != null ? "No matches yet. Load older pages to keep searching."
                     : "No matching threads.";

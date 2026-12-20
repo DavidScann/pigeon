@@ -137,6 +137,7 @@ public final class NativeInboxViewTest {
         }
 
         @Override public NativeSendFlow.Sender sender() { return sender; }
+        @Override public boolean readOnly() { return sender != null; }
 
         TextView reaction(int code) {
             return (TextView) ((LinearLayout) options.getChildAt(1)).getChildAt(code - 1);
@@ -1993,6 +1994,46 @@ public final class NativeInboxViewTest {
         }
     }
 
+    private static void signedInRows() {
+        ScriptedSender session = new ScriptedSender();
+        senderForNext = session;
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            NativeInbox.Message team = new NativeInbox.Message("team", "team", "local-owner", "Dinner?",
+                    1000, null, null, "Team", true, 3, null, true);
+            NativeInbox.Message empty = new NativeInbox.Message("empty", "empty", "", "", 900,
+                    null, null, "Empty", true, 0, null, false);
+            h.complete(null, null, page(null, team, empty));
+            LinearLayout row = h.row(0, null);
+            check(row.getContentDescription().toString().contains("You: Dinner?")
+                    && row.getContentDescription().toString().contains("3 unread")
+                    && row.getChildAt(2).getVisibility() == View.VISIBLE, "owner preview and unread dot");
+            check(h.row(1, row) == row && row.getContentDescription().toString().contains(NativeWebInbox.EMPTY)
+                    && !row.getContentDescription().toString().contains("Dinner")
+                    && row.getChildAt(2).getVisibility() == View.GONE, "recycled row clears preview and dot");
+            row.performClick();
+            h.complete("empty", null, page(null));
+            h.notice(NativeWebInbox.EMPTY + ".");
+            check("End-to-end encrypted · Read-only".contentEquals(h.banner.getText()), "encryption visible before sending is enabled");
+            session.checks.remove(0).accept(Kind.ENCRYPTED);
+            check(h.banner.getText().toString().equals(NativeSendBar.ENCRYPTED_NOTICE)
+                    && session.sent.isEmpty(), "empty encrypted chat uses the normal permission check");
+            h.view.back();
+            h.drain();
+            h.row(0, null).performClick();
+            NativeInbox.Message mine = new NativeInbox.Message("a", "team", "local-owner", "Hi", 1);
+            NativeInbox.Message peer = new NativeInbox.Message("b", "team", "other", "Hello", 2);
+            h.complete("team", null, page(null, peer, mine));
+            LinearLayout bubble = h.row(0, null);
+            TextView text = (TextView) bubble.getChildAt(2);
+            check(bubble.getGravity() == android.view.Gravity.END && text.getCurrentTextColor() == android.graphics.Color.WHITE
+                    && "You. Hi".contentEquals(text.getContentDescription()), "outgoing message aligned and labelled");
+            check(h.row(1, bubble) == bubble && bubble.getGravity() == android.view.Gravity.START
+                    && text.getCurrentTextColor() != android.graphics.Color.WHITE
+                    && text.getContentDescription() == null, "incoming message resets recycled outgoing style");
+        }
+    }
+
     private static void draftsStayInTheirChat() {
         Context context = new Context();
         LinearLayout parent = new LinearLayout(context);
@@ -2025,6 +2066,7 @@ public final class NativeInboxViewTest {
     }
 
     public static void main(String[] args) {
+        signedInRows();
         draftsStayInTheirChat();
         sendBarInEncryptedChat();
         findWithDraft(false);
