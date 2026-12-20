@@ -20,9 +20,9 @@ pub use graphql::{
     FormFields, GraphqlOperation, GraphqlRequest, common_form_fields, prepare_graphql_request,
 };
 pub use icdc::{
-    ICDC_FETCH_URL, ICDC_REGISTER_URL, IcdcCookies, IcdcFetchResponse, IcdcRegisterResponse,
-    IcdcRegistration, IcdcRequest, IcdcRequestError, IcdcResponseError, parse_icdc_fetch_response,
-    parse_icdc_register_response, prepare_icdc_fetch_request, prepare_icdc_register_request,
+    ICDC_REGISTER_URL, IcdcCookies, IcdcRegisterResponse, IcdcRegistration, IcdcRequest,
+    IcdcRequestError, IcdcResponseError, parse_icdc_register_response,
+    prepare_icdc_register_request,
 };
 pub use page::{
     BootstrapError, BootstrapField, BootstrapPage, CAT_REFRESH_WINDOW_SECS, CryptoAuthToken,

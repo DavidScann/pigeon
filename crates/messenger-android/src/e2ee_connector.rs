@@ -276,8 +276,9 @@ pub(crate) fn classify_registration(error: &RegistrationError) -> RegistrationOu
         RegistrationError::MarkerNotPersisted(_) => NothingCreated("state_io"),
         RegistrationError::Rejected(_) => NothingCreated("registration_rejected"),
         RegistrationError::AccountMismatch => NothingCreated("account_mismatch"),
-        RegistrationError::Request(_) | RegistrationError::Cat(_) | RegistrationError::FetchTransport(_)
-            | RegistrationError::Fetch(_) => NothingCreated("registration_failed"),
+        RegistrationError::Request(_) | RegistrationError::Cat(_) => {
+            NothingCreated("registration_failed")
+        }
     }
 }
 

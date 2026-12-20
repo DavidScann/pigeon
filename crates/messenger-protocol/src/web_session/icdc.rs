@@ -1,22 +1,20 @@
-//! Device registration for end-to-end encrypted chats: the two `reg-e2ee`
-//! calls, `fb_icdc_fetch` and `fb_register_v2`.
+//! Device registration for end-to-end encrypted chats: the single
+//! `reg-e2ee` call, `fb_register_v2`.
 //!
-//! The first lists the identity keys of the account's existing encrypted
-//! devices and the identity-list sequence number. The second registers a new
-//! companion device and returns its `wa_device_id`. Both are form POSTs whose
-//! body carries the CAT from the bootstrap page.
+//! It registers a new companion device and returns its `wa_device_id`. It is
+//! a form POST whose body carries the CAT from the bootstrap page and the
+//! device's public keys. There is no identity fetch before it: `fb_icdc_fetch`
+//! answered HTTP 404 in live testing on 2026-12-20, so the protocol is one
+//! call.
 //!
-//! Keys, signatures and the signed identity list are produced elsewhere and
-//! arrive here as opaque bytes. Nothing in this module signs, hashes or
-//! sends. Registration creates a device on the account that is visible to
-//! its contacts; a caller must guard against registering twice.
+//! Keys and the signature are produced elsewhere and arrive here as opaque
+//! bytes. Nothing in this module signs, hashes or sends. Registration creates
+//! a device on the account that is visible to its contacts; a caller must
+//! guard against registering twice.
 
 use std::fmt;
 
-use base64::{
-    Engine,
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
-};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Map, Value};
 use zeroize::Zeroizing;
@@ -29,7 +27,6 @@ use super::{
     request::{BROWSER_USER_AGENT, HeaderNames, WebHost, sensitive},
 };
 
-pub const ICDC_FETCH_URL: &str = "https://reg-e2ee.facebook.com/v2/fb_icdc_fetch";
 pub const ICDC_REGISTER_URL: &str = "https://reg-e2ee.facebook.com/v2/fb_register_v2";
 
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded; charset=UTF-8";
@@ -37,10 +34,8 @@ const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded; charset=UTF-
 const KEY_TYPE_DJB: u8 = 0x05;
 /// The registered product, as the register answer names it.
 const PRODUCT: &str = "msgr";
-const MAX_SIGNED_LIST_BYTES: usize = 64 * 1024;
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const RESPONSE_DEPTH: usize = 16;
-const MAX_DEVICE_IDENTITIES: usize = 256;
 const MAX_SIGNED_PREKEY_ID: u32 = 0x00FF_FFFF;
 
 /// Whether the session cookies ride along. The notes could not establish
@@ -67,10 +62,6 @@ pub enum IcdcRequestError {
     InvalidDeviceId,
     /// The signed pre-key id does not fit the three bytes the wire has.
     InvalidSignedPreKeyId,
-    /// Empty or oversized signed identity list.
-    InvalidIdentityList,
-    /// A timestamp that is not positive Unix seconds.
-    InvalidTimestamp,
     InvalidHeaderValue,
     Encode,
 }
@@ -85,8 +76,6 @@ impl fmt::Display for IcdcRequestError {
             Self::AccountMismatch => "bootstrap page and cookies belong to different accounts",
             Self::InvalidDeviceId => "device id is not a UUID",
             Self::InvalidSignedPreKeyId => "signed pre-key id does not fit three bytes",
-            Self::InvalidIdentityList => "signed identity list is empty or too large",
-            Self::InvalidTimestamp => "identity list timestamp is not positive Unix seconds",
             Self::InvalidHeaderValue => "request header value is invalid",
             Self::Encode => "request body could not be encoded",
         })
@@ -106,21 +95,11 @@ pub struct IcdcRegistration<'a> {
     pub signed_prekey_id: u32,
     pub signed_prekey_public: &'a [u8; 32],
     pub signed_prekey_signature: &'a [u8; 64],
-    /// The serialized, signed `SignedICDCIdentityList`.
-    pub signed_icdc_list: &'a [u8],
-    /// The timestamp inside that list, Unix seconds.
-    pub icdc_timestamp: i64,
-    /// The sequence number inside that list.
-    pub icdc_seq: u64,
-    /// First 10 bytes of SHA-256 over the sorted 32-byte device keys.
-    pub identities_hash: &'a [u8; 10],
 }
 
 impl fmt::Debug for IcdcRegistration<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IcdcRegistration")
-            .field("icdc_seq", &self.icdc_seq)
-            .finish_non_exhaustive()
+        f.debug_struct("IcdcRegistration").finish_non_exhaustive()
     }
 }
 
@@ -168,7 +147,7 @@ impl fmt::Debug for IcdcRequest {
     }
 }
 
-/// Session values both calls send.
+/// Session values the request sends.
 struct Session<'a> {
     fbid: String,
     cat: &'a CryptoAuthToken,
@@ -265,21 +244,6 @@ fn finish(
     })
 }
 
-/// Describe `fb_icdc_fetch`. `device_id` is the UUID persisted for this
-/// device; `now` is Unix seconds, used to refuse an expired CAT.
-pub fn prepare_icdc_fetch_request(
-    host: WebHost,
-    cookies: &WebSessionCookies,
-    page: &BootstrapPage,
-    device_id: &str,
-    now: i64,
-    cookie_policy: IcdcCookies,
-) -> Result<IcdcRequest, IcdcRequestError> {
-    let session = session(cookies, page, now)?;
-    let fields = common_fields(&session, device_id)?;
-    finish(host, ICDC_FETCH_URL, cookies, cookie_policy, fields)
-}
-
 /// Describe `fb_register_v2`.
 pub fn prepare_icdc_register_request(
     host: WebHost,
@@ -293,14 +257,6 @@ pub fn prepare_icdc_register_request(
     if registration.signed_prekey_id > MAX_SIGNED_PREKEY_ID {
         return Err(IcdcRequestError::InvalidSignedPreKeyId);
     }
-    if registration.signed_icdc_list.is_empty()
-        || registration.signed_icdc_list.len() > MAX_SIGNED_LIST_BYTES
-    {
-        return Err(IcdcRequestError::InvalidIdentityList);
-    }
-    if registration.icdc_timestamp <= 0 {
-        return Err(IcdcRequestError::InvalidTimestamp);
-    }
     let session = session(cookies, page, now)?;
     let mut fields = common_fields(&session, device_id)?;
     let b64 = |bytes: &[u8]| STANDARD.encode(bytes);
@@ -313,10 +269,6 @@ pub fn prepare_icdc_register_request(
     );
     fields.push("e_skey_val", b64(registration.signed_prekey_public));
     fields.push("e_skey_sig", b64(registration.signed_prekey_signature));
-    fields.push("icdc_list", b64(registration.signed_icdc_list));
-    fields.push("icdc_ts", registration.icdc_timestamp.to_string());
-    fields.push("icdc_seq", registration.icdc_seq.to_string());
-    fields.push("ihash", b64(registration.identities_hash));
     finish(host, ICDC_REGISTER_URL, cookies, cookie_policy, fields)
 }
 
@@ -335,9 +287,6 @@ pub enum IcdcResponseError {
     InnerStatus(i64),
     MissingField(&'static str),
     MalformedField(&'static str),
-    /// A device identity that is not 32 bytes of unpadded base64url.
-    MalformedIdentity,
-    TooManyIdentities,
     /// `product` is present and not `msgr`.
     UnexpectedProduct,
 }
@@ -354,8 +303,6 @@ impl fmt::Display for IcdcResponseError {
             Self::InnerStatus(status) => write!(f, "registration answer has status {status}"),
             Self::MissingField(name) => write!(f, "registration answer lacks {name}"),
             Self::MalformedField(name) => write!(f, "registration answer has malformed {name}"),
-            Self::MalformedIdentity => f.write_str("registration answer has a malformed identity"),
-            Self::TooManyIdentities => f.write_str("registration answer lists too many identities"),
             Self::UnexpectedProduct => f.write_str("registration answer is for another product"),
         }
     }
@@ -396,80 +343,6 @@ fn check_inner_status(object: &Map<String, Value>) -> Result<(), IcdcResponseErr
             None => Err(IcdcResponseError::MalformedField("status")),
         },
     }
-}
-
-/// The `fb_icdc_fetch` answer.
-#[derive(Clone, PartialEq, Eq)]
-pub struct IcdcFetchResponse {
-    device_identities: Vec<[u8; 32]>,
-    icdc_seq: u64,
-}
-
-impl IcdcFetchResponse {
-    /// Identity public keys of the account's existing encrypted devices, in
-    /// the server's order. Empty when the account has none.
-    pub fn device_identities(&self) -> &[[u8; 32]] {
-        &self.device_identities
-    }
-
-    /// The identity-list sequence number.
-    pub fn icdc_seq(&self) -> u64 {
-        self.icdc_seq
-    }
-}
-
-impl fmt::Debug for IcdcFetchResponse {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IcdcFetchResponse")
-            .field("device_count", &self.device_identities.len())
-            .field("icdc_seq", &self.icdc_seq)
-            .finish()
-    }
-}
-
-/// Read the answer to `fb_icdc_fetch`: `device_identities` (base64url,
-/// unpadded, 32 bytes each; absent means none), `icdc_seq` (required) and an
-/// optional `status`.
-pub fn parse_icdc_fetch_response(
-    http_status: u16,
-    body: &[u8],
-) -> Result<IcdcFetchResponse, IcdcResponseError> {
-    let document = answer_object(http_status, body)?;
-    let object = document
-        .0
-        .as_object()
-        .ok_or(IcdcResponseError::MalformedJson)?;
-    check_inner_status(object)?;
-    let device_identities = match object.get("device_identities") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(items)) => {
-            if items.len() > MAX_DEVICE_IDENTITIES {
-                return Err(IcdcResponseError::TooManyIdentities);
-            }
-            items
-                .iter()
-                .map(|item| {
-                    let text = item.as_str().ok_or(IcdcResponseError::MalformedIdentity)?;
-                    let bytes = URL_SAFE_NO_PAD
-                        .decode(text)
-                        .map_err(|_| IcdcResponseError::MalformedIdentity)?;
-                    <[u8; 32]>::try_from(bytes.as_slice())
-                        .map_err(|_| IcdcResponseError::MalformedIdentity)
-                })
-                .collect::<Result<_, _>>()?
-        }
-        Some(_) => return Err(IcdcResponseError::MalformedField("device_identities")),
-    };
-    let icdc_seq = match object.get("icdc_seq") {
-        None | Some(Value::Null) => return Err(IcdcResponseError::MissingField("icdc_seq")),
-        Some(value) => value
-            .as_u64()
-            .ok_or(IcdcResponseError::MalformedField("icdc_seq"))?,
-    };
-    Ok(IcdcFetchResponse {
-        device_identities,
-        icdc_seq,
-    })
 }
 
 /// The `fb_register_v2` answer.
@@ -616,7 +489,6 @@ mod tests {
         identity: [u8; 32],
         prekey: [u8; 32],
         signature: [u8; 64],
-        hash: [u8; 10],
     }
 
     fn keys() -> Keys {
@@ -624,7 +496,6 @@ mod tests {
             identity: [0x11; 32],
             prekey: [0x22; 32],
             signature: [0x33; 64],
-            hash: [0x44; 10],
         }
     }
 
@@ -635,11 +506,28 @@ mod tests {
             signed_prekey_id: 0x0001_0203,
             signed_prekey_public: &keys.prekey,
             signed_prekey_signature: &keys.signature,
-            signed_icdc_list: b"synthetic-signed-list",
-            icdc_timestamp: 1_799_990_001,
-            icdc_seq: 4,
-            identities_hash: &keys.hash,
         }
+    }
+
+    /// Build a register request with every input chosen by the caller.
+    fn build(
+        host: WebHost,
+        cookies: &WebSessionCookies,
+        page: &BootstrapPage,
+        device: &str,
+        now: i64,
+        policy: IcdcCookies,
+    ) -> Result<IcdcRequest, IcdcRequestError> {
+        let keys = keys();
+        prepare_icdc_register_request(
+            host,
+            cookies,
+            page,
+            device,
+            &registration(&keys),
+            now,
+            policy,
+        )
     }
 
     fn register(
@@ -667,7 +555,7 @@ mod tests {
         )
         .unwrap();
         assert!(page.replace_crypto_auth_token(fresh));
-        let request = prepare_icdc_fetch_request(
+        let request = build(
             WebHost::Facebook,
             &cookies(),
             &page,
@@ -689,8 +577,8 @@ mod tests {
     }
 
     #[test]
-    fn fetch_request_carries_the_session_in_its_form() {
-        let request = prepare_icdc_fetch_request(
+    fn register_request_is_a_form_post_with_the_expected_headers() {
+        let request = build(
             WebHost::Facebook,
             &cookies(),
             &page(),
@@ -700,14 +588,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(request.method(), "POST");
+        assert_eq!(request.url(), ICDC_REGISTER_URL);
         assert_eq!(
             request.url(),
-            "https://reg-e2ee.facebook.com/v2/fb_icdc_fetch"
-        );
-        assert_eq!(
-            std::str::from_utf8(request.body()).unwrap(),
-            "app_id=1000000000000097&device_id=00000000-0000-4000-8000-00000000d1d0\
-             &fb_cat=synthetic-cat&fbid=100000000000001"
+            "https://reg-e2ee.facebook.com/v2/fb_register_v2"
         );
         let headers = request.headers();
         assert_eq!(
@@ -729,7 +613,7 @@ mod tests {
 
     #[test]
     fn cookies_ride_along_only_when_asked() {
-        let request = prepare_icdc_fetch_request(
+        let request = build(
             WebHost::Messenger,
             &cookies(),
             &page(),
@@ -748,7 +632,7 @@ mod tests {
     #[test]
     fn device_id_is_checked_and_lowercased() {
         let build = |device: &str| {
-            prepare_icdc_fetch_request(
+            build(
                 WebHost::Facebook,
                 &cookies(),
                 &page(),
@@ -784,6 +668,7 @@ mod tests {
         );
         let fields = request.fields();
         let b64 = |bytes: &[u8]| STANDARD.encode(bytes);
+        // Exactly these ten fields, in the name order the body is sorted in.
         assert_eq!(
             fields.iter().map(|(name, _)| name).collect::<Vec<_>>(),
             [
@@ -797,10 +682,6 @@ mod tests {
                 "e_skey_val",
                 "fb_cat",
                 "fbid",
-                "icdc_list",
-                "icdc_seq",
-                "icdc_ts",
-                "ihash"
             ]
         );
         assert_eq!(fields.get("fbid"), Some(ACCOUNT));
@@ -817,13 +698,6 @@ mod tests {
             fields.get("e_skey_sig"),
             Some(b64(&keys.signature).as_str())
         );
-        assert_eq!(
-            fields.get("icdc_list"),
-            Some(b64(b"synthetic-signed-list").as_str())
-        );
-        assert_eq!(fields.get("icdc_ts"), Some("1799990001"));
-        assert_eq!(fields.get("icdc_seq"), Some("4"));
-        assert_eq!(fields.get("ihash"), Some(b64(&keys.hash).as_str()));
         // Standard base64 keeps `+`, `/` and `=`; the body percent-encodes them.
         let body = std::str::from_utf8(request.body()).unwrap();
         assert!(body.contains("e_regid=AQIDBA%3D%3D"));
@@ -855,36 +729,13 @@ mod tests {
             )
             .is_ok()
         );
-        assert_eq!(
-            with(&|r| r.signed_icdc_list = b""),
-            IcdcRequestError::InvalidIdentityList
-        );
-        let huge = vec![0u8; MAX_SIGNED_LIST_BYTES + 1];
-        assert_eq!(
-            register(
-                &page(),
-                &IcdcRegistration {
-                    signed_icdc_list: &huge,
-                    ..registration(&keys)
-                },
-                NOW
-            )
-            .unwrap_err(),
-            IcdcRequestError::InvalidIdentityList
-        );
-        for stamp in [0, -1] {
-            assert_eq!(
-                with(&|r| r.icdc_timestamp = stamp),
-                IcdcRequestError::InvalidTimestamp
-            );
-        }
     }
 
     #[test]
     fn missing_or_expired_session_data_is_named() {
         let keys = keys();
-        let fetch = |page: &BootstrapPage, now: i64| {
-            prepare_icdc_fetch_request(
+        let try_build = |page: &BootstrapPage, now: i64| {
+            build(
                 WebHost::Facebook,
                 &cookies(),
                 page,
@@ -895,11 +746,11 @@ mod tests {
             .unwrap_err()
         };
         assert_eq!(
-            fetch(&page_with(None), NOW),
+            try_build(&page_with(None), NOW),
             IcdcRequestError::NoMessengerWebInit
         );
         assert_eq!(
-            fetch(
+            try_build(
                 &page_with(Some(json!({"appId": 1000000000000097_i64}))),
                 NOW
             ),
@@ -908,12 +759,15 @@ mod tests {
         let mut no_app = init(EXPIRY);
         no_app.as_object_mut().unwrap().remove("appId");
         assert_eq!(
-            fetch(&page_with(Some(no_app)), NOW),
+            try_build(&page_with(Some(no_app)), NOW),
             IcdcRequestError::NoAppId
         );
         // Expired exactly at, and after, the stated expiry.
-        assert_eq!(fetch(&page(), EXPIRY), IcdcRequestError::TokenExpired);
-        assert_eq!(fetch(&page(), EXPIRY + 1), IcdcRequestError::TokenExpired);
+        assert_eq!(try_build(&page(), EXPIRY), IcdcRequestError::TokenExpired);
+        assert_eq!(
+            try_build(&page(), EXPIRY + 1),
+            IcdcRequestError::TokenExpired
+        );
         assert_eq!(
             register(&page(), &registration(&keys), EXPIRY).unwrap_err(),
             IcdcRequestError::TokenExpired
@@ -921,7 +775,7 @@ mod tests {
         // A token with no stated expiry is let through.
         let undated = json!({"appId": 1000000000000097_i64, "cryptoAuthToken": {"encrypted_serialized_cat": "synthetic-cat"}});
         assert!(
-            prepare_icdc_fetch_request(
+            build(
                 WebHost::Facebook,
                 &cookies(),
                 &page_with(Some(undated)),
@@ -936,7 +790,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            prepare_icdc_fetch_request(
+            build(
                 WebHost::Facebook,
                 &other,
                 &page(),
@@ -974,115 +828,6 @@ mod tests {
             assert!(!debug.contains(secret), "{secret} leaked into {debug}");
         }
         assert!(debug.contains("e_skey_sig"));
-    }
-
-    fn identity(byte: u8) -> (String, [u8; 32]) {
-        let key = [byte; 32];
-        (URL_SAFE_NO_PAD.encode(key), key)
-    }
-
-    #[test]
-    fn fetch_answer_yields_identities_and_sequence() {
-        let (first, first_key) = identity(0xFB);
-        let (second, second_key) = identity(0x3F);
-        assert!(
-            first.contains('_')
-                || first.contains('-')
-                || second.contains('-')
-                || second.contains('_')
-        );
-        let body =
-            json!({"device_identities": [first, second], "icdc_seq": 7, "status": 200}).to_string();
-        let parsed = parse_icdc_fetch_response(200, body.as_bytes()).unwrap();
-        assert_eq!(parsed.device_identities(), [first_key, second_key]);
-        assert_eq!(parsed.icdc_seq(), 7);
-        assert!(!format!("{parsed:?}").contains(&first));
-    }
-
-    #[test]
-    fn fetch_answer_without_devices_is_an_empty_list() {
-        for body in [
-            json!({"icdc_seq": 0}),
-            json!({"device_identities": null, "icdc_seq": 0}),
-            json!({"device_identities": [], "icdc_seq": 0}),
-        ] {
-            let parsed = parse_icdc_fetch_response(200, body.to_string().as_bytes()).unwrap();
-            assert!(parsed.device_identities().is_empty());
-            assert_eq!(parsed.icdc_seq(), 0);
-        }
-    }
-
-    #[test]
-    fn fetch_answer_failures_are_named() {
-        let parse = |status: u16, body: &str| {
-            parse_icdc_fetch_response(status, body.as_bytes()).unwrap_err()
-        };
-        let (good, _) = identity(1);
-        assert_eq!(parse(401, "{}"), IcdcResponseError::Unauthorized);
-        assert_eq!(parse(500, "{}"), IcdcResponseError::HttpStatus(500));
-        assert_eq!(parse(302, ""), IcdcResponseError::HttpStatus(302));
-        assert_eq!(parse(200, ""), IcdcResponseError::MalformedJson);
-        assert_eq!(parse(200, "[]"), IcdcResponseError::MalformedJson);
-        assert_eq!(
-            parse(200, r#"{"a":1,"a":2}"#),
-            IcdcResponseError::RepeatedJsonKey
-        );
-        assert_eq!(
-            parse(200, r#"{"device_identities":[]}"#),
-            IcdcResponseError::MissingField("icdc_seq")
-        );
-        for seq in [json!(-1), json!("7"), json!(1.5)] {
-            assert_eq!(
-                parse(200, &json!({"icdc_seq": seq}).to_string()),
-                IcdcResponseError::MalformedField("icdc_seq")
-            );
-        }
-        assert_eq!(
-            parse(
-                200,
-                &json!({"icdc_seq": 1, "device_identities": "x"}).to_string()
-            ),
-            IcdcResponseError::MalformedField("device_identities")
-        );
-        assert_eq!(
-            parse(200, &json!({"icdc_seq": 1, "status": 500}).to_string()),
-            IcdcResponseError::InnerStatus(500)
-        );
-        assert_eq!(
-            parse(200, &json!({"icdc_seq": 1, "status": "ok"}).to_string()),
-            IcdcResponseError::MalformedField("status")
-        );
-        let short = URL_SAFE_NO_PAD.encode([1u8; 31]);
-        let long = URL_SAFE_NO_PAD.encode([1u8; 33]);
-        let padded = format!("{good}=");
-        let standard = STANDARD.encode([0xFBu8; 32]);
-        for bad in [
-            json!(short),
-            json!(long),
-            json!(padded),
-            json!(standard),
-            json!(5),
-            json!("***"),
-        ] {
-            assert_eq!(
-                parse(
-                    200,
-                    &json!({"icdc_seq": 1, "device_identities": [good, bad]}).to_string()
-                ),
-                IcdcResponseError::MalformedIdentity,
-                "{bad}"
-            );
-        }
-        let many = vec![good.clone(); MAX_DEVICE_IDENTITIES + 1];
-        assert_eq!(
-            parse(
-                200,
-                &json!({"icdc_seq": 1, "device_identities": many}).to_string()
-            ),
-            IcdcResponseError::TooManyIdentities
-        );
-        let big = " ".repeat(MAX_RESPONSE_BYTES + 1);
-        assert_eq!(parse(200, &big), IcdcResponseError::InputTooLarge);
     }
 
     #[test]
