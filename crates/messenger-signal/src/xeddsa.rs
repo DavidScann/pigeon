@@ -6,7 +6,14 @@
 //! * signing recomputes `A = kB` from the private scalar and negates `k` when
 //!   `A` has sign bit 1, so the signer's `A` always equals the converted `u`;
 //! * the nonce is `r = hash1(a || M || Z) mod q` with 64 fresh random bytes `Z`;
-//! * verification is the Ed25519 equation `R == sB - hA`.
+//! * verification is the Ed25519 equation `R == sB - hA`, with `A` taken at
+//!   the sign bit carried in the top bit of the signature's last byte.
+//!
+//! That last point is how deployed clients sign: they keep `k` as it is and
+//! store `A`'s sign bit in the signature (the top bit of `s`, always zero for a
+//! reduced `s`) instead of negating. A verifier that assumes sign bit 0 rejects
+//! about half of their signatures. Signatures made here carry bit 0 there and
+//! verify either way.
 //!
 //! `hash1(X)` is SHA-512 of `X` prefixed with `2^256 - 2` in little-endian
 //! (byte `0xFE`, then 31 bytes of `0xFF`), which separates the nonce hash from
@@ -95,8 +102,9 @@ pub fn verify(public: &PublicKey, message: &[u8], signature: &[u8]) -> Result<()
     if u_not_canonical(public.raw()) {
         return Err(SignalError::InvalidSignature);
     }
+    let sign_bit = sig[63] >> 7;
     let a_point = MontgomeryPoint(*public.raw())
-        .to_edwards(0)
+        .to_edwards(sign_bit)
         .ok_or(SignalError::InvalidSignature)?;
     if a_point.is_small_order() {
         return Err(SignalError::InvalidSignature);
@@ -107,6 +115,7 @@ pub fn verify(public: &PublicKey, message: &[u8], signature: &[u8]) -> Result<()
     r_bytes.copy_from_slice(&sig[..32]);
     let mut s_bytes = [0u8; 32];
     s_bytes.copy_from_slice(&sig[32..]);
+    s_bytes[31] &= 0x7f; // the sign bit of A, not part of s
     // Stricter than the spec's `s < 2^253`: require the canonical `s < q`,
     // which every honest signer produces.
     let s: Option<Scalar> = Scalar::from_canonical_bytes(s_bytes).into();
@@ -151,6 +160,46 @@ mod tests {
             let msg = vec![i; i as usize];
             let sig = kp.sign(&msg, &mut OsRng);
             kp.public().verify(&msg, &sig).unwrap();
+        }
+        assert!(seen[0] && seen[1], "test keys must exercise both Edwards sign bits");
+    }
+
+    /// Signs the way deployed clients do: `k` is never negated and the sign bit
+    /// of `A` travels in the top bit of the signature's last byte.
+    fn sign_keeping_sign_bit(private: &PrivateKey, message: &[u8], z: &[u8; 64]) -> [u8; SIGNATURE_LEN] {
+        let k = Scalar::from_bytes_mod_order(clamp_integer(*private.raw()));
+        let a_bytes = EdwardsPoint::mul_base(&k).compress().to_bytes();
+        let mut prefix = [0xffu8; 32];
+        prefix[0] = 0xfe;
+        let r_wide: [u8; 64] = Sha512::new()
+            .chain_update(prefix)
+            .chain_update(k.as_bytes())
+            .chain_update(message)
+            .chain_update(z)
+            .finalize()
+            .into();
+        let r = Scalar::from_bytes_mod_order_wide(&r_wide);
+        let big_r = EdwardsPoint::mul_base(&r).compress();
+        let s = r + challenge(big_r.as_bytes(), &a_bytes, message) * k;
+        let mut sig = [0u8; SIGNATURE_LEN];
+        sig[..32].copy_from_slice(big_r.as_bytes());
+        sig[32..].copy_from_slice(s.as_bytes());
+        sig[63] |= a_bytes[31] & 0x80;
+        sig
+    }
+
+    #[test]
+    fn signatures_carrying_the_sign_bit_verify_and_the_bit_is_checked() {
+        let mut seen = [false; 2];
+        for i in 0..64u8 {
+            let kp = KeyPair::generate(&mut OsRng);
+            let msg = [5u8, i];
+            let sig = sign_keeping_sign_bit(kp.private(), &msg, &[i; 64]);
+            seen[(sig[63] >> 7) as usize] = true;
+            kp.public().verify(&msg, &sig).unwrap();
+            let mut flipped = sig;
+            flipped[63] ^= 0x80;
+            assert!(kp.public().verify(&msg, &flipped).is_err(), "the bit picks A; the other A must fail");
         }
         assert!(seen[0] && seen[1], "test keys must exercise both Edwards sign bits");
     }
