@@ -1,15 +1,19 @@
 package org.messengpui.nativeapp;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.View;
@@ -21,7 +25,9 @@ import java.util.concurrent.*;
 
 /** Account-scoped UI for one inbox. No storage permission or persistent plaintext media cache. */
 final class WebChatTools implements NativeInboxView.Features {
-    private static final int PICK = 71, EXPORT = 72, LIMIT = 8 * 1024 * 1024;
+    private static final int PICK = 71, EXPORT = 72, CAPTURE = 73, LIMIT = 8 * 1024 * 1024;
+    /** The runtime-permission request code for the voice-note microphone. The activity forwards its result here. */
+    public static final int VOICE_REQUEST = 74;
     private static final int[] COLORS = {0xff0060df, 0xff7436c9, 0xffb62061, 0xff006c58, 0xffb3410a, 0xff343a48};
     private static final String[] THEMES = {"Ocean blue", "Violet", "Berry", "Pine", "Sunset", "Graphite"};
 
@@ -40,6 +46,24 @@ final class WebChatTools implements NativeInboxView.Features {
     private byte[] exporting;
     private final StickerRecents recents;
     private StickerTray tray;
+    // Camera capture: the one cache file the camera app writes to, remembered until its result lands.
+    private Uri pendingCapture;
+    // Voice note: at most one recording at a time, owned by this inbox, deleted after send or discard.
+    private VoiceRecorder recorder;
+    private NativeSendBar voiceBar;
+    private String voiceThread;
+    private NativeSendBar pendingVoiceBar;
+    private String pendingVoiceThread;
+    private final Handler voiceTick = new Handler(Looper.getMainLooper());
+    private final Runnable voiceTicker = new Runnable() {
+        @Override public void run() {
+            if (recorder == null) return;
+            long elapsed = recorder.elapsed();
+            if (voiceBar != null) voiceBar.voiceState(true, VoiceRecorder.elapsed(elapsed));
+            if (elapsed >= VoiceRecorder.MAX_MILLIS) { stopVoiceNote(); return; }
+            voiceTick.postDelayed(this, 250);
+        }
+    };
 
     WebChatTools(Activity activity, String account) {
         this.activity = activity;
@@ -71,16 +95,23 @@ final class WebChatTools implements NativeInboxView.Features {
 
     void pause() {
         if (playback != null) playback.dismiss();
+        // The mic must not stay hot while the screen is away. Implementation choice: a recording is
+        // dropped rather than resumed, so no partial note lingers and no capture reaches the account.
+        discardVoiceNote();
     }
 
     @Override public void dispose() {
         disposed = true;
         if (dialog != null) dialog.dismiss();
         closeTray();
+        discardVoiceNote();
         media.dispose();
         files.shutdownNow();
         exporting = null;
         target = null;
+        pendingCapture = null;
+        pendingVoiceBar = null;
+        pendingVoiceThread = null;
     }
 
     @Override public Palette palette() { return palette; }
@@ -171,8 +202,9 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void pick(String thread, NativeSendBar bar) {
         show(new AlertDialog.Builder(activity).setTitle("Attach to encrypted chat")
-                .setItems(new String[]{"Photo or GIF", "Video (MP4)", "Sticker file (WebP)", "File", "Stickers"}, (d,which) -> {
-                    if (which == 4) { stickers(thread, bar); return; }
+                .setItems(new String[]{"Photo or GIF", "Video (MP4)", "Sticker file (WebP)", "File", "Camera (photo)", "Camera (video)", "Stickers"}, (d,which) -> {
+                    if (which == 6) { stickers(thread, bar); return; }
+                    if (which == 4 || which == 5) { camera(thread, bar, which == 5); return; }
                     String type = new String[]{"image/*","video/mp4","image/webp","*/*"}[which];
                     targetThread = thread;
                     target = bar;
@@ -181,6 +213,137 @@ final class WebChatTools implements NativeInboxView.Features {
                     try { activity.startActivityForResult(pick, PICK); }
                     catch (RuntimeException unavailable) { target = null; note("No file picker available"); }
                 }).setNegativeButton("Cancel", null).create());
+    }
+
+    /**
+     * Hands one cache file to the camera app to write into, then sends it through the same confirm and
+     * upload path as a picked file. Nothing is stripped; the confirm keeps its metadata warning.
+     */
+    private void camera(String thread, NativeSendBar bar, boolean video) {
+        if (!CameraCapture.available(activity, video)) { note("No camera app is available"); return; }
+        Uri output = CaptureProvider.uri(video);
+        // A stale file from an earlier capture must not be sent by accident.
+        CaptureProvider.discard(activity, output);
+        targetThread = thread;
+        target = bar;
+        asSticker = false;
+        pendingCapture = output;
+        try { activity.startActivityForResult(CameraCapture.captureIntent(video, output), CAPTURE); }
+        catch (RuntimeException unavailable) { pendingCapture = null; target = null; note("No camera app is available"); }
+    }
+
+    // ---- Voice notes (encrypted one-to-one) ---------------------------------------------------
+
+    /** The mic was tapped: stop a recording in progress, or start one once the microphone is allowed. */
+    @Override public void voice(String thread, NativeSendBar bar) {
+        if (disposed) return;
+        if (recorder != null) { stopVoiceNote(); return; }
+        if (pendingVoiceBar != null) return; // a permission ask is already on screen
+        if (thread == null || !bar.acceptsFile(thread)) return;
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingVoiceBar = bar;
+            pendingVoiceThread = thread;
+            try { activity.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, VOICE_REQUEST); }
+            catch (RuntimeException unavailable) { pendingVoiceBar = null; pendingVoiceThread = null; }
+            return;
+        }
+        startRecording(bar, thread);
+    }
+
+    /** The cancel control was tapped: drop the recording without sending. */
+    @Override public void voiceDiscard() { discardVoiceNote(); }
+
+    /** The activity forwards the microphone permission result; it only ever starts the pending recording. */
+    void voicePermissionResult(int[] results) {
+        NativeSendBar bar = pendingVoiceBar;
+        String thread = pendingVoiceThread;
+        pendingVoiceBar = null;
+        pendingVoiceThread = null;
+        if (disposed || bar == null) return;
+        boolean granted = results != null && results.length > 0
+                && results[0] == PackageManager.PERMISSION_GRANTED;
+        if (!granted) { note("Microphone permission is needed for a voice note"); return; }
+        startRecording(bar, thread);
+    }
+
+    private void startRecording(NativeSendBar bar, String thread) {
+        if (disposed || recorder != null || !bar.acceptsFile(thread)) return;
+        VoiceRecorder rec = new VoiceRecorder(activity);
+        if (!rec.start()) { note("Could not start recording"); return; }
+        recorder = rec;
+        voiceBar = bar;
+        voiceThread = thread;
+        bar.voiceState(true, VoiceRecorder.elapsed(0));
+        voiceTick.removeCallbacks(voiceTicker);
+        voiceTick.post(voiceTicker);
+    }
+
+    /** Stops the recording, reads it off the main thread, deletes the file, then confirms before sending. */
+    private void stopVoiceNote() {
+        voiceTick.removeCallbacks(voiceTicker);
+        VoiceRecorder rec = recorder;
+        NativeSendBar bar = voiceBar;
+        String thread = voiceThread;
+        recorder = null;
+        voiceBar = null;
+        voiceThread = null;
+        if (bar != null) bar.voiceState(false, null);
+        if (rec == null) return;
+        final long duration = rec.elapsed();
+        final File file = rec.file();
+        if (!rec.stop()) { if (file != null) file.delete(); return; }
+        if (file == null || !file.isFile() || file.length() == 0) {
+            if (file != null) file.delete();
+            note("Nothing was recorded");
+            return;
+        }
+        files.execute(() -> {
+            byte[] bytes = null;
+            try (InputStream in = new FileInputStream(file)) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[32768];
+                for (int n; (n = in.read(buf)) != -1;) {
+                    if (out.size() + n > LIMIT) break;
+                    out.write(buf, 0, n);
+                }
+                if (out.size() > 0 && out.size() <= LIMIT) bytes = out.toByteArray();
+            } catch (Exception failed) { bytes = null; }
+            finally { file.delete(); }
+            final byte[] data = bytes;
+            activity.runOnUiThread(() -> {
+                if (disposed) { if (data != null) Arrays.fill(data, (byte) 0); return; }
+                if (data == null || data.length == 0) { note("The recording could not be read"); return; }
+                confirmVoiceNote(bar, thread, data, duration);
+            });
+        });
+    }
+
+    private void confirmVoiceNote(NativeSendBar bar, String thread, byte[] bytes, long duration) {
+        if (!bar.acceptsFile(thread)) { Arrays.fill(bytes, (byte) 0); return; }
+        boolean opus = VoiceRecorder.opusForSdk(Build.VERSION.SDK_INT);
+        NativeSendFlow.File file = new NativeSendFlow.File(VoiceRecorder.recordingName(opus),
+                VoiceRecorder.mimeForSdk(Build.VERSION.SDK_INT), bytes, false, false, true, 0, 0, new byte[0]);
+        AlertDialog choice = new AlertDialog.Builder(activity).setTitle("Send this voice note?")
+                .setMessage(VoiceRecorder.elapsed(duration) + " · "
+                        + android.text.format.Formatter.formatFileSize(activity, bytes.length)
+                        + "\nIt is sent as an encrypted voice note.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Send", (d, w) -> { if (!bar.sendFile(thread, file)) note("Voice note was not queued"); })
+                .create();
+        choice.setOnDismissListener(d -> { Arrays.fill(bytes, (byte) 0); Arrays.fill(file.thumbnail, (byte) 0); if (dialog == choice) dialog = null; });
+        show(choice);
+    }
+
+    /** Drops the recording in progress and any pending permission ask's recorder, keeping no partial file. */
+    private void discardVoiceNote() {
+        voiceTick.removeCallbacks(voiceTicker);
+        VoiceRecorder rec = recorder;
+        NativeSendBar bar = voiceBar;
+        recorder = null;
+        voiceBar = null;
+        voiceThread = null;
+        if (rec != null) rec.discard();
+        if (bar != null) bar.voiceState(false, null);
     }
 
     /** Remembers a sticker the inbox just drew, for the tray. Cheap: a known sticker changes nothing. */
@@ -235,6 +398,25 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     boolean result(int request, int code, Intent intent) {
+        if (request == CAPTURE) {
+            // The camera writes to the file we named; its result carries no URI, so use the one we set.
+            final Uri capture = pendingCapture;
+            pendingCapture = null;
+            final NativeSendBar bar = target;
+            target = null;
+            final String thread = targetThread;
+            if (capture == null || bar == null || code != Activity.RESULT_OK) {
+                if (capture != null) CaptureProvider.discard(activity, capture);
+                return true;
+            }
+            // prepare() reads the bytes into memory and shows the confirm; the cache file is then
+            // deleted, so a capture never lingers on disk and is never sent twice from storage.
+            files.execute(() -> {
+                try { prepare(capture, bar, thread, false); }
+                finally { CaptureProvider.discard(activity, capture); }
+            });
+            return true;
+        }
         if (request != PICK && request != EXPORT) return false;
         Uri uri = code == Activity.RESULT_OK && intent != null ? intent.getData() : null;
         if (uri != null && !"content".equals(uri.getScheme())) uri = null;

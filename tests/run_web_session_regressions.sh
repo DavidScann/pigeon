@@ -16,6 +16,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/NativeE2eeKey.java" "$web_src/NativeE2eeText.java" "$web_src/NativeWebSession.java" "$web_src/WebSessionStatusActivity.java" \
     "$web_src/NotificationPlanner.java" "$web_src/MessengerSyncService.java" "$web_src/Palette.java" "$web_src/WebChatTools.java" "$web_src/ChatMedia.java" \
     "$web_src/CallPlanner.java" "$web_src/CallHandoff.java" "$web_src/CallOpenActivity.java" "$web_src/NativeCalls.java" \
+    "$web_src/VoiceRecorder.java" "$web_src/CameraCapture.java" "$web_src/CaptureProvider.java" \
     "$web_repo/tests/web-session-host/WebSessionCookiesTest.java" \
     "$web_repo/tests/web-session-host/WebInboxTextTest.java" \
     "$web_repo/tests/web-session-host/E2eeKeyNamespaceTest.java" \
@@ -30,7 +31,8 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/GifTranscoderTest.java" \
     "$web_repo/tests/web-session-host/StickerRecentsTest.java" \
     "$web_repo/tests/web-session-host/ChatMediaTest.java" \
-    "$web_src/EmojiText.java" "$web_src/EmojiCatalog.java" "$web_repo/tests/web-session-host/EmojiTextTest.java"
+    "$web_src/EmojiText.java" "$web_src/EmojiCatalog.java" "$web_repo/tests/web-session-host/EmojiTextTest.java" \
+    "$web_repo/tests/web-session-host/VoiceRecorderTest.java" "$web_repo/tests/web-session-host/CameraCaptureTest.java"
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebSessionCookiesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebInboxTextTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeKeyNamespaceTest
@@ -45,3 +47,5 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.GifTranscode
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.StickerRecentsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatMediaTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.EmojiTextTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VoiceRecorderTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CameraCaptureTest

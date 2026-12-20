@@ -201,6 +201,8 @@ public final class WebSessionStatusActivity extends Activity {
         super.onRequestPermissionsResult(request, permissions, results);
         // The next poll shows whether notifications are on.
         if (request == NOTIFICATION_REQUEST && !signedOut) apply(MessengerSyncState.get());
+        // The microphone ask belongs to the open inbox's voice note; only it can start the recording.
+        if (request == WebChatTools.VOICE_REQUEST && chatTools != null) chatTools.voicePermissionResult(results);
     }
 
     private void openNotificationSettings() {

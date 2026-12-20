@@ -42,6 +42,10 @@ final class NativeInboxView {
         /** A row was drawn. Lets the host note stickers for its recents tray; must be cheap. */
         default void seen(NativeInbox.Message row) { }
         void pick(String thread, NativeSendBar bar);
+        /** The mic was tapped: start or stop a voice note. The bar shows the recording state. */
+        default void voice(String thread, NativeSendBar bar) {}
+        /** The cancel control was tapped: discard the recording in progress, if any. */
+        default void voiceDiscard() {}
         void emoji(EditText input);
         /** Opens the emoji picker and hands back the one chosen. Nothing happens if the screen goes away first. */
         default void pickEmoji(java.util.function.Consumer<String> done) { }

@@ -28,14 +28,20 @@ final class NativeSendBar {
     /** Shown on the send button while the box is empty; pressing it sends this text. An implementation choice: Messenger's own like may be a sticker. */
     static final String LIKE = "\uD83D\uDC4D";
     static final String PLAIN_NOTICE = "No end-to-end encryption · Sending is on (beta)";
+    /** The record dot. A text glyph, not an emoji, so it stays visible in dark mode. */
+    static final String RECORD = "\u25CF";
+    static final String DISCARD = "\u00D7";
 
     private final Context context;
     private final float density;
+    private final NativeInboxView.Features features;
     private final NativeSendFlow flow;
     private final LinearLayout root;
     private final EditText input;
     private final TextView send, line;
-    private TextView attach, emojis;
+    private TextView attach, emojis, mic, micCancel;
+    /** True while a voice note is being recorded; the host drives this through {@link #voiceState}. */
+    private boolean recording;
     private final Palette palette;
     private int accent;
     private final Runnable changed;
@@ -50,6 +56,7 @@ final class NativeSendBar {
     NativeSendBar(Context context, LinearLayout parent, float density, NativeSendFlow.Sender sender, Runnable changed,
             NativeInboxView.Features features) {
         this.context = context;
+        this.features = features;
         this.palette = features == null ? Palette.LIGHT : features.palette();
         this.accent = palette.link;
         this.density = density;
@@ -98,6 +105,19 @@ final class NativeSendBar {
             bar.addView(emojis, new LinearLayout.LayoutParams(dp(44), dp(48)));
         }
         bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+        if (features != null) {
+            // The mic and its discard control sit between the box and Send. They show only for an
+            // encrypted chat, and only while the box is empty or a recording is in flight.
+            micCancel = tool(DISCARD, "Discard the voice note");
+            micCancel.setTextSize(22);
+            micCancel.setVisibility(View.GONE);
+            micCancel.setOnClickListener(v -> { if (features != null) features.voiceDiscard(); });
+            bar.addView(micCancel, new LinearLayout.LayoutParams(dp(36), dp(48)));
+            mic = tool(RECORD, "Record a voice note");
+            mic.setVisibility(View.GONE);
+            mic.setOnClickListener(v -> { if (features != null && flow.canSend()) features.voice(thread, NativeSendBar.this); });
+            bar.addView(mic, new LinearLayout.LayoutParams(dp(44), dp(48)));
+        }
         send = new TextView(context) {
             @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
         };
@@ -127,8 +147,40 @@ final class NativeSendBar {
     void setAccent(int color) {
         accent = color;
         if (attach != null) { attach.setTextColor(color); emojis.setTextColor(color); }
+        if (mic != null) { mic.setTextColor(color); micCancel.setTextColor(color); }
         send.setTextColor(flow.canSend() ? color : palette.muted);
     }
+
+    /**
+     * The recording state the voice-note host drives. While recording, the mic reads the elapsed time
+     * and the discard control shows; stopping hands the finished note to the host for confirmation.
+     * The mic is only offered for an encrypted chat, and only while the box is empty or recording.
+     */
+    void voiceState(boolean isRecording, String elapsed) {
+        recording = isRecording;
+        if (mic == null) return;
+        micCancel.setVisibility(isRecording ? View.VISIBLE : View.GONE);
+        if (isRecording) {
+            mic.setText(elapsed == null ? "0:00" : elapsed);
+            mic.setTextSize(15);
+            mic.setContentDescription("Stop the voice note and review it");
+        } else {
+            mic.setText(RECORD);
+            mic.setTextSize(26);
+            mic.setContentDescription("Record a voice note");
+        }
+        refreshMic();
+    }
+
+    /** The mic shows for an encrypted chat while the box is empty or a recording is in flight. */
+    private void refreshMic() {
+        if (mic == null) return;
+        boolean encrypted = flow.kind() == NativeSendFlow.Kind.ENCRYPTED;
+        mic.setVisibility(encrypted && (recording || input.getText().length() == 0) ? View.VISIBLE : View.GONE);
+    }
+
+    /** Whether the mic control exists (an encrypted-capable inbox with a features host). */
+    boolean hasVoice() { return mic != null; }
 
     boolean acceptsFile(String target) { return target != null && target.equals(thread) && flow.canSend() && flow.kind() == NativeSendFlow.Kind.ENCRYPTED; }
 
@@ -150,6 +202,7 @@ final class NativeSendBar {
         String label = like ? LIKE : "Send";
         if (!label.contentEquals(send.getText())) send.setText(label);
         send.setContentDescription(flow.sending() ? "Sending, wait for the result" : like ? "Send a like" : "Send");
+        refreshMic();
     }
 
     /** True while the bar is shown. */
