@@ -26,6 +26,11 @@ final class NativeWebSession {
 
     /** Null message ID requests the conversation picture. Always call off the main thread. */
     static native byte[] mediaNative(long handle, String thread, String messageId);
+    /**
+     * The JPEG preview embedded in a received encrypted attachment, or null. Reads only the saved
+     * descriptor and makes no request. Plain threads have none.
+     */
+    static native byte[] thumbnailNative(long handle, String thread, String messageId);
 
     /**
      * Queues one attachment for an encrypted one-to-one chat. {@code gif} marks an MP4 (mime video/mp4) as a

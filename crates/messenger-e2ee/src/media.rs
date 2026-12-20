@@ -129,6 +129,70 @@ fn descriptor(payload: &[u8]) -> Option<Descriptor<'_>> {
     })
 }
 
+pub const MAX_THUMBNAIL: usize = 64 * 1024;
+
+/// Dimensions of a baseline or progressive JPEG, read from its start-of-frame marker.
+fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() < 4 || data[..2] != [0xff, 0xd8] {
+        return None;
+    }
+    let mut at = 2;
+    while at + 4 <= data.len() {
+        if data[at] != 0xff {
+            return None;
+        }
+        let marker = data[at + 1];
+        if marker == 0xff {
+            at += 1;
+            continue;
+        }
+        let standalone = marker == 0x01 || (0xd0..=0xd8).contains(&marker);
+        if standalone {
+            at += 2;
+            continue;
+        }
+        let len = u16::from_be_bytes([data[at + 2], data[at + 3]]) as usize;
+        if len < 2 {
+            return None;
+        }
+        let start_of_frame = (0xc0..=0xcf).contains(&marker) && ![0xc4, 0xc8, 0xcc].contains(&marker);
+        if start_of_frame {
+            let body = data.get(at + 4..at + 2 + len)?;
+            if body.len() < 6 {
+                return None;
+            }
+            let h = u16::from_be_bytes([body[1], body[2]]) as u32;
+            let w = u16::from_be_bytes([body[3], body[4]]) as u32;
+            return (w > 0 && h > 0).then_some((w, h));
+        }
+        if marker == 0xd9 || marker == 0xda {
+            return None;
+        }
+        at += 2 + len;
+    }
+    None
+}
+
+/// The JPEG preview that travels inside a received descriptor, with its pixel size. Nothing is
+/// fetched. The bytes are bounded and must parse as a JPEG header, or the result is `None`.
+pub fn thumbnail(payload: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    if payload.len() > MAX_DESCRIPTOR {
+        return None;
+    }
+    let info = field(field(field(payload, 1)?, 1)?, 2)?;
+    let thumb = field(info, 3)?;
+    let bytes = field(thumb, 1)?;
+    if bytes.is_empty() || bytes.len() > MAX_THUMBNAIL {
+        return None;
+    }
+    // Trust the JPEG header over the sender-declared size.
+    let (w, h) = jpeg_size(bytes)?;
+    if w > 4096 || h > 4096 {
+        return None;
+    }
+    Some((bytes.to_vec(), w, h))
+}
+
 fn valid_path(path: &str) -> bool {
     path.starts_with('/')
         && !path.starts_with("//")
@@ -201,8 +265,58 @@ pub fn avatar_url(raw: &str) -> Option<Url> {
 }
 
 pub fn avatar(raw: &str) -> Option<Vec<u8>> {
-    let url = avatar_url(raw)?;
-    bounded(network()?.get(url).send().ok()?, 1024 * 1024)
+    match avatar_fetch(raw) {
+        Fetched::Image(bytes) => Some(bytes),
+        _ => None,
+    }
+}
+
+/// How a profile-picture request ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Fetched {
+    Image(Vec<u8>),
+    /// The link is unusable or the CDN refused it (expired signature, removed picture). Retrying
+    /// the same link cannot help; wait for a fresh one.
+    Expired,
+    /// No answer, a server error or an oversized reply. The link may still be good.
+    Failed,
+}
+
+const MAX_AVATAR_HOPS: usize = 3;
+
+/// The next hop of a redirect, only when it is itself an allowed picture host.
+pub(crate) fn redirect_target(from: &Url, location: &str) -> Option<Url> {
+    avatar_url(from.join(location).ok()?.as_str())
+}
+
+/// One request per hop, so every redirect target passes the same host check as the first link.
+/// Platform lookaside links answer with a redirect to the CDN.
+pub fn avatar_fetch(raw: &str) -> Fetched {
+    let Some(mut url) = avatar_url(raw) else { return Fetched::Expired };
+    let Some(client) = network() else { return Fetched::Failed };
+    for _ in 0..=MAX_AVATAR_HOPS {
+        let Ok(response) = client.get(url.clone()).send() else { return Fetched::Failed };
+        let code = response.status().as_u16();
+        if matches!(code, 301 | 302 | 303 | 307 | 308) {
+            let next = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|location| redirect_target(&url, location));
+            match next {
+                Some(next) => {
+                    url = next;
+                    continue;
+                }
+                None => return Fetched::Expired,
+            }
+        }
+        if matches!(code, 400 | 401 | 403 | 404 | 410) {
+            return Fetched::Expired;
+        }
+        return bounded(response, 1024 * 1024).map_or(Fetched::Failed, Fetched::Image);
+    }
+    Fetched::Failed
 }
 
 pub fn plain_attachment(raw: &str) -> Option<Vec<u8>> {
@@ -467,6 +581,68 @@ mod tests {
         assert_eq!(kind_for("image/webp", true, false), Some(MediaKind::Sticker));
         assert_eq!(kind_for("image/webp", false, false), Some(MediaKind::Image));
         assert_eq!(kind_for("application/pdf", false, false), Some(MediaKind::Document));
+    }
+
+    #[test]
+    fn thumbnail_comes_from_the_descriptor_without_network() {
+        // Minimal JPEG header: SOI, SOF0 (8-bit, 30 high, 40 wide, 1 component), EOI.
+        let jpeg = [
+            0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x1e, 0x00, 0x28, 0x01, 0x01, 0x11, 0x00, 0xff, 0xd9,
+        ];
+        let file = Upload {
+            kind: MediaKind::Image,
+            mime: "image/jpeg".into(),
+            name: "file".into(),
+            bytes: Zeroizing::new(vec![7; 9]),
+            width: 40,
+            height: 30,
+            thumbnail: Zeroizing::new(jpeg.to_vec()),
+        };
+        let stub = file.stub(&[1; 32], &[2; 32], "/v1/file", None);
+        let (bytes, w, h) = thumbnail(&stub.transport_payload).unwrap();
+        assert_eq!((bytes.as_slice(), w, h), (&jpeg[..], 40, 30));
+        let none = Upload { thumbnail: Zeroizing::new(Vec::new()), ..file };
+        assert!(thumbnail(&none.stub(&[1; 32], &[2; 32], "/v1/file", None).transport_payload).is_none());
+    }
+
+    #[test]
+    fn thumbnail_rejects_bad_or_oversized_data() {
+        let mk = |bytes: &[u8]| {
+            let mut thumb = Writer::new();
+            thumb.bytes(1, bytes);
+            let mut info = Writer::new();
+            info.message(3, &thumb);
+            let mut media = Writer::new();
+            media.message(2, &info);
+            let mut integral = Writer::new();
+            integral.message(1, &media);
+            let mut top = Writer::new();
+            top.message(1, &integral);
+            top.finish()
+        };
+        assert!(thumbnail(&mk(b"not a jpeg")).is_none());
+        assert!(thumbnail(&mk(&[0xff, 0xd8, 0xff, 0xd9])).is_none());
+        let mut big = vec![0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x1e, 0x00, 0x28, 0x01, 0x01, 0x11, 0x00];
+        assert!(thumbnail(&mk(&big)).is_some());
+        big.resize(MAX_THUMBNAIL + 1, 0);
+        assert!(thumbnail(&mk(&big)).is_none());
+        assert!(thumbnail(&[1, 2]).is_none());
+        assert!(thumbnail(&[]).is_none());
+        // Declared dimensions beyond 4096 are refused.
+        let wide = [0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x1e, 0xff, 0xff, 0x01, 0x01, 0x11, 0x00];
+        assert!(thumbnail(&mk(&wide)).is_none());
+    }
+
+    #[test]
+    fn avatar_redirects_stay_on_picture_hosts() {
+        let from = Url::parse("https://platform-lookaside.fbsbx.com/platform/profilepic/?asid=1").unwrap();
+        let ok = redirect_target(&from, "https://scontent-a.xx.fbcdn.net/v/t1/a.jpg?oh=1").unwrap();
+        assert_eq!(ok.host_str(), Some("scontent-a.xx.fbcdn.net"));
+        assert!(redirect_target(&from, "/platform/profilepic/?asid=2").is_some());
+        for bad in ["https://evil.test/a.jpg", "http://a.fbcdn.net/a.jpg", "https://a.fbcdn.net:8443/a", "//evil.test/x"] {
+            assert!(redirect_target(&from, bad).is_none(), "{bad}");
+        }
+        assert_eq!(avatar_fetch("https://evil.test/a"), Fetched::Expired);
     }
 
     #[test]

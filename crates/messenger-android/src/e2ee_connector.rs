@@ -337,6 +337,14 @@ impl Shared {
         conn.download(kind,&payload).map(Zeroizing::new)
     }
 
+    /// The JPEG preview stored inside the saved descriptor. It reads one local file and makes no
+    /// request, so it works offline and never touches the session thread.
+    pub(crate) fn thumbnail(&self, id: &str) -> Option<Zeroizing<Vec<u8>>> {
+        if stopping(self) { return None; }
+        let payload = self.descriptor(id)?.read().ok()??;
+        media::thumbnail(&payload).map(|(bytes, _, _)| Zeroizing::new(bytes))
+    }
+
     fn descriptor(&self, id: &str) -> Option<EncryptedFileStore> {
         lock(&self.e2ee.store).as_ref().map(|s| s.media(id))
     }

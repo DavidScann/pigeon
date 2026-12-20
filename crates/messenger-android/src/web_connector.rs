@@ -8,7 +8,8 @@
 
 use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
 use messenger_core::sqlite::inbox::{
-    ContactName, InboxBatch, InboxMessage, InboxStore, MAX_DIRECTORY_UPDATES, MAX_NAME_BYTES, ParticipantChange, ThreadMeta,
+    ContactName, InboxBatch, InboxMessage, InboxStore, MAX_DIRECTORY_UPDATES, MAX_NAME_BYTES, MAX_PICTURE_UPDATES, ParticipantChange,
+    PictureOwner, PictureUpdate, StoredPictures, ThreadMeta,
 };
 use messenger_protocol::{
     connector::{Connector, ConnectorError, ConnectorEvent, ReqwestHttp, TungsteniteTransport, fetch_bootstrap},
@@ -16,7 +17,7 @@ use messenger_protocol::{
     web_session::{WebHost, WebSessionCookies},
 };
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
@@ -115,36 +116,67 @@ impl Status {
     }
 }
 
-/// CDN links are short-lived. Never serialize them to the inbox or status JSON.
+/// Picture links for threads and contacts. CDN links are short-lived: they are kept in the account's
+/// inbox store so a resumed sync, which mostly sends changes, still has them, but they never go into
+/// the status JSON. A link the CDN refuses is forgotten, and only a fresh record can bring it back.
 #[derive(Default)]
 struct Pictures {
     threads: HashMap<i64, String>,
     contacts: HashMap<i64, String>,
     other: HashMap<i64, i64>,
     attachments: HashMap<(String, String), String>,
+    /// Links the CDN refused. Never offered again and never stored again.
+    dead: HashSet<String>,
+    /// Links learned since the last store write, and links to delete from the store.
+    learned: Vec<PictureUpdate>,
+    forgotten: Vec<String>,
 }
+
+const PICTURE_LIMIT: usize = 2000;
+const MAX_DEAD_LINKS: usize = 4096;
 
 impl Pictures {
     fn update(&mut self, records: &[Record], owner: &str) {
-        const LIMIT: usize = 2000;
         for record in records {
-            let (map,id,raw) = match record {
-                Record::Thread(t) => (&mut self.threads,t.thread_key,t.picture_url.as_deref()),
-                Record::Contact(c) => (&mut self.contacts,c.contact_id,c.profile_picture_url.as_deref()),
+            let (kind,map,id,raw) = match record {
+                Record::Thread(t) => (PictureOwner::Thread,&mut self.threads,t.thread_key,t.picture_url.as_deref()),
+                Record::Contact(c) => (PictureOwner::Contact,&mut self.contacts,c.contact_id,c.profile_picture_url.as_deref()),
                 Record::ParticipantsCleared {thread_key} | Record::ParticipantRemoved {thread_key,..} => {
                     self.other.remove(thread_key);
                     continue;
                 }
                 Record::ParticipantAdded(p) if p.contact_id.to_string()!=owner => {
-                    if self.other.len()<LIMIT || self.other.contains_key(&p.thread_key) {
+                    if self.other.len()<PICTURE_LIMIT || self.other.contains_key(&p.thread_key) {
                         self.other.entry(p.thread_key).and_modify(|v| if *v!=p.contact_id { *v=0 }).or_insert(p.contact_id);
                     }
                     continue;
                 }
                 _=>continue,
             };
-            if let Some(url) = raw.filter(|s| messenger_e2ee::media::avatar_url(s).is_some()) {
-                if id>0 && (map.len()<LIMIT || map.contains_key(&id)) { map.insert(id,url.to_owned()); }
+            if let Some(url) = raw.filter(|s| messenger_e2ee::media::avatar_url(s).is_some() && !self.dead.contains(*s)) {
+                if id>0 && (map.len()<PICTURE_LIMIT || map.contains_key(&id)) && map.get(&id).map(String::as_str)!=Some(url) {
+                    map.insert(id,url.to_owned());
+                    if self.learned.len()<MAX_PICTURE_UPDATES {
+                        self.learned.push(PictureUpdate { owner: kind, id: id.to_string(), url: url.to_owned() });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Adds what an earlier launch saved. A link that arrived in this launch is newer and stays.
+    fn load(&mut self, stored: StoredPictures) {
+        for (list, map) in [(stored.threads,&mut self.threads),(stored.contacts,&mut self.contacts)] {
+            for (id,url) in list {
+                let Ok(id) = id.parse::<i64>() else { continue };
+                if id>0 && map.len()<PICTURE_LIMIT && !self.dead.contains(&url) && messenger_e2ee::media::avatar_url(&url).is_some() {
+                    map.entry(id).or_insert(url);
+                }
+            }
+        }
+        for (thread,contact) in stored.peers {
+            if let (Ok(thread),Ok(contact)) = (thread.parse::<i64>(),contact.parse::<i64>()) {
+                if thread>0 && contact>0 && self.other.len()<PICTURE_LIMIT { self.other.entry(thread).or_insert(contact); }
             }
         }
     }
@@ -152,6 +184,29 @@ impl Pictures {
     fn url(&self, id: i64) -> Option<&String> {
         self.threads.get(&id).or_else(|| self.contacts.get(self.other.get(&id).unwrap_or(&id)))
     }
+
+    /// The CDN refused this link. Drop it from memory and queue its removal from the store.
+    fn expire(&mut self, url: &str) {
+        if self.dead.len()>=MAX_DEAD_LINKS { self.dead.clear(); }
+        self.dead.insert(url.to_owned());
+        self.threads.retain(|_,v| v!=url);
+        self.contacts.retain(|_,v| v!=url);
+        self.learned.retain(|u| u.url!=url);
+        if self.forgotten.len()<MAX_PICTURE_UPDATES { self.forgotten.push(url.to_owned()); }
+    }
+
+    fn take_pending(&mut self) -> (Vec<PictureUpdate>,Vec<String>) {
+        (std::mem::take(&mut self.learned),std::mem::take(&mut self.forgotten))
+    }
+}
+
+/// Best effort: a failed picture write never ends the sync.
+fn save_pictures(shared: &Shared, store: &mut InboxStore, account: &str) {
+    let (learned,forgotten) = lock(&shared.pictures).take_pending();
+    if learned.is_empty() && forgotten.is_empty() { return; }
+    let _writer = inbox_write_lock();
+    if !learned.is_empty() { let _ = store.upsert_pictures(account,&learned); }
+    if !forgotten.is_empty() { let _ = store.forget_pictures(account,&forgotten); }
 }
 
 /// The chat colors participants chose, newest wins. Memory only: the SQLite schema stays as it is, and a
@@ -452,11 +507,13 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
     let opened = { let _writer = inbox_write_lock(); InboxStore::open(&inbox, &account) };
     let Ok(mut store) = opened else { connector.disconnect(); return fail("storage", false) };
     shared.set_phase(Phase::Syncing);
+    if let Ok(stored) = store.stored_pictures(&account) { lock(&shared.pictures).load(stored); }
     let mut otids: HashMap<i64, u64> = HashMap::new();
     // A thread can appear in several batches; status counts distinct threads.
     let mut seen_threads: HashMap<String, bool> = HashMap::new();
     let mut sequence = 0u64;
     while !shared.stop.load(Ordering::Acquire) {
+        save_pictures(&shared, &mut store, &account);
         let outgoing: Vec<_> = lock(&shared.outgoing).drain(..).collect();
         for send in outgoing {
             let state = match connector.send_text(send.thread_key, &send.text) {
@@ -470,6 +527,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                 ConnectorEvent::Records { records, .. } => {
                     lock(&shared.pictures).update(&records, &account);
                     lock(&shared.themes).update(&records);
+                    save_pictures(&shared, &mut store, &account);
                     let (threads, mut messages) = map_records(&records);
                     let directory = map_directory(&records);
                     match persist_directory(&mut store, &account, &directory)
@@ -583,7 +641,11 @@ mod jni_boundary {
             let thread = env.get_string(&thread).ok().map(String::from)?;
             let bytes = if id.is_null() {
                 let url = super::lock(&shared.pictures).url(thread.parse().ok()?)?.clone();
-                Zeroizing::new(messenger_e2ee::media::avatar(&url)?)
+                match messenger_e2ee::media::avatar_fetch(&url) {
+                    messenger_e2ee::media::Fetched::Image(bytes) => Zeroizing::new(bytes),
+                    messenger_e2ee::media::Fetched::Expired => { super::lock(&shared.pictures).expire(&url); return None; }
+                    messenger_e2ee::media::Fetched::Failed => return None,
+                }
             } else {
                 let id = env.get_string(&id).ok().map(String::from)?;
                 let url = super::lock(&shared.pictures).attachments.get(&(thread.clone(),id.clone())).cloned();
@@ -592,6 +654,21 @@ mod jni_boundary {
                 } else { shared.download(thread, id)? }
             };
             super::session(handle as u64)?;
+            Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
+        })).ok().flatten().unwrap_or(std::ptr::null_mut())
+    }
+
+    /// The embedded preview of a received encrypted attachment. No network request.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_thumbnailNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>,
+    ) -> jni::sys::jbyteArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::session(handle as u64)?;
+            if thread.is_null() || id.is_null() { return None; }
+            let _thread = env.get_string(&thread).ok().map(String::from)?;
+            let id = env.get_string(&id).ok().map(String::from)?;
+            let bytes = shared.thumbnail(&id)?;
             Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
         })).ok().flatten().unwrap_or(std::ptr::null_mut())
     }
@@ -962,6 +1039,47 @@ mod tests {
         assert!(shared.queue_text(42, "synthetic").is_some());
         shared.set_sending_allowed(false);
         assert_eq!(shared.queue_text(42, "synthetic"), None);
+    }
+
+    #[test]
+    fn picture_links_are_stored_loaded_and_forgotten_when_refused() {
+        let dir = std::env::temp_dir().join(format!("messengpui-pictures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let account = "100000000000001";
+        let mut store = InboxStore::open(&path, account).unwrap();
+        let good = "https://scontent-a.xx.fbcdn.net/v/t1/a.jpg?oh=1";
+        let mut first = Pictures::default();
+        first.threads.insert(5, good.into());
+        first.learned.push(PictureUpdate { owner: PictureOwner::Thread, id: "5".into(), url: good.into() });
+        first.learned.push(PictureUpdate { owner: PictureOwner::Contact, id: "9".into(), url: "https://scontent-b.xx.fbcdn.net/b.jpg".into() });
+        let (learned, _) = first.take_pending();
+        store.upsert_pictures(account, &learned).unwrap();
+        store.apply_participants(account, &[ParticipantChange::Add { thread_id: "7".into(), contact_id: account.into() },
+            ParticipantChange::Add { thread_id: "7".into(), contact_id: "9".into() }]).unwrap();
+        // A new launch has no records yet, and still finds the picture of a thread and of a one-to-one peer.
+        let mut next = Pictures::default();
+        next.load(store.stored_pictures(account).unwrap());
+        assert_eq!(next.url(5).map(String::as_str), Some(good));
+        assert_eq!(next.url(7).map(String::as_str), Some("https://scontent-b.xx.fbcdn.net/b.jpg"));
+        assert!(next.url(8).is_none());
+        // A refused link goes from memory and the store, and a fresh record with it is not stored again.
+        next.expire(good);
+        assert!(next.url(5).is_none());
+        let (learned, forgotten) = next.take_pending();
+        assert!(learned.is_empty());
+        store.forget_pictures(account, &forgotten).unwrap();
+        assert!(store.stored_pictures(account).unwrap().threads.is_empty());
+        let mut reload = Pictures::default();
+        reload.dead.insert(good.into());
+        reload.load(StoredPictures { threads: vec![("5".into(), good.into())], ..Default::default() });
+        assert!(reload.url(5).is_none());
+        // Links outside the picture hosts never enter.
+        let mut stranger = Pictures::default();
+        stranger.load(StoredPictures { threads: vec![("5".into(), "https://evil.test/a.jpg".into())], ..Default::default() });
+        assert!(stranger.url(5).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
