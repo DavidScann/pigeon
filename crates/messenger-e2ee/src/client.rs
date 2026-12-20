@@ -32,6 +32,7 @@ use crate::{
     payload::ClientPayload,
     prekeys::{self, Activity, IqOutcome, MIN_SERVER_PREKEYS},
     receive,
+    outgoing::ReplyWait,
     verifier::XeddsaCertVerifier,
     websocket::{E2EE_WEBSOCKET_URL, E2eeWebSocket},
 };
@@ -39,9 +40,9 @@ use messenger_protocol::{
     connector::{Transport, TransportError},
     web_session::request::BROWSER_USER_AGENT,
 };
-use rand::rngs::OsRng;
+use rand::{RngCore, rngs::OsRng};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     fmt,
     ops::ControlFlow,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -132,6 +133,12 @@ pub struct Client<T: Transport> {
     /// Why we asked the machine to close, when it was our doing.
     close_override: Option<(ClientClose, Action, ErrorCode)>,
     sign_out: Option<SignOutWait>,
+    /// The answer a send request is waiting for (device list, prekeys, ack).
+    pub(crate) reply_wait: Option<ReplyWait>,
+    /// Device ids per user, for the life of this connection.
+    pub(crate) device_cache: BTreeMap<String, Vec<u16>>,
+    /// Ten-bit counter in the next message id.
+    pub(crate) otid_counter: u32,
 }
 
 /// A device-removal request in flight.
@@ -255,6 +262,9 @@ impl<T: Transport> Client<T> {
             transport_closed: false,
             close_override: None,
             sign_out: None,
+            reply_wait: None,
+            device_cache: BTreeMap::new(),
+            otid_counter: OsRng.next_u32() & 0x3ff,
         };
         client.settle();
         client
@@ -285,7 +295,7 @@ impl<T: Transport> Client<T> {
         self.out.drain(..).collect()
     }
 
-    fn step(&mut self, wait: Duration) {
+    pub(crate) fn step(&mut self, wait: Duration) {
         if self.diag.phase() != Phase::Closed {
             let now = Instant::now();
             let until_timer = self
@@ -378,7 +388,7 @@ impl<T: Transport> Client<T> {
     }
 
     /// Sends queued bytes and handles machine events until quiet.
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         loop {
             self.flush();
             let mut any = false;
@@ -614,7 +624,10 @@ impl<T: Transport> Client<T> {
 
     /// Handles a node the machine passed up.
     fn on_node(&mut self, node: Node) {
-        if self.on_setup_reply(&node) || self.on_sign_out_reply(&node) {
+        if self.on_setup_reply(&node)
+            || self.on_sign_out_reply(&node)
+            || self.reply_wait.as_mut().is_some_and(|wait| wait.offer(&node))
+        {
             return;
         }
         self.on_other_node(node);

@@ -42,6 +42,7 @@ pub mod payload;
 pub mod proto;
 pub mod receive;
 pub mod registration;
+pub mod outgoing;
 pub mod send;
 pub mod tokens;
 pub mod verifier;

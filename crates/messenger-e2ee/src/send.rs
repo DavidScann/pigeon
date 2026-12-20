@@ -487,7 +487,7 @@ mod tests {
         let a = Jid::messenger("1", 0);
         let b = Jid::messenger("2", 3);
         assert_eq!(participant_hash(&[a.clone(), b.clone()]), participant_hash(&[b.clone(), a.clone()]));
-        assert_ne!(participant_hash(&[a.clone()]), participant_hash(&[a, b]));
+        assert_ne!(participant_hash(std::slice::from_ref(&a)), participant_hash(&[a, b]));
         assert!(participant_hash(&[]).starts_with("2:"));
     }
 

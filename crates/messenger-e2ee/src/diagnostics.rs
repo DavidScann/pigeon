@@ -45,6 +45,9 @@ pub enum ErrorKind {
     /// A message could not be decrypted; `detail` is the failure kind's code.
     Decrypt,
     SignOut,
+    /// A send request ended without a message on the wire; `detail` is
+    /// [`crate::send::NotSentReason::code`].
+    Send,
 }
 
 /// A compact error code: a kind and an optional number.
@@ -154,6 +157,12 @@ pub struct Diagnostics {
     pub prekeys_uploaded: u32,
     pub keepalive_misses: u32,
     pub connects: u32,
+    /// Message stanzas handed to the transport (at most one per request).
+    pub sends_transmitted: u32,
+    pub sends_confirmed: u32,
+    pub sends_rejected: u32,
+    pub sends_unconfirmed: u32,
+    pub sends_not_sent: u32,
     pub last_error: Option<ErrorCode>,
 }
 
