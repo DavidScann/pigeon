@@ -133,6 +133,7 @@ public final class MessengerSyncService extends Service {
     /** Opens the saved record and starts the native session. False after it ended the service. */
     private boolean startSession() {
         if (stopped) return false;
+        long startedAtMs = System.currentTimeMillis();
         final Context app = getApplicationContext();
         NativeSessionStore store = NativeSessionStore.forWebSession(app);
         File dir = getNoBackupFilesDir();
@@ -174,11 +175,17 @@ public final class MessengerSyncService extends Service {
             main.post(this::stopSelf);
             return false;
         }
+        if (!owner.equals(account)) {
+            NotificationPlanner.Cursor saved = storedCursor(owner);
+            planner = new NotificationPlanner(owner, startedAtMs, saved);
+            // Even a first session with no incoming messages needs a position to resume from.
+            if (!planner.queryCursor().equals(saved) && !MessengerSyncState.signingOut)
+                saveCursor(owner, planner.queryCursor());
+        }
         account = owner;
         if (!MessengerSyncState.signingOut) SyncRestart.want(SyncRestartReceiver.store(preferences()), owner);
         keyUnavailable = keyFailed;
         handle = started;
-        if (planner == null) planner = new NotificationPlanner(owner, System.currentTimeMillis(), storedCursor(owner));
         MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING, started, owner, null, keyFailed));
         return true;
     }
@@ -264,15 +271,16 @@ public final class MessengerSyncService extends Service {
         NotificationPlanner.Cursor after = planner.queryCursor();
         String json = NativeNotify.incomingNative(inboxPath, account, after.timestampMs, after.id, account, QUERY_LIMIT);
         List<NotificationPlanner.Notice> found = parse(json);
-        if (found == null) return;
+        if (found == null || stopped || MessengerSyncState.signingOut) return;
         NotificationPlanner.Plan plan = planner.plan(found);
-        boolean allowed = MessageNotifier.allowed(this);
-        for (NotificationPlanner.Notice notice : plan.notices) {
-            // The person is reading this conversation right now.
-            if (!allowed || notice.threadId.equals(MessengerSyncState.openThread)) continue;
-            MessageNotifier.post(this, notice);
+        if (!plan.notices.isEmpty() && MessageNotifier.allowed(this)) {
+            for (List<NotificationPlanner.Notice> conversation : plan.conversations()) {
+                if (stopped || MessengerSyncState.signingOut) return;
+                if (!conversation.get(0).threadId.equals(MessengerSyncState.openThread))
+                    MessageNotifier.post(this, conversation);
+            }
         }
-        if (plan.persist != null) preferences().edit().putString(cursorKey(account), plan.persist.encode()).apply();
+        if (plan.persist != null && !stopped && !MessengerSyncState.signingOut) saveCursor(account, plan.persist);
     }
 
     static List<NotificationPlanner.Notice> parse(String json) {
@@ -298,6 +306,10 @@ public final class MessengerSyncService extends Service {
 
     private NotificationPlanner.Cursor storedCursor(String owner) {
         return NotificationPlanner.Cursor.parse(preferences().getString(cursorKey(owner), null));
+    }
+
+    private void saveCursor(String owner, NotificationPlanner.Cursor cursor) {
+        preferences().edit().putString(cursorKey(owner), cursor.encode()).apply();
     }
 
     static String cursorKey(String owner) { return "cursor." + owner; }

@@ -58,13 +58,41 @@ public final class NotificationPlannerTest {
         check(old.persist == null, "and does not move a cursor that is already past it");
         check(ids(history.plan(Arrays.asList(notice("n1", "200", 5_000)))).equals(Arrays.asList("n1")), "at the start counts");
 
-        // A persisted cursor from an earlier run wins over the start only when it is newer.
+        // A clock rollback must not replay messages that were already announced.
         NotificationPlanner resumed = new NotificationPlanner("100", 2_000, new Cursor(9_000, "x"));
         check(resumed.queryCursor().equals(new Cursor(9_000, "x")), "persisted cursor ahead of the start");
         check(resumed.plan(Arrays.asList(notice("y", "200", 8_000))).notices.isEmpty(), "already notified before the restart");
         check(ids(resumed.plan(Arrays.asList(notice("z", "200", 9_001)))).equals(Arrays.asList("z")), "newer than the persisted cursor");
-        NotificationPlanner stale = new NotificationPlanner("100", 2_000, new Cursor(500, "x"));
-        check(stale.queryCursor().equals(new Cursor(2_000, "")), "a stale persisted cursor never reaches below the start");
+
+        // A quiet first session saves its initial position even if it has no rows to announce.
+        long hour = 3_600_000L, start = 1_800_000_000_000L;
+        NotificationPlanner quiet = new NotificationPlanner("100", start - 2 * hour, null);
+        Cursor saved = Cursor.parse(quiet.queryCursor().encode());
+        NotificationPlanner restart = new NotificationPlanner("100", start, saved);
+        check(restart.queryCursor().equals(saved), "resume a quiet session");
+        Plan caughtUp = restart.plan(Arrays.asList(notice("before", "200", start - 3 * hour),
+                notice("live", "200", start + 1), notice("mine", "100", start - 1),
+                new Notice("other", "t2", "300", "synthetic", start - 2, null, null),
+                notice("missed", "200", start - hour)));
+        check(ids(caughtUp).equals(Arrays.asList("missed", "other", "live")), "catch up across downtime");
+        List<List<Notice>> groups = new ArrayList<>();
+        caughtUp.conversations().forEach(groups::add);
+        check(groups.size() == 2 && groups.get(0).size() == 2 && groups.get(1).size() == 1,
+                "one update per conversation");
+        check(groups.get(0).get(0).id.equals("missed") && groups.get(0).get(1).id.equals("live")
+                && groups.get(1).get(0).id.equals("other"), "grouped messages keep their order");
+        NotificationPlanner again = new NotificationPlanner("100", start + hour, Cursor.parse(caughtUp.persist.encode()));
+        check(again.plan(caughtUp.notices).notices.isEmpty(), "a second restart does not replay the batch");
+        check(ids(again.plan(Arrays.asList(notice("more", "200", start + 1)))).equals(Arrays.asList("more")),
+                "resume within a timestamp using the message ID");
+
+        long cutoff = start - 24 * hour;
+        NotificationPlanner stale = new NotificationPlanner("100", start, new Cursor(start - 72 * hour, "x"));
+        check(stale.queryCursor().equals(new Cursor(cutoff, "")), "query bounded to the last day");
+        check(ids(stale.plan(Arrays.asList(notice("old", "200", cutoff - 1), notice("edge", "200", cutoff))))
+                .equals(Arrays.asList("edge")), "include the cutoff exactly");
+        NotificationPlanner boundary = new NotificationPlanner("100", start, new Cursor(cutoff, "edge"));
+        check(boundary.queryCursor().equals(new Cursor(cutoff, "edge")), "preserve the ID at the cutoff");
 
         // Cursor text round trip, including IDs with colons, and rejection of damaged values.
         Cursor odd = new Cursor(42, "mid.$a:b:c");

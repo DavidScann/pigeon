@@ -59,12 +59,9 @@ are copied.
 
 ## Known limits
 
-- **End-to-end encrypted chats are not covered by this slice.** Messenger
-  encrypts most personal one-to-one chats by default. In those threads the
-  gateway carries metadata only. Message text travels over a separate
-  WhatsApp-protocol socket (`web-chat-e2ee.facebook.com`). That socket needs
-  companion-device registration and Signal sessions. It is the next phase.
-  The first live slice targets a non-encrypted thread, such as a group chat.
+- **Encrypted chats use a separate connection.** The gateway carries metadata.
+  The [encrypted client](e2ee-client.md) handles device registration, Signal
+  sessions and message text on `web-chat-e2ee.facebook.com`.
 - **This is an unofficial client.** Meta's AI Developer Assistant said that
   personal-account access is unsupported. Meta may challenge or restrict an
   account that uses an unrecognized client. Live tests need the account
@@ -141,21 +138,21 @@ notifications are off and offers a shortcut to the system settings.
 first, each with the thread title (saved name, else up to three other
 participants) and the sender's contact name. `NotificationPlanner` then decides:
 
-- never the account's own messages;
-- never a message older than the service start (history arriving at connect);
-- never twice: the cursor is the newest `(timestamp_ms, id)` examined, kept per
-  account in app-private `SharedPreferences` (`message_notifications`,
-  `cursor.<account>`) and written after posting. The query starts at the later
-  of the stored cursor and the service start time.
-- not while that conversation is open on screen.
+- On first sign-in it saves the service start time, even if no messages arrive.
+  Initial history stays quiet.
+- After a restart it resumes from the saved position, looking back at most 24
+  hours. It keeps the newest examined `(timestamp_ms, id)` per account in
+  app-private `SharedPreferences` (`message_notifications`, `cursor.<account>`).
+- It skips the account's own messages. Messages in the open conversation and
+  those seen while notifications are disabled advance the cursor silently.
 
 Each conversation has one `MessagingStyle` notification on the high-importance
-"Messages" channel, titled with the conversation and showing the last few
+"Messages" channel. Each poll updates a conversation once with up to six recent
 messages. The lock screen shows only "New message". Tapping it opens the status
 screen on that conversation's history; opening a conversation in the inbox
 reader clears its notification.
 
-Known limits: a message that is stored with a timestamp older than the cursor
-(a late-arriving record) is not announced; history that arrives after the
-service was killed and restarted counts as older than the new start; stickers
-and other non-text messages are not stored and so not announced.
+The query keeps only the newest 20 matching messages across all chats per poll.
+An older message stored after the cursor passes it will not trigger an alert.
+The cursor tracks local notifications, so it cannot tell whether another device
+has already read a message.

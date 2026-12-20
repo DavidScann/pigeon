@@ -4,15 +4,16 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
  * Decides which stored messages deserve a notification. Pure logic with no Android types.
  *
- * <p>A message is announced at most once and only if it is from someone else and not older than the
- * moment the service started (history arriving at connect is not news). Order is the pair
- * (timestamp, ID); the newest announced or skipped pair is the cursor the caller persists per account.
+ * <p>The per-account cursor orders messages by timestamp and ID. A first sync skips history.
+ * A restart can announce recent messages missed while the service was down.
  */
 final class NotificationPlanner {
     /** A position in message order: timestamp, then the opaque ID. */
@@ -83,23 +84,38 @@ final class NotificationPlanner {
             this.notices = Collections.unmodifiableList(notices);
             this.persist = persist;
         }
+
+        /** One notification update per conversation, with its messages in chronological order. */
+        Iterable<List<Notice>> conversations() {
+            Map<String, List<Notice>> threads = new LinkedHashMap<>();
+            for (Notice notice : notices)
+                threads.computeIfAbsent(notice.threadId, ignored -> new ArrayList<>()).add(notice);
+            return threads.values();
+        }
     }
 
     private static final Comparator<Notice> OLDEST_FIRST = (a, b) -> a.position().compareTo(b.position());
 
+    /** How far back a restart looks for messages that came in while the service was down. */
+    static final long CATCH_UP_MS = 24L * 60 * 60 * 1000;
+
     private final String account;
-    private final long startedAtMs;
     private Cursor cursor;
 
     /**
+     * With no persisted cursor (the first run after sign-in) only messages from {@code startedAtMs} on
+     * are announced, so the history a first sync brings in stays quiet. With one, the planner picks up
+     * where the last run stopped, at most {@link #CATCH_UP_MS} back: messages that arrived while the
+     * phone was off or the service was dead come in with older timestamps and are still announced.
+     *
      * @param account the signed-in account ID; its own messages are never announced
-     * @param startedAtMs when the service started; older messages are never announced
+     * @param startedAtMs when the service started
      * @param persisted the last persisted cursor for this account, or null
      */
     NotificationPlanner(String account, long startedAtMs, Cursor persisted) {
         this.account = account;
-        this.startedAtMs = startedAtMs;
-        Cursor floor = new Cursor(startedAtMs, "");
+        long floorMs = persisted == null ? startedAtMs : Math.max(0, startedAtMs - CATCH_UP_MS);
+        Cursor floor = new Cursor(floorMs, "");
         cursor = persisted != null && persisted.compareTo(floor) > 0 ? persisted : floor;
     }
 
@@ -120,7 +136,7 @@ final class NotificationPlanner {
             Cursor at = notice.position();
             if (at.compareTo(cursor) <= 0) continue;
             if (at.compareTo(newest) > 0) newest = at;
-            if (account.equals(notice.senderId) || notice.timestampMs < startedAtMs || !seen.add(notice.id)) continue;
+            if (account.equals(notice.senderId) || !seen.add(notice.id)) continue;
             announce.add(notice);
         }
         boolean moved = newest.compareTo(cursor) > 0;

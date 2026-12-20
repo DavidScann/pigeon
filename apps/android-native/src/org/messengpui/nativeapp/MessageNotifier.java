@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.service.notification.StatusBarNotification;
 import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -83,14 +84,13 @@ final class MessageNotifier {
 
     /** Posts or updates the conversation's notification with its last few messages. */
     @SuppressWarnings("deprecation")
-    static void post(Context context, NotificationPlanner.Notice notice) {
+    static void post(Context context, List<NotificationPlanner.Notice> conversation) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return;
+        NotificationPlanner.Notice notice = conversation.get(conversation.size() - 1);
         String tag = TAG_PREFIX + notice.threadId;
-        String sender = firstNonBlank(notice.senderName, notice.title, "Someone");
         String title = firstNonBlank(notice.title, notice.senderName, "Messenger");
-        String text = notice.body == null || notice.body.trim().isEmpty() ? "New message"
-                : notice.body.length() > MAX_BODY_CHARS ? notice.body.substring(0, MAX_BODY_CHARS) + "…" : notice.body;
+        Line latest;
         Notification.MessagingStyle style;
         synchronized (RECENT) {
             // A dismissed notification starts its conversation over; an updated one keeps its earlier lines.
@@ -99,8 +99,14 @@ final class MessageNotifier {
                 lines = new ArrayDeque<>();
                 RECENT.put(tag, lines);
             }
-            lines.addLast(new Line(text, sender, notice.timestampMs));
+            for (NotificationPlanner.Notice item : conversation) {
+                String sender = firstNonBlank(item.senderName, item.title, "Someone");
+                String text = item.body == null || item.body.trim().isEmpty() ? "New message"
+                        : item.body.length() > MAX_BODY_CHARS ? item.body.substring(0, MAX_BODY_CHARS) + "…" : item.body;
+                lines.addLast(new Line(text, sender, item.timestampMs));
+            }
             while (lines.size() > STYLE_LINES) lines.removeFirst();
+            latest = lines.getLast();
             style = new Notification.MessagingStyle("You").setConversationTitle(title);
             for (Line line : lines) style.addMessage(line.text, line.at, line.sender);
         }
@@ -115,7 +121,7 @@ final class MessageNotifier {
         Notification built = new Notification.Builder(context, CHANNEL_MESSAGES)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setContentTitle(title)
-                .setContentText(sender.equals(title) ? text : sender + ": " + text)
+                .setContentText(latest.sender.equals(title) ? latest.text : latest.sender + ": " + latest.text)
                 .setStyle(style)
                 .setCategory(Notification.CATEGORY_MESSAGE)
                 .setGroup(GROUP)
