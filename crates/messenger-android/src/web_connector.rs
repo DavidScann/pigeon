@@ -122,7 +122,9 @@ pub(crate) struct Shared {
     outgoing: Mutex<VecDeque<Outgoing>>,
     pub(crate) stop: AtomicBool,
     pub(crate) e2ee: E2eeControl,
-    pub(crate) allow_send: bool,
+    /// Whether texts may be queued. Set at start from the person's saved choice, and changed live when
+    /// they flip it; work already queued still runs.
+    allow_send: AtomicBool,
     pub(crate) next_request: AtomicU64,
 }
 
@@ -131,15 +133,19 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwr
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), stop: AtomicBool::new(false),
-            e2ee: E2eeControl::new(), allow_send, next_request: AtomicU64::new(1) }
+            e2ee: E2eeControl::new(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1) }
     }
 
     pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }
 
+    pub(crate) fn sending_allowed(&self) -> bool { self.allow_send.load(Ordering::Acquire) }
+
+    pub(crate) fn set_sending_allowed(&self, allowed: bool) { self.allow_send.store(allowed, Ordering::Release); }
+
     /// Queues one text. Returns a request ID, or `None` when sending is not
     /// allowed for this session, the text is empty or too long, or the queue is full.
     pub(crate) fn queue_text(&self, thread_key: i64, text: &str) -> Option<u64> {
-        if !self.allow_send || thread_key <= 0 || text.trim().is_empty() || text.len() > MAX_TEXT_BYTES { return None; }
+        if !self.sending_allowed() || thread_key <= 0 || text.trim().is_empty() || text.len() > MAX_TEXT_BYTES { return None; }
         let mut queue = lock(&self.outgoing);
         if queue.len() >= MAX_PENDING_SENDS { return None; }
         let request = self.next_request.fetch_add(1, Ordering::Relaxed);
@@ -407,6 +413,14 @@ pub(crate) fn stop(handle: u64) {
     if let Some(shared) = sessions().remove(&handle) { shared.stop.store(true, Ordering::Release); }
 }
 
+/// Whether `thread_id` is an encrypted chat of the account and exactly one other person.
+#[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
+pub(crate) fn is_encrypted_one_to_one(inbox: &std::path::Path, account: &str, thread_id: &str) -> bool {
+    use messenger_core::sqlite::inbox::ThreadPeer;
+    InboxStore::open_existing(inbox, account).ok()
+        .is_some_and(|store| matches!(store.encrypted_peer(account, thread_id), Ok(ThreadPeer::Peer(_))))
+}
+
 #[cfg(any(target_os = "android", feature = "host-jni"))]
 mod jni_boundary {
     use jni::{JNIEnv, objects::{JByteArray, JClass, JString}, sys::{jboolean, jint, jlong, jstring, JNI_FALSE}};
@@ -464,6 +478,29 @@ mod jni_boundary {
             let Ok(text) = env.get_string(&text).map(String::from) else { return 0 };
             shared.queue_e2ee_text(&thread_id, &text).map_or(0, |request| request as jlong)
         })).unwrap_or(0)
+    }
+
+    /// Turns sending on or off for the running session, as the person flipped it. Anything already
+    /// queued still runs; nothing new is accepted while it is off.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_setAllowSendNative(
+        _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, allowed: jboolean,
+    ) {
+        let _ = catch_unwind(|| if let Some(shared) = super::session(handle as u64) { shared.set_sending_allowed(allowed != JNI_FALSE) });
+    }
+
+    /// True when the thread is an encrypted chat with exactly the account and one other person, which
+    /// is the only kind a text can be sent into. Reads the saved inbox; false for anything unknown.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_isE2eeOneToOneNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, inbox: JString<'_>, account: JString<'_>, thread_id: JString<'_>,
+    ) -> jboolean {
+        use crate::inbox_jni::{identifier, read_path};
+        catch_unwind(AssertUnwindSafe(|| {
+            let (Ok(path), Ok(account), Ok(thread)) = (read_path(&mut env, &inbox), identifier(&mut env, &account), identifier(&mut env, &thread_id))
+                else { return false };
+            super::is_encrypted_one_to_one(std::path::Path::new(&path), &account, &thread)
+        })).unwrap_or(false) as jboolean
     }
 
     /// Asks the encrypted client to register this device. True only for the first request made while
@@ -637,6 +674,40 @@ mod tests {
         assert_eq!(shared.queue_text(42, "synthetic"), None);
         let status = shared.status_json();
         assert!(status.contains("\"state\":\"queued\"") && !status.contains("synthetic"));
+    }
+
+    #[test]
+    fn sending_can_be_switched_live_and_stays_off_by_default() {
+        let shared = Shared::new(false);
+        assert!(!shared.sending_allowed());
+        assert_eq!(shared.queue_text(42, "synthetic"), None);
+        shared.set_sending_allowed(true);
+        assert!(shared.queue_text(42, "synthetic").is_some());
+        shared.set_sending_allowed(false);
+        assert_eq!(shared.queue_text(42, "synthetic"), None);
+    }
+
+    #[test]
+    fn only_an_encrypted_two_party_thread_counts_as_one_to_one() {
+        use messenger_core::sqlite::inbox::ParticipantChange;
+        let dir = std::env::temp_dir().join(format!("messengpui-one-to-one-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let account = "100000000000001";
+        let mut store = InboxStore::open(&path, account).unwrap();
+        let meta = |id: &str, encrypted: bool| ThreadMeta { thread_id: id.into(), name: None, kind: 15, encrypted,
+            last_activity_ms: 1, unread_count: None, has_messages: false };
+        store.upsert_threads(account, &[meta("a", true), meta("b", false), meta("c", true)]).unwrap();
+        let add = |thread: &str, who: &str| ParticipantChange::Add { thread_id: thread.into(), contact_id: who.into() };
+        store.apply_participants(account, &[add("a", account), add("a", "100000000000002"), add("b", account), add("b", "100000000000002"),
+            add("c", account), add("c", "2"), add("c", "3")]).unwrap();
+        drop(store);
+        assert!(is_encrypted_one_to_one(&path, account, "a"));
+        for thread in ["b", "c", "missing"] { assert!(!is_encrypted_one_to_one(&path, account, thread), "{thread}"); }
+        assert!(!is_encrypted_one_to_one(&path, "100000000000009", "a"), "another account's view");
+        assert!(!is_encrypted_one_to_one(&dir.join("absent.sqlite"), account, "a"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

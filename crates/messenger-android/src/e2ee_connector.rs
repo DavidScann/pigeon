@@ -124,6 +124,8 @@ pub(crate) struct E2eeStatus {
     pub(crate) error: Option<&'static str>,
     /// Messages written to the inbox.
     pub(crate) saved: u64,
+    /// Our own confirmed sends written to the inbox.
+    pub(crate) sent: u64,
     pub(crate) decrypt_failures: u64,
     /// Connection attempts after the first, from closes and failed connects alike.
     pub(crate) reconnects: u64,
@@ -147,7 +149,7 @@ pub(crate) struct E2eeStatus {
 
 impl E2eeStatus {
     pub(crate) fn new() -> Self {
-        Self { phase: E2eePhase::Off, registered: false, error: None, saved: 0, decrypt_failures: 0, reconnects: 0,
+        Self { phase: E2eePhase::Off, registered: false, error: None, saved: 0, sent: 0, decrypt_failures: 0, reconnects: 0,
             unmapped: 0, edited: 0, unsent: 0, reacted: 0, missing_target: 0, other: 0, error_details: Vec::new(),
             sends: BTreeMap::new() }
     }
@@ -155,7 +157,7 @@ impl E2eeStatus {
     pub(crate) fn to_value(&self) -> serde_json::Value {
         serde_json::json!({
             "phase": self.phase.name(), "registered": self.registered, "error": self.error,
-            "saved": self.saved, "decrypt_failures": self.decrypt_failures, "reconnects": self.reconnects, "unmapped": self.unmapped,
+            "saved": self.saved, "sent": self.sent, "decrypt_failures": self.decrypt_failures, "reconnects": self.reconnects, "unmapped": self.unmapped,
             "edited": self.edited, "unsent": self.unsent, "reacted": self.reacted, "missing_target": self.missing_target,
             "other": self.other, "error_details": self.error_details,
             "sends": self.sends.iter().map(|(request, state)| state.to_value(*request)).collect::<Vec<_>>(),
@@ -274,7 +276,7 @@ impl Shared {
     /// ([`E2eeSend`] says how it ended); nothing queued survives a lost connection, it is marked
     /// not sent instead.
     pub(crate) fn queue_e2ee_text(&self, thread_id: &str, text: &str) -> Option<u64> {
-        if !self.allow_send || !usable_id(thread_id) || text.trim().is_empty() || text.len() > web_connector::MAX_TEXT_BYTES {
+        if !self.sending_allowed() || !usable_id(thread_id) || text.trim().is_empty() || text.len() > web_connector::MAX_TEXT_BYTES {
             return None;
         }
         let mut status = lock(&self.status);
@@ -448,9 +450,10 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         let timestamp_ms = confirmation.server_time.map_or_else(now_ms, |seconds| seconds.saturating_mul(1000));
         let message = InboxMessage { id: report.message_id.clone(), thread_id: thread_id.clone(), sender_id: account.to_owned(),
             body: text.clone(), timestamp_ms };
-        if let Err((step, code)) = web_connector::persist_labelled(store, account, &[], &[message], sequence, "e2ee") {
+        match web_connector::persist_labelled(store, account, &[], &[message], sequence, "e2ee") {
+            Ok(inserted) => lock(&shared.status).e2ee.sent += inserted as u64,
             // It was delivered; only our own copy is missing. Say so, and do not touch the send.
-            lock(&shared.status).e2ee.note_detail(&format!("storage: sent message {step} {code}"));
+            Err((step, code)) => lock(&shared.status).e2ee.note_detail(&format!("storage: sent message {step} {code}")),
         }
     }
     finish(state)
@@ -1073,7 +1076,7 @@ mod tests {
         assert_eq!(json["e2ee"]["phase"], "off");
         assert_eq!(json["e2ee"]["registered"], false);
         assert_eq!(json["e2ee"]["error"], serde_json::Value::Null);
-        for field in ["saved", "decrypt_failures", "reconnects", "unmapped", "edited", "unsent", "reacted", "missing_target", "other"] {
+        for field in ["saved", "sent", "decrypt_failures", "reconnects", "unmapped", "edited", "unsent", "reacted", "missing_target", "other"] {
             assert_eq!(json["e2ee"][field], 0, "{field}");
         }
         status.e2ee.phase = E2eePhase::NotRegistered;
@@ -1087,7 +1090,7 @@ mod tests {
         let mut keys: Vec<_> = json["e2ee"].as_object().unwrap().keys().cloned().collect();
         keys.sort();
         assert_eq!(keys, ["decrypt_failures", "edited", "error", "error_details", "missing_target", "other", "phase", "reacted",
-            "reconnects", "registered", "saved", "sends", "unmapped", "unsent"]);
+            "reconnects", "registered", "saved", "sends", "sent", "unmapped", "unsent"]);
         assert_eq!(json["e2ee"]["sends"], serde_json::json!([]));
     }
 
@@ -1600,6 +1603,7 @@ mod tests {
         let saved = store.message("7000000000000000042").unwrap().unwrap();
         assert_eq!((saved.thread_id.as_str(), saved.sender_id.as_str(), saved.body.as_str(), saved.timestamp_ms),
             (THREAD, account.as_str(), "synthetic hello", 1_700_000_050_000));
+        assert_eq!(lock(&shared.status).e2ee.sent, 1);
         let json = shared.status_json();
         assert!(!json.contains("synthetic") && !json.contains(PEER), "{json}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1625,6 +1629,7 @@ mod tests {
             assert_eq!(sender.calls.len(), 1, "one request, one call, never a retry");
         }
         assert!(store.message("7000000000000000042").unwrap().is_none());
+        assert_eq!(lock(&shared.status).e2ee.sent, 0);
         let json = lock(&shared.status).e2ee.to_value();
         assert_eq!(json["sends"][1], serde_json::json!({ "request": 2, "state": "unconfirmed", "reason": "timed_out", "code": null }));
         assert_eq!(json["sends"][0]["code"], 479);
