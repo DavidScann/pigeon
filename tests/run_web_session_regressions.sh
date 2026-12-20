@@ -14,11 +14,14 @@ web_src="$web_repo/apps/android-native/src/org/messengpui/nativeapp"
 javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_repo/apps/android-native/src" -d "$web_build" \
     "$web_src/WebSessionCookies.java" "$web_src/NativeSessionStore.java" "$web_src/WebSessionLoginActivity.java" \
     "$web_src/NativeE2eeKey.java" "$web_src/NativeE2eeText.java" "$web_src/NativeWebSession.java" "$web_src/WebSessionStatusActivity.java" \
+    "$web_src/NotificationPlanner.java" \
     "$web_repo/tests/web-session-host/WebSessionCookiesTest.java" \
     "$web_repo/tests/web-session-host/WebInboxTextTest.java" \
     "$web_repo/tests/web-session-host/E2eeKeyNamespaceTest.java" \
-    "$web_repo/tests/web-session-host/E2eeStatusTextTest.java"
+    "$web_repo/tests/web-session-host/E2eeStatusTextTest.java" \
+    "$web_repo/tests/web-session-host/NotificationPlannerTest.java"
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebSessionCookiesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebInboxTextTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeKeyNamespaceTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeStatusTextTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NotificationPlannerTest

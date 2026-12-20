@@ -1,0 +1,130 @@
+package org.messengpui.nativeapp;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Decides which stored messages deserve a notification. Pure logic with no Android types.
+ *
+ * <p>A message is announced at most once and only if it is from someone else and not older than the
+ * moment the service started (history arriving at connect is not news). Order is the pair
+ * (timestamp, ID); the newest announced or skipped pair is the cursor the caller persists per account.
+ */
+final class NotificationPlanner {
+    /** A position in message order: timestamp, then the opaque ID. */
+    static final class Cursor implements Comparable<Cursor> {
+        final long timestampMs;
+        final String id;
+
+        Cursor(long timestampMs, String id) {
+            this.timestampMs = timestampMs;
+            this.id = id == null ? "" : id;
+        }
+
+        @Override public int compareTo(Cursor other) {
+            if (timestampMs != other.timestampMs) return timestampMs < other.timestampMs ? -1 : 1;
+            return id.compareTo(other.id);
+        }
+
+        @Override public boolean equals(Object other) {
+            return other instanceof Cursor && compareTo((Cursor) other) == 0;
+        }
+
+        @Override public int hashCode() { return Long.hashCode(timestampMs) * 31 + id.hashCode(); }
+
+        /** {@code timestamp:id}. The ID may itself contain colons. */
+        String encode() { return timestampMs + ":" + id; }
+
+        /** Null for anything that is not a value written by {@link #encode}. */
+        static Cursor parse(String text) {
+            if (text == null) return null;
+            int colon = text.indexOf(':');
+            if (colon <= 0) return null;
+            try {
+                long at = Long.parseLong(text.substring(0, colon));
+                return at < 0 ? null : new Cursor(at, text.substring(colon + 1));
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+    }
+
+    /** One stored message, with the names a notification shows. */
+    static final class Notice {
+        final String id, threadId, senderId, body;
+        final long timestampMs;
+        /** Conversation title and sender name; null when unknown. */
+        final String title, senderName;
+
+        Notice(String id, String threadId, String senderId, String body, long timestampMs, String title,
+                String senderName) {
+            this.id = id;
+            this.threadId = threadId;
+            this.senderId = senderId;
+            this.body = body;
+            this.timestampMs = timestampMs;
+            this.title = title;
+            this.senderName = senderName;
+        }
+
+        Cursor position() { return new Cursor(timestampMs, id); }
+    }
+
+    /** What to announce, oldest first, and the cursor to persist once it is announced (null: unchanged). */
+    static final class Plan {
+        final List<Notice> notices;
+        final Cursor persist;
+
+        Plan(List<Notice> notices, Cursor persist) {
+            this.notices = Collections.unmodifiableList(notices);
+            this.persist = persist;
+        }
+    }
+
+    private static final Comparator<Notice> OLDEST_FIRST = (a, b) -> a.position().compareTo(b.position());
+
+    private final String account;
+    private final long startedAtMs;
+    private Cursor cursor;
+
+    /**
+     * @param account the signed-in account ID; its own messages are never announced
+     * @param startedAtMs when the service started; older messages are never announced
+     * @param persisted the last persisted cursor for this account, or null
+     */
+    NotificationPlanner(String account, long startedAtMs, Cursor persisted) {
+        this.account = account;
+        this.startedAtMs = startedAtMs;
+        Cursor floor = new Cursor(startedAtMs, "");
+        cursor = persisted != null && persisted.compareTo(floor) > 0 ? persisted : floor;
+    }
+
+    /** Where to start the next query: only newer messages can matter. */
+    Cursor queryCursor() { return cursor; }
+
+    /**
+     * Filters what a query found and moves the cursor past everything examined, so a message is
+     * never announced twice, and a skipped one is never looked at again.
+     */
+    Plan plan(List<Notice> found) {
+        List<Notice> sorted = new ArrayList<>(found);
+        Collections.sort(sorted, OLDEST_FIRST);
+        List<Notice> announce = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        Cursor newest = cursor;
+        for (Notice notice : sorted) {
+            Cursor at = notice.position();
+            if (at.compareTo(cursor) <= 0) continue;
+            if (at.compareTo(newest) > 0) newest = at;
+            if (account.equals(notice.senderId) || notice.timestampMs < startedAtMs || !seen.add(notice.id)) continue;
+            announce.add(notice);
+        }
+        boolean moved = newest.compareTo(cursor) > 0;
+        cursor = newest;
+        return new Plan(announce, moved ? newest : null);
+    }
+}

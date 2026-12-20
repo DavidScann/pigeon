@@ -1,0 +1,24 @@
+package org.messengpui.nativeapp;
+
+/**
+ * JNI boundary for message notifications. Reads the saved inbox; it never writes and never touches the
+ * network. The reply carries message text and names, so callers hand it to a notification and keep none.
+ */
+final class NativeNotify {
+    static { System.loadLibrary("messenger_android"); }
+
+    private NativeNotify() {}
+
+    /** Largest {@code limit} the native side accepts. */
+    static final int MAX_LIMIT = 50;
+
+    /**
+     * Messages strictly after ({@code afterMs}, {@code afterId}) from anyone but {@code exclude}, the newest
+     * {@code limit} of them, oldest first. {@code afterId} may be null or empty to start at a timestamp.
+     * JSON: {@code {"ok":true,"messages":[{id,thread_id,sender_id,body,timestamp_ms,title,sender_name,
+     * encrypted}]}} or {@code {"ok":false,"error":"<code>"}}. Call it from one worker thread so the native
+     * reader keeps its change watch.
+     */
+    static native String incomingNative(String inboxPath, String account, long afterMs, String afterId,
+            String exclude, int limit);
+}
