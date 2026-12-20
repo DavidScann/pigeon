@@ -42,6 +42,18 @@ pub enum ParticipantChange {
     Clear { thread_id: String },
 }
 
+/// What a thread is, for deciding whether an encrypted message can be sent into it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadPeer {
+    /// An encrypted chat with exactly two participants, the account and this one.
+    Peer(String),
+    /// No such thread, or participants not known yet.
+    Unknown,
+    NotEncrypted,
+    /// Encrypted, but not made of the account and one other person.
+    NotOneToOne,
+}
+
 /// True when both tables exist with exactly the definitions this store creates.
 /// A foreign definition is refused rather than trusted.
 pub(super) fn available(connection: &Connection) -> Result<bool, StorageError> {
@@ -204,6 +216,33 @@ impl InboxStore {
         }
         tx.commit()?;
         Ok(moved)
+    }
+
+    /// Who the other person is in an encrypted one-to-one thread. Reads only the thread row and
+    /// its participants, which never hold message content.
+    pub fn encrypted_peer(&self, account: &str, thread_id: &str) -> Result<ThreadPeer, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        valid_id(thread_id)?;
+        let tx = self.connection.unchecked_transaction()?;
+        read_progress(&tx, account)?;
+        if super::threads_schema(&tx)?.is_none() || !available(&tx)? { return Ok(ThreadPeer::Unknown); }
+        let encrypted: Option<i64> = tx.query_row("SELECT encrypted FROM inbox_threads WHERE thread_id=?1", [thread_id], |r| r.get(0)).optional()?;
+        let found = match encrypted {
+            None => ThreadPeer::Unknown,
+            Some(0) => ThreadPeer::NotEncrypted,
+            Some(_) => {
+                let mut statement = tx.prepare("SELECT contact_id FROM inbox_participants WHERE thread_id=?1 LIMIT 3")?;
+                let members: Vec<String> = statement.query_map([thread_id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+                match members.as_slice() {
+                    [] => ThreadPeer::Unknown,
+                    [a, b] if a == account && b != account => ThreadPeer::Peer(b.clone()),
+                    [a, b] if b == account && a != account => ThreadPeer::Peer(a.clone()),
+                    _ => ThreadPeer::NotOneToOne,
+                }
+            }
+        };
+        tx.commit()?;
+        Ok(found)
     }
 
     /// The known name of a contact, if any.

@@ -36,7 +36,7 @@ pub use state::{
 
 #[path = "inbox_directory.rs"]
 mod directory;
-pub use directory::{ContactName, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPDATES, MAX_NAME_LOOKUPS, ParticipantChange};
+pub use directory::{ContactName, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPDATES, MAX_NAME_LOOKUPS, ParticipantChange, ThreadPeer};
 
 #[path = "inbox_notify.rs"]
 mod notify;

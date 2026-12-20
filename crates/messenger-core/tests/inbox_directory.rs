@@ -472,3 +472,28 @@ fn an_old_store_without_directory_tables_adopts_nothing() {
     let mut store = InboxStore::open_existing(&db.path(), ME).unwrap();
     assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
 }
+
+#[test]
+fn the_peer_of_an_encrypted_one_to_one_thread_is_found_and_nothing_else_is_one() {
+    use messenger_core::sqlite::inbox::ThreadPeer;
+    let db = Database::new();
+    let mut store = db.open();
+    // No thread table content yet.
+    assert_eq!(store.encrypted_peer(ME, "t-enc").unwrap(), ThreadPeer::Unknown);
+    chat(&mut store, "t-enc", true, &[ME, "peer"]);
+    chat(&mut store, "t-plain", false, &[ME, "peer"]);
+    chat(&mut store, "t-group", true, &[ME, "p1", "p2"]);
+    chat(&mut store, "t-alone", true, &[ME]);
+    chat(&mut store, "t-others", true, &["p1", "p2"]);
+    chat(&mut store, "t-late", true, &[]);
+    assert_eq!(store.encrypted_peer(ME, "t-enc").unwrap(), ThreadPeer::Peer("peer".into()));
+    assert_eq!(store.encrypted_peer(ME, "t-plain").unwrap(), ThreadPeer::NotEncrypted);
+    assert_eq!(store.encrypted_peer(ME, "t-group").unwrap(), ThreadPeer::NotOneToOne);
+    assert_eq!(store.encrypted_peer(ME, "t-alone").unwrap(), ThreadPeer::NotOneToOne);
+    assert_eq!(store.encrypted_peer(ME, "t-others").unwrap(), ThreadPeer::NotOneToOne);
+    assert_eq!(store.encrypted_peer(ME, "t-late").unwrap(), ThreadPeer::Unknown);
+    assert_eq!(store.encrypted_peer(ME, "missing").unwrap(), ThreadPeer::Unknown);
+    // Another account's view, or a bad id, is an error and reveals nothing.
+    assert!(store.encrypted_peer("account-b", "t-enc").is_err());
+    assert!(store.encrypted_peer(ME, "").is_err());
+}
