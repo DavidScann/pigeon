@@ -12,16 +12,19 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
- * The text box and Send button for an encrypted one-to-one chat, with the line that says how the
+ * The text box and Send button for a supported chat, with the line that says how the
  * newest send ended. Its behaviour lives in {@link NativeSendFlow}.
  *
  * <p>There is no retry control. The button is disabled from the press until the session reports how
  * the request ended, and an outcome that is not known is shown as such, never as a prompt to try again.
  */
 final class NativeSendBar {
-    static final String NOTICE = "Sending is on (beta) · each message is sent once and never repeated";
+    static final String ENCRYPTED_NOTICE = "End-to-end encrypted · Sending is on (beta)";
+    static final String PLAIN_NOTICE = "No end-to-end encryption · Sending is on (beta)";
 
     private static final int BLUE = Color.rgb(0, 91, 213);
     private static final int INK = Color.rgb(17, 17, 17);
@@ -34,6 +37,9 @@ final class NativeSendBar {
     private final EditText input;
     private final TextView send, line;
     private final Runnable changed;
+    // Only for the lifetime of this inbox. Never move a draft between threads or send paths.
+    private final Map<String, String> drafts = new HashMap<>();
+    private String thread, draftKey;
 
     NativeSendBar(Context context, LinearLayout parent, float density, NativeSendFlow.Sender sender, Runnable changed) {
         this.context = context;
@@ -54,7 +60,6 @@ final class NativeSendBar {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(14), dp(5), dp(4), dp(7));
         input = new EditText(context);
-        input.setHint("Write an encrypted message");
         input.setSaveEnabled(false);
         input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -89,11 +94,23 @@ final class NativeSendBar {
     /** True while the bar is shown. */
     boolean visible() { return flow.visible(); }
 
-    /** A conversation was opened: the bar checks it and shows itself for an encrypted chat of two. */
-    void open(String threadId) { flow.open(threadId); }
+    String notice() { return flow.kind() == NativeSendFlow.Kind.ENCRYPTED ? ENCRYPTED_NOTICE : PLAIN_NOTICE; }
+
+    void open(String threadId) {
+        leaveThread();
+        thread = threadId;
+        flow.open(threadId);
+    }
+
+    private void leaveThread() {
+        if (draftKey != null && input.getText().length() > 0) drafts.put(draftKey, input.getText().toString());
+        draftKey = null;
+        thread = null;
+        input.setText("");
+    }
 
     /** The conversation was closed. */
-    void close() { flow.close(); }
+    void close() { leaveThread(); flow.close(); }
 
     /** Asks the session for news about the request in flight. */
     void refresh() { flow.refresh(); }
@@ -101,6 +118,8 @@ final class NativeSendBar {
     /** Removes the bar for good. A request in flight keeps being tracked by the session, not by this view. */
     void dispose() {
         flow.close();
+        drafts.clear();
+        input.setText("");
         input.setEnabled(false);
         root.setVisibility(View.GONE);
     }
@@ -119,6 +138,15 @@ final class NativeSendBar {
     private void render() {
         boolean visible = flow.visible();
         root.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (visible && draftKey == null) {
+            draftKey = flow.kind().name() + ":" + thread;
+            input.setHint(flow.kind() == NativeSendFlow.Kind.ENCRYPTED ? "Write an encrypted message" : "Write a message");
+            String draft = drafts.remove(draftKey);
+            if (draft != null) {
+                input.setText(draft);
+                input.setSelection(draft.length());
+            }
+        }
         String restored = flow.takeRestore();
         if (restored != null && input.getText().length() == 0) input.setText(restored);
         String text = flow.line();

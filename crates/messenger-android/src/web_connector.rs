@@ -149,9 +149,9 @@ impl Shared {
         let mut queue = lock(&self.outgoing);
         if queue.len() >= MAX_PENDING_SENDS { return None; }
         let request = self.next_request.fetch_add(1, Ordering::Relaxed);
-        queue.push_back(Outgoing { request, thread_key, text: text.to_owned() });
-        drop(queue);
+        // Publish Queued before the worker can take the text and report a later state.
         lock(&self.status).track_send(request, SendState::Queued);
+        queue.push_back(Outgoing { request, thread_key, text: text.to_owned() });
         Some(request)
     }
 

@@ -5,6 +5,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import org.messengpui.nativeapp.NativeSendFlow.Kind;
 
 /** The send bar's rules with a scripted session. Synthetic ids and texts only. */
 public final class NativeSendFlowTest {
@@ -17,23 +18,25 @@ public final class NativeSendFlowTest {
 
     /** A session that records every call and answers only when told to. */
     private static final class Fake implements NativeSendFlow.Sender {
-        boolean allowed = true, live = true, oneToOne = true;
+        boolean allowed = true, live = true;
+        Kind kind = Kind.ENCRYPTED, sentKind;
         long next = 1;
         boolean refuse;
         final List<String> sent = new ArrayList<>();
         final Map<Long, NativeSendFlow.Outcome> outcomes = new HashMap<>();
-        final List<Consumer<Boolean>> pendingChecks = new ArrayList<>();
+        final List<Consumer<Kind>> pendingChecks = new ArrayList<>();
 
         @Override public boolean allowed() { return allowed; }
-        @Override public void checkThread(String id, Consumer<Boolean> done) { pendingChecks.add(done); }
-        @Override public long send(String thread, String text) {
+        @Override public void checkThread(String id, Consumer<Kind> done) { pendingChecks.add(done); }
+        @Override public long send(String thread, Kind kind, String text) {
             if (refuse) return 0;
+            sentKind = kind;
             sent.add(thread + "|" + text);
             return next++;
         }
         @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
         @Override public boolean live() { return live; }
-        void answerCheck() { pendingChecks.remove(0).accept(oneToOne); }
+        void answerCheck() { pendingChecks.remove(0).accept(kind); }
     }
 
     private static NativeSendFlow.Outcome out(String state, String reason, long code) {
@@ -52,14 +55,14 @@ public final class NativeSendFlowTest {
     public static void main(String[] args) {
         int[] redraws = { 0 };
 
-        // Off, or not a two-person encrypted chat: no bar and nothing is asked twice.
+        // Off, or a read-only chat: no bar and nothing is asked twice.
         Fake off = new Fake();
         off.allowed = false;
         NativeSendFlow hidden = new NativeSendFlow(off, null);
         hidden.open("100");
         check(!hidden.visible() && off.pendingChecks.isEmpty(), "sending off: no bar and no inbox read");
         Fake group = new Fake();
-        group.oneToOne = false;
+        group.kind = Kind.READ_ONLY;
         hidden = new NativeSendFlow(group, null);
         hidden.open("100");
         group.answerCheck();
@@ -73,8 +76,11 @@ public final class NativeSendFlowTest {
         flow.open("200");
         late.answerCheck();
         check(!flow.visible(), "the first answer is stale");
+        late.kind = Kind.PLAIN;
         late.answerCheck();
-        check(flow.visible(), "the second answer counts");
+        check(flow.visible() && flow.kind() == Kind.PLAIN, "the second answer counts");
+        check(flow.submit("plain") && late.sentKind == Kind.PLAIN && late.sent.get(0).equals("200|plain"),
+                "the displayed kind selects the send path");
         flow.close();
         check(!flow.visible(), "closed");
 
@@ -83,7 +89,7 @@ public final class NativeSendFlowTest {
         flow = ready(fake, redraws);
         check(!flow.submit("") && !flow.submit("   ") && fake.sent.isEmpty(), "blank text is not sent");
         check(flow.submit("hello"), "pressed");
-        check(fake.sent.size() == 1 && fake.sent.get(0).equals("100|hello"), "one request");
+        check(fake.sent.size() == 1 && fake.sentKind == Kind.ENCRYPTED && fake.sent.get(0).equals("100|hello"), "one encrypted request");
         check(flow.sending() && !flow.canSend() && flow.line().equals("Sending…"), "locked and sending");
         check(!flow.submit("again") && fake.sent.size() == 1, "a second press while sending does nothing");
         flow.refresh();
@@ -124,6 +130,17 @@ public final class NativeSendFlowTest {
         check(flow.line().startsWith("Not delivered (a device's security key changed"), "not sent says why");
         check("c".equals(flow.takeRestore()) && flow.takeRestore() == null, "text back exactly once");
         check(fake.sent.size() == 1, "not sent is not resent either");
+
+        // A failed encrypted request must not put its text in a plain composer, even for the same ID.
+        fake = new Fake();
+        flow = ready(fake, redraws);
+        flow.submit("private");
+        flow.open("100");
+        fake.kind = Kind.PLAIN;
+        fake.answerCheck();
+        fake.outcomes.put(1L, out("not_sent", "not_connected", 0));
+        flow.refresh();
+        check(flow.takeRestore() == null && flow.kind() == Kind.PLAIN, "never restore across send paths");
 
         // Refused by the session: nothing queued, text kept in the box, bar usable again.
         fake = new Fake();

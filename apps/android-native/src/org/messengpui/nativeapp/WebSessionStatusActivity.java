@@ -26,16 +26,14 @@ import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
 /**
- * Shows the saved Facebook web session, which {@link MessengerSyncService} owns and keeps running in
- * read-only mode, and lets the person act on it.
+ * Shows the saved Facebook web session, which {@link MessengerSyncService} owns and keeps running, and lets the person act on it.
  *
  * <p>Opening this screen starts the service if it is not running; leaving it does not stop the
  * session. The screen reads the service's content-free status from {@link MessengerSyncState}. If no
  * session is saved, this opens {@link WebSessionLoginActivity} first. The screen shows only counts and
- * states. Threads and plain-text messages go into a per-account inbox database. The web session never
- * sends. The one thing that can send is the encrypted-chat client, only after the person turns on
- * "Allow sending (beta)" here (off by default, kept per account), and only one text at a time into an
- * encrypted chat with one other person; see {@link NativeSendBar}. A tap on a message notification opens
+ * states. Threads and plain-text messages go into a per-account inbox database. The per-account
+ * "Allow sending (beta)" switch enables text in plain chats and encrypted one-to-one chats.
+ * See {@link NativeSendBar}. A tap on a message notification opens
  * this screen on that conversation.
  */
 public final class WebSessionStatusActivity extends Activity {
@@ -114,7 +112,7 @@ public final class WebSessionStatusActivity extends Activity {
         root.addView(title);
         root.addView(status);
         root.addView(detail);
-        // Off until the person turns it on. It only ever lets them send text they typed in an encrypted chat.
+        // Off by default for each account.
         allowSend = new Switch(this);
         allowSend.setText("Allow sending (beta)");
         allowSend.setTextColor(0xff050505);
@@ -125,8 +123,8 @@ public final class WebSessionStatusActivity extends Activity {
         sendNote = new TextView(this);
         sendNote.setTextColor(0xff65676b);
         sendNote.setTextSize(13);
-        sendNote.setText("Lets you send text from this phone in encrypted chats with one other person. Each message is sent once. "
-                + "If Messenger does not confirm it, you are told to check your phone; it is never sent again for you.");
+        sendNote.setText("Send text in encrypted one-to-one chats and in chats or groups without end-to-end encryption. "
+                + "If Messenger doesn't confirm a send, check your phone. The app never retries automatically.");
         sendNote.setVisibility(View.GONE);
         root.addView(allowSend);
         root.addView(sendNote);
@@ -494,7 +492,7 @@ public final class WebSessionStatusActivity extends Activity {
                         entry.isNull("reason") ? null : entry.optString("reason"), entry.isNull("code") ? 0 : entry.optLong("code")));
             }
         }
-        showSwitch(!e2eeKeyUnavailable && e2ee != null && !"off".equals(e2eePhase));
+        showSwitch("live".equals(phase) || (!e2eeKeyUnavailable && e2ee != null && !"off".equals(e2eePhase)));
         boolean notifying = MessageNotifier.allowed(this);
         if (!notifying) text.append("\nMessage notifications are off. The connection stays on; allow notifications in Android settings to be told about new messages.");
         notificationSettings.setVisibility(notifying ? View.GONE : View.VISIBLE);

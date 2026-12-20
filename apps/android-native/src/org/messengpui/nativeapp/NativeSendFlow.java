@@ -3,7 +3,7 @@ package org.messengpui.nativeapp;
 import java.util.function.Consumer;
 
 /**
- * What the compose bar of an encrypted chat is doing, with no Android types so a host test can drive it.
+ * What the compose bar of a chat is doing, with no Android types so a host test can drive it.
  *
  * <p>The rule that matters: one press of Send is one request, and a request is never repeated by this
  * class. After the press the bar is locked until the connection reports how it ended. Nothing here
@@ -12,16 +12,18 @@ import java.util.function.Consumer;
  * returns its text to the box so it can be sent again by hand.
  */
 final class NativeSendFlow {
+    enum Kind { READ_ONLY, PLAIN, ENCRYPTED }
+
     /** What the session behind the bar can do. Every call is made on the main thread. */
     interface Sender {
         /** Whether the person switched sending on for this account. */
         boolean allowed();
 
         /** Asks whether the thread can be sent into: a plain thread, or an encrypted chat with exactly one other person. {@code done} runs on the main thread. */
-        void checkThread(String threadId, Consumer<Boolean> done);
+        void checkThread(String threadId, Consumer<Kind> done);
 
         /** Hands one text to the session once. 0 means it was refused and nothing was queued. */
-        long send(String threadId, String text);
+        long send(String threadId, Kind kind, String text);
 
         /** The newest known state of one request, or null while the session has not reported it yet. */
         Outcome outcome(long request);
@@ -45,7 +47,8 @@ final class NativeSendFlow {
     private final Sender sender;
     private final Runnable changed;
     private String threadId, line = "", lineThread, restore, requestThread, pendingText;
-    private boolean checked, unknown;
+    private Kind kind = Kind.READ_ONLY, requestKind;
+    private boolean unknown;
     private long request, generation;
 
     NativeSendFlow(Sender sender, Runnable changed) {
@@ -54,7 +57,9 @@ final class NativeSendFlow {
     }
 
     /** Whether the bar is shown: an allowed, checked, sendable conversation is open. */
-    boolean visible() { return threadId != null && checked; }
+    boolean visible() { return threadId != null && kind != Kind.READ_ONLY; }
+
+    Kind kind() { return kind; }
 
     /** Whether Send can be pressed. It cannot while any request waits for its result. */
     boolean canSend() { return visible() && request == 0; }
@@ -79,14 +84,15 @@ final class NativeSendFlow {
     void open(String thread) {
         generation++;
         threadId = thread == null || thread.isEmpty() ? null : thread;
-        checked = false;
+        kind = Kind.READ_ONLY;
+        restore = null;
         if (threadId == null || sender == null || !sender.allowed()) { threadId = null; fire(); return; }
         final long mine = generation;
         final String opened = threadId;
-        sender.checkThread(opened, yes -> {
+        sender.checkThread(opened, answer -> {
             if (mine != generation || !opened.equals(threadId)) return;
-            checked = Boolean.TRUE.equals(yes) && sender.allowed();
-            if (!checked) threadId = null;
+            kind = answer != null && sender.allowed() ? answer : Kind.READ_ONLY;
+            if (kind == Kind.READ_ONLY) threadId = null;
             fire();
         });
         fire();
@@ -96,7 +102,8 @@ final class NativeSendFlow {
     void close() {
         generation++;
         threadId = null;
-        checked = false;
+        kind = Kind.READ_ONLY;
+        restore = null;
         fire();
     }
 
@@ -107,7 +114,7 @@ final class NativeSendFlow {
     boolean submit(String text) {
         if (!canSend() || sender == null || !sender.allowed()) return false;
         if (text == null || text.trim().isEmpty()) return false;
-        long id = sender.send(threadId, text);
+        long id = sender.send(threadId, kind, text);
         lineThread = threadId;
         unknown = false;
         if (id == 0) {
@@ -118,6 +125,7 @@ final class NativeSendFlow {
         }
         request = id;
         requestThread = threadId;
+        requestKind = kind;
         pendingText = text;
         restore = null;
         line = NativeE2eeText.sendState("queued", null, 0);
@@ -135,7 +143,7 @@ final class NativeSendFlow {
             return;
         }
         if (NativeE2eeText.sendIsFinal(outcome.state)) {
-            if (NativeE2eeText.sendNotSent(outcome.state) && threadId != null && threadId.equals(requestThread)) {
+            if (NativeE2eeText.sendNotSent(outcome.state) && kind == requestKind && threadId != null && threadId.equals(requestThread)) {
                 // Nothing left this phone, so the text may be sent again by hand.
                 restore = pendingText;
             }

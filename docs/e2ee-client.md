@@ -279,7 +279,10 @@ The web-session thread starts the client on its own thread once the bootstrap pa
     "Sending…", "Sent", "Not delivered (reason)" or "Not confirmed — check your phone". There is no retry
     button. The text is cleared on a press and returned to the box only when it provably never left
     (`NotSent`, or the session refused it). If the session ends without reporting, the line says "Not
-    confirmed". Leaving the chat keeps the request tracked.
+    confirmed". Leaving the chat keeps the request tracked. The checked thread
+    type controls both the encryption label and the send path. While the inbox
+    is open, each chat keeps its unfinished text in memory, separate for plain
+    and encrypted messages. Closing the inbox discards those drafts.
 - **Not done.** No abandon-attempt UI, and
   a message is saved only after the client has already acknowledged it, so a failed inbox write loses it
   (`storage` error, client closed).
@@ -311,13 +314,13 @@ redacted. `Diagnostics` and `ErrorCode` hold no identifiers at all.
 7. **Sign-out:** that `<identity>` takes the raw 32-byte key.
 8. **Passive vs active** effect on push notifications (§7), and
    `ThreadKey == jid.user` for types 15/16 (§5).
-9. **Sending:** confirmed live once (2026-12-20) for a one-to-one text: the server acked it and another
-   client decrypted it. That proves the shapes on that path together; the per-user `<error>` and
+9. **Sending.** On 2026-12-20 the server acknowledged one one-to-one text and
+   the sender's iPhone decrypted its copy. Recipient-side decryption remains unverified.
+   The per-user `<error>` and
    bare-`<user>` cases below are still untested. The first live run found one real mismatch: peers' signed-prekey
    signatures carry the key's Edwards sign bit in the top bit of the last byte (`messenger-signal`
    `xeddsa::verify`). The original list of guesses: the device-list and prekey query replies (nesting, where a bare `<user>` means device 0, per-user
    `<error>`), the `phash` algorithm (`2:` + base64 of the first 6 bytes of SHA-256 over the sorted device
    JIDs, own device included), the ack (`t` in seconds, `error` numeric, `phash` attribute), `<trace>` as 16
    raw bytes, `<franking_tag>` as the raw 32-byte tag, the OTID layout, whether the server wants a
-   `<device-identity>` or a `type` byte on `pkmsg` stanzas, and whether it accepts our padding. The first
-   live send should be one text to a chat the owner is watching.
+   `<device-identity>` or a `type` byte on `pkmsg` stanzas, and whether it accepts our padding.

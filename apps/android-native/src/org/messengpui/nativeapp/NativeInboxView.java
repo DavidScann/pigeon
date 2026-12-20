@@ -1014,7 +1014,7 @@ final class NativeInboxView {
 
     /** The line under the heading: the read-only note, or the sending note while the send bar is up. */
     private void showBanner() {
-        String text = sendBar != null && sendBar.visible() ? NativeSendBar.NOTICE : baseBanner;
+        String text = sendBar != null && sendBar.visible() ? sendBar.notice() : baseBanner;
         if (!text.contentEquals(banner.getText())) banner.setText(text);
     }
 

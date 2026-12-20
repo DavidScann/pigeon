@@ -3,8 +3,7 @@ package org.messengpui.nativeapp;
 import java.io.File;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
-import java.util.HashMap;
-import java.util.Map;
+import org.messengpui.nativeapp.NativeSendFlow.Kind;
 
 /**
  * Connects the send bar to the running web session: the saved switch, the one JNI call (plain or encrypted, by the thread's kind) that queues a
@@ -19,8 +18,6 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
     private final Executor worker, main;
     /** The session handle the one request in flight was made on; a different handle means a new session. */
     private long sentOn;
-    /** Which send path each checked thread uses; touched on the main thread only. */
-    private final Map<String, Integer> kinds = new HashMap<>();
 
     /**
      * @param worker runs the inbox read behind {@link #checkThread}
@@ -35,23 +32,25 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
     }
 
     @Override public boolean allowed() {
-        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
-        return NativeSendSetting.allowed(store, account) && snapshot.phase == MessengerSyncState.Phase.RUNNING
+        return allowed(MessengerSyncState.get());
+    }
+
+    private boolean allowed(MessengerSyncState.Snapshot snapshot) {
+        return account.equals(snapshot.account) && NativeSendSetting.allowed(store, account)
+                && snapshot.phase == MessengerSyncState.Phase.RUNNING
                 && snapshot.handle != 0 && !MessengerSyncState.signingOut;
     }
 
-    @Override public void checkThread(final String threadId, final Consumer<Boolean> done) {
+    @Override public void checkThread(final String threadId, final Consumer<Kind> done) {
         try {
             worker.execute(() -> {
                 int kind;
                 try { kind = NativeWebSession.sendKindNative(inboxPath, account, threadId); }
                 catch (RuntimeException | UnsatisfiedLinkError e) { kind = NativeWebSession.SEND_READ_ONLY; }
-                final int answer = kind;
+                final Kind answer = kind == NativeWebSession.SEND_PLAIN ? Kind.PLAIN
+                        : kind == NativeWebSession.SEND_E2EE_ONE_TO_ONE ? Kind.ENCRYPTED : Kind.READ_ONLY;
                 try {
-                    main.execute(() -> {
-                        kinds.put(threadId, answer);
-                        done.accept(answer == NativeWebSession.SEND_PLAIN || answer == NativeWebSession.SEND_E2EE_ONE_TO_ONE);
-                    });
+                    main.execute(() -> done.accept(answer));
                 } catch (RuntimeException ignored) { }
             });
         } catch (RuntimeException e) {
@@ -59,14 +58,13 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         }
     }
 
-    @Override public long send(String threadId, String text) {
+    @Override public long send(String threadId, Kind kind, String text) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
-        if (!allowed()) return 0;
-        Integer kind = kinds.get(threadId);
+        if (!allowed(snapshot)) return 0;
         long request;
-        if (kind != null && kind == NativeWebSession.SEND_E2EE_ONE_TO_ONE) {
+        if (kind == Kind.ENCRYPTED) {
             request = NativeWebSession.sendE2eeTextNative(snapshot.handle, threadId, text);
-        } else if (kind != null && kind == NativeWebSession.SEND_PLAIN) {
+        } else if (kind == Kind.PLAIN) {
             long key;
             try { key = Long.parseLong(threadId); } catch (NumberFormatException e) { return 0; }
             if (key <= 0) return 0;

@@ -4,7 +4,7 @@ import android.content.SharedPreferences;
 
 /**
  * The per-account "Allow sending (beta)" choice. It is off until the person turns it on, it is kept
- * per account, and it only ever lets the encrypted-chat client send text the person typed and
+ * per account, and it only lets the client send text the person typed and
  * confirmed with the Send button.
  */
 final class NativeSendSetting {

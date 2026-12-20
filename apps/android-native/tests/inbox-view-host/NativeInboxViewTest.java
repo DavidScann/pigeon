@@ -14,6 +14,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
+import org.messengpui.nativeapp.NativeSendFlow.Kind;
 import org.messengpui.nativeapp.NativeInboxCompose.Command;
 import org.messengpui.nativeapp.NativeInboxCompose.Pending;
 import org.messengpui.nativeapp.NativeInboxCompose.Snapshot;
@@ -1919,15 +1920,14 @@ public final class NativeInboxViewTest {
 
     /** A scripted session for the send bar: counts every request and answers only when told to. */
     private static final class ScriptedSender implements NativeSendFlow.Sender {
-        boolean oneToOne = true;
         long next = 1;
         final java.util.List<String> sent = new java.util.ArrayList<>();
-        final java.util.List<Consumer<Boolean>> checks = new java.util.ArrayList<>();
+        final java.util.List<Consumer<Kind>> checks = new java.util.ArrayList<>();
         final java.util.Map<Long, NativeSendFlow.Outcome> outcomes = new java.util.HashMap<>();
 
         @Override public boolean allowed() { return true; }
-        @Override public void checkThread(String id, Consumer<Boolean> done) { checks.add(done); }
-        @Override public long send(String thread, String text) { sent.add(thread + "|" + text); return next++; }
+        @Override public void checkThread(String id, Consumer<Kind> done) { checks.add(done); }
+        @Override public long send(String thread, Kind kind, String text) { sent.add(thread + "|" + text); return next++; }
         @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
         @Override public boolean live() { return true; }
     }
@@ -1950,8 +1950,8 @@ public final class NativeInboxViewTest {
             check(session.checks.size() == 0 || bar.getVisibility() == View.GONE, "no bar before history");
             h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
             check(session.checks.size() == 1 && bar.getVisibility() == View.GONE, "the thread is checked before the bar shows");
-            session.checks.remove(0).accept(true);
-            check(bar.getVisibility() == View.VISIBLE && h.banner.getText().toString().equals(NativeSendBar.NOTICE),
+            session.checks.remove(0).accept(Kind.ENCRYPTED);
+            check(bar.getVisibility() == View.VISIBLE && h.banner.getText().toString().equals(NativeSendBar.ENCRYPTED_NOTICE),
                     "bar shown and the read-only note replaced");
             check(send.isEnabled() && line.getVisibility() == View.GONE, "ready, nothing to say yet");
             check(!send.performClick() || session.sent.isEmpty(), "an empty box sends nothing");
@@ -1974,9 +1974,8 @@ public final class NativeInboxViewTest {
             h.drain();
             check(bar.getVisibility() == View.GONE && h.banner.getText().toString().indexOf("Sending is on") < 0, "left the chat");
         }
-        // A chat that is not an encrypted pair never shows the bar.
+        // Encrypted groups are still read-only.
         ScriptedSender group = new ScriptedSender();
-        group.oneToOne = false;
         senderForNext = group;
         try (Inbox h = new Inbox()) {
             senderForNext = null;
@@ -1985,8 +1984,8 @@ public final class NativeInboxViewTest {
             h.row(0, null).performClick();
             h.drain();
             h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
-            group.checks.remove(0).accept(false);
-            check(bar.getVisibility() == View.GONE && group.sent.isEmpty(), "no bar for a group or plain chat");
+            group.checks.remove(0).accept(Kind.READ_ONLY);
+            check(bar.getVisibility() == View.GONE && group.sent.isEmpty(), "no bar for an encrypted group");
         }
         // No sender at all: the view is unchanged.
         try (Inbox h = new Inbox()) {
@@ -1994,7 +1993,39 @@ public final class NativeInboxViewTest {
         }
     }
 
+    private static void draftsStayInTheirChat() {
+        Context context = new Context();
+        LinearLayout parent = new LinearLayout(context);
+        ScriptedSender session = new ScriptedSender();
+        NativeSendBar bar = new NativeSendBar(context, parent, 1f, session, () -> {});
+        LinearLayout root = (LinearLayout) parent.getChildAt(0);
+        EditText input = (EditText) ((LinearLayout) root.getChildAt(1)).getChildAt(0);
+        bar.open("100");
+        session.checks.remove(0).accept(Kind.ENCRYPTED);
+        check("Write an encrypted message".contentEquals(input.getHint()), "encrypted composer");
+        input.setText("first draft");
+        bar.open("200");
+        check(!bar.visible() && input.getText().length() == 0, "clear immediately while checking");
+        session.checks.remove(0).accept(Kind.PLAIN);
+        check(bar.visible() && bar.notice().contains("No end-to-end encryption")
+                && "Write a message".contentEquals(input.getHint()), "plain composer never promises encryption");
+        input.setText("second draft");
+        bar.close();
+        bar.open("100");
+        session.checks.remove(0).accept(Kind.PLAIN);
+        check(input.getText().length() == 0, "no draft after a change in encryption");
+        bar.open("100");
+        session.checks.remove(0).accept(Kind.ENCRYPTED);
+        check("first draft".contentEquals(input.getText()), "encrypted draft returns to its own chat");
+        bar.open("200");
+        session.checks.remove(0).accept(Kind.PLAIN);
+        check("second draft".contentEquals(input.getText()), "plain draft returns to its own chat");
+        bar.dispose();
+        check(input.getText().length() == 0 && session.sent.isEmpty(), "closing clears the box without sending");
+    }
+
     public static void main(String[] args) {
+        draftsStayInTheirChat();
         sendBarInEncryptedChat();
         findWithDraft(false);
         findWithDraft(true);
