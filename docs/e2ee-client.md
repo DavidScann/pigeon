@@ -109,6 +109,14 @@ error="487">` when nothing could be read, together with
 `ClientEvent::DecryptFailed { kind }`. A redelivered id gets the receipt
 again and no event.
 
+Every `<receipt>`, `<notification>` and `<call>` the server delivers gets an
+`<ack id class=<tag> to=<from> [participant] [type]>` as it arrives, whatever
+it says; its contents are not used yet. The ack is not a receipt. Live
+finding (2026-12-20): without these acks the server ended every connection
+after exactly five minutes with `<stream:error><ack/></stream:error>`. With
+them, connections lasted until an ordinary transport close, after which the
+Android app reconnects.
+
 ### Sign-out (§7)
 
 `Client::sign_out` sends `<iq xmlns="fbid:devices" type="set"><remove id=N>`
@@ -119,8 +127,8 @@ nothing.
 ### Not done
 
 - Sending (the encode path in `messenger-protocol` is unused).
-- `<notification>` acks, read receipts, typing, history (§6).
-- Reconnect policy and CAT lifecycle scheduling (the owner loops on `Closed`).
+- Acting on `<notification>` contents (device-list changes, prekey top-ups), read receipts, typing, history (§6).
+- CAT lifecycle scheduling (the Android owner reconnects on `Closed`; see below).
 - Device-list refresh for contacts, groups metadata.
 
 ## In the Android app
