@@ -421,7 +421,8 @@ public final class WebSessionStatusActivity extends Activity {
         } else {
             text.append('\n').append(NativeE2eeText.summary(e2eePhase, e2ee == null || e2ee.isNull("error") ? null : e2ee.optString("error"),
                     e2ee == null ? 0 : e2ee.optLong("saved"), e2ee == null ? 0 : e2ee.optLong("decrypt_failures"),
-                    e2ee == null ? 0 : e2ee.optLong("unmapped"), e2ee == null ? 0 : e2ee.optLong("other")));
+                    e2ee == null ? 0 : e2ee.optLong("unmapped"), e2ee == null ? 0 : e2ee.optLong("other"),
+                    e2ee == null ? 0 : e2ee.optLong("missing_target")));
         }
         org.json.JSONArray e2eeDetails = e2ee == null ? null : e2ee.optJSONArray("error_details");
         if (e2eeDetails != null) for (int i = 0; i < e2eeDetails.length(); i++) text.append("\n• ").append(e2eeDetails.optString(i));
