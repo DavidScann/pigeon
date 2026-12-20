@@ -19,7 +19,7 @@ use crate::{
 use messenger_protocol::{
     connector::Transport,
     e2ee_message::{
-        EncodeError, encode::{random_franking_key, random_padding_len}, encode_edit_application,
+        Edit, MediaStub, Reaction, Revoke, EncodeError, encode_reply_application, encode::{random_franking_key, random_padding_len}, encode_edit_application,
         encode_reaction_application, encode_revoke_application, encode_text_application, encode_transport,
     },
 };
@@ -72,6 +72,17 @@ fn unix_millis() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0))
 }
 
+/// Exactly one operation per send. Quotes follow the text stanza path.
+#[derive(Clone, Copy)]
+enum Outgoing<'a> {
+    Text(&'a str),
+    Reply { text: &'a str, target: &'a str, from_me: bool },
+    Media(&'a MediaStub),
+    Reaction(&'a Reaction),
+    Edit(&'a Edit),
+    Revoke(&'a Revoke),
+}
+
 /// Everything prepared for transmission.
 struct Prepared {
     stanza: Node,
@@ -94,7 +105,12 @@ impl<T: Transport> Client<T> {
     /// next [`Client::pump`]). See the module documentation for the
     /// at-most-once guarantee; the stanza is transmitted at most once.
     pub fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport {
-        self.send_content(peer, text, None, timeout)
+        self.send_payload(peer, Outgoing::Text(text), timeout)
+    }
+
+    /// Send a text reply to a message by the peer or our own account.
+    pub fn send_reply(&mut self, peer: &str, text: &str, target: &str, from_me: bool, timeout: Duration) -> SendReport {
+        self.send_payload(peer, Outgoing::Reply { text, target, from_me }, timeout)
     }
 
     pub fn media_connection(&mut self, timeout: Duration) -> Option<crate::media::Connection> {
@@ -115,7 +131,7 @@ impl<T: Transport> Client<T> {
         // The chat key names the conversation; fill it in from the peer when the caller left it out.
         let mut reaction = reaction.clone();
         if reaction.key.remote_jid.is_none() { reaction.key.remote_jid = Some(Jid::new(peer, MESSENGER_SERVER).to_string()); }
-        self.send_payload(peer, "", None, Some(&reaction), None, None, timeout)
+        self.send_payload(peer, Outgoing::Reaction(&reaction), timeout)
     }
 
     /// Sends an edit of one message (`edit.key.id` is the target) in the one-to-one chat with `peer`.
@@ -124,7 +140,7 @@ impl<T: Transport> Client<T> {
     pub fn send_edit(&mut self, peer: &str, edit: &messenger_protocol::e2ee_message::Edit, timeout: Duration) -> SendReport {
         let mut edit = edit.clone();
         if edit.key.remote_jid.is_none() { edit.key.remote_jid = Some(Jid::new(peer, MESSENGER_SERVER).to_string()); }
-        self.send_payload(peer, "", None, None, Some(&edit), None, timeout)
+        self.send_payload(peer, Outgoing::Edit(&edit), timeout)
     }
 
     /// Unsends (revokes for everyone) one message (`revoke.key.id` is the target) in the one-to-one
@@ -132,25 +148,17 @@ impl<T: Transport> Client<T> {
     pub fn send_unsend(&mut self, peer: &str, revoke: &messenger_protocol::e2ee_message::Revoke, timeout: Duration) -> SendReport {
         let mut revoke = revoke.clone();
         if revoke.key.remote_jid.is_none() { revoke.key.remote_jid = Some(Jid::new(peer, MESSENGER_SERVER).to_string()); }
-        self.send_payload(peer, "", None, None, None, Some(&revoke), timeout)
+        self.send_payload(peer, Outgoing::Revoke(&revoke), timeout)
     }
 
     pub fn send_media(&mut self, peer: &str, media: &messenger_protocol::e2ee_message::MediaStub, timeout: Duration) -> SendReport {
-        self.send_content(peer, "", Some(media), timeout)
+        self.send_payload(peer, Outgoing::Media(media), timeout)
     }
 
-    fn send_content(&mut self, peer: &str, text: &str, media: Option<&messenger_protocol::e2ee_message::MediaStub>, timeout: Duration) -> SendReport {
-        self.send_payload(peer, text, media, None, None, None, timeout)
-    }
-
-    fn send_payload(&mut self, peer: &str, text: &str, media: Option<&messenger_protocol::e2ee_message::MediaStub>,
-        reaction: Option<&messenger_protocol::e2ee_message::Reaction>,
-        edit: Option<&messenger_protocol::e2ee_message::Edit>,
-        revoke: Option<&messenger_protocol::e2ee_message::Revoke>,
-        timeout: Duration) -> SendReport {
+    fn send_payload(&mut self, peer: &str, operation: Outgoing<'_>, timeout: Duration) -> SendReport {
         let message_id = self.next_otid().to_string();
         self.last_send_detail.clear();
-        let outcome = self.send_inner(&message_id, peer, text, media, reaction, edit, revoke, timeout);
+        let outcome = self.send_inner(&message_id, peer, operation, timeout);
         match &outcome {
             SendOutcome::Confirmed(_) => self.diag.sends_confirmed += 1,
             SendOutcome::Rejected { .. } => self.diag.sends_rejected += 1,
@@ -173,14 +181,10 @@ impl<T: Transport> Client<T> {
         &mut self,
         id: &str,
         peer: &str,
-        text: &str,
-        media: Option<&messenger_protocol::e2ee_message::MediaStub>,
-        reaction: Option<&messenger_protocol::e2ee_message::Reaction>,
-        edit: Option<&messenger_protocol::e2ee_message::Edit>,
-        revoke: Option<&messenger_protocol::e2ee_message::Revoke>,
+        operation: Outgoing<'_>,
         timeout: Duration,
     ) -> SendOutcome {
-        let prepared = match self.prepare_send(id, peer, text, media, reaction, edit, revoke, timeout) {
+        let prepared = match self.prepare_send(id, peer, operation, timeout) {
             Ok(prepared) => prepared,
             Err(reason) => {
                 self.diag.fail(ErrorCode::with_detail(
@@ -318,11 +322,7 @@ impl<T: Transport> Client<T> {
         &mut self,
         id: &str,
         peer: &str,
-        text: &str,
-        media: Option<&messenger_protocol::e2ee_message::MediaStub>,
-        reaction: Option<&messenger_protocol::e2ee_message::Reaction>,
-        edit: Option<&messenger_protocol::e2ee_message::Edit>,
-        revoke: Option<&messenger_protocol::e2ee_message::Revoke>,
+        operation: Outgoing<'_>,
         timeout: Duration,
     ) -> Result<Prepared, NotSentReason> {
         if !self.is_online() {
@@ -340,15 +340,14 @@ impl<T: Transport> Client<T> {
         let peer_jid = Jid::new(peer, MESSENGER_SERVER);
 
         let franking_key = random_franking_key(&mut OsRng);
-        // Exactly one content is carried. A reaction, edit or unsend targets an existing message;
-        // text and media are the plain sends. Any other combination is refused before anything leaves.
-        let application = match (media, reaction, edit, revoke) {
-            (None, None, None, None) => encode_text_application(text, &franking_key),
-            (Some(stub), None, None, None) => messenger_protocol::e2ee_message::encode::encode_media_application(stub, &franking_key),
-            (None, Some(reaction), None, None) => encode_reaction_application(reaction, &franking_key),
-            (None, None, Some(edit), None) => encode_edit_application(edit, &franking_key),
-            (None, None, None, Some(revoke)) => encode_revoke_application(revoke, &franking_key),
-            _ => return Err(NotSentReason::InvalidText),
+        let application = match operation {
+            Outgoing::Text(text) => encode_text_application(text, &franking_key),
+            Outgoing::Reply { text, target, from_me } =>
+                encode_reply_application(text, target, if from_me { &own_user } else { peer }, &franking_key),
+            Outgoing::Media(stub) => messenger_protocol::e2ee_message::encode::encode_media_application(stub, &franking_key),
+            Outgoing::Reaction(reaction) => encode_reaction_application(reaction, &franking_key),
+            Outgoing::Edit(edit) => encode_edit_application(edit, &franking_key),
+            Outgoing::Revoke(revoke) => encode_revoke_application(revoke, &franking_key),
         }.map_err(|e| match e {
             EncodeError::EmptyText | EncodeError::TextTooLong { .. }
             | EncodeError::EmptyTarget | EncodeError::ReactionTooLong { .. } => NotSentReason::InvalidText,
@@ -422,15 +421,12 @@ impl<T: Transport> Client<T> {
 
         let mut request_id = [0u8; REQUEST_ID_LEN];
         OsRng.fill_bytes(&mut request_id);
-        let media_type = media.and_then(|m| m.kind).map(crate::media::label);
-        let stanza = if reaction.is_some() {
-            reaction_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id)
-        } else if edit.is_some() {
-            content_type_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id, "edit")
-        } else if revoke.is_some() {
-            content_type_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id, "revoke")
-        } else {
-            typed_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id, media_type)
+        let stanza = match operation {
+            Outgoing::Reaction(_) => reaction_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id),
+            Outgoing::Edit(_) => content_type_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id, "edit"),
+            Outgoing::Revoke(_) => content_type_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id, "revoke"),
+            Outgoing::Media(stub) => typed_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id, stub.kind.map(crate::media::label)),
+            Outgoing::Text(_) | Outgoing::Reply { .. } => typed_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id, None),
         };
         Ok(Prepared {
             stanza,

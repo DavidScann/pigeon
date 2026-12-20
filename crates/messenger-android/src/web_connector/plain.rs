@@ -428,9 +428,26 @@ pub(super) fn incoming(
     account: &str,
     records: &[Record],
 ) -> Result<usize, (&'static str, &'static str)> {
+    let mut links = Vec::new();
     let mut changes = Vec::new();
     let mut checked = HashMap::new();
     for record in records {
+        if let Record::Message(m) = record
+            && let Some(target) = m.reply_to_message_id.as_ref().filter(|id| valid_id(id))
+            && !m.is_admin_message
+            && !m.is_unsent
+            && valid_id(&m.message_id)
+            && m.thread_key > 0
+            && *checked
+                .entry(m.thread_key)
+                .or_insert_with(|| plain_thread(store, account, &m.thread_key.to_string()))
+        {
+            links.push(ReplyLink {
+                thread_id: m.thread_key.to_string(),
+                message_id: m.message_id.clone(),
+                target_id: target.clone(),
+            });
+        }
         let Record::Reaction(r) = record else {
             continue;
         };
@@ -462,7 +479,7 @@ pub(super) fn incoming(
             timestamp_ms: stamp,
         });
     }
-    let mut count = 0;
+    let mut count = save_links(store, account, &links)?;
     if !changes.is_empty() {
         let _writer = inbox_write_lock();
         for chunk in changes.chunks(messenger_core::sqlite::inbox::MAX_CHANGES) {

@@ -49,7 +49,7 @@ pub struct QuotedRef {
 impl fmt::Debug for QuotedRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("QuotedRef")
-            .field("stanza_id", &self.stanza_id)
+            .field("stanza_id", &Redacted(&self.stanza_id))
             .field("remote_jid", &Redacted(&self.remote_jid))
             .field("participant", &Redacted(&self.participant))
             .finish()

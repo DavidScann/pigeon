@@ -13,7 +13,7 @@ use crate::{
     e2ee_store::{EncryptedFileStore, KEY_BYTES, StoreFailure},
     web_connector::{self, Shared, lock},
 };
-use messenger_core::sqlite::inbox::{ChangeOutcome, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MessageKind, ThreadPeer};
+use messenger_core::sqlite::inbox::{ChangeOutcome, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MessageKind, ReplyLink, ThreadPeer};
 use messenger_e2ee::{
     client::{Client, ClientConfig, ClientError},
     device::{DeviceState, RegistrationStatus},
@@ -271,14 +271,22 @@ pub(crate) enum Command {
     Download { thread: String, id: String, reply: mpsc::Sender<Download> },
 }
 
-/// One accepted send request.
-pub(crate) struct SendJob { pub(crate) request: u64, pub(crate) thread_id: String, pub(crate) text: String, file: Option<Upload>,
-    /// Set for a reaction: the id of the message it reacts to, with the emoji in `text` (empty removes it).
-    reaction_target: Option<String>,
-    /// Set for an edit: the id of the account's own message being replaced, with the new text in `text`.
-    edit_target: Option<String>,
-    /// Set for an unsend: the id of the account's own message to delete for everyone. `text` is unused.
-    unsend_target: Option<String> }
+/// One accepted request. A target can never be both an edit and a reply.
+enum SendAction {
+    Text,
+    Reply(String),
+    Reaction(String),
+    Edit(String),
+    Unsend(String),
+    File(Upload),
+}
+
+pub(crate) struct SendJob {
+    pub(crate) request: u64,
+    pub(crate) thread_id: String,
+    pub(crate) text: String,
+    action: SendAction,
+}
 
 type Download = (media::Connection, MediaKind, Zeroizing<Vec<u8>>);
 
@@ -322,69 +330,45 @@ impl Shared {
     }
 
     pub(crate) fn enqueue(&self, thread_id: &str, text: &str, file: Option<Upload>) -> Option<u64> {
-        if !self.sending_allowed() || !usable_id(thread_id) || (file.is_none() && text.trim().is_empty()) || text.len() > web_connector::MAX_TEXT_BYTES {
-            return None;
-        }
-        let mut status = lock(&self.status);
-        if status.e2ee.phase != E2eePhase::Online || self.e2ee.finished.load(Ordering::Acquire)
-            || status.e2ee.pending_sends() >= MAX_PENDING_SENDS { return None; }
-        let request = self.next_request.fetch_add(1, Ordering::Relaxed);
-        status.e2ee.track_send(request, E2eeSend::Queued);
-        drop(status);
-        lock(&self.e2ee.commands).push_back(Command::SendText(SendJob { request, thread_id: thread_id.to_owned(), text: text.to_owned(), file, reaction_target: None, edit_target: None, unsend_target: None }));
-        Some(request)
+        self.queue_job(thread_id, text, file.map_or(SendAction::Text, SendAction::File))
     }
 
-    /// Accepts one reaction to a stored message of an encrypted one-to-one thread, or refuses it
-    /// with `None` under exactly the rules of [`Shared::queue_e2ee_text`]: sending must be allowed,
-    /// the client online, the ids and emoji usable, and few enough sends waiting. An empty `emoji`
-    /// removes the account's reaction. Executed at most once, never retried.
-    pub(crate) fn queue_e2ee_reaction(&self, thread_id: &str, message_id: &str, emoji: &str) -> Option<u64> {
-        if !self.sending_allowed() || !usable_id(thread_id) || !usable_id(message_id) || !usable_emoji(emoji) { return None; }
-        let mut status = lock(&self.status);
-        if status.e2ee.phase != E2eePhase::Online || self.e2ee.finished.load(Ordering::Acquire)
-            || status.e2ee.pending_sends() >= MAX_PENDING_SENDS { return None; }
-        let request = self.next_request.fetch_add(1, Ordering::Relaxed);
-        status.e2ee.track_send(request, E2eeSend::Queued);
-        drop(status);
-        lock(&self.e2ee.commands).push_back(Command::SendText(SendJob { request, thread_id: thread_id.to_owned(),
-            text: emoji.to_owned(), file: None, reaction_target: Some(message_id.to_owned()), edit_target: None, unsend_target: None }));
-        Some(request)
+    pub(crate) fn queue_e2ee_reply(&self, thread: &str, message: &str, text: &str) -> Option<u64> {
+        self.queue_job(thread, text, SendAction::Reply(message.into()))
     }
 
-    /// Accepts one edit of the account's own message (`message_id`) in an encrypted one-to-one
-    /// thread, carrying `new_text`, or refuses it with `None` under exactly the rules of
-    /// [`Shared::queue_e2ee_text`]. The new text obeys the same bounds as a send. Whether the target
-    /// is really the account's own message in that thread is checked on the client thread, before
-    /// anything is sent. Executed at most once, never retried.
-    pub(crate) fn queue_e2ee_edit(&self, thread_id: &str, message_id: &str, new_text: &str) -> Option<u64> {
-        if !self.sending_allowed() || !usable_id(thread_id) || !usable_id(message_id)
-            || new_text.trim().is_empty() || new_text.len() > web_connector::MAX_TEXT_BYTES { return None; }
-        let mut status = lock(&self.status);
-        if status.e2ee.phase != E2eePhase::Online || self.e2ee.finished.load(Ordering::Acquire)
-            || status.e2ee.pending_sends() >= MAX_PENDING_SENDS { return None; }
-        let request = self.next_request.fetch_add(1, Ordering::Relaxed);
-        status.e2ee.track_send(request, E2eeSend::Queued);
-        drop(status);
-        lock(&self.e2ee.commands).push_back(Command::SendText(SendJob { request, thread_id: thread_id.to_owned(),
-            text: new_text.to_owned(), file: None, reaction_target: None, edit_target: Some(message_id.to_owned()), unsend_target: None }));
-        Some(request)
+    pub(crate) fn queue_e2ee_reaction(&self, thread: &str, message: &str, emoji: &str) -> Option<u64> {
+        self.queue_job(thread, emoji, SendAction::Reaction(message.into()))
     }
 
-    /// Accepts one unsend of the account's own message (`message_id`) in an encrypted one-to-one
-    /// thread, or refuses it with `None` under exactly the rules of [`Shared::queue_e2ee_text`].
-    /// Whether the target is really the account's own message in that thread is checked on the
-    /// client thread, before anything is sent. Executed at most once, never retried.
-    pub(crate) fn queue_e2ee_unsend(&self, thread_id: &str, message_id: &str) -> Option<u64> {
-        if !self.sending_allowed() || !usable_id(thread_id) || !usable_id(message_id) { return None; }
+    pub(crate) fn queue_e2ee_edit(&self, thread: &str, message: &str, text: &str) -> Option<u64> {
+        self.queue_job(thread, text, SendAction::Edit(message.into()))
+    }
+
+    pub(crate) fn queue_e2ee_unsend(&self, thread: &str, message: &str) -> Option<u64> {
+        self.queue_job(thread, "", SendAction::Unsend(message.into()))
+    }
+
+    fn queue_job(&self, thread_id: &str, text: &str, action: SendAction) -> Option<u64> {
+        if !self.sending_allowed() || stopping(self) || !usable_id(thread_id) { return None; }
+        let valid_text = || !text.trim().is_empty() && text.len() <= web_connector::MAX_TEXT_BYTES;
+        let valid = match &action {
+            SendAction::Text => valid_text(),
+            SendAction::Reply(id) | SendAction::Edit(id) => usable_id(id) && valid_text(),
+            SendAction::Unsend(id) => usable_id(id),
+            SendAction::Reaction(id) => usable_id(id) && usable_emoji(text),
+            SendAction::File(file) => text.is_empty() && (1..=media::MAX_BYTES).contains(&file.bytes.len()),
+        };
+        if !valid { return None; }
         let mut status = lock(&self.status);
         if status.e2ee.phase != E2eePhase::Online || self.e2ee.finished.load(Ordering::Acquire)
             || status.e2ee.pending_sends() >= MAX_PENDING_SENDS { return None; }
         let request = self.next_request.fetch_add(1, Ordering::Relaxed);
         status.e2ee.track_send(request, E2eeSend::Queued);
         drop(status);
-        lock(&self.e2ee.commands).push_back(Command::SendText(SendJob { request, thread_id: thread_id.to_owned(),
-            text: String::new(), file: None, reaction_target: None, edit_target: None, unsend_target: Some(message_id.to_owned()) }));
+        lock(&self.e2ee.commands).push_back(Command::SendText(SendJob {
+            request, thread_id: thread_id.to_owned(), text: text.to_owned(), action,
+        }));
         Some(request)
     }
 
@@ -543,6 +527,7 @@ fn stopping(shared: &Shared) -> bool {
 /// Whatever can send a text to a peer: the client, or a stand-in in tests.
 pub(crate) trait TextSender {
     fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport;
+    fn send_reply(&mut self, peer: &str, text: &str, target: &str, from_me: bool, timeout: Duration) -> SendReport;
     fn send_file(&mut self, _peer: &str, _file: &Upload, _timeout: Duration) -> Option<(SendReport, MediaStub)> { None }
     fn send_reaction(&mut self, _peer: &str, _reaction: &Reaction, _timeout: Duration) -> SendReport {
         SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
@@ -559,6 +544,9 @@ pub(crate) trait TextSender {
 
 impl<T: Transport> TextSender for Client<T> {
     fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport { Client::send_text(self, peer, text, timeout) }
+    fn send_reply(&mut self, peer: &str, text: &str, target: &str, from_me: bool, timeout: Duration) -> SendReport {
+        Client::send_reply(self, peer, text, target, from_me, timeout)
+    }
     fn send_file(&mut self, peer: &str, file: &Upload, timeout: Duration) -> Option<(SendReport, MediaStub)> {
         let media = self.media_connection(timeout)?.upload(file)?;
         Some((self.send_media(peer, &media, timeout), media))
@@ -575,7 +563,7 @@ impl<T: Transport> TextSender for Client<T> {
 /// account, keeping the id the message was sent with.
 pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str,
     sequence: &mut u64, job: &SendJob) -> E2eeSend {
-    let SendJob { request, thread_id, text, file, reaction_target, edit_target, unsend_target } = job;
+    let SendJob { request, thread_id, text, action } = job;
     let request = *request;
     let finish = |state: E2eeSend| { lock(&shared.status).e2ee.track_send(request, state.clone()); state };
     lock(&shared.status).e2ee.track_send(request, E2eeSend::Sending);
@@ -586,22 +574,32 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         Ok(ThreadPeer::Unknown) => return finish(E2eeSend::not_sent(UNKNOWN_THREAD)),
         Err(_) => return finish(E2eeSend::not_sent(INBOX_UNAVAILABLE)),
     };
-    if let Some(target) = reaction_target {
-        return finish(execute_reaction(sender, store, shared, account, &peer, thread_id, target, text));
+    if stopping(shared) || !shared.sending_allowed() { return finish(E2eeSend::not_sent(NOT_CONNECTED)); }
+    // Two known participants alone are insufficient while an encrypted group is still syncing.
+    if !matches!(store.thread_meta(thread_id), Ok(Some(meta)) if meta.encrypted && meta.kind == 15) {
+        return finish(E2eeSend::not_sent(NOT_ONE_TO_ONE));
     }
-    if let Some(target) = edit_target {
-        return finish(execute_edit(sender, store, shared, account, &peer, thread_id, target, text));
-    }
-    if let Some(target) = unsend_target {
-        return finish(execute_unsend(sender, store, shared, account, &peer, thread_id, target));
-    }
-    let (report, media) = if let Some(file) = file {
-        if stopping(shared) { return finish(E2eeSend::not_sent(NOT_CONNECTED)); }
-        match sender.send_file(&peer, file, SEND_TIMEOUT) {
+    let (report, media) = match action {
+        SendAction::Reaction(target) => return finish(execute_reaction(sender, store, shared, account, &peer, thread_id, target, text)),
+        SendAction::Edit(target) => return finish(execute_edit(sender, store, shared, account, &peer, thread_id, target, text)),
+        SendAction::Unsend(target) => return finish(execute_unsend(sender, store, shared, account, &peer, thread_id, target)),
+        SendAction::File(file) => match sender.send_file(&peer, file, SEND_TIMEOUT) {
             Some((report, media)) => (report, Some(media)),
             None => return finish(E2eeSend::not_sent(("upload_failed",106))),
+        },
+        SendAction::Reply(target) => {
+            let original = match store.message(target) {
+                Ok(Some(m)) if m.thread_id == *thread_id && (m.sender_id == account || m.sender_id == peer) => m,
+                Ok(_) => return finish(E2eeSend::not_sent(UNKNOWN_MESSAGE)),
+                Err(_) => return finish(E2eeSend::not_sent(INBOX_UNAVAILABLE)),
+            };
+            if !store.message_detail(target).is_ok_and(|d| !d.unsent) {
+                return finish(E2eeSend::not_sent(UNKNOWN_MESSAGE));
+            }
+            (sender.send_reply(&peer, text, target, original.sender_id == account, SEND_TIMEOUT), None)
         }
-    } else { (sender.send_text(&peer, text, SEND_TIMEOUT), None) };
+        SendAction::Text => (sender.send_text(&peer, text, SEND_TIMEOUT), None),
+    };
     let state = E2eeSend::from_outcome(&report.outcome);
     if matches!(report.outcome, SendOutcome::NotSent(_)) && !sender.last_send_detail().is_empty() {
         let mut status = lock(&shared.status);
@@ -626,7 +624,15 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
             return finish(state);
         }
         match web_connector::persist_labelled(store, account, &[], &[message], sequence, "e2ee") {
-            Ok(inserted) => lock(&shared.status).e2ee.sent += inserted as u64,
+            Ok(inserted) => {
+                if let SendAction::Reply(target) = action {
+                    let link = ReplyLink {thread_id:thread_id.clone(), message_id:report.message_id.clone(), target_id:target.clone()};
+                    if web_connector::save_links(store,account,&[link]).is_err() {
+                        lock(&shared.status).e2ee.note_detail("storage: sent reply link unavailable");
+                    }
+                }
+                lock(&shared.status).e2ee.sent += inserted as u64;
+            }
             // It was delivered; only our own copy is missing. Say so, and do not touch the send.
             Err((step, code)) => lock(&shared.status).e2ee.note_detail(&format!("storage: sent message {step} {code}")),
         }
@@ -802,6 +808,7 @@ pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
 #[derive(Debug, Default)]
 pub(crate) struct Incoming {
     pub(crate) messages: Vec<InboxMessage>,
+    replies: Vec<ReplyLink>,
     pub(crate) changes: Vec<InboxChange>,
 }
 
@@ -830,11 +837,23 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
                 status.last_call = Some((token, answered));
             }
         }
-        ClientEvent::Message(message) => match map_message(&message, now_ms) {
-            Mapped::Save(saved) => out.messages.push(saved),
-            Mapped::Change(change) => out.changes.push(change),
-            Mapped::Unmapped => status.unmapped += 1,
-            Mapped::Other => status.other += 1,
+        ClientEvent::Message(message) => {
+            let mapped = map_message(&message, now_ms);
+            if let Some(target) = message.reply_to.as_ref().filter(|s|usable_id(s)) {
+                let row = match &mapped {
+                    Mapped::Save(row) | Mapped::Change(InboxChange::Attachment {message:row,..}) => Some(row),
+                    _ => None,
+                };
+                if let Some(row) = row {
+                    out.replies.push(ReplyLink {thread_id:row.thread_id.clone(),message_id:row.id.clone(),target_id:target.clone()});
+                }
+            }
+            match mapped {
+                Mapped::Save(saved) => out.messages.push(saved),
+                Mapped::Change(change) => out.changes.push(change),
+                Mapped::Unmapped => status.unmapped += 1,
+                Mapped::Other => status.other += 1,
+            }
         },
         ClientEvent::DecryptFailed(DecryptFailed { kind, .. }) => {
             status.decrypt_failures += 1;
@@ -927,6 +946,7 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
     let changes = changes_without_moved(dedupe_changes(incoming.changes), |id| stored_in(store, id));
     let inserted = web_connector::persist_labelled(store, account, &[], &fresh, sequence, "e2ee")?;
     let outcomes = persist_changes(store, account, &changes)?;
+    web_connector::save_links(store,account,&incoming.replies)?;
     Ok(Saved { inserted, changes, outcomes })
 }
 
@@ -1474,7 +1494,7 @@ mod tests {
     fn incoming(thread_key: Option<&str>, content: Content) -> IncomingMessage {
         IncomingMessage { chat: Jid::new("200", "msgr"), thread_key: thread_key.map(Into::into),
             sender: Jid::messenger("100000000000002", 3), message_id: "3EB0SYNTHETIC".into(), timestamp: Some(1_700_000_000),
-            from_me: false, is_group: false, content }
+            from_me: false, is_group: false, reply_to: None, content }
     }
 
     fn text(value: &str) -> Content {
@@ -1913,11 +1933,11 @@ mod tests {
 
     /// Answers like the client would, and counts how often it was asked.
     struct Scripted { outcome: SendOutcome, calls: Vec<(String, usize)>, detail: Vec<String>, reactions: Vec<(String, Reaction)>,
-        edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)> }
+        replies: Vec<(String,String,bool)>, edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)> }
 
     impl Scripted {
         fn new(outcome: SendOutcome) -> Self {
-            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), edits: Vec::new(), unsends: Vec::new() }
+            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new() }
         }
     }
 
@@ -1925,6 +1945,10 @@ mod tests {
         fn send_text(&mut self, peer: &str, text: &str, _timeout: Duration) -> SendReport {
             self.calls.push((peer.to_owned(), text.len()));
             SendReport { message_id: "7000000000000000042".into(), outcome: self.outcome.clone() }
+        }
+        fn send_reply(&mut self, peer: &str, text: &str, target: &str, from_me: bool, timeout: Duration) -> SendReport {
+            self.replies.push((peer.into(),target.into(),from_me));
+            self.send_text(peer,text,timeout)
         }
         fn send_reaction(&mut self, peer: &str, reaction: &Reaction, _timeout: Duration) -> SendReport {
             self.reactions.push((peer.to_owned(), reaction.clone()));
@@ -1988,12 +2012,12 @@ mod tests {
         store
     }
 
-    fn job(request: u64, thread_id: &str, text: &str) -> SendJob { SendJob { request, thread_id: thread_id.into(), text: text.into(), file: None, reaction_target: None, edit_target: None, unsend_target: None } }
+    fn job(request: u64, thread_id: &str, text: &str) -> SendJob { SendJob { request, thread_id: thread_id.into(), text: text.into(), action: SendAction::Text } }
     fn edit_job(request: u64, thread_id: &str, target: &str, text: &str) -> SendJob {
-        SendJob { edit_target: Some(target.into()), ..job(request, thread_id, text) }
+        SendJob { action: SendAction::Edit(target.into()), ..job(request, thread_id, text) }
     }
     fn unsend_job(request: u64, thread_id: &str, target: &str) -> SendJob {
-        SendJob { unsend_target: Some(target.into()), ..job(request, thread_id, "") }
+        SendJob { action: SendAction::Unsend(target.into()), ..job(request, thread_id, "") }
     }
 
     fn state_of(shared: &Shared, request: u64) -> E2eeSend { lock(&shared.status).e2ee.sends[&request].clone() }
@@ -2114,13 +2138,69 @@ mod tests {
     }
 
     fn reaction_job(request: u64, thread_id: &str, target: &str, emoji: &str) -> SendJob {
-        SendJob { reaction_target: Some(target.into()), ..job(request, thread_id, emoji) }
+        SendJob { action: SendAction::Reaction(target.into()), ..job(request, thread_id, emoji) }
     }
 
     fn store_message(store: &mut InboxStore, account: &str, id: &str, thread: &str, sender: &str, seq: u64) {
         let message = InboxMessage { id: id.into(), thread_id: thread.into(), sender_id: sender.into(), body: "synthetic".into(), timestamp_ms: 1_700_000_000_000 };
         let mut sequence = seq;
         web_connector::persist_labelled(store, account, &[], &[message], &mut sequence, "e2ee").unwrap();
+    }
+
+    #[test]
+    fn quoted_send_checks_the_original_and_stores_only_a_confirmed_link() {
+        let dir = scratch("quoted-send");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let shared = Shared::new(false);
+        lock(&shared.status).e2ee.phase = E2eePhase::Online;
+        assert_eq!(shared.queue_e2ee_reply(THREAD,"target","body"),None);
+        shared.set_sending_allowed(true);
+        assert_eq!(shared.queue_e2ee_reply(THREAD,"target"," "),None);
+        assert_eq!(shared.queue_e2ee_reply(THREAD,"","body"),None);
+        let mut sender = Scripted::new(SendOutcome::Unconfirmed(UnconfirmedReason::TimedOut));
+        let mut sequence = 100;
+        store_message(&mut store,&account,"peer",THREAD,PEER,1);
+        store_message(&mut store,&account,"own",THREAD,&account,2);
+        store_message(&mut store,&account,"gone",THREAD,PEER,3);
+        store_message(&mut store,&account,"different","plain",PEER,4);
+        store_message(&mut store,&account,"stranger",THREAD,"303",5);
+        store.apply_unsend(&account,"gone",PEER).unwrap();
+        let mut reply = |sender:&mut Scripted,store:&mut InboxStore,id:&str| {
+            let request = shared.queue_e2ee_reply(THREAD,id,"body").unwrap();
+            let Some(Command::SendText(job)) = lock(&shared.e2ee.commands).pop_front() else {panic!()};
+            assert_eq!(job.request,request);
+            execute_send(sender,store,&shared,&account,&mut sequence,&job)
+        };
+        for target in ["gone","different","stranger","missing"] {
+            assert_eq!(reply(&mut sender,&mut store,target),E2eeSend::not_sent(UNKNOWN_MESSAGE));
+        }
+        assert!(sender.calls.is_empty());
+        assert!(matches!(reply(&mut sender,&mut store,"own"),E2eeSend::Unconfirmed {..}));
+        let sent_id = "7000000000000000042";
+        assert!(store.message(sent_id).unwrap().is_none());
+        sender.outcome = SendOutcome::Confirmed(Confirmation { server_time:Some(1_700_000_020),server_id:None,devices_stale:false });
+        assert_eq!(reply(&mut sender,&mut store,"peer"),E2eeSend::Confirmed);
+        assert_eq!(sender.replies,[(PEER.into(),"own".into(),true),(PEER.into(),"peer".into(),false)]);
+        assert_eq!(store.message_detail(sent_id).unwrap().reply.unwrap().message_id,"peer");
+        assert!(!shared.status_json().contains("synthetic"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn received_quote_resolves_after_moving_the_reply_from_the_peer_key() {
+        let dir = scratch("quoted-adopt");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        store_message(&mut store,&account,"original",THREAD,&account,1);
+        let mut reply = incoming(Some(PEER),text("answer"));
+        reply.reply_to = Some("original".into());
+        let id = reply.message_id.clone();
+        run(&mut store,&mut E2eeStatus::new(),&mut 10,vec![reply]);
+        assert!(store.message_detail(&id).unwrap().reply.is_none());
+        assert_eq!(adopt(&mut store,&account),Ok(1));
+        assert_eq!(store.message_detail(&id).unwrap().reply.unwrap().message_id,"original");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2143,7 +2223,7 @@ mod tests {
         assert_ne!(request, removal);
         assert_eq!(state_of(&shared, request), E2eeSend::Queued);
         let Some(Command::SendText(queued)) = lock(&shared.e2ee.commands).pop_front() else { panic!("not queued") };
-        assert_eq!((queued.reaction_target.as_deref(), queued.text.as_str()), (Some("m1"), "👍"));
+        assert_eq!((match &queued.action { SendAction::Reaction(id) => Some(id.as_str()), _=>None }, queued.text.as_str()), (Some("m1"), "👍"));
         // It counts against the same limit as texts.
         for _ in 0..MAX_PENDING_SENDS { let _ = shared.queue_e2ee_reaction(THREAD, "m1", "👍"); }
         assert_eq!(shared.queue_e2ee_reaction(THREAD, "m1", "👍"), None);
@@ -2221,7 +2301,7 @@ mod tests {
         let request = shared.queue_e2ee_edit(THREAD, "m1", "new").unwrap();
         assert_eq!(state_of(&shared, request), E2eeSend::Queued);
         let Some(Command::SendText(queued)) = lock(&shared.e2ee.commands).pop_front() else { panic!("not queued") };
-        assert_eq!((queued.edit_target.as_deref(), queued.text.as_str()), (Some("m1"), "new"));
+        assert_eq!((match &queued.action { SendAction::Edit(id) => Some(id.as_str()), _=>None }, queued.text.as_str()), (Some("m1"), "new"));
         // It counts against the same limit as texts.
         for _ in 0..MAX_PENDING_SENDS { let _ = shared.queue_e2ee_edit(THREAD, "m1", "new"); }
         assert_eq!(shared.queue_e2ee_edit(THREAD, "m1", "new"), None);
@@ -2241,7 +2321,7 @@ mod tests {
         let request = shared.queue_e2ee_unsend(THREAD, "m1").unwrap();
         assert_eq!(state_of(&shared, request), E2eeSend::Queued);
         let Some(Command::SendText(queued)) = lock(&shared.e2ee.commands).pop_front() else { panic!("not queued") };
-        assert_eq!(queued.unsend_target.as_deref(), Some("m1"));
+        assert_eq!(match &queued.action { SendAction::Unsend(id) => Some(id.as_str()), _=>None }, Some("m1"));
         for _ in 0..MAX_PENDING_SENDS { let _ = shared.queue_e2ee_unsend(THREAD, "m1"); }
         assert_eq!(shared.queue_e2ee_unsend(THREAD, "m1"), None);
     }

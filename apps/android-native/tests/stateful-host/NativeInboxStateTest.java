@@ -35,6 +35,9 @@ public final class NativeInboxStateTest {
 
         check(plain.id.equals("m5") && plain.display().equals("synthetic plain") && !plain.edited && !plain.unsent
                 && plain.kind == NativeInbox.KIND_TEXT && plain.reactions == null, "an untouched message is plain text");
+        check(plain.reply != null && plain.reply.id.equals("m1") && plain.reply.sender.equals("8")
+                && plain.reply.excerpt.equals("synthetic oranges"), "quoted message resolves the edited text through JNI");
+        check(voice.reply == null, "unsent original is never quoted");
         check(voice.kind == NativeInbox.KIND_VOICE && voice.display().equals("🎤 Voice message") && voice.body.isEmpty(),
                 "a voice note has a placeholder");
         check(photo.kind == NativeInbox.KIND_IMAGE && photo.display().equals("📷 Photo\nsynthetic caption"),

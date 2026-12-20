@@ -12,7 +12,7 @@ use plain::Outgoing;
 use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
 use messenger_core::sqlite::inbox::{
     ContactName, InboxBatch, InboxMessage, InboxStore, MAX_DIRECTORY_UPDATES, MAX_NAME_BYTES, MAX_PICTURE_UPDATES, MAX_THEME_UPDATES, ParticipantChange,
-    PictureOwner, PictureUpdate, StoredPictures, ThemeUpdate, ThreadMeta,
+    PictureOwner, PictureUpdate, ReplyLink, StoredPictures, ThemeUpdate, ThreadMeta,
 };
 use messenger_protocol::{
     connector::{Connector, ConnectorError, ConnectorEvent, ReqwestHttp, TungsteniteTransport, fetch_bootstrap},
@@ -509,6 +509,16 @@ pub(crate) fn persist_labelled(store: &mut InboxStore, account: &str, threads: &
     Ok(inserted)
 }
 
+pub(crate) fn save_links(store: &mut InboxStore, account: &str, links: &[ReplyLink]) -> Result<usize, (&'static str, &'static str)> {
+    if links.is_empty() { return Ok(0); }
+    let _writer = inbox_write_lock();
+    let mut count = 0;
+    for chunk in links.chunks(messenger_core::sqlite::inbox::MAX_CHANGES) {
+        count += store.link_replies(account,chunk).map_err(|e|("replies",e.code()))?;
+    }
+    Ok(count)
+}
+
 fn connector_code(error: &ConnectorError) -> (&'static str, bool) {
     match error {
         ConnectorError::LoggedOut => ("logged_out", true),
@@ -675,7 +685,7 @@ pub(crate) fn send_kind(inbox: &std::path::Path, account: &str, thread_id: &str)
     use messenger_core::sqlite::inbox::ThreadPeer;
     let Some(store) = InboxStore::open_existing(inbox, account).ok() else { return SEND_READ_ONLY };
     match store.encrypted_peer(account, thread_id) {
-        Ok(ThreadPeer::Peer(_)) => SEND_E2EE_ONE_TO_ONE,
+        Ok(ThreadPeer::Peer(_)) if matches!(store.thread_meta(thread_id),Ok(Some(meta)) if meta.encrypted && meta.kind==15) => SEND_E2EE_ONE_TO_ONE,
         Ok(ThreadPeer::NotEncrypted) if plain::key(thread_id).is_some() && plain::plain_thread(&store,account,thread_id) => SEND_PLAIN,
         _ => SEND_READ_ONLY,
     }
@@ -821,6 +831,24 @@ mod jni_boundary {
             let Ok(text) = env.get_string(&text).map(String::from) else { return 0 };
             shared.queue_e2ee_text(&thread_id, &text).map_or(0, |request| request as jlong)
         })).unwrap_or(0)
+    }
+
+    /// One text reply. The worker derives the quoted author from the saved message.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_replyNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, route: jint, thread: JString<'_>, target: JString<'_>, text: JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::session(handle as u64)?;
+            let thread = env.get_string(&thread).ok().map(String::from)?;
+            let target = env.get_string(&target).ok().map(String::from)?;
+            let text = env.get_string(&text).ok().map(String::from)?;
+            match route {
+                super::SEND_PLAIN => shared.queue_message(super::plain::key(&thread)?, &text, Some(&target)),
+                super::SEND_E2EE_ONE_TO_ONE => shared.queue_e2ee_reply(&thread, &target, &text),
+                _ => None,
+            }.map(|request|request as jlong)
+        })).ok().flatten().unwrap_or(0)
     }
 
     /// React in the selected conversation. Each worker checks the stored target and route before dispatch.

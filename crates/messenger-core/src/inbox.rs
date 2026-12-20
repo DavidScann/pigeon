@@ -31,7 +31,7 @@ mod search;
 #[path = "inbox_state.rs"]
 mod state;
 pub use state::{
-    ChangeOutcome, InboxChange, MAX_CHANGES, MAX_DETAIL_LOOKUPS, MAX_EMOJI_BYTES, MessageDetail, MessageKind, ReactionCount, ThreadReaction,
+    ChangeOutcome, InboxChange, MAX_CHANGES, MAX_DETAIL_LOOKUPS, MAX_EMOJI_BYTES, MessageDetail, MessageKind, ReactionCount, ReplyLink, ThreadReaction,
 };
 
 #[path = "inbox_directory.rs"]

@@ -22,7 +22,7 @@ const FULL: jint = 4;
 const SAVE_REUSE_PENDING: jint = 4;
 const MAX_UTF16: i32 = (MAX_MESSAGE_CHARS * 2) as i32;
 
-fn reply<'local>(
+pub(crate) fn reply<'local>(
     env: &mut JNIEnv<'local>,
     target: Option<&ReplyTarget>,
 ) -> jni::errors::Result<JObject<'local>> {

@@ -283,8 +283,22 @@ final class NativeInboxAdapter extends BaseAdapter {
             String author = own ? "You" : message.sender();
             container.setGravity(own ? Gravity.END : Gravity.START);
             identity.setGravity(own ? Gravity.END : Gravity.START);
-            identity.setVisibility(showName ? View.VISIBLE : View.GONE);
-            identity.setText(!showName ? "" : selected ? (quoted ? "Original · " : "Match · ") + author : author);
+            Reply reference = message.reply;
+            String heading = !showName ? "" : selected ? (quoted ? "Original · " : "Match · ") + author : author;
+            if (reference != null) {
+                String excerpt = reference.excerpt.isEmpty() ? "Attachment" : reference.excerpt.replace('\n', ' ');
+                heading = (showName ? heading + "\n" : "") + "↪ " + excerpt;
+            }
+            identity.setVisibility(heading.isEmpty() ? View.GONE : View.VISIBLE);
+            identity.setText(heading);
+            final long quoteGeneration = generation;
+            boolean canOpen = reference != null && anchor == null;
+            identity.setOnClickListener(!canOpen ? null : v -> {
+                if (quoteGeneration == generation) openReply.accept(reference);
+            });
+            identity.setClickable(canOpen);
+            identity.setFocusable(canOpen);
+            identity.setContentDescription(reference == null ? null : (canOpen ? "Open original message. " : "Reply. ") + heading);
             identity.setTextColor(selected ? palette.linkStrong : palette.muted);
             container.setBackgroundColor(selected ? palette.selection : palette.background);
             container.setPadding(dp(14), dp(start ? 5 : 1), dp(14), dp(2));

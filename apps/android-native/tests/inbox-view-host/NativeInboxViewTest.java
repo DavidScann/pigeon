@@ -1933,6 +1933,10 @@ public final class NativeInboxViewTest {
         @Override public boolean allowed() { return true; }
         @Override public void checkThread(String id, Consumer<Kind> done) { checks.add(done); }
         @Override public long send(String thread, Kind kind, String text) { sent.add(thread + "|" + text); return next++; }
+        @Override public long reply(String thread, Kind kind, String id, String text) {
+            sent.add(thread + "|reply|" + kind + "|" + id + "|" + text);
+            return next++;
+        }
         @Override public long react(String thread, Kind kind, String messageId, String emoji) { sent.add(thread + "|react|" + messageId + "|" + emoji); return next++; }
         @Override public long edit(String thread, String messageId, String newText) { sent.add(thread + "|edit|" + messageId + "|" + newText); return next++; }
         @Override public long unsend(String thread, String messageId) { sent.add(thread + "|unsend|" + messageId); return next++; }
@@ -1947,7 +1951,7 @@ public final class NativeInboxViewTest {
             senderForNext = null;
             check(h.rootView.getChildCount() == 10, "a send bar sits between the composer and the options");
             LinearLayout bar = (LinearLayout) h.rootView.getChildAt(8);
-            TextView line = (TextView) bar.getChildAt(0);
+            TextView line = (TextView) ((LinearLayout) bar.getChildAt(0)).getChildAt(0);
             LinearLayout entry = (LinearLayout) bar.getChildAt(1);
             EditText input = (EditText) entry.getChildAt(0);
             TextView send = (TextView) entry.getChildAt(1);
@@ -2059,6 +2063,79 @@ public final class NativeInboxViewTest {
         }
     }
 
+    private static void savedReplyNavigation() {
+        ScriptedSender session = new ScriptedSender();
+        senderForNext = session;
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            NativeInboxCompose.Reply quote = NativeInboxCompose.Reply.from(OLDER);
+            NativeInbox.Message reply = new NativeInbox.Message("reply", SECOND.threadId, "local-owner", "hi",
+                    20, null, null, null, false, -1, null, false, NativeInbox.KIND_TEXT, false, false, null, quote);
+            h.complete(SECOND.threadId, null, page(HISTORY, reply, OLDER));
+            session.checks.remove(0).accept(Kind.READ_ONLY);
+            LinearLayout row = h.row(1,null);
+            TextView source = (TextView)row.getChildAt(1);
+            check(source.isClickable() && source.getText().toString().contains("earlier text"),"saved quote opens the source without sending");
+            h.row(0,row);
+            check(!source.isClickable() && !source.performClick() && source.getContentDescription()==null,"recycled quote loses the old action");
+            h.row(1,row);
+            source.performClick();
+            h.drain();
+            check(h.controller.state().viewingReply && h.worker.isEmpty() && OLDER.id.equals(h.controller.state().selectedMessageId),
+                    "saved quote navigates to the matching cached message");
+            h.view.back();
+            h.drain();
+            check(!h.controller.state().viewingReply && session.sent.isEmpty(),"Back restores the original conversation");
+        }
+    }
+
+    private static void quotedSend() {
+        for (Kind route : new Kind[] {Kind.PLAIN, Kind.ENCRYPTED}) {
+            ScriptedSender session = new ScriptedSender();
+            senderForNext = session;
+            try (Inbox h = new Inbox()) {
+                senderForNext = null;
+                h.complete(null, null, page(null, SECOND, FIRST));
+                h.row(0, null).performClick();
+                h.drain();
+                h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+                session.checks.remove(0).accept(route);
+                LinearLayout bar = (LinearLayout) h.rootView.getChildAt(8);
+                LinearLayout context = (LinearLayout) ((LinearLayout)bar.getChildAt(0)).getChildAt(1);
+                LinearLayout entry = (LinearLayout) bar.getChildAt(1);
+                EditText input = (EditText) entry.getChildAt(0);
+                TextView send = (TextView) entry.getChildAt(1);
+                input.setText("draft");
+                for (int i = 0; i < 3; i++) {
+                    h.row(0, null).getChildAt(3).performClick();
+                    LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);
+                    TextView reply = (TextView) ((LinearLayout) options.getChildAt(0)).getChildAt(1);
+                    check("Reply".contentEquals(reply.getText()) && reply.performClick(), "reply action on a checked message");
+                    check(context.getVisibility()==View.VISIBLE && ((TextView)context.getChildAt(0)).getText().toString().contains(OLDER.display()),
+                            "quote chip includes the original");
+                    if (i == 0) context.getChildAt(1).performClick();
+                    else if (i == 1) h.view.back();
+                    else {
+                        check(send.performClick() && !send.performClick(), "one press queues a single reply");
+                        check(session.sent.size()==1 && session.sent.get(0).equals(SECOND.threadId+"|reply|"+route+"|"+OLDER.id+"|draft"),
+                                "correct route, thread, target and draft");
+                        check(context.getVisibility()==View.GONE && input.getText().length()==0, "quote consumed with draft");
+                        session.outcomes.put(1L,new NativeSendFlow.Outcome("not_sent","not_connected",0));
+                        h.view.refreshSend();
+                        check(context.getVisibility()==View.VISIBLE && "draft".contentEquals(input.getText()) && session.sent.size()==1,
+                                "a reply that never left restores both original and draft without retrying");
+                        break;
+                    }
+                    check("draft".contentEquals(input.getText()) && context.getVisibility()==View.GONE && session.sent.isEmpty(),
+                            "both Back and Cancel drop only the quote");
+                }
+            }
+        }
+    }
+
     // The send bar's edit mode: pre-fill, "Save edit", one edit request, one unsend request, cancel.
     private static void editModeInSendBar() {
         Context context = new Context();
@@ -2084,14 +2161,21 @@ public final class NativeInboxViewTest {
         check(bar.unsend("100", "m2") && session.sent.get(1).equals("100|unsend|m2"), "one unsend request");
         session.outcomes.put(2L, new NativeSendFlow.Outcome("confirmed", null, 0));
         bar.refresh();
+        input.setText("draft before editing");
         bar.startEdit("m3", "a draft edit");
         check("Save edit".contentEquals(send.getText()), "editing again labels the button");
         bar.cancelEdit();
-        check(input.getText().length() == 0 && !bar.editing(), "cancel clears the box and ends edit mode");
+        check("draft before editing".contentEquals(input.getText()) && !bar.editing(), "cancel restores the draft");
         bar.startEdit("m4", "another edit");
         bar.open("200");
         session.checks.remove(0).accept(Kind.ENCRYPTED);
         check(!bar.editing() && input.getText().length() == 0, "leaving the chat cancels the edit");
+        bar.open("100");
+        session.checks.remove(0).accept(Kind.ENCRYPTED);
+        check("draft before editing".contentEquals(input.getText()), "the earlier draft returns after leaving edit mode");
+        bar.startEdit("m5","replace this");
+        input.setText("replacement");
+        check(send.performClick() && "draft before editing".contentEquals(input.getText()), "save restores the draft too");
     }
 
     // The options panel offers Edit and Unsend on the person's own text message in an encrypted chat.
@@ -2314,6 +2398,8 @@ public final class NativeInboxViewTest {
         draftsStayInTheirChat();
         sendBarInEncryptedChat();
         editModeInSendBar();
+        quotedSend();
+        savedReplyNavigation();
         editUnsendOwnMessage();
         findWithDraft(false);
         findWithDraft(true);

@@ -640,7 +640,14 @@ final class NativeInboxController implements AutoCloseable {
     void openReply(State visible, Reply target) {
         change(() -> {
             if (state != visible || screen != Screen.HISTORY || historyMessageId != null
-                    || editor == null || !editor.ownsReply(target) || !history.loaded) return Change.IGNORE;
+                    || target == null || !history.loaded) return Change.IGNORE;
+            if (reader.readOnly()) {
+                boolean visibleQuote = false;
+                for (NativeInbox.Message row : history.rows) {
+                    if (row.reply == target && historyThreadId.equals(row.threadId)) { visibleQuote = true; break; }
+                }
+                if (!visibleQuote) return Change.IGNORE;
+            } else if (editor == null || !editor.ownsReply(target)) return Change.IGNORE;
             replyOrigin = history;
             historyMessageId = target.id;
             history = history.atReply(historyThreadId, target.id, pageSize);

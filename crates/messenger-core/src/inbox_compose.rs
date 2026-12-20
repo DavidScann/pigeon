@@ -107,7 +107,7 @@ pub struct PendingText {
 }
 
 /// Sender and text come from the received inbox. Only the opaque ID persists.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ReplyTarget {
     pub message_id: String,
     pub sender_id: String,
@@ -316,7 +316,7 @@ fn corrupt() -> StorageError {
     error("storage_corrupt", "Invalid local composition data")
 }
 
-fn excerpt(text: &str) -> String {
+pub(super) fn excerpt(text: &str) -> String {
     match text.char_indices().nth(PREVIEW_CHARS) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),
@@ -428,6 +428,12 @@ fn checked_pending<'r>(
         return Err(corrupt());
     }
     Ok((sequence, client_id, body, timestamp_ms))
+}
+
+impl std::fmt::Debug for ReplyTarget {
+    fn fmt(&self, f:&mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplyTarget").field("excerpt_bytes",&self.excerpt.len()).finish_non_exhaustive()
+    }
 }
 
 impl ReplyTarget {

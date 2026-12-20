@@ -39,6 +39,9 @@ final class NativeWebSession {
     static native long sendMediaNative(long handle, int route, String thread, String name, String mime, byte[] bytes, boolean sticker,
             boolean gif, boolean voiceNote, int width, int height, byte[] thumbnail);
 
+    /** A text reply. The native worker checks the conversation and resolves the original author. */
+    static native long replyNative(long handle, int route, String thread, String messageId, String text);
+
     static native String statusNative(long handle);
 
     /**

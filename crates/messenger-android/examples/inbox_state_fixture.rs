@@ -1,6 +1,6 @@
 //! Synthetic, offline fixture for the Java/JNI test of edited, unsent, attachment and reacted messages.
 
-use messenger_core::sqlite::inbox::{ContactName, InboxBatch, InboxMessage, InboxStore, MessageKind, ThreadMeta};
+use messenger_core::sqlite::inbox::{ContactName, InboxBatch, InboxMessage, InboxStore, MessageKind, ReplyLink, ThreadMeta};
 use std::error::Error;
 
 const ACCOUNT: &str = "7";
@@ -26,6 +26,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     store.apply_batch(&batch)?;
     store.insert_attachment(ACCOUNT, &message("m3", "8", "synthetic caption", 3000), MessageKind::Image)?;
     store.insert_attachment(ACCOUNT, &message("m4", "9", "", 4000), MessageKind::Voice)?;
+    store.link_replies(ACCOUNT,&[
+        ReplyLink {thread_id:THREAD.into(), message_id:"m5".into(), target_id:"m1".into()},
+        ReplyLink {thread_id:THREAD.into(), message_id:"m4".into(), target_id:"m2".into()},
+    ])?;
     store.apply_edit(ACCOUNT, "m1", "8", "synthetic oranges", 6000)?;
     store.apply_unsend(ACCOUNT, "m2", "9")?;
     for (who, emoji, at) in [("9", "❤️", 7000), ("10", "❤️", 7001), ("11", "😂", 7002)] {

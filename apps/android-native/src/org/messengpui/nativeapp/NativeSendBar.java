@@ -49,7 +49,10 @@ final class NativeSendBar {
     private final Map<String, String> drafts = new HashMap<>();
     private String thread, draftKey;
     /** The id of the message being edited, or null. While set, Send becomes "Save edit" and routes to submitEdit. */
-    private String editTarget;
+    private String editTarget, previousDraft;
+    private NativeInboxCompose.Reply quote, submittedQuote;
+    private final LinearLayout contextRow;
+    private final TextView contextText, cancelContext;
 
     NativeSendBar(Context context, LinearLayout parent, float density, NativeSendFlow.Sender sender, Runnable changed) {
         this(context, parent, density, sender, changed, null);
@@ -73,7 +76,26 @@ final class NativeSendBar {
         line.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         line.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         line.setPadding(dp(16), dp(4), dp(16), 0);
-        root.addView(line);
+        contextRow = new LinearLayout(context);
+        contextRow.setGravity(Gravity.CENTER_VERTICAL);
+        contextRow.setPadding(dp(16), 0, dp(4), 0);
+        contextRow.setBackgroundColor(palette.surface);
+        contextText = new TextView(context);
+        contextText.setTextSize(14);
+        contextText.setTextColor(palette.ink);
+        contextText.setMaxLines(2);
+        contextText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        contextText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        contextRow.addView(contextText, new LinearLayout.LayoutParams(0, -2, 1));
+        cancelContext = tool(DISCARD, "Cancel reply");
+        cancelContext.setOnClickListener(v -> cancelMode());
+        contextRow.addView(cancelContext, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        contextRow.setVisibility(View.GONE);
+        LinearLayout status = new LinearLayout(context);
+        status.setOrientation(LinearLayout.VERTICAL);
+        status.addView(line);
+        status.addView(contextRow);
+        root.addView(status);
         LinearLayout bar = new LinearLayout(context);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(14), dp(5), dp(4), dp(7));
@@ -148,6 +170,7 @@ final class NativeSendBar {
 
     void setAccent(int color) {
         accent = color;
+        cancelContext.setTextColor(color);
         if (attach != null) { attach.setTextColor(color); emojis.setTextColor(color); }
         if (mic != null) { mic.setTextColor(color); micCancel.setTextColor(color); }
         send.setTextColor(flow.canSend() ? color : palette.muted);
@@ -177,7 +200,7 @@ final class NativeSendBar {
     /** The mic shows while the box is empty or a recording is in flight. */
     private void refreshMic() {
         if (mic == null) return;
-        mic.setVisibility(flow.visible() && (recording || flow.canSend() && !editing() && input.getText().length() == 0)
+        mic.setVisibility(flow.visible() && (recording || flow.canSend() && !editing() && quote == null && input.getText().length() == 0)
                 ? View.VISIBLE : View.GONE);
     }
 
@@ -189,7 +212,7 @@ final class NativeSendBar {
     boolean encrypted() { return flow.kind() == NativeSendFlow.Kind.ENCRYPTED; }
 
     boolean acceptsFile(String target, long opened) {
-        return generation() == opened && !editing() && !recording && flow.canReact(target);
+        return generation() == opened && !editing() && quote == null && !recording && flow.canReact(target);
     }
 
     boolean sendFile(String target, long opened, NativeSendFlow.File file) {
@@ -215,28 +238,56 @@ final class NativeSendBar {
     /** True while the box is editing a message rather than composing a new one. */
     boolean editing() { return editTarget != null; }
 
-    /**
-     * Put the box into edit mode for {@code messageId}: pre-fill {@code text}, label Send "Save edit"
-     * and focus the box. The next press routes through {@link NativeSendFlow#submitEdit}. One edit at a
-     * time; starting another, or leaving the thread, replaces or cancels it.
-     */
-    void startEdit(String messageId, String text) {
-        editTarget = messageId;
-        input.setText(text == null ? "" : text);
-        input.setSelection(input.getText().length());
+    void startReply(NativeInbox.Message message) {
+        if (message.unsent || !canReact(message.threadId)) return;
+        cancelEdit();
+        quote = NativeInboxCompose.Reply.from(message);
+        updateMode();
+        focusInput();
+    }
+
+    boolean cancelMode() {
+        if (editing()) { cancelEdit(); return true; }
+        if (quote == null) return false;
+        quote = null;
+        updateMode();
+        return true;
+    }
+
+    private void updateMode() {
+        boolean active = editing() || quote != null;
+        contextText.setText(editing() ? "Editing message" : quote == null ? "" : "Replying to\n" + quote.excerpt);
+        cancelContext.setContentDescription(editing() ? "Cancel edit" : "Cancel reply");
+        contextRow.setVisibility(active ? View.VISIBLE : View.GONE);
+        if (attach != null) attach.setVisibility(active || !flow.visible() ? View.GONE : View.VISIBLE);
         sendLabel();
+    }
+
+    private void focusInput() {
         if (input.requestFocus()) {
             InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (keyboard != null) keyboard.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
         }
     }
 
-    /** Leave edit mode and empty the box. The message being edited is left untouched until saved. */
+    /** An edit temporarily takes over the box. The draft and its quote remain in this conversation. */
+    void startEdit(String messageId, String text) {
+        if (!canModify(thread) || recording || messageId == null || messageId.isEmpty()) return;
+        if (!editing()) previousDraft = input.getText().toString();
+        editTarget = messageId;
+        input.setText(text == null ? "" : text);
+        input.setSelection(input.getText().length());
+        updateMode();
+        focusInput();
+    }
+
     void cancelEdit() {
-        if (editTarget == null) return;
+        if (!editing()) return;
         editTarget = null;
-        input.setText("");
-        sendLabel();
+        input.setText(previousDraft);
+        previousDraft = null;
+        input.setSelection(input.getText().length());
+        updateMode();
     }
 
     /** The button reads "Save edit" while editing, like when the box is empty, send otherwise. */
@@ -265,9 +316,11 @@ final class NativeSendBar {
         if (recording && features != null) features.voiceDiscard();
         // Leaving the thread cancels an edit in progress; its text is not a message draft, so it is
         // not carried over. A normal draft is saved as before.
-        boolean wasEditing = editTarget != null;
-        editTarget = null;
-        if (!wasEditing && draftKey != null && input.getText().length() > 0) drafts.put(draftKey, input.getText().toString());
+        String draft = editing() ? previousDraft : input.getText().toString();
+        editTarget = previousDraft = null;
+        quote = submittedQuote = null;
+        updateMode();
+        if (draftKey != null && !draft.isEmpty()) drafts.put(draftKey, draft);
         draftKey = null;
         thread = null;
         input.setText("");
@@ -281,6 +334,7 @@ final class NativeSendBar {
 
     /** Removes the bar for good. A request in flight keeps being tracked by the session, not by this view. */
     void dispose() {
+        leaveThread();
         flow.close();
         drafts.clear();
         input.setText("");
@@ -295,9 +349,7 @@ final class NativeSendBar {
             // An edit needs text; an empty box saves nothing. One press, one request, never repeated.
             if (text.trim().isEmpty()) return;
             if (flow.submitEdit(thread, editTarget, text)) {
-                editTarget = null;
-                input.setText("");
-                sendLabel();
+                cancelEdit();
                 InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
                 if (keyboard != null) keyboard.hideSoftInputFromWindow(input.getWindowToken(), 0);
             }
@@ -305,8 +357,11 @@ final class NativeSendBar {
         }
         if (text.isEmpty()) text = LIKE;
         // One press, one request. The box is emptied only once the session has taken it.
-        if (flow.submit(text)) {
+        if (quote == null ? flow.submit(text) : flow.submitReply(thread, quote.id, text)) {
+            submittedQuote = quote;
+            quote = null;
             input.setText("");
+            updateMode();
             InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (keyboard != null) keyboard.hideSoftInputFromWindow(input.getWindowToken(), 0);
         }
@@ -325,7 +380,12 @@ final class NativeSendBar {
             }
         }
         String restored = flow.takeRestore();
-        if (restored != null && input.getText().length() == 0) input.setText(restored);
+        if (restored != null && input.getText().length() == 0) {
+            input.setText(restored);
+            input.setSelection(restored.length());
+            if (submittedQuote != null) { quote = submittedQuote; updateMode(); }
+        }
+        if (!flow.sending()) submittedQuote = null;
         String text = flow.line();
         if (!text.contentEquals(line.getText())) line.setText(text);
         line.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
@@ -333,7 +393,7 @@ final class NativeSendBar {
         send.setEnabled(enabled);
         send.setTextColor(enabled ? accent : palette.muted);
         if (attach != null) {
-            attach.setVisibility(visible ? View.VISIBLE : View.GONE);
+            attach.setVisibility(visible && !editing() && quote == null ? View.VISIBLE : View.GONE);
             attach.setEnabled(enabled);
             attach.setTextColor(enabled ? accent : palette.muted);
         }

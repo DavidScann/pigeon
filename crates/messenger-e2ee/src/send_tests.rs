@@ -761,3 +761,36 @@ fn an_unsend_without_a_target_is_not_sent() {
     assert!(matches!(report.outcome, SendOutcome::NotSent(NotSentReason::InvalidText)), "{:?}", report.outcome);
     assert!(sent_messages(&h).is_empty());
 }
+
+#[test]
+fn quoted_replies_reach_peer_and_other_devices_once_with_the_original_author() {
+    for from_me in [false,true] {
+        let mut h = online_with(server_with(&[2], &[3]));
+        confirmed(&h.client.send_reply(PEER,"reply","synthetic-target",from_me,WAIT).outcome);
+        let sent = sent_messages(&h);
+        assert_eq!(sent.len(),1);
+        assert_eq!(sent[0].attr_string("type").as_deref(),Some("text"));
+        let copies = open_all(&h,&sent[0]);
+        assert_eq!(copies.len(),2);
+        let sender = if from_me { own() } else { PEER.into() };
+        for copy in copies {
+            let quoted = copy.decoded.application.quoted.unwrap();
+            assert_eq!(quoted.stanza_id.as_deref(),Some("synthetic-target"));
+            assert_eq!(quoted.participant,Some(format!("{sender}@msgr")));
+            assert_eq!(copy.decoded.content.plain_text(),Some("reply"));
+            let key = copy.decoded.application.franking_key.unwrap().try_into().unwrap();
+            let app = messenger_protocol::e2ee_message::encode_reply_application("reply","synthetic-target",&sender,&key).unwrap();
+            let tag = sent[0].child("franking").unwrap().child("franking_tag").unwrap();
+            assert_eq!(tag.content_bytes().unwrap(),franking_tag(&key,&app));
+        }
+    }
+}
+
+#[test]
+fn invalid_quote_is_refused_before_lookup() {
+    let mut h = online_with(server_with(&[2],&[]));
+    let report = h.client.send_reply(PEER,"reply","",false,WAIT);
+    assert_eq!(not_sent(&report.outcome),NotSentReason::InvalidText);
+    assert_eq!(iq_count(&h,"fbid:devices"),0);
+    assert!(sent_messages(&h).is_empty());
+}

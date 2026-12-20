@@ -90,6 +90,8 @@ pub struct IncomingMessage {
     /// Sent by one of our own other devices.
     pub from_me: bool,
     pub is_group: bool,
+    /// Only the reference is retained. Original text is resolved in this thread on read.
+    pub reply_to: Option<String>,
     pub content: Content,
 }
 

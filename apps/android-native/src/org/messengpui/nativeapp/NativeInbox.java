@@ -196,6 +196,7 @@ final class NativeInbox {
         final boolean unsent;
         /** Other people's reactions as a compact summary such as "❤️ 2  😂 1", or null for none. */
         final String reactions;
+        final NativeInboxCompose.Reply reply;
 
         Message(String id, String threadId, String senderId, String body, long timestampMs) {
             this(id, threadId, senderId, body, timestampMs, null);
@@ -230,6 +231,14 @@ final class NativeInbox {
         Message(String id, String threadId, String senderId, String body, long timestampMs, Preview preview,
                 Activity activity, String title, boolean encrypted, int unread, String senderName, boolean hasMessages,
                 int kind, boolean edited, boolean unsent, String reactions) {
+            this(id, threadId, senderId, body, timestampMs, preview, activity, title, encrypted, unread,
+                    senderName, hasMessages, kind, edited, unsent, reactions, null);
+        }
+
+        Message(String id, String threadId, String senderId, String body, long timestampMs, Preview preview,
+                Activity activity, String title, boolean encrypted, int unread, String senderName, boolean hasMessages,
+                int kind, boolean edited, boolean unsent, String reactions, NativeInboxCompose.Reply reply) {
+            this.reply = unsent ? null : reply;
             this.hasMessages = hasMessages;
             this.kind = kind;
             this.edited = edited;
@@ -285,7 +294,7 @@ final class NativeInbox {
         /** Same row with different local state; thread metadata and the sender name are kept. */
         Message with(Preview newPreview, Activity newActivity) {
             return new Message(id, threadId, senderId, body, timestampMs, newPreview, newActivity,
-                    title, encrypted, unread, senderName, hasMessages, kind, edited, unsent, reactions);
+                    title, encrypted, unread, senderName, hasMessages, kind, edited, unsent, reactions, reply);
         }
     }
 

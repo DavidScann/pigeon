@@ -81,6 +81,14 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
                 : kind == Kind.PLAIN ? NativeWebSession.SEND_PLAIN : NativeWebSession.SEND_READ_ONLY;
     }
 
+    @Override public long reply(String thread, Kind kind, String messageId, String text) {
+        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
+        if (!allowed(snapshot) || route(kind) == 0) return 0;
+        long request = NativeWebSession.replyNative(snapshot.handle, route(kind), thread, messageId, text);
+        if (request != 0) sentOn = snapshot.handle;
+        return request;
+    }
+
     @Override public long sendFile(String thread, Kind kind, NativeSendFlow.File file) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || route(kind) == 0) return 0;

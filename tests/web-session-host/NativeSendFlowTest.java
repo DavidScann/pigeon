@@ -35,6 +35,9 @@ public final class NativeSendFlowTest {
             return next++;
         }
         final List<NativeSendFlow.File> files = new ArrayList<>();
+        @Override public long reply(String thread, Kind kind, String target, String text) {
+            return send(thread,kind,target + "|" + text);
+        }
         @Override public long sendFile(String thread, Kind kind, NativeSendFlow.File file) {
             sentKind = kind;
             files.add(file);
@@ -317,6 +320,22 @@ public final class NativeSendFlowTest {
                 && editOff.sent.isEmpty(), "edits and unsends need the switch on, like text");
         check(NativeE2eeText.sendState("not_sent", "unknown_message", 107).contains("not saved"), "unknown message text");
         check(NativeE2eeText.sendState("not_sent", "not_your_message", 108).contains("not your message"), "not-your-message text");
+
+        for (Kind route : new Kind[] {Kind.PLAIN, Kind.ENCRYPTED}) {
+            Fake quoting = new Fake();
+            quoting.kind = route;
+            NativeSendFlow quoteFlow = ready(quoting,redraws);
+            check(!quoteFlow.submitReply("200","m","hi") && !quoteFlow.submitReply("100","","hi")
+                    && !quoteFlow.submitReply("100","m","  ") && quoting.sent.isEmpty(),"reply requires open thread, target and text");
+            quoting.allowed = false;
+            check(!quoteFlow.submitReply("100","m","hi"),"switch gates replies");
+            quoting.allowed = true;
+            check(quoteFlow.submitReply("100","m","hi") && quoting.sentKind == route
+                    && !quoteFlow.submitReply("100","m","hi"), "one reply on the checked route");
+            quoting.outcomes.put(1L,out("unconfirmed","timed_out",0));
+            quoteFlow.refresh();
+            check(quoteFlow.unknown() && quoteFlow.takeRestore()==null && quoting.sent.size()==1,"uncertain reply is never retried");
+        }
 
         // Texts for the status screen.
         check(NativeE2eeText.sendState("queued", null, 0).equals("Sending…"), "queued");

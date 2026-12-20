@@ -446,6 +446,13 @@ final class NativeInboxView {
     }
 
     private void openReply(Reply target) {
+        if (readOnly) {
+            if (!current() || choosing != null || displayed.loading || displayed.selectedMessageId != null) return;
+            hideKeyboard();
+            saveViewport();
+            controller.openReply(displayed, target);
+            return;
+        }
         if (!current() || composer == null || !composer.current() || composer.removing != null
                 || choosing != null || !composer.model.ownsReply(target)) return;
         hideKeyboard();
@@ -491,6 +498,13 @@ final class NativeInboxView {
                 if (composer == null || !composer.current() || !composer.model.canReply()) return;
                 dismissOptions();
                 composer.startReply(Reply.from(message));
+            }));
+        }
+        if (readOnly && canReactTo(message)) {
+            top.addView(action("Reply", () -> {
+                if (generation != optionGeneration || choosing != message || !current() || !canReactTo(message)) return;
+                dismissOptions();
+                sendBar.startReply(message);
             }));
         }
         top.addView(action("Cancel", () -> {
@@ -1163,6 +1177,7 @@ final class NativeInboxView {
         if (disposed) return;
         hideKeyboard();
         if (dismissOptions()) return;
+        if (sendBar != null && sendBar.cancelMode()) return;
         if (composer != null && composer.current()) {
             if (composer.cancelRemoval()) return;
             if (waitForDraft(NativeInboxEditor.Destination.BACK)) return;

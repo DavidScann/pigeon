@@ -1,9 +1,9 @@
 //! What happens to a stored message after it arrived: edits, unsends, attachments and reactions.
 //!
-//! Two additive tables sit beside `inbox_messages`, which is left exactly as it was (search relies
+//! Additive tables sit beside `inbox_messages`, which is left exactly as it was (search relies
 //! on its exact definition): `inbox_message_state` holds one row only for a message that is not
 //! plain text or has been edited or unsent, and `inbox_reactions` holds one row per
-//! (message, reacting person). A store created before them gains the tables the next time a writer
+//! (message, reacting person). `inbox_replies` holds links without copying the quoted body. A store created before them gains the tables the next time a writer
 //! opens it, with every message kept; readers of a store that has not been migrated simply see
 //! plain messages.
 //!
@@ -17,6 +17,21 @@ use std::collections::HashMap;
 
 pub(super) const STATE_TABLE: &str = "CREATE TABLE inbox_message_state(message_id TEXT PRIMARY KEY,kind INTEGER NOT NULL CHECK(kind BETWEEN 0 AND 7),edited_at_ms INTEGER CHECK(edited_at_ms IS NULL OR edited_at_ms>=0),unsent INTEGER NOT NULL CHECK(unsent IN (0,1))) STRICT";
 pub(super) const REACTIONS_TABLE: &str = "CREATE TABLE inbox_reactions(message_id TEXT NOT NULL,sender_id TEXT NOT NULL,emoji TEXT NOT NULL,timestamp_ms INTEGER NOT NULL CHECK(timestamp_ms>=0),PRIMARY KEY(message_id,sender_id)) STRICT";
+
+const REPLIES_TABLE: &str = "CREATE TABLE inbox_replies(message_id TEXT PRIMARY KEY,target_id TEXT NOT NULL CHECK(target_id<>message_id)) STRICT";
+
+/// A reply received in a conversation. IDs are never printed in diagnostics.
+pub struct ReplyLink {
+    pub thread_id: String,
+    pub message_id: String,
+    pub target_id: String,
+}
+
+impl std::fmt::Debug for ReplyLink {
+    fn fmt(&self, f:&mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplyLink").finish_non_exhaustive()
+    }
+}
 
 /// Most changes accepted by one call.
 pub const MAX_CHANGES: usize = 1_000;
@@ -93,6 +108,8 @@ pub struct MessageDetail {
     pub unsent: bool,
     /// Most chosen first; never present for an unsent message.
     pub reactions: Vec<ReactionCount>,
+    /// Resolved from the current original in this conversation.
+    pub reply: Option<super::ReplyTarget>,
 }
 
 impl MessageDetail {
@@ -160,9 +177,9 @@ fn exact(connection: &Connection, name: &str, expected: &str) -> Result<bool, St
     }
 }
 
-/// Creates whichever of the two tables is absent.
+/// Create the missing companion tables.
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
-    for (name, ddl) in [("inbox_message_state", STATE_TABLE), ("inbox_reactions", REACTIONS_TABLE)] {
+    for (name, ddl) in [("inbox_message_state", STATE_TABLE), ("inbox_reactions", REACTIONS_TABLE), ("inbox_replies", REPLIES_TABLE)] {
         if !exact(tx, name, ddl)? {
             tx.execute_batch(ddl)?;
         }
@@ -331,6 +348,33 @@ pub struct ThreadReaction {
 }
 
 impl InboxStore {
+    /// An original may arrive after the reply. Resolve its thread and excerpt at
+    /// read time so adoption, edits and unsends never leave stale text behind.
+    pub fn link_replies(&mut self, account: &str, links: &[ReplyLink]) -> Result<usize, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        if links.len() > MAX_CHANGES { return Err(error("input_invalid", "Too many inbox reply links")); }
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        read_progress(&tx, account)?;
+        if !exact(&tx, "inbox_replies", REPLIES_TABLE)? {
+            return Err(error("schema_unsupported", "Inbox reply links are unavailable"));
+        }
+        let mut changed = 0;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO inbox_replies(message_id,target_id)
+                 SELECT id,?3 FROM inbox_messages WHERE id=?1 AND thread_id=?2 AND id<>?3
+                 ON CONFLICT(message_id) DO NOTHING")?;
+            for link in links {
+                valid_id(&link.thread_id)?;
+                valid_id(&link.message_id)?;
+                valid_id(&link.target_id)?;
+                changed += insert.execute([&link.message_id,&link.thread_id,&link.target_id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
     pub fn apply_thread_reactions(&mut self, account: &str, changes: &[ThreadReaction]) -> Result<usize, StorageError> {
         if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
         if changes.len() > MAX_CHANGES { return Err(error("input_invalid", "Too many inbox changes")); }
@@ -490,6 +534,28 @@ fn details_for(connection: &Connection, ids: &[String]) -> Result<HashMap<String
         }
         if detail != MessageDetail::default() {
             found.insert(id.clone(), detail);
+        }
+    }
+    // A single bounded lookup per page, including originals outside this page.
+    if exact(connection, "inbox_replies", REPLIES_TABLE)? {
+        let placeholders = std::iter::repeat_n("?", ids.len()).collect::<Vec<_>>().join(",");
+        let mut query = connection.prepare(&format!(
+            "SELECT l.message_id, t.id, t.sender_id, substr(t.body,1,161) FROM inbox_replies l
+              JOIN inbox_messages m ON m.id=l.message_id
+              JOIN inbox_messages t ON t.id=l.target_id AND t.thread_id=m.thread_id
+              LEFT JOIN inbox_message_state s ON s.message_id=t.id
+              WHERE l.message_id IN ({placeholders}) AND coalesce(s.unsent,0)=0"))?;
+        let mut rows = query.query(rusqlite::params_from_iter(ids))?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let detail = found.entry(id).or_default();
+            if detail.unsent { continue; }
+            let message_id: String = row.get(1)?;
+            let sender_id: String = row.get(2)?;
+            valid_id(&message_id)?;
+            valid_id(&sender_id)?;
+            let excerpt = super::compose::excerpt(&row.get::<_,String>(3)?);
+            detail.reply = Some(super::ReplyTarget {message_id,sender_id,excerpt});
         }
     }
     Ok(found)

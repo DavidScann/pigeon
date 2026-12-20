@@ -56,7 +56,7 @@ impl fmt::Display for EncodeError {
             Self::TextTooLong { len, max } => write!(f, "message text of {len} bytes exceeds {max}"),
             Self::InvalidPaddingLen(n) => write!(f, "padding length {n} is outside 1..=15"),
             Self::EmptyDestination => write!(f, "device-sent destination is empty"),
-            Self::EmptyTarget => write!(f, "reaction target is empty"),
+            Self::EmptyTarget => write!(f, "message target is missing or invalid"),
             Self::ReactionTooLong { len, max } => write!(f, "reaction of {len} bytes exceeds {max}"),
         }
     }
@@ -66,6 +66,23 @@ impl std::error::Error for EncodeError {}
 
 /// Build the `MessageApplication` bytes for a text message.
 pub fn encode_text_application(text: &str, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+    text_application(text, None, franking_key)
+}
+
+/// A one-to-one reply carries a stanza ID and the quoted sender's bare
+/// Messenger JID. No copy of the original text is included.
+pub fn encode_reply_application(text: &str, stanza_id: &str, sender: &str, franking_key: &[u8; FRANKING_KEY_LEN])
+    -> Result<Vec<u8>, EncodeError> {
+    if stanza_id.trim().is_empty() || stanza_id.len() > 512 || stanza_id.chars().any(char::is_control)
+        || sender.len()>20 || !sender.bytes().all(|b| b.is_ascii_digit()) || sender.parse::<u64>().map_or(true, |n|n==0) {
+        return Err(EncodeError::EmptyTarget);
+    }
+    let mut quoted = Writer::new();
+    quoted.string(1, stanza_id).string(3, &format!("{sender}@msgr"));
+    text_application(text, Some(&quoted), franking_key)
+}
+
+fn text_application(text: &str, quote: Option<&Writer>, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
     if text.is_empty() {
         return Err(EncodeError::EmptyText);
     }
@@ -78,7 +95,9 @@ pub fn encode_text_application(text: &str, franking_key: &[u8; FRANKING_KEY_LEN]
     message_text.string(1, text);
     let mut content = Writer::new();
     content.message(1, &message_text);
-    encode_content(&content, franking_key)
+    let mut payload = Writer::new();
+    payload.message(1, &content);
+    encode_payload(&payload, franking_key, quote)
 }
 
 /// Encode one uploaded attachment through the same application and franking envelope.
@@ -168,7 +187,7 @@ pub fn encode_revoke_application(revoke: &super::Revoke, franking_key: &[u8; FRA
     app_data.message(1, &revoke_msg);
     let mut payload = Writer::new();
     payload.message(2, &app_data);
-    encode_payload(&payload, franking_key)
+    encode_payload(&payload, franking_key, None)
 }
 
 /// `WACommon.MessageKey`, the target reference shared by reactions, edits and revokes.
@@ -184,12 +203,12 @@ fn encode_message_key(key: &super::common::MessageKey) -> Writer {
 fn encode_content(content: &Writer, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
     let mut payload = Writer::new();
     payload.message(1, content);
-    encode_payload(&payload, franking_key)
+    encode_payload(&payload, franking_key, None)
 }
 
 /// Wrap a built `Payload` — either its `content` (1) or its `applicationData` (2) branch — in the
 /// `ConsumerApplication` → `SubProtocol` → `MessageApplication` envelope.
-fn encode_payload(payload: &Writer, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+fn encode_payload(payload: &Writer, franking_key: &[u8; FRANKING_KEY_LEN], quote: Option<&Writer>) -> Result<Vec<u8>, EncodeError> {
     let mut consumer = Writer::new();
     consumer.message(1, payload);
 
@@ -206,6 +225,7 @@ fn encode_payload(payload: &Writer, franking_key: &[u8; FRANKING_KEY_LEN]) -> Re
     // MessageApplication.Metadata { frankingKey = 8, frankingVersion = 9 }
     let mut metadata = Writer::new();
     metadata.bytes(8, franking_key).int32(9, 0);
+    if let Some(quoted) = quote { metadata.message(10, quoted); }
 
     let mut app = Writer::new();
     app.message(1, &app_payload).message(2, &metadata);
@@ -307,6 +327,23 @@ mod tests {
     use super::*;
     use crate::e2ee_message::content::Content;
     use crate::e2ee_message::decode::decode_message;
+
+    #[test]
+    fn reply_context_is_inside_the_application_and_preserves_the_body() {
+        let key = [42; FRANKING_KEY_LEN];
+        let bytes = encode_reply_application("new text", "synthetic-original", "123", &key).unwrap();
+        let decoded = decode_message(&encode_transport(&bytes, 4, None).unwrap()).unwrap();
+        assert_eq!(decoded.content.plain_text(), Some("new text"));
+        let quote = decoded.application.quoted.unwrap();
+        assert_eq!(quote.stanza_id.as_deref(), Some("synthetic-original"));
+        assert_eq!(quote.participant.as_deref(), Some("123@msgr"));
+        assert!(quote.remote_jid.is_none());
+        assert!(!format!("{quote:?}").contains("synthetic-original"));
+        for (target,sender) in [("","123"),("bad\n","123"),("a",""),("a","0"),("a","not-a-jid"),(&"a".repeat(513),"123")] {
+            assert_eq!(encode_reply_application("t",target,sender,&key),Err(EncodeError::EmptyTarget));
+        }
+        assert_eq!(encode_reply_application("","t","123",&key),Err(EncodeError::EmptyText));
+    }
 
     #[test]
     fn text_round_trips_through_every_layer() {

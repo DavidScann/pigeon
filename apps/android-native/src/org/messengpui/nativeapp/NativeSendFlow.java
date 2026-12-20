@@ -48,6 +48,8 @@ final class NativeSendFlow {
         /** Hands one text to the session once. 0 means it was refused and nothing was queued. */
         long send(String threadId, Kind kind, String text);
 
+        default long reply(String thread, Kind kind, String target, String text) { return 0; }
+
         default long sendFile(String thread, Kind kind, File file) { return 0; }
 
         /** Hands one reaction (an empty emoji removes it) to the session once. 0 means refused and nothing was queued. */
@@ -152,6 +154,11 @@ final class NativeSendFlow {
         if (!canSend() || sender == null || !sender.allowed()) return false;
         if (text == null || text.trim().isEmpty()) return false;
         return accepted(sender.send(threadId, kind, text), text);
+    }
+
+    boolean submitReply(String target, String messageId, String text) {
+        if (!canReact(target) || messageId == null || messageId.isEmpty() || text == null || text.trim().isEmpty()) return false;
+        return accepted(sender.reply(target, kind, messageId, text), text);
     }
 
     boolean submitFile(String target, File file) {

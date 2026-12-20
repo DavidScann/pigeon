@@ -255,6 +255,7 @@ fn changes_apply_in_order_in_one_transaction_and_bad_input_rejects_all() {
         edited: true,
         unsent: false,
         reactions: vec![ReactionCount { emoji: "🔥".into(), count: 1 }],
+        reply: None,
     });
     // One invalid change rejects the call before anything is written.
     let bad = [
@@ -332,4 +333,35 @@ fn messages_moved_to_another_thread_keep_their_state() {
     let shown = detail(&db.path(), &["m1"]);
     assert!(shown["m1"].edited);
     assert_eq!(shown["m1"].reaction_summary(), "👍 1");
+}
+
+#[test]
+fn replies_resolve_only_within_the_conversation_and_follow_edits_and_unsends() {
+    use messenger_core::sqlite::inbox::ReplyLink;
+    let db = Database::new();
+    let mut store = db.open();
+    let link = |id:&str,target:&str| ReplyLink {thread_id:THREAD.into(),message_id:id.into(),target_id:target.into()};
+    add(&mut store, &[message("reply","bob","reply",2000), message("other","bob","another",3000), message("foreign","bob","here",3001),
+        InboxMessage { thread_id:"different".into(), ..message("hidden","alice","private",1000) }]);
+    assert_eq!(store.link_replies(ME,&[link("reply","source"),link("foreign","hidden"),link("other","other"),link("missing","source")]).unwrap(),2);
+    assert_eq!(store.link_replies("wrong",&[link("other","source")]).unwrap_err().code(),"owner_mismatch");
+    assert!(store.message_detail("reply").unwrap().reply.is_none());
+    add(&mut store, &[message("source","alice",&"😉".repeat(165),1000)]);
+    assert_eq!(store.link_replies(ME,&[link("reply","other")]).unwrap(),0);
+    drop(store);
+    let mut store = db.open();
+    let shown = detail(&db.path(),&["reply","other","foreign"]);
+    assert!(!shown.contains_key("foreign"));
+    let quote = shown["reply"].reply.as_ref().unwrap();
+    assert_eq!(quote.message_id,"source");
+    assert_eq!(quote.sender_id,"alice");
+    assert_eq!(quote.excerpt,format!("{}…","😉".repeat(160)));
+    assert!(!shown.contains_key("other"));
+    store.apply_edit(ME,"source","alice","corrected",4000).unwrap();
+    assert_eq!(store.message_detail("reply").unwrap().reply.unwrap().excerpt,"corrected");
+    store.link_replies(ME,&[link("other","reply")]).unwrap();
+    store.apply_unsend(ME,"source","alice").unwrap();
+    assert!(store.message_detail("reply").unwrap().reply.is_none());
+    store.apply_unsend(ME,"other","bob").unwrap();
+    assert!(store.message_detail("other").unwrap().reply.is_none());
 }

@@ -367,6 +367,7 @@ pub fn process_message<R: RngCore + CryptoRng>(
                     timestamp: node.attr_string("t").and_then(|t| t.parse().ok()),
                     from_me: route.from_me,
                     is_group: route.is_group,
+                    reply_to: decoded.application.quoted.and_then(|q| q.stanza_id),
                     content: decoded.content,
                 })));
             }
