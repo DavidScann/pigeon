@@ -85,6 +85,14 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         return request;
     }
 
+    @Override public long react(String thread, String messageId, String emoji) {
+        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
+        if (!allowed(snapshot)) return 0;
+        long request = NativeWebSession.reactNative(snapshot.handle, thread, messageId, emoji);
+        if (request != 0) sentOn = snapshot.handle;
+        return request;
+    }
+
     @Override public NativeSendFlow.Outcome outcome(long request) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (snapshot.status == null || snapshot.handle != sentOn) return null;

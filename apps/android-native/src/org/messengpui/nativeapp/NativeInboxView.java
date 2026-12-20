@@ -43,6 +43,8 @@ final class NativeInboxView {
         default void seen(NativeInbox.Message row) { }
         void pick(String thread, NativeSendBar bar);
         void emoji(EditText input);
+        /** Opens the emoji picker and hands back the one chosen. Nothing happens if the screen goes away first. */
+        default void pickEmoji(java.util.function.Consumer<String> done) { }
         int accent(String thread);
         void options(String thread, Runnable refresh);
         /** Opens Meta's Messenger on this chat for a call. This app never places one. */
@@ -496,6 +498,7 @@ final class NativeInboxView {
                 choices.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
             }
             options.addView(choices);
+            addReactionRow(message, generation);
         } else {
             boolean unread = message.activity.read == NativeInbox.Activity.UNREAD;
             options.addView(action(unread ? "Mark as read" : "Mark as unread", () -> choose(generation,
@@ -503,6 +506,49 @@ final class NativeInboxView {
         }
         composition.setVisibility(View.GONE);
         options.setVisibility(View.VISIBLE);
+    }
+
+    /** Defaults for a reaction sent to the other person. An implementation choice, not Messenger's own order. */
+    private static final String[] QUICK = {"\uD83D\uDC4D", "\u2764\uFE0F", "\uD83D\uDE02", "\uD83D\uDE2E", "\uD83D\uDE22", "\uD83D\uDE4F"};
+
+    /** A row that sends a reaction into an allowed encrypted one-to-one chat. Absent everywhere else. */
+    private void addReactionRow(NativeInbox.Message message, long generation) {
+        if (sendBar == null || message.unsent || !sendBar.visible() || !sendBar.canReact(message.threadId)) return;
+        LinearLayout header = new LinearLayout(context);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(14), dp(4), 0, 0);
+        header.addView(label("Send a reaction", 13, MUTED, false), new LinearLayout.LayoutParams(0, -2, 1));
+        TextView remove = action("Remove mine", () -> sendReaction(generation, message, ""));
+        remove.setContentDescription("Remove my reaction from this message");
+        header.addView(remove);
+        options.addView(header);
+        LinearLayout row = new LinearLayout(context);
+        for (String emoji : QUICK) {
+            TextView button = action(emoji, () -> sendReaction(generation, message, emoji));
+            button.setContentDescription("Send reaction " + emoji);
+            button.setTextSize(24);
+            button.setPadding(0, dp(6), 0, dp(10));
+            row.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        TextView more = action("+", () -> {
+            if (generation != optionGeneration || choosing != message || !current()) return;
+            dismissOptions();
+            if (features != null) features.pickEmoji(emoji -> {
+                if (!current() || sendBar == null) return;
+                sendBar.react(message.threadId, message.id, emoji);
+            });
+        });
+        more.setContentDescription("Choose another reaction");
+        more.setTextSize(24);
+        more.setPadding(0, dp(6), 0, dp(10));
+        row.addView(more, new LinearLayout.LayoutParams(0, -2, 1));
+        options.addView(row);
+    }
+
+    private void sendReaction(long generation, NativeInbox.Message message, String emoji) {
+        if (generation != optionGeneration || choosing != message || !current() || sendBar == null) return;
+        dismissOptions();
+        sendBar.react(message.threadId, message.id, emoji);
     }
 
     private void choose(long generation, int choice) {

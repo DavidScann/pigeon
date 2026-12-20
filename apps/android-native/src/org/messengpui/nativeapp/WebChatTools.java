@@ -24,9 +24,6 @@ final class WebChatTools implements NativeInboxView.Features {
     private static final int PICK = 71, EXPORT = 72, LIMIT = 8 * 1024 * 1024;
     private static final int[] COLORS = {0xff0060df, 0xff7436c9, 0xffb62061, 0xff006c58, 0xffb3410a, 0xff343a48};
     private static final String[] THEMES = {"Ocean blue", "Violet", "Berry", "Pine", "Sunset", "Graphite"};
-    private static final String[] EMOJI = ("😀 😄 😂 🥹 😍 🥰 😘 🤗 😎 🤩 😅 🤣 🫠 🙃 😇 🤔 🤫 🫡 😴 😭 😤 😱 🥺 😔 "
-            + "❤️ 🧡 💛 💚 💙 💜 🩷 🤍 💔 💕 💯 🔥 ✨ 🎉 🙌 👏 👍 👎 👋 🤝 🙏 🫶 💪 🤞 "
-            + "🐶 🐱 🐼 🐣 🌞 🌙 ⭐ 🌹 🌻 🍀 🍕 🍜 🍰 ☕ 🧋 🍻 🎵 🎮 🏠 🛵 🌏 ✅ 📸 🚀").split(" ");
 
     private final Activity activity;
     private final String account;
@@ -140,32 +137,17 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void emoji(EditText input) {
-        GridView grid = new GridView(activity);
-        grid.setColumnWidth(dp(46));
-        grid.setNumColumns(GridView.AUTO_FIT);
-        grid.setPadding(dp(10), dp(8), dp(10), dp(8));
-        grid.setAdapter(new BaseAdapter() {
-            public int getCount() { return EMOJI.length; }
-            public Object getItem(int i) { return EMOJI[i]; }
-            public long getItemId(int i) { return i; }
-            public View getView(int i, View recycled, android.view.ViewGroup parent) {
-                TextView cell = recycled == null ? new TextView(activity) : (TextView)recycled;
-                cell.setTextSize(26);
-                cell.setHeight(dp(48));
-                cell.setGravity(Gravity.CENTER);
-                cell.setText(EMOJI[i]);
-                return cell;
-            }
-        });
-        AlertDialog picker = new AlertDialog.Builder(activity).setView(grid).setNegativeButton("Close",null).create();
-        grid.setOnItemClickListener((parent, view, index, id) -> {
+        pickEmoji(emoji -> {
             int a = input.getSelectionStart(), b = input.getSelectionEnd();
             if (a < 0 || b < 0) a = b = input.length();
-            input.getText().replace(Math.min(a,b),Math.max(a,b),EMOJI[index]);
-            input.setSelection(Math.min(a,b) + EMOJI[index].length());
-            picker.dismiss();
+            input.getText().replace(Math.min(a,b),Math.max(a,b),emoji);
+            input.setSelection(Math.min(a,b) + emoji.length());
         });
-        show(picker);
+    }
+
+    @Override public void pickEmoji(java.util.function.Consumer<String> done) {
+        show(EmojiPicker.build(activity, activity.getSharedPreferences(EmojiPicker.storeName(account), Context.MODE_PRIVATE),
+                emoji -> { if (!disposed) done.accept(emoji); }));
     }
 
     @Override public void avatar(TextView view, String thread) { media.avatar(view, thread); }

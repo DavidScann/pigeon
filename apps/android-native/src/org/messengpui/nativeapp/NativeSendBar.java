@@ -3,7 +3,9 @@ package org.messengpui.nativeapp;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
@@ -23,6 +25,8 @@ import java.util.Map;
  */
 final class NativeSendBar {
     static final String ENCRYPTED_NOTICE = "End-to-end encrypted · Sending is on (beta)";
+    /** Shown on the send button while the box is empty; pressing it sends this text. An implementation choice: Messenger's own like may be a sticker. */
+    static final String LIKE = "\uD83D\uDC4D";
     static final String PLAIN_NOTICE = "No end-to-end encryption · Sending is on (beta)";
 
     private final Context context;
@@ -80,6 +84,11 @@ final class NativeSendBar {
         background.setCornerRadius(dp(23));
         input.setBackground(background);
         input.setPadding(dp(16), dp(12), dp(16), dp(12));
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) { sendLabel(); }
+        });
         if (features != null) {
             attach = tool("＋", "Attach a photo, sticker, GIF, video or file");
             attach.setOnClickListener(v -> { if (flow.canSend()) features.pick(thread, this); });
@@ -127,6 +136,22 @@ final class NativeSendBar {
         return flow.submitFile(target, file);
     }
 
+    /** Whether a reaction can be sent into {@code target} now. */
+    boolean canReact(String target) { return flow.canReact(target); }
+
+    /** One reaction (empty removes it) as one request. Its outcome shows on the line under the box. */
+    boolean react(String target, String messageId, String emoji) {
+        return flow.submitReaction(target, messageId, emoji);
+    }
+
+    /** The button reads like when the box is empty, send otherwise. */
+    private void sendLabel() {
+        boolean like = input.getText().length() == 0;
+        String label = like ? LIKE : "Send";
+        if (!label.contentEquals(send.getText())) send.setText(label);
+        send.setContentDescription(flow.sending() ? "Sending, wait for the result" : like ? "Send a like" : "Send");
+    }
+
     /** True while the bar is shown. */
     boolean visible() { return flow.visible(); }
 
@@ -163,6 +188,7 @@ final class NativeSendBar {
     private void press() {
         if (!flow.canSend()) return;
         String text = input.getText().toString();
+        if (text.isEmpty()) text = LIKE;
         // One press, one request. The box is emptied only once the session has taken it.
         if (flow.submit(text)) {
             input.setText("");
@@ -196,7 +222,7 @@ final class NativeSendBar {
             attach.setEnabled(enabled);
             attach.setTextColor(enabled ? accent : palette.muted);
         }
-        send.setContentDescription(flow.sending() ? "Sending, wait for the result" : "Send");
+        sendLabel();
         changed.run();
     }
 

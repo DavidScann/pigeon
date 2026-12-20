@@ -29,7 +29,8 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/GifTranscoder.java" "$web_src/StickerRecents.java" "$web_src/StickerTray.java" \
     "$web_repo/tests/web-session-host/GifTranscoderTest.java" \
     "$web_repo/tests/web-session-host/StickerRecentsTest.java" \
-    "$web_repo/tests/web-session-host/ChatMediaTest.java"
+    "$web_repo/tests/web-session-host/ChatMediaTest.java" \
+    "$web_src/EmojiText.java" "$web_src/EmojiCatalog.java" "$web_repo/tests/web-session-host/EmojiTextTest.java"
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebSessionCookiesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebInboxTextTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeKeyNamespaceTest
@@ -43,3 +44,4 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PaletteTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.GifTranscoderTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.StickerRecentsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatMediaTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.EmojiTextTest

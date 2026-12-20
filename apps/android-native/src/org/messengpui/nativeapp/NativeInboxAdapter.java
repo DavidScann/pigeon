@@ -298,6 +298,10 @@ final class NativeInboxAdapter extends BaseAdapter {
             // A preview already says what the attachment is; only a caption goes in the bubble below it.
             String shown = previewed ? caption : message.display() + (attachment ? "\nTap to open" : "");
             body.setVisibility(previewed && caption.isEmpty() ? View.GONE : View.VISIBLE);
+            // One to three emoji and nothing else: large, with no bubble. An implementation choice.
+            boolean big = message.kind == NativeInbox.KIND_TEXT && !message.unsent && EmojiText.isBig(message.display());
+            if (big) bubble.setColor(Color.TRANSPARENT);
+            body.setTextSize(big ? 16 * EmojiText.BIG_SCALE : 16);
             body.setText(shown);
             // An unsent message is a notice, not text: quieter than the rest.
             body.setTextColor(blue ? palette.inkOn(accent) : message.unsent ? palette.subtle : palette.ink);

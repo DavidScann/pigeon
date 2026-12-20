@@ -40,6 +40,11 @@ public final class NativeSendFlowTest {
             sent.add(thread + "|file");
             return next++;
         }
+        @Override public long react(String thread, String messageId, String emoji) {
+            if (refuse) return 0;
+            sent.add(thread + "|react|" + messageId + "|" + emoji);
+            return next++;
+        }
         @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
         @Override public boolean live() { return live; }
         void answerCheck() { pendingChecks.remove(0).accept(kind); }
@@ -223,6 +228,35 @@ public final class NativeSendFlowTest {
                 && !flow.submitFile("100",new NativeSendFlow.File("s.mp4","video/mp4",new byte[]{1},true,true,2,2,new byte[0]))
                 && fake.sent.isEmpty(), "raw GIF bytes and inconsistent flags are refused");
         check(!new NativeSendFlow.File("pic.webp","image/webp",new byte[]{1},true,1,1,new byte[0]).gif, "the old constructor never sets the flag");
+        // Reactions follow the text rules: one request, one at a time, only for an allowed encrypted chat.
+        Fake react = new Fake();
+        NativeSendFlow reacting = ready(react, redraws);
+        check(reacting.canReact("100") && !reacting.canReact("200"), "a reaction targets the open chat only");
+        check(reacting.submitReaction("100", "m1", "\uD83D\uDC4D") && react.sent.get(0).equals("100|react|m1|\uD83D\uDC4D"), "one reaction, one request");
+        check(!reacting.canReact("100") && !reacting.submitReaction("100", "m1", "\uD83D\uDE02") && !reacting.submit("hi") && react.sent.size() == 1,
+                "nothing else goes while a request waits");
+        react.outcomes.put(1L, out("unconfirmed", "timed_out", 0));
+        reacting.refresh();
+        check(reacting.unknown() && reacting.line().startsWith("Not confirmed"), "an unknown outcome is shown as such");
+        check(!reacting.submitReaction("100", "m1", "\uD83D\uDC4D") || react.sent.size() == 2, "a new reaction is a new, deliberate request");
+        Fake removing = new Fake();
+        NativeSendFlow removal = ready(removing, redraws);
+        check(removal.submitReaction("100", "m1", "") && removing.sent.get(0).equals("100|react|m1|"), "an empty emoji removes");
+        check(!removal.submitReaction("100", "", "x") && !removal.submitReaction("100", null, "x") && !removal.submitReaction("100", "m1", null), "bad input hands nothing over");
+        Fake refused = new Fake();
+        refused.refuse = true;
+        NativeSendFlow refusedFlow = ready(refused, redraws);
+        check(!refusedFlow.submitReaction("100", "m1", "x") && refused.sent.isEmpty() && refusedFlow.line().startsWith("Not sent")
+                && refusedFlow.takeRestore() == null && refusedFlow.canSend(), "a refusal sends nothing, restores no text and can be tried by hand");
+        Fake plain = new Fake();
+        plain.kind = Kind.PLAIN;
+        NativeSendFlow plainFlow = ready(plain, redraws);
+        check(!plainFlow.canReact("100") && !plainFlow.submitReaction("100", "m1", "x") && plain.sent.isEmpty(), "a plain thread has no reactions");
+        Fake switchedOff = new Fake();
+        NativeSendFlow offFlow = ready(switchedOff, redraws);
+        switchedOff.allowed = false;
+        check(!offFlow.canReact("100") && !offFlow.submitReaction("100", "m1", "x") && switchedOff.sent.isEmpty(), "reactions need the switch on, like text");
+        check(NativeE2eeText.sendState("not_sent", "unknown_message", 107).contains("not saved"), "unknown message text");
 
         // Texts for the status screen.
         check(NativeE2eeText.sendState("queued", null, 0).equals("Sending…"), "queued");

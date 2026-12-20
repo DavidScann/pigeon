@@ -43,6 +43,9 @@ final class NativeSendFlow {
 
         default long sendFile(String thread, File file) { return 0; }
 
+        /** Hands one reaction (an empty emoji removes it) to the session once. 0 means refused and nothing was queued. */
+        default long react(String thread, String messageId, String emoji) { return 0; }
+
         /** The newest known state of one request, or null while the session has not reported it yet. */
         Outcome outcome(long request);
 
@@ -140,6 +143,21 @@ final class NativeSendFlow {
                 || file == null || file.bytes == null || file.bytes.length == 0 || file.bytes.length > 8 * 1024 * 1024
                 || file.gif && (file.sticker || !"video/mp4".equals(file.mime)) || "image/gif".equals(file.mime)) return false;
         return accepted(sender.sendFile(target, file), null);
+    }
+
+    /** Whether a reaction can be sent into the open conversation now: an allowed encrypted one-to-one chat with nothing in flight. */
+    boolean canReact(String target) {
+        return canSend() && threadId.equals(target) && kind == Kind.ENCRYPTED && sender != null && sender.allowed();
+    }
+
+    /**
+     * One reaction, one request, on the same terms as a text: nothing in flight, the switch on, the session
+     * takes it or refuses it, and it is never repeated. Only for an encrypted one-to-one chat. An empty
+     * {@code emoji} removes the person's reaction.
+     */
+    boolean submitReaction(String target, String messageId, String emoji) {
+        if (!canReact(target) || messageId == null || messageId.isEmpty() || emoji == null) return false;
+        return accepted(sender.react(target, messageId, emoji), null);
     }
 
     private boolean accepted(long id, String text) {

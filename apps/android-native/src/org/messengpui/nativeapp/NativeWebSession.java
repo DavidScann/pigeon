@@ -59,6 +59,14 @@ final class NativeWebSession {
      */
     static native long sendE2eeTextNative(long handle, String threadId, String text);
 
+    /**
+     * Queues one reaction to a stored message of an encrypted one-to-one chat (an empty emoji removes the
+     * account's reaction) and returns its request number; 0 means refused and nothing was queued, on the same
+     * terms as {@link #sendE2eeTextNative}. Sent at most once and never repeated; the outcome is in the status
+     * JSON under {@code e2ee.sends}.
+     */
+    static native long reactNative(long handle, String threadId, String messageId, String emoji);
+
     /** Switches sending on or off for the running session. Off refuses new requests; one already queued goes on. */
     static native void setAllowSendNative(long handle, boolean allowed);
 
