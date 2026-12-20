@@ -46,6 +46,13 @@ final class NativeInboxView {
         default void voice(String thread, NativeSendBar bar) {}
         /** The cancel control was tapped: discard the recording in progress, if any. */
         default void voiceDiscard() {}
+        /**
+         * The conversation was opened. Marks a plain thread read for the account's other devices and,
+         * where Messenger does, for its other people. A server-visible behaviour, so it is an
+         * implementation choice gated by the send switch: with the switch off nothing goes out.
+         * Best-effort and never retried.
+         */
+        default void markRead(String thread) {}
         void emoji(EditText input);
         /** Opens the emoji picker and hands back the one chosen. Nothing happens if the screen goes away first. */
         default void pickEmoji(java.util.function.Consumer<String> done) { }
@@ -1162,6 +1169,8 @@ final class NativeInboxView {
         if (Objects.equals(wanted, sendThread)) return;
         sendThread = wanted;
         if (wanted == null) sendBar.close(); else sendBar.open(wanted);
+        // Opening a conversation marks a plain thread read; the send switch gates whether it goes out.
+        if (wanted != null && features != null) features.markRead(wanted);
     }
 
     /** Looks for the outcome of a send in flight. The screen calls it when the session status moves. */

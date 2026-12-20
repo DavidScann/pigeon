@@ -33,6 +33,8 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private final Activity activity;
     private final String account;
+    /** The saved inbox, read off the main thread to tell a plain thread from an encrypted chat. */
+    private final String inboxPath;
     private final SharedPreferences themes;
     private final Palette palette;
     private final ExecutorService files = Executors.newSingleThreadExecutor();
@@ -65,9 +67,10 @@ final class WebChatTools implements NativeInboxView.Features {
         }
     };
 
-    WebChatTools(Activity activity, String account) {
+    WebChatTools(Activity activity, String account, String inboxPath) {
         this.activity = activity;
         this.account = account;
+        this.inboxPath = inboxPath;
         themes = activity.getSharedPreferences("chat-colors-" + account, Context.MODE_PRIVATE);
         palette = Palette.forUiMode(activity.getResources().getConfiguration().uiMode);
         String stickerFile = StickerRecents.preferencesName(account);
@@ -135,6 +138,29 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void call(String thread, boolean video) { CallHandoff.confirm(activity, account, thread, video); }
+
+    /**
+     * The conversation opened: mark a plain thread read. This is a server-visible behaviour, so it is
+     * an implementation choice gated by the send switch — the session refuses the mark while the switch
+     * is off and the app stays passive. The thread type and the numeric key are resolved off the main
+     * thread; only a plain thread (a LightSpeed numeric key) is ever marked. Best-effort, never retried.
+     */
+    @Override public void markRead(String thread) {
+        if (disposed || thread == null || inboxPath == null) return;
+        final String threadId = thread;
+        try {
+            files.execute(() -> {
+                try {
+                    long handle = handle();
+                    if (handle == 0) return;
+                    if (NativeWebSession.sendKindNative(inboxPath, account, threadId) != NativeWebSession.SEND_PLAIN) return;
+                    long key = Long.parseLong(threadId);
+                    if (key <= 0) return;
+                    NativeWebSession.markReadNative(handle, key);
+                } catch (RuntimeException | UnsatisfiedLinkError unavailable) { /* best-effort: a refused mark is simply dropped */ }
+            });
+        } catch (RuntimeException shuttingDown) { /* the executor closed with the screen */ }
+    }
 
     @Override public void options(String thread, Runnable refresh) {
         if (thread == null) return;

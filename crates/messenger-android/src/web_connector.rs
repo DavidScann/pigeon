@@ -30,6 +30,9 @@ use zeroize::Zeroizing;
 const POLL_BUDGET: Duration = Duration::from_millis(500);
 const MAX_PENDING_SENDS: usize = 16;
 const MAX_TRACKED_SENDS: usize = 64;
+/// Read marks waiting to be sent. Marking a thread read is idempotent, so the queue is small and a
+/// thread already waiting is never queued twice.
+const MAX_PENDING_READS: usize = 16;
 pub(crate) const MAX_TEXT_BYTES: usize = 20_000;
 const MAX_BATCH_MESSAGES: usize = 500;
 const SYNC_DATABASES: u64 = 3;
@@ -288,6 +291,9 @@ struct Outgoing { request: u64, thread_key: i64, text: String }
 pub(crate) struct Shared {
     pub(crate) status: Mutex<Status>,
     outgoing: Mutex<VecDeque<Outgoing>>,
+    /// Plain thread keys to mark read, drained by the session thread. Server-visible, so only ever
+    /// filled while sending is allowed.
+    read_requests: Mutex<VecDeque<i64>>,
     pub(crate) stop: AtomicBool,
     pub(crate) e2ee: E2eeControl,
     pictures: Mutex<Pictures>,
@@ -302,7 +308,8 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwr
 
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
-        Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), stop: AtomicBool::new(false),
+        Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), read_requests: Mutex::new(VecDeque::new()),
+            stop: AtomicBool::new(false),
             e2ee: E2eeControl::new(), pictures: Mutex::default(), themes: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1) }
     }
 
@@ -323,6 +330,17 @@ impl Shared {
         lock(&self.status).track_send(request, SendState::Queued);
         queue.push_back(Outgoing { request, thread_key, text: text.to_owned() });
         Some(request)
+    }
+
+    /// Queues one plain thread to be marked read. Like every server-visible action it is refused
+    /// while sending is off, so the app stays passive; a thread already waiting is not queued twice.
+    /// True when the mark was queued. Best-effort: the session thread sends it and ignores the result.
+    pub(crate) fn queue_read(&self, thread_key: i64) -> bool {
+        if !self.sending_allowed() || thread_key <= 0 { return false; }
+        let mut queue = lock(&self.read_requests);
+        if queue.len() >= MAX_PENDING_READS || queue.contains(&thread_key) { return false; }
+        queue.push_back(thread_key);
+        true
     }
 
     fn set_phase(&self, phase: Phase) { lock(&self.status).phase = phase; }
@@ -557,6 +575,12 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                 Err(_) => SendState::Failed("not_sent"),
             };
             lock(&shared.status).track_send(send.request, state);
+        }
+        // Read marks are best-effort and never retried: a failed mark is simply dropped, because the
+        // next open of the chat queues it again. They were only queued while sending was allowed.
+        let reads: Vec<_> = lock(&shared.read_requests).drain(..).collect();
+        for thread_key in reads {
+            let _ = connector.mark_read(thread_key);
         }
         for event in connector.poll(Instant::now(), POLL_BUDGET) {
             match event {
@@ -823,6 +847,19 @@ mod jni_boundary {
         _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, allowed: jboolean,
     ) {
         let _ = catch_unwind(|| if let Some(shared) = super::session(handle as u64) { shared.set_sending_allowed(allowed != JNI_FALSE) });
+    }
+
+    /// Marks one plain thread read, for the account's other devices and, where Messenger does, for its
+    /// other people. This is a server-visible behaviour, so it is an implementation choice gated by the
+    /// send switch: with the switch off nothing is queued and the app stays passive. Best-effort and
+    /// never retried. `thread_key` is the thread's numeric key; returns true only when it was queued.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_markReadNative(
+        _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_key: jlong,
+    ) -> jboolean {
+        catch_unwind(AssertUnwindSafe(|| {
+            super::session(handle as u64).is_some_and(|shared| shared.queue_read(thread_key as i64))
+        })).unwrap_or(false) as jboolean
     }
 
     /// Which send path the thread can use: 0 read-only, 1 plain text (`sendTextNative` with the
@@ -1133,6 +1170,31 @@ mod tests {
         assert!(shared.queue_text(42, "synthetic").is_some());
         shared.set_sending_allowed(false);
         assert_eq!(shared.queue_text(42, "synthetic"), None);
+    }
+
+    #[test]
+    fn read_marks_are_gated_by_the_send_switch_and_never_duplicated() {
+        let shared = Shared::new(false);
+        // Nothing is queued while the switch is off: the app stays passive and no mark goes out.
+        assert!(!shared.queue_read(42));
+        assert!(lock(&shared.read_requests).is_empty());
+        shared.set_sending_allowed(true);
+        // With it on a mark is queued; the same waiting thread is never queued twice.
+        assert!(shared.queue_read(42));
+        assert!(!shared.queue_read(42));
+        assert!(shared.queue_read(43));
+        // An unusable key is refused even while on.
+        assert!(!shared.queue_read(0));
+        assert!(!shared.queue_read(-7));
+        // Flipping the switch off again stops new marks.
+        shared.set_sending_allowed(false);
+        assert!(!shared.queue_read(44));
+        // The queue is bounded: at most MAX_PENDING_READS distinct threads wait.
+        shared.set_sending_allowed(true);
+        lock(&shared.read_requests).clear();
+        for key in 1..=(MAX_PENDING_READS as i64) { assert!(shared.queue_read(key), "key {key}"); }
+        assert!(!shared.queue_read(MAX_PENDING_READS as i64 + 1));
+        assert_eq!(lock(&shared.read_requests).len(), MAX_PENDING_READS);
     }
 
     #[test]

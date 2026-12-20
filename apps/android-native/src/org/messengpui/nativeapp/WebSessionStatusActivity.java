@@ -386,7 +386,7 @@ public final class WebSessionStatusActivity extends Activity {
         controller.start();
         setContentView(root);
         inboxController = controller;
-        chatTools = new WebChatTools(this, accountId);
+        chatTools = new WebChatTools(this, accountId, inboxPath);
         inboxView = new NativeInboxView(this, root, controller, density, this::closeInbox, chatTools);
     }
 
