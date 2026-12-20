@@ -12,7 +12,8 @@ mod android {
         sys::{jint, jlong, jobject},
     };
     use messenger_core::sqlite::inbox::{
-        ComposePreview, InboxMessage, LocalActivity, PageRequest, ThreadMeta,
+        ComposePreview, InboxMessage, LocalActivity, MAX_DETAIL_LOOKUPS, MessageDetail, PageRequest,
+        ThreadMeta,
     };
     use std::{
         collections::HashMap,
@@ -61,13 +62,15 @@ mod android {
     }
 
     fn error_page(env: &mut JNIEnv<'_>, error: jint) -> jobject {
-        build_page(env, &[], &HashMap::new(), None, None, None, None, error).unwrap_or(ptr::null_mut())
+        build_page(env, &[], &HashMap::new(), &HashMap::new(), None, None, None, None, error)
+            .unwrap_or(ptr::null_mut())
     }
 
     fn build_page(
         env: &mut JNIEnv<'_>,
         messages: &[InboxMessage],
         sender_names: &HashMap<String, String>,
+        details: &HashMap<String, MessageDetail>,
         previews: Option<&[ComposePreview]>,
         choices: Option<&[LocalActivity]>,
         next_cursor: Option<&str>,
@@ -85,6 +88,12 @@ mod android {
             let sender_name: JObject = match sender_names.get(&message.sender_id) {
                 Some(name) => env.new_string(name)?.into(),
                 None => JObject::null(),
+            };
+            // An untouched text message has no detail: plain text, nothing to add.
+            let detail = details.get(&message.id);
+            let reactions: JObject = match detail.map(MessageDetail::reaction_summary) {
+                Some(summary) if !summary.is_empty() => env.new_string(summary)?.into(),
+                _ => JObject::null(),
             };
             let preview = match previews.and_then(|all| all.get(index)) {
                 Some(local) if local.revision > 0 => {
@@ -114,7 +123,7 @@ mod android {
             let state = env.auto_local(state);
             let item = env.new_object(
                 &message_class,
-                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;Ljava/lang/String;ZILjava/lang/String;)V",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;Ljava/lang/String;ZILjava/lang/String;ZIZZLjava/lang/String;)V",
                 &[
                     JValue::Object(&id),
                     JValue::Object(&thread_id),
@@ -127,6 +136,11 @@ mod android {
                     JValue::Bool(false.into()),
                     JValue::Int(-1),
                     JValue::Object(&sender_name),
+                    JValue::Bool(false.into()),
+                    JValue::Int(detail.map_or(0, |d| d.kind.code() as jint)),
+                    JValue::Bool(detail.is_some_and(|d| d.edited).into()),
+                    JValue::Bool(detail.is_some_and(|d| d.unsent).into()),
+                    JValue::Object(&reactions),
                 ],
             )?;
             env.set_object_array_element(&message_array, index as i32, &item)?;
@@ -135,6 +149,7 @@ mod android {
             env.delete_local_ref(thread_id)?;
             env.delete_local_ref(sender_id)?;
             env.delete_local_ref(sender_name)?;
+            env.delete_local_ref(reactions)?;
             env.delete_local_ref(body)?;
         }
 
@@ -347,14 +362,26 @@ mod android {
             let names = READER
                 .with_borrow_mut(|reader| reader.contact_names(path, &account, &senders))
                 .unwrap_or_default();
-            Ok((page, names))
+            // Edits, unsends, attachment kinds and reactions are the same kind of convenience: a
+            // failed lookup shows each message as plain text, never an error.
+            let mut details = HashMap::new();
+            for chunk in page.received.messages.chunks(MAX_DETAIL_LOOKUPS) {
+                let ids: Vec<String> = chunk.iter().map(|message| message.id.clone()).collect();
+                if let Ok(found) =
+                    READER.with_borrow_mut(|reader| reader.message_details(path, &account, &ids))
+                {
+                    details.extend(found);
+                }
+            }
+            Ok((page, names, details))
         }));
 
         match result {
-            Ok(Ok((page, sender_names))) => build_page(
+            Ok(Ok((page, sender_names, details))) => build_page(
                 &mut env,
                 &page.received.messages,
                 &sender_names,
+                &details,
                 page.previews
                     .as_ref()
                     .and_then(|r| r.as_ref().ok())

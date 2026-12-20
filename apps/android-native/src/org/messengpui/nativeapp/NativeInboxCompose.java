@@ -24,7 +24,7 @@ final class NativeInboxCompose {
         }
 
         static Reply from(NativeInbox.Message message) {
-            return new Reply(message.id, message.senderId, excerpt(message.body));
+            return new Reply(message.id, message.senderId, excerpt(message.display()));
         }
 
         static String id(Reply reply) { return reply == null ? null : reply.id; }

@@ -390,7 +390,7 @@ final class NativeInboxView {
         LinearLayout top = new LinearLayout(context);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(14), 0, 0, 0);
-        TextView target = label(history ? message.body : message.threadId, 14, INK, true);
+        TextView target = label(history ? message.display() : message.threadId, 14, INK, true);
         target.setMaxLines(1);
         target.setEllipsize(TextUtils.TruncateAt.END);
         target.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);

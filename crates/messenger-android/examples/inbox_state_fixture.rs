@@ -1,0 +1,37 @@
+//! Synthetic, offline fixture for the Java/JNI test of edited, unsent, attachment and reacted messages.
+
+use messenger_core::sqlite::inbox::{InboxBatch, InboxMessage, InboxStore, MessageKind};
+use std::error::Error;
+
+const ACCOUNT: &str = "7";
+const THREAD: &str = "state-thread";
+
+fn message(id: &str, sender: &str, body: &str, at: u64) -> InboxMessage {
+    InboxMessage { id: id.into(), thread_id: THREAD.into(), sender_id: sender.into(), body: body.into(), timestamp_ms: at }
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let path = std::env::args_os().nth(1).ok_or("database path is required")?;
+    let mut store = InboxStore::open(path.as_ref(), ACCOUNT)?;
+    let batch = InboxBatch {
+        account: ACCOUNT.into(),
+        expected_checkpoint: None,
+        next_checkpoint: "state-1".into(),
+        messages: vec![
+            message("m1", "8", "synthetic apples", 1000),
+            message("m2", "9", "synthetic secret", 2000),
+            message("m5", "8", "synthetic plain", 5000),
+        ],
+    };
+    store.apply_batch(&batch)?;
+    store.insert_attachment(ACCOUNT, &message("m3", "8", "synthetic caption", 3000), MessageKind::Image)?;
+    store.insert_attachment(ACCOUNT, &message("m4", "9", "", 4000), MessageKind::Voice)?;
+    store.apply_edit(ACCOUNT, "m1", "8", "synthetic oranges", 6000)?;
+    store.apply_unsend(ACCOUNT, "m2", "9")?;
+    for (who, emoji, at) in [("9", "❤️", 7000), ("10", "❤️", 7001), ("11", "😂", 7002)] {
+        store.apply_reaction(ACCOUNT, "m3", who, emoji, at)?;
+    }
+    // Hidden with the message it belongs to.
+    store.apply_reaction(ACCOUNT, "m2", "8", "👍", 7003)?;
+    Ok(())
+}

@@ -1,0 +1,57 @@
+package org.messengpui.nativeapp;
+
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+/** Real Java/JNI regression for edited, unsent, attachment and reacted messages. Synthetic data only. */
+public final class NativeInboxStateTest {
+    private static int assertions;
+
+    private NativeInboxStateTest() {}
+
+    public static void main(String[] args) throws Exception {
+        if (args.length != 1) throw new AssertionError("expected one fixture database path");
+        String database = new java.io.File(args[0]).getPath();
+        String account = "7", thread = "state-thread";
+
+        NativeInbox.Page history = await(NativeInbox.readHistory(database, account, thread, null, 20));
+        check(history.isSuccess() && history.messages.size() == 5, "history reads");
+        // Newest first: m5, m4, m3, m2, m1.
+        NativeInbox.Message plain = history.messages.get(0), voice = history.messages.get(1), photo = history.messages.get(2),
+                unsent = history.messages.get(3), edited = history.messages.get(4);
+
+        check(plain.id.equals("m5") && plain.display().equals("synthetic plain") && !plain.edited && !plain.unsent
+                && plain.kind == NativeInbox.KIND_TEXT && plain.reactions == null, "an untouched message is plain text");
+        check(voice.kind == NativeInbox.KIND_VOICE && voice.display().equals("🎤 Voice message") && voice.body.isEmpty(),
+                "a voice note has a placeholder");
+        check(photo.kind == NativeInbox.KIND_IMAGE && photo.display().equals("📷 Photo\nsynthetic caption"),
+                "a photo shows its caption under the placeholder");
+        check("❤️ 2  😂 1".equals(photo.reactions), "reactions are counted and compact");
+        check(unsent.unsent && unsent.display().equals("Message unsent") && unsent.body.isEmpty() && unsent.reactions == null,
+                "an unsent message keeps its place, loses its text and shows no reactions");
+        check(edited.edited && !edited.unsent && edited.display().equals("synthetic oranges")
+                && edited.body.equals("synthetic oranges") && edited.reactions == null, "an edit shows the new text, marked edited");
+
+        // The same details come with search results and a page that starts at one message.
+        NativeInbox.Page found = await(NativeInbox.searchMessages(database, account, "oranges", null, 10));
+        check(found.isSuccess() && found.messages.size() == 1 && found.messages.get(0).edited, "search finds the new text");
+        check(await(NativeInbox.searchMessages(database, account, "apples", null, 10)).messages.isEmpty(), "not the old text");
+        check(await(NativeInbox.searchMessages(database, account, "secret", null, 10)).messages.isEmpty(), "not an unsent text");
+        NativeInbox.Page from = await(NativeInbox.readFromMessage(database, account, thread, "m3", 10));
+        check(from.isSuccess() && from.messages.get(0).id.equals("m3") && "❤️ 2  😂 1".equals(from.messages.get(0).reactions),
+                "a page from one message carries reactions");
+
+        // A reply quotes what is shown, never an empty string.
+        check(NativeInboxCompose.Reply.from(unsent).excerpt.equals("Message unsent"), "an unsent message quotes its notice");
+        System.out.println("NativeInboxStateTest: " + assertions + " assertions passed");
+    }
+
+    private static NativeInbox.Page await(Future<NativeInbox.Page> request) throws Exception {
+        return request.get(10, TimeUnit.SECONDS);
+    }
+
+    private static void check(boolean passed, String message) {
+        assertions++;
+        if (!passed) throw new AssertionError(message);
+    }
+}

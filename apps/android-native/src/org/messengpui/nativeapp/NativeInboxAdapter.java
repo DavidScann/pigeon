@@ -166,7 +166,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         boolean result = screen == Screen.SEARCH;
         NativeInbox.Preview local = screen == Screen.THREADS ? message.preview : null;
         boolean showLocal = local != null && (local.draft || local.pendingCount > 0);
-        String displayed = showLocal ? localText(local) : message.body;
+        String displayed = showLocal ? localText(local) : message.display();
         String identity = message.threadId;
         if (result && !message.threadId.equals(message.senderId)) identity += " · " + message.sender();
         boolean unread = !result && message.activity.read == NativeInbox.Activity.UNREAD;
@@ -215,6 +215,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             }
         };
         final GradientDrawable bubble = new GradientDrawable();
+        final TextView edited = new TextView(context);
+        final TextView reactions = new TextView(context);
         final TextView reaction = new TextView(context) {
             @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
         };
@@ -245,6 +247,16 @@ final class NativeInboxAdapter extends BaseAdapter {
             reaction.setPadding(dp(12), dp(10), dp(12), dp(10));
             reaction.setFocusable(true);
             container.addView(reaction, new LinearLayout.LayoutParams(-2, -2));
+            // After the local reaction, so the child positions of the existing views are unchanged.
+            edited.setText("Edited");
+            edited.setTextSize(12);
+            edited.setTextColor(Color.rgb(90, 94, 101));
+            edited.setPadding(dp(14), dp(2), dp(14), 0);
+            container.addView(edited, new LinearLayout.LayoutParams(-2, -2));
+            reactions.setTextSize(14);
+            reactions.setTextColor(Color.rgb(71, 74, 79));
+            reactions.setPadding(dp(14), dp(2), dp(14), 0);
+            container.addView(reactions, new LinearLayout.LayoutParams(-2, -2));
             container.setTag(this);
         }
 
@@ -265,8 +277,18 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.setBackgroundColor(selected ? Color.rgb(232, 242, 255) : Color.WHITE);
             container.setPadding(dp(14), dp(start ? 5 : 1), dp(14), dp(2));
             bubble.setColor(selected ? Color.rgb(201, 226, 255) : Color.rgb(239, 240, 242));
-            body.setText(message.body);
-            body.setContentDescription(showName ? null : message.sender() + ". " + message.body);
+            String shown = message.display();
+            body.setText(shown);
+            // An unsent message is a notice, not text: quieter than the rest.
+            body.setTextColor(message.unsent ? Color.rgb(90, 94, 101) : Color.rgb(16, 17, 20));
+            body.setContentDescription(showName ? null : message.sender() + ". " + shown);
+            boolean wasEdited = message.edited && !message.unsent;
+            edited.setVisibility(wasEdited ? View.VISIBLE : View.GONE);
+            // The store already omits them for an unsent message; do not rely on it here.
+            String counts = message.unsent ? null : message.reactions;
+            reactions.setVisibility(counts == null ? View.GONE : View.VISIBLE);
+            reactions.setText(counts == null ? "" : counts);
+            reactions.setContentDescription(counts == null ? null : "Reactions: " + counts);
             int emoji = message.activity.reaction;
             reaction.setVisibility(emoji == 0 ? View.GONE : View.VISIBLE);
             reaction.setText(NativeInboxActivity.symbol(emoji));

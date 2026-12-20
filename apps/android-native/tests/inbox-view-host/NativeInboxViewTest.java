@@ -1693,6 +1693,51 @@ public final class NativeInboxViewTest {
         }
     }
 
+    private static NativeInbox.Message detailed(String id, String body, int kind, boolean edited, boolean unsent, String reactions) {
+        return new NativeInbox.Message(id, "friends", "Arun", body, 0, null, null, null, false, -1, null, false,
+                kind, edited, unsent, reactions);
+    }
+
+    private static void editedUnsentAttachmentsAndReactions() {
+        NativeInbox.Message[] messages = {
+            detailed("p", "plain", NativeInbox.KIND_TEXT, false, false, null),
+            detailed("e", "fixed", NativeInbox.KIND_TEXT, true, false, null),
+            detailed("u", "", NativeInbox.KIND_TEXT, true, true, "👍 1"),
+            detailed("c", "a caption", NativeInbox.KIND_IMAGE, false, false, "❤️ 2  😂 1"),
+            detailed("v", "", NativeInbox.KIND_VOICE, false, false, ""),
+        };
+        try (Inbox h = new Inbox()) {
+            h.adapter.submit(NativeInboxController.Screen.HISTORY, java.util.Arrays.asList(messages), null,
+                    java.util.Collections.emptyList());
+            LinearLayout row = null;
+            // History lists the last message first, so position n shows messages[4 - n].
+            String[] shown = {"🎤 Voice message", "📷 Photo\na caption", "Message unsent", "fixed", "plain"};
+            boolean[] edited = {false, false, false, true, false};
+            String[] reactions = {null, "❤️ 2  😂 1", null, null, null};
+            for (int position = 0; position < 5; position++) {
+                row = h.row(position, row);
+                TextView body = (TextView) row.getChildAt(2), label = (TextView) row.getChildAt(4), summary = (TextView) row.getChildAt(5);
+                check(shown[position].contentEquals(body.getText()), "position " + position + " shows " + shown[position]);
+                check((label.getVisibility() == View.VISIBLE) == edited[position]
+                        && (!edited[position] || "Edited".contentEquals(label.getText())), "edited label " + position);
+                check((summary.getVisibility() == View.VISIBLE) == (reactions[position] != null)
+                        && (reactions[position] == null || reactions[position].contentEquals(summary.getText())),
+                        "reactions " + position);
+            }
+            // An unsent message that was edited and reacted to first shows only the notice.
+            row = h.row(2, row);
+            check("Message unsent".contentEquals(((TextView) row.getChildAt(2)).getText())
+                    && row.getChildAt(4).getVisibility() == View.GONE && row.getChildAt(5).getVisibility() == View.GONE,
+                    "an unsent message shows only the notice");
+            // Recycling a reacted row for a plain message clears everything.
+            row = h.row(1, row);
+            check(row.getChildAt(5).getVisibility() == View.VISIBLE, "reactions shown");
+            row = h.row(4, row);
+            check(row.getChildAt(5).getVisibility() == View.GONE && row.getChildAt(4).getVisibility() == View.GONE
+                    && "plain".contentEquals(((TextView) row.getChildAt(2)).getText()), "a recycled row keeps nothing");
+        }
+    }
+
     private static void chronologicalViewport() {
         DraftStore store = new DraftStore();
         try (Inbox h = new Inbox(null, store)) {
@@ -1905,6 +1950,7 @@ public final class NativeInboxViewTest {
         newerHistoryAndReturnToMatch();
         recreateBeforeIdenticalSearchRenders();
         searchAndOpenExactMessage();
+        editedUnsentAttachmentsAndReactions();
         staleSearchAndInvalidText();
         failuresAndEmptyResults();
         backDuringRead();

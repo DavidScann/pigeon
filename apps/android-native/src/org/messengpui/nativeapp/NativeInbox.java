@@ -162,6 +162,13 @@ final class NativeInbox {
         }
     }
 
+    /** Stored message kinds. The codes are those of messenger-core's {@code MessageKind}. */
+    static final int KIND_TEXT = 0, KIND_IMAGE = 1, KIND_VIDEO = 2, KIND_VOICE = 3, KIND_AUDIO = 4,
+            KIND_DOCUMENT = 5, KIND_STICKER = 6, KIND_OTHER = 7;
+
+    /** What the reader shows for a message that was unsent for everyone. Its text is gone. */
+    static final String UNSENT_TEXT = "Message unsent";
+
     /** Immutable projection of one locally stored message. */
     static final class Message {
         final String id;
@@ -181,6 +188,14 @@ final class NativeInbox {
         final String senderName;
         /** True for a thread row whose messages are saved here. An encrypted thread with saved messages is readable. */
         final boolean hasMessages;
+        /** One of the {@code KIND_} codes. An attachment's body is its caption, or empty. */
+        final int kind;
+        /** True when the sender replaced the text after sending. */
+        final boolean edited;
+        /** True when the sender unsent the message: the row stays, its text is gone. */
+        final boolean unsent;
+        /** Other people's reactions as a compact summary such as "❤️ 2  😂 1", or null for none. */
+        final String reactions;
 
         Message(String id, String threadId, String senderId, String body, long timestampMs) {
             this(id, threadId, senderId, body, timestampMs, null);
@@ -207,7 +222,19 @@ final class NativeInbox {
 
         Message(String id, String threadId, String senderId, String body, long timestampMs, Preview preview,
                 Activity activity, String title, boolean encrypted, int unread, String senderName, boolean hasMessages) {
+            this(id, threadId, senderId, body, timestampMs, preview, activity, title, encrypted, unread, senderName,
+                    hasMessages, KIND_TEXT, false, false, null);
+        }
+
+        /** A history row with the sender's name and what happened to the message after it arrived. */
+        Message(String id, String threadId, String senderId, String body, long timestampMs, Preview preview,
+                Activity activity, String title, boolean encrypted, int unread, String senderName, boolean hasMessages,
+                int kind, boolean edited, boolean unsent, String reactions) {
             this.hasMessages = hasMessages;
+            this.kind = kind;
+            this.edited = edited;
+            this.unsent = unsent;
+            this.reactions = reactions == null || reactions.isEmpty() ? null : reactions;
             this.id = id;
             this.threadId = threadId;
             this.senderId = senderId;
@@ -227,10 +254,38 @@ final class NativeInbox {
             return name.isEmpty() ? senderId : name;
         }
 
+        /**
+         * The line shown for an attachment of this kind, or null for text. It lives here, not on the outer
+         * class, so showing a message never loads the native library.
+         */
+        private static String placeholder(int kind) {
+            switch (kind) {
+                case KIND_IMAGE: return "📷 Photo";
+                case KIND_VIDEO: return "🎥 Video";
+                case KIND_VOICE: return "🎤 Voice message";
+                case KIND_AUDIO: return "🎵 Audio";
+                case KIND_DOCUMENT: return "📄 File";
+                case KIND_STICKER: return "Sticker";
+                case KIND_OTHER: return "📎 Attachment";
+                default: return null;
+            }
+        }
+
+        /**
+         * The text to show for this message: the body, a placeholder for an attachment (followed by its
+         * caption, when it has one) or the unsent notice. Never null.
+         */
+        String display() {
+            if (unsent) return UNSENT_TEXT;
+            String label = placeholder(kind);
+            if (label == null) return body;
+            return body.isEmpty() ? label : label + "\n" + body;
+        }
+
         /** Same row with different local state; thread metadata and the sender name are kept. */
         Message with(Preview newPreview, Activity newActivity) {
             return new Message(id, threadId, senderId, body, timestampMs, newPreview, newActivity,
-                    title, encrypted, unread, senderName, hasMessages);
+                    title, encrypted, unread, senderName, hasMessages, kind, edited, unsent, reactions);
         }
     }
 

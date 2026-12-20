@@ -14,7 +14,7 @@ def main():
     host = tests / "inbox-view-host"
     source = tests.parent / "src/org/messengpui/nativeapp"
     production = [source / (name + ".java") for name in (
-        "NativeInbox", "NativeInboxRows", "NativeInboxController", "NativeInputCallbacks",
+        "NativeInbox", "NativeWebInbox", "NativeInboxRows", "NativeInboxController", "NativeInputCallbacks",
         "NativeInboxView", "NativeInboxAdapter", "NativeInboxCompose", "NativeInboxEditor", "NativeInboxActivity",
     )]
     sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
