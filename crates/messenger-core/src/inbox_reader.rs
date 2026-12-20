@@ -275,6 +275,20 @@ impl InboxReader {
         })
     }
 
+    /// Edit, unsend, attachment and reaction details for the given message IDs (at most 100), for
+    /// the rows on a history page. A message with nothing to show is absent, and a store that
+    /// has not yet been migrated for them returns none.
+    pub fn message_details(
+        &mut self,
+        path: &Path,
+        account: &str,
+        ids: &[String],
+    ) -> Result<std::collections::HashMap<String, super::MessageDetail>, StorageError> {
+        self.read_checked(path, account, |tx| {
+            InboxStore::message_details_in_transaction(tx, account, ids)
+        })
+    }
+
     pub fn history_page(
         &mut self,
         path: &Path,

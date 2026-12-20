@@ -1,0 +1,450 @@
+//! What happens to a stored message after it arrived: edits, unsends, attachments and reactions.
+//!
+//! Two additive tables sit beside `inbox_messages`, which is left exactly as it was (search relies
+//! on its exact definition): `inbox_message_state` holds one row only for a message that is not
+//! plain text or has been edited or unsent, and `inbox_reactions` holds one row per
+//! (message, reacting person). A store created before them gains the tables the next time a writer
+//! opens it, with every message kept; readers of a store that has not been migrated simply see
+//! plain messages.
+//!
+//! The text stays in `inbox_messages.body`: an edit replaces it and an unsend clears it, so search,
+//! which reads only bodies, finds the new text and never the old. Message text and emoji are
+//! personal data: nothing here logs or formats one outside a returned value.
+
+use super::{InboxMessage, InboxStore, StorageError, error, insert_message, read_progress, valid_id, validate_message};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use std::collections::HashMap;
+
+pub(super) const STATE_TABLE: &str = "CREATE TABLE inbox_message_state(message_id TEXT PRIMARY KEY,kind INTEGER NOT NULL CHECK(kind BETWEEN 0 AND 7),edited_at_ms INTEGER CHECK(edited_at_ms IS NULL OR edited_at_ms>=0),unsent INTEGER NOT NULL CHECK(unsent IN (0,1))) STRICT";
+pub(super) const REACTIONS_TABLE: &str = "CREATE TABLE inbox_reactions(message_id TEXT NOT NULL,sender_id TEXT NOT NULL,emoji TEXT NOT NULL,timestamp_ms INTEGER NOT NULL CHECK(timestamp_ms>=0),PRIMARY KEY(message_id,sender_id)) STRICT";
+
+/// Most changes accepted by one call.
+pub const MAX_CHANGES: usize = 1_000;
+/// Most message IDs resolved in one read: a full history page.
+pub const MAX_DETAIL_LOOKUPS: usize = 100;
+/// Longest reaction, in bytes. A family or flag sequence with skin tones fits well inside it.
+pub const MAX_EMOJI_BYTES: usize = 64;
+/// Most reaction rows kept. A reaction past the cap is dropped, never an error, so a sync cannot
+/// stall on an oversized account. A removed reaction keeps its (empty) row so that an older
+/// reaction arriving late cannot bring it back.
+const MAX_REACTION_ROWS: i64 = 500_000;
+/// Most distinct reactions shown for one message.
+const MAX_SHOWN_REACTIONS: usize = 8;
+const MAX_BODY_BYTES: usize = 64 * 1024;
+
+/// What a stored message is. The codes are stored and are also what Java receives, so they never
+/// change meaning: `Text` is 0 and has no state row of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MessageKind {
+    #[default]
+    Text,
+    Image,
+    Video,
+    /// Push-to-talk voice note.
+    Voice,
+    Audio,
+    Document,
+    Sticker,
+    /// Attachment of a kind this client does not recognize.
+    Other,
+}
+
+impl MessageKind {
+    pub fn code(self) -> i64 {
+        match self {
+            Self::Text => 0,
+            Self::Image => 1,
+            Self::Video => 2,
+            Self::Voice => 3,
+            Self::Audio => 4,
+            Self::Document => 5,
+            Self::Sticker => 6,
+            Self::Other => 7,
+        }
+    }
+
+    pub fn from_code(code: i64) -> Option<Self> {
+        Some(match code {
+            0 => Self::Text,
+            1 => Self::Image,
+            2 => Self::Video,
+            3 => Self::Voice,
+            4 => Self::Audio,
+            5 => Self::Document,
+            6 => Self::Sticker,
+            7 => Self::Other,
+            _ => return None,
+        })
+    }
+}
+
+/// One reaction and how many people chose it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReactionCount {
+    pub emoji: String,
+    pub count: u32,
+}
+
+/// Everything a reader needs beyond the stored row. The default is a plain, untouched message.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MessageDetail {
+    pub kind: MessageKind,
+    pub edited: bool,
+    pub unsent: bool,
+    /// Most chosen first; never present for an unsent message.
+    pub reactions: Vec<ReactionCount>,
+}
+
+impl MessageDetail {
+    /// Compact summary under a message, such as `❤️ 2  😂 1`. Empty when there are no reactions.
+    pub fn reaction_summary(&self) -> String {
+        let mut text = String::new();
+        for reaction in &self.reactions {
+            if !text.is_empty() {
+                text.push_str("  ");
+            }
+            text.push_str(&reaction.emoji);
+            text.push(' ');
+            text.push_str(&reaction.count.to_string());
+        }
+        text
+    }
+}
+
+/// One change to apply to the inbox, in arrival order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InboxChange {
+    /// A message that is an attachment. `message.body` is its caption, or empty.
+    Attachment { message: InboxMessage, kind: MessageKind },
+    /// Replace the text of a message its own sender wrote. The newest `edited_at_ms` wins.
+    Edit { message_id: String, sender_id: String, text: String, edited_at_ms: u64 },
+    /// Unsend (delete for everyone) a message. Only its sender may.
+    Unsend { message_id: String, sender_id: String },
+    /// One reaction per (message, sender); an empty emoji removes it. The target need not be
+    /// stored yet. The newest `timestamp_ms` wins.
+    Reaction { message_id: String, sender_id: String, emoji: String, timestamp_ms: u64 },
+}
+
+/// What one change did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeOutcome {
+    Applied,
+    /// Nothing to do: a repeat, an older edit or reaction, or a message already stored.
+    Unchanged,
+    /// An edit or unsend for a message that is not stored.
+    MissingTarget,
+    /// Not the target's sender, or an edit of an unsent message.
+    Refused,
+    /// Past a storage cap.
+    Dropped,
+}
+
+/// True when both tables exist with exactly the definitions this store creates.
+/// A foreign definition is refused rather than trusted.
+pub(super) fn available(connection: &Connection) -> Result<bool, StorageError> {
+    Ok(exact(connection, "inbox_message_state", STATE_TABLE)? && exact(connection, "inbox_reactions", REACTIONS_TABLE)?)
+}
+
+fn exact(connection: &Connection, name: &str, expected: &str) -> Result<bool, StorageError> {
+    let schema: Option<String> = connection
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE name=?1 COLLATE NOCASE AND type IN ('table','view')",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match schema.as_deref() {
+        None => Ok(false),
+        Some(sql) if sql == expected => Ok(true),
+        Some(_) => Err(error("schema_unsupported", "Unsupported inbox database schema")),
+    }
+}
+
+/// Creates whichever of the two tables is absent.
+pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
+    for (name, ddl) in [("inbox_message_state", STATE_TABLE), ("inbox_reactions", REACTIONS_TABLE)] {
+        if !exact(tx, name, ddl)? {
+            tx.execute_batch(ddl)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_emoji(emoji: &str) -> Result<(), StorageError> {
+    if emoji.len() > MAX_EMOJI_BYTES || emoji.chars().any(char::is_control) {
+        return Err(error("input_invalid", "Invalid inbox reaction"));
+    }
+    Ok(())
+}
+
+fn validate_change(change: &InboxChange) -> Result<(), StorageError> {
+    let bad = || error("input_invalid", "Invalid inbox change");
+    match change {
+        InboxChange::Attachment { message, kind } => {
+            validate_message(message)?;
+            if *kind == MessageKind::Text {
+                return Err(bad());
+            }
+        }
+        InboxChange::Edit { message_id, sender_id, text, edited_at_ms } => {
+            valid_id(message_id)?;
+            valid_id(sender_id)?;
+            if text.is_empty() || text.len() > MAX_BODY_BYTES || *edited_at_ms > i64::MAX as u64 {
+                return Err(bad());
+            }
+        }
+        InboxChange::Unsend { message_id, sender_id } => {
+            valid_id(message_id)?;
+            valid_id(sender_id)?;
+        }
+        InboxChange::Reaction { message_id, sender_id, emoji, timestamp_ms } => {
+            valid_id(message_id)?;
+            valid_id(sender_id)?;
+            validate_emoji(emoji)?;
+            if *timestamp_ms > i64::MAX as u64 {
+                return Err(bad());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_one(tx: &Transaction<'_>, change: &InboxChange) -> Result<ChangeOutcome, StorageError> {
+    match change {
+        InboxChange::Attachment { message, kind } => {
+            if !insert_message(tx, message)? {
+                return Ok(ChangeOutcome::Unchanged);
+            }
+            tx.execute(
+                "INSERT INTO inbox_message_state(message_id,kind,edited_at_ms,unsent) VALUES(?1,?2,NULL,0)
+                 ON CONFLICT(message_id) DO UPDATE SET kind=excluded.kind",
+                params![message.id, kind.code()],
+            )?;
+            Ok(ChangeOutcome::Applied)
+        }
+        InboxChange::Edit { message_id, sender_id, text, edited_at_ms } => {
+            let Some(stored_sender) = sender_of(tx, message_id)? else { return Ok(ChangeOutcome::MissingTarget) };
+            let (edited_at, unsent) = state_of(tx, message_id)?;
+            if stored_sender != *sender_id || unsent {
+                return Ok(ChangeOutcome::Refused);
+            }
+            let at = *edited_at_ms as i64;
+            if edited_at.is_some_and(|seen| seen >= at) {
+                return Ok(ChangeOutcome::Unchanged);
+            }
+            tx.execute("UPDATE inbox_messages SET body=?2 WHERE id=?1", params![message_id, text])?;
+            tx.execute(
+                "INSERT INTO inbox_message_state(message_id,kind,edited_at_ms,unsent) VALUES(?1,0,?2,0)
+                 ON CONFLICT(message_id) DO UPDATE SET edited_at_ms=excluded.edited_at_ms",
+                params![message_id, at],
+            )?;
+            Ok(ChangeOutcome::Applied)
+        }
+        InboxChange::Unsend { message_id, sender_id } => {
+            let Some(stored_sender) = sender_of(tx, message_id)? else { return Ok(ChangeOutcome::MissingTarget) };
+            if stored_sender != *sender_id {
+                return Ok(ChangeOutcome::Refused);
+            }
+            if state_of(tx, message_id)?.1 {
+                return Ok(ChangeOutcome::Unchanged);
+            }
+            // The row stays so the conversation keeps its place; only the text goes.
+            tx.execute("UPDATE inbox_messages SET body='' WHERE id=?1", [message_id])?;
+            tx.execute(
+                "INSERT INTO inbox_message_state(message_id,kind,edited_at_ms,unsent) VALUES(?1,0,NULL,1)
+                 ON CONFLICT(message_id) DO UPDATE SET unsent=1",
+                [message_id],
+            )?;
+            Ok(ChangeOutcome::Applied)
+        }
+        InboxChange::Reaction { message_id, sender_id, emoji, timestamp_ms } => {
+            let at = *timestamp_ms as i64;
+            let known: Option<i64> = tx
+                .query_row(
+                    "SELECT timestamp_ms FROM inbox_reactions WHERE message_id=?1 AND sender_id=?2",
+                    [message_id, sender_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match known {
+                Some(seen) if seen >= at => Ok(ChangeOutcome::Unchanged),
+                Some(_) => {
+                    tx.execute(
+                        "UPDATE inbox_reactions SET emoji=?3,timestamp_ms=?4 WHERE message_id=?1 AND sender_id=?2",
+                        params![message_id, sender_id, emoji, at],
+                    )?;
+                    Ok(ChangeOutcome::Applied)
+                }
+                None => {
+                    let rows: i64 = tx.query_row("SELECT count(*) FROM inbox_reactions", [], |r| r.get(0))?;
+                    if rows >= MAX_REACTION_ROWS {
+                        return Ok(ChangeOutcome::Dropped);
+                    }
+                    tx.execute(
+                        "INSERT INTO inbox_reactions(message_id,sender_id,emoji,timestamp_ms) VALUES(?1,?2,?3,?4)",
+                        params![message_id, sender_id, emoji, at],
+                    )?;
+                    Ok(ChangeOutcome::Applied)
+                }
+            }
+        }
+    }
+}
+
+fn sender_of(connection: &Connection, id: &str) -> Result<Option<String>, StorageError> {
+    Ok(connection.query_row("SELECT sender_id FROM inbox_messages WHERE id=?1", [id], |r| r.get(0)).optional()?)
+}
+
+/// The stored edit time and unsent flag; `(None, false)` for a message without a state row.
+fn state_of(connection: &Connection, id: &str) -> Result<(Option<i64>, bool), StorageError> {
+    let row: Option<(Option<i64>, i64)> = connection
+        .query_row("SELECT edited_at_ms,unsent FROM inbox_message_state WHERE message_id=?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    Ok(row.map_or((None, false), |(edited, unsent)| (edited, unsent != 0)))
+}
+
+/// A stored message whose text is no longer the text it arrived with: replaying the original
+/// delivery must not conflict with it. `thread`, `sender` and `time` must still match.
+pub(super) fn text_replaced(connection: &Connection, message: &InboxMessage) -> Result<bool, StorageError> {
+    if !available(connection)? {
+        return Ok(false);
+    }
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM inbox_messages m JOIN inbox_message_state s ON s.message_id=m.id
+         WHERE m.id=?1 AND m.thread_id=?2 AND m.sender_id=?3 AND m.timestamp_ms=?4
+           AND (s.edited_at_ms IS NOT NULL OR s.unsent=1))",
+        params![message.id, message.thread_id, message.sender_id, message.timestamp_ms as i64],
+        |r| r.get(0),
+    )?)
+}
+
+impl InboxStore {
+    /// Apply changes in order in one immediate transaction and report each outcome in the same
+    /// order. Invalid input rejects the whole call; a missing target, a wrong sender or a stale
+    /// timestamp is an outcome, never an error. A reaction whose message is not stored yet is kept.
+    pub fn apply_changes(&mut self, account: &str, changes: &[InboxChange]) -> Result<Vec<ChangeOutcome>, StorageError> {
+        if account != self.account {
+            return Err(error("owner_mismatch", "Inbox belongs to another account"));
+        }
+        if changes.len() > MAX_CHANGES {
+            return Err(error("input_invalid", "Too many inbox changes"));
+        }
+        for change in changes {
+            validate_change(change)?;
+        }
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        read_progress(&tx, account)?;
+        if !available(&tx)? {
+            return Err(error("schema_unsupported", "Inbox message changes are unavailable"));
+        }
+        let mut outcomes = Vec::with_capacity(changes.len());
+        for change in changes {
+            outcomes.push(apply_one(&tx, change)?);
+        }
+        tx.commit()?;
+        Ok(outcomes)
+    }
+
+    fn apply_single(&mut self, account: &str, change: InboxChange) -> Result<ChangeOutcome, StorageError> {
+        Ok(self.apply_changes(account, &[change])?[0])
+    }
+
+    /// Store an attachment as a message row with its kind and caption. Idempotent.
+    pub fn insert_attachment(&mut self, account: &str, message: &InboxMessage, kind: MessageKind) -> Result<ChangeOutcome, StorageError> {
+        self.apply_single(account, InboxChange::Attachment { message: message.clone(), kind })
+    }
+
+    /// Replace a message's text and mark it edited. See [`InboxChange::Edit`].
+    pub fn apply_edit(&mut self, account: &str, message_id: &str, sender_id: &str, text: &str, edited_at_ms: u64) -> Result<ChangeOutcome, StorageError> {
+        self.apply_single(
+            account,
+            InboxChange::Edit {
+                message_id: message_id.into(),
+                sender_id: sender_id.into(),
+                text: text.into(),
+                edited_at_ms,
+            },
+        )
+    }
+
+    /// Unsend a message: the row stays, its text goes. See [`InboxChange::Unsend`].
+    pub fn apply_unsend(&mut self, account: &str, message_id: &str, sender_id: &str) -> Result<ChangeOutcome, StorageError> {
+        self.apply_single(account, InboxChange::Unsend { message_id: message_id.into(), sender_id: sender_id.into() })
+    }
+
+    /// Set or remove (empty emoji) one person's reaction. See [`InboxChange::Reaction`].
+    pub fn apply_reaction(&mut self, account: &str, message_id: &str, sender_id: &str, emoji: &str, timestamp_ms: u64) -> Result<ChangeOutcome, StorageError> {
+        self.apply_single(
+            account,
+            InboxChange::Reaction {
+                message_id: message_id.into(),
+                sender_id: sender_id.into(),
+                emoji: emoji.into(),
+                timestamp_ms,
+            },
+        )
+    }
+
+    /// The detail of one stored or not-yet-stored message; the default for an untouched one.
+    pub fn message_detail(&self, id: &str) -> Result<MessageDetail, StorageError> {
+        valid_id(id)?;
+        let tx = self.connection.unchecked_transaction()?;
+        let found = details_for(&tx, &[id.to_owned()])?.remove(id).unwrap_or_default();
+        tx.commit()?;
+        Ok(found)
+    }
+
+    /// Details for the given message IDs (at most 100), for the rows on a history page. A message
+    /// with nothing to show is absent, and a store without the tables returns none.
+    pub(super) fn message_details_in_transaction(
+        tx: &Transaction<'_>,
+        account: &str,
+        ids: &[String],
+    ) -> Result<HashMap<String, MessageDetail>, StorageError> {
+        if ids.len() > MAX_DETAIL_LOOKUPS {
+            return Err(error("input_invalid", "Too many inbox detail lookups"));
+        }
+        for id in ids {
+            valid_id(id)?;
+        }
+        read_progress(tx, account)?;
+        details_for(tx, ids)
+    }
+}
+
+fn details_for(connection: &Connection, ids: &[String]) -> Result<HashMap<String, MessageDetail>, StorageError> {
+    let mut found = HashMap::new();
+    if ids.is_empty() || !available(connection)? {
+        return Ok(found);
+    }
+    let mut state = connection.prepare("SELECT kind,edited_at_ms IS NOT NULL,unsent FROM inbox_message_state WHERE message_id=?1")?;
+    let mut tally = connection.prepare(
+        "SELECT emoji,count(*) AS n,min(timestamp_ms) AS first FROM inbox_reactions
+         WHERE message_id=?1 AND emoji<>'' GROUP BY emoji ORDER BY n DESC,first ASC,emoji ASC LIMIT ?2",
+    )?;
+    for id in ids {
+        let mut detail = MessageDetail::default();
+        let row: Option<(i64, bool, bool)> = state
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)))
+            .optional()?;
+        if let Some((code, edited, unsent)) = row {
+            // An unknown code is a damaged row: show the text, never guess a kind.
+            detail.kind = MessageKind::from_code(code).unwrap_or_default();
+            detail.edited = edited;
+            detail.unsent = unsent;
+        }
+        if !detail.unsent {
+            let mut rows = tally.query(params![id, MAX_SHOWN_REACTIONS as i64])?;
+            while let Some(row) = rows.next()? {
+                let count: i64 = row.get(1)?;
+                detail.reactions.push(ReactionCount { emoji: row.get(0)?, count: u32::try_from(count).unwrap_or(u32::MAX) });
+            }
+        }
+        if detail != MessageDetail::default() {
+            found.insert(id.clone(), detail);
+        }
+    }
+    Ok(found)
+}

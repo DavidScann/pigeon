@@ -1,0 +1,335 @@
+#![cfg(feature = "sqlite")]
+//! Edits, unsends, attachments and reactions in the inbox store. All data is synthetic.
+
+use messenger_core::sqlite::inbox::{
+    ChangeOutcome, InboxBatch, InboxChange, InboxMessage, InboxReader, InboxStore, MessageDetail, MessageKind, ReactionCount,
+    MAX_CHANGES, MAX_EMOJI_BYTES,
+};
+use rusqlite::Connection;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+const ME: &str = "account-a";
+const THREAD: &str = "thread-1";
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+struct Database(PathBuf);
+impl Database {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("messenger-state-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self) -> PathBuf {
+        self.0.join("inbox.sqlite")
+    }
+    fn open(&self) -> InboxStore {
+        InboxStore::open(&self.path(), ME).unwrap()
+    }
+    /// A store as the app shipped before this change: the thread and contact tables exist, the
+    /// message state tables do not, and there are real rows, including one with a checkpoint.
+    fn before_state_tables(&self) {
+        Connection::open(self.path())
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE inbox_meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1),account TEXT NOT NULL,checkpoint TEXT,revision INTEGER NOT NULL CHECK(revision>=0),last_expected TEXT,last_ids TEXT NOT NULL) STRICT;
+                 CREATE TABLE inbox_messages(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,sender_id TEXT NOT NULL,body TEXT NOT NULL,timestamp_ms INTEGER NOT NULL CHECK(timestamp_ms>=0)) STRICT;
+                 CREATE TABLE inbox_checkpoints(cursor TEXT PRIMARY KEY) STRICT;
+                 CREATE INDEX inbox_thread_messages ON inbox_messages(thread_id,timestamp_ms,id);
+                 CREATE TABLE inbox_threads(thread_id TEXT PRIMARY KEY,name TEXT,kind INTEGER NOT NULL,encrypted INTEGER NOT NULL CHECK(encrypted IN (0,1)),last_activity_ms INTEGER NOT NULL CHECK(last_activity_ms>=0),unread_count INTEGER CHECK(unread_count IS NULL OR unread_count>=0),updated_at_revision INTEGER) STRICT;
+                 CREATE INDEX inbox_thread_activity ON inbox_threads(last_activity_ms,thread_id);
+                 CREATE TABLE inbox_contacts(contact_id TEXT PRIMARY KEY,name TEXT CHECK(name IS NULL OR length(name)>0)) STRICT;
+                 CREATE TABLE inbox_participants(thread_id TEXT NOT NULL,contact_id TEXT NOT NULL,PRIMARY KEY(thread_id,contact_id)) STRICT;
+                 INSERT INTO inbox_meta VALUES(1,'account-a','cp-1',1,NULL,'[\"old-1\",\"old-2\"]');
+                 INSERT INTO inbox_checkpoints VALUES('cp-1');
+                 INSERT INTO inbox_messages VALUES('old-1','thread-1','alice','synthetic first',1000);
+                 INSERT INTO inbox_messages VALUES('old-2','thread-1','bob','synthetic second',2000);
+                 PRAGMA application_id=1296517454;
+                 PRAGMA user_version=1;",
+            )
+            .unwrap();
+    }
+    fn state_tables(&self) -> i64 {
+        Connection::open(self.path())
+            .unwrap()
+            .query_row("SELECT count(*) FROM sqlite_schema WHERE name IN ('inbox_message_state','inbox_reactions')", [], |r| r.get(0))
+            .unwrap()
+    }
+}
+impl Drop for Database {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn message(id: &str, sender: &str, body: &str, at: u64) -> InboxMessage {
+    InboxMessage { id: id.into(), thread_id: THREAD.into(), sender_id: sender.into(), body: body.into(), timestamp_ms: at }
+}
+
+fn add(store: &mut InboxStore, items: &[InboxMessage]) {
+    let expected = store.checkpoint().unwrap();
+    let next = format!("cp-{}", expected.as_deref().map_or(0, str::len) + items.len() + 100);
+    let batch = InboxBatch { account: ME.into(), expected_checkpoint: expected, next_checkpoint: next, messages: items.to_vec() };
+    store.apply_batch(&batch).unwrap();
+}
+
+fn detail(path: &Path, ids: &[&str]) -> std::collections::HashMap<String, MessageDetail> {
+    let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+    InboxReader::default().message_details(path, ME, &ids).unwrap()
+}
+
+fn react(store: &mut InboxStore, id: &str, who: &str, emoji: &str, at: u64) -> ChangeOutcome {
+    store.apply_reaction(ME, id, who, emoji, at).unwrap()
+}
+
+fn bodies(store: &InboxStore) -> Vec<String> {
+    store.history_page(ME, THREAD, None, 50).unwrap().messages.into_iter().map(|m| m.body).collect()
+}
+
+#[test]
+fn an_edit_replaces_the_text_marks_it_edited_and_only_the_sender_may() {
+    let db = Database::new();
+    let mut store = db.open();
+    add(&mut store, &[message("m1", "alice", "synthetic original", 1000)]);
+    // Another person, and a message that is not stored.
+    assert_eq!(store.apply_edit(ME, "m1", "bob", "synthetic forged", 5000).unwrap(), ChangeOutcome::Refused);
+    assert_eq!(store.apply_edit(ME, "nope", "alice", "synthetic text", 5000).unwrap(), ChangeOutcome::MissingTarget);
+    assert_eq!(store.message("m1").unwrap().unwrap().body, "synthetic original");
+    assert!(detail(&db.path(), &["m1"]).is_empty());
+    assert_eq!(store.apply_edit(ME, "m1", "alice", "synthetic edited", 5000).unwrap(), ChangeOutcome::Applied);
+    let stored = store.message("m1").unwrap().unwrap();
+    assert_eq!((stored.body.as_str(), stored.timestamp_ms, stored.sender_id.as_str()), ("synthetic edited", 1000, "alice"));
+    assert!(detail(&db.path(), &["m1"])["m1"].edited);
+    // The same edit again changes nothing.
+    assert_eq!(store.apply_edit(ME, "m1", "alice", "synthetic edited", 5000).unwrap(), ChangeOutcome::Unchanged);
+}
+
+#[test]
+fn the_newest_edit_wins_whatever_order_they_arrive_in() {
+    let db = Database::new();
+    let mut store = db.open();
+    add(&mut store, &[message("m1", "alice", "synthetic v0", 1000)]);
+    assert_eq!(store.apply_edit(ME, "m1", "alice", "synthetic v2", 9000).unwrap(), ChangeOutcome::Applied);
+    assert_eq!(store.apply_edit(ME, "m1", "alice", "synthetic v1", 8000).unwrap(), ChangeOutcome::Unchanged);
+    assert_eq!(store.apply_edit(ME, "m1", "alice", "synthetic v3", 9500).unwrap(), ChangeOutcome::Applied);
+    assert_eq!(store.message("m1").unwrap().unwrap().body, "synthetic v3");
+}
+
+#[test]
+fn an_unsend_keeps_the_row_clears_the_text_and_only_the_sender_may() {
+    let db = Database::new();
+    let mut store = db.open();
+    add(&mut store, &[message("m1", "alice", "synthetic secret", 1000), message("m2", "bob", "synthetic reply", 2000)]);
+    assert_eq!(store.apply_unsend(ME, "m1", "bob").unwrap(), ChangeOutcome::Refused);
+    assert_eq!(store.apply_unsend(ME, "nope", "alice").unwrap(), ChangeOutcome::MissingTarget);
+    assert_eq!(bodies(&store), ["synthetic reply", "synthetic secret"]);
+    react(&mut store, "m1", "bob", "👍", 3000);
+    assert_eq!(store.apply_unsend(ME, "m1", "alice").unwrap(), ChangeOutcome::Applied);
+    // Same place in the conversation, no text.
+    let page = store.history_page(ME, THREAD, None, 50).unwrap();
+    assert_eq!(page.messages.iter().map(|m| (m.id.as_str(), m.body.as_str())).collect::<Vec<_>>(), [("m2", "synthetic reply"), ("m1", "")]);
+    let shown = detail(&db.path(), &["m1", "m2"]);
+    assert!(shown["m1"].unsent && shown["m1"].reactions.is_empty(), "an unsent message shows no reactions");
+    assert!(!shown.contains_key("m2"));
+    assert_eq!(store.apply_unsend(ME, "m1", "alice").unwrap(), ChangeOutcome::Unchanged);
+    // An unsent message cannot be brought back by a late edit.
+    assert_eq!(store.apply_edit(ME, "m1", "alice", "synthetic back", 9000).unwrap(), ChangeOutcome::Refused);
+    assert_eq!(store.message("m1").unwrap().unwrap().body, "");
+}
+
+#[test]
+fn search_finds_an_edit_by_its_new_text_and_never_an_unsent_message() {
+    let db = Database::new();
+    let mut store = db.open();
+    add(&mut store, &[message("m1", "alice", "synthetic apples", 1000), message("m2", "alice", "synthetic pears", 2000)]);
+    store.apply_edit(ME, "m1", "alice", "synthetic oranges", 3000).unwrap();
+    store.apply_unsend(ME, "m2", "alice").unwrap();
+    let found = |query: &str| -> Vec<String> {
+        let all = store.search_page(ME, query, None, 10).unwrap();
+        let within = store.search_thread_page(ME, THREAD, query, None, 10).unwrap();
+        assert_eq!(all.messages, within.messages);
+        all.messages.into_iter().map(|m| m.id).collect()
+    };
+    assert!(found("apples").is_empty());
+    assert_eq!(found("oranges"), ["m1"]);
+    assert!(found("pears").is_empty());
+    assert_eq!(found("synthetic"), ["m1"]);
+}
+
+#[test]
+fn a_reaction_is_one_per_person_and_an_empty_emoji_removes_it() {
+    let db = Database::new();
+    let mut store = db.open();
+    add(&mut store, &[message("m1", "alice", "synthetic text", 1000)]);
+    assert_eq!(react(&mut store, "m1", "alice", "❤️", 2000), ChangeOutcome::Applied);
+    assert_eq!(react(&mut store, "m1", "bob", "❤️", 2100), ChangeOutcome::Applied);
+    assert_eq!(react(&mut store, "m1", "carol", "😂", 2200), ChangeOutcome::Applied);
+    let shown = detail(&db.path(), &["m1"]);
+    assert_eq!(shown["m1"].reactions, [ReactionCount { emoji: "❤️".into(), count: 2 }, ReactionCount { emoji: "😂".into(), count: 1 }]);
+    assert_eq!(shown["m1"].reaction_summary(), "❤️ 2  😂 1");
+    // Changing a reaction replaces the person's earlier one; an older one is ignored.
+    assert_eq!(react(&mut store, "m1", "alice", "😂", 3000), ChangeOutcome::Applied);
+    assert_eq!(react(&mut store, "m1", "alice", "❤️", 2500), ChangeOutcome::Unchanged);
+    assert_eq!(detail(&db.path(), &["m1"])["m1"].reaction_summary(), "😂 2  ❤️ 1");
+    // Removal, and a removal that raced ahead of the reaction it removes.
+    assert_eq!(react(&mut store, "m1", "alice", "", 4000), ChangeOutcome::Applied);
+    assert_eq!(react(&mut store, "m1", "alice", "😮", 3500), ChangeOutcome::Unchanged);
+    assert_eq!(detail(&db.path(), &["m1"])["m1"].reaction_summary(), "❤️ 1  😂 1");
+    assert_eq!(react(&mut store, "m1", "bob", "", 5000), ChangeOutcome::Applied);
+    assert_eq!(react(&mut store, "m1", "carol", "", 5000), ChangeOutcome::Applied);
+    assert!(detail(&db.path(), &["m1"]).is_empty());
+}
+
+#[test]
+fn a_reaction_to_a_message_not_stored_yet_appears_when_it_arrives() {
+    let db = Database::new();
+    let mut store = db.open();
+    assert_eq!(react(&mut store, "later", "bob", "👍", 2000), ChangeOutcome::Applied);
+    assert!(store.message("later").unwrap().is_none());
+    add(&mut store, &[message("later", "alice", "synthetic late", 1000)]);
+    assert_eq!(detail(&db.path(), &["later"])["later"].reaction_summary(), "👍 1");
+}
+
+#[test]
+fn attachments_are_message_rows_with_a_kind_and_an_optional_caption() {
+    let db = Database::new();
+    let mut store = db.open();
+    let photo = message("p1", "alice", "synthetic caption", 1000);
+    assert_eq!(store.insert_attachment(ME, &photo, MessageKind::Image).unwrap(), ChangeOutcome::Applied);
+    assert_eq!(store.insert_attachment(ME, &photo, MessageKind::Image).unwrap(), ChangeOutcome::Unchanged);
+    let voice = message("v1", "bob", "", 2000);
+    assert_eq!(store.insert_attachment(ME, &voice, MessageKind::Voice).unwrap(), ChangeOutcome::Applied);
+    assert_eq!(store.message("v1").unwrap().unwrap(), voice);
+    let shown = detail(&db.path(), &["p1", "v1"]);
+    assert_eq!((shown["p1"].kind, shown["v1"].kind), (MessageKind::Image, MessageKind::Voice));
+    assert!(!shown["p1"].edited && !shown["p1"].unsent);
+    // The caption is searchable text; an attachment without one has none.
+    assert_eq!(store.search_page(ME, "caption", None, 10).unwrap().messages.len(), 1);
+    // A photo can be unsent, and a text message is not an attachment.
+    assert_eq!(store.apply_unsend(ME, "p1", "alice").unwrap(), ChangeOutcome::Applied);
+    let after = detail(&db.path(), &["p1"]);
+    assert!(after["p1"].unsent && after["p1"].kind == MessageKind::Image);
+    assert!(store.insert_attachment(ME, &message("t1", "a", "x", 1), MessageKind::Text).is_err());
+}
+
+#[test]
+fn redelivering_the_original_after_an_edit_or_unsend_is_a_duplicate_not_a_conflict() {
+    let db = Database::new();
+    let mut store = db.open();
+    let original = message("m1", "alice", "synthetic original", 1000);
+    let other = message("m2", "alice", "synthetic other", 2000);
+    add(&mut store, &[original.clone(), other.clone()]);
+    store.apply_edit(ME, "m1", "alice", "synthetic edited", 3000).unwrap();
+    store.apply_unsend(ME, "m2", "alice").unwrap();
+    let expected = store.checkpoint().unwrap();
+    let again = InboxBatch { account: ME.into(), expected_checkpoint: expected, next_checkpoint: "cp-again".into(), messages: vec![original.clone(), other] };
+    assert_eq!(store.apply_batch(&again).unwrap().inserted, 0);
+    assert_eq!(store.message("m1").unwrap().unwrap().body, "synthetic edited");
+    // A different sender or time for an edited id is still a conflict.
+    let forged = InboxMessage { sender_id: "mallory".into(), ..original };
+    let expected = store.checkpoint().unwrap();
+    let clash = InboxBatch { account: ME.into(), expected_checkpoint: expected, next_checkpoint: "cp-clash".into(), messages: vec![forged] };
+    assert_eq!(store.apply_batch(&clash).unwrap_err().code(), "message_conflict");
+}
+
+#[test]
+fn changes_apply_in_order_in_one_transaction_and_bad_input_rejects_all() {
+    let db = Database::new();
+    let mut store = db.open();
+    let changes = [
+        InboxChange::Attachment { message: message("p1", "alice", "", 1000), kind: MessageKind::Video },
+        InboxChange::Edit { message_id: "p1".into(), sender_id: "alice".into(), text: "synthetic caption".into(), edited_at_ms: 2000 },
+        InboxChange::Reaction { message_id: "p1".into(), sender_id: "bob".into(), emoji: "🔥".into(), timestamp_ms: 3000 },
+        InboxChange::Unsend { message_id: "missing".into(), sender_id: "alice".into() },
+    ];
+    assert_eq!(
+        store.apply_changes(ME, &changes).unwrap(),
+        [ChangeOutcome::Applied, ChangeOutcome::Applied, ChangeOutcome::Applied, ChangeOutcome::MissingTarget]
+    );
+    let shown = detail(&db.path(), &["p1"]);
+    assert_eq!(shown["p1"], MessageDetail {
+        kind: MessageKind::Video,
+        edited: true,
+        unsent: false,
+        reactions: vec![ReactionCount { emoji: "🔥".into(), count: 1 }],
+    });
+    // One invalid change rejects the call before anything is written.
+    let bad = [
+        InboxChange::Unsend { message_id: "p1".into(), sender_id: "alice".into() },
+        InboxChange::Reaction { message_id: "p1".into(), sender_id: "bob".into(), emoji: "x".repeat(MAX_EMOJI_BYTES + 1), timestamp_ms: 1 },
+    ];
+    assert_eq!(store.apply_changes(ME, &bad).unwrap_err().code(), "input_invalid");
+    assert!(!detail(&db.path(), &["p1"])["p1"].unsent);
+    for invalid in [
+        InboxChange::Edit { message_id: "p1".into(), sender_id: "alice".into(), text: String::new(), edited_at_ms: 1 },
+        InboxChange::Edit { message_id: "p1".into(), sender_id: "alice".into(), text: "x".repeat(64 * 1024 + 1), edited_at_ms: 1 },
+        InboxChange::Edit { message_id: String::new(), sender_id: "alice".into(), text: "x".into(), edited_at_ms: 1 },
+        InboxChange::Reaction { message_id: "p1".into(), sender_id: "bob".into(), emoji: "a\nb".into(), timestamp_ms: 1 },
+        InboxChange::Reaction { message_id: "p1".into(), sender_id: "bob".into(), emoji: "x".into(), timestamp_ms: u64::MAX },
+    ] {
+        assert_eq!(store.apply_changes(ME, &[invalid]).unwrap_err().code(), "input_invalid");
+    }
+    assert_eq!(store.apply_changes("other", &[]).unwrap_err().code(), "owner_mismatch");
+    let many = vec![InboxChange::Unsend { message_id: "x".into(), sender_id: "y".into() }; MAX_CHANGES + 1];
+    assert_eq!(store.apply_changes(ME, &many).unwrap_err().code(), "input_invalid");
+}
+
+#[test]
+fn a_store_from_before_the_state_tables_upgrades_in_place_and_keeps_every_row() {
+    let db = Database::new();
+    db.before_state_tables();
+    assert_eq!(db.state_tables(), 0);
+    // A reader of the old store sees plain messages, not an error.
+    assert!(detail(&db.path(), &["old-1"]).is_empty());
+    let mut store = InboxStore::open_existing(&db.path(), ME).unwrap();
+    assert_eq!(db.state_tables(), 2);
+    let kept = store.history_page(ME, THREAD, None, 10).unwrap();
+    assert_eq!(kept.messages.iter().map(|m| (m.id.as_str(), m.body.as_str())).collect::<Vec<_>>(), [("old-2", "synthetic second"), ("old-1", "synthetic first")]);
+    assert_eq!(store.checkpoint().unwrap().as_deref(), Some("cp-1"));
+    // The old rows take the new changes.
+    assert_eq!(store.apply_edit(ME, "old-1", "alice", "synthetic fixed", 7000).unwrap(), ChangeOutcome::Applied);
+    assert_eq!(react(&mut store, "old-2", "alice", "👍", 7100), ChangeOutcome::Applied);
+    let shown = detail(&db.path(), &["old-1", "old-2"]);
+    assert!(shown["old-1"].edited);
+    assert_eq!(shown["old-2"].reaction_summary(), "👍 1");
+    // Opening again changes nothing and loses nothing.
+    drop(store);
+    let again = InboxStore::open(&db.path(), ME).unwrap();
+    assert_eq!(again.message("old-1").unwrap().unwrap().body, "synthetic fixed");
+    assert_eq!(detail(&db.path(), &["old-2"])["old-2"].reaction_summary(), "👍 1");
+}
+
+#[test]
+fn a_foreign_table_definition_is_refused_rather_than_trusted() {
+    let db = Database::new();
+    db.before_state_tables();
+    Connection::open(db.path()).unwrap().execute_batch("CREATE TABLE inbox_reactions(message_id TEXT) STRICT").unwrap();
+    assert_eq!(InboxStore::open_existing(&db.path(), ME).err().unwrap().code(), "schema_unsupported");
+}
+
+#[test]
+fn details_are_bounded_and_scoped_to_the_account() {
+    let db = Database::new();
+    let _store = db.open();
+    let ids: Vec<String> = (0..101).map(|n| format!("m{n}")).collect();
+    assert_eq!(InboxReader::default().message_details(&db.path(), ME, &ids).unwrap_err().code(), "input_invalid");
+    assert_eq!(InboxReader::default().message_details(&db.path(), "other", &[]).unwrap_err().code(), "owner_mismatch");
+    assert!(InboxReader::default().message_details(&db.path(), ME, &[String::new()]).is_err());
+    assert_eq!(_store.message_detail("nothing").unwrap(), MessageDetail::default());
+}
+
+#[test]
+fn messages_moved_to_another_thread_keep_their_state() {
+    let db = Database::new();
+    let mut store = db.open();
+    add(&mut store, &[message("m1", "alice", "synthetic text", 1000)]);
+    store.apply_edit(ME, "m1", "alice", "synthetic edited", 2000).unwrap();
+    react(&mut store, "m1", "bob", "👍", 3000);
+    Connection::open(db.path()).unwrap().execute("UPDATE inbox_messages SET thread_id='moved' WHERE id='m1'", []).unwrap();
+    let shown = detail(&db.path(), &["m1"]);
+    assert!(shown["m1"].edited);
+    assert_eq!(shown["m1"].reaction_summary(), "👍 1");
+}

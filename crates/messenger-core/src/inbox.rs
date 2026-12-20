@@ -28,6 +28,12 @@ pub use reader::InboxReader;
 #[path = "inbox_search.rs"]
 mod search;
 
+#[path = "inbox_state.rs"]
+mod state;
+pub use state::{
+    ChangeOutcome, InboxChange, MAX_CHANGES, MAX_DETAIL_LOOKUPS, MAX_EMOJI_BYTES, MessageDetail, MessageKind, ReactionCount,
+};
+
 #[path = "inbox_directory.rs"]
 mod directory;
 pub use directory::{ContactName, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPDATES, MAX_NAME_LOOKUPS, ParticipantChange};
@@ -56,7 +62,8 @@ const MAX_CURSOR_BYTES: usize = 4_096;
 const MAX_ID_BYTES: usize = 512;
 const MAX_QUERY_BYTES: usize = 512;
 
-/// A decoded, immutable message. No server delivery/status semantics are implied.
+/// A decoded message. No server delivery/status semantics are implied. Its ID, thread, sender and
+/// time never change; only its text can, by an edit or an unsend (see [`InboxChange`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxMessage {
     pub id: String,
@@ -256,6 +263,7 @@ impl InboxStore {
             tx.execute_batch(THREADS_TABLE)?;
             tx.execute_batch(THREADS_INDEX)?;
             directory::migrate(&tx)?;
+            state::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -319,6 +327,7 @@ impl InboxStore {
             tx.execute_batch(THREADS_INDEX)?;
         }
         directory::migrate(&tx)?;
+        state::migrate(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -586,7 +595,8 @@ impl InboxStore {
         };
         let newer = matches!(request, PageRequest::Newer(_));
         read_progress(tx, account)?;
-        // Both modes append immutable messages. Pin the initial high-water mark
+        // Both modes append messages; an edit or unsend only rewrites a body in place, keeping its
+        // rowid and its place in the order. Pin the initial high-water mark
         // before selecting thread heads, so even a backfill waits for refresh.
         let latest: i64 = tx.query_row("SELECT coalesce(max(rowid),0) FROM inbox_messages", [], |r| r.get(0))?;
         let invalid = || error("input_invalid", "Invalid inbox page cursor");
@@ -963,6 +973,8 @@ fn already_stored(connection: &Connection, message: &InboxMessage) -> Result<boo
     match same {
         None => Ok(false),
         Some(true) => Ok(true),
+        // An edit or unsend changed the stored text; the original delivery again is not a conflict.
+        Some(false) if state::text_replaced(connection, message)? => Ok(true),
         Some(false) => Err(message_conflict()),
     }
 }
