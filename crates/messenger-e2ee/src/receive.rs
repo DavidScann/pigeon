@@ -244,7 +244,8 @@ fn receipt(node: &Node, id: &str, route: &Route, activity: Activity) -> Node {
     reply
 }
 
-/// Forward lifecycle changes only. Never retain caller identity or offer payloads.
+/// Forward lifecycle changes only. The caller's account id rides in the event so the owner can
+/// attach the alert to a conversation; it is never stored here. Offer payloads are never kept.
 pub(crate) fn call_signal(node: &Node, own: u64) -> Option<crate::events::ClientEvent> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     if node.tag != "call" || node.children().len() != 1 { return None; }
@@ -262,6 +263,9 @@ pub(crate) fn call_signal(node: &Node, own: u64) -> Option<crate::events::Client
         token: hasher.finish(), offer,
         video: action.child("video").is_some() || action.attr_string("media").as_deref() == Some("video"),
         timestamp: node.attr_string("t").and_then(|s| s.parse().ok()).unwrap_or(0),
+        caller: node.attr_jid("from").and_then(|jid| jid.user.parse().ok()).unwrap_or(0),
+        answered: !offer && (matches!(action.tag.as_str(), "accept" | "reject") || action.attr_string("reason")
+            .is_some_and(|reason| { let r = reason.to_ascii_lowercase(); r.contains("accept") || r.contains("reject") })),
     })
 }
 
@@ -393,4 +397,10 @@ fn incoming_offer_is_distinct_from_answer_or_own_echo() {
     assert!(call_signal(&call("1","offer"),1).is_none());
     assert!(matches!(call_signal(&call("2","accept"),1),Some(ClientEvent::Call {offer:false,..})));
     assert!(call_signal(&call("2","transport"),1).is_none());
+    assert!(matches!(call_signal(&call("2","offer"),1),Some(ClientEvent::Call {caller:2,answered:false,..})));
+    assert!(matches!(call_signal(&call("2","reject"),1),Some(ClientEvent::Call {answered:true,..})));
+    assert!(matches!(call_signal(&call("2","terminate"),1),Some(ClientEvent::Call {offer:false,answered:false,..})));
+    let elsewhere = Node::new("call").with_attr("from", crate::jid::Jid::messenger("2", 1))
+        .with_children(vec![Node::new("terminate").with_attr("call-id","x").with_attr("reason","accepted_elsewhere")]);
+    assert!(matches!(call_signal(&elsewhere,1),Some(ClientEvent::Call {answered:true,..})));
 }

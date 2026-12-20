@@ -54,6 +54,14 @@ pub enum ThreadPeer {
     NotOneToOne,
 }
 
+/// The counterpart of a one-to-one thread, for handing a call to another app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallTarget {
+    pub peer: String,
+    pub encrypted: bool,
+    pub title: Option<String>,
+}
+
 /// True when both tables exist with exactly the definitions this store creates.
 /// A foreign definition is refused rather than trusted.
 pub(super) fn available(connection: &Connection) -> Result<bool, StorageError> {
@@ -241,6 +249,50 @@ impl InboxStore {
                 }
             }
         };
+        tx.commit()?;
+        Ok(found)
+    }
+
+    /// The other person of a one-to-one thread (plain or encrypted: exactly the account and one
+    /// other participant), with whether it is encrypted and its title. `None` for a group, a thread
+    /// with no participants yet, or one that does not exist. Reads thread metadata and names only.
+    pub fn call_target(&self, account: &str, thread_id: &str) -> Result<Option<CallTarget>, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        valid_id(thread_id)?;
+        let tx = self.connection.unchecked_transaction()?;
+        read_progress(&tx, account)?;
+        if super::threads_schema(&tx)?.is_none() || !available(&tx)? { return Ok(None); }
+        let Some(meta) = super::read_thread(&tx, thread_id)? else { return Ok(None) };
+        let mut statement = tx.prepare("SELECT contact_id FROM inbox_participants WHERE thread_id=?1 LIMIT 3")?;
+        let members: Vec<String> = statement.query_map([thread_id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        drop(statement);
+        let peer = match members.as_slice() {
+            [a, b] if a == account && b != account => b.clone(),
+            [a, b] if b == account && a != account => a.clone(),
+            _ => return Ok(None),
+        };
+        let saved = meta.name.filter(|name| !name.trim().is_empty());
+        let title = match saved { Some(name) => Some(name), None => Self::derived_thread_name(&tx, account, thread_id)? };
+        tx.commit()?;
+        Ok(Some(CallTarget { peer, encrypted: meta.encrypted, title }))
+    }
+
+    /// The one-to-one thread with this contact, preferring an encrypted one. Used to attach an
+    /// incoming call alert to a conversation; the answer is not stored anywhere.
+    pub fn thread_with_peer(&self, account: &str, contact_id: &str) -> Result<Option<String>, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        valid_id(contact_id)?;
+        let tx = self.connection.unchecked_transaction()?;
+        read_progress(&tx, account)?;
+        if super::threads_schema(&tx)?.is_none() || !available(&tx)? { return Ok(None); }
+        let mut statement = tx.prepare(
+            "SELECT t.thread_id FROM inbox_threads t
+             WHERE EXISTS(SELECT 1 FROM inbox_participants p WHERE p.thread_id=t.thread_id AND p.contact_id=?1)
+               AND EXISTS(SELECT 1 FROM inbox_participants p WHERE p.thread_id=t.thread_id AND p.contact_id=?2)
+               AND (SELECT COUNT(*) FROM inbox_participants p WHERE p.thread_id=t.thread_id)=2
+             ORDER BY t.encrypted DESC, t.last_activity_ms DESC, t.thread_id LIMIT 1")?;
+        let found: Option<String> = statement.query_row(params![contact_id, account], |r| r.get(0)).optional()?;
+        drop(statement);
         tx.commit()?;
         Ok(found)
     }

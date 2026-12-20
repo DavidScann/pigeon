@@ -146,8 +146,11 @@ pub enum ClientEvent {
     },
     KeepAliveRestored,
     Offline(OfflineStage),
-    /// Ephemeral signal for an incoming call alert, never an acceptance.
-    Call { token: u64, offer: bool, video: bool, timestamp: u64 },
+    /// Ephemeral signal for an incoming call alert, never an acceptance. `caller` is the sender's
+    /// account id (0 when it is not numeric): the owner may map it to a conversation but must not
+    /// store it. `answered` is true when the call ended because someone answered or rejected it,
+    /// so it was not missed (an implementation choice from the stanza's tag and `reason`).
+    Call { token: u64, offer: bool, video: bool, timestamp: u64, caller: u64, answered: bool },
     Message(Box<IncomingMessage>),
     DecryptFailed(DecryptFailed),
     /// Storage failed; the connection is being closed.

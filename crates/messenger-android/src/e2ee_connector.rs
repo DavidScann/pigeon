@@ -147,13 +147,20 @@ pub(crate) struct E2eeStatus {
     /// Encrypted send requests by id, newest last. States only.
     pub(crate) sends: BTreeMap<u64, E2eeSend>,
     call: Option<(u64,u64,bool)>,
+    /// The caller of the call above, until it is attached to a conversation. In memory only.
+    call_caller: Option<u64>,
+    /// The one-to-one conversation the call came from, when it maps to one. Shown in the live
+    /// status only while the call rings; never written anywhere.
+    call_thread: Option<String>,
+    /// The last call that ended: its token and whether someone answered or rejected it.
+    last_call: Option<(u64,bool)>,
 }
 
 impl E2eeStatus {
     pub(crate) fn new() -> Self {
         Self { phase: E2eePhase::Off, registered: false, error: None, saved: 0, sent: 0, decrypt_failures: 0, reconnects: 0,
             unmapped: 0, edited: 0, unsent: 0, reacted: 0, missing_target: 0, other: 0, error_details: Vec::new(),
-            sends: BTreeMap::new(), call: None }
+            sends: BTreeMap::new(), call: None, call_caller: None, call_thread: None, last_call: None }
     }
 
     pub(crate) fn to_value(&self) -> serde_json::Value {
@@ -164,13 +171,27 @@ impl E2eeStatus {
             "other": self.other, "error_details": self.error_details,
             "sends": self.sends.iter().map(|(request, state)| state.to_value(*request)).collect::<Vec<_>>(),
         });
-        if let Some((_,until,video)) = self.call {
+        if let Some((token,until,video)) = self.call {
             if self.phase == E2eePhase::Online {
                 status["call_until_ms"] = until.into();
                 status["video_call"] = video.into();
+                status["call_token"] = format!("{token:x}").into();
+                if let Some(thread) = &self.call_thread { status["call_thread"] = thread.clone().into(); }
             }
         }
+        if let Some((token,answered)) = self.last_call {
+            status["last_call_token"] = format!("{token:x}").into();
+            status["last_call_answered"] = answered.into();
+        }
         status
+    }
+
+    /// Attaches a ringing call to the one-to-one conversation with its caller, once. The caller id
+    /// is dropped either way, and the thread goes away with the call.
+    pub(crate) fn resolve_call_thread(&mut self, store: &InboxStore, account: &str) {
+        let Some(caller) = self.call_caller.take() else { return };
+        if self.call.is_none() { return; }
+        self.call_thread = store.thread_with_peer(account, &caller.to_string()).ok().flatten();
     }
 
     pub(crate) fn track_send(&mut self, request: u64, state: E2eeSend) {
@@ -622,13 +643,21 @@ impl Incoming {
 /// caller's business.
 pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, out: &mut Incoming) {
     match event {
-        ClientEvent::Call {token,offer,video,timestamp} => {
+        ClientEvent::Call {token,offer,video,timestamp,caller,answered} => {
             let start = timestamp.saturating_mul(1000);
             let until = start.saturating_add(45_000);
             if offer && start <= now_ms.saturating_add(5_000) && until > now_ms {
-                status.call = Some((token,until,video));
+                // A repeated offer for the ringing call changes nothing.
+                if status.call.is_none_or(|c| c.0 != token) {
+                    status.call = Some((token,until,video));
+                    status.call_caller = (caller != 0).then_some(caller);
+                    status.call_thread = None;
+                }
             } else if !offer && status.call.is_some_and(|c| c.0 == token) {
                 status.call = None;
+                status.call_caller = None;
+                status.call_thread = None;
+                status.last_call = Some((token, answered));
             }
         }
         ClientEvent::Message(message) => match map_message(&message, now_ms) {
@@ -1060,6 +1089,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                     }
                 }
             }
+            if let Some(store) = sink.store.as_ref() { status.e2ee.resolve_call_thread(store, account); }
         }
         // Save before looking at a close: messages that arrived with it are already acknowledged.
         if !incoming.is_empty() {
@@ -1184,7 +1214,7 @@ mod tests {
         let mut status = E2eeStatus::new();
         status.phase = E2eePhase::Online;
         let mut incoming = Incoming::default();
-        let call = |token,offer,timestamp| ClientEvent::Call {token,offer,video:true,timestamp};
+        let call = |token,offer,timestamp| ClientEvent::Call {token,offer,video:true,timestamp,caller:0,answered:false};
         absorb(&mut status,call(71,true,100),200_000,&mut incoming);
         assert!(status.call.is_none());
         absorb(&mut status,call(72,true,199),200_000,&mut incoming);
@@ -1728,6 +1758,36 @@ mod tests {
 
     const PEER: &str = "100000000000002";
     const THREAD: &str = "1234567890123456";
+
+    #[test]
+    fn a_ringing_call_is_attached_to_its_callers_chat_and_forgotten_when_it_ends() {
+        let dir = std::env::temp_dir().join(format!("messenger-e2ee-call-thread-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = inbox_for_sends(&dir);
+        let caller: u64 = PEER.parse().unwrap();
+        let mut status = E2eeStatus::new();
+        status.phase = E2eePhase::Online;
+        let mut incoming = Incoming::default();
+        let call = |token,offer,answered| ClientEvent::Call {token,offer,video:false,timestamp:200,caller,answered};
+        absorb(&mut status,call(9,true,false),200_000,&mut incoming);
+        status.resolve_call_thread(&store,&ACCOUNT.to_string());
+        let value = status.to_value();
+        assert_eq!(value["call_thread"],THREAD);
+        assert_eq!(value["call_token"],"9");
+        // A repeated offer keeps the ringing call as it is.
+        absorb(&mut status,call(9,true,false),200_000,&mut incoming);
+        assert_eq!(status.to_value()["call_thread"],THREAD);
+        // A stranger is not attached to any chat.
+        let stranger = ClientEvent::Call {token:10,offer:true,video:false,timestamp:200,caller:42,answered:false};
+        absorb(&mut status,stranger,200_000,&mut incoming);
+        status.resolve_call_thread(&store,&ACCOUNT.to_string());
+        assert!(status.to_value().get("call_thread").is_none());
+        absorb(&mut status,call(10,false,true),200_000,&mut incoming);
+        let ended = status.to_value();
+        assert!(ended.get("call_until_ms").is_none() && ended.get("call_thread").is_none());
+        assert_eq!((ended["last_call_token"].as_str(),ended["last_call_answered"].as_bool()),(Some("a"),Some(true)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// An inbox with an encrypted one-to-one thread, a plain one, a group and a half-known one.
     fn inbox_for_sends(dir: &std::path::Path) -> InboxStore {

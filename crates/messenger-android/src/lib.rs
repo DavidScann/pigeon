@@ -12,6 +12,7 @@ mod inbox_compose;
 mod inbox_jni;
 mod inbox_reader;
 mod inbox_notify;
+mod call_target;
 #[cfg(any(target_os = "android", feature = "host-jni"))]
 mod inbox_writer;
 mod authentication;

@@ -497,3 +497,26 @@ fn the_peer_of_an_encrypted_one_to_one_thread_is_found_and_nothing_else_is_one()
     assert!(store.encrypted_peer("account-b", "t-enc").is_err());
     assert!(store.encrypted_peer(ME, "").is_err());
 }
+
+#[test]
+fn a_call_target_is_the_other_person_of_a_one_to_one_thread_plain_or_encrypted() {
+    use messenger_core::sqlite::inbox::CallTarget;
+    let db = Database::new();
+    let mut store = db.open();
+    chat(&mut store, "t-enc", true, &[ME, "peer"]);
+    chat(&mut store, "t-plain", false, &["peer", ME]);
+    chat(&mut store, "t-group", false, &[ME, "p1", "p2"]);
+    chat(&mut store, "t-late", true, &[]);
+    store.upsert_contacts(ME, &[ContactName { contact_id: "peer".into(), name: Some("Pat".into()) }]).unwrap();
+    assert_eq!(store.call_target(ME, "t-enc").unwrap(), Some(CallTarget { peer: "peer".into(), encrypted: true, title: Some("Pat".into()) }));
+    assert_eq!(store.call_target(ME, "t-plain").unwrap().map(|t| (t.peer, t.encrypted)), Some(("peer".into(), false)));
+    assert_eq!(store.call_target(ME, "t-group").unwrap(), None);
+    assert_eq!(store.call_target(ME, "t-late").unwrap(), None);
+    assert_eq!(store.call_target(ME, "missing").unwrap(), None);
+    assert!(store.call_target("account-b", "t-enc").is_err());
+    // An incoming call maps to the encrypted one-to-one chat first, and never to a group.
+    assert_eq!(store.thread_with_peer(ME, "peer").unwrap().as_deref(), Some("t-enc"));
+    assert_eq!(store.thread_with_peer(ME, "p1").unwrap(), None);
+    assert_eq!(store.thread_with_peer(ME, "stranger").unwrap(), None);
+    assert!(store.thread_with_peer("account-b", "peer").is_err());
+}
