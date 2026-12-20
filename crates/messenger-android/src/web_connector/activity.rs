@@ -1,0 +1,350 @@
+//! The UI reports a fully visible head, never a wall-clock read watermark.
+//! Local read state is independent of sharing. Typing is session-local and
+//! expires even when a pause signal is lost.
+
+use super::*;
+use messenger_core::sqlite::inbox::{Receipt, ThreadPeer};
+use messenger_e2ee::activity::ChatActivity;
+
+const LIFETIME: Duration = Duration::from_secs(6);
+const MAX_TYPERS: usize = 128;
+
+#[derive(Default)]
+pub(super) struct Activity {
+    visible: VecDeque<View>,
+    typing: VecDeque<Typing>,
+    inbound: HashMap<(String, String), Instant>,
+}
+
+struct View {
+    thread: String,
+    id: String,
+    send: bool,
+    share: bool,
+}
+struct Typing {
+    thread: String,
+    encrypted: bool,
+    active: bool,
+    expires: Instant,
+}
+
+impl Activity {
+    fn update(&mut self, thread: &str, peer: &str, active: bool, now: Instant) {
+        self.inbound.retain(|_, until| *until > now);
+        let key = (thread.to_owned(), peer.to_owned());
+        if !active {
+            self.inbound.remove(&key);
+        } else if self.inbound.len() < MAX_TYPERS || self.inbound.contains_key(&key) {
+            self.inbound.insert(key, now + LIFETIME);
+        }
+    }
+
+    fn typing_now(&mut self, thread: &str, now: Instant) -> bool {
+        self.inbound.retain(|_, until| *until > now);
+        self.inbound.keys().any(|(id, _)| id == thread)
+    }
+
+    pub(super) fn cancel_share(&mut self, sending_off: bool) {
+        self.typing.clear();
+        for request in &mut self.visible {
+            request.share = false;
+            if sending_off {
+                request.send = false;
+            }
+        }
+    }
+}
+
+fn usable(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
+}
+
+pub(crate) fn encrypted_peer(store: &InboxStore, account: &str, thread: &str) -> Option<String> {
+    let ThreadPeer::Peer(peer) = store.encrypted_peer(account, thread).ok()? else {
+        return None;
+    };
+    let meta = store.thread_meta(thread).ok()??;
+    (meta.encrypted && meta.kind == 15).then_some(peer)
+}
+
+impl Shared {
+    pub(crate) fn activity_allowed(&self) -> bool {
+        self.sending_allowed()
+            && self.share_activity.load(Ordering::Acquire)
+            && !self.stop.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_share_activity(&self, on: bool) {
+        self.share_activity.store(on, Ordering::Release);
+        if !on {
+            lock(&self.activity).cancel_share(false);
+            self.clear_encrypted_activity();
+        }
+    }
+
+    pub(super) fn viewed(&self, thread: String, id: String) -> bool {
+        if self.stop.load(Ordering::Acquire) || !usable(&thread) || !usable(&id) {
+            return false;
+        }
+        let mut state = lock(&self.activity);
+        if state
+            .visible
+            .iter()
+            .any(|v| v.thread == thread && v.id == id)
+        {
+            return false;
+        }
+        state.visible.retain(|v| v.thread != thread);
+        if state.visible.len() >= MAX_PENDING_READS {
+            return false;
+        }
+        state.visible.push_back(View {
+            thread,
+            id,
+            send: self.sending_allowed(),
+            share: self.activity_allowed(),
+        });
+        true
+    }
+
+    pub(super) fn composing(&self, thread: String, route: i32, active: bool, now: Instant) {
+        let mut state = lock(&self.activity);
+        if !self.activity_allowed()
+            || !usable(&thread)
+            || !matches!(route, SEND_PLAIN | SEND_E2EE_ONE_TO_ONE)
+        {
+            return;
+        }
+        state
+            .typing
+            .retain(|t| t.expires > now && t.thread != thread);
+        if state.typing.len() < MAX_PENDING_READS {
+            state.typing.push_back(Typing {
+                thread,
+                encrypted: route == SEND_E2EE_ONE_TO_ONE,
+                active,
+                expires: now + LIFETIME,
+            });
+        }
+    }
+
+    pub(crate) fn typing_now(&self, thread: &str) -> bool {
+        lock(&self.activity).typing_now(thread, Instant::now())
+    }
+
+    pub(crate) fn sealed_activity(
+        &self,
+        store: &mut InboxStore,
+        account: &str,
+        activity: ChatActivity,
+    ) {
+        match activity {
+            ChatActivity::Read { peer, ids } => {
+                let _writer = inbox_write_lock();
+                if store
+                    .note_seen(
+                        account,
+                        Receipt::Encrypted {
+                            contact: &peer,
+                            ids: &ids,
+                        },
+                    )
+                    .unwrap_or(false)
+                {
+                    lock(&self.status).changes += 1;
+                }
+            }
+            ChatActivity::Typing {
+                peer,
+                active: false,
+            } => {
+                lock(&self.activity)
+                    .inbound
+                    .retain(|(_, sender), _| sender != &peer);
+            }
+            ChatActivity::Typing { peer, active } => {
+                if let Ok(Some(thread)) = store.thread_with_peer(account, &peer)
+                    && encrypted_peer(store, account, &thread).as_deref() == Some(peer.as_str())
+                {
+                    lock(&self.activity).update(&thread, &peer, active, Instant::now());
+                }
+            }
+        }
+    }
+
+    pub(super) fn plain_activity(&self, store: &mut InboxStore, account: &str, records: &[Record]) {
+        let now = Instant::now();
+        let mut changed = 0;
+        for row in records {
+            match row {
+                Record::Typing(t)
+                    if t.thread_key > 0
+                        && t.sender_id > 0
+                        && t.sender_id.to_string() != account =>
+                {
+                    let thread = t.thread_key.to_string();
+                    if plain::plain_thread(store, account, &thread) {
+                        lock(&self.activity).update(
+                            &thread,
+                            &t.sender_id.to_string(),
+                            t.typing,
+                            now,
+                        );
+                    }
+                }
+                Record::Message(m) if m.sender_id.is_some() => {
+                    let mut state = lock(&self.activity);
+                    if !state.inbound.is_empty()
+                        && let Some(peer) = m.sender_id
+                    {
+                        state.update(&m.thread_key.to_string(), &peer.to_string(), false, now);
+                    }
+                }
+                Record::ThreadRead(t) if t.thread_key > 0 => {
+                    if let Some(stamp) = t.last_read_watermark_ms.filter(|s| *s > 0) {
+                        let _writer = inbox_write_lock();
+                        changed += u64::from(
+                            store
+                                .sync_read(account, &t.thread_key.to_string(), stamp)
+                                .unwrap_or(false),
+                        );
+                    }
+                }
+                Record::ReadReceipt(r) if r.contact_id > 0 && r.thread_key > 0 => {
+                    if let Some(through_ms) = r.read_watermark_ms.filter(|s| *s > 0) {
+                        let _writer = inbox_write_lock();
+                        changed += u64::from(
+                            store
+                                .note_seen(
+                                    account,
+                                    Receipt::Plain {
+                                        contact: &r.contact_id.to_string(),
+                                        thread: &r.thread_key.to_string(),
+                                        through_ms,
+                                    },
+                                )
+                                .unwrap_or(false),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        if changed > 0 {
+            lock(&self.status).changes += changed;
+        }
+    }
+
+    pub(super) fn drain_activity(
+        &self,
+        store: &mut InboxStore,
+        account: &str,
+        connector: &mut Connector,
+    ) {
+        let (views, typing) = {
+            let mut state = lock(&self.activity);
+            (
+                std::mem::take(&mut state.visible),
+                std::mem::take(&mut state.typing),
+            )
+        };
+        for view in views {
+            let View {
+                thread,
+                id,
+                send,
+                share,
+            } = view;
+            let head = {
+                let _writer = inbox_write_lock();
+                store.view_head(account, &thread, &id)
+            };
+            let Ok(Some(head)) = head else {
+                continue;
+            };
+            if head.changed {
+                lock(&self.status).changes += 1;
+            }
+            if !send || !self.sending_allowed() || self.stop.load(Ordering::Acquire) {
+                continue;
+            }
+            if let Some(key) = plain::key(&thread)
+                && plain::plain_thread(store, account, &thread)
+            {
+                let _ = connector.mark_read_through(key, head.timestamp_ms);
+            } else if head.incoming && share && self.activity_allowed() {
+                self.queue_encrypted_activity(thread, Some(id), false);
+            }
+        }
+        for t in typing {
+            if t.expires <= Instant::now() || !self.activity_allowed() {
+                continue;
+            }
+            if t.encrypted {
+                self.queue_encrypted_activity(t.thread, None, t.active);
+            } else if let Some(key) = plain::key(&t.thread)
+                && plain::plain_thread(store, account, &t.thread)
+                && let Ok(Some(meta)) = store.thread_meta(&t.thread)
+            {
+                let _ = connector.send_typing(key, meta.kind == 2, t.active);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_latest_visible_head_is_retained_and_sharing_never_applies_retroactively() {
+        let shared = Shared::new(false);
+        assert!(!shared.viewed("".into(), "m".into()));
+        assert!(shared.viewed("42".into(), "m1".into()));
+        assert!(!shared.viewed("42".into(), "m1".into()));
+        shared.set_sending_allowed(true);
+        shared.set_share_activity(true);
+        assert!(!lock(&shared.activity).visible[0].send);
+        assert!(shared.viewed("42".into(), "m2".into()));
+        assert_eq!(lock(&shared.activity).visible.len(), 1);
+        assert!(lock(&shared.activity).visible[0].share);
+        shared.set_sending_allowed(false);
+        shared.set_sending_allowed(true);
+        assert!(!lock(&shared.activity).visible[0].send);
+        for key in 1..MAX_PENDING_READS {
+            assert!(shared.viewed(key.to_string(), "m".into()));
+        }
+        assert!(!shared.viewed("99".into(), "m".into()));
+        assert_eq!(lock(&shared.activity).visible.len(), MAX_PENDING_READS);
+    }
+
+    #[test]
+    fn typing_is_bounded_per_peer_expires_and_stays_out_of_status() {
+        let mut state = Activity::default();
+        let now = Instant::now();
+        state.update("a", "1", true, now);
+        state.update("a", "2", true, now);
+        state.update("a", "1", false, now);
+        assert!(state.typing_now("a", now));
+        assert!(!state.typing_now("b", now));
+        state.update("a", "2", true, now + Duration::from_secs(4));
+        assert!(state.typing_now("a", now + LIFETIME));
+        assert!(!state.typing_now("a", now + Duration::from_secs(10)));
+        for i in 0..300 {
+            state.update("g", &i.to_string(), true, now);
+        }
+        assert_eq!(state.inbound.len(), MAX_TYPERS);
+        let shared = Shared::new(true);
+        shared.composing("synthetic".into(), SEND_PLAIN, true, now);
+        assert!(lock(&shared.activity).typing.is_empty());
+        shared.set_share_activity(true);
+        shared.composing("synthetic".into(), SEND_PLAIN, true, now);
+        shared.composing("synthetic".into(), SEND_PLAIN, false, now);
+        assert_eq!(lock(&shared.activity).typing.len(), 1);
+        assert!(!lock(&shared.activity).typing[0].active);
+        assert!(!shared.status_json().contains("synthetic"));
+        shared.set_share_activity(false);
+        assert!(lock(&shared.activity).typing.is_empty());
+    }
+}

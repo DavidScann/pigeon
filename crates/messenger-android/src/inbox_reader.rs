@@ -125,7 +125,7 @@ mod android {
             let quote = env.auto_local(quote);
             let item = env.new_object(
                 &message_class,
-                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;Ljava/lang/String;ZILjava/lang/String;ZIZZLjava/lang/String;Lorg/messengpui/nativeapp/NativeInboxCompose$Reply;)V",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;Ljava/lang/String;ZILjava/lang/String;ZIZZLjava/lang/String;Lorg/messengpui/nativeapp/NativeInboxCompose$Reply;Z)V",
                 &[
                     JValue::Object(&id),
                     JValue::Object(&thread_id),
@@ -144,6 +144,7 @@ mod android {
                     JValue::Bool(detail.is_some_and(|d| d.unsent).into()),
                     JValue::Object(&reactions),
                     JValue::Object(&quote),
+                    JValue::Bool(detail.is_some_and(|d| d.seen).into()),
                 ],
             )?;
             env.set_object_array_element(&message_array, index as i32, &item)?;

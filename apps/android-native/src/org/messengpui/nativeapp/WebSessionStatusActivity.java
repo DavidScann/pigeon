@@ -52,9 +52,9 @@ public final class WebSessionStatusActivity extends Activity {
     private Palette palette = Palette.LIGHT;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private TextView status, detail, openInbox, enableE2ee, connect, notificationSettings, sendNote;
-    private Switch allowSend;
+    private Switch allowSend, shareActivity;
     private boolean allowSendBound;
-    private LinearLayout statusRoot;
+    private android.widget.ScrollView statusRoot;
     private String accountId;
     private boolean signInAttempted, e2eeKeyUnavailable, signedOut;
     private boolean openChatsWhenLive;
@@ -96,6 +96,7 @@ public final class WebSessionStatusActivity extends Activity {
         detail.setTextColor(palette.muted);
         detail.setTextSize(14);
         LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
         actions.setGravity(Gravity.END);
         actions.setPadding(0, pad, 0, 0);
         openInbox = action("Open inbox", this::showInbox);
@@ -134,9 +135,27 @@ public final class WebSessionStatusActivity extends Activity {
         sendNote.setVisibility(View.GONE);
         root.addView(allowSend);
         root.addView(sendNote);
+        shareActivity = new Switch(this);
+        shareActivity.setText("Share typing and encrypted read receipts");
+        shareActivity.setTextColor(palette.ink);
+        shareActivity.setPadding(0, pad / 2, 0, pad / 2);
+        shareActivity.setVisibility(View.GONE);
+        shareActivity.setOnCheckedChangeListener((button, checked) -> {
+            if (!allowSendBound || signedOut || accountId == null) return;
+            NativeSendSetting.shareActivity(NativeSendSetting.of(getSharedPreferences(
+                    MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId, checked);
+            MessengerSyncState.Snapshot current = MessengerSyncState.get();
+            if (accountId.equals(current.account) && current.handle != 0)
+                NativeWebSession.setActivityNative(current.handle, checked);
+        });
+        root.addView(shareActivity);
         root.addView(actions);
-        statusRoot = root;
-        setContentView(root);
+        statusRoot = new android.widget.ScrollView(this);
+        statusRoot.setBackgroundColor(palette.background);
+        statusRoot.setFitsSystemWindows(true);
+        root.setFitsSystemWindows(false);
+        statusRoot.addView(root);
+        setContentView(statusRoot);
         status.setText("Loading the saved session…");
         pendingThread = state == null ? getIntent().getStringExtra(EXTRA_THREAD) : null;
         openChatsWhenLive = state == null ? getIntent().getBooleanExtra(EXTRA_CHATS, false)
@@ -255,8 +274,9 @@ public final class WebSessionStatusActivity extends Activity {
     private void setSending(boolean on) {
         if (accountId == null || signedOut) return;
         NativeSendSetting.set(NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId, on);
-        long handle = MessengerSyncState.get().handle;
-        if (handle != 0) NativeWebSession.setAllowSendNative(handle, on);
+        MessengerSyncState.Snapshot current = MessengerSyncState.get();
+        if (accountId.equals(current.account) && current.handle != 0) NativeWebSession.setAllowSendNative(current.handle, on);
+        shareActivity.setEnabled(on);
         if (!on && inboxView != null) inboxView.refreshSend();
     }
 
@@ -267,8 +287,12 @@ public final class WebSessionStatusActivity extends Activity {
     private void showSwitch(boolean visible) {
         allowSend.setVisibility(visible ? View.VISIBLE : View.GONE);
         sendNote.setVisibility(visible ? View.VISIBLE : View.GONE);
+        shareActivity.setVisibility(visible ? View.VISIBLE : View.GONE);
         if (visible && !allowSendBound) {
             allowSend.setChecked(sendingOn());
+            shareActivity.setEnabled(sendingOn());
+            shareActivity.setChecked(NativeSendSetting.sharesActivity(NativeSendSetting.of(
+                    getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId));
             allowSendBound = true;
         }
     }
@@ -307,8 +331,7 @@ public final class WebSessionStatusActivity extends Activity {
         enableE2ee.setVisibility(View.GONE);
         connect.setVisibility(View.GONE);
         openInbox.setVisibility(View.GONE);
-        allowSend.setVisibility(View.GONE);
-        sendNote.setVisibility(View.GONE);
+        showSwitch(false);
         status.setText("Signing out…");
         final String account = accountId;
         final File dir = getNoBackupFilesDir();
@@ -345,7 +368,7 @@ public final class WebSessionStatusActivity extends Activity {
                             .remove(MessengerSyncService.cursorKey(owner)).remove(SyncRestart.KEY);
                     // The choice to send belongs to the account that is leaving; the next one starts with sending off.
                     String sendKey = NativeSendSetting.key(owner);
-                    if (sendKey != null) forget.remove(sendKey);
+                    if (sendKey != null) forget.remove(sendKey).remove(NativeSendSetting.activityKey(owner));
                     forget.apply();
                     if (!NativeE2eeKey.eraseStateFiles(dir, owner)) removal |= 16;
                     try { NativeE2eeKey.discard(keyStore, owner); } catch (NativeSessionStore.StoreException e) { removal |= 16; }
@@ -387,7 +410,7 @@ public final class WebSessionStatusActivity extends Activity {
         controller.start();
         setContentView(root);
         inboxController = controller;
-        chatTools = new WebChatTools(this, accountId, inboxPath);
+        chatTools = new WebChatTools(this, accountId);
         inboxView = new NativeInboxView(this, root, controller, density, this::closeInbox, chatTools);
     }
 
@@ -451,6 +474,7 @@ public final class WebSessionStatusActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        if (inboxView != null) inboxView.pauseTyping();
         if (chatTools != null) chatTools.pause();
         // The service keeps running; it only notifies for a conversation again once this screen is not on it.
         MessengerSyncState.watched = false;

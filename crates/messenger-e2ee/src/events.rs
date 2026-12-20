@@ -153,6 +153,7 @@ pub enum ClientEvent {
     /// store it. `answered` is true when the call ended because someone answered or rejected it,
     /// so it was not missed (an implementation choice from the stanza's tag and `reason`).
     Call { token: u64, offer: bool, video: bool, timestamp: u64, caller: u64, answered: bool },
+    ChatActivity(crate::activity::ChatActivity),
     Message(Box<IncomingMessage>),
     DecryptFailed(DecryptFailed),
     /// Storage failed; the connection is being closed.

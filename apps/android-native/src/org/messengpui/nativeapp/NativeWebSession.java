@@ -88,13 +88,15 @@ final class NativeWebSession {
     /** Switches sending on or off for the running session. Off refuses new requests and prevents dispatch of waiting plain sends. */
     static native void setAllowSendNative(long handle, boolean allowed);
 
-    /**
-     * Marks one plain thread read, for the account's other devices and, where Messenger does, for its
-     * other people. This is a server-visible behaviour, so it is gated by the send switch: with the
-     * switch off nothing is queued and the app stays passive. Best-effort and never retried.
-     * {@code threadKey} is the thread's numeric key. True only when the mark was queued.
-     */
-    static native boolean markReadNative(long handle, long threadKey);
+    /** Separate opt-in for typing and encrypted read receipts. Both also require sending. */
+    static native void setActivityNative(long handle, boolean on);
+
+    /** Report an actually visible conversation head. Local read state is independent of sending. */
+    static native void viewedNative(long handle, String thread, String messageId);
+
+    /** Session-local typing lookup. No contact ID or message text is returned. */
+    static native boolean typingNative(long handle, String thread);
+    static native void composingNative(long handle, String thread, int route, boolean active);
 
     /** The thread cannot be sent into: encrypted groups, unknown threads, anything unreadable. */
     static final int SEND_READ_ONLY = 0;

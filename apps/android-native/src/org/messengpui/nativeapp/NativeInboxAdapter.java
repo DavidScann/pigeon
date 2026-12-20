@@ -226,6 +226,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         final ImageView preview = new ImageView(context);
         final TextView edited = new TextView(context);
         final TextView reactions = new TextView(context);
+        final TextView seen = new TextView(context);
         final TextView reaction = new TextView(context) {
             @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
         };
@@ -268,6 +269,10 @@ final class NativeInboxAdapter extends BaseAdapter {
             reactions.setTextColor(palette.secondary);
             reactions.setPadding(dp(14), dp(2), dp(14), 0);
             container.addView(reactions, new LinearLayout.LayoutParams(-2, -2));
+            seen.setTextSize(12);
+            seen.setTextColor(palette.muted);
+            seen.setPadding(dp(14), dp(2), dp(14), 0);
+            container.addView(seen, new LinearLayout.LayoutParams(-2, -2));
             container.setTag(this);
         }
 
@@ -329,6 +334,9 @@ final class NativeInboxAdapter extends BaseAdapter {
             reactions.setVisibility(counts == null ? View.GONE : View.VISIBLE);
             reactions.setText(counts == null ? "" : counts);
             reactions.setContentDescription(counts == null ? null : "Reactions: " + counts);
+            boolean showSeen = own && message.seen && !message.unsent;
+            seen.setVisibility(showSeen ? View.VISIBLE : View.GONE);
+            seen.setText(showSeen ? "Seen" : "");
             int emoji = message.activity.reaction;
             reaction.setVisibility(emoji == 0 ? View.GONE : View.VISIBLE);
             reaction.setText(NativeInboxActivity.symbol(emoji));

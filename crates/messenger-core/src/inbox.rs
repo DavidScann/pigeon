@@ -42,6 +42,10 @@ pub use directory::{CallTarget, ContactName, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPD
 mod pictures;
 pub use pictures::{MAX_PICTURE_ROWS, MAX_PICTURE_UPDATES, MAX_PICTURE_URL_BYTES, PictureOwner, PictureUpdate, StoredPictures};
 
+#[path = "inbox_receipts.rs"]
+mod receipts;
+pub use receipts::{Receipt, VisibleHead};
+
 #[path = "inbox_themes.rs"]
 mod themes;
 pub use themes::{MAX_THEME_ROWS, MAX_THEME_UPDATES, ThemeUpdate};
@@ -274,6 +278,7 @@ impl InboxStore {
             pictures::migrate(&tx)?;
             themes::migrate(&tx)?;
             state::migrate(&tx)?;
+            receipts::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -340,6 +345,7 @@ impl InboxStore {
         pictures::migrate(&tx)?;
         themes::migrate(&tx)?;
         state::migrate(&tx)?;
+        receipts::migrate(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -368,7 +374,10 @@ impl InboxStore {
                 Some(old) => ThreadMeta { name: old.name.clone().or_else(|| update.name.clone()), ..old },
             };
             // Derived on read; a writer's value is ignored.
-            let merged = ThreadMeta { has_messages: false, ..merged };
+            let mut merged = ThreadMeta { has_messages: false, ..merged };
+            if merged.unread_count.is_some_and(|n| n>0) && receipts::covered(&tx,&merged.thread_id,merged.last_activity_ms)? {
+                merged.unread_count = Some(0);
+            }
             if stored.as_ref() == Some(&merged) { continue; }
             tx.execute(
                 "INSERT INTO inbox_threads(thread_id,name,kind,encrypted,last_activity_ms,unread_count,updated_at_revision) VALUES(?1,?2,?3,?4,?5,?6,?7)

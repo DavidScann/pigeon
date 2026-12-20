@@ -41,7 +41,7 @@ final class NativeSendBar {
     private final TextView send, line;
     private TextView attach, emojis, mic, micCancel;
     /** True while a voice note is being recorded; the host drives this through {@link #voiceState}. */
-    private boolean recording;
+    private boolean recording, replacing;
     private final Palette palette;
     private int accent;
     private final Runnable changed;
@@ -118,7 +118,10 @@ final class NativeSendBar {
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
-            @Override public void afterTextChanged(Editable s) { sendLabel(); }
+            @Override public void afterTextChanged(Editable s) {
+                sendLabel();
+                if (!replacing && !editing()) flow.inputChanged(s.length() > 0, System.nanoTime() / 1_000_000L);
+            }
         });
         if (features != null) {
             attach = tool("＋", "Attach a photo, sticker, GIF, video or file");
@@ -263,6 +266,12 @@ final class NativeSendBar {
         sendLabel();
     }
 
+    private void replaceInput(String value) {
+        replacing = true;
+        try { input.setText(value); }
+        finally { replacing = false; }
+    }
+
     private void focusInput() {
         if (input.requestFocus()) {
             InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -273,9 +282,10 @@ final class NativeSendBar {
     /** An edit temporarily takes over the box. The draft and its quote remain in this conversation. */
     void startEdit(String messageId, String text) {
         if (!canModify(thread) || recording || messageId == null || messageId.isEmpty()) return;
+        flow.pauseTyping();
         if (!editing()) previousDraft = input.getText().toString();
         editTarget = messageId;
-        input.setText(text == null ? "" : text);
+        replaceInput(text == null ? "" : text);
         input.setSelection(input.getText().length());
         updateMode();
         focusInput();
@@ -284,7 +294,7 @@ final class NativeSendBar {
     void cancelEdit() {
         if (!editing()) return;
         editTarget = null;
-        input.setText(previousDraft);
+        replaceInput(previousDraft);
         previousDraft = null;
         input.setSelection(input.getText().length());
         updateMode();
@@ -323,21 +333,26 @@ final class NativeSendBar {
         if (draftKey != null && !draft.isEmpty()) drafts.put(draftKey, draft);
         draftKey = null;
         thread = null;
-        input.setText("");
+        replaceInput("");
     }
 
     /** The conversation was closed. */
     void close() { leaveThread(); flow.close(); }
 
     /** Asks the session for news about the request in flight. */
-    void refresh() { flow.refresh(); }
+    void refresh() {
+        flow.expireTyping(System.nanoTime() / 1_000_000L);
+        flow.refresh();
+    }
+
+    void pauseTyping() { flow.pauseTyping(); }
 
     /** Removes the bar for good. A request in flight keeps being tracked by the session, not by this view. */
     void dispose() {
         leaveThread();
         flow.close();
         drafts.clear();
-        input.setText("");
+        replaceInput("");
         input.setEnabled(false);
         root.setVisibility(View.GONE);
     }
@@ -360,7 +375,7 @@ final class NativeSendBar {
         if (quote == null ? flow.submit(text) : flow.submitReply(thread, quote.id, text)) {
             submittedQuote = quote;
             quote = null;
-            input.setText("");
+            replaceInput("");
             updateMode();
             InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (keyboard != null) keyboard.hideSoftInputFromWindow(input.getWindowToken(), 0);
@@ -375,13 +390,13 @@ final class NativeSendBar {
             input.setHint(flow.kind() == NativeSendFlow.Kind.ENCRYPTED ? "Write an encrypted message" : "Write a message");
             String draft = drafts.remove(draftKey);
             if (draft != null) {
-                input.setText(draft);
+                replaceInput(draft);
                 input.setSelection(draft.length());
             }
         }
         String restored = flow.takeRestore();
         if (restored != null && input.getText().length() == 0) {
-            input.setText(restored);
+            replaceInput(restored);
             input.setSelection(restored.length());
             if (submittedQuote != null) { quote = submittedQuote; updateMode(); }
         }

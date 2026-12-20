@@ -24,6 +24,9 @@ public final class NativeSendStatusTest {
         expect(plain("confirmed", null), 7, "confirmed");
         expect(plain("failed", "rejected"), 7, "rejected");
         expect(plain("failed", "not_sent"), 7, "unconfirmed");
+        expect(plain("failed", "upload_failed"), 7, "not_sent");
+        expect(plain("failed", "thread_changed"), 7, "not_sent");
+        expect(plain("failed", "unconfirmed"), 7, "unconfirmed");
         check(!NativeE2eeText.sendNotSent("unconfirmed"), "a failed write never returns the text");
         check(NativeSendStatus.find(plain("queued", null), 8) == null, "another request is not listed");
         check(NativeSendStatus.find(plain("queued", null).replace("\"sends\":[{", "\"sends\":[{\"x\":1},{"), 7) != null, "odd entries are skipped");
@@ -39,6 +42,7 @@ public final class NativeSendStatusTest {
         check(NativeSendStatus.find("not json", 1) == null, "unreadable status");
         check(NativeSendStatus.find(null, 1) == null, "no status");
         String base = MessengerSyncState.signature("{\"e2ee\":{}}");
+        check(!base.equals(MessengerSyncState.signature("{\"changes\":1}")), "refresh plain reactions and read state");
         for (String field : new String[]{"edited", "unsent", "reacted"}) {
             String changed = MessengerSyncState.signature("{\"e2ee\":{\"" + field + "\":1}}");
             check(!changed.equals(base), "refresh for " + field + " without an insert");

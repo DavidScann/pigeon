@@ -15,6 +15,7 @@ use crate::{
 };
 use messenger_core::sqlite::inbox::{ChangeOutcome, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MessageKind, ReplyLink, ThreadPeer};
 use messenger_e2ee::{
+    activity::ChatActivity,
     client::{Client, ClientConfig, ClientError},
     device::{DeviceState, RegistrationStatus},
     diagnostics::Phase as ClientPhase,
@@ -268,7 +269,45 @@ pub(crate) enum Command {
     /// One text for one encrypted one-to-one thread. Taken off the queue exactly once, and
     /// whatever happens to it, never put back: a send is never retried.
     SendText(SendJob),
+    Activity(ActivityJob),
     Download { thread: String, id: String, reply: mpsc::Sender<Download> },
+}
+
+/// Ephemeral requests expire before they can leak into a later connection.
+pub(crate) struct ActivityJob {
+    thread: String,
+    read: Option<String>,
+    typing: bool,
+    expires: std::time::Instant,
+}
+
+impl ActivityJob {
+    fn resolve(self, store:&InboxStore, account:&str) -> Option<ChatActivity> {
+        if self.expires <= std::time::Instant::now() {return None;}
+        let peer = web_connector::activity::encrypted_peer(store,account,&self.thread)?;
+        if let Some(id)=self.read {
+            let message=store.message(&id).ok()??;
+            if message.thread_id!=self.thread || message.sender_id!=peer || store.message_detail(&id).ok()?.unsent {return None;}
+            Some(ChatActivity::Read {peer,ids:vec![id]})
+        } else {
+            Some(ChatActivity::Typing {peer,active:self.typing})
+        }
+    }
+}
+
+impl Shared {
+    pub(crate) fn clear_encrypted_activity(&self) {
+        lock(&self.e2ee.commands).retain(|cmd|!matches!(cmd,Command::Activity(_)));
+    }
+
+    pub(crate) fn queue_encrypted_activity(&self,thread:String,read:Option<String>,typing:bool) {
+        if !self.activity_allowed() || stopping(self) || !usable_id(&thread) || read.as_ref().is_some_and(|id| !usable_id(id))
+            || lock(&self.status).e2ee.phase!=E2eePhase::Online {return;}
+        let mut queue=lock(&self.e2ee.commands);
+        if !self.activity_allowed() || queue.len()>=MAX_PENDING_SENDS {return;}
+        queue.retain(|cmd| !matches!(cmd,Command::Activity(job) if job.thread==thread && job.read.is_some()==read.is_some()));
+        queue.push_back(Command::Activity(ActivityJob {thread,read,typing,expires:std::time::Instant::now()+Duration::from_secs(6)}));
+    }
 }
 
 /// One accepted request. A target can never be both an edit and a reply.
@@ -1044,7 +1083,7 @@ fn wait_for_tap(shared: &Shared) -> bool {
             Some(Command::Register) => return true,
             Some(Command::SignOut { reply, .. }) => { let _ = reply.send(SignOutOutcome::NotApplicable); }
             Some(Command::SendText(job)) => shared.refuse_send(job.request, NOT_CONNECTED),
-            Some(Command::Download { .. }) => {}
+            Some(Command::Download { .. } | Command::Activity(_)) => {}
             None => std::thread::sleep(IDLE),
         }
     }
@@ -1237,6 +1276,13 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                 }
                 (None,None)
             }
+            Some(Command::Activity(job)) => {
+                if shared.activity_allowed() && let Some(store)=sink.store.as_ref()
+                    && let Some(action)=job.resolve(store,account) && shared.activity_allowed() {
+                    client.send_chat_activity(&action,now_ms()/1000);
+                }
+                (None,None)
+            }
             Some(Command::SendText(job)) => (None, Some(job)),
             other => (other, None),
         };
@@ -1255,6 +1301,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
         }
         let mut incoming = Incoming::default();
         let mut descriptors = std::collections::HashMap::new();
+        let mut activities = Vec::new();
         let mut closed = None;
         {
             let events = client.pump(POLL);
@@ -1266,8 +1313,12 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                         online_since.get_or_insert_with(std::time::Instant::now);
                     }
                     ClientEvent::Closed { reason, action, code } => closed = Some((reason, action, code)),
+                    ClientEvent::ChatActivity(activity) => activities.push(activity),
                     other => {
                         if let ClientEvent::Message(msg) = &other {
+                            if !msg.is_group && !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_)) {
+                                activities.push(ChatActivity::Typing {peer:msg.sender.user.clone(),active:false});
+                            }
                             if let Content::Media(media) = &msg.content {
                                 if usable_id(&msg.message_id) && !media.transport_payload.is_empty()
                                         && media.transport_payload.len() <= media::MAX_DESCRIPTOR {
@@ -1322,7 +1373,11 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                 }
             }
         }
+        if let Some(store) = sink.store.as_mut() {
+            for activity in activities { shared.sealed_activity(store,account,activity); }
+        }
         if let Some((reason, action, code)) = closed {
+            shared.clear_encrypted_activity();
             let mut status = lock(&shared.status);
             match reason {
                 ClientClose::SignedOut => { status.e2ee.registered = false; status.e2ee.phase = E2eePhase::Off; return Ended::Finished; }
@@ -2145,6 +2200,45 @@ mod tests {
         let message = InboxMessage { id: id.into(), thread_id: thread.into(), sender_id: sender.into(), body: "synthetic".into(), timestamp_ms: 1_700_000_000_000 };
         let mut sequence = seq;
         web_connector::persist_labelled(store, account, &[], &[message], &mut sequence, "e2ee").unwrap();
+    }
+
+    #[test]
+    fn encrypted_activity_is_opt_in_and_bound_to_the_verified_participant() {
+        let dir = scratch("share-activity");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        store_message(&mut store,&account,"peer",THREAD,PEER,1);
+        store_message(&mut store,&account,"own",THREAD,&account,2);
+        let shared = Shared::new(true);
+        lock(&shared.status).e2ee.phase = E2eePhase::Online;
+        let queue = |thread:&str,id:Option<&str>| shared.queue_encrypted_activity(thread.into(),id.map(str::to_string),true);
+        let next = || {
+            let Some(Command::Activity(job)) = lock(&shared.e2ee.commands).pop_front() else {return None};
+            job.resolve(&store,&account)
+        };
+        queue(THREAD,Some("peer"));
+        assert!(next().is_none());
+        shared.set_share_activity(true);
+        for (thread,id) in [("plain","peer"),("group","peer"),(THREAD,"own"),(THREAD,"missing")] {
+            queue(thread,Some(id));
+            assert!(next().is_none());
+        }
+        queue(THREAD,Some("peer"));
+        assert_eq!(next(),Some(ChatActivity::Read {peer:PEER.into(),ids:vec!["peer".into()]}));
+        queue(THREAD,None);
+        assert_eq!(next(),Some(ChatActivity::Typing {peer:PEER.into(),active:true}));
+        queue(THREAD,None);
+        shared.set_sending_allowed(false);
+        assert!(next().is_none());
+        queue(THREAD,None);
+        assert!(next().is_none());
+        shared.sealed_activity(&mut store,&account,ChatActivity::Read{peer:PEER.into(),ids:vec!["own".into()]});
+        assert!(store.message_detail("own").unwrap().seen);
+        shared.sealed_activity(&mut store,&account,ChatActivity::Typing {peer:PEER.into(),active:true});
+        assert!(shared.typing_now(THREAD));
+        shared.sealed_activity(&mut store,&account,ChatActivity::Typing {peer:PEER.into(),active:false});
+        assert!(!shared.typing_now(THREAD));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

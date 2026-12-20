@@ -48,6 +48,8 @@ final class NativeSendFlow {
         /** Hands one text to the session once. 0 means it was refused and nothing was queued. */
         long send(String threadId, Kind kind, String text);
 
+        default void typing(String thread, Kind kind, boolean active) {}
+
         default long reply(String thread, Kind kind, String target, String text) { return 0; }
 
         default long sendFile(String thread, Kind kind, File file) { return 0; }
@@ -86,6 +88,28 @@ final class NativeSendFlow {
     private Kind kind = Kind.READ_ONLY, requestKind;
     private boolean unknown;
     private long request, generation;
+    private boolean typing;
+    private long lastInput, lastComposing;
+
+    /** User changes only. A paused signal is sent on empty input, send, exit or inactivity. */
+    void inputChanged(boolean hasText, long nowMs) {
+        if (!hasText || !visible() || sender == null || !sender.allowed()) { pauseTyping(); return; }
+        lastInput = nowMs;
+        if (!typing || nowMs - lastComposing >= 5000) {
+            typing = true;
+            lastComposing = nowMs;
+            sender.typing(threadId, kind, true);
+        }
+    }
+
+    void expireTyping(long nowMs) {
+        if (typing && nowMs - lastInput >= 4000) pauseTyping();
+    }
+
+    void pauseTyping() {
+        if (typing && visible() && sender != null && sender.allowed()) sender.typing(threadId, kind, false);
+        typing = false;
+    }
 
     NativeSendFlow(Sender sender, Runnable changed) {
         this.sender = sender;
@@ -121,6 +145,7 @@ final class NativeSendFlow {
 
     /** A conversation was opened. The bar appears only for an allowed conversation the session can send into. */
     void open(String thread) {
+        pauseTyping();
         generation++;
         threadId = thread == null || thread.isEmpty() ? null : thread;
         kind = Kind.READ_ONLY;
@@ -139,6 +164,7 @@ final class NativeSendFlow {
 
     /** The conversation was closed. A request still in flight stays tracked. */
     void close() {
+        pauseTyping();
         generation++;
         threadId = null;
         kind = Kind.READ_ONLY;
@@ -217,6 +243,7 @@ final class NativeSendFlow {
             fire();
             return false;
         }
+        pauseTyping();
         request = id;
         requestThread = threadId;
         requestKind = kind;

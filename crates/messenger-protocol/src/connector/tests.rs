@@ -1265,3 +1265,30 @@ fn plain_upload_is_account_bound_one_shot_and_same_origin() {
     assert_eq!(send(THREAD), Err(UploadError::Http(HttpError::Timeout)));
     assert_eq!(http.0.get(), 4);
 }
+
+#[test]
+fn typing_uses_stateless_requests_and_visible_read_uses_exact_timestamp() {
+    let mut h = harness();
+    for (group, active) in [(true, true), (false, false)] {
+        h.connector.send_typing(THREAD, group, active).unwrap();
+        let frames = h.wire.take_sent();
+        let req = request_json(frames.iter().find(|f| matches!(f, Frame::Data(_))).unwrap());
+        assert_eq!(req["type"], 4);
+        let outer: Value = serde_json::from_str(req["payload"].as_str().unwrap()).unwrap();
+        assert_eq!(outer["label"], "3");
+        assert!(outer.get("tasks").is_none() && outer["version"].is_string());
+        let inner: Value = serde_json::from_str(outer["payload"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            inner,
+            json!({"thread_key":THREAD,"is_group_thread":i64::from(group),"is_typing":i64::from(active),
+            "attribution":0,"sync_group":1,"thread_type":if group {2} else {1}})
+        );
+    }
+    h.connector.mark_read_through(THREAD, 12345).unwrap();
+    let frames = h.wire.take_sent();
+    let req = request_json(frames.iter().find(|f| matches!(f, Frame::Data(_))).unwrap());
+    let outer: Value = serde_json::from_str(req["payload"].as_str().unwrap()).unwrap();
+    let inner: Value =
+        serde_json::from_str(outer["tasks"][0]["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(inner["last_read_watermark_ts"], 12345);
+}

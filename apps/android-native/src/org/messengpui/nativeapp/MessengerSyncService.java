@@ -174,6 +174,8 @@ public final class MessengerSyncService extends Service {
                     // Sending starts as the person last left the switch for this account, off until they turn it on.
                     boolean allowSend = NativeSendSetting.allowed(NativeSendSetting.of(preferences()), owner);
                     started = NativeWebSession.startNative(bytes, inboxPath, allowSend, e2eeKey);
+                    if (started != 0) NativeWebSession.setActivityNative(started,
+                            NativeSendSetting.sharesActivity(NativeSendSetting.of(preferences()), owner));
                 } finally {
                     Arrays.fill(bytes, (byte) 0);
                     if (e2eeKey != null) Arrays.fill(e2eeKey, (byte) 0);

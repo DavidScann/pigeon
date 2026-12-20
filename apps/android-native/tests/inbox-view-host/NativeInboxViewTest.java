@@ -2063,6 +2063,57 @@ public final class NativeInboxViewTest {
         }
     }
 
+    private static void signedInReadActivity() {
+        ScriptedSender sender = new ScriptedSender();
+        senderForNext = sender;
+        ArrayDeque<String> reads = new ArrayDeque<>();
+        boolean[] active = {true};
+        featuresForNext = new NativeInboxView.Features() {
+            public void avatar(TextView view, String thread) {}
+            public void openMedia(NativeInbox.Message row) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public void emoji(EditText input) {}
+            public int accent(String thread) { return Palette.LIGHT.outgoing; }
+            public void options(String thread, Runnable refresh) {}
+            public void dispose() {}
+            public void viewed(String thread, String id) { reads.add(thread + "|" + id); }
+            public boolean typing(String thread) { return active[0] && SECOND.threadId.equals(thread); }
+        };
+        try (Inbox h = new Inbox()) {
+            senderForNext=null;
+            featuresForNext=null;
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0,null).performClick();
+            h.drain();
+            NativeInbox.Message seen = new NativeInbox.Message("own",SECOND.threadId,"local-owner","sample",
+                    1,null,null,null,false,-1,null,false,NativeInbox.KIND_TEXT,false,false,null,null,true);
+            h.complete(SECOND.threadId,null,page(HISTORY,SECOND,seen));
+            sender.checks.remove(0).accept(Kind.READ_ONLY);
+            check(h.banner.getText().toString().startsWith("Typing…"), "typing visible even on a read-only chat");
+            active[0]=false;
+            h.view.refreshSend();
+            check(!h.banner.getText().toString().contains("Typing"), "pause restores the normal header");
+            h.rows.onWindowFocusChanged(false);
+            h.rows.runPosted();
+            check(reads.isEmpty(), "opening in the background cannot mark a chat read");
+            h.rows.setSelectionFromTop(0,0);
+            h.rows.onWindowFocusChanged(true);
+            h.rows.runPosted();
+            check(reads.isEmpty(),"hidden newest message stays unread");
+            h.rows.setSelectionFromTop(1,0);
+            h.drain();
+            h.rows.runPosted();
+            h.rows.onWindowFocusChanged(true);
+            h.rows.runPosted();
+            check(reads.size()==1 && reads.getFirst().equals(SECOND.threadId+"|"+SECOND.id), "report one visible head only");
+            LinearLayout row=h.row(0,null);
+            TextView status=(TextView)row.getChildAt(7);
+            check(status.getVisibility()==View.VISIBLE && "Seen".contentEquals(status.getText()),"seen under own message");
+            h.row(1,row);
+            check(status.getVisibility()==View.GONE && status.getText().length()==0,"seen cleared on recycled row");
+        } finally { senderForNext=null; featuresForNext=null; }
+    }
+
     private static void savedReplyNavigation() {
         ScriptedSender session = new ScriptedSender();
         senderForNext = session;
@@ -2400,6 +2451,7 @@ public final class NativeInboxViewTest {
         editModeInSendBar();
         quotedSend();
         savedReplyNavigation();
+        signedInReadActivity();
         editUnsendOwnMessage();
         findWithDraft(false);
         findWithDraft(true);

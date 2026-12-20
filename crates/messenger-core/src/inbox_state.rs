@@ -110,6 +110,7 @@ pub struct MessageDetail {
     pub reactions: Vec<ReactionCount>,
     /// Resolved from the current original in this conversation.
     pub reply: Option<super::ReplyTarget>,
+    pub seen: bool,
 }
 
 impl MessageDetail {
@@ -557,6 +558,10 @@ fn details_for(connection: &Connection, ids: &[String]) -> Result<HashMap<String
             let excerpt = super::compose::excerpt(&row.get::<_,String>(3)?);
             detail.reply = Some(super::ReplyTarget {message_id,sender_id,excerpt});
         }
+    }
+    for id in super::receipts::seen_ids(connection,ids)? {
+        let row = found.entry(id).or_default();
+        row.seen = !row.unsent;
     }
     Ok(found)
 }

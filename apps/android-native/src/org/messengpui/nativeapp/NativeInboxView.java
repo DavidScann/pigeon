@@ -46,13 +46,9 @@ final class NativeInboxView {
         default void voice(String thread, NativeSendBar bar) {}
         /** The cancel control was tapped: discard the recording in progress, if any. */
         default void voiceDiscard() {}
-        /**
-         * The conversation was opened. Marks a plain thread read for the account's other devices and,
-         * where Messenger does, for its other people. A server-visible behaviour, so it is an
-         * implementation choice gated by the send switch: with the switch off nothing goes out.
-         * Best-effort and never retried.
-         */
-        default void markRead(String thread) {}
+        /** Report just the visible head. The session checks the account, route and sharing switches. */
+        default void viewed(String thread, String messageId) {}
+        default boolean typing(String thread) { return false; }
         void emoji(EditText input);
         /** Opens the emoji picker and hands back the one chosen. Nothing happens if the screen goes away first. */
         default void pickEmoji(java.util.function.Consumer<String> done) { }
@@ -404,9 +400,9 @@ final class NativeInboxView {
         }
         if (attach) composer.attach();
         if (state != controller.state()) return;
-        rows.watchHead(!readOnly && history && state.selectedMessageId == null && !state.loading && !state.savingActivity
+        rows.watchHead((!readOnly || features != null) && history && state.selectedMessageId == null && state.searchThreadId == null && !state.loading && !state.savingActivity
                 && !state.updatesAvailable && !failed && !pane.rows.isEmpty()
-                && pane.rows.get(0).activity.read != NativeInbox.Activity.READ
+                && (readOnly || pane.rows.get(0).activity.read != NativeInbox.Activity.READ)
                 && !pane.rows.get(0).id.equals(attemptedHead) ? this::markVisibleHead : null);
         // Preserve a paged snapshot, a search (including its exact match), and any scroll
         // position. Refresh those only on explicit request, with fresh cursors in both directions.
@@ -431,18 +427,19 @@ final class NativeInboxView {
     }
 
     private void markVisibleHead() {
-        if (readOnly) return;
         if (!current() || choosing != null || displayed.screen != Screen.HISTORY
                 || displayed.selectedMessageId != null || displayed.history.rows.isEmpty()
                 || displayed.loading || displayed.savingActivity || displayed.updatesAvailable) return;
         NativeInbox.Message head = displayed.history.rows.get(0);
-        if (head.id.equals(attemptedHead) || head.activity.read == NativeInbox.Activity.READ) return;
+        if (head.id.equals(attemptedHead) || !readOnly && head.activity.read == NativeInbox.Activity.READ) return;
         // The newest received row can be offscreen behind a long pending queue.
         int position = adapter.receivedPosition(0);
         if (!rows.visibleEndOf(position)) return;
         attemptedHead = head.id;
         rows.watchHead(null);
-        controller.changeActivity(displayed, head, NativeInboxActivity.MARK_READ);
+        if (readOnly) {
+            if (features != null && head.threadId.equals(displayed.selectedThreadId)) features.viewed(head.threadId, head.id);
+        } else controller.changeActivity(displayed, head, NativeInboxActivity.MARK_READ);
     }
 
     private void openReply(Reply target) {
@@ -1212,24 +1209,29 @@ final class NativeInboxView {
 
     private void showBanner() {
         String text = sendBar != null && sendBar.visible() ? sendBar.notice() : baseBanner;
+        if (features != null && sendThread != null && features.typing(sendThread)) text = "Typing… · " + text;
         if (!text.contentEquals(banner.getText())) banner.setText(text);
     }
 
     /** The send bar belongs to one open conversation on the history screen, not to a search hit or a quoted message. */
     private void trackSendBar(State state) {
-        if (sendBar == null) return;
+        if (sendBar == null && features == null) return;
         String wanted = state.screen == Screen.HISTORY && state.selectedMessageId == null && state.searchThreadId == null
                 ? state.selectedThreadId : null;
         if (Objects.equals(wanted, sendThread)) return;
         sendThread = wanted;
-        if (wanted == null) sendBar.close(); else sendBar.open(wanted);
-        // Opening a conversation marks a plain thread read; the send switch gates whether it goes out.
-        if (wanted != null && features != null) features.markRead(wanted);
+        if (sendBar != null) { if (wanted == null) sendBar.close(); else sendBar.open(wanted); }
     }
 
     /** Looks for the outcome of a send in flight. The screen calls it when the session status moves. */
     void refreshSend() {
-        if (!disposed && sendBar != null) sendBar.refresh();
+        if (disposed) return;
+        if (sendBar != null) sendBar.refresh();
+        if (sendThread != null) showBanner();
+    }
+
+    void pauseTyping() {
+        if (sendBar != null) sendBar.pauseTyping();
     }
 
     void dispose() {

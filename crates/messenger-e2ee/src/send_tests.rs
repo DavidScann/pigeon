@@ -794,3 +794,29 @@ fn invalid_quote_is_refused_before_lookup() {
     assert_eq!(iq_count(&h,"fbid:devices"),0);
     assert!(sent_messages(&h).is_empty());
 }
+
+#[test]
+fn chat_activity_sends_only_the_requested_stanza_to_the_bare_peer() {
+    use crate::activity::ChatActivity;
+    let mut h = online_with(server_with(&[2],&[]));
+    let read = |peer:&str,ids:Vec<String>| ChatActivity::Read {peer:peer.into(),ids};
+    assert!(!h.client.send_chat_activity(&read(PEER,vec![]),123));
+    assert!(!h.client.send_chat_activity(&read(&own(),vec!["id".into()]),123));
+    assert!(h.client.send_chat_activity(&read(PEER,vec!["a".into(),"b".into()]),123));
+    for active in [true,false] {
+        assert!(h.client.send_chat_activity(&ChatActivity::Typing {peer:PEER.into(),active},124));
+    }
+    let server = h.server();
+    let read = server.received_tagged("receipt");
+    assert_eq!(read.len(),1);
+    assert_eq!(read[0].attr_string("id").as_deref(),Some("a"));
+    assert_eq!(read[0].attr_string("t").as_deref(),Some("123"));
+    assert_eq!(read[0].attr_string("type").as_deref(),Some("read"));
+    assert_eq!(read[0].attr_string("to"),Some(format!("{PEER}@msgr")));
+    assert_eq!(read[0].child("list").unwrap().child("item").unwrap().attr_string("id").as_deref(),Some("b"));
+    let typing = server.received_tagged("chatstate");
+    assert_eq!(typing.len(),2);
+    assert!(typing[0].child("composing").is_some() && typing[1].child("paused").is_some());
+    assert_eq!(typing[0].attr_string("to"),Some(format!("{PEER}@msgr")));
+    assert!(server.received_tagged("message").is_empty());
+}

@@ -35,6 +35,20 @@ final class NativeSendSetting {
         return store != null && key != null && store.getBoolean(key, false);
     }
 
+    static String activityKey(String account) {
+        return key(account) == null ? null : "share_activity." + account;
+    }
+
+    static boolean sharesActivity(Store store, String account) {
+        String key = activityKey(account);
+        return key != null && store != null && store.getBoolean(key, false);
+    }
+
+    static void shareActivity(Store store, String account, boolean on) {
+        String key = activityKey(account);
+        if (key != null && store != null) store.putBoolean(key, on);
+    }
+
     static void set(Store store, String account, boolean on) {
         String key = key(account);
         if (store != null && key != null) store.putBoolean(key, on);

@@ -27,6 +27,9 @@ public final class NativeInboxStateTest {
                 "attachment preview and author survive JNI");
         check(!await(NativeInbox.readThreadMetas(database, "99", null, 1)).isSuccess(), "no cross-account preview");
 
+        NativeInbox.Page own = await(NativeInbox.readHistory(database, account, "other", null, 20));
+        check(own.isSuccess() && own.messages.get(0).seen && !top.seen, "peer receipt on history only");
+
         NativeInbox.Page history = await(NativeInbox.readHistory(database, account, thread, null, 20));
         check(history.isSuccess() && history.messages.size() == 5, "history reads");
         // Newest first: m5, m4, m3, m2, m1.
@@ -59,6 +62,17 @@ public final class NativeInboxStateTest {
 
         // A reply quotes what is shown, never an empty string.
         check(NativeInboxCompose.Reply.from(unsent).excerpt.equals("Message unsent"), "an unsent message quotes its notice");
+        // A synthetic, absent handle exercises all signatures without opening a session.
+        NativeWebSession.setActivityNative(0,false);
+        NativeWebSession.viewedNative(0,"other","p1");
+        NativeWebSession.composingNative(0,"other",NativeWebSession.SEND_PLAIN,true);
+        check(!NativeWebSession.typingNative(0,"other"), "absent session has no typing activity");
+        for (int kind : new int[]{NativeWebSession.SEND_PLAIN, NativeWebSession.SEND_E2EE_ONE_TO_ONE}) {
+            check(NativeWebSession.sendMediaNative(0,kind,"other","a.png","image/png",new byte[]{0},false,false,false,0,0,new byte[0])==0,
+                    "absent session refuses media");
+            check(NativeWebSession.reactNative(0,kind,"other","p1","")==0, "absent session refuses reactions");
+            check(NativeWebSession.replyNative(0,kind,"other","p1","test")==0, "absent session refuses replies");
+        }
         System.out.println("NativeInboxStateTest: " + assertions + " assertions passed");
     }
 

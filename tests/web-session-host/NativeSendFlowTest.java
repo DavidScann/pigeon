@@ -23,6 +23,8 @@ public final class NativeSendFlowTest {
         long next = 1;
         boolean refuse;
         final List<String> sent = new ArrayList<>();
+        final List<String> typing = new ArrayList<>();
+        @Override public void typing(String thread, Kind kind, boolean active) { typing.add(thread+"|"+kind+"|"+active); }
         final Map<Long, NativeSendFlow.Outcome> outcomes = new HashMap<>();
         final List<Consumer<Kind>> pendingChecks = new ArrayList<>();
 
@@ -336,6 +338,33 @@ public final class NativeSendFlowTest {
             quoteFlow.refresh();
             check(quoteFlow.unknown() && quoteFlow.takeRestore()==null && quoting.sent.size()==1,"uncertain reply is never retried");
         }
+
+        Fake writing = new Fake();
+        NativeSendFlow typing = ready(writing, redraws);
+        typing.inputChanged(true,0);
+        typing.inputChanged(true,3000);
+        typing.inputChanged(true,4999);
+        check(writing.typing.size()==1 && writing.typing.get(0).equals("100|ENCRYPTED|true"),"composing throttled");
+        typing.inputChanged(true,5000);
+        typing.expireTyping(8999);
+        check(writing.typing.size()==2,"typing refresh allowed at five seconds");
+        typing.expireTyping(9000);
+        typing.expireTyping(10000);
+        check(writing.typing.size()==3 && writing.typing.get(2).endsWith("|false"),"idle sends one pause");
+        typing.inputChanged(true,12000);
+        typing.inputChanged(false,12100);
+        check(writing.typing.size()==5 && writing.typing.get(4).endsWith("|false"),"clear pauses");
+        typing.inputChanged(true,13000);
+        typing.submit("sample");
+        check(writing.typing.size()==7 && writing.typing.get(6).endsWith("|false"),"submit pauses");
+        typing.inputChanged(true,15000);
+        typing.close();
+        typing.inputChanged(true,18000);
+        check(writing.typing.size()==9 && writing.typing.get(8).endsWith("|false"),"leave pauses and closed bars cannot start");
+        writing.allowed=false;
+        typing.open("100");
+        typing.inputChanged(true,21000);
+        check(writing.typing.size()==9,"off means no typing");
 
         // Texts for the status screen.
         check(NativeE2eeText.sendState("queued", null, 0).equals("Sending…"), "queued");

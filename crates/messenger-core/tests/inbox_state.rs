@@ -256,6 +256,7 @@ fn changes_apply_in_order_in_one_transaction_and_bad_input_rejects_all() {
         unsent: false,
         reactions: vec![ReactionCount { emoji: "🔥".into(), count: 1 }],
         reply: None,
+        seen: false,
     });
     // One invalid change rejects the call before anything is written.
     let bad = [
@@ -364,4 +365,62 @@ fn replies_resolve_only_within_the_conversation_and_follow_edits_and_unsends() {
     assert!(store.message_detail("reply").unwrap().reply.is_none());
     store.apply_unsend(ME,"other","bob").unwrap();
     assert!(store.message_detail("other").unwrap().reply.is_none());
+}
+
+#[test]
+fn visible_heads_and_receipts_are_monotonic_account_bound_and_scoped_to_the_peer() {
+    use messenger_core::sqlite::inbox::{ThreadMeta,ParticipantChange,Receipt};
+    for encrypted in [false,true] {
+        let db = Database::new();
+        let mut store = db.open();
+        let thread = |at| ThreadMeta { thread_id:THREAD.into(),kind:if encrypted {15} else {1},
+            encrypted, name:None,last_activity_ms:at,unread_count:Some(3),has_messages:false };
+        store.upsert_threads(ME,&[thread(1200)]).unwrap();
+        let add_member = |id:&str|ParticipantChange::Add {thread_id:THREAD.into(),contact_id:id.into()};
+        store.apply_participants(ME,&[add_member(ME),add_member("peer")]).unwrap();
+        add(&mut store,&[message("a",ME,"one",1000),message("b","peer","two",1200)]);
+        assert!(store.view_head("wrong",THREAD,"b").is_err());
+        assert!(store.view_head(ME,THREAD,"a").unwrap().is_none());
+        assert_eq!(store.thread_meta(THREAD).unwrap().unwrap().unread_count,Some(3));
+        let view=store.view_head(ME,THREAD,"b").unwrap().unwrap();
+        assert!(view.incoming && view.changed);
+        assert!(!store.view_head(ME,THREAD,"b").unwrap().unwrap().changed);
+        store.upsert_threads(ME,&[thread(1200)]).unwrap();
+        assert_eq!(store.thread_meta(THREAD).unwrap().unwrap().unread_count,Some(0));
+        store.upsert_threads(ME,&[thread(1500)]).unwrap();
+        assert!(!store.sync_read(ME,THREAD,1200).unwrap());
+        assert_eq!(store.thread_meta(THREAD).unwrap().unwrap().unread_count,Some(3));
+        assert!(store.sync_read(ME,THREAD,1500).unwrap());
+        let ids=vec!["a".into()];
+        let read=|contact|if encrypted {Receipt::Encrypted {contact,ids:&ids}} else {Receipt::Plain {thread:THREAD,contact,through_ms:1000}};
+        assert!(!store.note_seen(ME,read("stranger")).unwrap());
+        assert!(!store.note_seen(ME,read(ME)).unwrap());
+        assert!(!store.note_seen(ME,Receipt::Plain {thread:THREAD,contact:"peer",through_ms:999}).unwrap());
+        assert!(store.note_seen(ME,read("peer")).unwrap());
+        assert!(!store.note_seen(ME,read("peer")).unwrap());
+        drop(store);
+        let mut store=db.open();
+        assert!(store.message_detail("a").unwrap().seen);
+        assert!(!store.message_detail("b").unwrap().seen);
+        add(&mut store,&[message("c",ME,"three",1600)]);
+        assert!(!store.message_detail("a").unwrap().seen);
+        assert!(!store.message_detail("c").unwrap().seen);
+        assert!(!store.note_seen(ME,read("peer")).unwrap());
+        store.apply_participants(ME,&[add_member("third")]).unwrap();
+        assert!(!store.note_seen(ME,Receipt::Plain {thread:THREAD,contact:"peer",through_ms:1900}).unwrap());
+    }
+}
+
+#[test]
+fn legacy_inbox_migrates_before_receipts_and_preserves_original_rows() {
+    use messenger_core::sqlite::inbox::ThreadMeta;
+    let db=Database::new();
+    db.before_state_tables();
+    let mut store=InboxStore::open_existing(&db.path(),ME).unwrap();
+    store.upsert_threads(ME,&[ThreadMeta {
+        thread_id:THREAD.into(),name:None,kind:1,encrypted:false,last_activity_ms:2000,unread_count:Some(2),has_messages:false
+    }]).unwrap();
+    assert!(store.view_head(ME,THREAD,"old-2").unwrap().unwrap().changed);
+    assert_eq!(store.message("old-1").unwrap().unwrap().body,"synthetic first");
+    assert_eq!(store.checkpoint().unwrap().as_deref(),Some("cp-1"));
 }

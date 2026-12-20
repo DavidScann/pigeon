@@ -34,6 +34,13 @@ public final class NativeSendSettingTest {
         check(store.values.size() == 1, "nothing stored for unusable accounts");
         check(!NativeSendSetting.allowed(null, "1"), "no store, no sending");
         check("allow_send.7".equals(NativeSendSetting.key("7")), "key shape");
+        check(!NativeSendSetting.sharesActivity(store, "7"), "no new activity by default");
+        NativeSendSetting.set(store, "7", true);
+        check(!NativeSendSetting.sharesActivity(store, "7"), "the send switch alone never opts in to extra sharing");
+        NativeSendSetting.shareActivity(store, "7", true);
+        check(NativeSendSetting.sharesActivity(store, "7") && !NativeSendSetting.sharesActivity(store, "8"), "per-account activity");
+        NativeSendSetting.shareActivity(store, "7", false);
+        check(!NativeSendSetting.sharesActivity(store, "7") && NativeSendSetting.allowed(store, "7"), "sharing is independent");
         System.out.println("NativeSendSettingTest ok (" + checks + " checks)");
     }
 }

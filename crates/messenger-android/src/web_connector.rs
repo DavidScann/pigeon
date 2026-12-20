@@ -6,6 +6,7 @@
 //! (phase, counts, error codes and send states) and never message text.
 //! Sending is refused unless the session was started with sending allowed.
 
+pub(crate) mod activity;
 mod plain;
 use plain::Outgoing;
 
@@ -300,9 +301,8 @@ impl Themes {
 pub(crate) struct Shared {
     pub(crate) status: Mutex<Status>,
     outgoing: Mutex<VecDeque<Outgoing>>,
-    /// Plain thread keys to mark read, drained by the session thread. Server-visible, so only ever
-    /// filled while sending is allowed.
-    read_requests: Mutex<VecDeque<i64>>,
+    activity: Mutex<activity::Activity>,
+    share_activity: AtomicBool,
     pub(crate) stop: AtomicBool,
     pub(crate) e2ee: E2eeControl,
     pictures: Mutex<Pictures>,
@@ -316,7 +316,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwr
 
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
-        Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), read_requests: Mutex::new(VecDeque::new()),
+        Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             e2ee: E2eeControl::new(), pictures: Mutex::default(), themes: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1) }
     }
@@ -325,17 +325,9 @@ impl Shared {
 
     pub(crate) fn sending_allowed(&self) -> bool { self.allow_send.load(Ordering::Acquire) }
 
-    pub(crate) fn set_sending_allowed(&self, allowed: bool) { self.allow_send.store(allowed, Ordering::Release); }
-
-    /// Queues one plain thread to be marked read. Like every server-visible action it is refused
-    /// while sending is off, so the app stays passive; a thread already waiting is not queued twice.
-    /// True when the mark was queued. Best-effort: the session thread sends it and ignores the result.
-    pub(crate) fn queue_read(&self, thread_key: i64) -> bool {
-        if !self.sending_allowed() || thread_key <= 0 { return false; }
-        let mut queue = lock(&self.read_requests);
-        if queue.len() >= MAX_PENDING_READS || queue.contains(&thread_key) { return false; }
-        queue.push_back(thread_key);
-        true
+    pub(crate) fn set_sending_allowed(&self, allowed: bool) {
+        self.allow_send.store(allowed, Ordering::Release);
+        if !allowed { lock(&self.activity).cancel_share(true); self.clear_encrypted_activity(); }
     }
 
     fn set_phase(&self, phase: Phase) { lock(&self.status).phase = phase; }
@@ -578,12 +570,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
         // Apply the prefetched page before trusting thread metadata from a previous session.
         if sequence_started {
             outbox.drain(&mut connector,&store,&account,&shared);
-            let reads = std::mem::take(&mut *lock(&shared.read_requests));
-            for thread_key in reads {
-                if shared.sending_allowed() && plain::plain_thread(&store,&account,&thread_key.to_string()) {
-                    let _ = connector.mark_read(thread_key);
-                }
-            }
+            shared.drain_activity(&mut store,&account,&mut connector);
         }
         sequence_started = true;
         for event in connector.poll(Instant::now(), POLL_BUDGET) {
@@ -600,6 +587,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                         .and_then(|media| persist(&mut store, &account, &threads, &messages, &mut sequence).map(|n| n+media))
                         .and_then(|n| plain::incoming(&mut store, &account, &records).map(|changes|(n,changes))) {
                         Ok((inserted, changes)) => {
+                            shared.plain_activity(&mut store,&account,&records);
                             for thread in &threads { seen_threads.insert(thread.thread_id.clone(), thread.encrypted); }
                             let mut status = lock(&shared.status);
                             status.threads = seen_threads.len() as u64;
@@ -913,17 +901,43 @@ mod jni_boundary {
         let _ = catch_unwind(|| if let Some(shared) = super::session(handle as u64) { shared.set_sending_allowed(allowed != JNI_FALSE) });
     }
 
-    /// Marks one plain thread read, for the account's other devices and, where Messenger does, for its
-    /// other people. This is a server-visible behaviour, so it is an implementation choice gated by the
-    /// send switch: with the switch off nothing is queued and the app stays passive. Best-effort and
-    /// never retried. `thread_key` is the thread's numeric key; returns true only when it was queued.
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_markReadNative(
-        _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_key: jlong,
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_setActivityNative(
+        _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, allowed: jboolean,
+    ) {
+        let _ = catch_unwind(|| if let Some(shared) = super::session(handle as u64) { shared.set_share_activity(allowed != JNI_FALSE) });
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_viewedNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>,
+    ) {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let shared=super::session(handle as u64)?;
+            shared.viewed(crate::inbox_jni::identifier(&mut env,&thread).ok()?,crate::inbox_jni::identifier(&mut env,&id).ok()?);
+            Some(())
+        }));
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_typingNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>,
     ) -> jboolean {
         catch_unwind(AssertUnwindSafe(|| {
-            super::session(handle as u64).is_some_and(|shared| shared.queue_read(thread_key as i64))
-        })).unwrap_or(false) as jboolean
+            let shared=super::session(handle as u64)?;
+            Some(shared.typing_now(&crate::inbox_jni::identifier(&mut env,&thread).ok()?))
+        })).ok().flatten().unwrap_or(false) as jboolean
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_composingNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, route: jint, active:jboolean,
+    ) {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let shared=super::session(handle as u64)?;
+            shared.composing(crate::inbox_jni::identifier(&mut env,&thread).ok()?,route,active!=JNI_FALSE,super::Instant::now());
+            Some(())
+        }));
     }
 
     /// Which send path the thread can use: 0 read-only, 1 plain text (`sendTextNative` with the
@@ -1234,31 +1248,6 @@ mod tests {
         assert!(shared.queue_text(42, "synthetic").is_some());
         shared.set_sending_allowed(false);
         assert_eq!(shared.queue_text(42, "synthetic"), None);
-    }
-
-    #[test]
-    fn read_marks_are_gated_by_the_send_switch_and_never_duplicated() {
-        let shared = Shared::new(false);
-        // Nothing is queued while the switch is off: the app stays passive and no mark goes out.
-        assert!(!shared.queue_read(42));
-        assert!(lock(&shared.read_requests).is_empty());
-        shared.set_sending_allowed(true);
-        // With it on a mark is queued; the same waiting thread is never queued twice.
-        assert!(shared.queue_read(42));
-        assert!(!shared.queue_read(42));
-        assert!(shared.queue_read(43));
-        // An unusable key is refused even while on.
-        assert!(!shared.queue_read(0));
-        assert!(!shared.queue_read(-7));
-        // Flipping the switch off again stops new marks.
-        shared.set_sending_allowed(false);
-        assert!(!shared.queue_read(44));
-        // The queue is bounded: at most MAX_PENDING_READS distinct threads wait.
-        shared.set_sending_allowed(true);
-        lock(&shared.read_requests).clear();
-        for key in 1..=(MAX_PENDING_READS as i64) { assert!(shared.queue_read(key), "key {key}"); }
-        assert!(!shared.queue_read(MAX_PENDING_READS as i64 + 1));
-        assert_eq!(lock(&shared.read_requests).len(), MAX_PENDING_READS);
     }
 
     #[test]

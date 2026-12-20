@@ -117,10 +117,7 @@ pub enum ConnectorEvent {
         encrypted_threads_skipped: usize,
     },
     /// The server replaced the optimistic message for `otid`.
-    SendConfirmed {
-        otid: i64,
-        message_id: String,
-    },
+    SendConfirmed { otid: i64, message_id: String },
     SendFailed {
         otid: i64,
         /// False for a transport error with unknown delivery.
@@ -140,14 +137,10 @@ pub enum ConnectorEvent {
     /// The server asked the client to reconnect soon.
     Draining,
     /// Something malformed or unexpected. The connection stays usable.
-    Error {
-        detail: String,
-    },
+    Error { detail: String },
     /// The connection ended. When `permanent` is false, reconnect with
     /// backoff; otherwise the session needs a new sign-in.
-    Disconnected {
-        permanent: bool,
-    },
+    Disconnected { permanent: bool },
 }
 
 impl fmt::Debug for ConnectorEvent {
@@ -161,9 +154,7 @@ impl fmt::Debug for ConnectorEvent {
                 .field("count", &records.len())
                 .field("encrypted_threads_skipped", encrypted_threads_skipped)
                 .finish(),
-            Self::SendConfirmed { .. } => f
-                .debug_struct("SendConfirmed")
-                .finish_non_exhaustive(),
+            Self::SendConfirmed { .. } => f.debug_struct("SendConfirmed").finish_non_exhaustive(),
             Self::SendFailed { reason, .. } => f
                 .debug_struct("SendFailed")
                 .field("reason_bytes", &reason.len())
@@ -555,12 +546,47 @@ impl Connector {
 
     /// Mark a thread read up to now.
     pub fn mark_read(&mut self, thread_key: i64) -> Result<(), ConnectorError> {
+        self.mark_read_through(thread_key, wall_millis()?)
+    }
+
+    /// Mark only through the visible head. Newer arrivals stay unread.
+    pub fn mark_read_through(
+        &mut self,
+        thread_key: i64,
+        watermark: i64,
+    ) -> Result<(), ConnectorError> {
         self.check_plain(thread_key)?;
         self.open_task(
-            &MarkThreadRead::new(thread_key, wall_millis()?),
+            &MarkThreadRead::new(thread_key, watermark),
             PendingKind::Other,
         )
         .map(|_| ())
+    }
+
+    /// Presence is a type-4 stateless task, with no task ID, queue or result.
+    pub fn send_typing(
+        &mut self,
+        thread_key: i64,
+        group: bool,
+        typing: bool,
+    ) -> Result<(), ConnectorError> {
+        self.check_plain(thread_key)?;
+        let fields = serde_json::json!({
+            "thread_key":thread_key, "is_group_thread":i64::from(group), "is_typing":i64::from(typing),
+            "attribution":0,"sync_group":1,"thread_type":if group {2} else {1}
+        });
+        let payload = serde_json::json!({"label":"3","payload":fields.to_string(),"version":self.version()?.to_string()});
+        let envelope = encode_request(
+            &self.gateway_app_id,
+            self.requests.next_id(),
+            RequestType::StatelessTask,
+            &payload.to_string(),
+        )?;
+        let live = self.live.as_mut().ok_or(ConnectorError::NotConnected)?;
+        live.machine
+            .open_one_off(envelope.as_bytes(), OneOffMode::NoReply, Instant::now())?;
+        flush(live);
+        Ok(())
     }
 
     /// Drive the connection once: fire timers, wait up to `budget` for a

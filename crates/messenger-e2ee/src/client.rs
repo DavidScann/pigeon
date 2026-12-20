@@ -648,6 +648,10 @@ impl<T: Transport> Client<T> {
     }
 
     fn on_other_node(&mut self, node: Node) {
+        if matches!(node.tag.as_str(), "receipt" | "chatstate")
+            && let Some(event) = crate::activity::incoming(&node,self.device.account_id()) {
+            self.emit(event);
+        }
         match node.tag.as_str() {
             "message" => self.on_message(&node),
             "ib" => self.on_ib(&node),
