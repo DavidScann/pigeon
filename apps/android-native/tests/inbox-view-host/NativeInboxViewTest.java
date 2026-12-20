@@ -1998,7 +1998,7 @@ public final class NativeInboxViewTest {
             h.drain();
             h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
             LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);
-            TextView body = (TextView) h.row(0, null).getChildAt(2);
+            TextView body = (TextView) h.row(0, null).getChildAt(3);
             body.performClick();
             check(options.getVisibility() == View.GONE, "no reaction row before the thread is known to be sendable");
             reacting.checks.remove(0).accept(Kind.ENCRYPTED);
@@ -2033,7 +2033,7 @@ public final class NativeInboxViewTest {
             h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
             plainChat.checks.remove(0).accept(Kind.PLAIN);
             LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);
-            ((TextView) h.row(0, null).getChildAt(2)).performClick();
+            ((TextView) h.row(0, null).getChildAt(3)).performClick();
             check(options.getVisibility() == View.GONE && plainChat.sent.isEmpty(), "no reactions in a plain thread");
         }
         // Encrypted groups are still read-only.

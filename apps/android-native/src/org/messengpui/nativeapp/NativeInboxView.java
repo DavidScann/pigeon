@@ -525,7 +525,7 @@ final class NativeInboxView {
         LinearLayout header = new LinearLayout(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(14), dp(4), 0, 0);
-        header.addView(label("Send a reaction", 13, MUTED, false), new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(label("Send a reaction", 13, palette.muted, false), new LinearLayout.LayoutParams(0, -2, 1));
         TextView remove = action("Remove mine", () -> sendReaction(generation, message, ""));
         remove.setContentDescription("Remove my reaction from this message");
         header.addView(remove);
