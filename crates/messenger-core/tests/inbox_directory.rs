@@ -2,7 +2,7 @@
 //! Contact names and participants in the web inbox store. All data is synthetic.
 
 use messenger_core::sqlite::inbox::{
-    ContactName, InboxReader, InboxStore, ParticipantChange, ThreadMeta, MAX_DIRECTORY_UPDATES,
+    ContactName, InboxReader, InboxStore, ParticipantChange, ThreadMeta, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPDATES,
 };
 use rusqlite::Connection;
 use std::{
@@ -339,4 +339,136 @@ fn sender_names_resolve_known_contacts_only() {
     assert!(reader.contact_names(&db.path(), ME, &over).is_err());
     assert!(reader.contact_names(&db.path(), "account-b", &ids).is_err());
     assert!(reader.contact_names(&db.path(), ME, &["".into()]).is_err());
+}
+
+/// An encrypted chat thread as the web sync stores it, with its participants.
+fn chat(store: &mut InboxStore, id: &str, encrypted: bool, members: &[&str]) {
+    store.upsert_threads(ME, &[thread(id, None, 15, encrypted, 5)]).unwrap();
+    let changes: Vec<_> = members.iter().map(|member| add(id, member)).collect();
+    store.apply_participants(ME, &changes).unwrap();
+}
+fn say(db: &Database, id: &str, thread: &str, at: u64) {
+    Connection::open(db.path())
+        .unwrap()
+        .execute("INSERT INTO inbox_messages VALUES(?1,?2,'peer','hello',?3)", (id, thread, at as i64))
+        .unwrap();
+}
+fn ids(store: &InboxStore, thread: &str) -> Vec<String> {
+    let page = store.history_page(ME, thread, None, 50).unwrap();
+    page.messages.into_iter().map(|m| m.id).collect()
+}
+fn owner_of(db: &Database, id: &str) -> String {
+    Connection::open(db.path())
+        .unwrap()
+        .query_row("SELECT thread_id FROM inbox_messages WHERE id=?1", [id], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn orphan_messages_move_into_the_one_encrypted_private_thread() {
+    let db = Database::new();
+    let mut store = db.open();
+    chat(&mut store, "1234567890123456", true, &[ME, "100000000000001"]);
+    say(&db, "m1", "100000000000001", 10);
+    say(&db, "m2", "100000000000001", 20);
+    say(&db, "m3", "1234567890123456", 5);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 2);
+    assert_eq!(ids(&store, "1234567890123456"), ["m2", "m1", "m3"]);
+    assert!(ids(&store, "100000000000001").is_empty());
+    // The thread list now holds one entry carrying the newest message time.
+    let page = InboxReader::default().thread_metas_page(&db.path(), ME, None, 10).unwrap();
+    assert_eq!(page.threads.len(), 1);
+    assert_eq!(page.threads[0].thread_id, "1234567890123456");
+    assert_eq!(page.threads[0].last_activity_ms, 20);
+    assert!(page.threads[0].has_messages);
+    // Nothing is left to move.
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
+}
+
+#[test]
+fn orphans_stay_when_the_match_is_not_exactly_one_encrypted_private_thread() {
+    let db = Database::new();
+    let mut store = db.open();
+    // Not encrypted.
+    chat(&mut store, "t-plain", false, &[ME, "p1"]);
+    // A third participant.
+    chat(&mut store, "t-group", true, &[ME, "p2", "someone"]);
+    // The account is not a participant.
+    chat(&mut store, "t-other", true, &["p3", "someone"]);
+    // Only the peer.
+    chat(&mut store, "t-solo", true, &["p4"]);
+    // Two candidates.
+    chat(&mut store, "t-a", true, &[ME, "p5"]);
+    chat(&mut store, "t-b", true, &["p5", ME]);
+    for (n, key) in ["p1", "p2", "p3", "p4", "p5", "nobody"].into_iter().enumerate() {
+        say(&db, &format!("m{n}"), key, 10);
+    }
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
+    for (n, key) in ["p1", "p2", "p3", "p4", "p5", "nobody"].into_iter().enumerate() {
+        assert_eq!(owner_of(&db, &format!("m{n}")), key);
+    }
+}
+
+#[test]
+fn messages_of_a_thread_with_a_row_are_never_moved() {
+    let db = Database::new();
+    let mut store = db.open();
+    chat(&mut store, "t-enc", true, &[ME, "peer"]);
+    // The peer key also has a thread row, so its messages belong to it.
+    store.upsert_threads(ME, &[thread("peer", None, 1, false, 7)]).unwrap();
+    say(&db, "m1", "peer", 10);
+    say(&db, "m2", "t-enc", 11);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
+    assert_eq!(owner_of(&db, "m1"), "peer");
+    assert_eq!(owner_of(&db, "m2"), "t-enc");
+}
+
+#[test]
+fn adoption_waits_for_the_participants_and_then_follows_a_late_thread() {
+    let db = Database::new();
+    let mut store = db.open();
+    say(&db, "m1", "peer", 10);
+    // No thread table content at all.
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
+    chat(&mut store, "t-enc", true, &[ME]);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
+    store.apply_participants(ME, &[add("t-enc", "peer")]).unwrap();
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 1);
+    assert_eq!(owner_of(&db, "m1"), "t-enc");
+}
+
+#[test]
+fn adoption_is_bounded_and_checks_the_owner() {
+    let db = Database::new();
+    let mut store = db.open();
+    assert!(store.adopt_orphan_messages("account-b").is_err());
+    let count = MAX_ADOPTED_KEYS + 5;
+    let mut changes = Vec::new();
+    let mut threads = Vec::new();
+    for i in 0..count {
+        let id = format!("t{i}");
+        threads.push(thread(&id, None, 15, true, 5));
+        changes.push(add(&id, ME));
+        changes.push(add(&id, &format!("p{i}")));
+    }
+    for chunk in threads.chunks(500) {
+        store.upsert_threads(ME, chunk).unwrap();
+    }
+    for chunk in changes.chunks(MAX_DIRECTORY_UPDATES) {
+        store.apply_participants(ME, chunk).unwrap();
+    }
+    for i in 0..count {
+        say(&db, &format!("m{i}"), &format!("p{i}"), 10);
+    }
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), MAX_ADOPTED_KEYS);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 5);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
+}
+
+#[test]
+fn an_old_store_without_directory_tables_adopts_nothing() {
+    let db = Database::new();
+    db.old();
+    let mut store = InboxStore::open_existing(&db.path(), ME).unwrap();
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
 }

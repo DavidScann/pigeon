@@ -20,6 +20,8 @@ pub const MAX_DIRECTORY_UPDATES: usize = 1_000;
 const MAX_CONTACTS: i64 = 200_000;
 const MAX_PARTICIPANT_ROWS: i64 = 500_000;
 const MAX_PARTICIPANTS_PER_THREAD: i64 = 2_000;
+/// Most orphan thread keys examined by one adoption call.
+pub const MAX_ADOPTED_KEYS: usize = 1_000;
 /// Names shown in a derived group title.
 const TITLE_NAMES: usize = 3;
 /// Contact IDs resolved in one read.
@@ -153,6 +155,55 @@ impl InboxStore {
         }
         tx.commit()?;
         Ok(changed)
+    }
+
+    /// Move messages stored under a key that has no thread row into the one
+    /// encrypted one-to-one thread whose participants are exactly `account` and
+    /// that key. The encrypted socket files a chat under its peer's account ID,
+    /// which is not the thread key the web sync uses for the same chat.
+    ///
+    /// A key with no match, or with several, is left alone, and so is every
+    /// message whose thread has a row. At most [`MAX_ADOPTED_KEYS`] keys are
+    /// examined per call; the rest wait for the next. Returns the number of
+    /// messages moved. Nothing is derived from messages beyond their thread
+    /// (previews, activity and search read them on demand), and moving keeps
+    /// row IDs, so a pinned history cursor of another thread stays valid; a
+    /// cursor into the old key no longer matches and is refused.
+    pub fn adopt_orphan_messages(&mut self, account: &str) -> Result<usize, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        read_progress(&tx, account)?;
+        if super::threads_schema(&tx)?.is_none() || !available(&tx)? { return Ok(0); }
+        let orphans: Vec<String> = {
+            let mut statement = tx.prepare(
+                "SELECT DISTINCT m.thread_id FROM inbox_messages m
+                 WHERE NOT EXISTS(SELECT 1 FROM inbox_threads t WHERE t.thread_id=m.thread_id) LIMIT ?1")?;
+            let rows = statement.query_map([MAX_ADOPTED_KEYS as i64], |r| r.get(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        if orphans.is_empty() { return Ok(0); }
+        // Encrypted two-party threads that include the account, keyed by the other party.
+        let mut candidates: HashMap<String, Vec<String>> = HashMap::new();
+        {
+            let mut statement = tx.prepare(
+                "SELECT other.contact_id, t.thread_id FROM inbox_threads t
+                 JOIN inbox_participants other ON other.thread_id=t.thread_id AND other.contact_id<>?1
+                 WHERE t.encrypted=1
+                   AND (SELECT count(*) FROM inbox_participants q WHERE q.thread_id=t.thread_id)=2
+                   AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=t.thread_id AND me.contact_id=?1)")?;
+            let mut rows = statement.query([account])?;
+            while let Some(row) = rows.next()? {
+                candidates.entry(row.get(0)?).or_default().push(row.get(1)?);
+            }
+        }
+        let mut moved = 0;
+        for key in &orphans {
+            if let Some([thread]) = candidates.get(key).map(Vec::as_slice) {
+                moved += tx.execute("UPDATE inbox_messages SET thread_id=?1 WHERE thread_id=?2", [thread, key])?;
+            }
+        }
+        tx.commit()?;
+        Ok(moved)
     }
 
     /// The known name of a contact, if any.

@@ -30,7 +30,7 @@ mod search;
 
 #[path = "inbox_directory.rs"]
 mod directory;
-pub use directory::{ContactName, MAX_DIRECTORY_UPDATES, MAX_NAME_LOOKUPS, ParticipantChange};
+pub use directory::{ContactName, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPDATES, MAX_NAME_LOOKUPS, ParticipantChange};
 
 const APPLICATION_ID: i64 = 0x4d47494e;
 const VERSION: i64 = 1;
