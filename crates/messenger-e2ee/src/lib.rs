@@ -51,4 +51,6 @@ pub mod websocket;
 #[cfg(test)]
 mod fake_server;
 #[cfg(test)]
+mod send_tests;
+#[cfg(test)]
 mod session_tests;

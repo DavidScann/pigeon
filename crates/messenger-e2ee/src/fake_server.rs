@@ -16,11 +16,16 @@ use crate::{
     verifier::testing::signed_chain,
 };
 use messenger_protocol::connector::{Transport, TransportError};
-use messenger_signal::KeyPair;
+use messenger_signal::{
+    KeyPair,
+    session,
+    store::{InMemoryStore, ProtocolAddress},
+    wire::CiphertextMessage,
+};
 use rand::rngs::OsRng;
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -79,6 +84,136 @@ pub fn parse_upload(iq: &Node) -> UploadedKeys {
     }
 }
 
+/// A plaintext `MessageTransport` carrying `text`, as a contact device would seal it.
+pub fn text_transport(text: &str) -> Vec<u8> {
+    messenger_protocol::e2ee_message::encode_text_message(text, None, &mut OsRng)
+        .unwrap()
+        .transport
+}
+
+/// What the fake server answers to a `<message>` stanza.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessageAck {
+    /// `<ack class="message" id t [phash]/>`.
+    Ok { phash: Option<String> },
+    /// The same with `error="N"`.
+    Error(u32),
+    /// No answer at all.
+    Silent,
+    /// Close the socket right after recording the message.
+    Close(Option<u16>),
+}
+
+/// A synthetic device of a contact (or of our own account) with real Signal
+/// keys. It publishes a prekey bundle and can open what we send it.
+pub struct PeerDevice {
+    pub user: String,
+    pub device: u16,
+    pub store: InMemoryStore,
+    signed_id: u32,
+    signed: KeyPair,
+    one_time: (u32, KeyPair),
+}
+
+impl PeerDevice {
+    pub fn new(user: &str, device: u16) -> Self {
+        let mut store = InMemoryStore::new(KeyPair::generate(&mut OsRng), 4242);
+        let signed = KeyPair::generate(&mut OsRng);
+        let one_time = KeyPair::generate(&mut OsRng);
+        use messenger_signal::store::PreKeyStore;
+        store.prekeys.save_signed_pre_key(1, signed.clone()).unwrap();
+        store.prekeys.save_pre_key(77, one_time.clone()).unwrap();
+        Self {
+            user: user.to_owned(),
+            device,
+            store,
+            signed_id: 1,
+            signed,
+            one_time: (77, one_time),
+        }
+    }
+
+    pub fn jid(&self) -> Jid {
+        Jid::messenger(self.user.clone(), self.device)
+    }
+
+    /// The `<user>` entry of a prekey answer.
+    pub fn bundle_node(&self, with_one_time: bool, corrupt_signature: bool) -> Node {
+        use messenger_signal::{store::IdentityStore, x3dh::sign_signed_pre_key};
+        let identity = self.store.identities.identity_key_pair().unwrap();
+        let mut signature = sign_signed_pre_key(&identity, self.signed.public(), &mut OsRng);
+        if corrupt_signature {
+            signature[3] ^= 0x40;
+        }
+        let id3 = |id: u32| id.to_be_bytes()[1..].to_vec();
+        let mut children = vec![
+            Node::new("registration").with_bytes(4242u32.to_be_bytes().to_vec()),
+            Node::new("type").with_bytes(vec![5]),
+            Node::new("identity").with_bytes(identity.public().raw().to_vec()),
+        ];
+        if with_one_time {
+            children.push(Node::new("key").with_children(vec![
+                Node::new("id").with_bytes(id3(self.one_time.0)),
+                Node::new("value").with_bytes(self.one_time.1.public().raw().to_vec()),
+            ]));
+        }
+        children.push(Node::new("skey").with_children(vec![
+            Node::new("id").with_bytes(id3(self.signed_id)),
+            Node::new("value").with_bytes(self.signed.public().raw().to_vec()),
+            Node::new("signature").with_bytes(signature),
+        ]));
+        Node::new("user")
+            .with_attr("jid", self.jid())
+            .with_children(children)
+    }
+
+    /// Decrypts an `<enc>` that came from `from`.
+    pub fn open(&mut self, from: &ProtocolAddress, enc: &Node) -> Vec<u8> {
+        let message = CiphertextMessage::parse(
+            &enc.attr_string("type").unwrap(),
+            enc.content_bytes().unwrap(),
+        )
+        .unwrap();
+        session::decrypt(
+            from,
+            &message,
+            &mut self.store.sessions,
+            &mut self.store.identities,
+            &mut self.store.prekeys,
+            &mut OsRng,
+        )
+        .unwrap()
+    }
+
+    /// Starts a session towards `to` from an uploaded prekey set, as a
+    /// contact device writing first would.
+    pub fn start_session(&mut self, to: &ProtocolAddress, upload: &UploadedKeys, pick: usize) {
+        use messenger_signal::{PublicKey, x3dh::PreKeyBundle};
+        let (id, key) = upload.one_time[pick];
+        let bundle = PreKeyBundle {
+            registration_id: upload.registration_id,
+            device_id: to.device_id,
+            pre_key: Some((id, PublicKey::from_raw(key))),
+            signed_pre_key_id: upload.signed_id,
+            signed_pre_key: PublicKey::from_raw(upload.signed_public),
+            signed_pre_key_signature: upload.signed_signature.clone(),
+            identity_key: PublicKey::from_raw(upload.identity),
+        };
+        session::process_pre_key_bundle(
+            to,
+            &bundle,
+            &mut self.store.sessions,
+            &mut self.store.identities,
+            &mut OsRng,
+        )
+        .unwrap();
+    }
+
+    pub fn seal(&mut self, to: &ProtocolAddress, plaintext: &[u8]) -> CiphertextMessage {
+        session::encrypt(to, plaintext, &mut self.store.sessions, &self.store.identities).unwrap()
+    }
+}
+
 pub struct FakeServer {
     /// The root key that signs the chain; pass its public half to the client.
     pub root: KeyPair,
@@ -108,6 +243,23 @@ pub struct FakeServer {
     pub uploads: Vec<UploadedKeys>,
     /// `Some(code)` once the server has closed the socket.
     pub closed: Option<Option<u16>>,
+    // --- the send side ---
+    /// Devices the server knows, answering key queries.
+    pub peers: Vec<PeerDevice>,
+    /// Device ids per user, answering device queries.
+    pub device_lists: BTreeMap<String, Vec<u16>>,
+    pub answer_devices: bool,
+    pub devices_error: Option<u32>,
+    pub answer_keys: bool,
+    pub keys_error: Option<u32>,
+    /// Device JIDs whose bundle is left out of key answers.
+    pub hide_bundles: BTreeSet<String>,
+    /// Device JIDs whose bundle carries a damaged signature.
+    pub corrupt_bundles: BTreeSet<String>,
+    pub omit_one_time_keys: bool,
+    pub message_ack: MessageAck,
+    /// The stored state's bytes at the moment each `<message>` arrived.
+    pub state_at_message: Vec<Option<Vec<u8>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -156,6 +308,17 @@ impl FakeServer {
             sessions_at_answer: Vec::new(),
             uploads: Vec::new(),
             closed: None,
+            peers: Vec::new(),
+            device_lists: BTreeMap::new(),
+            answer_devices: true,
+            devices_error: None,
+            answer_keys: true,
+            keys_error: None,
+            hide_bundles: BTreeSet::new(),
+            corrupt_bundles: BTreeSet::new(),
+            omit_one_time_keys: false,
+            message_ack: MessageAck::Ok { phash: None },
+            state_at_message: Vec::new(),
         }
     }
 
@@ -187,6 +350,106 @@ impl FakeServer {
         self.push_node(&reply);
     }
 
+    fn reply_error(&mut self, request: &Node, code: u32) {
+        let mut reply = Node::new("iq")
+            .with_attr("type", "error")
+            .with_children(vec![Node::new("error").with_attr("code", code.to_string())]);
+        if let Some(id) = request.attr("id") {
+            reply = reply.with_attr("id", id.clone());
+        }
+        self.push_node(&reply);
+    }
+
+    fn answer_devices(&mut self, node: &Node) {
+        if !self.answer_devices {
+            return;
+        }
+        if let Some(code) = self.devices_error {
+            return self.reply_error(node, code);
+        }
+        let users: Vec<Node> = node
+            .child("users")
+            .unwrap()
+            .children()
+            .iter()
+            .map(|user| {
+                let jid = user.attr_jid("jid").unwrap();
+                let devices = match self.device_lists.get(&jid.user) {
+                    Some(ids) => Node::new("devices").with_attr("dhash", "2:x").with_children(
+                        ids.iter()
+                            .map(|id| Node::new("device").with_attr("id", id.to_string()))
+                            .collect(),
+                    ),
+                    None => Node::new("error").with_attr("code", "404"),
+                };
+                Node::new("user")
+                    .with_attr("jid", jid.to_non_device())
+                    .with_children(vec![devices])
+            })
+            .collect();
+        let list = Node::new("usync").with_children(vec![Node::new("list").with_children(users)]);
+        self.reply_iq(node, vec![list]);
+    }
+
+    fn answer_keys(&mut self, node: &Node) {
+        if !self.answer_keys {
+            return;
+        }
+        if let Some(code) = self.keys_error {
+            return self.reply_error(node, code);
+        }
+        let mut entries = Vec::new();
+        for user in node.child("key").unwrap().children() {
+            let jid = user.attr_jid("jid").unwrap();
+            let name = jid.to_string();
+            if self.hide_bundles.contains(&name) {
+                continue;
+            }
+            match self.peers.iter().find(|p| p.jid() == jid) {
+                Some(peer) => entries.push(peer.bundle_node(
+                    !self.omit_one_time_keys,
+                    self.corrupt_bundles.contains(&name),
+                )),
+                None => entries.push(
+                    Node::new("user")
+                        .with_attr("jid", jid)
+                        .with_children(vec![Node::new("error").with_attr("code", "404")]),
+                ),
+            }
+        }
+        self.reply_iq(node, vec![Node::new("list").with_children(entries)]);
+    }
+
+    fn answer_message(&mut self, node: &Node) {
+        let probe = self.store_probe.as_ref().map(|probe| {
+            use crate::device::StateStore;
+            probe.load().ok().flatten().map(|bytes| bytes.to_vec())
+        });
+        self.state_at_message.push(probe.flatten());
+        let id = node.attr_string("id").unwrap_or_default();
+        match self.message_ack.clone() {
+            MessageAck::Ok { phash } => {
+                let mut ack = Node::new("ack")
+                    .with_attr("class", "message")
+                    .with_attr("id", id)
+                    .with_attr("t", "1700000050");
+                if let Some(phash) = phash {
+                    ack = ack.with_attr("phash", phash);
+                }
+                self.push_node(&ack);
+            }
+            MessageAck::Error(code) => {
+                let ack = Node::new("ack")
+                    .with_attr("class", "message")
+                    .with_attr("id", id)
+                    .with_attr("error", code.to_string());
+                self.push_node(&ack);
+            }
+            MessageAck::Silent => {}
+            MessageAck::Close(code) => self.closed = Some(code),
+        }
+    }
+
     fn on_node(&mut self, node: Node) {
         let xmlns = node.attr_string("xmlns").unwrap_or_default();
         let kind = node.attr_string("type").unwrap_or_default();
@@ -215,6 +478,8 @@ impl FakeServer {
                         self.reply_iq(&node, vec![]);
                     }
                 }
+                ("fbid:devices", "get") => self.answer_devices(&node),
+                ("encrypt", "get") if node.child("key").is_some() => self.answer_keys(&node),
                 ("passive", "set") => self.reply_iq(&node, vec![]),
                 ("w:p", "get") if self.answer_keepalive => self.reply_iq(&node, vec![]),
                 ("fbid:devices", "set") => match self.answer_remove {
@@ -243,7 +508,11 @@ impl FakeServer {
                 .map_or(0, |state| state.session_count());
             self.sessions_at_answer.push(sessions);
         }
-        self.received.push(node);
+        let is_message = node.tag == "message";
+        self.received.push(node.clone());
+        if is_message {
+            self.answer_message(&node);
+        }
     }
 
     /// Takes one websocket message from the client.

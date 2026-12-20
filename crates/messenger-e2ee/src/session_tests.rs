@@ -53,7 +53,16 @@ pub fn harness_with(
     server: FakeServer,
     config: ClientConfig,
 ) -> Harness {
-    let store = MemoryStateStore::new();
+    harness_with_store(device, server, config, MemoryStateStore::new())
+}
+
+/// Like [`harness_with`] over an existing store: a reconnect after a restart.
+pub fn harness_with_store(
+    device: DeviceState,
+    server: FakeServer,
+    config: ClientConfig,
+    store: MemoryStateStore,
+) -> Harness {
     let root = server.root_public();
     let socket = FakeSocket::new(server);
     let client = Client::connect_with_root(

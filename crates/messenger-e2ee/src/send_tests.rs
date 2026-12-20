@@ -1,0 +1,637 @@
+//! Sending a text message, whole-session: the real client against the fake
+//! server, with synthetic devices that open what we send with
+//! `messenger-signal` alone.
+
+use crate::{
+    device::MemoryStateStore,
+    diagnostics::{ErrorKind, Phase},
+    events::ClientEvent,
+    fake_server::{FakeServer, MessageAck, PeerDevice},
+    jid::Jid,
+    node::Node,
+    send::{
+        Confirmation, NotSentReason, SendOutcome, UnconfirmedReason, franking_tag,
+        participant_hash,
+    },
+    session_tests::{
+        ACCOUNT, DEVICE_ID, Harness, fast_config, harness_with, harness_with_store,
+        registered_device,
+    },
+};
+use messenger_protocol::e2ee_message::{
+    DecodedMessage, decode_message, encode_text_application,
+};
+use messenger_signal::store::ProtocolAddress;
+use rand::rngs::OsRng;
+use std::time::Duration;
+
+const PEER: &str = "200000000000002";
+const WAIT: Duration = Duration::from_millis(400);
+
+fn us() -> ProtocolAddress {
+    ProtocolAddress::new(ACCOUNT.to_string(), u32::from(DEVICE_ID))
+}
+
+fn own() -> String {
+    ACCOUNT.to_string()
+}
+
+/// A server that knows `peer_devices` of the contact and `own_extra` other
+/// devices of our account, and holds enough prekeys that we upload nothing.
+fn server_with(peer_devices: &[u16], own_extra: &[u16]) -> FakeServer {
+    let mut server = FakeServer::new();
+    server.prekey_count = 99;
+    for device in peer_devices {
+        server.peers.push(PeerDevice::new(PEER, *device));
+    }
+    for device in own_extra {
+        server.peers.push(PeerDevice::new(&own(), *device));
+    }
+    server.device_lists.insert(PEER.to_owned(), peer_devices.to_vec());
+    let mut mine = vec![DEVICE_ID];
+    mine.extend_from_slice(own_extra);
+    server.device_lists.insert(own(), mine);
+    server
+}
+
+fn online_with(server: FakeServer) -> Harness {
+    let mut h = harness_with(registered_device(), server, fast_config());
+    h.go_online();
+    h
+}
+
+fn sent_messages(h: &Harness) -> Vec<Node> {
+    h.server().received_tagged("message").into_iter().cloned().collect()
+}
+
+fn iq_count(h: &Harness, xmlns: &str) -> usize {
+    h.server().received_iqs(xmlns).len()
+}
+
+/// What one device got out of a `<message>` stanza.
+struct Opened {
+    device: Jid,
+    enc_type: String,
+    plaintext: Vec<u8>,
+    decoded: DecodedMessage,
+}
+
+fn open_all(h: &Harness, stanza: &Node) -> Vec<Opened> {
+    let mut server = h.server();
+    stanza
+        .child("participants")
+        .unwrap()
+        .children()
+        .iter()
+        .map(|to| {
+            let device = to.attr_jid("jid").unwrap();
+            let enc = to.child("enc").unwrap();
+            let peer = server
+                .peers
+                .iter_mut()
+                .find(|p| p.jid() == device)
+                .unwrap_or_else(|| panic!("no synthetic device for {device}"));
+            let plaintext = peer.open(&us(), enc);
+            let decoded = decode_message(&plaintext).unwrap();
+            Opened {
+                device,
+                enc_type: enc.attr_string("type").unwrap(),
+                plaintext,
+                decoded,
+            }
+        })
+        .collect()
+}
+
+fn confirmed(outcome: &SendOutcome) -> &Confirmation {
+    match outcome {
+        SendOutcome::Confirmed(c) => c,
+        other => panic!("expected Confirmed, got {other:?}"),
+    }
+}
+
+fn not_sent(outcome: &SendOutcome) -> NotSentReason {
+    match outcome {
+        SendOutcome::NotSent(reason) => *reason,
+        other => panic!("expected NotSent, got {other:?}"),
+    }
+}
+
+// --- the round trip -------------------------------------------------------------
+
+#[test]
+fn a_first_text_reaches_every_peer_device_and_our_other_device_correctly_framed() {
+    let mut h = online_with(server_with(&[0, 3], &[2]));
+    h.server().store_probe = Some(h.store.clone());
+    let report = h.client.send_text(PEER, "hello there", WAIT);
+    let ack = confirmed(&report.outcome);
+    assert_eq!(ack.server_time, Some(1_700_000_050));
+    assert!(!ack.devices_stale);
+
+    // Exactly one message stanza, with the documented shape.
+    let sent = sent_messages(&h);
+    assert_eq!(sent.len(), 1);
+    let stanza = &sent[0];
+    assert_eq!(stanza.attr_string("id").as_deref(), Some(report.message_id.as_str()));
+    let id: u64 = report.message_id.parse().unwrap();
+    assert_eq!(id & 0xfff, 42, "OTID tail");
+    assert_eq!(stanza.attr_string("type").as_deref(), Some("text"));
+    assert_eq!(stanza.attr_string("to"), Some(format!("{PEER}@msgr")));
+    let request_id = stanza.child("trace").unwrap().child("request_id").unwrap();
+    assert_eq!(request_id.content_bytes().unwrap().len(), 16);
+
+    // Targets: both peer devices and our *other* device, never this device.
+    let opened = open_all(&h, stanza);
+    let mut targets: Vec<String> = opened.iter().map(|o| o.device.to_string()).collect();
+    targets.sort();
+    let mut expected = [format!("{PEER}:3@msgr"), format!("{PEER}@msgr"), format!("{ACCOUNT}:2@msgr")];
+    expected.sort();
+    assert_eq!(targets, expected);
+    assert!(opened.iter().all(|o| o.device != Jid::messenger(own(), DEVICE_ID)));
+    // No session existed: all pre-key messages.
+    assert!(opened.iter().all(|o| o.enc_type == "pkmsg"));
+
+    let mut keys = Vec::new();
+    for o in &opened {
+        assert_eq!(o.decoded.content.plain_text(), Some("hello there"));
+        // Padding: n bytes of value n, 1..=15.
+        let n = o.decoded.transport.padding_len;
+        assert!((1..=15).contains(&n));
+        assert!(o.plaintext.windows(n).any(|w| w.iter().all(|b| usize::from(*b) == n)));
+        // DSM only for our own device, naming the peer's chat.
+        let dsm = o.decoded.transport.dsm.as_ref();
+        if o.device.user == own() {
+            assert_eq!(dsm.unwrap().destination_jid, Some(format!("{PEER}@msgr")));
+        } else {
+            assert!(dsm.is_none(), "peer devices get no DSM");
+        }
+        keys.push(o.decoded.application.franking_key.clone().unwrap());
+    }
+    // One application message, one franking key, one tag over its bytes.
+    assert!(keys.iter().all(|k| *k == keys[0]));
+    let key: [u8; 32] = keys[0].clone().try_into().unwrap();
+    let application = encode_text_application("hello there", &key).unwrap();
+    let tag = stanza.child("franking").unwrap().child("franking_tag").unwrap();
+    assert_eq!(tag.content_bytes().unwrap(), franking_tag(&key, &application));
+
+    // Persisted before it left: what the server saw stored at arrival is the
+    // final state, with all three sessions in it.
+    let at_arrival = h.server().state_at_message[0].clone().expect("state was stored");
+    assert_eq!(at_arrival, h.client.device().to_bytes().to_vec());
+    assert_eq!(h.store.load_state().unwrap().unwrap().session_count(), 3);
+    assert_eq!(h.client.diagnostics().sends_transmitted, 1);
+    assert_eq!(h.client.diagnostics().sends_confirmed, 1);
+
+    // One lookup of devices (both users at once), one prekey query.
+    assert_eq!(iq_count(&h, "fbid:devices"), 1);
+    assert_eq!(iq_count(&h, "encrypt"), 2, "the connect-time count query, then one key query");
+}
+
+#[test]
+fn a_device_with_a_session_gets_msg_and_a_new_device_gets_pkmsg() {
+    // Device 3 writes to us first, so we hold a session with it. Device 4 is new.
+    let mut server = server_with(&[3, 4], &[]);
+    server.prekey_count = 0; // upload prekeys so device 3 can start a session
+    let mut h = harness_with(registered_device(), server, fast_config());
+    h.go_online();
+    let upload = h.server().uploads[0].clone();
+    let hello = {
+        let mut server = h.server();
+        let peer = &mut server.peers[0];
+        peer.start_session(&us(), &upload, 0);
+        let plaintext = crate::fake_server::text_transport("hi from 3");
+        let sealed = peer.seal(&us(), &plaintext);
+        Node::new("message")
+            .with_attr("id", "IN1")
+            .with_attr("from", peer.jid())
+            .with_attr("t", "1700000001")
+            .with_children(vec![
+                Node::new("enc")
+                    .with_attr("v", "3")
+                    .with_attr("type", sealed.enc_type())
+                    .with_bytes(sealed.serialize()),
+            ])
+    };
+    h.server().push_node(&hello);
+    h.pump_until(200, |h| !h.server().received_tagged("receipt").is_empty());
+
+    let report = h.client.send_text(PEER, "reply", WAIT);
+    confirmed(&report.outcome);
+    let opened = open_all(&h, &sent_messages(&h)[0]);
+    let kind = |device: u16| {
+        opened
+            .iter()
+            .find(|o| o.device == Jid::messenger(PEER, device))
+            .unwrap()
+            .enc_type
+            .clone()
+    };
+    assert_eq!(kind(3), "msg", "an established session sends plain Signal messages");
+    assert_eq!(kind(4), "pkmsg", "a new device gets a pre-key message");
+    // Only the device we had no session with was asked for a bundle.
+    let queries = h.server().received_iqs("encrypt").len();
+    assert_eq!(queries, 2 /* count + upload at connect */ + 1);
+    let last = h.server().received_iqs("encrypt").last().unwrap().child("key").unwrap().clone();
+    assert_eq!(last.children().len(), 1);
+    assert_eq!(last.children()[0].attr_jid("jid"), Some(Jid::messenger(PEER, 4)));
+}
+
+#[test]
+fn later_sends_reuse_the_session_and_the_cached_devices() {
+    let mut h = online_with(server_with(&[0], &[]));
+    let first = h.client.send_text(PEER, "one", WAIT);
+    let second = h.client.send_text(PEER, "two", WAIT);
+    confirmed(&first.outcome);
+    confirmed(&second.outcome);
+    assert_ne!(first.message_id, second.message_id);
+    assert!(first.message_id.parse::<u64>().unwrap() < second.message_id.parse::<u64>().unwrap());
+    assert_eq!(iq_count(&h, "fbid:devices"), 1, "devices are cached");
+    assert_eq!(iq_count(&h, "encrypt"), 2, "count at connect, then one bundle fetch for the one new device");
+    let sent = sent_messages(&h);
+    assert_eq!(sent.len(), 2);
+    // The peer opens both in order (the session keeps sending pkmsg until it
+    // answers, which is fine for a pre-key message on the same base key).
+    for (stanza, text) in sent.iter().zip(["one", "two"]) {
+        let opened = open_all(&h, stanza);
+        assert_eq!(opened[0].decoded.content.plain_text(), Some(text));
+    }
+}
+
+#[test]
+fn padding_varies_and_stays_in_range_over_many_sends() {
+    let mut h = online_with(server_with(&[0], &[]));
+    let mut lengths = std::collections::BTreeSet::new();
+    for n in 0..40 {
+        let report = h.client.send_text(PEER, &format!("m{n}"), WAIT);
+        confirmed(&report.outcome);
+    }
+    for stanza in sent_messages(&h) {
+        for o in open_all(&h, &stanza) {
+            lengths.insert(o.decoded.transport.padding_len);
+        }
+    }
+    assert!(lengths.iter().all(|n| (1..=15).contains(n)));
+    assert!(lengths.len() >= 5, "padding was not constant: {lengths:?}");
+}
+
+#[test]
+fn a_prekey_bundle_without_a_one_time_key_still_starts_a_session() {
+    let mut server = server_with(&[0], &[]);
+    server.omit_one_time_keys = true;
+    let mut h = online_with(server);
+    let report = h.client.send_text(PEER, "no otk", WAIT);
+    confirmed(&report.outcome);
+    let opened = open_all(&h, &sent_messages(&h)[0]);
+    assert_eq!(opened[0].decoded.content.plain_text(), Some("no otk"));
+}
+
+#[test]
+fn text_is_unicode_safe_end_to_end() {
+    let mut h = online_with(server_with(&[0], &[2]));
+    let text = "héllo wörld 👍\nsecond line";
+    confirmed(&h.client.send_text(PEER, text, WAIT).outcome);
+    for o in open_all(&h, &sent_messages(&h)[0]) {
+        assert_eq!(o.decoded.content.plain_text(), Some(text));
+    }
+}
+
+#[test]
+fn messages_arriving_while_a_send_waits_are_processed_normally() {
+    let mut h = online_with(server_with(&[0], &[]));
+    h.server().message_ack = MessageAck::Silent;
+    // An unreadable stanza arrives during the wait; the client nacks it and
+    // the wait carries on to its own timeout.
+    h.server().push_node(&Node::new("message").with_attr("id", "X").with_attr("from", Jid::messenger(PEER, 0)));
+    let report = h.client.send_text(PEER, "x", Duration::from_millis(60));
+    assert_eq!(report.outcome, SendOutcome::Unconfirmed(UnconfirmedReason::TimedOut));
+    assert_eq!(h.server().received_tagged("ack").len(), 1, "the stray stanza was answered");
+    let events = h.pump();
+    assert!(events.iter().any(|e| matches!(e, ClientEvent::DecryptFailed(_))));
+}
+
+// --- at most once -----------------------------------------------------------------
+
+#[test]
+fn a_server_error_is_rejected_and_nothing_is_ever_resent() {
+    let mut server = server_with(&[0], &[]);
+    server.message_ack = MessageAck::Error(479);
+    let mut h = online_with(server);
+    let report = h.client.send_text(PEER, "refused", WAIT);
+    assert_eq!(report.outcome, SendOutcome::Rejected { code: Some(479) });
+    for _ in 0..40 {
+        h.pump();
+    }
+    assert_eq!(sent_messages(&h).len(), 1, "no automatic retry");
+    assert_eq!(h.client.diagnostics().sends_rejected, 1);
+    // The device list is looked up afresh next time, since it may be why.
+    h.server().message_ack = MessageAck::Ok { phash: None };
+    confirmed(&h.client.send_text(PEER, "next", WAIT).outcome);
+    assert_eq!(iq_count(&h, "fbid:devices"), 2);
+    assert_eq!(sent_messages(&h).len(), 2, "the second is a new request with its own id");
+}
+
+#[test]
+fn a_timeout_is_unconfirmed_and_nothing_is_ever_resent() {
+    let mut server = server_with(&[0], &[]);
+    server.message_ack = MessageAck::Silent;
+    let mut h = online_with(server);
+    let report = h.client.send_text(PEER, "maybe", Duration::from_millis(80));
+    assert_eq!(report.outcome, SendOutcome::Unconfirmed(UnconfirmedReason::TimedOut));
+    assert!(report.outcome.was_transmitted());
+    for _ in 0..60 {
+        h.pump();
+    }
+    assert_eq!(sent_messages(&h).len(), 1, "no resend after the timeout");
+    // A late ack changes nothing and is ignored quietly.
+    let id = report.message_id.clone();
+    h.server().push_node(
+        &Node::new("ack").with_attr("class", "message").with_attr("id", id),
+    );
+    for _ in 0..10 {
+        h.pump();
+    }
+    assert!(h.client.is_online());
+    assert_eq!(sent_messages(&h).len(), 1);
+    assert_eq!(h.client.diagnostics().sends_unconfirmed, 1);
+    assert_eq!(h.client.diagnostics().sends_transmitted, 1);
+}
+
+#[test]
+fn a_socket_closed_after_transmission_is_unconfirmed_and_a_reconnect_sends_nothing_again() {
+    let mut server = server_with(&[0], &[]);
+    server.message_ack = MessageAck::Close(Some(1006));
+    let mut h = online_with(server);
+    let report = h.client.send_text(PEER, "once", WAIT);
+    assert_eq!(report.outcome, SendOutcome::Unconfirmed(UnconfirmedReason::ConnectionClosed));
+    assert_eq!(sent_messages(&h).len(), 1);
+    assert_eq!(h.client.phase(), Phase::Closed);
+
+    // Reconnect: a new client from the stored state against a new server.
+    // It knows nothing of the old request and transmits no message.
+    let store: MemoryStateStore = h.store.clone();
+    let device = store.load_state().unwrap().unwrap();
+    let mut again = harness_with_store(device, server_with(&[0], &[]), fast_config(), store);
+    again.go_online();
+    for _ in 0..60 {
+        again.pump();
+    }
+    assert!(sent_messages(&again).is_empty(), "nothing resent on reconnect");
+    assert_eq!(sent_messages(&h).len(), 1, "and the first connection still saw exactly one");
+}
+
+#[test]
+fn a_connection_that_fails_while_the_stanza_leaves_is_unconfirmed_not_not_sent() {
+    // The device list and the session are ready, so the only thing left to do is to
+    // transmit; the socket then refuses. Whether the bytes left is unknowable.
+    let mut h = online_with(server_with(&[0], &[]));
+    confirmed(&h.client.send_text(PEER, "warm", WAIT).outcome);
+    h.server().close(Some(1006));
+    let report = h.client.send_text(PEER, "unknowable", WAIT);
+    assert_eq!(report.outcome, SendOutcome::Unconfirmed(UnconfirmedReason::ConnectionClosed));
+    assert_eq!(h.client.diagnostics().sends_transmitted, 2);
+    assert_eq!(sent_messages(&h).len(), 1, "the fake saw only the first");
+    // A closed client sends nothing, whatever it is asked.
+    let after = h.client.send_text(PEER, "later", WAIT);
+    assert_eq!(not_sent(&after.outcome), NotSentReason::NotOnline);
+    assert_eq!(h.client.diagnostics().sends_transmitted, 2);
+}
+
+fn assert_nothing_transmitted(h: &Harness, report: &crate::send::SendReport) {
+    assert!(!report.outcome.was_transmitted());
+    assert!(sent_messages(h).is_empty(), "a NotSent request put no message on the wire");
+    assert_eq!(h.client.diagnostics().sends_transmitted, 0);
+    assert_eq!(h.client.diagnostics().sends_not_sent, 1);
+    let last = h.client.diagnostics().last_error.unwrap();
+    assert_eq!(last.kind, ErrorKind::Send);
+    assert_eq!(last.detail, Some(not_sent(&report.outcome).code()));
+}
+
+#[test]
+fn not_sent_when_the_contact_has_no_devices() {
+    let mut server = server_with(&[], &[]);
+    server.device_lists.insert(PEER.to_owned(), Vec::new());
+    let mut h = online_with(server);
+    let report = h.client.send_text(PEER, "x", WAIT);
+    assert_eq!(not_sent(&report.outcome), NotSentReason::NoDevices);
+    assert_nothing_transmitted(&h, &report);
+}
+
+#[test]
+fn not_sent_when_the_device_lookup_fails_or_times_out() {
+    let mut server = server_with(&[0], &[]);
+    server.devices_error = Some(500);
+    let mut h = online_with(server);
+    let report = h.client.send_text(PEER, "x", WAIT);
+    assert_eq!(not_sent(&report.outcome), NotSentReason::DeviceLookupFailed { code: Some(500) });
+    assert_nothing_transmitted(&h, &report);
+
+    let mut server = server_with(&[0], &[]);
+    server.answer_devices = false;
+    let mut h = online_with(server);
+    let report = h.client.send_text(PEER, "x", Duration::from_millis(60));
+    assert_eq!(not_sent(&report.outcome), NotSentReason::DeviceLookupTimedOut);
+    assert_nothing_transmitted(&h, &report);
+
+    // A user the server does not know.
+    let mut server = server_with(&[0], &[]);
+    server.device_lists.remove(PEER);
+    let mut h = online_with(server);
+    let report = h.client.send_text(PEER, "x", WAIT);
+    assert_eq!(not_sent(&report.outcome), NotSentReason::DeviceLookupFailed { code: Some(404) });
+    assert_nothing_transmitted(&h, &report);
+}
+
+#[test]
+fn not_sent_when_no_bundle_can_be_had() {
+    // Left out of the answer.
+    let mut server = server_with(&[0, 3], &[]);
+    server.hide_bundles.insert(Jid::messenger(PEER, 3).to_string());
+    let mut h = online_with(server);
+    let report = h.client.send_text(PEER, "x", WAIT);
+    assert_eq!(not_sent(&report.outcome), NotSentReason::BundleUnavailable);
+    assert_nothing_transmitted(&h, &report);
+
+    // Answered with an error for the whole query.
+    let mut server = server_with(&[0], &[]);
+    server.keys_error = Some(406);
+    let mut h = online_with(server);
+    let report = h.client.send_text(PEER, "x", WAIT);
+    assert_eq!(not_sent(&report.outcome), NotSentReason::BundleUnavailable);
+    assert_nothing_transmitted(&h, &report);
+
+    // Never answered.
+    let mut server = server_with(&[0], &[]);
+    server.answer_keys = false;
+    let mut h = online_with(server);
+    let report = h.client.send_text(PEER, "x", Duration::from_millis(60));
+    assert_eq!(not_sent(&report.outcome), NotSentReason::BundleTimedOut);
+    assert_nothing_transmitted(&h, &report);
+
+    // A device the server has no keys for (an error entry).
+    let mut server = server_with(&[0], &[]);
+    server.peers.clear();
+    let mut h = online_with(server);
+    let report = h.client.send_text(PEER, "x", WAIT);
+    assert_eq!(not_sent(&report.outcome), NotSentReason::BundleUnavailable);
+    assert_nothing_transmitted(&h, &report);
+}
+
+#[test]
+fn not_sent_when_a_bundle_signature_does_not_verify() {
+    let mut server = server_with(&[0], &[]);
+    server.corrupt_bundles.insert(Jid::messenger(PEER, 0).to_string());
+    let mut h = online_with(server);
+    let report = h.client.send_text(PEER, "x", WAIT);
+    assert_eq!(not_sent(&report.outcome), NotSentReason::BadBundle);
+    assert_nothing_transmitted(&h, &report);
+    assert_eq!(h.client.device().session_count(), 0, "no session from a bad bundle");
+}
+
+#[test]
+fn an_identity_that_differs_from_the_stored_one_is_an_error_and_is_not_replaced() {
+    let mut server = server_with(&[0, 3], &[]);
+    // We trusted another key for device 3 earlier.
+    let old = *messenger_signal::KeyPair::generate(&mut OsRng).public();
+    let mut device = registered_device();
+    {
+        use messenger_signal::store::IdentityStore;
+        device
+            .stores()
+            .identities
+            .save_identity(&ProtocolAddress::new(PEER, 3), &old)
+            .unwrap();
+    }
+    server.prekey_count = 99;
+    let mut h = harness_with(device, server, fast_config());
+    h.go_online();
+    let report = h.client.send_text(PEER, "x", WAIT);
+    assert_eq!(
+        not_sent(&report.outcome),
+        NotSentReason::IdentityChanged { own_device: false }
+    );
+    assert_nothing_transmitted(&h, &report);
+    // The stored identity is still the old one, and no session was made for it.
+    let address = ProtocolAddress::new(PEER, 3);
+    assert_eq!(h.client.device().remote_identity(&address), Some(old));
+    assert!(!h.client.device().has_session(&address));
+    // Asking again gives the same answer: nothing was silently accepted.
+    let again = h.client.send_text(PEER, "x", WAIT);
+    assert_eq!(
+        not_sent(&again.outcome),
+        NotSentReason::IdentityChanged { own_device: false }
+    );
+    assert!(sent_messages(&h).is_empty());
+    assert_eq!(h.client.diagnostics().sends_transmitted, 0);
+}
+
+#[test]
+fn a_changed_identity_on_our_own_other_device_is_reported_as_such() {
+    let server = server_with(&[0], &[2]);
+    let old = *messenger_signal::KeyPair::generate(&mut OsRng).public();
+    let mut device = registered_device();
+    {
+        use messenger_signal::store::IdentityStore;
+        device
+            .stores()
+            .identities
+            .save_identity(&ProtocolAddress::new(own(), 2), &old)
+            .unwrap();
+    }
+    let mut h = harness_with(device, server, fast_config());
+    h.go_online();
+    let report = h.client.send_text(PEER, "x", WAIT);
+    assert_eq!(not_sent(&report.outcome), NotSentReason::IdentityChanged { own_device: true });
+    assert!(sent_messages(&h).is_empty());
+}
+
+#[test]
+fn not_sent_for_invalid_requests_and_an_offline_client() {
+    let mut h = online_with(server_with(&[0], &[]));
+    for peer in ["", "abc", "12 3", &own()] {
+        let report = h.client.send_text(peer, "x", WAIT);
+        assert_eq!(not_sent(&report.outcome), NotSentReason::InvalidRecipient, "{peer:?}");
+    }
+    for text in ["", &"x".repeat(70_000)] {
+        let report = h.client.send_text(PEER, text, WAIT);
+        assert_eq!(not_sent(&report.outcome), NotSentReason::InvalidText);
+    }
+    assert!(sent_messages(&h).is_empty());
+    assert_eq!(iq_count(&h, "fbid:devices"), 0, "nothing was even looked up");
+    assert_eq!(h.client.diagnostics().sends_transmitted, 0);
+
+    // Not online yet.
+    let mut early = harness_with(registered_device(), server_with(&[0], &[]), fast_config());
+    let report = early.client.send_text(PEER, "x", WAIT);
+    assert_eq!(not_sent(&report.outcome), NotSentReason::NotOnline);
+    assert!(sent_messages(&early).is_empty());
+}
+
+#[test]
+fn not_sent_when_the_state_cannot_be_stored_and_the_client_stops() {
+    let mut h = online_with(server_with(&[0], &[]));
+    h.store.fail_saves(true);
+    let report = h.client.send_text(PEER, "x", WAIT);
+    assert_eq!(not_sent(&report.outcome), NotSentReason::Storage);
+    assert!(sent_messages(&h).is_empty());
+    assert_eq!(h.client.diagnostics().sends_transmitted, 0);
+    assert_eq!(h.client.diagnostics().last_error.unwrap().kind, ErrorKind::Storage);
+    assert_eq!(h.client.phase(), Phase::Closed, "a client that cannot store stops");
+    assert!(h.pump().contains(&ClientEvent::StorageFailed));
+}
+
+#[test]
+fn not_sent_when_the_connection_closes_during_a_lookup() {
+    let mut server = server_with(&[0], &[]);
+    server.answer_devices = false;
+    let mut h = online_with(server);
+    h.server().close(Some(1006));
+    let report = h.client.send_text(PEER, "x", WAIT);
+    assert_eq!(not_sent(&report.outcome), NotSentReason::ConnectionClosed);
+    assert!(sent_messages(&h).is_empty());
+    assert_eq!(h.client.diagnostics().sends_transmitted, 0);
+}
+
+// --- device-list freshness ------------------------------------------------------------
+
+#[test]
+fn a_phash_that_differs_marks_the_devices_stale_but_does_not_resend() {
+    let mut h = online_with(server_with(&[0], &[]));
+    h.server().message_ack = MessageAck::Ok { phash: Some("2:other".to_owned()) };
+    let report = h.client.send_text(PEER, "a", WAIT);
+    assert!(confirmed(&report.outcome).devices_stale);
+    for _ in 0..30 {
+        h.pump();
+    }
+    assert_eq!(sent_messages(&h).len(), 1);
+    // The next send looks the devices up again.
+    h.server().message_ack = MessageAck::Ok { phash: None };
+    confirmed(&h.client.send_text(PEER, "b", WAIT).outcome);
+    assert_eq!(iq_count(&h, "fbid:devices"), 2);
+}
+
+#[test]
+fn a_matching_phash_keeps_the_cache() {
+    let mut h = online_with(server_with(&[0, 3], &[2]));
+    let everyone = [
+        Jid::messenger(PEER, 0),
+        Jid::messenger(PEER, 3),
+        Jid::messenger(own(), 2),
+        Jid::messenger(own(), DEVICE_ID),
+    ];
+    h.server().message_ack = MessageAck::Ok { phash: Some(participant_hash(&everyone)) };
+    let report = h.client.send_text(PEER, "a", WAIT);
+    assert!(!confirmed(&report.outcome).devices_stale);
+    confirmed(&h.client.send_text(PEER, "b", WAIT).outcome);
+    assert_eq!(iq_count(&h, "fbid:devices"), 1);
+}
+
+// --- hygiene -----------------------------------------------------------------------------
+
+#[test]
+fn nothing_printed_for_a_send_contains_the_text_or_the_contact() {
+    let mut h = online_with(server_with(&[0], &[]));
+    let report = h.client.send_text(PEER, "the-secret-sentence", WAIT);
+    let shown = format!("{report:?} {:?} {:?}", h.client.diagnostics(), h.client);
+    assert!(!shown.contains("the-secret-sentence"), "{shown}");
+    assert!(!shown.contains(PEER), "{shown}");
+}
