@@ -32,6 +32,10 @@ mod search;
 mod directory;
 pub use directory::{ContactName, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPDATES, MAX_NAME_LOOKUPS, ParticipantChange};
 
+#[path = "inbox_notify.rs"]
+mod notify;
+pub use notify::{AfterMessage, IncomingNotice, MAX_INCOMING};
+
 const APPLICATION_ID: i64 = 0x4d47494e;
 const VERSION: i64 = 1;
 const SEQUENCE_VERSION: i64 = 2;

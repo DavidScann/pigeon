@@ -1,0 +1,250 @@
+//! Incoming messages after a cursor, for message notifications.
+//!
+//! One read-only query answers "what arrived from someone else since this
+//! `(timestamp_ms, id)` position": the newest few rows, returned oldest first,
+//! each with its conversation title and sender name resolved the way the inbox
+//! reader resolves them. Message text and names are personal data: nothing here
+//! logs or formats them outside the returned values.
+
+use super::{
+    InboxReader, InboxStore, StorageError, directory, error, read_progress, read_thread,
+    threads_schema, valid_id,
+};
+use rusqlite::{Transaction, params};
+
+/// Most rows one call returns, whatever the caller asks for.
+pub const MAX_INCOMING: usize = 50;
+
+/// A stored message from another person, with the names a notification shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncomingNotice {
+    pub id: String,
+    pub thread_id: String,
+    pub sender_id: String,
+    pub body: String,
+    pub timestamp_ms: u64,
+    /// The thread's saved name, else the names of its other participants (up to
+    /// three), else None. A caller falls back to the sender or a generic title.
+    pub title: Option<String>,
+    /// The sender's known contact name.
+    pub sender_name: Option<String>,
+    pub encrypted: bool,
+}
+
+/// A position in message order: the timestamp, then the opaque ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AfterMessage<'a> {
+    pub timestamp_ms: u64,
+    pub id: &'a str,
+}
+
+impl InboxReader {
+    /// Messages strictly after `after` whose sender is not `exclude_sender`,
+    /// at most `limit` of them (1..=[`MAX_INCOMING`]). When more match, the
+    /// newest `limit` are kept. The result is oldest first, so the last row is
+    /// the next cursor.
+    pub fn incoming_after(
+        &mut self,
+        path: &std::path::Path,
+        account: &str,
+        after: AfterMessage<'_>,
+        exclude_sender: &str,
+        limit: usize,
+    ) -> Result<Vec<IncomingNotice>, StorageError> {
+        valid_id(exclude_sender)?;
+        if !after.id.is_empty() { valid_id(after.id)?; }
+        self.read_checked(path, account, |tx| {
+            InboxStore::incoming_in_transaction(tx, account, after, exclude_sender, limit)
+        })
+    }
+}
+
+impl InboxStore {
+    pub(crate) fn incoming_in_transaction(
+        tx: &Transaction<'_>,
+        account: &str,
+        after: AfterMessage<'_>,
+        exclude_sender: &str,
+        limit: usize,
+    ) -> Result<Vec<IncomingNotice>, StorageError> {
+        if !(1..=MAX_INCOMING).contains(&limit) { return Err(error("input_invalid", "Invalid incoming message limit")); }
+        let timestamp = i64::try_from(after.timestamp_ms).map_err(|_| error("input_invalid", "Invalid incoming message cursor"))?;
+        read_progress(tx, account)?;
+        let mut rows: Vec<IncomingNotice> = {
+            let mut statement = tx.prepare(
+                "SELECT id,thread_id,sender_id,body,timestamp_ms FROM inbox_messages
+                 WHERE (timestamp_ms,id)>(?1,?2) AND sender_id<>?3
+                 ORDER BY timestamp_ms DESC,id DESC LIMIT ?4")?;
+            let found = statement.query_map(params![timestamp, after.id, exclude_sender, limit as i64], |r| {
+                Ok(IncomingNotice {
+                    id: r.get(0)?, thread_id: r.get(1)?, sender_id: r.get(2)?, body: r.get(3)?,
+                    timestamp_ms: u64::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
+                    title: None, sender_name: None, encrypted: false,
+                })
+            })?;
+            found.collect::<Result<_, _>>()?
+        };
+        rows.reverse();
+        if rows.is_empty() { return Ok(rows); }
+        let has_threads = threads_schema(tx)?.is_some();
+        let has_directory = directory::available(tx)?;
+        let mut senders: Vec<String> = Vec::new();
+        for row in &rows { if !senders.contains(&row.sender_id) { senders.push(row.sender_id.clone()); } }
+        let names = Self::contact_names_in_transaction(tx, account, &senders)?;
+        // Titles are resolved once per thread; a stored name is never rewritten.
+        let mut titles: Vec<(String, Option<String>, bool)> = Vec::new();
+        for row in &mut rows {
+            let slot = match titles.iter().position(|(thread, _, _)| *thread == row.thread_id) {
+                Some(slot) => slot,
+                None => {
+                    let thread = row.thread_id.clone();
+                    let meta = if has_threads { read_thread(tx, &thread)? } else { None };
+                    let encrypted = meta.as_ref().is_some_and(|m| m.encrypted);
+                    let saved = meta.and_then(|m| m.name).filter(|name| !name.trim().is_empty());
+                    let title = match saved {
+                        Some(name) => Some(name),
+                        None if has_directory => Self::derived_thread_name(tx, account, &thread)?,
+                        None => None,
+                    };
+                    titles.push((thread, title, encrypted));
+                    titles.len() - 1
+                }
+            };
+            row.title = titles[slot].1.clone();
+            row.encrypted = titles[slot].2;
+            row.sender_name = names.get(&row.sender_id).cloned();
+        }
+        Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sqlite::inbox::{
+        ContactName, InboxBatch, InboxMessage, InboxStore, ParticipantChange, ThreadMeta,
+    };
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    fn inbox() -> (std::path::PathBuf, InboxStore) {
+        let dir = std::env::temp_dir().join(format!(
+            "messenger-inbox-notify-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let store = InboxStore::open(&path, "100").unwrap();
+        (path, store)
+    }
+
+    fn message(id: &str, thread: &str, sender: &str, body: &str, at: u64) -> InboxMessage {
+        InboxMessage { id: id.into(), thread_id: thread.into(), sender_id: sender.into(), body: body.into(), timestamp_ms: at }
+    }
+
+    fn save(store: &mut InboxStore, messages: Vec<InboxMessage>) {
+        let expected = store.checkpoint().unwrap();
+        let next = format!("c{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        store.apply_batch(&InboxBatch { account: "100".into(), expected_checkpoint: expected, next_checkpoint: next, messages }).unwrap();
+    }
+
+    fn after(timestamp_ms: u64, id: &str) -> AfterMessage<'_> { AfterMessage { timestamp_ms, id } }
+
+    fn ids(rows: &[IncomingNotice]) -> Vec<&str> { rows.iter().map(|r| r.id.as_str()).collect() }
+
+    #[test]
+    fn cursor_is_exclusive_and_orders_by_timestamp_then_id() {
+        let (path, mut store) = inbox();
+        save(&mut store, vec![
+            message("b", "t1", "200", "two", 20), message("a", "t1", "200", "two-first", 20),
+            message("c", "t1", "200", "three", 30), message("z", "t1", "200", "one", 10),
+        ]);
+        let mut reader = InboxReader::default();
+        let all = reader.incoming_after(&path, "100", after(0, ""), "100", 10).unwrap();
+        assert_eq!(ids(&all), ["z", "a", "b", "c"]);
+        // A tie on the timestamp is broken by ID, so the same row is never returned twice.
+        let rest = reader.incoming_after(&path, "100", after(20, "a"), "100", 10).unwrap();
+        assert_eq!(ids(&rest), ["b", "c"]);
+        let none = reader.incoming_after(&path, "100", after(30, "c"), "100", 10).unwrap();
+        assert!(none.is_empty());
+        // An empty ID starts at a timestamp, so rows stamped exactly then are included.
+        let at = reader.incoming_after(&path, "100", after(20, ""), "100", 10).unwrap();
+        assert_eq!(ids(&at), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn own_messages_are_excluded_and_never_count_toward_the_limit() {
+        let (path, mut store) = inbox();
+        save(&mut store, vec![
+            message("m1", "t1", "200", "hi", 1), message("m2", "t1", "100", "mine", 2),
+            message("m3", "t1", "100", "mine too", 3), message("m4", "t1", "200", "again", 4),
+        ]);
+        let mut reader = InboxReader::default();
+        let rows = reader.incoming_after(&path, "100", after(0, ""), "100", 2).unwrap();
+        assert_eq!(ids(&rows), ["m1", "m4"]);
+        assert!(rows.iter().all(|r| r.sender_id != "100"));
+    }
+
+    #[test]
+    fn limit_keeps_the_newest_rows_oldest_first() {
+        let (path, mut store) = inbox();
+        save(&mut store, (1..=30).map(|i| message(&format!("m{i:02}"), "t1", "200", "x", i)).collect());
+        let mut reader = InboxReader::default();
+        let rows = reader.incoming_after(&path, "100", after(0, ""), "100", 5).unwrap();
+        assert_eq!(ids(&rows), ["m26", "m27", "m28", "m29", "m30"]);
+        assert!(reader.incoming_after(&path, "100", after(0, ""), "100", 0).is_err());
+        assert!(reader.incoming_after(&path, "100", after(0, ""), "100", MAX_INCOMING + 1).is_err());
+    }
+
+    #[test]
+    fn titles_and_sender_names_resolve_like_the_reader() {
+        let (path, mut store) = inbox();
+        let thread = |id: &str, name: Option<&str>, encrypted: bool| ThreadMeta {
+            thread_id: id.into(), name: name.map(Into::into), kind: 1, encrypted,
+            last_activity_ms: 5, unread_count: None, has_messages: false,
+        };
+        store.upsert_threads("100", &[
+            thread("named", Some("Book club"), false), thread("blank", Some("  "), true), thread("plain", None, false),
+        ]).unwrap();
+        store.upsert_contacts("100", &[
+            ContactName { contact_id: "200".into(), name: Some("Ada".into()) },
+            ContactName { contact_id: "300".into(), name: Some("Bo".into()) },
+            ContactName { contact_id: "400".into(), name: Some("Cy".into()) },
+            ContactName { contact_id: "500".into(), name: Some("Di".into()) },
+            ContactName { contact_id: "100".into(), name: Some("Me".into()) },
+        ]).unwrap();
+        let mut participants = Vec::new();
+        for (thread, people) in [("blank", vec!["100", "200"]), ("plain", vec!["100", "200", "300", "400", "500"])] {
+            for person in people {
+                participants.push(ParticipantChange::Add { thread_id: thread.into(), contact_id: person.into() });
+            }
+        }
+        store.apply_participants("100", &participants).unwrap();
+        save(&mut store, vec![
+            message("a", "named", "200", "one", 1), message("b", "blank", "300", "two", 2),
+            message("c", "plain", "400", "three", 3),
+            // A thread with no row and no participants, and a sender with no name.
+            message("d", "orphan", "999", "four", 4),
+            // A one-to-one chat keyed by the contact's own ID names it after them.
+            message("e", "500", "500", "five", 5),
+        ]);
+        let mut reader = InboxReader::default();
+        let rows = reader.incoming_after(&path, "100", after(0, ""), "100", 10).unwrap();
+        let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
+        assert_eq!((row("a").title.as_deref(), row("a").sender_name.as_deref(), row("a").encrypted), (Some("Book club"), Some("Ada"), false));
+        // A blank saved name falls back to the other participants, never the account itself.
+        assert_eq!((row("b").title.as_deref(), row("b").sender_name.as_deref(), row("b").encrypted), (Some("Ada"), Some("Bo"), true));
+        assert_eq!(row("c").title.as_deref(), Some("Ada, Bo, Cy"));
+        assert_eq!((row("d").title.as_deref(), row("d").sender_name.as_deref()), (None, None));
+        assert_eq!((row("e").title.as_deref(), row("e").sender_name.as_deref()), (Some("Di"), Some("Di")));
+    }
+
+    #[test]
+    fn a_wrong_account_or_bad_input_is_refused() {
+        let (path, mut store) = inbox();
+        save(&mut store, vec![message("a", "t1", "200", "hi", 1)]);
+        let mut reader = InboxReader::default();
+        assert_eq!(reader.incoming_after(&path, "101", after(0, ""), "101", 5).unwrap_err().code(), "owner_mismatch");
+        assert!(reader.incoming_after(&path, "100", after(0, ""), "", 5).is_err());
+        assert!(reader.incoming_after(&path, "100", after(u64::MAX, ""), "100", 5).is_err());
+    }
+}
