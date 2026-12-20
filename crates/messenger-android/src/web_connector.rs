@@ -413,12 +413,23 @@ pub(crate) fn stop(handle: u64) {
     if let Some(shared) = sessions().remove(&handle) { shared.stop.store(true, Ordering::Release); }
 }
 
-/// Whether `thread_id` is an encrypted chat of the account and exactly one other person.
+/// Which send path a thread can use: nothing (read-only), a plain LightSpeed text, or the encrypted client.
+pub(crate) const SEND_READ_ONLY: i32 = 0;
+pub(crate) const SEND_PLAIN: i32 = 1;
+pub(crate) const SEND_E2EE_ONE_TO_ONE: i32 = 2;
+
+/// Classifies a saved thread. Plain threads (one-to-one or group) qualify when their id is a
+/// LightSpeed thread key; encrypted one-to-one threads use the encrypted client. Encrypted groups,
+/// unknown threads and anything unreadable are read-only.
 #[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
-pub(crate) fn is_encrypted_one_to_one(inbox: &std::path::Path, account: &str, thread_id: &str) -> bool {
+pub(crate) fn send_kind(inbox: &std::path::Path, account: &str, thread_id: &str) -> i32 {
     use messenger_core::sqlite::inbox::ThreadPeer;
-    InboxStore::open_existing(inbox, account).ok()
-        .is_some_and(|store| matches!(store.encrypted_peer(account, thread_id), Ok(ThreadPeer::Peer(_))))
+    let Some(store) = InboxStore::open_existing(inbox, account).ok() else { return SEND_READ_ONLY };
+    match store.encrypted_peer(account, thread_id) {
+        Ok(ThreadPeer::Peer(_)) => SEND_E2EE_ONE_TO_ONE,
+        Ok(ThreadPeer::NotEncrypted) if thread_id.parse::<i64>().is_ok_and(|key| key > 0) => SEND_PLAIN,
+        _ => SEND_READ_ONLY,
+    }
 }
 
 #[cfg(any(target_os = "android", feature = "host-jni"))]
@@ -489,18 +500,19 @@ mod jni_boundary {
         let _ = catch_unwind(|| if let Some(shared) = super::session(handle as u64) { shared.set_sending_allowed(allowed != JNI_FALSE) });
     }
 
-    /// True when the thread is an encrypted chat with exactly the account and one other person, which
-    /// is the only kind a text can be sent into. Reads the saved inbox; false for anything unknown.
+    /// Which send path the thread can use: 0 read-only, 1 plain text (`sendTextNative` with the
+    /// thread's numeric key), 2 encrypted one-to-one (`sendE2eeTextNative`). Reads the saved inbox;
+    /// 0 for anything unknown, including encrypted groups.
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_isE2eeOneToOneNative(
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendKindNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, inbox: JString<'_>, account: JString<'_>, thread_id: JString<'_>,
-    ) -> jboolean {
+    ) -> jint {
         use crate::inbox_jni::{identifier, read_path};
         catch_unwind(AssertUnwindSafe(|| {
             let (Ok(path), Ok(account), Ok(thread)) = (read_path(&mut env, &inbox), identifier(&mut env, &account), identifier(&mut env, &thread_id))
-                else { return false };
-            super::is_encrypted_one_to_one(std::path::Path::new(&path), &account, &thread)
-        })).unwrap_or(false) as jboolean
+                else { return super::SEND_READ_ONLY };
+            super::send_kind(std::path::Path::new(&path), &account, &thread)
+        })).unwrap_or(super::SEND_READ_ONLY)
     }
 
     /// Asks the encrypted client to register this device. True only for the first request made while
@@ -688,7 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_encrypted_two_party_thread_counts_as_one_to_one() {
+    fn send_kind_tells_plain_encrypted_one_to_one_and_read_only_threads_apart() {
         use messenger_core::sqlite::inbox::ParticipantChange;
         let dir = std::env::temp_dir().join(format!("messengpui-one-to-one-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -698,15 +710,20 @@ mod tests {
         let mut store = InboxStore::open(&path, account).unwrap();
         let meta = |id: &str, encrypted: bool| ThreadMeta { thread_id: id.into(), name: None, kind: 15, encrypted,
             last_activity_ms: 1, unread_count: None, has_messages: false };
-        store.upsert_threads(account, &[meta("a", true), meta("b", false), meta("c", true)]).unwrap();
+        store.upsert_threads(account, &[meta("a", true), meta("11", false), meta("c", true), meta("12", false), meta("d", true), meta("odd", false)]).unwrap();
         let add = |thread: &str, who: &str| ParticipantChange::Add { thread_id: thread.into(), contact_id: who.into() };
-        store.apply_participants(account, &[add("a", account), add("a", "100000000000002"), add("b", account), add("b", "100000000000002"),
-            add("c", account), add("c", "2"), add("c", "3")]).unwrap();
+        store.apply_participants(account, &[add("a", account), add("a", "100000000000002"), add("11", account), add("11", "100000000000002"), add("12", account), add("12", "2"), add("12", "3"),
+            add("c", account), add("c", "2"), add("c", "3"), add("d", account)]).unwrap();
         drop(store);
-        assert!(is_encrypted_one_to_one(&path, account, "a"));
-        for thread in ["b", "c", "missing"] { assert!(!is_encrypted_one_to_one(&path, account, thread), "{thread}"); }
-        assert!(!is_encrypted_one_to_one(&path, "100000000000009", "a"), "another account's view");
-        assert!(!is_encrypted_one_to_one(&dir.join("absent.sqlite"), account, "a"));
+        assert_eq!(send_kind(&path, account, "a"), SEND_E2EE_ONE_TO_ONE);
+        assert_eq!(send_kind(&path, account, "11"), SEND_PLAIN, "plain one-to-one");
+        assert_eq!(send_kind(&path, account, "12"), SEND_PLAIN, "plain group");
+        assert_eq!(send_kind(&path, account, "c"), SEND_READ_ONLY, "encrypted group");
+        assert_eq!(send_kind(&path, account, "d"), SEND_READ_ONLY, "encrypted, alone");
+        assert_eq!(send_kind(&path, account, "odd"), SEND_READ_ONLY, "plain but not a numeric key");
+        assert_eq!(send_kind(&path, account, "missing"), SEND_READ_ONLY, "unknown");
+        assert_eq!(send_kind(&path, "100000000000009", "11"), SEND_READ_ONLY, "another account's view");
+        assert_eq!(send_kind(&dir.join("absent.sqlite"), account, "11"), SEND_READ_ONLY);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
