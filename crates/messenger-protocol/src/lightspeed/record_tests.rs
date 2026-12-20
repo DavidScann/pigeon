@@ -103,6 +103,52 @@ fn delete_then_insert_thread_maps_inbox_fields() {
     assert_eq!(thread.encryption(), ThreadEncryption::NotEncrypted);
 }
 
+/// An invented opaque ARGB value; the tests care about position, not about a real palette.
+const BUBBLE: i64 = 0xFF12_34AB;
+
+fn color_of(name: &str, args: Vec<Json>) -> Option<i64> {
+    let Record::Thread(thread) = one(name, args).unwrap() else {
+        panic!("thread expected")
+    };
+    thread.outgoing_bubble_color
+}
+
+#[test]
+fn thread_outgoing_bubble_color_is_read_at_each_procedures_own_position() {
+    let mut delete = thread_row(90, Some(89));
+    delete[33] = int(BUBBLE);
+    assert_eq!(color_of("deleteThenInsertThread", delete), Some(BUBBLE));
+
+    let mut update = thread_row(112, None);
+    update[37] = int(BUBBLE);
+    assert_eq!(color_of("updateOrInsertThread", update), Some(BUBBLE));
+
+    // The other procedure's position is not read, so a neighbouring column cannot leak in.
+    let mut delete_wrong = thread_row(90, Some(89));
+    delete_wrong[37] = int(BUBBLE);
+    assert_eq!(color_of("deleteThenInsertThread", delete_wrong), None);
+    let mut update_wrong = thread_row(112, None);
+    update_wrong[33] = int(BUBBLE);
+    assert_eq!(color_of("updateOrInsertThread", update_wrong), None);
+}
+
+#[test]
+fn thread_outgoing_bubble_color_reads_absent_when_missing_null_or_not_an_integer() {
+    // Short rows still decode: the column is a tail field.
+    assert_eq!(color_of("deleteThenInsertThread", thread_row(11, None)), None);
+    assert_eq!(color_of("updateOrInsertThread", thread_row(12, None)), None);
+    // Null and a string must not fail the thread, which carries the inbox row.
+    let mut null = thread_row(90, Some(89));
+    null[33] = Json::Null;
+    assert_eq!(color_of("deleteThenInsertThread", null), None);
+    let mut text = thread_row(90, Some(89));
+    text[33] = json!("blue");
+    assert_eq!(color_of("deleteThenInsertThread", text), None);
+    let mut zero = thread_row(90, Some(89));
+    zero[33] = int(0);
+    assert_eq!(color_of("deleteThenInsertThread", zero), Some(0));
+}
+
 #[test]
 fn thread_unread_count_is_a_tail_field_and_watermarks_decide_unread() {
     let Record::Thread(thread) = one("deleteThenInsertThread", thread_row(11, None)).unwrap()

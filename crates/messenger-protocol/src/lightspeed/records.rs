@@ -12,6 +12,11 @@
 //! | --- | --- | --- |
 //! | `deleteThenInsertThread` | [`Thread`] | 0 activity, 1 read watermark, 2 snippet, 3 name, 4 picture, 7 key, 9 type, 10 folder, 89 unread count (tail) |
 //! | `updateOrInsertThread` | [`Thread`] | as above, without an unread count |
+//!
+//! `Thread::outgoing_bubble_color` is a tail field read at 33 for `deleteThenInsertThread` and at 37 for
+//! `updateOrInsertThread`. The positions and the field name come from the public mautrix/meta table
+//! definitions, a protocol reference only (this code is independent). They are not confirmed by a capture
+//! from this project, so the value is display-only and a wrong or missing one reads as absent.
 //! | `verifyThreadExists` | [`ThreadIdentity`] | 0 key, 1 type, 2 folder, 3 parent key, 5 sync group |
 //! | `updateThreadSnippet` | [`ThreadSnippet`] | 0 key, 1 snippet, 2 admin flag, 3 sender |
 //! | `deleteThread` | `ThreadDeleted` | 0 key |
@@ -228,6 +233,9 @@ pub struct Thread {
     pub last_read_watermark_ms: Option<i64>,
     pub folder: Option<String>,
     pub unread_count: Option<i64>,
+    /// The color the chat's participants chose for outgoing bubbles, as the server sends it. Absent when
+    /// the column is missing, null or not an integer.
+    pub outgoing_bubble_color: Option<i64>,
 }
 
 impl Thread {
@@ -880,6 +888,12 @@ fn thread(
             Some(index) => a.opt_i64(index)?,
             None => None,
         },
+        outgoing_bubble_color: a
+            .opt_i64(match source {
+                ThreadSource::DeleteThenInsert => 33,
+                ThreadSource::UpdateOrInsert => 37,
+            })
+            .unwrap_or(None),
     })
 }
 

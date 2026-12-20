@@ -12,7 +12,7 @@ use messenger_core::sqlite::inbox::{
 };
 use messenger_protocol::{
     connector::{Connector, ConnectorError, ConnectorEvent, ReqwestHttp, TungsteniteTransport, fetch_bootstrap},
-    lightspeed::Record,
+    lightspeed::{Record, ThreadSource},
     web_session::{WebHost, WebSessionCookies},
 };
 use std::{
@@ -154,6 +154,46 @@ impl Pictures {
     }
 }
 
+/// The chat colors participants chose, newest wins. Memory only: the SQLite schema stays as it is, and a
+/// restart waits for the next thread record. Display-only; nothing here is ever sent.
+#[derive(Default)]
+struct Themes {
+    bubbles: HashMap<i64, i32>,
+}
+
+impl Themes {
+    const LIMIT: usize = 2000;
+
+    /// Implementation choice: only an opaque ARGB value counts. Anything else (an unset column, a small
+    /// number that may be a theme ID, a transparent color) reads as "no color" instead of being guessed at.
+    /// The result is the Android `int` with alpha 0xFF, so it is never 0, which Java reads as "none".
+    fn bubble_color(raw: i64) -> Option<i32> {
+        let high = raw >> 32;
+        let opaque = (raw >> 24) & 0xFF == 0xFF;
+        (opaque && (high == 0 || high == -1)).then_some(raw as u32 as i32)
+    }
+
+    fn update(&mut self, records: &[Record]) {
+        for record in records {
+            let Record::Thread(thread) = record else { continue };
+            match thread.outgoing_bubble_color.and_then(Self::bubble_color) {
+                Some(color) if thread.thread_key > 0 => {
+                    if self.bubbles.len() < Self::LIMIT || self.bubbles.contains_key(&thread.thread_key) {
+                        self.bubbles.insert(thread.thread_key, color);
+                    }
+                }
+                // A delete-then-insert row replaces the whole thread, so an empty color clears it. An
+                // update row may be short, so an empty color there says nothing.
+                _ if thread.source == ThreadSource::DeleteThenInsert => { self.bubbles.remove(&thread.thread_key); }
+                _ => {}
+            }
+        }
+    }
+
+    /// 0 when the chat has no usable color.
+    fn bubble(&self, thread_key: i64) -> i32 { self.bubbles.get(&thread_key).copied().unwrap_or(0) }
+}
+
 struct Outgoing { request: u64, thread_key: i64, text: String }
 
 pub(crate) struct Shared {
@@ -162,6 +202,7 @@ pub(crate) struct Shared {
     pub(crate) stop: AtomicBool,
     pub(crate) e2ee: E2eeControl,
     pictures: Mutex<Pictures>,
+    themes: Mutex<Themes>,
     /// Whether texts may be queued. Set at start from the person's saved choice, and changed live when
     /// they flip it; work already queued still runs.
     allow_send: AtomicBool,
@@ -173,7 +214,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwr
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), stop: AtomicBool::new(false),
-            e2ee: E2eeControl::new(), pictures: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1) }
+            e2ee: E2eeControl::new(), pictures: Mutex::default(), themes: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1) }
     }
 
     pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }
@@ -428,6 +469,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
             match event {
                 ConnectorEvent::Records { records, .. } => {
                     lock(&shared.pictures).update(&records, &account);
+                    lock(&shared.themes).update(&records);
                     let (threads, mut messages) = map_records(&records);
                     let directory = map_directory(&records);
                     match persist_directory(&mut store, &account, &directory)
@@ -606,6 +648,18 @@ mod jni_boundary {
     }
 
     /// Returns a request ID, or 0 when the send was refused.
+    /// The color participants chose for this chat, as an opaque ARGB `int`, or 0 for none. Read only.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_themeNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>,
+    ) -> jint {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::session(handle as u64)?;
+            let key: i64 = env.get_string(&thread).ok().map(String::from)?.parse().ok()?;
+            Some(super::lock(&shared.themes).bubble(key))
+        })).ok().flatten().unwrap_or(0)
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendTextNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_key: jlong, text: JString<'_>,
@@ -702,7 +756,7 @@ mod tests {
         Record::Thread(Thread { source: ThreadSource::DeleteThenInsert, thread_key: key, thread_type: Some(ThreadType(kind)),
             name: Some(name.into()), picture_url: None, snippet: Some("synthetic snippet".into()),
             last_activity_ms: Some(1_700_000_000_000), last_read_watermark_ms: None, folder: Some("inbox".into()),
-            unread_count: Some(2) })
+            unread_count: Some(2), outgoing_bubble_color: None })
     }
 
     fn message(id: &str, thread: i64, text: Option<&str>) -> Message {
@@ -856,6 +910,53 @@ mod tests {
         assert_eq!(lock(&shared.pictures).attachments.len(),1);
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn themed(key: i64, source: ThreadSource, color: Option<i64>) -> Record {
+        let Record::Thread(mut row) = thread(key, 2, "synthetic") else { unreachable!() };
+        row.source = source;
+        row.outgoing_bubble_color = color;
+        Record::Thread(row)
+    }
+
+    #[test]
+    fn bubble_color_accepts_only_opaque_argb_and_never_returns_zero() {
+        assert_eq!(Themes::bubble_color(0xFF12_34AB), Some(0xFF12_34ABu32 as i32));
+        // The same color sign-extended from a 32-bit value.
+        assert_eq!(Themes::bubble_color(0xFF12_34ABu32 as i32 as i64), Some(0xFF12_34ABu32 as i32));
+        assert_eq!(Themes::bubble_color(0xFF00_0000), Some(0xFF00_0000u32 as i32), "opaque black is a color");
+        for refused in [0, 1, 7, 0x12_34AB, 0x0012_34AB, 0x8012_34AB, 0x01_FF12_34AB, i64::MIN, i64::MAX] {
+            assert_eq!(Themes::bubble_color(refused), None, "{refused:#x}");
+        }
+    }
+
+    #[test]
+    fn themes_keep_the_latest_color_and_clear_only_on_a_full_row() {
+        let mut themes = Themes::default();
+        let (first, second) = (0xFF11_2233, 0xFF44_5566);
+        themes.update(&[themed(42, ThreadSource::DeleteThenInsert, Some(first)), themed(43, ThreadSource::DeleteThenInsert, Some(first))]);
+        assert_eq!((themes.bubble(42), themes.bubble(43), themes.bubble(44)), (first as u32 as i32, first as u32 as i32, 0));
+        themes.update(&[themed(42, ThreadSource::UpdateOrInsert, Some(second))]);
+        assert_eq!(themes.bubble(42), second as u32 as i32);
+        // An update row without a color says nothing; a replacement row without one clears it.
+        themes.update(&[themed(42, ThreadSource::UpdateOrInsert, None)]);
+        assert_eq!(themes.bubble(42), second as u32 as i32);
+        themes.update(&[themed(42, ThreadSource::DeleteThenInsert, None), themed(43, ThreadSource::DeleteThenInsert, Some(5))]);
+        assert_eq!((themes.bubble(42), themes.bubble(43)), (0, 0));
+        // Not a thread, or no positive key.
+        themes.update(&[Record::Message(message("m", 42, None)), themed(-1, ThreadSource::DeleteThenInsert, Some(first))]);
+        assert_eq!(themes.bubble(-1), 0);
+    }
+
+    #[test]
+    fn themes_are_bounded() {
+        let mut themes = Themes::default();
+        let color = Some(0xFF11_2233);
+        for key in 1..=(Themes::LIMIT as i64 + 5) { themes.update(&[themed(key, ThreadSource::DeleteThenInsert, color)]); }
+        assert_eq!(themes.bubbles.len(), Themes::LIMIT);
+        assert_eq!(themes.bubble(Themes::LIMIT as i64 + 1), 0);
+        themes.update(&[themed(1, ThreadSource::DeleteThenInsert, Some(0xFF44_5566))]);
+        assert_eq!(themes.bubble(1), 0xFF44_5566u32 as i32);
     }
 
     #[test]
