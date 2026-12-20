@@ -180,11 +180,11 @@ final class NativeInbox {
         final Activity activity;
         /** Server-provided conversation name, set only on thread rows from web-session metadata. */
         final String title;
-        /** True for an end-to-end encrypted thread row. Its content is never stored or shown. */
+        /** True for an end-to-end encrypted thread row. Previews come from locally saved messages. */
         final boolean encrypted;
         /** Server unread count for a thread row, or -1 when unknown. */
         final int unread;
-        /** The sender's saved contact name for a web-session history row, or null when unknown. */
+        /** The sender's saved contact name for a history row or thread preview, or null when unknown. */
         final String senderName;
         /** True for a thread row whose messages are saved here. An encrypted thread with saved messages is readable. */
         final boolean hasMessages;
@@ -342,7 +342,7 @@ final class NativeInbox {
 
     /**
      * Read conversation metadata (name, encryption, activity) saved by the web session, newest
-     * activity first. Each row is a {@link Message} with an empty body and thread-level fields set.
+     * activity first. Each row is a {@link Message} with the thread ID as its ID and a bounded local preview.
      */
     static Future<Page> readThreadMetas(String path, String account, String cursor, int limit) {
         if (!validCommon(path, account, cursor, limit)) {

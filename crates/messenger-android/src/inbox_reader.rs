@@ -13,7 +13,7 @@ mod android {
     };
     use messenger_core::sqlite::inbox::{
         ComposePreview, InboxMessage, LocalActivity, MAX_DETAIL_LOOKUPS, MessageDetail, PageRequest,
-        ThreadMeta,
+        ThreadSummary,
     };
     use std::{
         collections::HashMap,
@@ -176,20 +176,26 @@ mod android {
         Ok(page.into_raw())
     }
 
-    /// Thread rows reuse the message class: the thread ID is the row ID and owner, the body is
-    /// empty and the name, encryption and unread count ride in dedicated fields. Nothing here
-    /// is message content, and an encrypted row never carries any.
+    /// Keep the thread ID as row identity across edits and new messages. The body
+    /// carries only a bounded excerpt from the same account's local inbox.
     fn build_thread_page(
         env: &mut JNIEnv<'_>,
-        threads: &[ThreadMeta],
+        threads: &[ThreadSummary],
         next_cursor: Option<&str>,
         error: jint,
     ) -> jni::errors::Result<jobject> {
         let message_class = env.find_class("org/messengpui/nativeapp/NativeInbox$Message")?;
         let array = env.new_object_array(threads.len() as i32, &message_class, JObject::null())?;
-        for (index, thread) in threads.iter().enumerate() {
+        for (index, summary) in threads.iter().enumerate() {
+            let thread = &summary.thread;
+            let latest = summary.latest.as_ref();
             let id: JObject = env.new_string(&thread.thread_id)?.into();
-            let empty: JObject = env.new_string("")?.into();
+            let body: JObject = env.new_string(latest.map_or("", |p| p.excerpt.as_str()))?.into();
+            let sender: JObject = env.new_string(latest.map_or("", |p| p.sender_id.as_str()))?.into();
+            let sender_name: JObject = match latest.and_then(|p| p.sender_name.as_deref()) {
+                Some(name) => env.new_string(name)?.into(),
+                None => JObject::null(),
+            };
             let name: JObject = match &thread.name {
                 Some(name) => env.new_string(name)?.into(),
                 None => JObject::null(),
@@ -197,26 +203,32 @@ mod android {
             let unread = thread.unread_count.map_or(-1, |n| n.min(i32::MAX as u32) as jint);
             let item = env.new_object(
                 &message_class,
-                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;Ljava/lang/String;ZILjava/lang/String;Z)V",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;Ljava/lang/String;ZILjava/lang/String;ZIZZLjava/lang/String;)V",
                 &[
                     JValue::Object(&id),
                     JValue::Object(&id),
-                    JValue::Object(&id),
-                    JValue::Object(&empty),
+                    JValue::Object(&sender),
+                    JValue::Object(&body),
                     JValue::Long(thread.last_activity_ms as jlong),
                     JValue::Object(&JObject::null()),
                     JValue::Object(&JObject::null()),
                     JValue::Object(&name),
                     JValue::Bool(thread.encrypted.into()),
                     JValue::Int(unread),
-                    JValue::Object(&JObject::null()),
+                    JValue::Object(&sender_name),
                     JValue::Bool(thread.has_messages.into()),
+                    JValue::Int(latest.map_or(0, |p| p.kind.code() as jint)),
+                    JValue::Bool(latest.is_some_and(|p| p.edited).into()),
+                    JValue::Bool(latest.is_some_and(|p| p.unsent).into()),
+                    JValue::Object(&JObject::null()),
                 ],
             )?;
             env.set_object_array_element(&array, index as i32, &item)?;
             env.delete_local_ref(item)?;
             env.delete_local_ref(id)?;
-            env.delete_local_ref(empty)?;
+            env.delete_local_ref(body)?;
+            env.delete_local_ref(sender)?;
+            env.delete_local_ref(sender_name)?;
             env.delete_local_ref(name)?;
         }
         let array_object: JObject = array.into();
@@ -253,7 +265,7 @@ mod android {
             let cursor = read_cursor(&mut env, &cursor)?;
             READER
                 .with_borrow_mut(|reader| {
-                    reader.thread_metas_page(
+                    reader.thread_summaries_page(
                         Path::new(&path),
                         &account,
                         cursor.as_deref(),
@@ -264,7 +276,7 @@ mod android {
         }));
         let built = match result {
             Ok(Ok(page)) => {
-                build_thread_page(&mut env, &page.threads, page.next_cursor.as_deref(), 0)
+                build_thread_page(&mut env, &page.rows, page.next_cursor.as_deref(), 0)
             }
             Ok(Err(error)) => build_thread_page(&mut env, &[], None, error),
             Err(_) => build_thread_page(&mut env, &[], None, READ_FAILED),

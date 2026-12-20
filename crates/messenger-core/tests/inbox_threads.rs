@@ -490,3 +490,93 @@ fn reader_reports_which_threads_have_saved_messages() {
     flagged.has_messages = true;
     assert_eq!(store.upsert_threads("account-a", &[flagged]).unwrap(), 0);
 }
+
+#[test]
+fn summaries_follow_the_latest_saved_message_without_moving_the_page_boundary() {
+    use messenger_core::sqlite::inbox::{ContactName, InboxBatch, InboxMessage, InboxReader, MessageKind};
+    let db = Database::new();
+    let mut store = db.open();
+    let account = "account-a";
+    store.upsert_threads(account, &[meta("chat", Some("Team"), 200), meta("empty", None, 150)]).unwrap();
+    store.upsert_contacts(account, &[ContactName { contact_id: "peer".into(), name: Some("Ada".into()) }]).unwrap();
+    let message = |id: &str, thread: &str, body: &str| InboxMessage {
+        id: id.into(), thread_id: thread.into(), sender_id: "peer".into(), body: body.into(), timestamp_ms: 100,
+    };
+    store.apply_batch(&InboxBatch {
+        account: account.into(), expected_checkpoint: None, next_checkpoint: "c1".into(),
+        messages: vec![message("b", "chat", "newest"), message("a", "chat", "older")],
+    }).unwrap();
+    store.insert_attachment(account, &message("c", "orphan", "caption"), MessageKind::Image).unwrap();
+    let mut reader = InboxReader::default();
+    let path = db.path();
+    assert!(reader.thread_summaries_page(&path, "account-b", None, 2).is_err());
+    let page = reader.thread_summaries_page(&path, account, None, 2).unwrap();
+    assert_eq!(page.rows[0].thread.thread_id, "chat");
+    assert_eq!(page.rows[0].thread.last_activity_ms, 200);
+    let latest = page.rows[0].latest.as_ref().unwrap();
+    assert_eq!(latest.excerpt, "newest");
+    assert_eq!(latest.sender_name.as_deref(), Some("Ada"));
+    assert!(page.rows[1].latest.is_none());
+    let rest = reader.thread_summaries_page(&path, account, page.next_cursor.as_deref(), 2).unwrap();
+    assert_eq!(rest.rows.len(), 1);
+    let photo = rest.rows[0].latest.as_ref().unwrap();
+    assert_eq!((photo.kind, photo.excerpt.as_str()), (MessageKind::Image, "caption"));
+    store.apply_edit(account, "b", "peer", &"🪁".repeat(161), 300).unwrap();
+    let edited = reader.thread_summaries_page(&path, account, None, 1).unwrap();
+    let latest = edited.rows[0].latest.as_ref().unwrap();
+    assert!(latest.edited);
+    assert_eq!(latest.excerpt, "🪁".repeat(160) + "…");
+    store.apply_unsend(account, "b", "peer").unwrap();
+    let removed = reader.thread_summaries_page(&path, account, None, 1).unwrap();
+    let latest = removed.rows[0].latest.as_ref().unwrap();
+    assert!(latest.unsent && latest.excerpt.is_empty());
+
+    let old = Database::new();
+    old.old();
+    let legacy = reader.thread_summaries_page(&old.path(), account, None, 1).unwrap();
+    assert_eq!(legacy.rows[0].latest.as_ref().unwrap().excerpt, "hello");
+}
+
+/// Run in release mode with --ignored --nocapture. Use one process per mode
+/// so peak resident memory includes the same setup and only one reader.
+#[test]
+#[ignore = "manual synthetic inbox timing"]
+fn measure_chat_list() {
+    use messenger_core::sqlite::inbox::InboxReader;
+    use std::time::Instant;
+
+    let summaries = std::env::var_os("CHAT_PREVIEWS").is_some();
+    let db = Database::new();
+    drop(db.open());
+    let path = db.path();
+    Connection::open(&path).unwrap().execute_batch(
+        "BEGIN;
+         WITH RECURSIVE t(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM t WHERE n<1000)
+         INSERT INTO inbox_threads SELECT n,'Chat '||n,15,1,n,0,NULL FROM t;
+         INSERT INTO inbox_contacts SELECT thread_id,'Name '||thread_id FROM inbox_threads;
+         WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<50)
+         INSERT INTO inbox_messages SELECT thread_id||'-'||n,thread_id,thread_id,
+           printf('%0256d',n),n*1000+last_activity_ms FROM inbox_threads CROSS JOIN seq;
+         COMMIT;"
+    ).unwrap();
+    let mut reader = InboxReader::default();
+    let mut samples = Vec::new();
+    for i in 0..105 {
+        let start = Instant::now();
+        if summaries {
+            let page = reader.thread_summaries_page(&path, "account-a", None, 50).unwrap();
+            assert_eq!(page.rows.len(), 50);
+            assert_eq!(page.rows[0].latest.as_ref().unwrap().sender_name.as_deref(), Some("Name 1000"));
+        } else {
+            let page = reader.thread_metas_page(&path, "account-a", None, 50).unwrap();
+            assert_eq!(page.threads.len(), 50);
+            assert_eq!(page.threads[0].thread_id, "1000");
+        }
+        if i >= 5 { samples.push(start.elapsed()); }
+    }
+    samples.sort_unstable();
+    println!("previews={summaries} median={:?} p95={:?}", samples[49], samples[94]);
+    if let Ok(status) = fs::read_to_string("/proc/self/status") {
+        for line in status.lines().filter(|line| line.starts_with("VmHWM:")) { println!("{line}"); }
+    }
+}

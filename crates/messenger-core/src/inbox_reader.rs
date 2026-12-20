@@ -3,10 +3,10 @@
 //! metadata checks, any required integrity scan, and the actual rows.
 
 use super::{
-    InboxPage, InboxStore, PageRequest, StorageError, ThreadMetaPage, error, recovery_required,
+    InboxPage, InboxStore, MessageKind, PageRequest, StorageError, ThreadMeta, ThreadMetaPage, error, recovery_required,
     resolve_existing_path, rollback_pending, valid_id,
 };
-use rusqlite::{Connection, OpenFlags, ffi};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, ffi};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::{
@@ -15,6 +15,26 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+
+/// The last locally saved message. Keep names and text out of diagnostics.
+pub struct ThreadPreview {
+    pub sender_id: String,
+    pub sender_name: Option<String>,
+    pub excerpt: String,
+    pub kind: MessageKind,
+    pub edited: bool,
+    pub unsent: bool,
+}
+
+pub struct ThreadSummary {
+    pub thread: ThreadMeta,
+    pub latest: Option<ThreadPreview>,
+}
+
+pub struct ThreadSummaryPage {
+    pub rows: Vec<ThreadSummary>,
+    pub next_cursor: Option<String>,
+}
 
 /// Worker-local reader for app-private files. Drop it to release its one
 /// optional change watch. No connection, transaction, rows or cursors survive
@@ -259,6 +279,61 @@ impl InboxReader {
     ) -> Result<ThreadMetaPage, StorageError> {
         self.read_checked(path, account, |tx| {
             InboxStore::thread_metas_in_transaction(tx, account, cursor, limit, true)
+        })
+    }
+
+    /// One snapshot for ordering, titles and previews. Look up only the returned page's
+    /// heads using inbox_thread_messages, with the same tie break as history.
+    pub fn thread_summaries_page(
+        &mut self,
+        path: &Path,
+        account: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<ThreadSummaryPage, StorageError> {
+        self.read_checked(path, account, |tx| {
+            let page = InboxStore::thread_metas_in_transaction(tx, account, cursor, limit, true)?;
+            let (fields, join) = if super::state::available(tx)? {
+                ("coalesce(s.kind,0),s.edited_at_ms IS NOT NULL,coalesce(s.unsent,0)",
+                 "LEFT JOIN inbox_message_state s ON s.message_id=m.id")
+            } else {
+                ("0,0,0", "")
+            };
+            let (name, contacts) = if super::directory::available(tx)? {
+                ("c.name", "LEFT JOIN inbox_contacts c ON c.contact_id=m.sender_id")
+            } else {
+                ("NULL", "")
+            };
+            let mut head = tx.prepare(&format!(
+                "SELECT m.sender_id,substr(m.body,1,161),{fields},{name} FROM inbox_messages m {join} {contacts}
+                 WHERE m.thread_id=?1 ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT 1"
+            ))?;
+            let mut rows = Vec::with_capacity(page.threads.len());
+            for thread in page.threads {
+                let latest = if thread.has_messages {
+                    head.query_row([&thread.thread_id], |row| {
+                        let unsent = row.get(4)?;
+                        let mut excerpt: String = if unsent { String::new() } else { row.get(1)? };
+                        if let Some((end, _)) = excerpt.char_indices().nth(160) {
+                            excerpt.truncate(end);
+                            excerpt.push('…');
+                        }
+                        Ok(ThreadPreview {
+                            sender_id: row.get(0)?,
+                            sender_name: row.get::<_, Option<String>>(5)?
+                                .filter(|s| !s.is_empty() && s.len() <= super::MAX_NAME_BYTES),
+                            excerpt,
+                            kind: MessageKind::from_code(row.get(2)?).unwrap_or_default(),
+                            edited: row.get(3)?,
+                            unsent,
+                        })
+                    }).optional()?
+                } else {
+                    None
+                };
+                rows.push(ThreadSummary { thread, latest });
+            }
+            Ok(ThreadSummaryPage { rows, next_cursor: page.next_cursor })
         })
     }
 

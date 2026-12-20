@@ -23,7 +23,7 @@ pub use compose::{ComposeAction, ComposePreview, ComposeSnapshot, PendingText, R
 
 #[path = "inbox_reader.rs"]
 mod reader;
-pub use reader::InboxReader;
+pub use reader::{InboxReader, ThreadPreview, ThreadSummary, ThreadSummaryPage};
 
 #[path = "inbox_search.rs"]
 mod search;
@@ -415,12 +415,19 @@ impl InboxStore {
                 (true, false) => "SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count,0 FROM inbox_threads
                  WHERE ?1 IS NULL OR (last_activity_ms,thread_id)<(?1,?2)
                  ORDER BY last_activity_ms DESC,thread_id DESC LIMIT ?3",
-                (true, true) => "WITH heads AS (
+                // Walk the (thread_id, timestamp_ms, id) index once per distinct conversation.
+                // Checking membership for every message makes the list slow on long histories.
+                (true, true) => "WITH RECURSIVE message_keys(id) AS (
+                   SELECT min(thread_id) FROM inbox_messages
+                   UNION ALL
+                   SELECT (SELECT min(thread_id) FROM inbox_messages WHERE thread_id>message_keys.id)
+                     FROM message_keys WHERE id IS NOT NULL
+                 ), heads AS (
                    SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count,
                           EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=inbox_threads.thread_id) AS has_messages FROM inbox_threads
                    UNION ALL
-                   SELECT DISTINCT thread_id,NULL,0,0,0,NULL,1 FROM inbox_messages
-                    WHERE thread_id NOT IN (SELECT thread_id FROM inbox_threads)
+                   SELECT id,NULL,0,0,0,NULL,1 FROM message_keys
+                    WHERE id IS NOT NULL AND id NOT IN (SELECT thread_id FROM inbox_threads)
                  ), merged AS (
                    SELECT thread_id,name,kind,encrypted,unread_count,has_messages,
                           max(last_activity_ms,coalesce((SELECT max(timestamp_ms) FROM inbox_messages m WHERE m.thread_id=heads.thread_id),0)) AS activity

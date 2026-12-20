@@ -14,6 +14,19 @@ public final class NativeInboxStateTest {
         String database = new java.io.File(args[0]).getPath();
         String account = "7", thread = "state-thread";
 
+        NativeInbox.Page chats = await(NativeInbox.readThreadMetas(database, account, null, 1));
+        check(chats.isSuccess() && chats.messages.size() == 1 && chats.nextCursor != null, "chat list pages");
+        NativeInbox.Message top = chats.messages.get(0);
+        check(thread.equals(top.id) && thread.equals(top.threadId) && top.encrypted && top.hasMessages
+                && top.unread == 2 && "Team".equals(top.title) && top.timestampMs == 5000, "stable thread and metadata");
+        check("8".equals(top.senderId) && "Ada".equals(top.senderName) && "synthetic plain".equals(top.body),
+                "most recent author and text");
+        NativeInbox.Page more = await(NativeInbox.readThreadMetas(database, account, chats.nextCursor, 1));
+        check(more.messages.size() == 1 && more.nextCursor == null && "other".equals(more.messages.get(0).threadId)
+                && "7".equals(more.messages.get(0).senderId) && "📷 Photo\nsynthetic lake".equals(more.messages.get(0).display()),
+                "attachment preview and author survive JNI");
+        check(!await(NativeInbox.readThreadMetas(database, "99", null, 1)).isSuccess(), "no cross-account preview");
+
         NativeInbox.Page history = await(NativeInbox.readHistory(database, account, thread, null, 20));
         check(history.isSuccess() && history.messages.size() == 5, "history reads");
         // Newest first: m5, m4, m3, m2, m1.
