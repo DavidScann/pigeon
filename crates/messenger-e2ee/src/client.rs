@@ -139,6 +139,8 @@ pub struct Client<T: Transport> {
     pub(crate) device_cache: BTreeMap<String, Vec<u16>>,
     /// Ten-bit counter in the next message id.
     pub(crate) otid_counter: u32,
+    /// Content-free outline of why the last send stopped at the key fetch; empty otherwise.
+    pub(crate) last_send_detail: Vec<String>,
 }
 
 /// A device-removal request in flight.
@@ -265,6 +267,7 @@ impl<T: Transport> Client<T> {
             reply_wait: None,
             device_cache: BTreeMap::new(),
             otid_counter: OsRng.next_u32() & 0x3ff,
+            last_send_detail: Vec::new(),
         };
         client.settle();
         client

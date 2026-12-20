@@ -319,6 +319,78 @@ pub fn parse_keys_reply(node: &Node) -> Vec<(Jid, Result<PreKeyBundle, BundleErr
         .collect()
 }
 
+/// A content-free outline of a prekey answer, for diagnosing a send that stopped at the key
+/// fetch: element names, `type`/`code` attribute values, byte lengths, and device numbers by
+/// role (`peer`, `own`, `other`). No key bytes and no account ids.
+pub fn keys_reply_outline(reply: &Node, asked: &[Jid], own_user: &str) -> Vec<String> {
+    let role = |jid: &Jid| {
+        let who = if jid.user == own_user {
+            "own"
+        } else if asked.iter().any(|a| a.user == jid.user) {
+            "peer"
+        } else {
+            "other"
+        };
+        format!("{who}:{}@{}", jid.device, jid.server)
+    };
+    let roles = |jids: &mut dyn Iterator<Item = String>| jids.collect::<Vec<_>>().join(",");
+    let iq_type = reply.attr_string("type").unwrap_or_default();
+    let error = reply
+        .child("error")
+        .map(|e| format!(" error {}", e.attr_string("code").unwrap_or_default()))
+        .unwrap_or_default();
+    let mut users = Vec::new();
+    collect(reply, "user", &mut users);
+    let mut lines = vec![
+        format!("keys: iq {iq_type}{error}; asked {}", roles(&mut asked.iter().map(role))),
+        format!(
+            "keys: answered {}",
+            roles(&mut users.iter().map(|u| u.attr_jid("jid").map_or_else(|| "no-jid".to_owned(), |j| role(&j))))
+        ),
+    ];
+    let mut outlines: Vec<(String, usize)> = Vec::new();
+    for user in &users {
+        let shape = outline(user, 0);
+        match outlines.iter_mut().find(|(seen, _)| *seen == shape) {
+            Some(entry) => entry.1 += 1,
+            None => outlines.push((shape, 1)),
+        }
+    }
+    lines.extend(outlines.into_iter().map(|(shape, n)| format!("keys: {n}x {shape}")));
+    if users.is_empty() {
+        lines.push(format!("keys: {}", outline(reply, 0)));
+    }
+    lines
+}
+
+fn outline(node: &Node, depth: usize) -> String {
+    let mut out = node.tag.clone();
+    let attrs: Vec<String> = node
+        .attrs
+        .iter()
+        .map(|(key, value)| match (key.as_str(), value) {
+            ("type" | "code", crate::node::Value::Str(text)) => format!("{key}={text}"),
+            _ => key.clone(),
+        })
+        .collect();
+    if !attrs.is_empty() {
+        out.push_str(&format!("[{}]", attrs.join(" ")));
+    }
+    if let Some(bytes) = node.content_bytes() {
+        out.push_str(&format!("#{}", bytes.len()));
+    }
+    let children = node.children();
+    if !children.is_empty() {
+        if depth >= 4 {
+            out.push_str("{…}");
+        } else {
+            let inner: Vec<String> = children.iter().map(|c| outline(c, depth + 1)).collect();
+            out.push_str(&format!("{{{}}}", inner.join(",")));
+        }
+    }
+    out
+}
+
 // --- the message --------------------------------------------------------------
 
 /// HMAC-SHA256 of the serialized `MessageApplication` under the franking key.
@@ -494,6 +566,24 @@ mod tests {
         let parsed = parse_keys_reply(&Node::new("iq").with_children(vec![short, failed]));
         assert_eq!(parsed[0].1, Err(BundleError::Malformed));
         assert_eq!(parsed[1].1, Err(BundleError::Server(Some(401))));
+    }
+
+    #[test]
+    fn the_keys_outline_names_shapes_and_roles_but_no_bytes_or_ids() {
+        // `bundle_entry` answers for user "100", so that is the peer here.
+        let peer = Jid::messenger("100", 3);
+        let reply = Node::new("iq").with_attr("type", "result").with_children(vec![Node::new("list")
+            .with_children(vec![bundle_entry(3, true)])]);
+        let lines = keys_reply_outline(&reply, &[peer, Jid::messenger("100000000000001", 2)], "100000000000001");
+        let joined = lines.join("\n");
+        assert!(joined.contains("iq result; asked peer:3@msgr,own:2@msgr"), "{joined}");
+        assert!(joined.contains("answered peer:3@msgr"), "{joined}");
+        assert!(joined.contains("identity#32"), "{joined}");
+        assert!(!joined.contains("100000000000001") && !joined.contains("\\x09"), "{joined}");
+        // A stranger in the answer is named only as such.
+        let stranger = Node::new("iq").with_attr("type", "result").with_children(vec![bundle_entry(3, false)]);
+        let other = keys_reply_outline(&stranger, &[Jid::messenger("100000000000002", 3)], "100000000000001").join("\n");
+        assert!(other.contains("answered other:3@msgr") && !other.contains("100000000000002"), "{other}");
     }
 
     #[test]

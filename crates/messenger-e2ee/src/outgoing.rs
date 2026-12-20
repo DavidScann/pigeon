@@ -12,8 +12,8 @@ use crate::{
     send::{
         Confirmation, DEVICE_QUERY_BATCH, DeviceCiphertext, NotSentReason, OTID_COUNTER_MASK,
         REQUEST_ID_LEN, SendOutcome, SendReport, UnconfirmedReason, devices_query, franking_tag,
-        keys_query, message_stanza, otid, parse_devices_reply, parse_keys_reply,
-        participant_hash,
+        keys_query, keys_reply_outline, message_stanza, otid, parse_devices_reply,
+        parse_keys_reply, participant_hash,
     },
 };
 use messenger_protocol::{
@@ -81,6 +81,11 @@ struct Prepared {
 }
 
 impl<T: Transport> Client<T> {
+    /// Why the last send stopped at the key fetch, as content-free lines; empty otherwise.
+    pub fn last_send_detail(&self) -> &[String] {
+        &self.last_send_detail
+    }
+
     /// Sends `text` to the one-to-one chat with account `peer` (a decimal
     /// account id) and waits up to `timeout` for each answer it needs.
     ///
@@ -90,6 +95,7 @@ impl<T: Transport> Client<T> {
     /// at-most-once guarantee; the stanza is transmitted at most once.
     pub fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport {
         let message_id = self.next_otid().to_string();
+        self.last_send_detail.clear();
         let outcome = self.send_text_inner(&message_id, peer, text, timeout);
         match &outcome {
             SendOutcome::Confirmed(_) => self.diag.sends_confirmed += 1,
@@ -369,15 +375,24 @@ impl<T: Transport> Client<T> {
                 WaitError::TimedOut => NotSentReason::BundleTimedOut,
             })?;
         if matches!(prekeys::iq_outcome(&reply), Some(IqOutcome::Error { .. })) {
+            self.last_send_detail = keys_reply_outline(&reply, devices, own_user);
             return Err(NotSentReason::BundleUnavailable);
         }
         let mut bundles = parse_keys_reply(&reply);
         for jid in devices {
             let Some(position) = bundles.iter().position(|(answered, _)| answered == jid) else {
+                self.last_send_detail = keys_reply_outline(&reply, devices, own_user);
                 return Err(NotSentReason::BundleUnavailable);
             };
             let (_, bundle) = bundles.swap_remove(position);
-            let bundle = bundle.map_err(|_| NotSentReason::BundleUnavailable)?;
+            let bundle = match bundle {
+                Ok(bundle) => bundle,
+                Err(error) => {
+                    self.last_send_detail = keys_reply_outline(&reply, devices, own_user);
+                    self.last_send_detail.push(format!("keys: unusable entry: {error:?}"));
+                    return Err(NotSentReason::BundleUnavailable);
+                }
+            };
             let address = address_of(jid);
             let mut stores = self.device.stores();
             session::process_pre_key_bundle(
@@ -391,7 +406,10 @@ impl<T: Transport> Client<T> {
                 SignalError::UntrustedIdentity => NotSentReason::IdentityChanged {
                     own_device: jid.user == own_user,
                 },
-                _ => NotSentReason::BadBundle,
+                other => {
+                    self.last_send_detail = vec![format!("keys: session setup failed: {other:?}")];
+                    NotSentReason::BadBundle
+                }
             })?;
         }
         Ok(())
