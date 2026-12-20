@@ -1,0 +1,80 @@
+package org.messengpui.nativeapp;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+public final class StickerRecentsTest {
+    private static void check(boolean ok, String what) {
+        if (!ok) throw new AssertionError(what);
+    }
+
+    /** Stands in for the per-account SharedPreferences files. */
+    private static final class Files {
+        final Map<String,String> content = new HashMap<>();
+        StickerRecents open(String account) {
+            String name = StickerRecents.preferencesName(account);
+            return new StickerRecents(new StickerRecents.Store() {
+                public String read() { return content.get(name); }
+                public void write(String value) { content.put(name, value); }
+            });
+        }
+    }
+
+    private static String ids(List<StickerRecents.Entry> list) {
+        StringBuilder out = new StringBuilder();
+        for (StickerRecents.Entry e : list) out.append(e.id).append(' ');
+        return out.toString().trim();
+    }
+
+    public static void main(String[] args) {
+        Files files = new Files();
+        StickerRecents recents = files.open("a");
+        check(recents.list().isEmpty(), "starts empty");
+
+        // Newest first by message time, whatever order they were seen in.
+        check(recents.record("t1", "m2", 200) && recents.record("t1", "m1", 100) && recents.record("t2", "m3", 300), "recorded");
+        check(ids(recents.list()).equals("m3 m2 m1"), "ordered by time, not by arrival: " + ids(recents.list()));
+
+        // The same sticker twice keeps one place; a newer time moves it up, an older one is ignored.
+        check(!recents.record("t1", "m1", 100) && !recents.record("t1", "m1", 50), "same or older time changes nothing");
+        check(recents.record("t1", "m1", 400) && ids(recents.list()).equals("m1 m3 m2"), "newer time moves it to the front");
+        check(recents.record("t2", "m2", 150) && recents.list().size() == 4, "same id in another thread is another sticker");
+
+        // The cap keeps the newest 24.
+        recents = files.open("cap");
+        for (int i = 0; i < 40; i++) recents.record("t", "s" + i, 1000 + i);
+        List<StickerRecents.Entry> all = recents.list();
+        check(all.size() == StickerRecents.CAP && all.get(0).id.equals("s39") && all.get(23).id.equals("s16"), "cap of 24, newest kept");
+        check(!recents.record("t", "old", 5) && recents.list().size() == 24, "older than a full list is not added");
+        check(recents.record("t", "mid", 1020) && recents.list().size() == 24 && !ids(recents.list()).contains("s16"), "a newer one pushes the oldest out");
+
+        // It is saved and read back identically by a fresh object, and bad input is refused.
+        check(ids(files.open("cap").list()).equals(ids(recents.list())), "survives a restart");
+        check(!recents.record(null, "x", 1) && !recents.record("t", "", 1) && !recents.record("t", "a\tb", 1)
+                && !recents.record("t", "a\nb", 1) && !recents.record("t", "x", -1), "unusable references are refused");
+        check(!recents.record("t", new String(new char[300]).replace('\0', 'x'), 1), "overlong id refused");
+
+        // Accounts are isolated, and clearing one leaves the other alone.
+        StickerRecents b = files.open("b");
+        check(b.list().isEmpty(), "another account starts empty");
+        b.record("tb", "mb", 1);
+        check(ids(files.open("a").list()).contains("m1") && !ids(files.open("a").list()).contains("mb"), "account a unaffected");
+        check(!StickerRecents.preferencesName("a").equals(StickerRecents.preferencesName("b")) && StickerRecents.preferencesName(null) == null
+                && StickerRecents.preferencesName("") == null, "one file per account");
+        files.open("a").clear();
+        check(files.open("a").list().isEmpty() && ids(files.open("b").list()).equals("mb"), "clear is per account");
+
+        // Damaged stored text never throws and never exceeds the cap.
+        StickerRecents damaged = new StickerRecents(new StickerRecents.Store() {
+            public String read() { return "x\ty\nonly-one-field\nt\tm\tnot-a-number\nt\tok\t7\nt\tok\t9\n\t\t\n"; }
+            public void write(String value) { }
+        });
+        check(ids(damaged.list()).equals("ok"), "bad lines dropped, duplicates collapsed: " + ids(damaged.list()));
+        StringBuilder many = new StringBuilder();
+        for (int i = 0; i < 100; i++) many.append(i == 0 ? "" : "\n").append("t\tm").append(i).append('\t').append(i);
+        check(StickerRecents.parse(many.toString()).size() == StickerRecents.CAP, "parse re-applies the cap");
+
+        System.out.println("StickerRecentsTest passed");
+    }
+}

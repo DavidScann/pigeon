@@ -286,6 +286,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean blue = own && !message.unsent && !selected;
             bubble.setColor(blue ? accent : selected ? palette.selectionBubble : palette.incoming);
             boolean attachment = features != null && !message.unsent && message.kind != NativeInbox.KIND_TEXT;
+            if (attachment && message.kind == NativeInbox.KIND_STICKER) features.seen(message);
             String shown = message.display() + (attachment ? "\nTap to open" : "");
             body.setText(shown);
             // An unsent message is a notice, not text: quieter than the rest.

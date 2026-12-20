@@ -25,7 +25,10 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/CallHandoffTest.java" \
     "$web_repo/tests/web-session-host/NativeSendFlowTest.java" \
     "$web_repo/tests/web-session-host/NativeSendSettingTest.java" \
-    "$web_repo/tests/web-session-host/PaletteTest.java"
+    "$web_repo/tests/web-session-host/PaletteTest.java" \
+    "$web_src/GifTranscoder.java" "$web_src/StickerRecents.java" "$web_src/StickerTray.java" \
+    "$web_repo/tests/web-session-host/GifTranscoderTest.java" \
+    "$web_repo/tests/web-session-host/StickerRecentsTest.java"
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebSessionCookiesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebInboxTextTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeKeyNamespaceTest
@@ -36,3 +39,5 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallHandoffT
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeSendFlowTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeSendSettingTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PaletteTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.GifTranscoderTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.StickerRecentsTest

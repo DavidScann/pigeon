@@ -334,6 +334,8 @@ public final class WebSessionStatusActivity extends Activity {
                 // The device state and its key go with the session. The web cookies are cleared last.
                 if (owner != null) {
                     app.getSharedPreferences("chat-colors-" + owner, MODE_PRIVATE).edit().clear().apply();
+                    String stickers = StickerRecents.preferencesName(owner);
+                    if (stickers != null) app.getSharedPreferences(stickers, MODE_PRIVATE).edit().clear().apply();
                     SharedPreferences.Editor forget = app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE).edit()
                             .remove(MessengerSyncService.cursorKey(owner)).remove(SyncRestart.KEY);
                     // The choice to send belongs to the account that is leaving; the next one starts with sending off.

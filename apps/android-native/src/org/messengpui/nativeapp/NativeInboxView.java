@@ -31,6 +31,8 @@ final class NativeInboxView {
     interface Features {
         void avatar(TextView view, String thread);
         void openMedia(NativeInbox.Message row);
+        /** A row was drawn. Lets the host note stickers for its recents tray; must be cheap. */
+        default void seen(NativeInbox.Message row) { }
         void pick(String thread, NativeSendBar bar);
         void emoji(EditText input);
         int accent(String thread);

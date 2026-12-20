@@ -51,12 +51,20 @@ final class WebChatTools implements NativeInboxView.Features {
     private String targetThread;
     private boolean asSticker;
     private byte[] exporting;
+    private final StickerRecents recents;
+    private StickerTray tray;
 
     WebChatTools(Activity activity, String account) {
         this.activity = activity;
         this.account = account;
         themes = activity.getSharedPreferences("chat-colors-" + account, Context.MODE_PRIVATE);
         palette = Palette.forUiMode(activity.getResources().getConfiguration().uiMode);
+        String stickerFile = StickerRecents.preferencesName(account);
+        final SharedPreferences stickerPrefs = stickerFile == null ? null : activity.getSharedPreferences(stickerFile, Context.MODE_PRIVATE);
+        recents = new StickerRecents(new StickerRecents.Store() {
+            public String read() { return stickerPrefs == null ? null : stickerPrefs.getString("recent", null); }
+            public void write(String value) { if (stickerPrefs != null) stickerPrefs.edit().putString("recent", value).apply(); }
+        });
         pictures.allowCoreThreadTimeOut(true);
     }
 
@@ -81,6 +89,7 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void dispose() {
         disposed = true;
         if (dialog != null) dialog.dismiss();
+        closeTray();
         pictures.shutdownNow();
         files.shutdownNow();
         bound.clear();
@@ -235,7 +244,8 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void pick(String thread, NativeSendBar bar) {
         show(new AlertDialog.Builder(activity).setTitle("Attach to encrypted chat")
-                .setItems(new String[]{"Photo or GIF", "Video (MP4)", "Sticker (WebP)", "File"}, (d,which) -> {
+                .setItems(new String[]{"Photo or GIF", "Video (MP4)", "Sticker file (WebP)", "File", "Stickers"}, (d,which) -> {
+                    if (which == 4) { stickers(thread, bar); return; }
                     String type = new String[]{"image/*","video/mp4","image/webp","*/*"}[which];
                     targetThread = thread;
                     target = bar;
@@ -244,6 +254,57 @@ final class WebChatTools implements NativeInboxView.Features {
                     try { activity.startActivityForResult(pick, PICK); }
                     catch (RuntimeException unavailable) { target = null; note("No file picker available"); }
                 }).setNegativeButton("Cancel", null).create());
+    }
+
+    /** Remembers a sticker the inbox just drew, for the tray. Cheap: a known sticker changes nothing. */
+    @Override public void seen(NativeInbox.Message row) {
+        if (disposed || row.kind != NativeInbox.KIND_STICKER || row.unsent) return;
+        recents.record(row.threadId, row.id, row.timestampMs);
+    }
+
+    private void closeTray() {
+        if (tray != null) tray.close();
+        tray = null;
+    }
+
+    private void stickers(String thread, NativeSendBar bar) {
+        closeTray();
+        StickerTray opened = new StickerTray(activity, new StickerTray.Host() {
+            public long handle() { return WebChatTools.this.handle(); }
+            public void note(String text) { WebChatTools.this.note(text); }
+            public void picked(StickerRecents.Entry entry, byte[] webp) { confirmSticker(thread, bar, webp); }
+        });
+        tray = opened;
+        AlertDialog grid = opened.build(recents.list());
+        grid.setOnDismissListener(d -> { if (tray == opened) closeTray(); if (dialog == grid) dialog = null; });
+        show(grid);
+    }
+
+    private void confirmSticker(String thread, NativeSendBar bar, byte[] webp) {
+        if (disposed || !bar.acceptsFile(thread)) { Arrays.fill(webp,(byte)0); return; }
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(webp,0,webp.length,bounds);
+        NativeSendFlow.File file = new NativeSendFlow.File("sticker.webp","image/webp",webp,true,
+                Math.max(0,bounds.outWidth),Math.max(0,bounds.outHeight),new byte[0]);
+        ImageView image = new ImageView(activity);
+        image.setAdjustViewBounds(true);
+        image.setMaxHeight(dp(180));
+        try {
+            Drawable preview = Build.VERSION.SDK_INT >= 28 ? Animated.decode(webp) : null;
+            if (preview == null) {
+                Bitmap still = sample(webp,480);
+                if (still != null) preview = new BitmapDrawable(activity.getResources(),still);
+            }
+            image.setImageDrawable(preview);
+            if (preview instanceof Animatable) ((Animatable)preview).start();
+        } catch (Exception ignored) { }
+        AlertDialog choice = new AlertDialog.Builder(activity).setTitle("Send this sticker?").setView(image)
+                .setNegativeButton("Cancel",null).setPositiveButton("Send", (d,w) -> {
+                    if (!bar.sendFile(thread,file)) note("Sticker was not queued");
+                }).create();
+        choice.setOnDismissListener(d -> { Arrays.fill(webp,(byte)0); if (dialog == choice) dialog = null; });
+        show(choice);
     }
 
     boolean result(int request, int code, Intent intent) {
@@ -282,8 +343,7 @@ final class WebChatTools implements NativeInboxView.Features {
             try (Cursor c = activity.getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)) {
                 if (c != null && c.moveToFirst() && !c.isNull(0)) title = safeName(c.getString(0));
             }
-            final String name = title;
-            final byte[] data;
+            final byte[] raw;
             try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new IOException();
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -293,36 +353,58 @@ final class WebChatTools implements NativeInboxView.Features {
                     out.write(buf,0,n);
                 }
                 if (out.size() == 0) throw new IOException();
-                data = out.toByteArray();
+                raw = out.toByteArray();
             }
-            Bitmap preview = mime.startsWith("image/") ? sample(data,480) : null;
+            // A GIF is sent the way Messenger's clients send one: a short looping MP4 flagged as a GIF.
+            // Both conversion and the first frame run here, off the main thread; the original bytes are cleared.
+            GifTranscoder.Result converted = null;
+            if (!sticker && GifTranscoder.isGif(raw)) {
+                activity.runOnUiThread(() -> note("Converting GIF…"));
+                try { converted = GifTranscoder.transcode(activity,raw); }
+                finally { Arrays.fill(raw,(byte)0); }
+            }
+            final boolean gif = converted != null;
+            final String name = gif ? gifName(title) : title;
+            final byte[] data = gif ? converted.mp4 : raw;
+            if (gif) mime = "video/mp4";
+            final Bitmap preview = gif ? converted.preview : mime.startsWith("image/") ? sample(data,480) : null;
             if (mime.startsWith("image/") && preview == null) throw new IOException();
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
-            if (preview != null) BitmapFactory.decodeByteArray(data,0,data.length,bounds);
-            if ("video/mp4".equals(mime)) {
-                android.media.MediaMetadataRetriever meta = new android.media.MediaMetadataRetriever();
-                try {
-                    meta.setDataSource(ChatPlayer.source(data));
-                    bounds.outWidth = Integer.parseInt(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
-                    bounds.outHeight = Integer.parseInt(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
-                } finally { meta.release(); }
+            byte[] thumbnail;
+            if (gif) {
+                bounds.outWidth = converted.width;
+                bounds.outHeight = converted.height;
+                thumbnail = converted.thumbnail;
+            } else {
+                if (preview != null) BitmapFactory.decodeByteArray(data,0,data.length,bounds);
+                if ("video/mp4".equals(mime)) {
+                    android.media.MediaMetadataRetriever meta = new android.media.MediaMetadataRetriever();
+                    try {
+                        meta.setDataSource(ChatPlayer.source(data));
+                        bounds.outWidth = Integer.parseInt(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+                        bounds.outHeight = Integer.parseInt(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+                    } finally { meta.release(); }
+                }
+                ByteArrayOutputStream small = new ByteArrayOutputStream();
+                if (preview != null) {
+                    float factor = Math.min(1f,160f/Math.max(preview.getWidth(),preview.getHeight()));
+                    Bitmap thumb = Bitmap.createScaledBitmap(preview,Math.max(1,Math.round(preview.getWidth()*factor)),
+                            Math.max(1,Math.round(preview.getHeight()*factor)),true);
+                    thumb.compress(Bitmap.CompressFormat.JPEG,65,small);
+                }
+                thumbnail = small.toByteArray();
             }
-            ByteArrayOutputStream small = new ByteArrayOutputStream();
-            if (preview != null) {
-                float factor = Math.min(1f,160f/Math.max(preview.getWidth(),preview.getHeight()));
-                Bitmap thumb = Bitmap.createScaledBitmap(preview,Math.max(1,Math.round(preview.getWidth()*factor)),
-                        Math.max(1,Math.round(preview.getHeight()*factor)),true);
-                thumb.compress(Bitmap.CompressFormat.JPEG,65,small);
-            }
-            NativeSendFlow.File file = new NativeSendFlow.File(name,mime,data,sticker,
-                    Math.max(0,bounds.outWidth),Math.max(0,bounds.outHeight),small.toByteArray());
+            // The GIF flag is explicit; the mime stays video/mp4 and is never used to infer it.
+            NativeSendFlow.File file = new NativeSendFlow.File(name,mime,data,sticker,gif,
+                    Math.max(0,bounds.outWidth),Math.max(0,bounds.outHeight),thumbnail);
             activity.runOnUiThread(() -> {
                 if (disposed || !bar.acceptsFile(thread)) { Arrays.fill(data,(byte)0); return; }
                 AlertDialog.Builder confirm = new AlertDialog.Builder(activity)
                         .setTitle(sticker ? "Send sticker?" : "Send attachment?")
                         .setMessage(name + " · " + android.text.format.Formatter.formatFileSize(activity,data.length)
-                                + "\nThe original file may include location or other metadata.");
+                                + (gif ? "\nThe GIF is converted to a short looping video. Its first frame is shown."
+                                        : "\nThe original file may include location or other metadata."));
                 if (preview != null) {
                     ImageView image = new ImageView(activity);
                     image.setAdjustViewBounds(true);
@@ -336,9 +418,18 @@ final class WebChatTools implements NativeInboxView.Features {
                 choice.setOnDismissListener(d -> { Arrays.fill(data,(byte)0); Arrays.fill(file.thumbnail,(byte)0); if (dialog == choice) dialog = null; });
                 show(choice);
             });
+        } catch (GifTranscoder.Failure refused) {
+            String reason = refused.getMessage();
+            activity.runOnUiThread(() -> note(reason == null ? "Could not convert this GIF" : reason));
         } catch (Exception failed) {
             activity.runOnUiThread(() -> note("Choose a readable file up to 8 MiB"));
         }
+    }
+
+    /** "funny.gif" becomes "funny.mp4"; any other name just gets the new extension. */
+    static String gifName(String title) {
+        String base = title.replaceAll("(?i)\\.gif$", "");
+        return safeName(base.equals("Attachment") ? "GIF" : base) + ".mp4";
     }
 
     private static String safeName(String value) {
