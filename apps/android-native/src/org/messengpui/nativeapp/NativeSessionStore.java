@@ -258,6 +258,9 @@ final class NativeSessionStore {
         finally { if (plaintext != null) Arrays.fill(plaintext, (byte) 0); }
     }
 
+    /** Whether a saved record file exists. It opens nothing, so it needs no Keystore and no unlocked phone. */
+    boolean hasRecord() { return Files.exists(destination, LinkOption.NOFOLLOW_LINKS); }
+
     private byte[] readEnvelope() throws StoreException {
         try {
             if (Files.notExists(destination, LinkOption.NOFOLLOW_LINKS)) return null;

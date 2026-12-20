@@ -8,9 +8,10 @@ javac --release 8 -Xlint:-options -d "$regression_out" \
     "$native_src/CoreCommand.java" "$native_src/CoreActionRejected.java" \
     "$native_src/OrderedCoreCoordinator.java" "$native_src/AtomicSnapshotStore.java" \
     "$native_src/UiRequestGate.java" "$native_src/NativeSendCallbacks.java" \
+    "$native_src/SyncRestart.java" "$regression_root/apps/android-native/tests/SyncRestartTest.java" \
     "$regression_root/apps/android-native/tests/CoordinatorTest.java" \
     "$regression_root/apps/android-native/tests/NativeSendCallbacksTest.java" \
     "$regression_root/apps/android-native/tests/RejectedActionTest.java"
-for regression_test in CoordinatorTest NativeSendCallbacksTest RejectedActionTest; do
+for regression_test in CoordinatorTest NativeSendCallbacksTest RejectedActionTest SyncRestartTest; do
     java -cp "$regression_out" "org.messengpui.nativeapp.$regression_test"
 done
