@@ -52,6 +52,14 @@ answers a message it could not store.
 
 ### Registration is at most once (§1, §7)
 
+Registration is a single call. There is no identity fetch before it: the
+earlier `fb_icdc_fetch` endpoint answered HTTP 404 in live testing on
+2026-12-20, and the fetch (with the signed identity list built from it) was
+removed. `fb_register_v2` takes exactly ten form fields: `fbid`, `fb_cat`,
+`app_id`, `device_id` and the six key fields `e_regid`, `e_keytype`,
+`e_ident`, `e_skey_id`, `e_skey_val`, `e_skey_sig`. It sends no `icdc_list`,
+`icdc_ts`, `icdc_seq` or `ihash`.
+
 1. Everything checkable offline is checked and the register request is built.
 2. `RegistrationStatus::Attempted` is stored. If that fails, nothing is sent.
 3. `fb_register_v2` is posted; the answer is stored at once.
@@ -66,9 +74,9 @@ Two answers are treated as a definitive refusal and clear the marker (keys
 kept): HTTP 401 and an inner `status` other than 200. Timeouts, 5xx and
 garbled bodies keep it.
 
-An expired CAT is refreshed with the `MAWCatQuery` first; a 401 on the
-harmless identity fetch triggers one refresh and one retry of the fetch, not
-of the register.
+An expired CAT is refreshed with the `MAWCatQuery` once, while the request is
+being built and before the marker is written. A 401 on `fb_register_v2` is a
+refusal; the register call is never retried.
 
 ### Connect (§2.4)
 
@@ -161,8 +169,7 @@ redacted. `Diagnostics` and `ErrorCode` hold no identifiers at all.
    only against our own implementation.
 2. **Registration:** that `fb_register_v2` accepts our fields, whether the
    cookies are needed (`RegistrationOptions::cookies`), that 401 and an inner
-   non-200 status mean "no device created", and that `ihash` is taken over all
-   keys including ours.
+   non-200 status mean "no device created".
 3. **Handshake chain:** that Meta's E2EE servers present a chain rooted at
    the pinned WhatsApp root (§2.2).
 4. **Group payloads:** that an `skmsg` plaintext is a `MessageTransport`
