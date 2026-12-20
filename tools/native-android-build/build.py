@@ -35,7 +35,7 @@ def source_identity():
     paths = [ROOT / "Cargo.toml", ROOT / "Cargo.lock"]
     # Hash every first-party crate that can affect the JNI artifact, including
     # protocol decoding pulled transitively through messenger-core.
-    for relative in ["crates/messenger-core", "crates/messenger-protocol", "crates/messenger-android", "apps/android-native", "tools/native-android-build"]:
+    for relative in ["crates/messenger-core", "crates/messenger-protocol", "crates/messenger-android", "crates/messenger-e2ee", "crates/messenger-signal", "apps/android-native", "tools/native-android-build"]:
         paths.extend(path for path in (ROOT / relative).rglob("*") if path.is_file() and "__pycache__" not in path.parts)
     records = {str(path.relative_to(ROOT)): digest(path) for path in sorted(set(paths))}
     joined = "".join(f"{name}\0{sha}\n" for name, sha in records.items())

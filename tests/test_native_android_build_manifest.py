@@ -22,6 +22,8 @@ class SourceIdentityTest(unittest.TestCase):
                 "crates/messenger-core/src/lib.rs",
                 "crates/messenger-protocol/src/lib.rs",
                 "crates/messenger-android/src/lib.rs",
+                "crates/messenger-e2ee/src/lib.rs",
+                "crates/messenger-signal/src/lib.rs",
                 "apps/android-native/src/MainActivity.java",
                 "tools/native-android-build/build.py",
             ):
@@ -32,6 +34,8 @@ class SourceIdentityTest(unittest.TestCase):
 
             records, initial = BUILD.source_identity()
             self.assertIn("crates/messenger-protocol/src/lib.rs", records)
+            self.assertIn("crates/messenger-e2ee/src/lib.rs", records)
+            self.assertIn("crates/messenger-signal/src/lib.rs", records)
             self.assertEqual((records, initial), BUILD.source_identity())
 
             protocol = root / "crates/messenger-protocol/src/lib.rs"
