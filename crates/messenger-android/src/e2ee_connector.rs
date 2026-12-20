@@ -421,10 +421,13 @@ fn stopping(shared: &Shared) -> bool {
 /// Whatever can send a text to a peer: the client, or a stand-in in tests.
 pub(crate) trait TextSender {
     fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport;
+    /// Content-free lines on why the last send stopped short, when it did.
+    fn last_send_detail(&self) -> &[String] { &[] }
 }
 
 impl<T: Transport> TextSender for Client<T> {
     fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport { Client::send_text(self, peer, text, timeout) }
+    fn last_send_detail(&self) -> &[String] { Client::last_send_detail(self) }
 }
 
 /// Runs one send request to its end. The request is handed to `sender` at most once, and only
@@ -446,6 +449,10 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
     };
     let report = sender.send_text(&peer, text, SEND_TIMEOUT);
     let state = E2eeSend::from_outcome(&report.outcome);
+    if matches!(report.outcome, SendOutcome::NotSent(_)) && !sender.last_send_detail().is_empty() {
+        let mut status = lock(&shared.status);
+        for line in sender.last_send_detail() { status.e2ee.note_detail(line); }
+    }
     if let SendOutcome::Confirmed(confirmation) = &report.outcome {
         let timestamp_ms = confirmation.server_time.map_or_else(now_ms, |seconds| seconds.saturating_mul(1000));
         let message = InboxMessage { id: report.message_id.clone(), thread_id: thread_id.clone(), sender_id: account.to_owned(),
@@ -1552,10 +1559,10 @@ mod tests {
     use messenger_e2ee::send::{Confirmation, NotSentReason, UnconfirmedReason};
 
     /// Answers like the client would, and counts how often it was asked.
-    struct Scripted { outcome: SendOutcome, calls: Vec<(String, usize)> }
+    struct Scripted { outcome: SendOutcome, calls: Vec<(String, usize)>, detail: Vec<String> }
 
     impl Scripted {
-        fn new(outcome: SendOutcome) -> Self { Self { outcome, calls: Vec::new() } }
+        fn new(outcome: SendOutcome) -> Self { Self { outcome, calls: Vec::new(), detail: Vec::new() } }
     }
 
     impl TextSender for Scripted {
@@ -1563,6 +1570,7 @@ mod tests {
             self.calls.push((peer.to_owned(), text.len()));
             SendReport { message_id: "7000000000000000042".into(), outcome: self.outcome.clone() }
         }
+        fn last_send_detail(&self) -> &[String] { &self.detail }
     }
 
     const PEER: &str = "100000000000002";
@@ -1633,6 +1641,23 @@ mod tests {
         let json = lock(&shared.status).e2ee.to_value();
         assert_eq!(json["sends"][1], serde_json::json!({ "request": 2, "state": "unconfirmed", "reason": "timed_out", "code": null }));
         assert_eq!(json["sends"][0]["code"], 479);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn why_a_send_stopped_short_reaches_the_status_but_only_for_sends_never_made() {
+        let dir = scratch("send-detail");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let shared = Shared::new(true);
+        let mut sequence = 0;
+        let mut stopped = Scripted::new(SendOutcome::NotSent(NotSentReason::BundleUnavailable));
+        stopped.detail = vec!["keys: iq result; asked peer:1@msgr".into(), "keys: answered none".into()];
+        execute_send(&mut stopped, &mut store, &shared, &account, &mut sequence, &job(1, THREAD, "synthetic text"));
+        let mut sent = Scripted::new(SendOutcome::Rejected { code: Some(479) });
+        sent.detail = vec!["stale line".into()];
+        execute_send(&mut sent, &mut store, &shared, &account, &mut sequence, &job(2, THREAD, "synthetic text"));
+        assert_eq!(lock(&shared.status).e2ee.error_details, ["keys: iq result; asked peer:1@msgr", "keys: answered none"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
