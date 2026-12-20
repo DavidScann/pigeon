@@ -13,7 +13,7 @@ pub const MIN_SERVER_PREKEYS: u32 = 5;
 /// The Djb key-type byte.
 const KEY_TYPE_DJB: u8 = 0x05;
 
-fn iq(id: &str, xmlns: &str, kind: &str) -> Node {
+pub(crate) fn iq(id: &str, xmlns: &str, kind: &str) -> Node {
     Node::new("iq")
         .with_attr("id", id)
         .with_attr("xmlns", xmlns)

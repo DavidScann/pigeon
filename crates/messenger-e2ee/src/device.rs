@@ -387,6 +387,13 @@ impl DeviceState {
         }
     }
 
+    /// Whether a usable session with `address` exists.
+    pub fn has_session(&self, address: &ProtocolAddress) -> bool {
+        self.sessions
+            .get(&address.to_string())
+            .is_some_and(|record| record.current.is_some())
+    }
+
     /// A remembered remote identity key.
     pub fn remote_identity(&self, address: &ProtocolAddress) -> Option<PublicKey> {
         self.identities.get(&address.to_string()).copied()
