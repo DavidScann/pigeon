@@ -130,6 +130,7 @@ nothing.
 - Acting on `<notification>` contents (device-list changes, prekey top-ups), read receipts, typing, history (§6).
 - CAT lifecycle scheduling (the Android owner reconnects on `Closed`; see below).
 - Device-list refresh for contacts, groups metadata.
+- Media download: an attachment is stored as a kind and its caption (a document's file name), never its bytes.
 
 ## In the Android app
 
@@ -149,13 +150,35 @@ The web-session thread starts the client on its own thread once the bootstrap pa
   there is no UI to call `abandon_attempt` yet. A refusal that created nothing returns to
   `not_registered` with an error code, and the person may tap again.
 - **Receive.** Text with a thread key is saved through the web connector's checkpoint chain (label
-  `e2ee`, one shared write lock). Messages without a thread key count as `unmapped`; edits, revokes,
-  reactions, media and unusable text count as `other`; decrypt failures are counted with their kind code.
+  `e2ee`, one shared write lock). Messages without a thread key count as `unmapped`; unsupported content,
+  unusable ids or text and refused changes count as `other`; decrypt failures are counted with their kind code.
   A one-to-one chat's thread key is the other person's account ID, which is not the web thread key, so
   the message first lands under a key with no thread row. `adopt_orphan_messages` then moves it into
   the one encrypted thread whose participants are exactly the account and that person, once at connect
   and after every save (a failure shows as `storage: adopt <code>` and is not fatal). A moved message
   delivered again is skipped, not a conflict.
+- **Edits, unsends, reactions, attachments.** Each pump saves its plain messages first, then applies
+  these in arrival order under the same write lock (`InboxStore::apply_changes`), so a change that
+  arrives with its message finds it. Two additive tables beside `inbox_messages`
+  (`inbox_message_state`, `inbox_reactions`; created when a writer opens an older store, no rows lost,
+  no version bump) hold what the row itself cannot.
+  - *Edit:* replaces the stored text and marks the message edited, only when the edit's sender is the
+    message's sender; the newest edit time wins, so a late older edit is ignored. An edit of an unsent
+    message is refused.
+  - *Unsend (revoke):* the row stays in place, its text is cleared, only the original sender may. The
+    reader shows "Message unsent"; its reactions are hidden. Search never finds the old text, and finds
+    an edited message by its new text.
+  - *Reaction:* one per (message, reacting person), the newest by its own time; an empty emoji removes it
+    (the empty row stays so an older reaction arriving late cannot bring it back). A reaction whose
+    message is not stored yet is kept and appears when the message arrives. The reader shows the counts
+    under the message, such as `❤️ 2  😂 1`. At most 64 bytes of emoji, 500,000 rows.
+  - *Attachment:* a message row with a kind (photo, video, voice message, audio, file, sticker, other)
+    and the caption as its text (a document without one keeps its file name). The reader draws a
+    placeholder such as "📷 Photo" plus the caption. Nothing is downloaded.
+  - A redelivered original of an edited or unsent message, or of an attachment already adopted into its
+    thread, is a duplicate, not a conflict.
+  - An edit or unsend whose message is not stored is dropped and counted in `missing_target`; it is not
+    retried when the message arrives later.
 - **Active.** The app announces `<active/>`, not the library's `passive` default. Live finding
   (2026-12-20): a passive device got no new messages while connected; the server held them until the
   next connect. With `<active/>` a message arrived within seconds. Whether this quiets the owner's other
@@ -167,8 +190,11 @@ The web-session thread starts the client on its own thread once the bootstrap pa
   the device state from the store, where the client saved it. The phase reads `connecting` while
   waiting, and `reconnects` counts the attempts.
 - **Status.** The status JSON has an `e2ee` object: `phase` (`off`, `not_registered`, `registering`,
-  `connecting`, `online`, `failed`), `registered`, `error`, `saved`, `decrypt_failures`, `reconnects`, `unmapped`,
-  `other` and up to eight `error_details` of at most 200 bytes.
+  `connecting`, `online`, `failed`), `registered`, `error`, `saved` (text and attachments), `decrypt_failures`,
+  `reconnects`, `unmapped`, `edited`, `unsent`, `reacted` (applied changes), `missing_target` (edits and
+  unsends for a message not stored), `other` and up to eight `error_details` of at most 200 bytes. A repeat
+  or an older edit or reaction is not counted. The status text shows `other` and `missing_target` once
+  `WebSessionStatusActivity` passes the latter to `NativeE2eeText.summary`.
 - **Inbox.** An encrypted thread with saved messages (`ThreadMeta::has_messages`) opens read-only like a
   plain thread and says "End-to-end encrypted".
 - **Sign-out.** `signOutE2eeNative` sends the device removal when registered and online, stops the
