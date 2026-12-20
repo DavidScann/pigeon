@@ -665,7 +665,12 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                 ClientClose::Storage => { status.e2ee.fail("state_io"); return Ended::Finished; }
                 _ => {}
             }
-            let detail = format!("{action:?}, {:?} {:?}", code.kind, code.detail);
+            // The reason names the server's stream-error code and conflict type, which the bare
+            // error kind does not; both are protocol tokens, never message content.
+            let detail = match &reason {
+                ClientClose::Connection(why) => format!("{action:?}, {why}"),
+                other => format!("{action:?}, {other:?} {:?} {:?}", code.kind, code.detail),
+            };
             return Ended::Closed { action, detail, online_for: online_since.map_or(Duration::ZERO, |at| at.elapsed()) };
         }
         if client.diagnostics().phase() == ClientPhase::Closed { return Ended::Finished; }
