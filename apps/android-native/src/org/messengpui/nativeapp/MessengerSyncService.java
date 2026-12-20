@@ -73,6 +73,8 @@ public final class MessengerSyncService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_DISCONNECT.equals(intent.getAction())) {
+            // The person chose to stop: a restart must not bring it back.
+            SyncRestart.clear(SyncRestartReceiver.store(preferences()));
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -173,6 +175,7 @@ public final class MessengerSyncService extends Service {
             return false;
         }
         account = owner;
+        if (!MessengerSyncState.signingOut) SyncRestart.want(SyncRestartReceiver.store(preferences()), owner);
         keyUnavailable = keyFailed;
         handle = started;
         if (planner == null) planner = new NotificationPlanner(owner, System.currentTimeMillis(), storedCursor(owner));

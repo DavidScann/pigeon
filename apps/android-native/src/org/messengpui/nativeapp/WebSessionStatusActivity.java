@@ -308,6 +308,7 @@ public final class WebSessionStatusActivity extends Activity {
                 NativeWebSession.stopNative(session);
             }
             // The session is over: end the service and take its notifications down before the account goes.
+            SyncRestart.clear(SyncRestartReceiver.store(app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)));
             MessengerSyncService.stop(app);
             MessageNotifier.cancelAllMessages(app);
             boolean cleared = false;
@@ -321,7 +322,7 @@ public final class WebSessionStatusActivity extends Activity {
                 // The device state and its key go with the session. The web cookies are cleared last.
                 if (owner != null) {
                     SharedPreferences.Editor forget = app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE).edit()
-                            .remove(MessengerSyncService.cursorKey(owner));
+                            .remove(MessengerSyncService.cursorKey(owner)).remove(SyncRestart.KEY);
                     // The choice to send belongs to the account that is leaving; the next one starts with sending off.
                     String sendKey = NativeSendSetting.key(owner);
                     if (sendKey != null) forget.remove(sendKey);
