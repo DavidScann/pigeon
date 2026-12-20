@@ -597,6 +597,7 @@ mod tests {
             width: 40,
             height: 30,
             thumbnail: Zeroizing::new(jpeg.to_vec()),
+            gif: false,
         };
         let stub = file.stub(&[1; 32], &[2; 32], "/v1/file", None);
         let (bytes, w, h) = thumbnail(&stub.transport_payload).unwrap();
