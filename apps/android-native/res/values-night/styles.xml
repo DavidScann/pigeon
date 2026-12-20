@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark counterpart of SessionTheme. #18191A and #6EA8FF match Palette.DARK. -->
+    <style name="SessionTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:statusBarColor">#18191A</item>
+        <item name="android:navigationBarColor">#18191A</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:colorAccent">#6EA8FF</item>
+        <item name="android:windowBackground">#18191A</item>
+        <item name="android:windowSoftInputMode">stateAlwaysHidden|adjustResize</item>
+    </style>
+</resources>

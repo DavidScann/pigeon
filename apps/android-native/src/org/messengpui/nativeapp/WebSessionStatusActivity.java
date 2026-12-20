@@ -6,7 +6,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -49,6 +48,8 @@ public final class WebSessionStatusActivity extends Activity {
     private static final long E2EE_REMOVAL_MS = 15_000;
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    /** Light or dark to match the system, resolved when the screen is created; a change recreates it. */
+    private Palette palette = Palette.LIGHT;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private TextView status, detail, openInbox, enableE2ee, connect, notificationSettings, sendNote;
     private Switch allowSend;
@@ -75,23 +76,24 @@ public final class WebSessionStatusActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        palette = Palette.forUiMode(getResources().getConfiguration().uiMode);
         float density = getResources().getDisplayMetrics().density;
         int pad = Math.round(20 * density);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.WHITE);
+        root.setBackgroundColor(palette.background);
         root.setFitsSystemWindows(true);
         root.setPadding(pad, pad, pad, pad);
         TextView title = new TextView(this);
         title.setText("Facebook connection");
-        title.setTextColor(0xff050505);
+        title.setTextColor(palette.ink);
         title.setTextSize(22);
         status = new TextView(this);
-        status.setTextColor(0xff050505);
+        status.setTextColor(palette.ink);
         status.setTextSize(17);
         status.setPadding(0, pad, 0, pad / 2);
         detail = new TextView(this);
-        detail.setTextColor(0xff65676b);
+        detail.setTextColor(palette.muted);
         detail.setTextSize(14);
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.END);
@@ -118,13 +120,13 @@ public final class WebSessionStatusActivity extends Activity {
         // Off by default for each account.
         allowSend = new Switch(this);
         allowSend.setText("Allow sending (beta)");
-        allowSend.setTextColor(0xff050505);
+        allowSend.setTextColor(palette.ink);
         allowSend.setTextSize(16);
         allowSend.setPadding(0, pad / 2, 0, 0);
         allowSend.setVisibility(View.GONE);
         allowSend.setOnCheckedChangeListener((button, checked) -> { if (allowSendBound) setSending(checked); });
         sendNote = new TextView(this);
-        sendNote.setTextColor(0xff65676b);
+        sendNote.setTextColor(palette.muted);
         sendNote.setTextSize(13);
         sendNote.setText("Send text in supported chats and groups. In encrypted one-to-one chats, use + for attachments up to 8 MiB. "
                 + "If Messenger doesn't confirm a send, check your phone. The app never retries automatically.");
@@ -160,7 +162,7 @@ public final class WebSessionStatusActivity extends Activity {
         TextView view = new TextView(this);
         int pad = Math.round(12 * getResources().getDisplayMetrics().density);
         view.setText(label);
-        view.setTextColor(0xff0064e0);
+        view.setTextColor(palette.link);
         view.setTextSize(16);
         view.setPadding(pad, pad, pad, pad);
         view.setOnClickListener(v -> click.run());
@@ -366,7 +368,7 @@ public final class WebSessionStatusActivity extends Activity {
         inboxPath = new File(getNoBackupFilesDir(), "web-inbox-" + accountId + ".sqlite").getAbsolutePath();
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.WHITE);
+        root.setBackgroundColor(palette.background);
         root.setFitsSystemWindows(true);
         NativeSendFlow.Sender sender = new NativeSessionSender(
                 NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId,

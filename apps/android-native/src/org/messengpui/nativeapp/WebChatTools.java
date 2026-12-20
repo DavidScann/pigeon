@@ -35,6 +35,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private final Activity activity;
     private final String account;
     private final SharedPreferences themes;
+    private final Palette palette;
     private final ThreadPoolExecutor pictures = new ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(20), new ThreadPoolExecutor.AbortPolicy());
     private final ExecutorService files = Executors.newSingleThreadExecutor();
@@ -55,6 +56,7 @@ final class WebChatTools implements NativeInboxView.Features {
         this.activity = activity;
         this.account = account;
         themes = activity.getSharedPreferences("chat-colors-" + account, Context.MODE_PRIVATE);
+        palette = Palette.forUiMode(activity.getResources().getConfiguration().uiMode);
         pictures.allowCoreThreadTimeOut(true);
     }
 
@@ -87,8 +89,24 @@ final class WebChatTools implements NativeInboxView.Features {
         target = null;
     }
 
+    @Override public Palette palette() { return palette; }
+
+    /**
+     * The color for this chat's outgoing bubbles. Implementation choice, in this order: the color picked on
+     * this device, then the color the chat's participants chose (read only, from the server), then the
+     * palette default. The server color is never written back.
+     */
     @Override public int accent(String thread) {
-        return thread == null ? COLORS[0] : themes.getInt(thread, COLORS[0]);
+        if (thread == null) return palette.outgoing;
+        if (themes.contains(thread)) return themes.getInt(thread, palette.outgoing);
+        long handle = handle();
+        int server = handle == 0 ? 0 : serverColor(handle, thread);
+        return server != 0 ? server : palette.outgoing;
+    }
+
+    private static int serverColor(long handle, String thread) {
+        try { return NativeWebSession.themeNative(handle, thread); }
+        catch (UnsatisfiedLinkError | RuntimeException unavailable) { return 0; }
     }
 
     @Override public void call(String thread, boolean video) { CallHandoff.confirm(activity, account, thread, video); }
@@ -96,7 +114,7 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void options(String thread, Runnable refresh) {
         if (thread == null) return;
         show(new AlertDialog.Builder(activity).setTitle("Chat options")
-                .setItems(new String[]{"Chat color", "Open Meta’s Messenger for calls"}, (d,index) -> {
+                .setItems(new String[]{"Chat color (this device only)", "Open Meta’s Messenger for calls"}, (d,index) -> {
                     if (index == 0) chooseColor(thread,refresh);
                     else {
                         Intent intent = MessageNotifier.official(activity);
@@ -108,14 +126,20 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     private void chooseColor(String thread, Runnable refresh) {
-        int selected = 0;
-        for (int i=0;i<COLORS.length;i++) if (accent(thread)==COLORS[i]) selected=i;
-        show(new AlertDialog.Builder(activity).setTitle("Chat color on this device")
+        int own = themes.contains(thread) ? themes.getInt(thread, 0) : 0, selected = -1;
+        for (int i=0;i<COLORS.length;i++) if (own==COLORS[i]) selected=i;
+        show(new AlertDialog.Builder(activity).setTitle("Chat color on this device only")
                 .setSingleChoiceItems(THEMES, selected, (d,i) -> {
                     themes.edit().putInt(thread,COLORS[i]).apply();
                     refresh.run();
                     d.dismiss();
-                }).setNegativeButton("Cancel", null).create());
+                })
+                // Drops only this device's choice, so the chat shows the color its participants chose.
+                .setNeutralButton("Reset to chat theme", (d,i) -> {
+                    themes.edit().remove(thread).apply();
+                    refresh.run();
+                })
+                .setNegativeButton("Cancel", null).create());
     }
 
     @Override public void emoji(EditText input) {

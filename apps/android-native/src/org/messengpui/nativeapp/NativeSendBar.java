@@ -1,7 +1,6 @@
 package org.messengpui.nativeapp;
 
 import android.content.Context;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
@@ -26,10 +25,6 @@ final class NativeSendBar {
     static final String ENCRYPTED_NOTICE = "End-to-end encrypted · Sending is on (beta)";
     static final String PLAIN_NOTICE = "No end-to-end encryption · Sending is on (beta)";
 
-    private static final int BLUE = Color.rgb(0, 91, 213);
-    private static final int INK = Color.rgb(17, 17, 17);
-    private static final int MUTED = Color.rgb(86, 89, 94);
-
     private final Context context;
     private final float density;
     private final NativeSendFlow flow;
@@ -37,7 +32,8 @@ final class NativeSendBar {
     private final EditText input;
     private final TextView send, line;
     private TextView attach, emojis;
-    private int accent = BLUE;
+    private final Palette palette;
+    private int accent;
     private final Runnable changed;
     // Only for the lifetime of this inbox. Never move a draft between threads or send paths.
     private final Map<String, String> drafts = new HashMap<>();
@@ -50,6 +46,8 @@ final class NativeSendBar {
     NativeSendBar(Context context, LinearLayout parent, float density, NativeSendFlow.Sender sender, Runnable changed,
             NativeInboxView.Features features) {
         this.context = context;
+        this.palette = features == null ? Palette.LIGHT : features.palette();
+        this.accent = palette.link;
         this.density = density;
         this.changed = changed;
         flow = new NativeSendFlow(sender, this::render);
@@ -58,7 +56,7 @@ final class NativeSendBar {
         root.setVisibility(View.GONE);
         line = new TextView(context);
         line.setTextSize(14);
-        line.setTextColor(MUTED);
+        line.setTextColor(palette.muted);
         line.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         line.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         line.setPadding(dp(16), dp(4), dp(16), 0);
@@ -75,10 +73,10 @@ final class NativeSendBar {
                 | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         input.setMaxLines(4);
         input.setTextSize(16);
-        input.setTextColor(INK);
-        input.setHintTextColor(MUTED);
+        input.setTextColor(palette.ink);
+        input.setHintTextColor(palette.muted);
         GradientDrawable background = new GradientDrawable();
-        background.setColor(Color.rgb(242, 243, 245));
+        background.setColor(palette.surface);
         background.setCornerRadius(dp(23));
         input.setBackground(background);
         input.setPadding(dp(16), dp(12), dp(16), dp(12));
@@ -120,7 +118,7 @@ final class NativeSendBar {
     void setAccent(int color) {
         accent = color;
         if (attach != null) { attach.setTextColor(color); emojis.setTextColor(color); }
-        send.setTextColor(flow.canSend() ? color : MUTED);
+        send.setTextColor(flow.canSend() ? color : palette.muted);
     }
 
     boolean acceptsFile(String target) { return target != null && target.equals(thread) && flow.canSend() && flow.kind() == NativeSendFlow.Kind.ENCRYPTED; }
@@ -192,11 +190,11 @@ final class NativeSendBar {
         line.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
         boolean enabled = flow.canSend();
         send.setEnabled(enabled);
-        send.setTextColor(enabled ? accent : MUTED);
+        send.setTextColor(enabled ? accent : palette.muted);
         if (attach != null) {
             attach.setVisibility(flow.kind() == NativeSendFlow.Kind.ENCRYPTED ? View.VISIBLE : View.GONE);
             attach.setEnabled(enabled);
-            attach.setTextColor(enabled ? accent : MUTED);
+            attach.setTextColor(enabled ? accent : palette.muted);
         }
         send.setContentDescription(flow.sending() ? "Sending, wait for the result" : "Send");
         changed.run();

@@ -56,7 +56,9 @@ final class NativeInboxAdapter extends BaseAdapter {
     private static final DateTimeFormatter SHORT_DATE = DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT);
     private static final int[] AVATAR_COLORS = {0xff195fa5, 0xff7251a3, 0xff08756a, 0xffa04160, 0xffa44f22};
     NativeInboxView.Features features;
-    int accent = Color.rgb(0, 96, 223);
+    /** Set by the view before the first row is built. */
+    Palette palette = Palette.LIGHT;
+    int accent = Palette.LIGHT.outgoing;
     private long generation;
 
     NativeInboxAdapter(Context context, float density, Consumer<NativeInbox.Message> open,
@@ -175,11 +177,11 @@ final class NativeInboxAdapter extends BaseAdapter {
         if (result && !message.threadId.equals(message.senderId)) identity += " · " + message.sender();
         boolean unread = !result && message.activity.read == NativeInbox.Activity.UNREAD;
         row.identity.setText(unread ? "●  " + identity : identity);
-        row.identity.setTextColor(unread ? Color.rgb(0, 78, 184) : Color.rgb(17, 17, 17));
+        row.identity.setTextColor(unread ? palette.linkStrong : palette.ink);
         row.body.setTypeface(unread ? row.bold : row.normal);
         row.body.setText(displayed);
-        row.body.setTextColor(!showLocal ? Color.rgb(71, 74, 79)
-                : local.draft ? Color.rgb(166, 43, 57) : Color.rgb(0, 78, 184));
+        row.body.setTextColor(!showLocal ? palette.secondary
+                : local.draft ? palette.danger : palette.linkStrong);
         row.container.setContentDescription((result ? "Open matching message in "
                 : "Open local conversation ") + identity + (unread ? ". Unread. " : ". ") + displayed);
         // ListView can still dispatch a click from an old child before the next layout.
@@ -229,7 +231,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
             container.setOrientation(LinearLayout.VERTICAL);
             date.setGravity(Gravity.CENTER);
-            date.setTextColor(Color.rgb(90, 94, 101));
+            date.setTextColor(palette.subtle);
             date.setTextSize(12);
             date.setPadding(0, dp(10), 0, dp(7));
             container.addView(date, new LinearLayout.LayoutParams(-1, -2));
@@ -242,23 +244,23 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setBackground(bubble);
             body.setPadding(dp(14), dp(9), dp(14), dp(9));
             body.setTextSize(16);
-            body.setTextColor(Color.rgb(16, 17, 20));
+            body.setTextColor(palette.ink);
             body.setTextIsSelectable(true);
             body.setMaxWidth(dp(340));
             container.addView(body, new LinearLayout.LayoutParams(-2, -2));
             reaction.setTextSize(17);
-            reaction.setTextColor(Color.rgb(0, 78, 184));
+            reaction.setTextColor(palette.linkStrong);
             reaction.setPadding(dp(12), dp(10), dp(12), dp(10));
             reaction.setFocusable(true);
             container.addView(reaction, new LinearLayout.LayoutParams(-2, -2));
             // After the local reaction, so the child positions of the existing views are unchanged.
             edited.setText("Edited");
             edited.setTextSize(12);
-            edited.setTextColor(Color.rgb(90, 94, 101));
+            edited.setTextColor(palette.subtle);
             edited.setPadding(dp(14), dp(2), dp(14), 0);
             container.addView(edited, new LinearLayout.LayoutParams(-2, -2));
             reactions.setTextSize(14);
-            reactions.setTextColor(Color.rgb(71, 74, 79));
+            reactions.setTextColor(palette.secondary);
             reactions.setPadding(dp(14), dp(2), dp(14), 0);
             container.addView(reactions, new LinearLayout.LayoutParams(-2, -2));
             container.setTag(this);
@@ -278,16 +280,16 @@ final class NativeInboxAdapter extends BaseAdapter {
             identity.setGravity(own ? Gravity.END : Gravity.START);
             identity.setVisibility(showName ? View.VISIBLE : View.GONE);
             identity.setText(!showName ? "" : selected ? (quoted ? "Original · " : "Match · ") + author : author);
-            identity.setTextColor(selected ? Color.rgb(0, 78, 184) : Color.rgb(86, 89, 94));
-            container.setBackgroundColor(selected ? Color.rgb(232, 242, 255) : Color.WHITE);
+            identity.setTextColor(selected ? palette.linkStrong : palette.muted);
+            container.setBackgroundColor(selected ? palette.selection : palette.background);
             container.setPadding(dp(14), dp(start ? 5 : 1), dp(14), dp(2));
             boolean blue = own && !message.unsent && !selected;
-            bubble.setColor(blue ? accent : selected ? Color.rgb(201, 226, 255) : Color.rgb(239, 240, 242));
+            bubble.setColor(blue ? accent : selected ? palette.selectionBubble : palette.incoming);
             boolean attachment = features != null && !message.unsent && message.kind != NativeInbox.KIND_TEXT;
             String shown = message.display() + (attachment ? "\nTap to open" : "");
             body.setText(shown);
             // An unsent message is a notice, not text: quieter than the rest.
-            body.setTextColor(blue ? Color.WHITE : message.unsent ? Color.rgb(90, 94, 101) : Color.rgb(16, 17, 20));
+            body.setTextColor(blue ? palette.inkOn(accent) : message.unsent ? palette.subtle : palette.ink);
             body.setContentDescription(showName ? null : author + ". " + shown);
             boolean wasEdited = message.edited && !message.unsent;
             edited.setVisibility(wasEdited ? View.VISIBLE : View.GONE);
@@ -331,10 +333,10 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.setGravity(Gravity.END);
             container.setPadding(dp(48), dp(6), dp(14), 0);
             GradientDrawable reference = new GradientDrawable();
-            reference.setColor(Color.rgb(239, 240, 242));
+            reference.setColor(palette.incoming);
             reference.setCornerRadius(dp(16));
             quote.setBackground(reference);
-            quote.setTextColor(Color.rgb(72, 76, 82));
+            quote.setTextColor(palette.secondary);
             quote.setTextSize(14);
             quote.setMaxWidth(dp(310));
             quote.setMaxLines(3);
@@ -342,10 +344,10 @@ final class NativeInboxAdapter extends BaseAdapter {
             quote.setPadding(dp(14), dp(8), dp(14), dp(8));
             container.addView(quote, new LinearLayout.LayoutParams(-2, -2));
             GradientDrawable bubble = new GradientDrawable();
-            bubble.setColor(Color.rgb(0, 91, 213));
+            bubble.setColor(palette.outgoing);
             bubble.setCornerRadius(dp(19));
             body.setBackground(bubble);
-            body.setTextColor(Color.WHITE);
+            body.setTextColor(palette.inkOn(palette.outgoing));
             body.setTextSize(16);
             body.setMaxWidth(dp(340));
             body.setPadding(dp(14), dp(9), dp(14), dp(9));
@@ -356,11 +358,11 @@ final class NativeInboxAdapter extends BaseAdapter {
             TextView label = new TextView(context);
             label.setText("Unsent · On this device");
             label.setTextSize(13);
-            label.setTextColor(Color.rgb(86, 89, 94));
+            label.setTextColor(palette.muted);
             label.setGravity(Gravity.END);
             detail.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
             discard.setText("Remove");
-            discard.setTextColor(Color.rgb(0, 78, 184));
+            discard.setTextColor(palette.linkStrong);
             discard.setTextSize(14);
             discard.setFocusable(true);
             discard.setPadding(dp(12), dp(15), dp(4), dp(15));
@@ -410,7 +412,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             lines.setOrientation(LinearLayout.VERTICAL);
             lines.setPadding(dp(12), 0, dp(4), 0);
             identity.setTextSize(17);
-            identity.setTextColor(Color.rgb(10, 10, 12));
+            identity.setTextColor(palette.ink);
             identity.setMaxLines(1);
             identity.setEllipsize(TextUtils.TruncateAt.END);
             lines.addView(identity, new LinearLayout.LayoutParams(-1, -2));
@@ -421,13 +423,13 @@ final class NativeInboxAdapter extends BaseAdapter {
             excerpt.setEllipsize(TextUtils.TruncateAt.END);
             detail.addView(excerpt, new LinearLayout.LayoutParams(0, -2, 1));
             stamp.setTextSize(13);
-            stamp.setTextColor(Color.rgb(92, 94, 100));
+            stamp.setTextColor(palette.subtle);
             stamp.setPadding(dp(6), 0, 0, 0);
             detail.addView(stamp, new LinearLayout.LayoutParams(-2, -2));
             lines.addView(detail, new LinearLayout.LayoutParams(-1, -2));
             container.addView(lines, new LinearLayout.LayoutParams(0, -2, 1));
             GradientDrawable dot = new GradientDrawable();
-            dot.setColor(Color.rgb(0, 100, 224));
+            dot.setColor(palette.dot);
             dot.setCornerRadius(dp(6));
             unread.setBackground(dot);
             container.addView(unread, new LinearLayout.LayoutParams(dp(12), dp(12)));
@@ -446,7 +448,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             String preview = NativeWebInbox.preview(row, mine(row));
             excerpt.setText(preview);
             excerpt.setTypeface(fresh ? bold : normal);
-            excerpt.setTextColor(fresh ? Color.rgb(12, 12, 14) : Color.rgb(92, 94, 100));
+            excerpt.setTextColor(fresh ? palette.ink : palette.subtle);
             ZoneId zone = ZoneId.systemDefault();
             String when = chatTime(row.timestampMs, LocalDate.now(zone), zone);
             stamp.setText(when);
@@ -474,7 +476,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             int vertical = Math.round(12 * density);
             container.setPadding(horizontal, vertical, horizontal, vertical);
             container.setFocusable(true);
-            identity.setTextColor(Color.rgb(17, 17, 17));
+            identity.setTextColor(palette.ink);
             identity.setTextSize(15);
             identity.setTypeface(bold);
             identity.setMaxLines(2);

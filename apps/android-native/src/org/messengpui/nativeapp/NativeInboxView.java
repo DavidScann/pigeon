@@ -1,7 +1,6 @@
 package org.messengpui.nativeapp;
 
 import android.content.Context;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
@@ -39,11 +38,11 @@ final class NativeInboxView {
         /** Opens Meta's Messenger on this chat for a call. This app never places one. */
         default void call(String thread, boolean video) {}
         void dispose();
+        /** Implementation choice: the variant follows the system light or dark setting. */
+        default Palette palette() { return Palette.LIGHT; }
     }
     private final Features features;
-    private static final int BLUE = Color.rgb(0, 91, 213);
-    private static final int INK = Color.rgb(17, 17, 17);
-    private static final int MUTED = Color.rgb(86, 89, 94);
+    private final Palette palette;
 
     private final Context context;
     private final NativeInboxController controller;
@@ -78,6 +77,7 @@ final class NativeInboxView {
     NativeInboxView(Context context, LinearLayout root, NativeInboxController controller,
             float density, Runnable onExit, Features features) {
         this.features = features;
+        this.palette = features == null ? Palette.LIGHT : features.palette();
         this.context = context;
         this.controller = controller;
         this.density = density;
@@ -89,7 +89,7 @@ final class NativeInboxView {
         // A completed page can be waiting for its render without changing where Back goes.
         back = action(readOnly ? "‹ Status" : "‹ Chats", () -> { if (sameRoute(controller.state())) back(); });
         header.addView(back, new LinearLayout.LayoutParams(-2, -2));
-        heading = label(readOnly ? "Chats" : "Local inbox", 21, INK, true);
+        heading = label(readOnly ? "Chats" : "Local inbox", 21, palette.ink, true);
         heading.setMaxLines(2);
         heading.setEllipsize(TextUtils.TruncateAt.END);
         heading.setPadding(0, dp(4), dp(10), dp(4));
@@ -132,7 +132,7 @@ final class NativeInboxView {
             chatMenu = menu;
         }
         root.addView(header);
-        banner = label("", 13, MUTED, false);
+        banner = label("", 13, palette.banner, false);
         banner.setPadding(dp(16), 0, dp(16), dp(8));
         banner.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(banner);
@@ -148,10 +148,10 @@ final class NativeInboxView {
         search.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                 | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         search.setTextSize(16);
-        search.setTextColor(INK);
-        search.setHintTextColor(MUTED);
+        search.setTextColor(palette.ink);
+        search.setHintTextColor(palette.muted);
         GradientDrawable capsule = new GradientDrawable();
-        capsule.setColor(Color.rgb(242, 243, 245));
+        capsule.setColor(palette.surface);
         capsule.setCornerRadius(dp(28));
         search.setBackground(capsule);
         search.setPadding(dp(16), dp(12), dp(16), dp(12));
@@ -174,7 +174,7 @@ final class NativeInboxView {
         submit = action("Search", this::submitQuery);
         editor.addView(submit, new LinearLayout.LayoutParams(-2, -2));
         root.addView(editor, new LinearLayout.LayoutParams(-1, -2));
-        status = label("", 14, MUTED, false);
+        status = label("", 14, palette.muted, false);
         status.setPadding(dp(16), dp(8), dp(16), dp(8));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(status);
@@ -196,6 +196,8 @@ final class NativeInboxView {
         }, this::showOptions, this::openReply);
         if (readOnly) adapter.showWebThreads(controller::fromOwner);
         adapter.features = features;
+        adapter.palette = palette;
+        adapter.accent = palette.outgoing;
         rows.setAdapter(adapter);
         root.addView(rows, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout footer = new LinearLayout(context);
@@ -357,7 +359,7 @@ final class NativeInboxView {
         submit.setVisibility(searching ? View.VISIBLE : View.GONE);
         boolean enabled = searching && !state.loading && NativeInboxController.hasQueryText(state.messageQuery);
         submit.setEnabled(enabled);
-        submit.setTextColor(enabled ? BLUE : MUTED);
+        submit.setTextColor(enabled ? palette.link : palette.muted);
         retry.setText(failed ? "Retry" : "Inbox updated · Refresh");
         showAction(retry, (failed || state.updatesAvailable) && !state.loading && !invalid);
         showAction(newer, state.selectedMessageId != null && pane.newerCursor != null
@@ -441,7 +443,7 @@ final class NativeInboxView {
         LinearLayout top = new LinearLayout(context);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(14), 0, 0, 0);
-        TextView target = label(history ? message.display() : message.threadId, 14, INK, true);
+        TextView target = label(history ? message.display() : message.threadId, 14, palette.ink, true);
         target.setMaxLines(1);
         target.setEllipsize(TextUtils.TruncateAt.END);
         target.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -466,7 +468,7 @@ final class NativeInboxView {
         }));
         options.addView(top);
         if (history) {
-            LinearLayout palette = new LinearLayout(context);
+            LinearLayout choices = new LinearLayout(context);
             for (int i = 1; i <= 6; i++) {
                 boolean remove = message.activity.reaction == i;
                 int choice = remove ? 0 : i;
@@ -476,13 +478,13 @@ final class NativeInboxView {
                 button.setPadding(0, dp(8), 0, dp(12));
                 if (remove) {
                     GradientDrawable background = new GradientDrawable();
-                    background.setColor(Color.rgb(222, 236, 255));
+                    background.setColor(palette.chip);
                     background.setCornerRadius(dp(24));
                     button.setBackground(background);
                 }
-                palette.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+                choices.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
             }
-            options.addView(palette);
+            options.addView(choices);
         } else {
             boolean unread = message.activity.read == NativeInbox.Activity.UNREAD;
             options.addView(action(unread ? "Mark as read" : "Mark as unread", () -> choose(generation,
@@ -545,7 +547,7 @@ final class NativeInboxView {
         Composer(NativeInboxEditor editor) {
             model = editor;
             opening = model.loaded() ? null : controller.historyPosition(displayed);
-            notice = label("", 14, MUTED, false);
+            notice = label("", 14, palette.muted, false);
             notice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             notice.setPadding(dp(16), dp(4), dp(16), 0);
             composition.addView(notice);
@@ -567,10 +569,10 @@ final class NativeInboxView {
                     | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
             input.setMaxLines(4);
             input.setTextSize(16);
-            input.setTextColor(INK);
-            input.setHintTextColor(MUTED);
+            input.setTextColor(palette.ink);
+            input.setHintTextColor(palette.muted);
             GradientDrawable background = new GradientDrawable();
-            background.setColor(Color.rgb(242, 243, 245));
+            background.setColor(palette.surface);
             background.setCornerRadius(dp(23));
             input.setBackground(background);
             input.setPadding(dp(16), dp(12), dp(16), dp(12));
@@ -654,7 +656,7 @@ final class NativeInboxView {
                         if (current() && model.reply() == target) openReply(target);
                     });
                     detail.setTextSize(14);
-                    detail.setTextColor(MUTED);
+                    detail.setTextColor(palette.muted);
                     detail.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
                     detail.setPadding(0, dp(6), dp(4), dp(6));
                     detail.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -757,7 +759,7 @@ final class NativeInboxView {
             boolean conflict = model.error() == Error.CONFLICT;
             boolean enabled = !confirm && !model.leaving() && model.canQueue();
             queue.setEnabled(enabled);
-            queue.setTextColor(enabled ? BLUE : MUTED);
+            queue.setTextColor(enabled ? palette.link : palette.muted);
             input.setEnabled(model.loaded() && !model.leaving());
             String message = "";
             if (confirm) message = "Remove this unsent message from this device?";
@@ -1069,12 +1071,13 @@ final class NativeInboxView {
         int accent = features.accent(thread);
         adapter.accent = accent;
         adapter.notifyDataSetChanged();
-        if (sendBar != null) sendBar.setAccent(accent);
-        back.setTextColor(accent);
-        find.setTextColor(accent);
-        chatMenu.setTextColor(accent);
-        chatCall.setTextColor(accent);
-        chatVideo.setTextColor(accent);
+        int text = palette.legible(accent);
+        if (sendBar != null) sendBar.setAccent(text);
+        back.setTextColor(text);
+        find.setTextColor(text);
+        chatMenu.setTextColor(text);
+        chatCall.setTextColor(text);
+        chatVideo.setTextColor(text);
     }
 
     private void showBanner() {
@@ -1119,7 +1122,7 @@ final class NativeInboxView {
         };
         action.setText(title);
         action.setTextSize(16);
-        action.setTextColor(BLUE);
+        action.setTextColor(palette.link);
         action.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         action.setGravity(Gravity.CENTER);
         action.setPadding(dp(14), dp(15), dp(14), dp(15));

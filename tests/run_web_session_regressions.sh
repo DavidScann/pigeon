@@ -14,7 +14,7 @@ web_src="$web_repo/apps/android-native/src/org/messengpui/nativeapp"
 javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_repo/apps/android-native/src" -d "$web_build" \
     "$web_src/WebSessionCookies.java" "$web_src/NativeSessionStore.java" "$web_src/WebSessionLoginActivity.java" \
     "$web_src/NativeE2eeKey.java" "$web_src/NativeE2eeText.java" "$web_src/NativeWebSession.java" "$web_src/WebSessionStatusActivity.java" \
-    "$web_src/NotificationPlanner.java" "$web_src/MessengerSyncService.java" \
+    "$web_src/NotificationPlanner.java" "$web_src/MessengerSyncService.java" "$web_src/Palette.java" "$web_src/WebChatTools.java" \
     "$web_src/CallPlanner.java" "$web_src/CallHandoff.java" "$web_src/CallOpenActivity.java" "$web_src/NativeCalls.java" \
     "$web_repo/tests/web-session-host/WebSessionCookiesTest.java" \
     "$web_repo/tests/web-session-host/WebInboxTextTest.java" \
@@ -24,7 +24,8 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/CallPlannerTest.java" \
     "$web_repo/tests/web-session-host/CallHandoffTest.java" \
     "$web_repo/tests/web-session-host/NativeSendFlowTest.java" \
-    "$web_repo/tests/web-session-host/NativeSendSettingTest.java"
+    "$web_repo/tests/web-session-host/NativeSendSettingTest.java" \
+    "$web_repo/tests/web-session-host/PaletteTest.java"
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebSessionCookiesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebInboxTextTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeKeyNamespaceTest
@@ -34,3 +35,4 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallPlannerT
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallHandoffTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeSendFlowTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeSendSettingTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PaletteTest

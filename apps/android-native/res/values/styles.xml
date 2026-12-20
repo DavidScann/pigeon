@@ -12,4 +12,17 @@
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowSoftInputMode">stateAlwaysHidden|adjustResize</item>
     </style>
+    <!-- Signed-in screens. Light here; res/values-night/styles.xml turns it dark with the system setting.
+         The logged-out screens keep AppTheme, whatever the system setting is. -->
+    <style name="SessionTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">#FFFFFF</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:colorAccent">#0866FF</item>
+        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:windowSoftInputMode">stateAlwaysHidden|adjustResize</item>
+    </style>
 </resources>

@@ -60,6 +60,8 @@ public final class NativeInboxViewTest {
 
     /** Set before building an Inbox to give its reader a way to send; null for a plain read-only source. */
     private static NativeSendFlow.Sender senderForNext;
+    /** Set before building an Inbox to run it with the signed-in feature hooks and this palette. */
+    private static NativeInboxView.Features featuresForNext;
 
     private static final class Inbox implements NativeInboxController.Reader, AutoCloseable {
         final LinearLayout composition, options;
@@ -99,7 +101,8 @@ public final class NativeInboxViewTest {
             if (saved == null) controller.start();
             else check(controller.restoreState(saved), "restore before attaching the new view");
             rootView = root;
-            view = new NativeInboxView(context, root, controller, 1f, this::exit);
+            view = featuresForNext == null ? new NativeInboxView(context, root, controller, 1f, this::exit)
+                    : new NativeInboxView(context, root, controller, 1f, this::exit, featuresForNext);
             // Keep knowledge of the view hierarchy here, without adding production test hooks.
             LinearLayout header = (LinearLayout) root.getChildAt(0);
             back = (TextView) header.getChildAt(0);
@@ -2065,7 +2068,55 @@ public final class NativeInboxViewTest {
         check(input.getText().length() == 0 && session.sent.isEmpty(), "closing clears the box without sending");
     }
 
+    /** A feature set that only chooses a palette and a chat color; every other hook does nothing. */
+    private static NativeInboxView.Features themed(Palette palette, int accent) {
+        return new NativeInboxView.Features() {
+            public void avatar(TextView view, String thread) { }
+            public void openMedia(NativeInbox.Message row) { }
+            public void pick(String thread, NativeSendBar bar) { }
+            public void emoji(EditText input) { }
+            public int accent(String thread) { return accent; }
+            public void options(String thread, Runnable refresh) { }
+            public void dispose() { }
+            @Override public Palette palette() { return palette; }
+        };
+    }
+
+    private static void paletteFollowsTheFeatures() {
+        try (Inbox h = new Inbox()) {
+            check(h.adapter.palette == Palette.LIGHT && h.title.getCurrentTextColor() == Palette.LIGHT.ink
+                    && h.banner.getCurrentTextColor() == Palette.LIGHT.banner, "no features means the light palette");
+        }
+        featuresForNext = themed(Palette.DARK, 0xff7436c9);
+        try (Inbox h = new Inbox()) {
+            featuresForNext = null;
+            check(h.adapter.palette == Palette.DARK, "the adapter gets the dark palette");
+            check(h.title.getCurrentTextColor() == Palette.DARK.ink, "heading uses the dark ink");
+            check(h.banner.getCurrentTextColor() == Palette.DARK.banner, "banner uses the dark banner color");
+            check(h.search.getCurrentTextColor() == Palette.DARK.ink, "search text uses the dark ink");
+            check(h.adapter.accent == 0xff7436c9, "the bubble color comes from the features");
+        } finally {
+            featuresForNext = null;
+        }
+        // A chat color too dark to read as text on the dark background is lightened for text, not for the bubble.
+        featuresForNext = themed(Palette.DARK, 0xff0a0a30);
+        try (Inbox h = new Inbox()) {
+            featuresForNext = null;
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            check(h.adapter.accent == 0xff0a0a30, "the bubble keeps the chat color");
+            check(h.back.getCurrentTextColor() == Palette.DARK.legible(0xff0a0a30)
+                    && Palette.contrast(h.back.getCurrentTextColor(), Palette.DARK.background) >= 4.5,
+                    "header buttons stay legible on the dark background");
+        } finally {
+            featuresForNext = null;
+        }
+    }
+
     public static void main(String[] args) {
+        paletteFollowsTheFeatures();
         signedInRows();
         draftsStayInTheirChat();
         sendBarInEncryptedChat();

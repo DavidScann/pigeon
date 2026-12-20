@@ -13,7 +13,7 @@
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
         <activity android:name=".WebSessionLoginActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
-        <activity android:name=".WebSessionStatusActivity" android:exported="false" android:launchMode="singleTop" />
+        <activity android:name=".WebSessionStatusActivity" android:exported="false" android:launchMode="singleTop" android:theme="@style/SessionTheme" />
         <activity android:name=".CallOpenActivity" android:exported="false" android:theme="@android:style/Theme.NoDisplay"
             android:excludeFromRecents="true" android:noHistory="true" />
         <service android:name=".MessengerSyncService" android:exported="false" android:foregroundServiceType="remoteMessaging" />
