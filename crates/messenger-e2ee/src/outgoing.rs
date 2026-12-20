@@ -112,7 +112,10 @@ impl<T: Transport> Client<T> {
     /// Sends one reaction (`reaction.emoji` empty removes it) to the one-to-one chat with `peer`.
     /// Same at-most-once contract as [`Client::send_text`]; the stanza is transmitted at most once.
     pub fn send_reaction(&mut self, peer: &str, reaction: &messenger_protocol::e2ee_message::Reaction, timeout: Duration) -> SendReport {
-        self.send_payload(peer, "", None, Some(reaction), timeout)
+        // The chat key names the conversation; fill it in from the peer when the caller left it out.
+        let mut reaction = reaction.clone();
+        if reaction.key.remote_jid.is_none() { reaction.key.remote_jid = Some(Jid::new(peer, MESSENGER_SERVER).to_string()); }
+        self.send_payload(peer, "", None, Some(&reaction), timeout)
     }
 
     pub fn send_media(&mut self, peer: &str, media: &messenger_protocol::e2ee_message::MediaStub, timeout: Duration) -> SendReport {

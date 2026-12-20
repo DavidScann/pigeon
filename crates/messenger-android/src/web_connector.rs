@@ -760,6 +760,24 @@ mod jni_boundary {
         })).unwrap_or(0)
     }
 
+    /// Reacts to one stored message of an encrypted one-to-one thread (`thread_id`, `message_id` are
+    /// inbox ids; an empty `emoji` removes the account's reaction). Returns a request ID, or 0 when
+    /// refused, on exactly the terms of `sendE2eeTextNative`: allowed at session start, client
+    /// online, usable input. Executed at most once and never retried; its outcome is in the status
+    /// JSON (`e2ee.sends`).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_reactNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_id: JString<'_>, message_id: JString<'_>, emoji: JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let Some(shared) = super::session(handle as u64) else { return 0 };
+            let Ok(thread_id) = env.get_string(&thread_id).map(String::from) else { return 0 };
+            let Ok(message_id) = env.get_string(&message_id).map(String::from) else { return 0 };
+            let Ok(emoji) = env.get_string(&emoji).map(String::from) else { return 0 };
+            shared.queue_e2ee_reaction(&thread_id, &message_id, &emoji).map_or(0, |request| request as jlong)
+        })).unwrap_or(0)
+    }
+
     /// Turns sending on or off for the running session, as the person flipped it. Anything already
     /// queued still runs; nothing new is accepted while it is off.
     #[unsafe(no_mangle)]
