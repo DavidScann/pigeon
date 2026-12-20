@@ -18,12 +18,19 @@ final class NativeSendFlow {
         final boolean sticker;
         /** A converted GIF: {@code mime} must be video/mp4, and the receiver plays it as a looping GIF. */
         final boolean gif;
+        /** An audio upload marked as push-to-talk in its encrypted message. */
+        final boolean voiceNote;
         final int width, height;
         File(String name, String mime, byte[] bytes, boolean sticker, int width, int height, byte[] thumbnail) {
-            this(name, mime, bytes, sticker, false, width, height, thumbnail);
+            this(name, mime, bytes, sticker, false, false, width, height, thumbnail);
         }
         File(String name, String mime, byte[] bytes, boolean sticker, boolean gif, int width, int height, byte[] thumbnail) {
-            this.name = name; this.mime = mime; this.bytes = bytes; this.sticker = sticker; this.gif = gif;
+            this(name, mime, bytes, sticker, gif, false, width, height, thumbnail);
+        }
+        File(String name, String mime, byte[] bytes, boolean sticker, boolean gif, boolean voiceNote,
+                int width, int height, byte[] thumbnail) {
+            this.name = name; this.mime = mime; this.bytes = bytes; this.sticker = sticker;
+            this.gif = gif; this.voiceNote = voiceNote;
             this.width = width; this.height = height; this.thumbnail = thumbnail;
         }
     }

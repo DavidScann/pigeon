@@ -34,10 +34,11 @@ final class NativeWebSession {
 
     /**
      * Queues one attachment for an encrypted one-to-one chat. {@code gif} marks an MP4 (mime video/mp4) as a
-     * looping GIF; a raw image/gif is refused, so convert first with {@link GifTranscoder}. 0 means refused.
+     * looping GIF; {@code voiceNote} marks an OGG/Opus or AAC/MP4 audio upload as push-to-talk. A raw
+     * image/gif is refused, so convert first with {@link GifTranscoder}. 0 means refused.
      */
     static native long sendMediaNative(long handle, String thread, String name, String mime, byte[] bytes, boolean sticker,
-            boolean gif, int width, int height, byte[] thumbnail);
+            boolean gif, boolean voiceNote, int width, int height, byte[] thumbnail);
 
     static native String statusNative(long handle);
 

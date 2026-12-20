@@ -38,11 +38,22 @@ pub struct Upload {
     /// Marks an MP4 video as a looping GIF (gifPlayback). Set explicitly by the caller, never
     /// inferred from the mime type: the uploaded bytes of a GIF are always H.264 MP4.
     pub gif: bool,
+    /// Marks an audio upload as a push-to-talk voice note. Set explicitly by the caller.
+    pub voice_note: bool,
 }
 
 /// Maps a picked file to the attachment kind. `None` refuses it: the Android layer converts every
 /// GIF to MP4 before upload, so a raw `image/gif` is never sent, and `gif` is valid only for MP4.
-pub fn kind_for(mime: &str, sticker: bool, gif: bool) -> Option<MediaKind> {
+pub fn kind_for(mime: &str, sticker: bool, gif: bool, voice_note: bool) -> Option<MediaKind> {
+    if voice_note {
+        return (!sticker
+            && !gif
+            && matches!(mime, "audio/ogg; codecs=opus" | "audio/mp4"))
+        .then_some(MediaKind::Audio);
+    }
+    if mime.starts_with("audio/") {
+        return None;
+    }
     if gif {
         return (mime == "video/mp4" && !sticker).then_some(MediaKind::Video);
     }
@@ -470,6 +481,7 @@ impl Upload {
         transport.message(1, &integral).message(2, &extra);
         MediaStub {
             kind: Some(self.kind),
+            voice_note: (self.kind == MediaKind::Audio).then_some(self.voice_note),
             transport_version: Some(1),
             transport_payload: transport.finish(),
             file_name: (self.kind == MediaKind::Document).then(|| self.name.clone()),
@@ -503,6 +515,7 @@ mod tests {
                 height: 300,
                 thumbnail: Zeroizing::new(Vec::new()),
                 gif: false,
+                voice_note: kind == MediaKind::Audio,
             };
             let key = [42; 32];
             let data = seal(kind, &key, &file.bytes).unwrap();
@@ -547,6 +560,7 @@ mod tests {
             height,
             thumbnail: Zeroizing::new(vec![9; 8]),
             gif,
+            voice_note: false,
         }
     }
 
@@ -572,15 +586,43 @@ mod tests {
 
     #[test]
     fn kind_for_requires_converted_gifs() {
-        assert_eq!(kind_for("video/mp4", false, true), Some(MediaKind::Video));
-        assert_eq!(kind_for("video/mp4", false, false), Some(MediaKind::Video));
-        assert_eq!(kind_for("image/gif", false, false), None);
-        assert_eq!(kind_for("image/gif", false, true), None);
-        assert_eq!(kind_for("image/png", false, true), None);
-        assert_eq!(kind_for("video/mp4", true, true), None);
-        assert_eq!(kind_for("image/webp", true, false), Some(MediaKind::Sticker));
-        assert_eq!(kind_for("image/webp", false, false), Some(MediaKind::Image));
-        assert_eq!(kind_for("application/pdf", false, false), Some(MediaKind::Document));
+        assert_eq!(kind_for("video/mp4", false, true, false), Some(MediaKind::Video));
+        assert_eq!(kind_for("video/mp4", false, false, false), Some(MediaKind::Video));
+        assert_eq!(kind_for("image/gif", false, false, false), None);
+        assert_eq!(kind_for("image/gif", false, true, false), None);
+        assert_eq!(kind_for("image/png", false, true, false), None);
+        assert_eq!(kind_for("video/mp4", true, true, false), None);
+        assert_eq!(kind_for("image/webp", true, false, false), Some(MediaKind::Sticker));
+        assert_eq!(kind_for("image/webp", false, false, false), Some(MediaKind::Image));
+        assert_eq!(kind_for("audio/mp4", false, false, false), None);
+        assert_eq!(kind_for("audio/ogg; codecs=opus", false, false, true), Some(MediaKind::Audio));
+        assert_eq!(kind_for("audio/mp4", false, false, true), Some(MediaKind::Audio));
+        assert_eq!(kind_for("audio/ogg", false, false, true), None);
+        assert_eq!(kind_for("audio/ogg; codecs=opus", true, false, true), None);
+        assert_eq!(kind_for("audio/ogg; codecs=opus", false, true, true), None);
+        assert_eq!(kind_for("application/pdf", false, false, false), Some(MediaKind::Document));
+    }
+
+    #[test]
+    fn voice_note_upload_sets_ptt_on_the_encoded_audio_message() {
+        let file = Upload {
+            kind: MediaKind::Audio,
+            mime: "audio/ogg; codecs=opus".into(),
+            name: "voice-note.ogg".into(),
+            bytes: Zeroizing::new(vec![7; 99]),
+            width: 0,
+            height: 0,
+            thumbnail: Zeroizing::new(Vec::new()),
+            gif: false,
+            voice_note: true,
+        };
+        let stub = file.stub(&[42; 32], &[8; 32], "/v1/audio", None);
+        assert_eq!(stub.voice_note, Some(true));
+        let application = encode_media_application(&stub, &[1; 32]).unwrap();
+        let decoded = decode_message(&encode_transport(&application, 5, None).unwrap()).unwrap();
+        let Content::Media(decoded) = decoded.content else { panic!("expected audio message") };
+        assert_eq!(decoded.kind, Some(MediaKind::Audio));
+        assert_eq!(decoded.voice_note, Some(true));
     }
 
     #[test]
@@ -598,6 +640,7 @@ mod tests {
             height: 30,
             thumbnail: Zeroizing::new(jpeg.to_vec()),
             gif: false,
+            voice_note: false,
         };
         let stub = file.stub(&[1; 32], &[2; 32], "/v1/file", None);
         let (bytes, w, h) = thumbnail(&stub.transport_payload).unwrap();
