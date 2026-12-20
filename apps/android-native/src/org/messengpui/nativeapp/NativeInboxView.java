@@ -523,8 +523,47 @@ final class NativeInboxView {
             options.addView(action(unread ? "Mark as read" : "Mark as unread", () -> choose(generation,
                     unread ? NativeInboxActivity.MARK_READ : NativeInboxActivity.MARK_UNREAD)));
         }
+        // Edit and unsend act through the send bar, so they only appear where it can — a row appended
+        // last, which leaves the reaction row and the top row's child indices untouched.
+        addModifyRow(message, generation, history);
         composition.setVisibility(View.GONE);
         options.setVisibility(View.VISIBLE);
+    }
+
+    /**
+     * Edit and unsend for the person's own messages in an allowed encrypted chat. Both act through the
+     * send bar, so they show only where {@code sendBar.canModify} allows. Edit needs a text message and
+     * pre-fills the box labelled "Save edit"; unsend covers any of their own and confirms with a second
+     * tap, because this view has no dialog to confirm in. The session re-checks that the target is
+     * really the person's own message before anything goes out.
+     */
+    private void addModifyRow(NativeInbox.Message message, long generation, boolean history) {
+        if (sendBar == null || !sendBar.visible() || !history || message.unsent
+                || !controller.fromOwner(message) || !sendBar.canModify(message.threadId)) return;
+        LinearLayout row = new LinearLayout(context);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), 0, 0, 0);
+        if (message.kind == NativeInbox.KIND_TEXT) {
+            row.addView(action("Edit", () -> {
+                if (generation != optionGeneration || choosing != message || !current() || sendBar == null) return;
+                dismissOptions();
+                sendBar.startEdit(message.id, message.body);
+            }));
+        }
+        final boolean[] armed = {false};
+        final TextView[] unsend = new TextView[1];
+        unsend[0] = action("Unsend", () -> {
+            if (generation != optionGeneration || choosing != message || !current() || sendBar == null) return;
+            if (!armed[0]) {
+                armed[0] = true;
+                unsend[0].setText("Confirm unsend");
+                unsend[0].setContentDescription("Tap again to unsend this message for everyone");
+                return;
+            }
+            if (sendBar.unsend(message.threadId, message.id)) dismissOptions();
+        });
+        row.addView(unsend[0]);
+        options.addView(row);
     }
 
     /** Defaults for a reaction sent to the other person. An implementation choice, not Messenger's own order. */

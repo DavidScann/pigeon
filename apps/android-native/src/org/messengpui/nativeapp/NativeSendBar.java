@@ -48,6 +48,8 @@ final class NativeSendBar {
     // Only for the lifetime of this inbox. Never move a draft between threads or send paths.
     private final Map<String, String> drafts = new HashMap<>();
     private String thread, draftKey;
+    /** The id of the message being edited, or null. While set, Send becomes "Save edit" and routes to submitEdit. */
+    private String editTarget;
 
     NativeSendBar(Context context, LinearLayout parent, float density, NativeSendFlow.Sender sender, Runnable changed) {
         this(context, parent, density, sender, changed, null);
@@ -196,12 +198,49 @@ final class NativeSendBar {
         return flow.submitReaction(target, messageId, emoji);
     }
 
-    /** The button reads like when the box is empty, send otherwise. */
+    /** Whether one of the account's own messages in {@code target} can be edited or unsent now. */
+    boolean canModify(String target) { return flow.canModify(target); }
+
+    /** Unsend one of the account's own messages as one request. Its outcome shows on the line under the box. */
+    boolean unsend(String target, String messageId) {
+        return flow.submitUnsend(target, messageId);
+    }
+
+    /** True while the box is editing a message rather than composing a new one. */
+    boolean editing() { return editTarget != null; }
+
+    /**
+     * Put the box into edit mode for {@code messageId}: pre-fill {@code text}, label Send "Save edit"
+     * and focus the box. The next press routes through {@link NativeSendFlow#submitEdit}. One edit at a
+     * time; starting another, or leaving the thread, replaces or cancels it.
+     */
+    void startEdit(String messageId, String text) {
+        editTarget = messageId;
+        input.setText(text == null ? "" : text);
+        input.setSelection(input.getText().length());
+        sendLabel();
+        if (input.requestFocus()) {
+            InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (keyboard != null) keyboard.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+        }
+    }
+
+    /** Leave edit mode and empty the box. The message being edited is left untouched until saved. */
+    void cancelEdit() {
+        if (editTarget == null) return;
+        editTarget = null;
+        input.setText("");
+        sendLabel();
+    }
+
+    /** The button reads "Save edit" while editing, like when the box is empty, send otherwise. */
     private void sendLabel() {
-        boolean like = input.getText().length() == 0;
-        String label = like ? LIKE : "Send";
+        boolean editing = editTarget != null;
+        boolean like = !editing && input.getText().length() == 0;
+        String label = editing ? "Save edit" : like ? LIKE : "Send";
         if (!label.contentEquals(send.getText())) send.setText(label);
-        send.setContentDescription(flow.sending() ? "Sending, wait for the result" : like ? "Send a like" : "Send");
+        send.setContentDescription(editing ? "Save the edited message"
+                : flow.sending() ? "Sending, wait for the result" : like ? "Send a like" : "Send");
         refreshMic();
     }
 
@@ -217,7 +256,11 @@ final class NativeSendBar {
     }
 
     private void leaveThread() {
-        if (draftKey != null && input.getText().length() > 0) drafts.put(draftKey, input.getText().toString());
+        // Leaving the thread cancels an edit in progress; its text is not a message draft, so it is
+        // not carried over. A normal draft is saved as before.
+        boolean wasEditing = editTarget != null;
+        editTarget = null;
+        if (!wasEditing && draftKey != null && input.getText().length() > 0) drafts.put(draftKey, input.getText().toString());
         draftKey = null;
         thread = null;
         input.setText("");
@@ -241,6 +284,18 @@ final class NativeSendBar {
     private void press() {
         if (!flow.canSend()) return;
         String text = input.getText().toString();
+        if (editTarget != null) {
+            // An edit needs text; an empty box saves nothing. One press, one request, never repeated.
+            if (text.trim().isEmpty()) return;
+            if (flow.submitEdit(thread, editTarget, text)) {
+                editTarget = null;
+                input.setText("");
+                sendLabel();
+                InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (keyboard != null) keyboard.hideSoftInputFromWindow(input.getWindowToken(), 0);
+            }
+            return;
+        }
         if (text.isEmpty()) text = LIKE;
         // One press, one request. The box is emptied only once the session has taken it.
         if (flow.submit(text)) {

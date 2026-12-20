@@ -1934,6 +1934,8 @@ public final class NativeInboxViewTest {
         @Override public void checkThread(String id, Consumer<Kind> done) { checks.add(done); }
         @Override public long send(String thread, Kind kind, String text) { sent.add(thread + "|" + text); return next++; }
         @Override public long react(String thread, String messageId, String emoji) { sent.add(thread + "|react|" + messageId + "|" + emoji); return next++; }
+        @Override public long edit(String thread, String messageId, String newText) { sent.add(thread + "|edit|" + messageId + "|" + newText); return next++; }
+        @Override public long unsend(String thread, String messageId) { sent.add(thread + "|unsend|" + messageId); return next++; }
         @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
         @Override public boolean live() { return true; }
     }
@@ -2052,6 +2054,76 @@ public final class NativeInboxViewTest {
         // No sender at all: the view is unchanged.
         try (Inbox h = new Inbox()) {
             check(h.rootView.getChildCount() == 9, "no bar without a sender");
+        }
+    }
+
+    // The send bar's edit mode: pre-fill, "Save edit", one edit request, one unsend request, cancel.
+    private static void editModeInSendBar() {
+        Context context = new Context();
+        LinearLayout parent = new LinearLayout(context);
+        ScriptedSender session = new ScriptedSender();
+        NativeSendBar bar = new NativeSendBar(context, parent, 1f, session, () -> {});
+        LinearLayout root = (LinearLayout) parent.getChildAt(0);
+        LinearLayout entry = (LinearLayout) root.getChildAt(1);
+        EditText input = (EditText) entry.getChildAt(0);
+        TextView send = (TextView) entry.getChildAt(1);
+        bar.open("100");
+        session.checks.remove(0).accept(Kind.ENCRYPTED);
+        check(bar.canModify("100") && !bar.canModify("200"), "modify targets the open chat only");
+        bar.startEdit("m1", "original text");
+        check("original text".contentEquals(input.getText().toString()), "edit prefills the message text");
+        check("Save edit".contentEquals(send.getText()), "the button offers to save the edit");
+        input.setText("corrected text");
+        check(send.performClick() && session.sent.get(0).equals("100|edit|m1|corrected text"), "one edit request, once");
+        check(input.getText().length() == 0 && !bar.editing(), "the box empties and edit mode ends");
+        session.outcomes.put(1L, new NativeSendFlow.Outcome("confirmed", null, 0));
+        bar.refresh();
+        check(bar.canModify("100"), "modifiable again once the edit ended");
+        check(bar.unsend("100", "m2") && session.sent.get(1).equals("100|unsend|m2"), "one unsend request");
+        session.outcomes.put(2L, new NativeSendFlow.Outcome("confirmed", null, 0));
+        bar.refresh();
+        bar.startEdit("m3", "a draft edit");
+        check("Save edit".contentEquals(send.getText()), "editing again labels the button");
+        bar.cancelEdit();
+        check(input.getText().length() == 0 && !bar.editing(), "cancel clears the box and ends edit mode");
+        bar.startEdit("m4", "another edit");
+        bar.open("200");
+        session.checks.remove(0).accept(Kind.ENCRYPTED);
+        check(!bar.editing() && input.getText().length() == 0, "leaving the chat cancels the edit");
+    }
+
+    // The options panel offers Edit and Unsend on the person's own text message in an encrypted chat.
+    private static void editUnsendOwnMessage() {
+        ScriptedSender session = new ScriptedSender();
+        senderForNext = session;
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            NativeInbox.Message mine = new NativeInbox.Message("own-mid", SECOND.threadId, "local-owner", "my text message", 5);
+            h.complete(SECOND.threadId, null, page(HISTORY, OLDER, mine));
+            LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);
+            TextView body = (TextView) h.row(0, null).getChildAt(3);
+            body.performClick();
+            check(options.getVisibility() == View.GONE, "no options before the thread is sendable");
+            session.checks.remove(0).accept(Kind.ENCRYPTED);
+            body.performClick();
+            check(options.getVisibility() == View.VISIBLE, "options shown");
+            // Target line, reaction header, reaction row, and the new edit/unsend row for an own message.
+            check(options.getChildCount() == 4, "edit/unsend joins the target, reaction header and row, got " + options.getChildCount());
+            LinearLayout modify = (LinearLayout) options.getChildAt(3);
+            check(modify.getChildCount() == 2, "edit and unsend for a text message");
+            check("Edit".contentEquals(((TextView) modify.getChildAt(0)).getText()), "the first action edits");
+            check("Unsend".contentEquals(((TextView) modify.getChildAt(1)).getText()), "the second action unsends");
+            ((TextView) modify.getChildAt(0)).performClick();
+            check(options.getVisibility() == View.GONE, "options close on edit");
+            LinearLayout bar = (LinearLayout) h.rootView.getChildAt(8);
+            LinearLayout entry = (LinearLayout) bar.getChildAt(1);
+            EditText input = (EditText) entry.getChildAt(0);
+            TextView send = (TextView) entry.getChildAt(1);
+            check("my text message".contentEquals(input.getText().toString()), "edit prefills the message");
+            check("Save edit".contentEquals(send.getText()), "the send bar is in edit mode");
         }
     }
 
@@ -2236,6 +2308,8 @@ public final class NativeInboxViewTest {
         signedInRows();
         draftsStayInTheirChat();
         sendBarInEncryptedChat();
+        editModeInSendBar();
+        editUnsendOwnMessage();
         findWithDraft(false);
         findWithDraft(true);
         findFailureAndBack();
