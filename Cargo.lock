@@ -3301,6 +3301,7 @@ dependencies = [
  "rand 0.8.8",
  "serde",
  "serde_json",
+ "sha2",
  "zeroize",
 ]
 
@@ -3318,8 +3319,10 @@ dependencies = [
 name = "messenger-e2ee"
 version = "0.1.0"
 dependencies = [
+ "aes 0.9.4",
  "aes-gcm",
  "base64 0.22.1",
+ "cbc",
  "curve25519-dalek",
  "flate2",
  "hkdf",
@@ -3330,6 +3333,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "tungstenite",
  "zeroize",
 ]

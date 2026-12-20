@@ -70,8 +70,32 @@ pub fn encode_text_application(text: &str, franking_key: &[u8; FRANKING_KEY_LEN]
     message_text.string(1, text);
     let mut content = Writer::new();
     content.message(1, &message_text);
+    encode_content(&content, franking_key)
+}
+
+/// Encode one uploaded attachment through the same application and franking envelope.
+pub fn encode_media_application(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+    use super::MediaKind::*;
+    let field = match media.kind {
+        Some(Image) => 2, Some(Document) => 7, Some(Audio) => 8, Some(Video) => 9, Some(Sticker) => 12,
+        None => return Err(EncodeError::EmptyText),
+    };
+    let mut sub = Writer::new();
+    sub.bytes(1, &media.transport_payload).int32(2, media.transport_version.unwrap_or(1));
+    let mut body = Writer::new();
+    body.message(1, &sub);
+    if field == 7 {
+        if let Some(name) = &media.file_name { body.string(2, name); }
+    }
+    if field == 8 { body.boolean(2, media.voice_note.unwrap_or(false)); }
+    let mut content = Writer::new();
+    content.message(field, &body);
+    encode_content(&content, key)
+}
+
+fn encode_content(content: &Writer, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
     let mut payload = Writer::new();
-    payload.message(1, &content);
+    payload.message(1, content);
     let mut consumer = Writer::new();
     consumer.message(1, &payload);
 

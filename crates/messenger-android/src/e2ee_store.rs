@@ -79,6 +79,17 @@ impl EncryptedFileStore {
     #[cfg(test)]
     pub(crate) fn path(&self) -> &Path { &self.path }
 
+    /// Descriptors have a separate authenticated namespace. The opaque message ID
+    /// never becomes a file name, and moving a file to a different ID fails closed.
+    pub(crate) fn media(&self, id: &str) -> Self {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(id.as_bytes());
+        use std::fmt::Write;
+        let mut name = format!("media-{}-", self.account);
+        for byte in digest { let _ = write!(name, "{byte:02x}"); }
+        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone() }
+    }
+
     fn temporary(&self) -> PathBuf {
         let mut name = self.path.as_os_str().to_owned();
         name.push(".tmp");

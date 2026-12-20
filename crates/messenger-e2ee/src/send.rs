@@ -427,22 +427,24 @@ pub fn message_stanza(
     franking_tag: &[u8; 32],
     request_id: &[u8; REQUEST_ID_LEN],
 ) -> Node {
+    typed_stanza(id, peer, ciphertexts, franking_tag, request_id, None)
+}
+
+pub(crate) fn typed_stanza(
+    id: &str, peer: &Jid, ciphertexts: &[DeviceCiphertext], franking_tag: &[u8;32],
+    request_id: &[u8; REQUEST_ID_LEN], media_type: Option<&str>,
+) -> Node {
     let participants = ciphertexts
         .iter()
         .map(|c| {
-            Node::new("to")
-                .with_attr("jid", c.device.clone())
-                .with_children(vec![
-                    Node::new("enc")
-                        .with_attr("v", "3")
-                        .with_attr("type", c.enc_type)
-                        .with_bytes(c.bytes.clone()),
-                ])
+            let mut enc = Node::new("enc").with_attr("v", "3").with_attr("type", c.enc_type);
+            if let Some(kind) = media_type { enc = enc.with_attr("mediatype", kind); }
+            Node::new("to").with_attr("jid", c.device.clone()).with_children(vec![enc.with_bytes(c.bytes.clone())])
         })
         .collect();
     Node::new("message")
         .with_attr("id", id)
-        .with_attr("type", "text")
+        .with_attr("type", if media_type.is_some() { "media" } else { "text" })
         .with_attr("to", peer.clone())
         .with_children(vec![
             Node::new("participants").with_children(participants),

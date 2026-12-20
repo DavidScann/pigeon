@@ -146,6 +146,8 @@ pub enum ClientEvent {
     },
     KeepAliveRestored,
     Offline(OfflineStage),
+    /// Ephemeral signal for an incoming call alert, never an acceptance.
+    Call { token: u64, offer: bool, video: bool, timestamp: u64 },
     Message(Box<IncomingMessage>),
     DecryptFailed(DecryptFailed),
     /// Storage failed; the connection is being closed.

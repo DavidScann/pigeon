@@ -1,0 +1,412 @@
+//! Attachment transfer. Descriptors stay inside the encrypted message. CDN requests
+//! carry no account cookies and never follow redirects. No filenames or URLs in errors.
+use aes::Aes256;
+use base64::{Engine, engine::general_purpose::URL_SAFE};
+use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
+use messenger_protocol::e2ee_message::{
+    MediaKind, MediaStub,
+    wire::{Limits, Reader, Writer},
+};
+use messenger_signal::kdf::{hkdf_sha256, hmac_sha256};
+use rand::{RngCore, rngs::OsRng};
+use reqwest::{
+    Url,
+    blocking::{Client, Response},
+    redirect::Policy,
+};
+use sha2::{Digest, Sha256};
+use std::{io::Read, time::Duration};
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+
+pub const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_DESCRIPTOR: usize = 256 * 1024;
+
+pub struct Connection {
+    pub(crate) hosts: Vec<String>,
+    pub(crate) auth: String,
+}
+
+pub struct Upload {
+    pub kind: MediaKind,
+    pub mime: String,
+    pub name: String,
+    pub bytes: Zeroizing<Vec<u8>>,
+    pub width: u32,
+    pub height: u32,
+    pub thumbnail: Zeroizing<Vec<u8>>,
+}
+
+pub fn label(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Image => "image",
+        MediaKind::Sticker => "sticker",
+        MediaKind::Video => "video",
+        MediaKind::Audio => "audio",
+        MediaKind::Document => "document",
+    }
+}
+
+fn keys(kind: MediaKind, key: &[u8]) -> Option<Zeroizing<[u8; 112]>> {
+    let info = match kind {
+        MediaKind::Image | MediaKind::Sticker => "WhatsApp Image Keys",
+        MediaKind::Audio => "WhatsApp Audio Keys",
+        MediaKind::Video => "WhatsApp Video Keys",
+        MediaKind::Document => "WhatsApp Document Keys",
+    };
+    let mut out = Zeroizing::new([0; 112]);
+    hkdf_sha256(None, key, info.as_bytes(), &mut out[..]).ok()?;
+    Some(out)
+}
+
+fn seal(kind: MediaKind, key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    let k = keys(kind, key)?;
+    let mut encrypted = cbc::Encryptor::<Aes256>::new_from_slices(&k[16..48], &k[..16])
+        .ok()?
+        .encrypt_padded_vec::<Pkcs7>(data);
+    let tag = hmac_sha256(&k[48..80], &[&k[..16], &encrypted]);
+    encrypted.extend_from_slice(&tag[..10]);
+    Some(encrypted)
+}
+
+struct Descriptor<'a> {
+    key: &'a [u8],
+    hash: &'a [u8],
+    encrypted_hash: &'a [u8],
+    path: &'a str,
+}
+
+fn field(data: &[u8], number: u32) -> Option<&[u8]> {
+    let mut reader = Reader::new(data, Limits::default()).ok()?;
+    let mut found = None;
+    while let Some(f) = reader.next_field().ok()? {
+        if f.number == number {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(f.bytes().ok()?);
+        }
+    }
+    found
+}
+
+fn descriptor(payload: &[u8]) -> Option<Descriptor<'_>> {
+    if payload.len() > MAX_DESCRIPTOR {
+        return None;
+    }
+    // WAMediaTransport.proto: <kind>.integral.transport.integral.
+    let integral = field(field(field(payload, 1)?, 1)?, 1)?;
+    let hash = field(integral, 1)?;
+    let key = field(integral, 2)?;
+    let encrypted_hash = field(integral, 3)?;
+    let path = std::str::from_utf8(field(integral, 4)?).ok()?;
+    if [hash, key, encrypted_hash].iter().any(|v| v.len() != 32) || !valid_path(path) {
+        return None;
+    }
+    Some(Descriptor {
+        key,
+        hash,
+        encrypted_hash,
+        path,
+    })
+}
+
+fn valid_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && path.len() <= 8192
+        && !path.contains(['#', '\\'])
+        && !path.chars().any(char::is_control)
+}
+
+fn open(kind: MediaKind, d: &Descriptor<'_>, mut data: Vec<u8>) -> Option<Vec<u8>> {
+    if data.len() < 26
+        || data.len() > MAX_BYTES + 26
+        || Sha256::digest(&data)[..] != *d.encrypted_hash
+    {
+        return None;
+    }
+    let k = keys(kind, d.key)?;
+    let len = data.len() - 10;
+    let tag = hmac_sha256(&k[48..80], &[&k[..16], &data[..len]]);
+    if !bool::from(tag[..10].ct_eq(&data[len..])) {
+        return None;
+    }
+    let plain = cbc::Decryptor::<Aes256>::new_from_slices(&k[16..48], &k[..16])
+        .ok()?
+        .decrypt_padded::<Pkcs7>(&mut data[..len])
+        .ok()?;
+    if plain.is_empty() || plain.len() > MAX_BYTES || Sha256::digest(&*plain)[..] != *d.hash {
+        return None;
+    }
+    let size = plain.len();
+    data.truncate(size);
+    Some(data)
+}
+
+fn network() -> Option<Client> {
+    Client::builder()
+        .https_only(true)
+        .redirect(Policy::none())
+        .no_gzip()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .ok()
+}
+
+fn bounded(response: Response, max: usize) -> Option<Vec<u8>> {
+    if response.status().as_u16() != 200
+        || response.content_length().is_some_and(|n| n > max as u64)
+    {
+        return None;
+    }
+    let mut out = Vec::with_capacity(response.content_length().unwrap_or(0) as usize);
+    response.take(max as u64 + 1).read_to_end(&mut out).ok()?;
+    (!out.is_empty() && out.len() <= max).then_some(out)
+}
+
+pub fn avatar_url(raw: &str) -> Option<Url> {
+    if raw.len() > 8192 {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    let host = url.host_str()?;
+    (url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && (host.ends_with(".fbcdn.net")
+            || host.ends_with(".fbsbx.com")
+            || host == "platform-lookaside.fbsbx.com"))
+        .then_some(url)
+}
+
+pub fn avatar(raw: &str) -> Option<Vec<u8>> {
+    let url = avatar_url(raw)?;
+    bounded(network()?.get(url).send().ok()?, 1024 * 1024)
+}
+
+pub fn plain_attachment(raw: &str) -> Option<Vec<u8>> {
+    bounded(network()?.get(avatar_url(raw)?).send().ok()?, MAX_BYTES)
+}
+
+pub(crate) fn cdn(host: &str) -> bool {
+    host.len() <= 253
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && (host.ends_with(".fbcdn.net")
+            || host.ends_with(".fbsbx.com")
+            || host.ends_with(".whatsapp.net")
+            || host == "rupload.facebook.com"
+            || host == "mmg.facebook.com")
+}
+
+impl Connection {
+    pub fn download(&self, kind: MediaKind, payload: &[u8]) -> Option<Vec<u8>> {
+        let d = descriptor(payload)?;
+        let host = self
+            .hosts
+            .iter()
+            .find(|h| cdn(h) && *h != "rupload.facebook.com")?;
+        let sep = if d.path.contains('?') { '&' } else { '?' };
+        let media_type = if kind == MediaKind::Sticker {
+            "image"
+        } else {
+            label(kind)
+        };
+        let url = Url::parse(&format!(
+            "https://{host}{}{sep}hash={}&mms-type={media_type}&__wa-mms=",
+            d.path,
+            URL_SAFE.encode(d.encrypted_hash)
+        ))
+        .ok()?;
+        if url.host_str() != Some(host.as_str()) {
+            return None;
+        }
+        let response = network()?
+            .get(url)
+            .header("Origin", "https://www.facebook.com")
+            .header("Referer", "https://www.facebook.com/")
+            .send()
+            .ok()?;
+        open(kind, &d, bounded(response, MAX_BYTES + 26)?)
+    }
+
+    pub fn upload(&self, file: &Upload) -> Option<MediaStub> {
+        if file.bytes.is_empty() || file.bytes.len() > MAX_BYTES || self.auth.is_empty() {
+            return None;
+        }
+        let host = self
+            .hosts
+            .iter()
+            .find(|h| *h == "rupload.facebook.com")
+            .or_else(|| self.hosts.last())?;
+        if !cdn(host) {
+            return None;
+        }
+        let mut key = Zeroizing::new([0; 32]);
+        OsRng.fill_bytes(&mut key[..]);
+        let data = seal(file.kind, &key[..], &file.bytes)?;
+        let hash = Sha256::digest(&data);
+        let token = URL_SAFE.encode(hash);
+        let kind = match file.kind {
+            MediaKind::Audio => "ptt",
+            MediaKind::Sticker => "image",
+            other => label(other),
+        };
+        let mut url = Url::parse(&format!("https://{host}/wa-msgr/mms/{kind}/{token}")).ok()?;
+        url.query_pairs_mut()
+            .append_pair("auth", &self.auth)
+            .append_pair("token", &token);
+        let response = network()?
+            .post(url)
+            .header("Origin", "https://www.facebook.com")
+            .header("Referer", "https://www.facebook.com/")
+            .body(data)
+            .send()
+            .ok()?;
+        let reply: serde_json::Value = serde_json::from_slice(&bounded(response, 65536)?).ok()?;
+        let path = reply.get("direct_path")?.as_str()?;
+        if !valid_path(path) {
+            return None;
+        }
+        Some(file.stub(
+            &key[..],
+            &hash,
+            path,
+            reply.get("object_id").and_then(|id| id.as_str()),
+        ))
+    }
+}
+
+impl Upload {
+    fn stub(&self, key: &[u8], enc_hash: &[u8], path: &str, object_id: Option<&str>) -> MediaStub {
+        let mut inner = Writer::new();
+        inner
+            .bytes(1, &Sha256::digest(&*self.bytes))
+            .bytes(2, key)
+            .bytes(3, enc_hash)
+            .string(4, path)
+            .uint64(
+                5,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+            );
+        let mut thumb = Writer::new();
+        if !self.thumbnail.is_empty() {
+            thumb.bytes(1, &self.thumbnail);
+        }
+        let w = self.width.max(1) as u64;
+        let h = self.height.max(1) as u64;
+        let scale = w.max(h).max(400);
+        thumb
+            .uint64(3, (w * 400 / scale).max(1))
+            .uint64(4, (h * 400 / scale).max(1));
+        let mut info = Writer::new();
+        if self.mime != "video/mp4" {
+            info.uint64(1, self.bytes.len() as u64);
+        }
+        info.string(2, &self.mime).message(3, &thumb);
+        if let Some(id) = object_id.filter(|id| id.len() <= 512) {
+            info.string(4, id);
+        }
+        let mut media = Writer::new();
+        media.message(1, &inner).message(2, &info);
+        let mut integral = Writer::new();
+        integral.message(1, &media);
+        let mut transport = Writer::new();
+        let mut extra = Writer::new();
+        match self.kind {
+            MediaKind::Image => {
+                extra.uint64(1, h).uint64(2, w);
+            }
+            MediaKind::Sticker => {
+                extra.uint64(2, h).uint64(3, w);
+            }
+            MediaKind::Video => {
+                extra
+                    .boolean(3, self.mime == "image/gif")
+                    .uint64(4, h)
+                    .uint64(5, w);
+            }
+            _ => {}
+        }
+        transport.message(1, &integral).message(2, &extra);
+        MediaStub {
+            kind: Some(self.kind),
+            transport_version: Some(1),
+            transport_payload: transport.finish(),
+            file_name: (self.kind == MediaKind::Document).then(|| self.name.clone()),
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use messenger_protocol::e2ee_message::{
+        Content, decode_message,
+        encode::{encode_media_application, encode_transport},
+    };
+    #[test]
+    fn authenticated_media_roundtrip() {
+        for kind in [
+            MediaKind::Image,
+            MediaKind::Video,
+            MediaKind::Document,
+            MediaKind::Audio,
+            MediaKind::Sticker,
+        ] {
+            let file = Upload {
+                kind,
+                mime: "application/octet-stream".into(),
+                name: "file".into(),
+                bytes: Zeroizing::new(vec![7; 99]),
+                width: 400,
+                height: 300,
+                thumbnail: Zeroizing::new(Vec::new()),
+            };
+            let key = [42; 32];
+            let data = seal(kind, &key, &file.bytes).unwrap();
+            let stub = file.stub(&key, &Sha256::digest(&data), "/v1/file?sig=fake", None);
+            let app = encode_media_application(&stub, &[1; 32]).unwrap();
+            let msg = decode_message(&encode_transport(&app, 5, None).unwrap()).unwrap();
+            let Content::Media(decoded) = msg.content else {
+                panic!("expected attachment")
+            };
+            assert_eq!(decoded.kind, Some(kind));
+            let d = descriptor(&decoded.transport_payload).unwrap();
+            assert_eq!(open(kind, &d, data.clone()).unwrap(), *file.bytes);
+            let mut altered = data;
+            altered[3] ^= 1;
+            assert!(open(kind, &d, altered.clone()).is_none());
+            let digest = Sha256::digest(&altered);
+            let bad = Descriptor {
+                encrypted_hash: &digest,
+                ..d
+            };
+            assert!(open(kind, &bad, altered).is_none());
+        }
+    }
+
+    #[test]
+    fn reject_untrusted_destinations() {
+        for raw in [
+            "https://evil.test/a",
+            "https://x.fbcdn.net.evil.test/a",
+            "http://a.fbcdn.net/b",
+            "https://a.fbcdn.net:123/b",
+        ] {
+            assert!(avatar_url(raw).is_none());
+        }
+        assert!(avatar_url("https://a.fbcdn.net/b").is_some());
+        assert!(!cdn("evil.test/a.fbcdn.net"));
+        assert!(!valid_path("//evil.test/path"));
+        assert!(descriptor(&[1, 2]).is_none());
+    }
+}

@@ -12,6 +12,9 @@ description = "Sans-I/O transport for Messenger's end-to-end encrypted chat sock
 test-support = []
 
 [dependencies]
+aes = "0.9"
+cbc = { version = "=0.2.1", features = ["alloc"] }
+subtle = "2.6"
 curve25519-dalek = { version = "=5.0.0", default-features = false, features = ["alloc", "precomputed-tables", "zeroize"] }
 sha2 = "=0.11.3"
 hkdf = "=0.13.0"

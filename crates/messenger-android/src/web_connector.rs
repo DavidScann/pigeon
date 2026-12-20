@@ -115,6 +115,45 @@ impl Status {
     }
 }
 
+/// CDN links are short-lived. Never serialize them to the inbox or status JSON.
+#[derive(Default)]
+struct Pictures {
+    threads: HashMap<i64, String>,
+    contacts: HashMap<i64, String>,
+    other: HashMap<i64, i64>,
+    attachments: HashMap<(String, String), String>,
+}
+
+impl Pictures {
+    fn update(&mut self, records: &[Record], owner: &str) {
+        const LIMIT: usize = 2000;
+        for record in records {
+            let (map,id,raw) = match record {
+                Record::Thread(t) => (&mut self.threads,t.thread_key,t.picture_url.as_deref()),
+                Record::Contact(c) => (&mut self.contacts,c.contact_id,c.profile_picture_url.as_deref()),
+                Record::ParticipantsCleared {thread_key} | Record::ParticipantRemoved {thread_key,..} => {
+                    self.other.remove(thread_key);
+                    continue;
+                }
+                Record::ParticipantAdded(p) if p.contact_id.to_string()!=owner => {
+                    if self.other.len()<LIMIT || self.other.contains_key(&p.thread_key) {
+                        self.other.entry(p.thread_key).and_modify(|v| if *v!=p.contact_id { *v=0 }).or_insert(p.contact_id);
+                    }
+                    continue;
+                }
+                _=>continue,
+            };
+            if let Some(url) = raw.filter(|s| messenger_e2ee::media::avatar_url(s).is_some()) {
+                if id>0 && (map.len()<LIMIT || map.contains_key(&id)) { map.insert(id,url.to_owned()); }
+            }
+        }
+    }
+
+    fn url(&self, id: i64) -> Option<&String> {
+        self.threads.get(&id).or_else(|| self.contacts.get(self.other.get(&id).unwrap_or(&id)))
+    }
+}
+
 struct Outgoing { request: u64, thread_key: i64, text: String }
 
 pub(crate) struct Shared {
@@ -122,6 +161,7 @@ pub(crate) struct Shared {
     outgoing: Mutex<VecDeque<Outgoing>>,
     pub(crate) stop: AtomicBool,
     pub(crate) e2ee: E2eeControl,
+    pictures: Mutex<Pictures>,
     /// Whether texts may be queued. Set at start from the person's saved choice, and changed live when
     /// they flip it; work already queued still runs.
     allow_send: AtomicBool,
@@ -133,7 +173,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwr
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), stop: AtomicBool::new(false),
-            e2ee: E2eeControl::new(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1) }
+            e2ee: E2eeControl::new(), pictures: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1) }
     }
 
     pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }
@@ -196,6 +236,58 @@ pub(crate) fn map_records(records: &[Record]) -> (Vec<ThreadMeta>, Vec<InboxMess
     let mut latest: Vec<InboxMessage> = messages.into_iter().rev().filter(|m| seen.insert(m.id.clone())).collect();
     latest.reverse();
     (threads, latest)
+}
+
+/// Keep only the first supported direct attachment for a message. A pasted link
+/// or an external share card never authorizes a network request.
+fn save_plain_media(shared: &Shared, store: &mut InboxStore, account: &str, records: &[Record],
+                    messages: &mut Vec<InboxMessage>) -> Result<usize, (&'static str,&'static str)> {
+    use messenger_protocol::lightspeed::AttachmentKind;
+    use messenger_core::sqlite::inbox::{InboxChange, MessageKind, ChangeOutcome};
+    let mut refs = HashMap::new();
+    for record in records {
+        if let Record::Attachment(a) = record {
+            if a.kind == AttachmentKind::Xma { continue; }
+            if let (Some(thread), Some(url)) = (a.thread_key, a.url.as_ref()) {
+                if messenger_e2ee::media::avatar_url(url).is_some() {
+                    refs.entry((thread, a.message_id.as_str())).or_insert((a,url));
+                }
+            }
+        }
+    }
+    if refs.is_empty() {return Ok(0);}
+    let mut changes = Vec::new();
+    let mut links = Vec::new();
+    for record in records.iter().rev() {
+        let Record::Message(m) = record else {continue};
+        let Some((a,url)) = refs.remove(&(m.thread_key,m.message_id.as_str())) else {continue};
+        let Some(sender) = m.sender_id.filter(|s|*s>0) else {continue};
+        if m.thread_key<=0 || m.is_unsent || m.is_admin_message || m.message_id.is_empty() || m.message_id.len()>512 { continue; }
+        let kind = match a.mime.as_deref().unwrap_or("") {
+            _ if a.kind==AttachmentKind::Sticker => MessageKind::Sticker,
+            s if s.starts_with("video/") => MessageKind::Video,
+            s if s.starts_with("audio/") => MessageKind::Audio,
+            s if s.starts_with("application/") || s.starts_with("text/") => MessageKind::Document,
+            _ => MessageKind::Image,
+        };
+        let message = InboxMessage {id:m.message_id.clone(),thread_id:m.thread_key.to_string(),
+            sender_id:sender.to_string(),body:m.text.clone().unwrap_or_default(),
+            timestamp_ms:m.timestamp_ms.unwrap_or_default().max(0) as u64};
+        links.push(((message.thread_id.clone(), message.id.clone()),url.clone()));
+        changes.push(InboxChange::Attachment {message,kind});
+    }
+    let outcomes = e2ee_connector::persist_changes(store, account, &changes)?;
+    let mut pictures = lock(&shared.pictures);
+    let mut ids = std::collections::HashSet::new();
+    for (key,url) in links {
+        ids.insert(key.1.clone());
+        if pictures.attachments.len()>=512 && !pictures.attachments.contains_key(&key) {
+            if let Some(old) = pictures.attachments.keys().next().cloned() { pictures.attachments.remove(&old); }
+        }
+        pictures.attachments.insert(key,url);
+    }
+    messages.retain(|m| !ids.contains(&m.id));
+    Ok(outcomes.iter().filter(|o| **o==ChangeOutcome::Applied).count())
 }
 
 /// Both connector threads write the same inbox file and the same checkpoint chain. One writer at a
@@ -335,10 +427,12 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
         for event in connector.poll(Instant::now(), POLL_BUDGET) {
             match event {
                 ConnectorEvent::Records { records, .. } => {
-                    let (threads, messages) = map_records(&records);
+                    lock(&shared.pictures).update(&records, &account);
+                    let (threads, mut messages) = map_records(&records);
                     let directory = map_directory(&records);
                     match persist_directory(&mut store, &account, &directory)
-                        .and_then(|()| persist(&mut store, &account, &threads, &messages, &mut sequence)) {
+                        .and_then(|()| save_plain_media(&shared, &mut store, &account, &records, &mut messages))
+                        .and_then(|media| persist(&mut store, &account, &threads, &messages, &mut sequence).map(|n| n+media)) {
                         Ok(inserted) => {
                             for thread in &threads { seen_threads.insert(thread.thread_id.clone(), thread.encrypted); }
                             let mut status = lock(&shared.status);
@@ -437,6 +531,56 @@ mod jni_boundary {
     use jni::{JNIEnv, objects::{JByteArray, JClass, JString}, sys::{jboolean, jint, jlong, jstring, JNI_FALSE}};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use zeroize::Zeroizing;
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_mediaNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>,
+    ) -> jni::sys::jbyteArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::session(handle as u64)?;
+            let thread = env.get_string(&thread).ok().map(String::from)?;
+            let bytes = if id.is_null() {
+                let url = super::lock(&shared.pictures).url(thread.parse().ok()?)?.clone();
+                Zeroizing::new(messenger_e2ee::media::avatar(&url)?)
+            } else {
+                let id = env.get_string(&id).ok().map(String::from)?;
+                let url = super::lock(&shared.pictures).attachments.get(&(thread.clone(),id.clone())).cloned();
+                if let Some(raw) = url {
+                    Zeroizing::new(messenger_e2ee::media::plain_attachment(&raw)?)
+                } else { shared.download(thread, id)? }
+            };
+            super::session(handle as u64)?;
+            Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
+        })).ok().flatten().unwrap_or(std::ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendMediaNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, name: JString<'_>,
+        mime: JString<'_>, bytes: JByteArray<'_>, sticker: jboolean,
+        width: jint, height: jint, thumbnail: JByteArray<'_>,
+    ) -> jlong {
+        use messenger_protocol::e2ee_message::MediaKind;
+        use messenger_e2ee::media::{Upload, MAX_BYTES};
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::session(handle as u64)?;
+            if !shared.sending_allowed() || !(1..=MAX_BYTES).contains(&(env.get_array_length(&bytes).ok()? as usize)) {return None;}
+            let thread = env.get_string(&thread).ok().map(String::from)?;
+            let name = env.get_string(&name).ok().map(String::from)?;
+            let mime = env.get_string(&mime).ok().map(String::from)?;
+            if name.len()>512 || mime.len()>128 || name.chars().any(char::is_control) || !mime.is_ascii() {return None;}
+            let kind = match mime.as_str() {
+                "image/webp" if sticker!=JNI_FALSE => MediaKind::Sticker,
+                "image/jpeg" | "image/png" | "image/webp" => MediaKind::Image,
+                "video/mp4" | "image/gif" => MediaKind::Video,
+                _ => MediaKind::Document,
+            };
+            if !(0..=32768).contains(&width) || !(0..=32768).contains(&height) || env.get_array_length(&thumbnail).ok()? > 32768 {return None;}
+            let file = Upload {kind, name, mime, width:width as u32, height:height as u32,
+                thumbnail: Zeroizing::new(env.convert_byte_array(&thumbnail).ok()?), bytes:Zeroizing::new(env.convert_byte_array(&bytes).ok()?)};
+            shared.enqueue(&thread, "", Some(file)).map(|v| v as jlong)
+        })).ok().flatten().unwrap_or(0)
+    }
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_startNative(
@@ -686,6 +830,32 @@ mod tests {
         assert_eq!(shared.queue_text(42, "synthetic"), None);
         let status = shared.status_json();
         assert!(status.contains("\"state\":\"queued\"") && !status.contains("synthetic"));
+    }
+
+    #[test]
+    fn plain_attachment_needs_matching_thread_and_direct_cdn_link() {
+        use messenger_protocol::lightspeed::{AttachmentKind,AttachmentRef};
+        let dir = std::env::temp_dir().join(format!("messengpui-plain-attachments-{}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"),"7").unwrap();
+        let shared = Shared::new(false);
+        for (thread, url, added) in [
+            (43,"https://example.fbcdn.net/a",0),
+            (42,"https://example.invalid/a",0),
+            (42,"https://example.fbcdn.net/a",1),
+            (42,"https://example.fbcdn.net/a",0),
+        ] {
+            let records = [Record::Message(message("m",42,None)),Record::Attachment(AttachmentRef {
+                kind:AttachmentKind::Sticker,thread_key:Some(thread), message_id:"m".into(),
+                url:Some(url.into()), mime:Some("image/webp".into()),
+            })];
+            assert!(!format!("{records:?}").contains(url));
+            assert_eq!(save_plain_media(&shared,&mut store,"7",&records,&mut vec![]).unwrap(),added);
+        }
+        assert_eq!(store.message_detail("m").unwrap().kind,messenger_core::sqlite::inbox::MessageKind::Sticker);
+        assert_eq!(lock(&shared.pictures).attachments.len(),1);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

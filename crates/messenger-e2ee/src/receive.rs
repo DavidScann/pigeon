@@ -244,6 +244,27 @@ fn receipt(node: &Node, id: &str, route: &Route, activity: Activity) -> Node {
     reply
 }
 
+/// Forward lifecycle changes only. Never retain caller identity or offer payloads.
+pub(crate) fn call_signal(node: &Node, own: u64) -> Option<crate::events::ClientEvent> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    if node.tag != "call" || node.children().len() != 1 { return None; }
+    let action = &node.children()[0];
+    let offer = match action.tag.as_str() {
+        "offer" | "offer_notice" => true,
+        "terminate" | "accept" | "reject" => false,
+        _ => return None,
+    };
+    if offer && node.attr_jid("from")?.user == own.to_string() { return None; }
+    let id = action.attr_string("call-id").filter(|v| !v.is_empty() && v.len() <= 256)?;
+    let mut hasher = DefaultHasher::new();
+    id.hash(&mut hasher);
+    Some(crate::events::ClientEvent::Call {
+        token: hasher.finish(), offer,
+        video: action.child("video").is_some() || action.attr_string("media").as_deref() == Some("video"),
+        timestamp: node.attr_string("t").and_then(|s| s.parse().ok()).unwrap_or(0),
+    })
+}
+
 /// The `<ack>` the server expects for a `<receipt>`, `<notification>` or `<call>` it delivered.
 /// A stanza left unacknowledged is held open, and after about five minutes the server ends the
 /// stream with `<stream:error><ack …/></stream:error>`. `None` for other tags or a stanza with
@@ -360,4 +381,16 @@ pub fn process_message<R: RngCore + CryptoRng>(
         out.replies.push(nack(node, id));
     }
     out
+}
+
+#[test]
+fn incoming_offer_is_distinct_from_answer_or_own_echo() {
+    let call = |sender: &str, action: &str| Node::new("call")
+        .with_attr("from", crate::jid::Jid::messenger(sender, 1)).with_attr("t","123")
+        .with_children(vec![Node::new(action).with_attr("call-id","test").with_children(vec![Node::new("video")])]);
+    use crate::events::ClientEvent;
+    assert!(matches!(call_signal(&call("2","offer"),1),Some(ClientEvent::Call {offer:true,video:true,timestamp:123,..})));
+    assert!(call_signal(&call("1","offer"),1).is_none());
+    assert!(matches!(call_signal(&call("2","accept"),1),Some(ClientEvent::Call {offer:false,..})));
+    assert!(call_signal(&call("2","transport"),1).is_none());
 }

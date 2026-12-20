@@ -9,6 +9,7 @@ rust-version = "1.89"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+sha2 = "=0.11.3"
 messenger-protocol = { path = "../messenger-protocol" }
 messenger-core = { path = "../messenger-core", features = ["sqlite"] }
 messenger-e2ee = { path = "../messenger-e2ee" }

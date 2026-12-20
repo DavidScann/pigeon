@@ -322,11 +322,12 @@ pub enum AttachmentKind {
     Xma,
 }
 
-/// Marks that a message has an attachment. The attachment itself is not
-/// decoded in this slice.
+/// A single remote attachment. The short-lived URL is sensitive and omitted from Debug.
 #[derive(Clone, PartialEq)]
 pub struct AttachmentRef {
     pub kind: AttachmentKind,
+    pub url: Option<String>,
+    pub mime: Option<String>,
     pub thread_key: Option<i64>,
     pub message_id: String,
 }
@@ -908,8 +909,28 @@ fn attachment(
     message_at: usize,
 ) -> Result<Record, RecordError> {
     let a = Args::new(procedure, values, thread_at.max(message_at) + 1)?;
+    // LightSpeed uses different offsets for the playable object and the still
+    // preview. Ignore malformed optional fields without losing the parent message.
+    let (playable, preview, mime) = match kind {
+        AttachmentKind::Generic => (5,10,35),
+        AttachmentKind::Blob => (3,8,30),
+        AttachmentKind::Sticker => (0,4,3),
+        AttachmentKind::Xma => (4,8,7),
+    };
+    let value = |i| a.opt_string(i).ok().flatten().filter(|v| !v.is_empty() && v.len() <= 8192);
+    let source = value(playable);
+    let (url, mime) = if source.is_some() {
+        (source, value(playable+3).or_else(||value(mime)))
+    } else {
+        let image = match kind {
+            AttachmentKind::Sticker => value(20),
+            AttachmentKind::Blob => value(45),
+            _ => None,
+        };
+        (image.or_else(||value(preview)),value(preview+3))
+    };
     Ok(Record::Attachment(AttachmentRef {
-        kind,
+        kind, url, mime,
         thread_key: a.opt_i64(thread_at)?,
         message_id: a.string(message_at)?,
     }))

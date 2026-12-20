@@ -635,3 +635,18 @@ fn nothing_printed_for_a_send_contains_the_text_or_the_contact() {
     assert!(!shown.contains("the-secret-sentence"), "{shown}");
     assert!(!shown.contains(PEER), "{shown}");
 }
+
+#[test]
+fn attachment_is_sent_once_to_the_peer_and_own_other_device() {
+    use messenger_protocol::e2ee_message::{Content,MediaKind,MediaStub};
+    let mut h = online_with(server_with(&[2], &[3]));
+    let media = MediaStub {kind:Some(MediaKind::Sticker),transport_version:Some(1),
+        transport_payload:vec![10,2,10,0], ..Default::default()};
+    assert!(matches!(h.client.send_media(PEER,&media,WAIT).outcome, SendOutcome::Confirmed(_)));
+    let sent=sent_messages(&h);
+    assert_eq!(sent.len(),1);
+    assert_eq!(sent[0].attr_string("type").as_deref(),Some("media"));
+    let copies = open_all(&h,&sent[0]);
+    assert_eq!(copies.len(),2);
+    for copy in copies { assert_eq!(copy.decoded.content,Content::Media(media.clone())); }
+}

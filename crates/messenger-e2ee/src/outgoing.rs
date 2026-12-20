@@ -12,7 +12,7 @@ use crate::{
     send::{
         Confirmation, DEVICE_QUERY_BATCH, DeviceCiphertext, NotSentReason, OTID_COUNTER_MASK,
         REQUEST_ID_LEN, SendOutcome, SendReport, UnconfirmedReason, devices_query, franking_tag,
-        keys_query, keys_reply_outline, message_stanza, otid, parse_devices_reply,
+        keys_query, keys_reply_outline, typed_stanza, otid, parse_devices_reply,
         parse_keys_reply, participant_hash,
     },
 };
@@ -94,9 +94,29 @@ impl<T: Transport> Client<T> {
     /// next [`Client::pump`]). See the module documentation for the
     /// at-most-once guarantee; the stanza is transmitted at most once.
     pub fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport {
+        self.send_content(peer, text, None, timeout)
+    }
+
+    pub fn media_connection(&mut self, timeout: Duration) -> Option<crate::media::Connection> {
+        if !self.is_online() { return None; }
+        let id = self.next_id();
+        let query = prekeys::iq(&id, "w:m", "set").with_children(vec![Node::new("media_conn")]);
+        let reply = self.request(&query, timeout).ok()?;
+        if reply.attr_string("type").as_deref() != Some("result") { return None; }
+        let conn = reply.child("media_conn")?;
+        let hosts = conn.children().iter().filter(|n| n.tag == "host")
+            .filter_map(|n| n.attr_string("hostname")).filter(|h| crate::media::cdn(h)).take(8).collect();
+        Some(crate::media::Connection { hosts, auth: conn.attr_string("auth").unwrap_or_default() })
+    }
+
+    pub fn send_media(&mut self, peer: &str, media: &messenger_protocol::e2ee_message::MediaStub, timeout: Duration) -> SendReport {
+        self.send_content(peer, "", Some(media), timeout)
+    }
+
+    fn send_content(&mut self, peer: &str, text: &str, media: Option<&messenger_protocol::e2ee_message::MediaStub>, timeout: Duration) -> SendReport {
         let message_id = self.next_otid().to_string();
         self.last_send_detail.clear();
-        let outcome = self.send_text_inner(&message_id, peer, text, timeout);
+        let outcome = self.send_inner(&message_id, peer, text, media, timeout);
         match &outcome {
             SendOutcome::Confirmed(_) => self.diag.sends_confirmed += 1,
             SendOutcome::Rejected { .. } => self.diag.sends_rejected += 1,
@@ -115,14 +135,15 @@ impl<T: Transport> Client<T> {
         otid(unix_millis(), counter)
     }
 
-    fn send_text_inner(
+    fn send_inner(
         &mut self,
         id: &str,
         peer: &str,
         text: &str,
+        media: Option<&messenger_protocol::e2ee_message::MediaStub>,
         timeout: Duration,
     ) -> SendOutcome {
-        let prepared = match self.prepare_send(id, peer, text, timeout) {
+        let prepared = match self.prepare_send(id, peer, text, media, timeout) {
             Ok(prepared) => prepared,
             Err(reason) => {
                 self.diag.fail(ErrorCode::with_detail(
@@ -261,6 +282,7 @@ impl<T: Transport> Client<T> {
         id: &str,
         peer: &str,
         text: &str,
+        media: Option<&messenger_protocol::e2ee_message::MediaStub>,
         timeout: Duration,
     ) -> Result<Prepared, NotSentReason> {
         if !self.is_online() {
@@ -278,7 +300,10 @@ impl<T: Transport> Client<T> {
         let peer_jid = Jid::new(peer, MESSENGER_SERVER);
 
         let franking_key = random_franking_key(&mut OsRng);
-        let application = encode_text_application(text, &franking_key).map_err(|e| match e {
+        let application = match media {
+            Some(stub) => messenger_protocol::e2ee_message::encode::encode_media_application(stub, &franking_key),
+            None => encode_text_application(text, &franking_key),
+        }.map_err(|e| match e {
             EncodeError::EmptyText | EncodeError::TextTooLong { .. } => NotSentReason::InvalidText,
             _ => NotSentReason::EncryptFailed,
         })?;
@@ -350,7 +375,8 @@ impl<T: Transport> Client<T> {
 
         let mut request_id = [0u8; REQUEST_ID_LEN];
         OsRng.fill_bytes(&mut request_id);
-        let stanza = message_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id);
+        let media_type = media.and_then(|m| m.kind).map(crate::media::label);
+        let stanza = typed_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id, media_type);
         Ok(Prepared {
             stanza,
             peer_user: peer.to_owned(),

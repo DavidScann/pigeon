@@ -652,8 +652,11 @@ impl<T: Transport> Client<T> {
             "message" => self.on_message(&node),
             "ib" => self.on_ib(&node),
             // Every receipt, notification and call is acknowledged, whatever it says: one left
-            // unanswered ends the stream after about five minutes. Their contents are not used yet.
+            // unanswered ends the stream after about five minutes.
             "receipt" | "notification" | "call" => {
+                if let Some(event) = receive::call_signal(&node, self.device.account_id()) {
+                    self.emit(event);
+                }
                 if let Some(ack) = receive::stanza_ack(&node) {
                     let _ = self.send(&ack);
                 }

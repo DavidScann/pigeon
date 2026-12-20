@@ -22,6 +22,7 @@ use messenger_e2ee::{
     failure::Action,
     http::ReqwestPost,
     prekeys::Activity,
+    media::{self, Upload},
     registration::{CatRefresh, RegistrationError, RegistrationOptions, WebSession, refresh_cat, register},
     send::{SendOutcome, SendReport},
 };
@@ -145,23 +146,31 @@ pub(crate) struct E2eeStatus {
     pub(crate) error_details: Vec<String>,
     /// Encrypted send requests by id, newest last. States only.
     pub(crate) sends: BTreeMap<u64, E2eeSend>,
+    call: Option<(u64,u64,bool)>,
 }
 
 impl E2eeStatus {
     pub(crate) fn new() -> Self {
         Self { phase: E2eePhase::Off, registered: false, error: None, saved: 0, sent: 0, decrypt_failures: 0, reconnects: 0,
             unmapped: 0, edited: 0, unsent: 0, reacted: 0, missing_target: 0, other: 0, error_details: Vec::new(),
-            sends: BTreeMap::new() }
+            sends: BTreeMap::new(), call: None }
     }
 
     pub(crate) fn to_value(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut status = serde_json::json!({
             "phase": self.phase.name(), "registered": self.registered, "error": self.error,
             "saved": self.saved, "sent": self.sent, "decrypt_failures": self.decrypt_failures, "reconnects": self.reconnects, "unmapped": self.unmapped,
             "edited": self.edited, "unsent": self.unsent, "reacted": self.reacted, "missing_target": self.missing_target,
             "other": self.other, "error_details": self.error_details,
             "sends": self.sends.iter().map(|(request, state)| state.to_value(*request)).collect::<Vec<_>>(),
-        })
+        });
+        if let Some((_,until,video)) = self.call {
+            if self.phase == E2eePhase::Online {
+                status["call_until_ms"] = until.into();
+                status["video_call"] = video.into();
+            }
+        }
+        status
     }
 
     pub(crate) fn track_send(&mut self, request: u64, state: E2eeSend) {
@@ -235,10 +244,13 @@ pub(crate) enum Command {
     /// One text for one encrypted one-to-one thread. Taken off the queue exactly once, and
     /// whatever happens to it, never put back: a send is never retried.
     SendText(SendJob),
+    Download { thread: String, id: String, reply: mpsc::Sender<Download> },
 }
 
 /// One accepted send request.
-pub(crate) struct SendJob { pub(crate) request: u64, pub(crate) thread_id: String, pub(crate) text: String }
+pub(crate) struct SendJob { pub(crate) request: u64, pub(crate) thread_id: String, pub(crate) text: String, file: Option<Upload> }
+
+type Download = (media::Connection, MediaKind, Zeroizing<Vec<u8>>);
 
 /// Cross-thread control for the encrypted client.
 pub(crate) struct E2eeControl {
@@ -276,7 +288,11 @@ impl Shared {
     /// ([`E2eeSend`] says how it ended); nothing queued survives a lost connection, it is marked
     /// not sent instead.
     pub(crate) fn queue_e2ee_text(&self, thread_id: &str, text: &str) -> Option<u64> {
-        if !self.sending_allowed() || !usable_id(thread_id) || text.trim().is_empty() || text.len() > web_connector::MAX_TEXT_BYTES {
+        self.enqueue(thread_id, text, None)
+    }
+
+    pub(crate) fn enqueue(&self, thread_id: &str, text: &str, file: Option<Upload>) -> Option<u64> {
+        if !self.sending_allowed() || !usable_id(thread_id) || (file.is_none() && text.trim().is_empty()) || text.len() > web_connector::MAX_TEXT_BYTES {
             return None;
         }
         let mut status = lock(&self.status);
@@ -285,8 +301,23 @@ impl Shared {
         let request = self.next_request.fetch_add(1, Ordering::Relaxed);
         status.e2ee.track_send(request, E2eeSend::Queued);
         drop(status);
-        lock(&self.e2ee.commands).push_back(Command::SendText(SendJob { request, thread_id: thread_id.to_owned(), text: text.to_owned() }));
+        lock(&self.e2ee.commands).push_back(Command::SendText(SendJob { request, thread_id: thread_id.to_owned(), text: text.to_owned(), file }));
         Some(request)
+    }
+
+    /// Resolve against the live account before any CDN transfer. HTTP runs on
+    /// the requesting worker so a slow download never stalls the message pump.
+    pub(crate) fn download(&self, thread: String, id: String) -> Option<Zeroizing<Vec<u8>>> {
+        if stopping(self) || lock(&self.status).e2ee.phase != E2eePhase::Online {return None;}
+        let (reply, rx) = mpsc::channel();
+        lock(&self.e2ee.commands).push_back(Command::Download {thread,id,reply});
+        let (conn, kind, payload) = rx.recv_timeout(Duration::from_secs(12)).ok()?;
+        if stopping(self) {return None;}
+        conn.download(kind,&payload).map(Zeroizing::new)
+    }
+
+    fn descriptor(&self, id: &str) -> Option<EncryptedFileStore> {
+        lock(&self.e2ee.store).as_ref().map(|s| s.media(id))
     }
 
     /// Marks a queued send as not sent because the session could not run it.
@@ -421,12 +452,17 @@ fn stopping(shared: &Shared) -> bool {
 /// Whatever can send a text to a peer: the client, or a stand-in in tests.
 pub(crate) trait TextSender {
     fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport;
+    fn send_file(&mut self, _peer: &str, _file: &Upload, _timeout: Duration) -> Option<(SendReport, MediaStub)> { None }
     /// Content-free lines on why the last send stopped short, when it did.
     fn last_send_detail(&self) -> &[String] { &[] }
 }
 
 impl<T: Transport> TextSender for Client<T> {
     fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport { Client::send_text(self, peer, text, timeout) }
+    fn send_file(&mut self, peer: &str, file: &Upload, timeout: Duration) -> Option<(SendReport, MediaStub)> {
+        let media = self.media_connection(timeout)?.upload(file)?;
+        Some((self.send_media(peer, &media, timeout), media))
+    }
     fn last_send_detail(&self) -> &[String] { Client::last_send_detail(self) }
 }
 
@@ -436,7 +472,7 @@ impl<T: Transport> TextSender for Client<T> {
 /// account, keeping the id the message was sent with.
 pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str,
     sequence: &mut u64, job: &SendJob) -> E2eeSend {
-    let SendJob { request, thread_id, text } = job;
+    let SendJob { request, thread_id, text, file } = job;
     let request = *request;
     let finish = |state: E2eeSend| { lock(&shared.status).e2ee.track_send(request, state.clone()); state };
     lock(&shared.status).e2ee.track_send(request, E2eeSend::Sending);
@@ -447,7 +483,13 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         Ok(ThreadPeer::Unknown) => return finish(E2eeSend::not_sent(UNKNOWN_THREAD)),
         Err(_) => return finish(E2eeSend::not_sent(INBOX_UNAVAILABLE)),
     };
-    let report = sender.send_text(&peer, text, SEND_TIMEOUT);
+    let (report, media) = if let Some(file) = file {
+        if stopping(shared) { return finish(E2eeSend::not_sent(NOT_CONNECTED)); }
+        match sender.send_file(&peer, file, SEND_TIMEOUT) {
+            Some((report, media)) => (report, Some(media)),
+            None => return finish(E2eeSend::not_sent(("upload_failed",106))),
+        }
+    } else { (sender.send_text(&peer, text, SEND_TIMEOUT), None) };
     let state = E2eeSend::from_outcome(&report.outcome);
     if matches!(report.outcome, SendOutcome::NotSent(_)) && !sender.last_send_detail().is_empty() {
         let mut status = lock(&shared.status);
@@ -457,6 +499,20 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         let timestamp_ms = confirmation.server_time.map_or_else(now_ms, |seconds| seconds.saturating_mul(1000));
         let message = InboxMessage { id: report.message_id.clone(), thread_id: thread_id.clone(), sender_id: account.to_owned(),
             body: text.clone(), timestamp_ms };
+        if let Some(stub) = media {
+            let mut message = message;
+            message.body = attachment_text(&stub).to_owned();
+            let id = message.id.clone();
+            let change = InboxChange::Attachment { message, kind: attachment_kind(&stub) };
+            match persist_changes(store, account, &[change]) {
+                Ok(_) => {
+                    if let Some(file) = shared.descriptor(&id) { let _ = file.write(&stub.transport_payload); }
+                    lock(&shared.status).e2ee.sent += 1;
+                }
+                Err(_) => lock(&shared.status).e2ee.note_detail("storage: sent attachment unavailable"),
+            }
+            return finish(state);
+        }
         match web_connector::persist_labelled(store, account, &[], &[message], sequence, "e2ee") {
             Ok(inserted) => lock(&shared.status).e2ee.sent += inserted as u64,
             // It was delivered; only our own copy is missing. Say so, and do not touch the send.
@@ -566,6 +622,15 @@ impl Incoming {
 /// caller's business.
 pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, out: &mut Incoming) {
     match event {
+        ClientEvent::Call {token,offer,video,timestamp} => {
+            let start = timestamp.saturating_mul(1000);
+            let until = start.saturating_add(45_000);
+            if offer && start <= now_ms.saturating_add(5_000) && until > now_ms {
+                status.call = Some((token,until,video));
+            } else if !offer && status.call.is_some_and(|c| c.0 == token) {
+                status.call = None;
+            }
+        }
         ClientEvent::Message(message) => match map_message(&message, now_ms) {
             Mapped::Save(saved) => out.messages.push(saved),
             Mapped::Change(change) => out.changes.push(change),
@@ -760,6 +825,7 @@ fn wait_for_tap(shared: &Shared) -> bool {
             Some(Command::Register) => return true,
             Some(Command::SignOut { reply, .. }) => { let _ = reply.send(SignOutOutcome::NotApplicable); }
             Some(Command::SendText(job)) => shared.refuse_send(job.request, NOT_CONNECTED),
+            Some(Command::Download { .. }) => {}
             None => std::thread::sleep(IDLE),
         }
     }
@@ -922,6 +988,20 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
     }
 }
 
+fn resolve_media(shared: &Shared, store: &InboxStore, thread: &str, id: &str) -> Option<(MediaKind, Zeroizing<Vec<u8>>)> {
+    let message = store.message(id).ok()??;
+    if message.thread_id != thread {return None;}
+    let detail = store.message_detail(id).ok()?;
+    if detail.unsent {return None;}
+    let kind = match detail.kind {
+        MessageKind::Image => MediaKind::Image, MessageKind::Video => MediaKind::Video,
+        MessageKind::Voice | MessageKind::Audio => MediaKind::Audio,
+        MessageKind::Document => MediaKind::Document, MessageKind::Sticker => MediaKind::Sticker,
+        _ => return None,
+    };
+    Some((kind, shared.descriptor(id)?.read().ok()??))
+}
+
 /// Pumps one connection until it closes, saving what arrives.
 fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeWebSocket>, sink: &mut Sink,
     inbox: &std::path::Path, account: &str) -> Ended {
@@ -930,6 +1010,14 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
         if stopping(shared) { let _ = client.close(); lock(&shared.status).e2ee.phase = E2eePhase::Off; return Ended::Finished; }
         let command = lock(&shared.e2ee.commands).pop_front();
         let (command, command_send) = match command {
+            Some(Command::Download { thread, id, reply }) => {
+                if let Some((kind, payload)) = sink.store.as_ref().and_then(|s| resolve_media(shared,s,&thread,&id)) {
+                    if let Some(conn) = client.media_connection(Duration::from_secs(8)) {
+                        let _ = reply.send((conn,kind,payload));
+                    }
+                }
+                (None,None)
+            }
             Some(Command::SendText(job)) => (None, Some(job)),
             other => (other, None),
         };
@@ -947,6 +1035,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
             }
         }
         let mut incoming = Incoming::default();
+        let mut descriptors = std::collections::HashMap::new();
         let mut closed = None;
         {
             let events = client.pump(POLL);
@@ -958,7 +1047,17 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                         online_since.get_or_insert_with(std::time::Instant::now);
                     }
                     ClientEvent::Closed { reason, action, code } => closed = Some((reason, action, code)),
-                    other => absorb(&mut status.e2ee, other, now_ms(), &mut incoming),
+                    other => {
+                        if let ClientEvent::Message(msg) = &other {
+                            if let Content::Media(media) = &msg.content {
+                                if usable_id(&msg.message_id) && !media.transport_payload.is_empty()
+                                        && media.transport_payload.len() <= media::MAX_DESCRIPTOR {
+                                    descriptors.insert(msg.message_id.clone(), Zeroizing::new(media.transport_payload.clone()));
+                                }
+                            }
+                        }
+                        absorb(&mut status.e2ee, other, now_ms(), &mut incoming);
+                    }
                 }
             }
         }
@@ -969,6 +1068,22 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                 Some(store) => save_incoming(store, account, &mut sink.sequence, incoming),
                 None => Err(("open", "unavailable")),
             };
+            if let Ok(saved) = &result {
+                for (change,outcome) in saved.changes.iter().zip(&saved.outcomes) {
+                    if *outcome != ChangeOutcome::Applied { continue; }
+                    match change {
+                        InboxChange::Attachment {message,..} => {
+                            if let (Some(data),Some(file)) = (descriptors.get(&message.id),shared.descriptor(&message.id)) {
+                                if file.write(data).is_err() {lock(&shared.status).e2ee.note_detail("storage: attachment unavailable");}
+                            }
+                        }
+                        InboxChange::Unsend { message_id,.. } => {
+                            if let Some(file) = shared.descriptor(message_id) {let _ = file.erase();}
+                        }
+                        _ => {}
+                    }
+                }
+            }
             let adopted = match (&result, sink.store.as_mut()) {
                 (Ok(_), Some(store)) => adopt(store, account).err(),
                 _ => None,
@@ -1040,6 +1155,44 @@ mod tests {
         // The refusals changed nothing on disk.
         assert_eq!(std::fs::read(store.path()).unwrap(), b"garbage that is long enough to look like a header");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stored_attachment_is_bound_to_account_message_and_thread() {
+        let dir = scratch("media");
+        let owner=ACCOUNT.to_string();
+        let keys=EncryptedFileStore::new(&dir,&owner,&[7;32]).unwrap();
+        let shared = Shared::new(false);
+        *lock(&shared.e2ee.store) = Some(keys.clone());
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"),&owner).unwrap();
+        let message = InboxMessage {id:"m".into(),thread_id:"12".into(),sender_id:"2".into(),timestamp_ms:1,body:String::new()};
+        store.insert_attachment(&owner,&message,MessageKind::Image).unwrap();
+        let data=b"synthetic descriptor";
+        keys.media("m").write(data).unwrap();
+        assert!(!std::fs::read(keys.media("m").path()).unwrap().windows(data.len()).any(|w|w==data));
+        assert!(resolve_media(&shared,&store,"13","m").is_none());
+        assert_eq!(&*resolve_media(&shared,&store,"12","m").unwrap().1,data);
+        std::fs::copy(keys.media("m").path(), keys.media("other").path()).unwrap();
+        assert!(keys.media("other").read().is_err());
+        store.apply_unsend(&owner,"m","2").unwrap();
+        assert!(resolve_media(&shared,&store,"12","m").is_none());
+        let _=std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn call_alerts_skip_stale_offers_and_clear_only_the_matching_call() {
+        let mut status = E2eeStatus::new();
+        status.phase = E2eePhase::Online;
+        let mut incoming = Incoming::default();
+        let call = |token,offer,timestamp| ClientEvent::Call {token,offer,video:true,timestamp};
+        absorb(&mut status,call(71,true,100),200_000,&mut incoming);
+        assert!(status.call.is_none());
+        absorb(&mut status,call(72,true,199),200_000,&mut incoming);
+        absorb(&mut status,call(71,false,200),200_000,&mut incoming);
+        assert_eq!(status.to_value()["call_until_ms"],244_000);
+        assert_eq!(status.to_value()["video_call"],true);
+        absorb(&mut status,call(72,false,200),200_000,&mut incoming);
+        assert!(status.to_value().get("call_until_ms").is_none() && incoming.is_empty());
     }
 
     #[test]
@@ -1590,7 +1743,7 @@ mod tests {
         store
     }
 
-    fn job(request: u64, thread_id: &str, text: &str) -> SendJob { SendJob { request, thread_id: thread_id.into(), text: text.into() } }
+    fn job(request: u64, thread_id: &str, text: &str) -> SendJob { SendJob { request, thread_id: thread_id.into(), text: text.into(), file: None } }
 
     fn state_of(shared: &Shared, request: u64) -> E2eeSend { lock(&shared.status).e2ee.sends[&request].clone() }
 
