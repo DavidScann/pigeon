@@ -124,9 +124,62 @@ Android app reconnects.
 store, replace the in-memory secrets and close. A refusal or no answer erases
 nothing.
 
+### Sending a text (§4)
+
+`Client::send_text(peer, text, timeout) -> SendReport` (`outgoing.rs`, pure helpers in `send.rs`) sends one
+text to one other person, from the client's own task. It has never been run against the real service; every
+test uses the in-process fake server with synthetic peers.
+
+Steps, in order:
+
+1. **Checks.** The client must be online, the peer a plain user JID, the text non-blank. The request takes
+   an **OTID** `(unix_ms << 22) | (counter << 12) | 42` (10-bit counter, random seed per client), the
+   decimal message id.
+2. **Devices.** Peer and own account come from one `fbid:devices` query (`<users><user jid/>..`), cached
+   per user for the life of the client. The own current device is left out of the fan-out.
+3. **Sessions.** For each target without a Signal session, one `encrypt` key query (`reason="identity"`)
+   fetches a bundle, and X3DH runs trust-on-first-use. A device whose stored identity differs from the
+   bundle's is **not** replaced: the whole send ends `NotSent(IdentityChanged)`, nothing goes to any device,
+   the stored identity and sessions are untouched and no new session is created.
+4. **Payload.** A `MessageApplication` carries the text and a fresh 32-byte franking key. Each device gets
+   its own `MessageTransport` (1..15 padding bytes whose value is their count), Signal-encrypted as `msg`
+   or `pkmsg`. Only the account's own other devices carry the `DeviceSentMessage` wrapper
+   (`destinationJID = <peer>@msgr`). The franking tag is HMAC-SHA256(key, application bytes).
+5. **Persist, then transmit.** The updated Signal state is saved **before** the stanza is queued. If the
+   save fails nothing is sent and the client closes (`storage`).
+6. **Stanza.** `<message id=OTID to=<peer> type=text><participants><to jid><enc v=3 type=msg|pkmsg/>..`
+   `</participants><franking><franking_tag/></franking><trace><request_id/></trace></message>`. No `phash`
+   attribute is sent; the participant hash is computed only to compare with the ack's.
+7. **Ack.** The call waits for the `<ack class=message>` with that id until the timeout. An ack with
+   `error` is `Rejected(code)`. A `phash` that differs from ours only forgets the cached device list for
+   next time (`devices_stale`); it never causes a resend.
+
+**Outcomes.** `Confirmed` (ack), `Rejected(code)` (server error ack), `Unconfirmed(ConnectionClosed |
+TimedOut)` (the stanza was queued, no ack arrived), `NotSent(reason)` (nothing was transmitted; 14 reasons).
+`Diagnostics` counts them (`sends_*`) without identifiers.
+
+**At most once, enforced where.**
+
+- `Client::send_text` takes one OTID per call and queues the stanza with a single `self.send` call. There
+  is no loop around it and no retry path for a message anywhere in the crate.
+- From the moment the stanza is queued the outcome can no longer be `NotSent`: a transport error while
+  queuing is reported `Unconfirmed`, because a byte may have left.
+- A closed client is dead. A reconnect builds a new `Client` that has no memory of the old request, so
+  nothing can resend it. Sends on one client are serialized by `&mut self`.
+- The Android connector pops a `SendText` command off its queue exactly once and never puts it back.
+  A send still queued when the connection is lost or the session stops is marked `NotSent(not_connected)`
+  and dropped; the in-flight one is left to `send_text`'s own `Unconfirmed`.
+- Java presses once per request: the Send button is locked until the status reports a final state, and
+  there is no retry control. See below.
+
+Tests that pin this (`send_tests.rs`, `e2ee_connector.rs`, `NativeSendFlowTest`): rejected, timed out and
+closed-then-reconnected all leave exactly one `message` stanza on the wire; every `NotSent` reason leaves
+none; identity change for a peer and for an own device send nothing and keep the stored key.
+
 ### Not done
 
-- Sending (the encode path in `messenger-protocol` is unused).
+- Sending to groups, media, replies, edits and reactions; prekey replenishment while sending; marking the
+  chat read. Only a text to one other person is sent.
 - Acting on `<notification>` contents (device-list changes, prekey top-ups), read receipts, typing, history (§6).
 - CAT lifecycle scheduling (the Android owner reconnects on `Closed`; see below).
 - Device-list refresh for contacts, groups metadata.
@@ -201,6 +254,24 @@ The web-session thread starts the client on its own thread once the bootstrap pa
   client and erases the state file; Java then discards the key and clears the web session. The result
   (0 none, 1 removed, 2 not connected, 3 refused, 4 no answer, +16 local erase failed) is shown plainly
   and never blocks the local sign-out.
+- **Sending.** Off by default. The status screen shows "Allow sending (beta)" (saved per account in
+  `message_notifications` as `allow_send.<account>`, removed at sign-out). `MessengerSyncService` passes
+  the saved value to `startNative(.., allowSend, ..)`, and `setAllowSendNative` changes it live. With it
+  on, `sendE2eeTextNative(handle, threadId, text)` queues one text and returns a request number, or 0 when
+  refused (switch off, not online, thread not an encrypted chat of the account and exactly one other
+  person, invalid or oversized text, four already pending). `isE2eeOneToOneNative` tells Java which
+  threads qualify. The connector sends the text through `Client::send_text` with a 20 s ack wait. Only a
+  `Confirmed` send is written to the inbox (id = the OTID, sender = the account), so a message whose
+  delivery is unknown never appears as sent.
+  - *Status.* `e2ee.sends` is a list (at most 32, oldest dropped) of `{request, state, reason, code}`
+    with `state` one of `queued`, `sending`, `confirmed`, `rejected`, `unconfirmed`, `not_sent`;
+    `e2ee.sent` counts confirmed sends. It never holds text, JIDs or ids.
+  - *Reader.* In an encrypted one-to-one chat (history screen only) a text box and Send appear. One press
+    is one request. The button stays disabled until the status shows a final state; the line reads
+    "Sending…", "Sent", "Not delivered (reason)" or "Not confirmed — check your phone". There is no retry
+    button. The text is cleared on a press and returned to the box only when it provably never left
+    (`NotSent`, or the session refused it). If the session ends without reporting, the line says "Not
+    confirmed". Leaving the chat keeps the request tracked.
 - **Not done.** No abandon-attempt UI, and
   a message is saved only after the client has already acknowledged it, so a failed inbox write loses it
   (`storage` error, client closed).
@@ -232,3 +303,10 @@ redacted. `Diagnostics` and `ErrorCode` hold no identifiers at all.
 7. **Sign-out:** that `<identity>` takes the raw 32-byte key.
 8. **Passive vs active** effect on push notifications (§7), and
    `ThreadKey == jid.user` for types 15/16 (§5).
+9. **Sending:** every shape in the send path is a guess from the research notes and has never met the real
+   server: the device-list and prekey query replies (nesting, where a bare `<user>` means device 0, per-user
+   `<error>`), the `phash` algorithm (`2:` + base64 of the first 6 bytes of SHA-256 over the sorted device
+   JIDs, own device included), the ack (`t` in seconds, `error` numeric, `phash` attribute), `<trace>` as 16
+   raw bytes, `<franking_tag>` as the raw 32-byte tag, the OTID layout, whether the server wants a
+   `<device-identity>` or a `type` byte on `pkmsg` stanzas, and whether it accepts our padding. The first
+   live send should be one text to a chat the owner is watching.
