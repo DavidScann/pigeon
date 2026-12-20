@@ -12,7 +12,7 @@ use crate::{
     e2ee_store::{EncryptedFileStore, KEY_BYTES, StoreFailure},
     web_connector::{self, Shared, lock},
 };
-use messenger_core::sqlite::inbox::{InboxMessage, InboxStore};
+use messenger_core::sqlite::inbox::{ChangeOutcome, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MessageKind};
 use messenger_e2ee::{
     client::{Client, ClientConfig, ClientError},
     device::{DeviceState, RegistrationStatus},
@@ -24,7 +24,7 @@ use messenger_e2ee::{
     registration::{CatRefresh, RegistrationError, RegistrationOptions, WebSession, refresh_cat, register},
 };
 use messenger_protocol::{
-    e2ee_message::Content,
+    e2ee_message::{Content, MediaKind, MediaStub},
     web_session::{BootstrapPage, WebHost, WebSessionCookies},
 };
 use rand::rngs::OsRng;
@@ -72,7 +72,16 @@ pub(crate) struct E2eeStatus {
     pub(crate) reconnects: u64,
     /// Messages with no thread to put them in.
     pub(crate) unmapped: u64,
-    /// Edits, revokes, reactions, media and anything else counted but not stored.
+    /// Edits applied to a stored message.
+    pub(crate) edited: u64,
+    /// Unsends applied to a stored message.
+    pub(crate) unsent: u64,
+    /// Reactions set or removed.
+    pub(crate) reacted: u64,
+    /// Edits and unsends whose target message is not stored. They are dropped, not retried.
+    pub(crate) missing_target: u64,
+    /// Anything else counted but not stored or applied: an unsupported kind, unusable ids or text, an
+    /// edit or unsend by someone other than the sender, or a change past a storage cap.
     pub(crate) other: u64,
     pub(crate) error_details: Vec<String>,
 }
@@ -80,13 +89,14 @@ pub(crate) struct E2eeStatus {
 impl E2eeStatus {
     pub(crate) fn new() -> Self {
         Self { phase: E2eePhase::Off, registered: false, error: None, saved: 0, decrypt_failures: 0, reconnects: 0,
-            unmapped: 0, other: 0, error_details: Vec::new() }
+            unmapped: 0, edited: 0, unsent: 0, reacted: 0, missing_target: 0, other: 0, error_details: Vec::new() }
     }
 
     pub(crate) fn to_value(&self) -> serde_json::Value {
         serde_json::json!({
             "phase": self.phase.name(), "registered": self.registered, "error": self.error,
             "saved": self.saved, "decrypt_failures": self.decrypt_failures, "reconnects": self.reconnects, "unmapped": self.unmapped,
+            "edited": self.edited, "unsent": self.unsent, "reacted": self.reacted, "missing_target": self.missing_target,
             "other": self.other, "error_details": self.error_details,
         })
     }
@@ -305,39 +315,105 @@ fn stopping(shared: &Shared) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Mapped {
     Save(InboxMessage),
+    /// An attachment, edit, unsend or reaction, applied after the plain messages of the same batch.
+    Change(InboxChange),
     /// No usable thread key: the chat could not be tied to a conversation.
     Unmapped,
-    /// Not stored: edits, revokes, reactions, media, empty or oversized text, unusable ids.
+    /// Not stored: unsupported content, empty or oversized text, unusable ids.
     Other,
 }
 
 fn usable_id(id: &str) -> bool { !id.is_empty() && id.len() <= MAX_ID_BYTES && !id.chars().any(char::is_control) }
 
+fn usable_text(text: &str) -> bool { !text.is_empty() && text.len() <= MAX_BODY_BYTES }
+
+fn usable_emoji(emoji: &str) -> bool { emoji.len() <= MAX_EMOJI_BYTES && !emoji.chars().any(char::is_control) }
+
+/// The attachment kind the reader draws a placeholder for. A voice note is audio flagged push-to-talk.
+fn attachment_kind(stub: &MediaStub) -> MessageKind {
+    match stub.kind {
+        Some(MediaKind::Image) => MessageKind::Image,
+        Some(MediaKind::Video) => MessageKind::Video,
+        Some(MediaKind::Audio) if stub.voice_note == Some(true) => MessageKind::Voice,
+        Some(MediaKind::Audio) => MessageKind::Audio,
+        Some(MediaKind::Document) => MessageKind::Document,
+        Some(MediaKind::Sticker) => MessageKind::Sticker,
+        None => MessageKind::Other,
+    }
+}
+
+/// The text kept with an attachment: its caption, or for a document its file name. Empty when the
+/// stub carries neither, or when the text is unusable; the attachment is still stored.
+fn attachment_text(stub: &MediaStub) -> &str {
+    let caption = stub.caption.as_ref().map(|text| text.text.as_str()).filter(|text| usable_text(text));
+    let name = stub.file_name.as_deref().filter(|name| usable_text(name) && stub.kind == Some(MediaKind::Document));
+    caption.or(name).unwrap_or("")
+}
+
 /// Text with a thread key becomes an inbox message. The thread key is the chat JID's user part.
 /// For a one-to-one chat that is the other person's account ID, not the LightSpeed thread key of
 /// the same conversation, so the message is stored under a key with no thread row until
-/// [`adopt`] moves it into its encrypted thread. Anything else is only counted.
+/// [`adopt`] moves it into its encrypted thread. An attachment is stored the same way, with its kind.
+/// An edit, unsend or reaction becomes a change to the message it names. Anything else is only counted.
 pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
     let Some(thread) = message.thread_key.as_deref().filter(|key| usable_id(key)) else { return Mapped::Unmapped };
-    let text = match &message.content {
-        Content::Text(_) | Content::ExtendedText(_) => message.content.plain_text(),
-        // Edits, revokes and reactions are counted until the inbox can apply them.
-        Content::Edit(_) | Content::Revoke(_) | Content::Reaction(_) | Content::Media(_) | Content::Unsupported(_) => None,
-    };
-    let Some(text) = text.filter(|text| !text.is_empty() && text.len() <= MAX_BODY_BYTES) else { return Mapped::Other };
     let sender = message.sender.user.as_str();
-    if !usable_id(&message.message_id) || !usable_id(sender) { return Mapped::Other; }
-    let timestamp_ms = message.timestamp.map_or(now_ms, |seconds| seconds.saturating_mul(1000));
-    Mapped::Save(InboxMessage { id: message.message_id.clone(), thread_id: thread.to_owned(), sender_id: sender.to_owned(),
-        body: text.to_owned(), timestamp_ms })
+    if !usable_id(sender) { return Mapped::Other; }
+    let stanza_ms = message.timestamp.map_or(now_ms, |seconds| seconds.saturating_mul(1000));
+    // A time the sender stated, in milliseconds; the stanza's own time stands in for a missing one.
+    let stated = |value: Option<i64>| value.and_then(|ms| u64::try_from(ms).ok()).unwrap_or(stanza_ms);
+    match &message.content {
+        Content::Text(_) | Content::ExtendedText(_) => {
+            let Some(text) = message.content.plain_text().filter(|text| usable_text(text)) else { return Mapped::Other };
+            if !usable_id(&message.message_id) { return Mapped::Other; }
+            Mapped::Save(InboxMessage { id: message.message_id.clone(), thread_id: thread.to_owned(), sender_id: sender.to_owned(),
+                body: text.to_owned(), timestamp_ms: stanza_ms })
+        }
+        Content::Media(stub) => {
+            if !usable_id(&message.message_id) { return Mapped::Other; }
+            let message = InboxMessage { id: message.message_id.clone(), thread_id: thread.to_owned(), sender_id: sender.to_owned(),
+                body: attachment_text(stub).to_owned(), timestamp_ms: stanza_ms };
+            Mapped::Change(InboxChange::Attachment { message, kind: attachment_kind(stub) })
+        }
+        Content::Edit(edit) => match edit.target_id().filter(|id| usable_id(id)) {
+            Some(target) if usable_text(&edit.new_text.text) => Mapped::Change(InboxChange::Edit {
+                message_id: target.to_owned(), sender_id: sender.to_owned(), text: edit.new_text.text.clone(),
+                edited_at_ms: stated(edit.timestamp_ms) }),
+            _ => Mapped::Other,
+        },
+        Content::Revoke(revoke) => match revoke.target_id().filter(|id| usable_id(id)) {
+            Some(target) => Mapped::Change(InboxChange::Unsend { message_id: target.to_owned(), sender_id: sender.to_owned() }),
+            None => Mapped::Other,
+        },
+        Content::Reaction(reaction) => match reaction.target_id().filter(|id| usable_id(id)) {
+            Some(target) if usable_emoji(&reaction.emoji) => Mapped::Change(InboxChange::Reaction {
+                message_id: target.to_owned(), sender_id: sender.to_owned(), emoji: reaction.emoji.clone(),
+                timestamp_ms: stated(reaction.sender_timestamp_ms) }),
+            _ => Mapped::Other,
+        },
+        Content::Unsupported(_) => Mapped::Other,
+    }
 }
 
-/// Folds one client event into the status and collects messages to save. Open and close are the
+/// What one pump produced: plain messages, saved first as a batch, and the changes to apply after
+/// them in arrival order, so an edit or reaction that arrives with its message finds it.
+#[derive(Debug, Default)]
+pub(crate) struct Incoming {
+    pub(crate) messages: Vec<InboxMessage>,
+    pub(crate) changes: Vec<InboxChange>,
+}
+
+impl Incoming {
+    fn is_empty(&self) -> bool { self.messages.is_empty() && self.changes.is_empty() }
+}
+
+/// Folds one client event into the status and collects what to save. Open and close are the
 /// caller's business.
-pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, out: &mut Vec<InboxMessage>) {
+pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, out: &mut Incoming) {
     match event {
         ClientEvent::Message(message) => match map_message(&message, now_ms) {
-            Mapped::Save(saved) => out.push(saved),
+            Mapped::Save(saved) => out.messages.push(saved),
+            Mapped::Change(change) => out.changes.push(change),
             Mapped::Unmapped => status.unmapped += 1,
             Mapped::Other => status.other += 1,
         },
@@ -352,6 +428,23 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
     }
 }
 
+/// Adds what the inbox did with each change to the counters. A repeat or an older edit or reaction
+/// changes nothing and is not counted: redelivery is normal.
+pub(crate) fn tally(status: &mut E2eeStatus, changes: &[InboxChange], outcomes: &[ChangeOutcome]) {
+    for (change, outcome) in changes.iter().zip(outcomes) {
+        let counter = match (outcome, change) {
+            (ChangeOutcome::Unchanged, _) => continue,
+            (ChangeOutcome::MissingTarget, _) => &mut status.missing_target,
+            (ChangeOutcome::Refused | ChangeOutcome::Dropped, _) => &mut status.other,
+            (ChangeOutcome::Applied, InboxChange::Attachment { .. }) => &mut status.saved,
+            (ChangeOutcome::Applied, InboxChange::Edit { .. }) => &mut status.edited,
+            (ChangeOutcome::Applied, InboxChange::Unsend { .. }) => &mut status.unsent,
+            (ChangeOutcome::Applied, InboxChange::Reaction { .. }) => &mut status.reacted,
+        };
+        *counter += 1;
+    }
+}
+
 /// One message per id: a later copy replaces an earlier one, as in the web connector.
 pub(crate) fn dedupe(messages: Vec<InboxMessage>) -> Vec<InboxMessage> {
     let mut seen = std::collections::HashSet::new();
@@ -360,11 +453,74 @@ pub(crate) fn dedupe(messages: Vec<InboxMessage>) -> Vec<InboxMessage> {
     latest
 }
 
+/// One attachment per id, as for text: a later copy replaces an earlier one. Other changes stay as
+/// they are, in order.
+pub(crate) fn dedupe_changes(changes: Vec<InboxChange>) -> Vec<InboxChange> {
+    let mut seen = std::collections::HashSet::new();
+    let mut latest: Vec<InboxChange> = changes.into_iter().rev().filter(|change| match change {
+        InboxChange::Attachment { message, .. } => seen.insert(message.id.clone()),
+        _ => true,
+    }).collect();
+    latest.reverse();
+    latest
+}
+
+/// What the inbox holds for an id: the row, and whether an edit or unsend replaced its text.
+pub(crate) type Stored = Option<(InboxMessage, bool)>;
+
 /// Drops messages that adoption already moved: the same id is stored under another thread with
-/// the same content. A redelivered copy would otherwise conflict with the moved row.
-pub(crate) fn without_moved(messages: Vec<InboxMessage>, stored: impl Fn(&str) -> Option<InboxMessage>) -> Vec<InboxMessage> {
-    messages.into_iter().filter(|message| !stored(&message.id).is_some_and(|old|
-        old.thread_id != message.thread_id && InboxMessage { thread_id: message.thread_id.clone(), ..old } == *message)).collect()
+/// the same content. A redelivered copy would otherwise conflict with the moved row. The text of
+/// a row that was edited or unsent no longer matches the original, so it is not compared.
+pub(crate) fn without_moved(messages: Vec<InboxMessage>, stored: impl Fn(&str) -> Stored) -> Vec<InboxMessage> {
+    messages.into_iter().filter(|message| !moved(message, &stored)).collect()
+}
+
+fn moved(message: &InboxMessage, stored: &impl Fn(&str) -> Stored) -> bool {
+    stored(&message.id).is_some_and(|(old, replaced)| old.thread_id != message.thread_id
+        && InboxMessage { thread_id: message.thread_id.clone(), body: if replaced { message.body.clone() } else { old.body.clone() }, ..old } == *message)
+}
+
+/// [`without_moved`] for the attachments among the changes.
+pub(crate) fn changes_without_moved(changes: Vec<InboxChange>, stored: impl Fn(&str) -> Stored) -> Vec<InboxChange> {
+    changes.into_iter().filter(|change| !matches!(change, InboxChange::Attachment { message, .. } if moved(message, &stored))).collect()
+}
+
+/// The stored row for an id and whether its text was replaced, for [`without_moved`].
+fn stored_in(store: &InboxStore, id: &str) -> Stored {
+    let message = store.message(id).ok().flatten()?;
+    let replaced = store.message_detail(id).is_ok_and(|detail| detail.edited || detail.unsent);
+    Some((message, replaced))
+}
+
+/// What saving one pump did: plain messages inserted, and the outcome of each change.
+#[derive(Debug)]
+pub(crate) struct Saved {
+    pub(crate) inserted: usize,
+    pub(crate) changes: Vec<InboxChange>,
+    pub(crate) outcomes: Vec<ChangeOutcome>,
+}
+
+/// Writes one pump's messages, then its changes in arrival order, so an edit or reaction that
+/// arrived with its message finds it. Each part takes the write lock itself.
+pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mut u64, incoming: Incoming)
+    -> Result<Saved, (&'static str, &'static str)> {
+    let fresh = without_moved(dedupe(incoming.messages), |id| stored_in(store, id));
+    let changes = changes_without_moved(dedupe_changes(incoming.changes), |id| stored_in(store, id));
+    let inserted = web_connector::persist_labelled(store, account, &[], &fresh, sequence, "e2ee")?;
+    let outcomes = persist_changes(store, account, &changes)?;
+    Ok(Saved { inserted, changes, outcomes })
+}
+
+/// Applies changes under the write lock, in arrival order, and reports each outcome. A step and a
+/// code on failure, as for messages.
+pub(crate) fn persist_changes(store: &mut InboxStore, account: &str, changes: &[InboxChange])
+    -> Result<Vec<ChangeOutcome>, (&'static str, &'static str)> {
+    let _writer = web_connector::inbox_write_lock();
+    let mut outcomes = Vec::with_capacity(changes.len());
+    for chunk in changes.chunks(MAX_CHANGES) {
+        outcomes.extend(store.apply_changes(account, chunk).map_err(|e| ("changes", e.code()))?);
+    }
+    Ok(outcomes)
 }
 
 /// Moves messages filed under a peer's account ID into their encrypted one-to-one thread. The
@@ -619,7 +775,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
             let outcome = sign_out_outcome(client.sign_out(timeout));
             let _ = reply.send(outcome);
         }
-        let mut messages = Vec::new();
+        let mut incoming = Incoming::default();
         let mut closed = None;
         {
             let events = client.pump(POLL);
@@ -631,19 +787,15 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                         online_since.get_or_insert_with(std::time::Instant::now);
                     }
                     ClientEvent::Closed { reason, action, code } => closed = Some((reason, action, code)),
-                    other => absorb(&mut status.e2ee, other, now_ms(), &mut messages),
+                    other => absorb(&mut status.e2ee, other, now_ms(), &mut incoming),
                 }
             }
         }
         // Save before looking at a close: messages that arrived with it are already acknowledged.
-        if !messages.is_empty() {
-            let saved = dedupe(messages);
+        if !incoming.is_empty() {
             if sink.store.is_none() { sink.store = open_inbox(shared, inbox, account); }
             let result = match sink.store.as_mut() {
-                Some(store) => {
-                    let fresh = without_moved(saved, |id| store.message(id).ok().flatten());
-                    web_connector::persist_labelled(store, account, &[], &fresh, &mut sink.sequence, "e2ee")
-                }
+                Some(store) => save_incoming(store, account, &mut sink.sequence, incoming),
                 None => Err(("open", "unavailable")),
             };
             let adopted = match (&result, sink.store.as_mut()) {
@@ -653,7 +805,10 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
             let mut status = lock(&shared.status);
             if let Some(code) = adopted { status.e2ee.note_detail(&format!("storage: adopt {code}")); }
             match result {
-                Ok(inserted) => status.e2ee.saved += inserted as u64,
+                Ok(saved) => {
+                    status.e2ee.saved += saved.inserted as u64;
+                    tally(&mut status.e2ee, &saved.changes, &saved.outcomes);
+                }
                 Err((step, code)) => {
                     status.e2ee.note_detail(&format!("storage: {step} {code}"));
                     let _ = client.close();
@@ -757,7 +912,9 @@ mod tests {
         assert_eq!(json["e2ee"]["phase"], "off");
         assert_eq!(json["e2ee"]["registered"], false);
         assert_eq!(json["e2ee"]["error"], serde_json::Value::Null);
-        for field in ["saved", "decrypt_failures", "reconnects", "unmapped", "other"] { assert_eq!(json["e2ee"][field], 0, "{field}"); }
+        for field in ["saved", "decrypt_failures", "reconnects", "unmapped", "edited", "unsent", "reacted", "missing_target", "other"] {
+            assert_eq!(json["e2ee"][field], 0, "{field}");
+        }
         status.e2ee.phase = E2eePhase::NotRegistered;
         status.e2ee.registered = true;
         status.e2ee.saved = 3;
@@ -768,7 +925,8 @@ mod tests {
         assert_eq!(json["e2ee"]["saved"], 3);
         let mut keys: Vec<_> = json["e2ee"].as_object().unwrap().keys().cloned().collect();
         keys.sort();
-        assert_eq!(keys, ["decrypt_failures", "error", "error_details", "other", "phase", "reconnects", "registered", "saved", "unmapped"]);
+        assert_eq!(keys, ["decrypt_failures", "edited", "error", "error_details", "missing_target", "other", "phase", "reacted",
+            "reconnects", "registered", "saved", "unmapped", "unsent"]);
     }
 
     #[test]
@@ -786,7 +944,7 @@ mod tests {
         assert_eq!(long.error_details[1].len(), MAX_ERROR_DETAIL_BYTES);
     }
     use messenger_e2ee::jid::Jid;
-    use messenger_protocol::e2ee_message::{Edit, ExtendedText, Reaction, Revoke};
+    use messenger_protocol::e2ee_message::{Edit, ExtendedText, Reaction, Revoke, common::{MessageKey, MessageText}};
 
     fn incoming(thread_key: Option<&str>, content: Content) -> IncomingMessage {
         IncomingMessage { chat: Jid::new("200", "msgr"), thread_key: thread_key.map(Into::into),
@@ -837,7 +995,7 @@ mod tests {
     #[test]
     fn events_move_the_counters_and_nothing_else() {
         let mut status = E2eeStatus::new();
-        let mut out = Vec::new();
+        let mut out = Incoming::default();
         let events = vec![
             ClientEvent::Message(Box::new(incoming(Some("200"), text("synthetic one")))),
             ClientEvent::Message(Box::new(incoming(None, text("synthetic two")))),
@@ -848,7 +1006,7 @@ mod tests {
             ClientEvent::Ready, ClientEvent::KeepAliveRestored,
         ];
         for event in events { absorb(&mut status, event, 0, &mut out); }
-        assert_eq!(out.len(), 1);
+        assert_eq!((out.messages.len(), out.changes.len()), (1, 0));
         assert_eq!((status.unmapped, status.other, status.decrypt_failures, status.saved), (1, 2, 1, 0));
         assert_eq!(status.error_details, ["decrypt failed: kind 5"]);
         let json = status.to_value().to_string();
@@ -901,13 +1059,182 @@ mod tests {
         assert_eq!(adopt(&mut store, &account), Ok(1));
         assert_eq!(lookup(&store).unwrap().thread_id, "1234567890123456");
         // The server sends the same message again under the key the socket derives.
-        let again = without_moved(vec![message.clone()], |id| store.message(id).ok().flatten());
+        let again = without_moved(vec![message.clone()], |id| stored_in(&store, id));
         assert!(again.is_empty());
         assert_eq!(web_connector::persist_labelled(&mut store, &account, &[], &again, &mut sequence, "e2ee"), Ok(0));
         // A different message with a reused id is not hidden.
         let clash = InboxMessage { body: "synthetic other".into(), ..message };
-        assert_eq!(without_moved(vec![clash.clone()], |id| store.message(id).ok().flatten()), vec![clash]);
+        assert_eq!(without_moved(vec![clash.clone()], |id| stored_in(&store, id)), vec![clash]);
         assert_eq!(adopt(&mut store, &account), Ok(0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn from(sender: &str, id: &str, content: Content) -> IncomingMessage {
+        let mut message = incoming(Some("200"), content);
+        message.sender = Jid::messenger(sender, 3);
+        message.message_id = id.into();
+        message
+    }
+
+    fn target(id: &str) -> MessageKey { MessageKey { id: Some(id.into()), ..Default::default() } }
+
+    fn media(kind: Option<MediaKind>) -> MediaStub { MediaStub { kind, ..Default::default() } }
+
+    #[test]
+    fn edits_unsends_reactions_and_attachments_map_to_changes() {
+        let edit = Content::Edit(Edit { key: target("m1"), new_text: MessageText { text: "synthetic new".into(), ..Default::default() },
+            timestamp_ms: Some(1_700_000_500_000) });
+        assert_eq!(map_message(&incoming(Some("200"), edit), 0), Mapped::Change(InboxChange::Edit { message_id: "m1".into(),
+            sender_id: "100000000000002".into(), text: "synthetic new".into(), edited_at_ms: 1_700_000_500_000 }));
+        // Without a stated time the stanza's time stands in; a negative one is not a time.
+        let untimed = Content::Edit(Edit { key: target("m1"), new_text: MessageText { text: "synthetic new".into(), ..Default::default() },
+            timestamp_ms: Some(-5) });
+        match map_message(&incoming(Some("200"), untimed), 0) {
+            Mapped::Change(InboxChange::Edit { edited_at_ms, .. }) => assert_eq!(edited_at_ms, 1_700_000_000_000),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(map_message(&incoming(Some("200"), Content::Revoke(Revoke { key: target("m1") })), 0),
+            Mapped::Change(InboxChange::Unsend { message_id: "m1".into(), sender_id: "100000000000002".into() }));
+        let reaction = |emoji: &str| Content::Reaction(Reaction { key: target("m1"), emoji: emoji.into(), sender_timestamp_ms: Some(42) });
+        assert_eq!(map_message(&incoming(Some("200"), reaction("❤️")), 0), Mapped::Change(InboxChange::Reaction { message_id: "m1".into(),
+            sender_id: "100000000000002".into(), emoji: "❤️".into(), timestamp_ms: 42 }));
+        // An empty emoji is a removal and goes through; an unusable reaction or edit is only counted.
+        assert!(matches!(map_message(&incoming(Some("200"), reaction("")), 0), Mapped::Change(_)));
+        assert_eq!(map_message(&incoming(Some("200"), reaction(&"x".repeat(MAX_EMOJI_BYTES + 1))), 0), Mapped::Other);
+        assert_eq!(map_message(&incoming(Some("200"), reaction("a\nb")), 0), Mapped::Other);
+        let blank = Content::Edit(Edit { key: target("m1"), ..Default::default() });
+        assert_eq!(map_message(&incoming(Some("200"), blank), 0), Mapped::Other);
+        let unusable = Content::Revoke(Revoke { key: target("a\nb") });
+        assert_eq!(map_message(&incoming(Some("200"), unusable), 0), Mapped::Other);
+    }
+
+    #[test]
+    fn attachments_keep_their_kind_and_any_caption() {
+        let kinds = [(Some(MediaKind::Image), MessageKind::Image), (Some(MediaKind::Video), MessageKind::Video),
+            (Some(MediaKind::Audio), MessageKind::Audio), (Some(MediaKind::Document), MessageKind::Document),
+            (Some(MediaKind::Sticker), MessageKind::Sticker), (None, MessageKind::Other)];
+        for (kind, expected) in kinds {
+            match map_message(&incoming(Some("200"), Content::Media(media(kind))), 0) {
+                Mapped::Change(InboxChange::Attachment { message, kind }) => {
+                    assert_eq!(kind, expected);
+                    assert_eq!((message.id.as_str(), message.thread_id.as_str(), message.body.as_str()), ("3EB0SYNTHETIC", "200", ""));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let voice = MediaStub { voice_note: Some(true), ..media(Some(MediaKind::Audio)) };
+        assert!(matches!(map_message(&incoming(Some("200"), Content::Media(voice)), 0),
+            Mapped::Change(InboxChange::Attachment { kind: MessageKind::Voice, .. })));
+        let captioned = MediaStub { caption: Some(MessageText { text: "synthetic caption".into(), ..Default::default() }), ..media(Some(MediaKind::Image)) };
+        match map_message(&incoming(Some("200"), Content::Media(captioned)), 0) {
+            Mapped::Change(InboxChange::Attachment { message, .. }) => assert_eq!(message.body, "synthetic caption"),
+            other => panic!("{other:?}"),
+        }
+        // A document without a caption keeps its file name; the file name of any other kind is dropped.
+        let file = |kind| MediaStub { file_name: Some("synthetic.pdf".into()), ..media(Some(kind)) };
+        for (kind, body) in [(MediaKind::Document, "synthetic.pdf"), (MediaKind::Image, "")] {
+            match map_message(&incoming(Some("200"), Content::Media(file(kind))), 0) {
+                Mapped::Change(InboxChange::Attachment { message, .. }) => assert_eq!(message.body, body),
+                other => panic!("{other:?}"),
+            }
+        }
+        // An unusable caption never blocks the attachment itself.
+        let huge = MediaStub { caption: Some(MessageText { text: "x".repeat(MAX_BODY_BYTES + 1), ..Default::default() }), ..media(Some(MediaKind::Video)) };
+        assert!(matches!(map_message(&incoming(Some("200"), Content::Media(huge)), 0), Mapped::Change(_)));
+        let mut no_id = incoming(Some("200"), Content::Media(media(Some(MediaKind::Image))));
+        no_id.message_id.clear();
+        assert_eq!(map_message(&no_id, 0), Mapped::Other);
+    }
+
+    /// Runs events through `absorb`, the save path and the counters, as the session does.
+    fn run(store: &mut InboxStore, status: &mut E2eeStatus, sequence: &mut u64, events: Vec<IncomingMessage>) {
+        let mut incoming = Incoming::default();
+        for event in events { absorb(status, ClientEvent::Message(Box::new(event)), 0, &mut incoming); }
+        let saved = save_incoming(store, &ACCOUNT.to_string(), sequence, incoming).unwrap();
+        status.saved += saved.inserted as u64;
+        tally(status, &saved.changes, &saved.outcomes);
+    }
+
+    #[test]
+    fn a_pump_saves_messages_then_applies_edits_unsends_and_reactions_and_counts_each() {
+        let dir = scratch("changes");
+        let account = ACCOUNT.to_string();
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"), &account).unwrap();
+        let (mut status, mut sequence) = (E2eeStatus::new(), 0u64);
+        let (alice, bob) = ("100000000000002", "100000000000003");
+        let new_text = |value: &str| MessageText { text: value.into(), ..Default::default() };
+        let edit = |id: &str, value: &str, at: i64| Content::Edit(Edit { key: target(id), new_text: new_text(value), timestamp_ms: Some(at) });
+        let react = |id: &str, emoji: &str, at: i64| Content::Reaction(Reaction { key: target(id), emoji: emoji.into(), sender_timestamp_ms: Some(at) });
+        // One pump: a text, an attachment, then changes to both, and one change for a message never seen.
+        run(&mut store, &mut status, &mut sequence, vec![
+            from(alice, "t1", text("synthetic original")),
+            from(alice, "p1", Content::Media(media(Some(MediaKind::Image)))),
+            from(alice, "t1", edit("t1", "synthetic corrected", 2_000)),
+            from(bob, "t1", react("t1", "❤️", 3_000)),
+            from(alice, "p1", react("p1", "😂", 3_001)),
+            from(alice, "ghost", edit("ghost", "synthetic nowhere", 4_000)),
+            from(alice, "ghost", Content::Revoke(Revoke { key: target("ghost") })),
+        ]);
+        assert_eq!((status.saved, status.edited, status.unsent, status.reacted, status.missing_target, status.other), (2, 1, 0, 2, 2, 0));
+        assert_eq!(store.message("t1").unwrap().unwrap().body, "synthetic corrected");
+        assert_eq!(store.message_detail("p1").unwrap().kind, MessageKind::Image);
+        assert_eq!(store.message_detail("t1").unwrap().reaction_summary(), "❤️ 1");
+        // Someone else cannot edit or unsend; the sender can; a late older edit does nothing.
+        run(&mut store, &mut status, &mut sequence, vec![
+            from(bob, "t1", edit("t1", "synthetic forged", 5_000)),
+            from(bob, "t1", Content::Revoke(Revoke { key: target("t1") })),
+            from(alice, "t1", edit("t1", "synthetic stale", 1_500)),
+            from(bob, "t1", react("t1", "", 6_000)),
+            from(alice, "p1", Content::Revoke(Revoke { key: target("p1") })),
+        ]);
+        assert_eq!((status.edited, status.unsent, status.reacted, status.missing_target, status.other), (1, 1, 3, 2, 2));
+        let stored = store.message("t1").unwrap().unwrap();
+        assert_eq!(stored.body, "synthetic corrected");
+        assert!(store.message_detail("t1").unwrap().reactions.is_empty());
+        assert!(store.message_detail("p1").unwrap().unsent);
+        assert_eq!(store.message("p1").unwrap().unwrap().body, "");
+        // The same delivery again is a repeat: nothing is counted twice.
+        let before = (status.saved, status.edited, status.unsent, status.reacted, status.missing_target, status.other);
+        run(&mut store, &mut status, &mut sequence, vec![
+            from(alice, "t1", text("synthetic original")),
+            from(alice, "t1", edit("t1", "synthetic corrected", 2_000)),
+            from(alice, "p1", Content::Media(media(Some(MediaKind::Image)))),
+            from(alice, "p1", Content::Revoke(Revoke { key: target("p1") })),
+        ]);
+        assert_eq!((status.saved, status.edited, status.unsent, status.reacted, status.missing_target, status.other), before);
+        let json = status.to_value().to_string();
+        assert!(!json.contains("synthetic") && !json.contains('❤'), "{json}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_redelivered_attachment_is_skipped_after_adoption_and_after_an_edit() {
+        use messenger_core::sqlite::inbox::{ParticipantChange, ThreadMeta};
+        let dir = scratch("attachment-adopt");
+        let account = ACCOUNT.to_string();
+        let peer = "100000000000002";
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"), &account).unwrap();
+        let thread = ThreadMeta { thread_id: "1234567890123456".into(), name: None, kind: 15, encrypted: true,
+            last_activity_ms: 1, unread_count: None, has_messages: false };
+        store.upsert_threads(&account, &[thread]).unwrap();
+        let add = |who: &str| ParticipantChange::Add { thread_id: "1234567890123456".into(), contact_id: who.into() };
+        store.apply_participants(&account, &[add(&account), add(peer)]).unwrap();
+        let (mut status, mut sequence) = (E2eeStatus::new(), 0u64);
+        let captioned = || Content::Media(MediaStub { caption: Some(MessageText { text: "synthetic caption".into(), ..Default::default() }),
+            ..media(Some(MediaKind::Image)) });
+        // The socket files a chat under the peer's account ID.
+        let at_peer = |mut message: IncomingMessage| { message.thread_key = Some(peer.into()); message };
+        run(&mut store, &mut status, &mut sequence, vec![at_peer(from(peer, "a1", captioned())), at_peer(from(peer, "t1", text("synthetic text")))]);
+        assert_eq!(adopt(&mut store, &account), Ok(2));
+        assert_eq!(store.message("a1").unwrap().unwrap().thread_id, "1234567890123456");
+        // Redelivered under the key the socket derives, one of them after an edit of the caption.
+        let edit = Content::Edit(Edit { key: target("a1"), new_text: MessageText { text: "synthetic recaptioned".into(), ..Default::default() },
+            timestamp_ms: Some(9_000) });
+        run(&mut store, &mut status, &mut sequence, vec![at_peer(from(peer, "a1", edit))]);
+        run(&mut store, &mut status, &mut sequence, vec![at_peer(from(peer, "a1", captioned())), at_peer(from(peer, "t1", text("synthetic text")))]);
+        assert_eq!((status.saved, status.edited, status.other), (2, 1, 0));
+        assert_eq!(store.message("a1").unwrap().unwrap().body, "synthetic recaptioned");
+        assert_eq!(store.message_detail("a1").unwrap().kind, MessageKind::Image);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
