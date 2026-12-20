@@ -3,11 +3,11 @@ package org.messengpui.nativeapp;
 import java.io.File;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
-import org.json.JSONArray;
-import org.json.JSONObject;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
- * Connects the send bar to the running web session: the saved switch, the one JNI call that queues a
+ * Connects the send bar to the running web session: the saved switch, the one JNI call (plain or encrypted, by the thread's kind) that queues a
  * send, and the content-free status the sync service already mirrors into {@link MessengerSyncState}.
  *
  * <p>It never retries. {@link #send} makes exactly one native call per press, and {@link #outcome}
@@ -19,6 +19,8 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
     private final Executor worker, main;
     /** The session handle the one request in flight was made on; a different handle means a new session. */
     private long sentOn;
+    /** Which send path each checked thread uses; touched on the main thread only. */
+    private final Map<String, Integer> kinds = new HashMap<>();
 
     /**
      * @param worker runs the inbox read behind {@link #checkThread}
@@ -41,11 +43,16 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
     @Override public void checkThread(final String threadId, final Consumer<Boolean> done) {
         try {
             worker.execute(() -> {
-                boolean yes;
-                try { yes = NativeWebSession.isE2eeOneToOneNative(inboxPath, account, threadId); }
-                catch (RuntimeException | UnsatisfiedLinkError e) { yes = false; }
-                final boolean answer = yes;
-                try { main.execute(() -> done.accept(answer)); } catch (RuntimeException ignored) { }
+                int kind;
+                try { kind = NativeWebSession.sendKindNative(inboxPath, account, threadId); }
+                catch (RuntimeException | UnsatisfiedLinkError e) { kind = NativeWebSession.SEND_READ_ONLY; }
+                final int answer = kind;
+                try {
+                    main.execute(() -> {
+                        kinds.put(threadId, answer);
+                        done.accept(answer == NativeWebSession.SEND_PLAIN || answer == NativeWebSession.SEND_E2EE_ONE_TO_ONE);
+                    });
+                } catch (RuntimeException ignored) { }
             });
         } catch (RuntimeException e) {
             // A worker that is shutting down: the screen is closing, so no bar.
@@ -55,7 +62,18 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
     @Override public long send(String threadId, String text) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed()) return 0;
-        long request = NativeWebSession.sendE2eeTextNative(snapshot.handle, threadId, text);
+        Integer kind = kinds.get(threadId);
+        long request;
+        if (kind != null && kind == NativeWebSession.SEND_E2EE_ONE_TO_ONE) {
+            request = NativeWebSession.sendE2eeTextNative(snapshot.handle, threadId, text);
+        } else if (kind != null && kind == NativeWebSession.SEND_PLAIN) {
+            long key;
+            try { key = Long.parseLong(threadId); } catch (NumberFormatException e) { return 0; }
+            if (key <= 0) return 0;
+            request = NativeWebSession.sendTextNative(snapshot.handle, key, text);
+        } else {
+            return 0;
+        }
         if (request != 0) sentOn = snapshot.handle;
         return request;
     }
@@ -72,20 +90,5 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
     }
 
     /** Reads one request's state out of a status JSON; null when the status does not list it (yet). */
-    static NativeSendFlow.Outcome find(String statusJson, long request) {
-        try {
-            JSONObject e2ee = new JSONObject(statusJson).optJSONObject("e2ee");
-            JSONArray sends = e2ee == null ? null : e2ee.optJSONArray("sends");
-            if (sends == null) return null;
-            for (int i = 0; i < sends.length(); i++) {
-                JSONObject entry = sends.optJSONObject(i);
-                if (entry == null || entry.optLong("request") != request) continue;
-                String reason = entry.isNull("reason") ? null : entry.optString("reason");
-                return new NativeSendFlow.Outcome(entry.optString("state"), reason, entry.isNull("code") ? 0 : entry.optLong("code"));
-            }
-        } catch (Exception e) {
-            // An unreadable status says nothing about the request.
-        }
-        return null;
-    }
+    static NativeSendFlow.Outcome find(String statusJson, long request) { return NativeSendStatus.find(statusJson, request); }
 }

@@ -41,8 +41,15 @@ final class NativeWebSession {
     /** Switches sending on or off for the running session. Off refuses new requests; one already queued goes on. */
     static native void setAllowSendNative(long handle, boolean allowed);
 
-    /** Whether the thread is an encrypted chat of the account and exactly one other person. Reads the inbox; call off the main thread. */
-    static native boolean isE2eeOneToOneNative(String inboxPath, String account, String threadId);
+    /** The thread cannot be sent into: encrypted groups, unknown threads, anything unreadable. */
+    static final int SEND_READ_ONLY = 0;
+    /** A plain thread, one-to-one or group: send with {@link #sendTextNative} and its numeric key. */
+    static final int SEND_PLAIN = 1;
+    /** An encrypted chat with exactly one other person: send with {@link #sendE2eeTextNative}. */
+    static final int SEND_E2EE_ONE_TO_ONE = 2;
+
+    /** Which of the {@code SEND_*} paths the thread can use. Reads the inbox; call off the main thread. */
+    static native int sendKindNative(String inboxPath, String account, String threadId);
 
     /**
      * Explicit sign-out of the encrypted-chat device. Removes it from the Messenger account when it is

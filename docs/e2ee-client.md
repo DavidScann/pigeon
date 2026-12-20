@@ -261,14 +261,20 @@ The web-session thread starts the client on its own thread once the bootstrap pa
   the saved value to `startNative(.., allowSend, ..)`, and `setAllowSendNative` changes it live. With it
   on, `sendE2eeTextNative(handle, threadId, text)` queues one text and returns a request number, or 0 when
   refused (switch off, not online, thread not an encrypted chat of the account and exactly one other
-  person, invalid or oversized text, four already pending). `isE2eeOneToOneNative` tells Java which
-  threads qualify. The connector sends the text through `Client::send_text` with a 20 s ack wait. Only a
+  person, invalid or oversized text, four already pending). `sendKindNative(inbox, account, threadId)` tells Java which
+  path a thread uses: 0 read-only, 1 plain, 2 encrypted one-to-one. The connector sends the text through `Client::send_text` with a 20 s ack wait. Only a
   `Confirmed` send is written to the inbox (id = the OTID, sender = the account), so a message whose
   delivery is unknown never appears as sent.
   - *Status.* `e2ee.sends` is a list (at most 32, oldest dropped) of `{request, state, reason, code}`
     with `state` one of `queued`, `sending`, `confirmed`, `rejected`, `unconfirmed`, `not_sent`;
     `e2ee.sent` counts confirmed sends. It never holds text, JIDs or ids.
-  - *Reader.* In an encrypted one-to-one chat (history screen only) a text box and Send appear. One press
+  - *Plain threads.* The same switch and bar also cover plain threads, one-to-one or group, which go
+    through `sendTextNative` with the thread's numeric key and the existing LightSpeed path. Their state
+    is the top-level `sends` list (`queued`, `sent`, `confirmed`, `failed` with reason `rejected` or
+    `not_sent`); Java reads it as sending, sent, not delivered, and not confirmed (a failed socket write
+    cannot prove nothing left the phone, so the text is not offered back). Encrypted groups, and any thread
+    not in the inbox, stay read-only.
+  - *Reader.* In a sendable chat (plain, or encrypted one-to-one; history screen only) a text box and Send appear. One press
     is one request. The button stays disabled until the status shows a final state; the line reads
     "Sending…", "Sent", "Not delivered (reason)" or "Not confirmed — check your phone". There is no retry
     button. The text is cleared on a press and returned to the box only when it provably never left

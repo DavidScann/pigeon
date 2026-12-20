@@ -24,6 +24,7 @@ state_database="$inbox_tmp/state.sqlite"
 javac --release 8 -Xlint:-options -encoding UTF-8 -classpath "$inbox_json:$inbox_android" -d "$inbox_classes" \
     "$inbox_source/NativeInbox.java" "$inbox_source/NativeInboxRows.java" "$inbox_source/NativeInboxController.java" \
     "$inbox_source/NativeSendFlow.java" "$inbox_source/NativeE2eeText.java" \
+    "$inbox_source/NativeSendStatus.java" "$inbox_test/NativeSendStatusTest.java" \
     "$inbox_source/NativeInboxCompose.java" "$inbox_test/NativeInboxComposeTest.java" \
     "$inbox_source/NativeInboxActivity.java" "$inbox_test/NativeInboxActivityTest.java" \
     "$inbox_source/NativeInboxEditor.java" "$inbox_test/NativeInboxEditorTest.java" \
@@ -32,6 +33,7 @@ javac --release 8 -Xlint:-options -encoding UTF-8 -classpath "$inbox_json:$inbox
     "$inbox_test/NativeInboxRowsTest.java" "$inbox_test/NativeInboxIntegrationTest.java" "$inbox_test/NativeInboxStateTest.java"
 java -cp "$inbox_classes:$inbox_android" org.messengpui.nativeapp.NativeInboxRowsTest
 java -cp "$inbox_classes:$inbox_android" org.messengpui.nativeapp.NativeInboxEditorTest
+java -cp "$inbox_classes:$inbox_json:$inbox_android" org.messengpui.nativeapp.NativeSendStatusTest
 java -cp "$inbox_classes:$inbox_json:$inbox_android" org.messengpui.nativeapp.NativeInboxControllerTest
 java -Djava.library.path="$inbox_target/debug" -cp "$inbox_classes:$inbox_json:$inbox_android" \
     org.messengpui.nativeapp.NativeInboxStateTest "$state_database"

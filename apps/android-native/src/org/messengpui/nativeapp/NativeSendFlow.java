@@ -17,7 +17,7 @@ final class NativeSendFlow {
         /** Whether the person switched sending on for this account. */
         boolean allowed();
 
-        /** Asks whether the thread is an encrypted chat with exactly one other person. {@code done} runs on the main thread. */
+        /** Asks whether the thread can be sent into: a plain thread, or an encrypted chat with exactly one other person. {@code done} runs on the main thread. */
         void checkThread(String threadId, Consumer<Boolean> done);
 
         /** Hands one text to the session once. 0 means it was refused and nothing was queued. */
@@ -53,7 +53,7 @@ final class NativeSendFlow {
         this.changed = changed == null ? () -> { } : changed;
     }
 
-    /** Whether the bar is shown: an allowed, checked, encrypted one-to-one conversation is open. */
+    /** Whether the bar is shown: an allowed, checked, sendable conversation is open. */
     boolean visible() { return threadId != null && checked; }
 
     /** Whether Send can be pressed. It cannot while any request waits for its result. */
@@ -75,7 +75,7 @@ final class NativeSendFlow {
         return text;
     }
 
-    /** A conversation was opened. The bar appears only for an allowed encrypted chat of two people. */
+    /** A conversation was opened. The bar appears only for an allowed conversation the session can send into. */
     void open(String thread) {
         generation++;
         threadId = thread == null || thread.isEmpty() ? null : thread;
@@ -112,7 +112,7 @@ final class NativeSendFlow {
         unknown = false;
         if (id == 0) {
             restore = text;
-            line = "Not sent. Encrypted chats are not connected, or the message was refused.";
+            line = "Not sent. The connection is not ready, or the message was refused.";
             fire();
             return false;
         }
