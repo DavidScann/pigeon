@@ -36,6 +36,8 @@ final class NativeInboxView {
         void emoji(EditText input);
         int accent(String thread);
         void options(String thread, Runnable refresh);
+        /** Opens Meta's Messenger on this chat for a call. This app never places one. */
+        default void call(String thread, boolean video) {}
         void dispose();
     }
     private final Features features;
@@ -59,7 +61,7 @@ final class NativeInboxView {
     /** Null unless the source supports sending. */
     private final NativeSendBar sendBar;
     private String baseBanner = "", sendThread, readOnlyLabel = NativeWebInbox.READ_ONLY_NOTICE;
-    private TextView chatMenu;
+    private TextView chatMenu, chatCall, chatVideo;
     private NativeInbox.Message choosing;
     private long optionGeneration;
     private String attemptedHead;
@@ -109,6 +111,15 @@ final class NativeInboxView {
         find.setContentDescription("Find in conversation");
         header.addView(find, new LinearLayout.LayoutParams(-2, -2));
         if (features != null) {
+            // Additive: two buttons that only ask Meta's Messenger to open on this chat.
+            chatCall = action("📞", () -> callFromHeader(false));
+            chatCall.setContentDescription("Call in Meta's Messenger");
+            chatCall.setVisibility(View.GONE);
+            header.addView(chatCall, new LinearLayout.LayoutParams(-2, -2));
+            chatVideo = action("🎥", () -> callFromHeader(true));
+            chatVideo.setContentDescription("Video call in Meta's Messenger");
+            chatVideo.setVisibility(View.GONE);
+            header.addView(chatVideo, new LinearLayout.LayoutParams(-2, -2));
             TextView menu = action("•••", () -> {
                 if (displayed != null && current() && displayed.screen == Screen.HISTORY) {
                     String thread = displayed.selectedThreadId;
@@ -291,6 +302,8 @@ final class NativeInboxView {
             search.setVisibility(history ? View.GONE : View.VISIBLE);
             if (chatMenu != null) {
                 chatMenu.setVisibility(history ? View.VISIBLE : View.GONE);
+                chatCall.setVisibility(history ? View.VISIBLE : View.GONE);
+                chatVideo.setVisibility(history ? View.VISIBLE : View.GONE);
                 applyTheme(history ? state.selectedThreadId : null);
             }
             heading.setTextSize(history || scoped ? 18 : 21);
@@ -1045,6 +1058,12 @@ final class NativeInboxView {
     }
 
     /** The line under the heading: the read-only note, or the sending note while the send bar is up. */
+    private void callFromHeader(boolean video) {
+        if (displayed != null && current() && displayed.screen == Screen.HISTORY && features != null) {
+            features.call(displayed.selectedThreadId, video);
+        }
+    }
+
     private void applyTheme(String thread) {
         if (disposed || features == null) return;
         int accent = features.accent(thread);
@@ -1054,6 +1073,8 @@ final class NativeInboxView {
         back.setTextColor(accent);
         find.setTextColor(accent);
         chatMenu.setTextColor(accent);
+        chatCall.setTextColor(accent);
+        chatVideo.setTextColor(accent);
     }
 
     private void showBanner() {

@@ -91,6 +91,8 @@ final class WebChatTools implements NativeInboxView.Features {
         return thread == null ? COLORS[0] : themes.getInt(thread, COLORS[0]);
     }
 
+    @Override public void call(String thread, boolean video) { CallHandoff.confirm(activity, account, thread, video); }
+
     @Override public void options(String thread, Runnable refresh) {
         if (thread == null) return;
         show(new AlertDialog.Builder(activity).setTitle("Chat options")

@@ -22,6 +22,9 @@ import java.util.Map;
 final class MessageNotifier {
     static final String CHANNEL_SYNC = "sync", CHANNEL_MESSAGES = "messages";
     static final int SYNC_ID = 1;
+    /** A new id: a channel's sound and importance cannot change once created. The old "calls" channel is removed. */
+    static final String CHANNEL_RINGING = "ringing", CHANNEL_MISSED = "missed-calls";
+    static final int CALL_ID = 3, MISSED_ID = 4;
     private static final int THREAD_ID = 2;
     private static final String TAG_PREFIX = "thread:", GROUP = "org.messengpui.nativeapp.MESSAGES";
     private static final int STYLE_LINES = 6, MAX_BODY_CHARS = 400;
@@ -46,29 +49,110 @@ final class MessageNotifier {
         messages.setDescription("New messages");
         manager.createNotificationChannel(sync);
         manager.createNotificationChannel(messages);
-        manager.createNotificationChannel(new NotificationChannel("calls","Incoming calls",NotificationManager.IMPORTANCE_HIGH));
+        manager.deleteNotificationChannel("calls");
+        NotificationChannel ringing = new NotificationChannel(CHANNEL_RINGING, "Incoming calls", NotificationManager.IMPORTANCE_HIGH);
+        ringing.setDescription("Rings while someone is calling you in Meta’s Messenger");
+        ringing.setSound(android.provider.Settings.System.DEFAULT_RINGTONE_URI, new android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+        ringing.enableVibration(true);
+        ringing.setVibrationPattern(new long[]{0, 700, 500, 700, 500, 700});
+        ringing.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+        ringing.setShowBadge(false);
+        manager.createNotificationChannel(ringing);
+        NotificationChannel missed = new NotificationChannel(CHANNEL_MISSED, "Missed calls", NotificationManager.IMPORTANCE_LOW);
+        missed.setDescription("A quiet note when a call ended before you opened Messenger");
+        manager.createNotificationChannel(missed);
     }
 
     static Intent official(Context context) {
         return context.getPackageManager().getLaunchIntentForPackage("com.facebook.orca");
     }
 
-    static void call(Context context, long until, boolean video) {
+    /**
+     * Rings: one high-importance notification with a looping ringtone-style sound, which stays until
+     * {@link #cancelCall} or its own timeout. {@code title} is the conversation, when the caller maps to
+     * one; the lock screen shows neither it nor the caller. A refresh with the title does not ring again.
+     */
+    static void ring(Context context, CallPlanner.Ring call, String title, String peer) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return;
-        long left = until - System.currentTimeMillis();
-        if (left <= 0) { manager.cancel(3); return; }
+        long left = call.until - System.currentTimeMillis();
+        if (left <= 0) { manager.cancel(CALL_ID); return; }
         if (!allowed(context)) return;
-        Intent intent = official(context);
-        Notification.Builder notice = new Notification.Builder(context, "calls")
+        boolean installed = official(context) != null;
+        String kind = call.video ? "Incoming Messenger video call" : "Incoming Messenger call";
+        Intent open = new Intent(context, CallOpenActivity.class)
+                .putExtra(CallOpenActivity.EXTRA_TOKEN, call.token).putExtra(CallOpenActivity.EXTRA_PEER, peer)
+                .setData(Uri.fromParts("messengpui", "call/" + call.token, null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_HISTORY);
+        PendingIntent openPending = PendingIntent.getActivity(context, 3, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent dismissPending = PendingIntent.getService(context, 4,
+                new Intent(context, MessengerSyncService.class).setAction(MessengerSyncService.ACTION_DISMISS_CALL)
+                        .putExtra(CallOpenActivity.EXTRA_TOKEN, call.token),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification hidden = new Notification.Builder(context, CHANNEL_RINGING)
+                .setSmallIcon(android.R.drawable.sym_call_incoming).setContentTitle(kind).build();
+        Notification.Builder notice = new Notification.Builder(context, CHANNEL_RINGING)
                 .setSmallIcon(android.R.drawable.sym_call_incoming)
-                .setCategory(Notification.CATEGORY_CALL).setVisibility(Notification.VISIBILITY_SECRET)
-                .setContentTitle(video ? "Incoming Messenger video call" : "Incoming Messenger call")
-                .setContentText(intent == null ? "Answer on another device" : "Open Meta’s Messenger to answer")
-                .setTimeoutAfter(Math.min(45000, left)).setAutoCancel(true).setOnlyAlertOnce(true);
-        if (intent != null) notice.setContentIntent(PendingIntent.getActivity(context,3,intent,
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
-        manager.notify(3, notice.build());
+                .setCategory(Notification.CATEGORY_CALL).setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(hidden)
+                .setContentTitle(title == null || title.trim().isEmpty() ? kind : title.trim())
+                .setContentText(installed ? (title == null || title.trim().isEmpty() ? "Open Meta’s Messenger to answer"
+                        : kind + " · answer in Meta’s Messenger") : "Answer on another device")
+                .setTimeoutAfter(Math.min(45000, left)).setAutoCancel(true).setOnlyAlertOnce(true)
+                .setContentIntent(openPending);
+        if (installed) notice.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(context, android.R.drawable.sym_action_call), "Open Messenger", openPending).build());
+        notice.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel), "Dismiss", dismissPending).build());
+        Notification built = notice.build();
+        built.flags |= Notification.FLAG_INSISTENT;
+        manager.notify(CALL_ID, built);
+    }
+
+    /** Stops the ringing: the call ended, timed out, was handled, or the service is going away. */
+    static void cancelCall(Context context) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager != null) manager.cancel(CALL_ID);
+    }
+
+    /**
+     * A quiet note that a call ended with nobody opening Messenger. It never makes a sound, and the lock
+     * screen shows only "Missed call". Tapping it opens the conversation here, when it is known.
+     */
+    static void missed(Context context, CallPlanner.Missed call, String title) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null || !allowed(context)) return;
+        String kind = call.video ? "Missed video call" : "Missed call";
+        Notification hidden = new Notification.Builder(context, CHANNEL_MISSED)
+                .setSmallIcon(android.R.drawable.sym_call_missed).setContentTitle(kind).build();
+        Notification.Builder notice = new Notification.Builder(context, CHANNEL_MISSED)
+                .setSmallIcon(android.R.drawable.sym_call_missed)
+                .setCategory(Notification.CATEGORY_MISSED_CALL).setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(hidden)
+                .setContentTitle(title == null || title.trim().isEmpty() ? kind : title.trim())
+                .setContentText(title == null || title.trim().isEmpty() ? "Open Messenger to call back" : kind)
+                .setShowWhen(true).setWhen(System.currentTimeMillis()).setAutoCancel(true);
+        if (call.thread != null) {
+            Intent open = new Intent(context, WebSessionStatusActivity.class)
+                    .setData(Uri.fromParts("messengpui", "thread/" + call.thread, null))
+                    .putExtra(WebSessionStatusActivity.EXTRA_THREAD, call.thread)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            notice.setContentIntent(PendingIntent.getActivity(context, 5, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+        }
+        // One per conversation, so a second miss replaces the first rather than stacking.
+        manager.notify(call.thread == null ? "call" : "call:" + call.thread, MISSED_ID, notice.build());
+    }
+
+    /** Sign-out: no missed-call note outlives the account. */
+    static void cancelMissed(Context context) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        try {
+            for (StatusBarNotification posted : manager.getActiveNotifications())
+                if (posted.getId() == MISSED_ID) manager.cancel(posted.getTag(), MISSED_ID);
+        } catch (RuntimeException ignored) { }
     }
 
     /** True unless the person has switched this app's notifications off (or has not allowed them yet). */
@@ -180,6 +264,8 @@ final class MessageNotifier {
 
     /** Sign-out: no conversation notification outlives the account. */
     static void cancelAllMessages(Context context) {
+        cancelCall(context);
+        cancelMissed(context);
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         synchronized (RECENT) { RECENT.clear(); }
         if (manager == null) return;

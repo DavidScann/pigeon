@@ -30,6 +30,7 @@ import org.json.JSONObject;
  */
 public final class MessengerSyncService extends Service {
     static final String ACTION_DISCONNECT = "org.messengpui.nativeapp.DISCONNECT";
+    static final String ACTION_DISMISS_CALL = "org.messengpui.nativeapp.DISMISS_CALL";
     static final String PREFERENCES = "message_notifications";
     private static final long TICK_WATCHED_MS = 1_000, TICK_BACKGROUND_MS = 3_000, SAFETY_POLL_MS = 15_000;
     private static final long RETRY_FIRST_MS = 10_000, RETRY_MAX_MS = 300_000, STOP_GRACE_MS = 3_000;
@@ -49,7 +50,8 @@ public final class MessengerSyncService extends Service {
     /** Whether notifications were allowed at the last refresh: a post made before the person
      *  allowed them was dropped, so the first refresh after they do posts again. */
     private boolean notificationsAllowed;
-    private long callUntil;
+    private final CallPlanner calls = new CallPlanner();
+    private static volatile CallPlanner activeCalls;
     private boolean keyUnavailable, everLive, announcedPermanent;
     private NotificationPlanner planner;
     private long lastQuery, retryAt, backoff = RETRY_FIRST_MS;
@@ -68,11 +70,24 @@ public final class MessengerSyncService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         MessageNotifier.ensureChannels(this);
+        activeCalls = calls;
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
+    /** The person tapped "Open Messenger" on the ringing notification: that call is not missed. */
+    static void callHandled(String token) {
+        CallPlanner planner = activeCalls;
+        if (planner != null && token != null) planner.handled(token);
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_DISMISS_CALL.equals(intent.getAction())) {
+            // Only the notification's own action reaches here. The service is already running.
+            callHandled(intent.getStringExtra(CallOpenActivity.EXTRA_TOKEN));
+            MessageNotifier.cancelCall(this);
+            return START_STICKY;
+        }
         if (intent != null && ACTION_DISCONNECT.equals(intent.getAction())) {
             // The person chose to stop: a restart must not bring it back.
             SyncRestart.clear(SyncRestartReceiver.store(preferences()));
@@ -112,7 +127,8 @@ public final class MessengerSyncService extends Service {
 
     @Override public void onDestroy() {
         stopped = true;
-        MessageNotifier.call(this, 0, false);
+        MessageNotifier.cancelCall(this);
+        activeCalls = null;
         if (worker != null) worker.removeCallbacksAndMessages(null);
         long session = handle;
         handle = 0;
@@ -223,12 +239,7 @@ public final class MessengerSyncService extends Service {
             error = s.optString("error");
             permanent = s.optBoolean("permanent");
             JSONObject encrypted = s.optJSONObject("e2ee");
-            long until = encrypted == null ? 0 : encrypted.optLong("call_until_ms");
-            if (until <= System.currentTimeMillis() || MessengerSyncState.signingOut) until = 0;
-            if (!stopped && callUntil != until) {
-                callUntil = until;
-                MessageNotifier.call(this, until, encrypted != null && encrypted.optBoolean("video_call"));
-            }
+            if (!stopped) callsStep(encrypted);
         } catch (Exception ignored) { }
         String text;
         if (phase.equals("live") || phase.equals("syncing")) { everLive = true; text = "Connected to Messenger"; }
@@ -241,6 +252,45 @@ public final class MessengerSyncService extends Service {
         if (!text.equals(lastText) || newlyAllowed) {
             lastText = text;
             MessageNotifier.updateSync(this, text);
+        }
+    }
+
+    /** Rings, refreshes, takes down or reports a missed call, as {@link CallPlanner} decides. */
+    private void callsStep(JSONObject encrypted) {
+        boolean online = encrypted != null && "online".equals(encrypted.optString("phase"));
+        long until = encrypted == null ? 0 : encrypted.optLong("call_until_ms");
+        if (MessengerSyncState.signingOut) until = 0;
+        CallPlanner.Snapshot snapshot = new CallPlanner.Snapshot(
+                until == 0 || encrypted == null ? null : encrypted.optString("call_token"), until,
+                encrypted != null && encrypted.optBoolean("video_call"),
+                encrypted == null || encrypted.isNull("call_thread") ? null : encrypted.optString("call_thread", null),
+                online || MessengerSyncState.signingOut,
+                encrypted == null ? null : encrypted.optString("last_call_token", null),
+                encrypted != null && encrypted.optBoolean("last_call_answered"));
+        CallPlanner.Step step = calls.plan(snapshot, System.currentTimeMillis());
+        if (step.idle()) return;
+        if (step.cancel) MessageNotifier.cancelCall(this);
+        if (step.missed != null && !MessengerSyncState.signingOut) {
+            String[] named = lookup(step.missed.thread);
+            MessageNotifier.missed(this, step.missed, named[1]);
+        }
+        if (step.ring != null) {
+            String[] named = lookup(step.ring.thread);
+            MessageNotifier.ring(this, step.ring, named[1], named[0]);
+        }
+    }
+
+    /** {peer, title} of the conversation, or nulls. Read from the saved inbox, used at once, never kept. */
+    private String[] lookup(String thread) {
+        String[] none = {null, null};
+        if (thread == null || inboxPath == null || account == null) return none;
+        try {
+            JSONObject target = new JSONObject(NativeCalls.targetNative(inboxPath, account, thread));
+            if (!target.optBoolean("ok")) return none;
+            return new String[]{target.isNull("peer") ? null : target.optString("peer"),
+                    target.isNull("title") ? null : target.optString("title")};
+        } catch (Exception | LinkageError unreadable) {
+            return none;
         }
     }
 
