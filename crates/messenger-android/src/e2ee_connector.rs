@@ -310,8 +310,10 @@ pub(crate) enum Mapped {
 
 fn usable_id(id: &str) -> bool { !id.is_empty() && id.len() <= MAX_ID_BYTES && !id.chars().any(char::is_control) }
 
-/// Text with a thread key becomes an inbox message. The thread key is the chat JID's user part,
-/// which is the LightSpeed thread key of the same conversation. Anything else is only counted.
+/// Text with a thread key becomes an inbox message. The thread key is the chat JID's user part.
+/// For a one-to-one chat that is the other person's account ID, not the LightSpeed thread key of
+/// the same conversation, so the message is stored under a key with no thread row until
+/// [`adopt`] moves it into its encrypted thread. Anything else is only counted.
 pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
     let Some(thread) = message.thread_key.as_deref().filter(|key| usable_id(key)) else { return Mapped::Unmapped };
     let text = match &message.content {
@@ -353,6 +355,28 @@ pub(crate) fn dedupe(messages: Vec<InboxMessage>) -> Vec<InboxMessage> {
     let mut latest: Vec<InboxMessage> = messages.into_iter().rev().filter(|m| seen.insert(m.id.clone())).collect();
     latest.reverse();
     latest
+}
+
+/// Drops messages that adoption already moved: the same id is stored under another thread with
+/// the same content. A redelivered copy would otherwise conflict with the moved row.
+pub(crate) fn without_moved(messages: Vec<InboxMessage>, stored: impl Fn(&str) -> Option<InboxMessage>) -> Vec<InboxMessage> {
+    messages.into_iter().filter(|message| !stored(&message.id).is_some_and(|old|
+        old.thread_id != message.thread_id && InboxMessage { thread_id: message.thread_id.clone(), ..old } == *message)).collect()
+}
+
+/// Moves messages filed under a peer's account ID into their encrypted one-to-one thread. The
+/// caller notes a failure and carries on: the messages stay stored and the next call retries.
+fn adopt(store: &mut InboxStore, account: &str) -> Result<usize, &'static str> {
+    let _writer = web_connector::inbox_write_lock();
+    store.adopt_orphan_messages(account).map_err(|e| e.code())
+}
+
+/// Opens the inbox once for this connection and adopts what an earlier connection left behind.
+fn open_inbox(shared: &Shared, inbox: &std::path::Path, account: &str) -> Option<InboxStore> {
+    let opened = { let _writer = web_connector::inbox_write_lock(); InboxStore::open(inbox, account).ok() };
+    let mut store = opened?;
+    if let Err(code) = adopt(&mut store, account) { lock(&shared.status).e2ee.note_detail(&format!("storage: adopt {code}")); }
+    Some(store)
 }
 
 fn now_ms() -> u64 {
@@ -452,7 +476,7 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
         }
     };
     drop(cat);
-    let mut inbox_store: Option<InboxStore> = None;
+    let mut inbox_store = open_inbox(shared, inbox, account);
     let mut sequence = 0u64;
     loop {
         if stopping(shared) { let _ = client.close(); lock(&shared.status).e2ee.phase = E2eePhase::Off; return; }
@@ -479,15 +503,20 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
         // Save before looking at a close: messages that arrived with it are already acknowledged.
         if !messages.is_empty() {
             let saved = dedupe(messages);
-            if inbox_store.is_none() {
-                let _writer = web_connector::inbox_write_lock();
-                inbox_store = InboxStore::open(inbox, account).ok();
-            }
+            if inbox_store.is_none() { inbox_store = open_inbox(shared, inbox, account); }
             let result = match inbox_store.as_mut() {
-                Some(store) => web_connector::persist_labelled(store, account, &[], &saved, &mut sequence, "e2ee"),
+                Some(store) => {
+                    let fresh = without_moved(saved, |id| store.message(id).ok().flatten());
+                    web_connector::persist_labelled(store, account, &[], &fresh, &mut sequence, "e2ee")
+                }
                 None => Err(("open", "unavailable")),
             };
+            let adopted = match (&result, inbox_store.as_mut()) {
+                (Ok(_), Some(store)) => adopt(store, account).err(),
+                _ => None,
+            };
             let mut status = lock(&shared.status);
+            if let Some(code) = adopted { status.e2ee.note_detail(&format!("storage: adopt {code}")); }
             match result {
                 Ok(inserted) => status.e2ee.saved += inserted as u64,
                 Err((step, code)) => {
@@ -712,6 +741,36 @@ mod tests {
         assert!(store.checkpoint().unwrap().unwrap().starts_with("e2ee:"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn a_decrypted_message_is_adopted_into_its_thread_and_a_redelivery_is_skipped() {
+        use messenger_core::sqlite::inbox::{ParticipantChange, ThreadMeta};
+        let dir = scratch("adopt");
+        let account = ACCOUNT.to_string();
+        let peer = "100000000000002";
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"), &account).unwrap();
+        let thread = ThreadMeta { thread_id: "1234567890123456".into(), name: None, kind: 15, encrypted: true,
+            last_activity_ms: 1, unread_count: None, has_messages: false };
+        store.upsert_threads(&account, &[thread]).unwrap();
+        let add = |who: &str| ParticipantChange::Add { thread_id: "1234567890123456".into(), contact_id: who.into() };
+        store.apply_participants(&account, &[add(&account), add(peer)]).unwrap();
+        let message = InboxMessage { id: "m1".into(), thread_id: peer.into(), sender_id: peer.into(),
+            body: "synthetic sealed".into(), timestamp_ms: 1_700_000_000_000 };
+        let mut sequence = 0u64;
+        let lookup = |store: &InboxStore| { let store = store.message("m1").unwrap(); store };
+        assert_eq!(web_connector::persist_labelled(&mut store, &account, &[], &[message.clone()], &mut sequence, "e2ee"), Ok(1));
+        assert_eq!(adopt(&mut store, &account), Ok(1));
+        assert_eq!(lookup(&store).unwrap().thread_id, "1234567890123456");
+        // The server sends the same message again under the key the socket derives.
+        let again = without_moved(vec![message.clone()], |id| store.message(id).ok().flatten());
+        assert!(again.is_empty());
+        assert_eq!(web_connector::persist_labelled(&mut store, &account, &[], &again, &mut sequence, "e2ee"), Ok(0));
+        // A different message with a reused id is not hidden.
+        let clash = InboxMessage { body: "synthetic other".into(), ..message };
+        assert_eq!(without_moved(vec![clash.clone()], |id| store.message(id).ok().flatten()), vec![clash]);
+        assert_eq!(adopt(&mut store, &account), Ok(0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A thread that answers commands the way the connect loop does, for sign-out tests.
     fn answer_one(shared: std::sync::Arc<Shared>, outcome: Option<SignOutOutcome>) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || {
