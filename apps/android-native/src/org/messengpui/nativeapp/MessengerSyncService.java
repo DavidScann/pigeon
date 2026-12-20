@@ -1,6 +1,7 @@
 package org.messengpui.nativeapp;
 
 import android.app.Notification;
+import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -45,6 +46,9 @@ public final class MessengerSyncService extends Service {
 
     // Worker-thread state.
     private String account, inboxPath, lastText = "", lastSignature = "";
+    /** Whether notifications were allowed at the last refresh: a post made before the person
+     *  allowed them was dropped, so the first refresh after they do posts again. */
+    private boolean notificationsAllowed;
     private boolean keyUnavailable, everLive, announcedPermanent;
     private NotificationPlanner planner;
     private long lastQuery, retryAt, backoff = RETRY_FIRST_MS;
@@ -207,7 +211,11 @@ public final class MessengerSyncService extends Service {
         if (phase.equals("live") || phase.equals("syncing")) { everLive = true; text = "Connected to Messenger"; }
         else if (needsPerson(phase, error, permanent)) text = "Sign in again to keep receiving messages";
         else text = everLive ? "Reconnecting…" : "Connecting…";
-        if (!text.equals(lastText)) {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        boolean allowed = manager != null && manager.areNotificationsEnabled();
+        boolean newlyAllowed = allowed && !notificationsAllowed;
+        notificationsAllowed = allowed;
+        if (!text.equals(lastText) || newlyAllowed) {
             lastText = text;
             MessageNotifier.updateSync(this, text);
         }
