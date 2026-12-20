@@ -122,11 +122,11 @@ final class NativeInboxView {
         header.addView(find, new LinearLayout.LayoutParams(-2, -2));
         if (features != null) {
             // Additive: two buttons that only ask Meta's Messenger to open on this chat.
-            chatCall = action("📞", () -> callFromHeader(false));
+            chatCall = action("Call", () -> callFromHeader(false));
             chatCall.setContentDescription("Call in Meta's Messenger");
             chatCall.setVisibility(View.GONE);
             header.addView(chatCall, new LinearLayout.LayoutParams(-2, -2));
-            chatVideo = action("🎥", () -> callFromHeader(true));
+            chatVideo = action("Video", () -> callFromHeader(true));
             chatVideo.setContentDescription("Video call in Meta's Messenger");
             chatVideo.setVisibility(View.GONE);
             header.addView(chatVideo, new LinearLayout.LayoutParams(-2, -2));
