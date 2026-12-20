@@ -80,7 +80,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot)) return 0;
         long request = NativeWebSession.sendMediaNative(snapshot.handle, thread, file.name, file.mime, file.bytes,
-                file.sticker, file.width, file.height, file.thumbnail);
+                file.sticker, file.gif, file.width, file.height, file.thumbnail);
         if (request != 0) sentOn = snapshot.handle;
         return request;
     }

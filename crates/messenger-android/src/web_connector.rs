@@ -599,11 +599,10 @@ mod jni_boundary {
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendMediaNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, name: JString<'_>,
-        mime: JString<'_>, bytes: JByteArray<'_>, sticker: jboolean,
+        mime: JString<'_>, bytes: JByteArray<'_>, sticker: jboolean, gif: jboolean,
         width: jint, height: jint, thumbnail: JByteArray<'_>,
     ) -> jlong {
-        use messenger_protocol::e2ee_message::MediaKind;
-        use messenger_e2ee::media::{Upload, MAX_BYTES};
+        use messenger_e2ee::media::{kind_for, Upload, MAX_BYTES};
         catch_unwind(AssertUnwindSafe(|| {
             let shared = super::session(handle as u64)?;
             if !shared.sending_allowed() || !(1..=MAX_BYTES).contains(&(env.get_array_length(&bytes).ok()? as usize)) {return None;}
@@ -611,15 +610,10 @@ mod jni_boundary {
             let name = env.get_string(&name).ok().map(String::from)?;
             let mime = env.get_string(&mime).ok().map(String::from)?;
             if name.len()>512 || mime.len()>128 || name.chars().any(char::is_control) || !mime.is_ascii() {return None;}
-            let kind = match mime.as_str() {
-                "image/webp" if sticker!=JNI_FALSE => MediaKind::Sticker,
-                "image/jpeg" | "image/png" | "image/webp" => MediaKind::Image,
-                "video/mp4" | "image/gif" => MediaKind::Video,
-                _ => MediaKind::Document,
-            };
+            let kind = kind_for(&mime, sticker!=JNI_FALSE, gif!=JNI_FALSE)?;
             if !(0..=32768).contains(&width) || !(0..=32768).contains(&height) || env.get_array_length(&thumbnail).ok()? > 32768 {return None;}
             let file = Upload {kind, name, mime, width:width as u32, height:height as u32,
-                thumbnail: Zeroizing::new(env.convert_byte_array(&thumbnail).ok()?), bytes:Zeroizing::new(env.convert_byte_array(&bytes).ok()?)};
+                thumbnail: Zeroizing::new(env.convert_byte_array(&thumbnail).ok()?), bytes:Zeroizing::new(env.convert_byte_array(&bytes).ok()?), gif: gif!=JNI_FALSE};
             shared.enqueue(&thread, "", Some(file)).map(|v| v as jlong)
         })).ok().flatten().unwrap_or(0)
     }

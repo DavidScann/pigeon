@@ -35,6 +35,24 @@ pub struct Upload {
     pub width: u32,
     pub height: u32,
     pub thumbnail: Zeroizing<Vec<u8>>,
+    /// Marks an MP4 video as a looping GIF (gifPlayback). Set explicitly by the caller, never
+    /// inferred from the mime type: the uploaded bytes of a GIF are always H.264 MP4.
+    pub gif: bool,
+}
+
+/// Maps a picked file to the attachment kind. `None` refuses it: the Android layer converts every
+/// GIF to MP4 before upload, so a raw `image/gif` is never sent, and `gif` is valid only for MP4.
+pub fn kind_for(mime: &str, sticker: bool, gif: bool) -> Option<MediaKind> {
+    if gif {
+        return (mime == "video/mp4" && !sticker).then_some(MediaKind::Video);
+    }
+    match mime {
+        "image/gif" => None,
+        "image/webp" if sticker => Some(MediaKind::Sticker),
+        "image/jpeg" | "image/png" | "image/webp" => Some(MediaKind::Image),
+        "video/mp4" => Some(MediaKind::Video),
+        _ => Some(MediaKind::Document),
+    }
 }
 
 pub fn label(kind: MediaKind) -> &'static str {
@@ -329,7 +347,7 @@ impl Upload {
             }
             MediaKind::Video => {
                 extra
-                    .boolean(3, self.mime == "image/gif")
+                    .boolean(3, self.gif)
                     .uint64(4, h)
                     .uint64(5, w);
             }
@@ -370,6 +388,7 @@ mod tests {
                 width: 400,
                 height: 300,
                 thumbnail: Zeroizing::new(Vec::new()),
+                gif: false,
             };
             let key = [42; 32];
             let data = seal(kind, &key, &file.bytes).unwrap();
@@ -392,6 +411,62 @@ mod tests {
             };
             assert!(open(kind, &bad, altered).is_none());
         }
+    }
+
+    fn varint(data: &[u8], number: u32) -> Option<u64> {
+        let mut reader = Reader::new(data, Limits::default()).ok()?;
+        while let Some(f) = reader.next_field().ok()? {
+            if f.number == number {
+                return f.uint64().ok();
+            }
+        }
+        None
+    }
+
+    fn gif_upload(mime: &str, gif: bool, width: u32, height: u32) -> Upload {
+        Upload {
+            kind: MediaKind::Video,
+            mime: mime.into(),
+            name: "loop.mp4".into(),
+            bytes: Zeroizing::new(vec![1; 64]),
+            width,
+            height,
+            thumbnail: Zeroizing::new(vec![9; 8]),
+            gif,
+        }
+    }
+
+    #[test]
+    fn gif_stub_flag_mime_and_dimensions() {
+        let stub = |u: &Upload| u.stub(&[1; 32], &[2; 32], "/v1/f", None);
+        let on = stub(&gif_upload("video/mp4", true, 480, 270));
+        let off = stub(&gif_upload("video/mp4", false, 480, 270));
+        // transport -> extra (field 2): gifPlayback = 3, height = 4, width = 5.
+        let extra = field(&on.transport_payload, 2).unwrap();
+        assert_eq!(varint(extra, 3), Some(1));
+        assert_eq!((varint(extra, 4), varint(extra, 5)), (Some(270), Some(480)));
+        assert_eq!(varint(field(&off.transport_payload, 2).unwrap(), 3), Some(0));
+        // The flag, not the mime string, decides: an `image/gif` mime alone never sets it.
+        let by_mime = stub(&gif_upload("image/gif", false, 4, 4));
+        assert_eq!(varint(field(&by_mime.transport_payload, 2).unwrap(), 3), Some(0));
+        // transport -> integral -> media -> info (field 2): mime string; video has no length field.
+        let info = field(field(field(&on.transport_payload, 1).unwrap(), 1).unwrap(), 2).unwrap();
+        assert_eq!(field(info, 2), Some(&b"video/mp4"[..]));
+        assert_eq!(varint(info, 1), None);
+        assert_eq!(on.kind, Some(MediaKind::Video));
+    }
+
+    #[test]
+    fn kind_for_requires_converted_gifs() {
+        assert_eq!(kind_for("video/mp4", false, true), Some(MediaKind::Video));
+        assert_eq!(kind_for("video/mp4", false, false), Some(MediaKind::Video));
+        assert_eq!(kind_for("image/gif", false, false), None);
+        assert_eq!(kind_for("image/gif", false, true), None);
+        assert_eq!(kind_for("image/png", false, true), None);
+        assert_eq!(kind_for("video/mp4", true, true), None);
+        assert_eq!(kind_for("image/webp", true, false), Some(MediaKind::Sticker));
+        assert_eq!(kind_for("image/webp", false, false), Some(MediaKind::Image));
+        assert_eq!(kind_for("application/pdf", false, false), Some(MediaKind::Document));
     }
 
     #[test]

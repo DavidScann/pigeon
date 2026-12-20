@@ -16,9 +16,14 @@ final class NativeSendFlow {
         final String name, mime;
         final byte[] bytes, thumbnail;
         final boolean sticker;
+        /** A converted GIF: {@code mime} must be video/mp4, and the receiver plays it as a looping GIF. */
+        final boolean gif;
         final int width, height;
         File(String name, String mime, byte[] bytes, boolean sticker, int width, int height, byte[] thumbnail) {
-            this.name = name; this.mime = mime; this.bytes = bytes; this.sticker = sticker;
+            this(name, mime, bytes, sticker, false, width, height, thumbnail);
+        }
+        File(String name, String mime, byte[] bytes, boolean sticker, boolean gif, int width, int height, byte[] thumbnail) {
+            this.name = name; this.mime = mime; this.bytes = bytes; this.sticker = sticker; this.gif = gif;
             this.width = width; this.height = height; this.thumbnail = thumbnail;
         }
     }
@@ -132,7 +137,8 @@ final class NativeSendFlow {
 
     boolean submitFile(String target, File file) {
         if (!canSend() || !threadId.equals(target) || kind != Kind.ENCRYPTED || !sender.allowed()
-                || file == null || file.bytes == null || file.bytes.length == 0 || file.bytes.length > 8 * 1024 * 1024) return false;
+                || file == null || file.bytes == null || file.bytes.length == 0 || file.bytes.length > 8 * 1024 * 1024
+                || file.gif && (file.sticker || !"video/mp4".equals(file.mime)) || "image/gif".equals(file.mime)) return false;
         return accepted(sender.sendFile(target, file), null);
     }
 

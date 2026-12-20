@@ -34,7 +34,9 @@ public final class NativeSendFlowTest {
             sent.add(thread + "|" + text);
             return next++;
         }
+        final List<NativeSendFlow.File> files = new ArrayList<>();
         @Override public long sendFile(String thread, NativeSendFlow.File file) {
+            files.add(file);
             sent.add(thread + "|file");
             return next++;
         }
@@ -206,6 +208,21 @@ public final class NativeSendFlowTest {
         flow.open("100");
         fake.answerCheck();
         check(!flow.submitFile("100",file) && fake.sent.size()==1, "no file upload through a plain chat");
+
+        // A converted GIF goes up as an MP4 with the explicit flag; a raw GIF or a mismatched flag never does.
+        NativeSendFlow.File loop = new NativeSendFlow.File("loop.mp4","video/mp4",new byte[]{1},false,true,2,2,new byte[0]);
+        fake = new Fake();
+        flow = ready(fake,redraws);
+        check(flow.submitFile("100",loop) && fake.sent.size() == 1, "a converted GIF is queued");
+        check(fake.files.size() == 1 && fake.files.get(0).gif && "video/mp4".equals(fake.files.get(0).mime), "flag and mime reach the session");
+        fake = new Fake();
+        flow = ready(fake,redraws);
+        check(!flow.submitFile("100",new NativeSendFlow.File("raw.gif","image/gif",new byte[]{1},false,true,2,2,new byte[0]))
+                && !flow.submitFile("100",new NativeSendFlow.File("raw.gif","image/gif",new byte[]{1},false,2,2,new byte[0]))
+                && !flow.submitFile("100",new NativeSendFlow.File("x.png","image/png",new byte[]{1},false,true,2,2,new byte[0]))
+                && !flow.submitFile("100",new NativeSendFlow.File("s.mp4","video/mp4",new byte[]{1},true,true,2,2,new byte[0]))
+                && fake.sent.isEmpty(), "raw GIF bytes and inconsistent flags are refused");
+        check(!new NativeSendFlow.File("pic.webp","image/webp",new byte[]{1},true,1,1,new byte[0]).gif, "the old constructor never sets the flag");
 
         // Texts for the status screen.
         check(NativeE2eeText.sendState("queued", null, 0).equals("Sending…"), "queued");
