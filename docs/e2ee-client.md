@@ -127,8 +127,10 @@ nothing.
 ### Sending a text (§4)
 
 `Client::send_text(peer, text, timeout) -> SendReport` (`outgoing.rs`, pure helpers in `send.rs`) sends one
-text to one other person, from the client's own task. It has never been run against the real service; every
-test uses the in-process fake server with synthetic peers.
+text to one other person, from the client's own task. The tests use the in-process fake server with
+synthetic peers. It was first run live on 2026-12-20: the server acknowledged the message, and it decrypted
+as normal text on the owner's other (official) client. When a send stops at the key fetch, the client keeps a
+content-free outline of the key answer (`Client::last_send_detail`), which the Android status shows.
 
 Steps, in order:
 
@@ -303,8 +305,11 @@ redacted. `Diagnostics` and `ErrorCode` hold no identifiers at all.
 7. **Sign-out:** that `<identity>` takes the raw 32-byte key.
 8. **Passive vs active** effect on push notifications (§7), and
    `ThreadKey == jid.user` for types 15/16 (§5).
-9. **Sending:** every shape in the send path is a guess from the research notes and has never met the real
-   server: the device-list and prekey query replies (nesting, where a bare `<user>` means device 0, per-user
+9. **Sending:** confirmed live once (2026-12-20) for a one-to-one text: the server acked it and another
+   client decrypted it. That proves the shapes on that path together; the per-user `<error>` and
+   bare-`<user>` cases below are still untested. The first live run found one real mismatch: peers' signed-prekey
+   signatures carry the key's Edwards sign bit in the top bit of the last byte (`messenger-signal`
+   `xeddsa::verify`). The original list of guesses: the device-list and prekey query replies (nesting, where a bare `<user>` means device 0, per-user
    `<error>`), the `phash` algorithm (`2:` + base64 of the first 6 bytes of SHA-256 over the sorted device
    JIDs, own device included), the ack (`t` in seconds, `error` numeric, `phash` attribute), `<trace>` as 16
    raw bytes, `<franking_tag>` as the raw 32-byte tag, the OTID layout, whether the server wants a
