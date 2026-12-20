@@ -156,6 +156,10 @@ The web-session thread starts the client on its own thread once the bootstrap pa
   the one encrypted thread whose participants are exactly the account and that person, once at connect
   and after every save (a failure shows as `storage: adopt <code>` and is not fatal). A moved message
   delivered again is skipped, not a conflict.
+- **Active.** The app announces `<active/>`, not the library's `passive` default. Live finding
+  (2026-12-20): a passive device got no new messages while connected; the server held them until the
+  next connect. With `<active/>` a message arrived within seconds. Whether this quiets the owner's other
+  devices was not observed; having web and phone open together is the same situation.
 - **Reconnect.** After a close the client reconnects by the server's advice: `Reconnect` and failed
   network connects retry after 1, 2, 5, 15, 30 s and then every 60 s (a connection online for 60 s
   starts over); `RefreshCatThenReconnect` forces a token refresh first (`token_refresh` on failure);

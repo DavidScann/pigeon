@@ -20,6 +20,7 @@ use messenger_e2ee::{
     events::{ClientClose, ClientEvent, DecryptFailed, IncomingMessage},
     failure::Action,
     http::ReqwestPost,
+    prekeys::Activity,
     registration::{CatRefresh, RegistrationError, RegistrationOptions, WebSession, refresh_cat, register},
 };
 use messenger_protocol::{
@@ -560,7 +561,9 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
                 Err(code) => return fail(shared, code),
             },
         };
-        let config = ClientConfig { poll_interval: POLL, ..ClientConfig::default() };
+        // Active, as the official clients are while open: the server pushes new messages only to an
+        // active device and holds them for a passive one until its next connect (seen live).
+        let config = ClientConfig { poll_interval: POLL, activity: Activity::Active, ..ClientConfig::default() };
         let attempt = std::time::Instant::now();
         match Client::connect_websocket(device, Box::new(store.clone()), &cat, config) {
             Err(error) => {
