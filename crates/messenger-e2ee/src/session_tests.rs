@@ -924,6 +924,36 @@ mod receiving {
     }
 
     #[test]
+    fn receipts_notifications_and_calls_are_acknowledged() {
+        let (mut h, _) = online();
+        let peer = Jid::messenger(CONTACT, 3);
+        let stanzas = [
+            Node::new("receipt").with_attr("id", "R1").with_attr("from", peer.clone()).with_attr("type", "read"),
+            Node::new("notification").with_attr("id", "N1").with_attr("from", Jid::server_only("msgr"))
+                .with_attr("type", "encrypt"),
+            Node::new("call").with_attr("id", "C1").with_attr("from", peer.clone()),
+            // No id: nothing to name in an ack, so nothing is sent.
+            Node::new("notification").with_attr("from", Jid::server_only("msgr")),
+        ];
+        for stanza in &stanzas { h.server().push_node(stanza); }
+        h.pump_until(100, |h| h.server().received_tagged("ack").len() == 3);
+        let server = h.server();
+        let acks = server.received_tagged("ack");
+        assert_eq!(acks.len(), 3);
+        let field = |ack: &Node, key: &str| ack.attr_string(key);
+        assert_eq!(field(acks[0], "id").as_deref(), Some("R1"));
+        assert_eq!(field(acks[0], "class").as_deref(), Some("receipt"));
+        assert_eq!(field(acks[0], "to"), Some(peer.to_string()));
+        assert_eq!(field(acks[0], "type").as_deref(), Some("read"));
+        assert_eq!(field(acks[1], "class").as_deref(), Some("notification"));
+        assert_eq!(field(acks[1], "type").as_deref(), Some("encrypt"));
+        assert_eq!(field(acks[2], "class").as_deref(), Some("call"));
+        assert_eq!(field(acks[2], "type"), None);
+        // Acknowledging is not a receipt: nothing was read or delivered.
+        assert_eq!(server.received_tagged("receipt").len(), 0);
+    }
+
+    #[test]
     fn undecodable_plaintext_is_a_typed_failure() {
         let (mut h, upload) = online();
         let mut bob = contact(CONTACT, 3);

@@ -635,7 +635,14 @@ impl<T: Transport> Client<T> {
         match node.tag.as_str() {
             "message" => self.on_message(&node),
             "ib" => self.on_ib(&node),
-            // Acks, receipts, notifications and presence need no answer yet.
+            // Every receipt, notification and call is acknowledged, whatever it says: one left
+            // unanswered ends the stream after about five minutes. Their contents are not used yet.
+            "receipt" | "notification" | "call" => {
+                if let Some(ack) = receive::stanza_ack(&node) {
+                    let _ = self.send(&ack);
+                }
+            }
+            // Acks to our own requests and presence need no answer.
             _ => {}
         }
     }

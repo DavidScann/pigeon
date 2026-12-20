@@ -244,6 +244,26 @@ fn receipt(node: &Node, id: &str, route: &Route, activity: Activity) -> Node {
     reply
 }
 
+/// The `<ack>` the server expects for a `<receipt>`, `<notification>` or `<call>` it delivered.
+/// A stanza left unacknowledged is held open, and after about five minutes the server ends the
+/// stream with `<stream:error><ack …/></stream:error>`. `None` for other tags or a stanza with
+/// no id.
+pub(crate) fn stanza_ack(node: &Node) -> Option<Node> {
+    if !matches!(node.tag.as_str(), "receipt" | "notification" | "call") {
+        return None;
+    }
+    let id = node.attr("id")?.clone();
+    let mut reply = Node::new("ack")
+        .with_attr("id", id)
+        .with_attr("class", node.tag.clone());
+    for (from, to) in [("from", "to"), ("participant", "participant"), ("type", "type")] {
+        if let Some(value) = node.attr(from) {
+            reply = reply.with_attr(to, value.clone());
+        }
+    }
+    Some(reply)
+}
+
 fn nack(node: &Node, id: &str) -> Node {
     let mut reply = Node::new("ack")
         .with_attr("id", id)
