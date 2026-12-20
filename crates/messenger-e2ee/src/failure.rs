@@ -153,6 +153,8 @@ pub enum StreamError {
     Other {
         code: Option<String>,
         conflict: Option<String>,
+        /// The first child's tag, a protocol token, so an unmodelled error can be told apart.
+        child: Option<String>,
     },
 }
 
@@ -168,7 +170,11 @@ impl StreamError {
             (Some("503"), _) => Self::ServiceUnavailable,
             (Some("413"), _) => Self::CatExpired,
             (Some("414"), _) => Self::CatInvalid,
-            _ => Self::Other { code, conflict },
+            _ => Self::Other {
+                code,
+                conflict,
+                child: node.children().first().map(|child| child.tag.clone()),
+            },
         }
     }
 
@@ -192,10 +198,14 @@ impl fmt::Display for StreamError {
             Self::ServiceUnavailable => f.write_str("stream error 503: service unavailable"),
             Self::CatExpired => f.write_str("stream error 413: auth token expired"),
             Self::CatInvalid => f.write_str("stream error 414: auth token invalid"),
-            Self::Other { code, conflict } => {
+            Self::Other {
+                code,
+                conflict,
+                child,
+            } => {
                 write!(
                     f,
-                    "unknown stream error (code {code:?}, conflict {conflict:?})"
+                    "unknown stream error (code {code:?}, conflict {conflict:?}, child {child:?})"
                 )
             }
         }
@@ -344,8 +354,15 @@ mod tests {
             StreamError::from_node(&Node::new("stream:error")),
             StreamError::Other {
                 code: None,
-                conflict: None
+                conflict: None,
+                child: None
             }
         );
+        let mut with_child = Node::new("stream:error");
+        with_child.content = crate::node::Content::Children(vec![Node::new("xml-not-well-formed")]);
+        assert!(matches!(
+            StreamError::from_node(&with_child),
+            StreamError::Other { child: Some(tag), .. } if tag == "xml-not-well-formed"
+        ));
     }
 }
