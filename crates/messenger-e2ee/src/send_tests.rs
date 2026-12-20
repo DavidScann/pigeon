@@ -650,3 +650,48 @@ fn attachment_is_sent_once_to_the_peer_and_own_other_device() {
     assert_eq!(copies.len(),2);
     for copy in copies { assert_eq!(copy.decoded.content,Content::Media(media.clone())); }
 }
+
+fn synthetic_reaction(emoji: &str) -> messenger_protocol::e2ee_message::Reaction {
+    use messenger_protocol::e2ee_message::{Reaction, common::MessageKey};
+    Reaction {
+        key: MessageKey { remote_jid: Some(format!("{PEER}@msgr")), from_me: Some(false),
+            id: Some("synthetic.target".into()), participant: None },
+        emoji: emoji.into(),
+        sender_timestamp_ms: Some(1_700_000_000_000),
+    }
+}
+
+#[test]
+fn a_reaction_is_sent_once_typed_and_opened_by_the_peer_and_own_other_device() {
+    use messenger_protocol::e2ee_message::Content;
+    let mut h = online_with(server_with(&[2], &[3]));
+    let reaction = synthetic_reaction("👍");
+    assert!(matches!(h.client.send_reaction(PEER, &reaction, WAIT).outcome, SendOutcome::Confirmed(_)));
+    let sent = sent_messages(&h);
+    assert_eq!(sent.len(), 1, "one stanza, never repeated");
+    assert_eq!(sent[0].attr_string("type").as_deref(), Some("reaction"));
+    let copies = open_all(&h, &sent[0]);
+    assert_eq!(copies.len(), 2);
+    for copy in copies { assert_eq!(copy.decoded.content, Content::Reaction(reaction.clone())); }
+}
+
+#[test]
+fn removing_a_reaction_sends_an_empty_emoji() {
+    use messenger_protocol::e2ee_message::Content;
+    let mut h = online_with(server_with(&[2], &[]));
+    assert!(matches!(h.client.send_reaction(PEER, &synthetic_reaction(""), WAIT).outcome, SendOutcome::Confirmed(_)));
+    let sent = sent_messages(&h);
+    let copies = open_all(&h, &sent[0]);
+    let Content::Reaction(got) = &copies[0].decoded.content else { panic!("not a reaction") };
+    assert_eq!(got.emoji, "");
+}
+
+#[test]
+fn a_reaction_without_a_target_is_not_sent() {
+    let mut h = online_with(server_with(&[2], &[]));
+    let mut reaction = synthetic_reaction("👍");
+    reaction.key.id = None;
+    let report = h.client.send_reaction(PEER, &reaction, WAIT);
+    assert!(matches!(report.outcome, SendOutcome::NotSent(NotSentReason::InvalidText)), "{:?}", report.outcome);
+    assert!(sent_messages(&h).is_empty());
+}

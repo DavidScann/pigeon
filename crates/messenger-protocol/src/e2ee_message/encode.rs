@@ -30,6 +30,8 @@ const FUTURE_PROOF_PLACEHOLDER: i32 = 0;
 pub const FRANKING_KEY_LEN: usize = 32;
 /// Largest text this encoder accepts, in UTF-8 bytes.
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
+/// Largest reaction emoji this encoder accepts, in UTF-8 bytes.
+pub const MAX_REACTION_BYTES: usize = 64;
 /// Padding length bounds (inclusive).
 pub const MIN_PADDING_LEN: usize = 1;
 pub const MAX_PADDING_LEN: usize = 15;
@@ -41,6 +43,10 @@ pub enum EncodeError {
     /// Padding must be 1..=15 bytes.
     InvalidPaddingLen(usize),
     EmptyDestination,
+    /// A reaction must name the message it reacts to.
+    EmptyTarget,
+    /// A reaction emoji is longer than [`MAX_REACTION_BYTES`].
+    ReactionTooLong { len: usize, max: usize },
 }
 
 impl fmt::Display for EncodeError {
@@ -50,6 +56,8 @@ impl fmt::Display for EncodeError {
             Self::TextTooLong { len, max } => write!(f, "message text of {len} bytes exceeds {max}"),
             Self::InvalidPaddingLen(n) => write!(f, "padding length {n} is outside 1..=15"),
             Self::EmptyDestination => write!(f, "device-sent destination is empty"),
+            Self::EmptyTarget => write!(f, "reaction target is empty"),
+            Self::ReactionTooLong { len, max } => write!(f, "reaction of {len} bytes exceeds {max}"),
         }
     }
 }
@@ -91,6 +99,31 @@ pub fn encode_media_application(media: &super::MediaStub, key: &[u8; FRANKING_KE
     let mut content = Writer::new();
     content.message(field, &body);
     encode_content(&content, key)
+}
+
+/// Encode a reaction through the same application and franking envelope.
+///
+/// `ReactionMessage { key = 1 { remoteJID = 1, fromMe = 2, ID = 3, participant = 4 }, text = 2,
+/// senderTimestampMS = 4 }` is `Content.reactionMessage` (16), the member the receive side decodes.
+/// An empty emoji removes the sender's reaction. The key must carry the target id.
+pub fn encode_reaction_application(reaction: &super::Reaction, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+    if reaction.key.id.as_deref().is_none_or(str::is_empty) {
+        return Err(EncodeError::EmptyTarget);
+    }
+    if reaction.emoji.len() > MAX_REACTION_BYTES {
+        return Err(EncodeError::ReactionTooLong { len: reaction.emoji.len(), max: MAX_REACTION_BYTES });
+    }
+    let mut key = Writer::new();
+    if let Some(jid) = &reaction.key.remote_jid { key.string(1, jid); }
+    if let Some(from_me) = reaction.key.from_me { key.boolean(2, from_me); }
+    if let Some(id) = &reaction.key.id { key.string(3, id); }
+    if let Some(participant) = &reaction.key.participant { key.string(4, participant); }
+    let mut body = Writer::new();
+    body.message(1, &key).string(2, &reaction.emoji);
+    if let Some(at) = reaction.sender_timestamp_ms { body.uint64(4, at as u64); }
+    let mut content = Writer::new();
+    content.message(16, &body);
+    encode_content(&content, franking_key)
 }
 
 fn encode_content(content: &Writer, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
@@ -278,6 +311,41 @@ mod tests {
         expected.extend([0u8; 32]);
         expected.extend([0x48, 0x00]);
         assert_eq!(app, expected);
+    }
+
+    fn reaction(id: &str, emoji: &str) -> crate::e2ee_message::Reaction {
+        use crate::e2ee_message::common::MessageKey;
+        crate::e2ee_message::Reaction {
+            key: MessageKey { remote_jid: Some("4242@msgr".into()), from_me: Some(false), id: Some(id.into()), participant: None },
+            emoji: emoji.into(),
+            sender_timestamp_ms: Some(1_700_000_000_123),
+        }
+    }
+
+    #[test]
+    fn reaction_round_trips_and_an_empty_emoji_removes() {
+        let mut rng = StdRng::seed_from_u64(11);
+        for emoji in ["👍", "❤️", "👩🏽‍💻", "🇻🇳", ""] {
+            let key = random_franking_key(&mut rng);
+            let app = encode_reaction_application(&reaction("synthetic.target", emoji), &key).unwrap();
+            let transport = encode_transport(&app, 3, None).unwrap();
+            let msg = decode_message(&transport).unwrap();
+            assert_eq!(msg.content, Content::Reaction(reaction("synthetic.target", emoji)));
+            assert_eq!(msg.application.franking_key.as_deref(), Some(&key[..]));
+        }
+    }
+
+    #[test]
+    fn reaction_needs_a_target_and_a_short_emoji() {
+        let key = [0u8; 32];
+        let mut none = reaction("x", "👍");
+        none.key.id = None;
+        assert_eq!(encode_reaction_application(&none, &key), Err(EncodeError::EmptyTarget));
+        assert_eq!(encode_reaction_application(&reaction("", "👍"), &key), Err(EncodeError::EmptyTarget));
+        assert_eq!(
+            encode_reaction_application(&reaction("x", &"👍".repeat(17)), &key),
+            Err(EncodeError::ReactionTooLong { len: 68, max: MAX_REACTION_BYTES })
+        );
     }
 
     #[test]

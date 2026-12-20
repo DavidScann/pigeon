@@ -430,6 +430,19 @@ pub fn message_stanza(
     typed_stanza(id, peer, ciphertexts, franking_tag, request_id, None)
 }
 
+/// The stanza for a reaction: the same shape as a text, typed `reaction`. Implementation choice:
+/// the type follows the reference client library's rule for reaction content.
+pub(crate) fn reaction_stanza(
+    id: &str, peer: &Jid, ciphertexts: &[DeviceCiphertext], franking_tag: &[u8;32],
+    request_id: &[u8; REQUEST_ID_LEN],
+) -> Node {
+    let mut stanza = typed_stanza(id, peer, ciphertexts, franking_tag, request_id, None);
+    for (key, value) in &mut stanza.attrs {
+        if key == "type" { *value = "reaction".into(); }
+    }
+    stanza
+}
+
 pub(crate) fn typed_stanza(
     id: &str, peer: &Jid, ciphertexts: &[DeviceCiphertext], franking_tag: &[u8;32],
     request_id: &[u8; REQUEST_ID_LEN], media_type: Option<&str>,

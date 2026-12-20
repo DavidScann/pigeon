@@ -12,14 +12,14 @@ use crate::{
     send::{
         Confirmation, DEVICE_QUERY_BATCH, DeviceCiphertext, NotSentReason, OTID_COUNTER_MASK,
         REQUEST_ID_LEN, SendOutcome, SendReport, UnconfirmedReason, devices_query, franking_tag,
-        keys_query, keys_reply_outline, typed_stanza, otid, parse_devices_reply,
+        keys_query, keys_reply_outline, reaction_stanza, typed_stanza, otid, parse_devices_reply,
         parse_keys_reply, participant_hash,
     },
 };
 use messenger_protocol::{
     connector::Transport,
     e2ee_message::{
-        EncodeError, encode::{random_franking_key, random_padding_len}, encode_text_application,
+        EncodeError, encode::{random_franking_key, random_padding_len}, encode_reaction_application, encode_text_application,
         encode_transport,
     },
 };
@@ -109,14 +109,25 @@ impl<T: Transport> Client<T> {
         Some(crate::media::Connection { hosts, auth: conn.attr_string("auth").unwrap_or_default() })
     }
 
+    /// Sends one reaction (`reaction.emoji` empty removes it) to the one-to-one chat with `peer`.
+    /// Same at-most-once contract as [`Client::send_text`]; the stanza is transmitted at most once.
+    pub fn send_reaction(&mut self, peer: &str, reaction: &messenger_protocol::e2ee_message::Reaction, timeout: Duration) -> SendReport {
+        self.send_payload(peer, "", None, Some(reaction), timeout)
+    }
+
     pub fn send_media(&mut self, peer: &str, media: &messenger_protocol::e2ee_message::MediaStub, timeout: Duration) -> SendReport {
         self.send_content(peer, "", Some(media), timeout)
     }
 
     fn send_content(&mut self, peer: &str, text: &str, media: Option<&messenger_protocol::e2ee_message::MediaStub>, timeout: Duration) -> SendReport {
+        self.send_payload(peer, text, media, None, timeout)
+    }
+
+    fn send_payload(&mut self, peer: &str, text: &str, media: Option<&messenger_protocol::e2ee_message::MediaStub>,
+        reaction: Option<&messenger_protocol::e2ee_message::Reaction>, timeout: Duration) -> SendReport {
         let message_id = self.next_otid().to_string();
         self.last_send_detail.clear();
-        let outcome = self.send_inner(&message_id, peer, text, media, timeout);
+        let outcome = self.send_inner(&message_id, peer, text, media, reaction, timeout);
         match &outcome {
             SendOutcome::Confirmed(_) => self.diag.sends_confirmed += 1,
             SendOutcome::Rejected { .. } => self.diag.sends_rejected += 1,
@@ -141,9 +152,10 @@ impl<T: Transport> Client<T> {
         peer: &str,
         text: &str,
         media: Option<&messenger_protocol::e2ee_message::MediaStub>,
+        reaction: Option<&messenger_protocol::e2ee_message::Reaction>,
         timeout: Duration,
     ) -> SendOutcome {
-        let prepared = match self.prepare_send(id, peer, text, media, timeout) {
+        let prepared = match self.prepare_send(id, peer, text, media, reaction, timeout) {
             Ok(prepared) => prepared,
             Err(reason) => {
                 self.diag.fail(ErrorCode::with_detail(
@@ -283,6 +295,7 @@ impl<T: Transport> Client<T> {
         peer: &str,
         text: &str,
         media: Option<&messenger_protocol::e2ee_message::MediaStub>,
+        reaction: Option<&messenger_protocol::e2ee_message::Reaction>,
         timeout: Duration,
     ) -> Result<Prepared, NotSentReason> {
         if !self.is_online() {
@@ -300,11 +313,13 @@ impl<T: Transport> Client<T> {
         let peer_jid = Jid::new(peer, MESSENGER_SERVER);
 
         let franking_key = random_franking_key(&mut OsRng);
-        let application = match media {
-            Some(stub) => messenger_protocol::e2ee_message::encode::encode_media_application(stub, &franking_key),
-            None => encode_text_application(text, &franking_key),
+        let application = match (media, reaction) {
+            (_, Some(reaction)) => encode_reaction_application(reaction, &franking_key),
+            (Some(stub), None) => messenger_protocol::e2ee_message::encode::encode_media_application(stub, &franking_key),
+            (None, None) => encode_text_application(text, &franking_key),
         }.map_err(|e| match e {
-            EncodeError::EmptyText | EncodeError::TextTooLong { .. } => NotSentReason::InvalidText,
+            EncodeError::EmptyText | EncodeError::TextTooLong { .. }
+            | EncodeError::EmptyTarget | EncodeError::ReactionTooLong { .. } => NotSentReason::InvalidText,
             _ => NotSentReason::EncryptFailed,
         })?;
         let tag = franking_tag(&franking_key, &application);
@@ -376,7 +391,11 @@ impl<T: Transport> Client<T> {
         let mut request_id = [0u8; REQUEST_ID_LEN];
         OsRng.fill_bytes(&mut request_id);
         let media_type = media.and_then(|m| m.kind).map(crate::media::label);
-        let stanza = typed_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id, media_type);
+        let stanza = if reaction.is_some() {
+            reaction_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id)
+        } else {
+            typed_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id, media_type)
+        };
         Ok(Prepared {
             stanza,
             peer_user: peer.to_owned(),
