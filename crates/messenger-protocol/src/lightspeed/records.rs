@@ -35,6 +35,10 @@
 //! | `addParticipantIdToGroupThread` | [`ThreadParticipant`] | 0 thread, 1 contact, 5 nickname (tail), 6 admin flag (tail) |
 //! | `removeParticipantFromThread` | `ParticipantRemoved` | 0 thread, 1 contact |
 //! | `removeAllParticipantsForThread` | `ParticipantsCleared` | 0 thread |
+//! | `upsertReaction` | [`ReactionUpdate`] | 0 thread, 1 time, 2 message, 3 actor, 4 emoji |
+//! | `deleteReaction` | [`ReactionUpdate`] | 0 thread, 1 message, 2 actor |
+//! | `replaceOptimisticReaction` | [`ReactionUpdate`] | 0 thread, 1 actor, 2 message |
+//! | `updateTypingIndicator` | [`TypingIndicator`] | 0 thread, 1 sender, 2 typing |
 //! | `updateReadReceipt` | [`ReadReceipt`] | 0 watermark, 1 thread, 2 contact, 3 action time (tail) |
 //! | `markThreadRead` | [`ThreadRead`] | 0 watermark, 1 thread |
 //! | `markThreadReadV2` | [`ThreadRead`] | 0 thread, 1 watermark |
@@ -82,6 +86,10 @@ pub mod procedure {
     pub const ADD_PARTICIPANT: &str = "addParticipantIdToGroupThread";
     pub const REMOVE_PARTICIPANT: &str = "removeParticipantFromThread";
     pub const REMOVE_ALL_PARTICIPANTS: &str = "removeAllParticipantsForThread";
+    pub const UPSERT_REACTION: &str = "upsertReaction";
+    pub const DELETE_REACTION: &str = "deleteReaction";
+    pub const REPLACE_REACTION: &str = "replaceOptimisticReaction";
+    pub const UPDATE_TYPING: &str = "updateTypingIndicator";
     pub const UPDATE_READ_RECEIPT: &str = "updateReadReceipt";
     pub const MARK_THREAD_READ: &str = "markThreadRead";
     pub const MARK_THREAD_READ_V2: &str = "markThreadReadV2";
@@ -123,6 +131,10 @@ pub mod procedure {
         ADD_PARTICIPANT,
         REMOVE_PARTICIPANT,
         REMOVE_ALL_PARTICIPANTS,
+        UPSERT_REACTION,
+        DELETE_REACTION,
+        REPLACE_REACTION,
+        UPDATE_TYPING,
         UPDATE_READ_RECEIPT,
         MARK_THREAD_READ,
         MARK_THREAD_READ_V2,
@@ -378,6 +390,41 @@ pub struct ThreadParticipant {
     pub is_admin: bool,
 }
 
+/// A replacement acknowledges the optimistic update but has no new emoji.
+#[derive(Clone, PartialEq)]
+pub enum ReactionAction {
+    Set { timestamp_ms: i64, emoji: String },
+    Delete,
+    Replaced,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct ReactionUpdate {
+    pub thread_key: i64,
+    pub message_id: String,
+    pub actor_id: i64,
+    pub action: ReactionAction,
+}
+
+impl fmt::Debug for ReactionUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReactionUpdate").finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct TypingIndicator {
+    pub thread_key: i64,
+    pub sender_id: i64,
+    pub typing: bool,
+}
+
+impl fmt::Debug for TypingIndicator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TypingIndicator").field("typing", &self.typing).finish_non_exhaustive()
+    }
+}
+
 /// Another participant read up to a point.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReadReceipt {
@@ -534,6 +581,8 @@ pub enum Record {
     ParticipantsCleared {
         thread_key: i64,
     },
+    Reaction(ReactionUpdate),
+    Typing(TypingIndicator),
     ReadReceipt(ReadReceipt),
     ThreadRead(ThreadRead),
     SyncStart(SyncTransactionStart),
@@ -702,6 +751,37 @@ impl Record {
             p::REMOVE_ALL_PARTICIPANTS => Record::ParticipantsCleared {
                 thread_key: Args::new(p::REMOVE_ALL_PARTICIPANTS, values, 1)?.i64(0)?,
             },
+            p::UPSERT_REACTION => {
+                let a = Args::new(p::UPSERT_REACTION, values, 5)?;
+                Record::Reaction(ReactionUpdate {
+                    thread_key: a.i64(0)?,
+                    message_id: a.string(2)?,
+                    actor_id: a.i64(3)?,
+                    action: ReactionAction::Set { timestamp_ms: a.i64(1)?, emoji: a.string(4)? },
+                })
+            }
+            p::DELETE_REACTION => {
+                let a = Args::new(p::DELETE_REACTION, values, 3)?;
+                Record::Reaction(ReactionUpdate {
+                    thread_key: a.i64(0)?,
+                    message_id: a.string(1)?,
+                    actor_id: a.i64(2)?,
+                    action: ReactionAction::Delete,
+                })
+            }
+            p::REPLACE_REACTION => {
+                let a = Args::new(p::REPLACE_REACTION, values, 3)?;
+                Record::Reaction(ReactionUpdate {
+                    thread_key: a.i64(0)?,
+                    actor_id: a.i64(1)?,
+                    message_id: a.string(2)?,
+                    action: ReactionAction::Replaced,
+                })
+            }
+            p::UPDATE_TYPING => {
+                let a = Args::new(p::UPDATE_TYPING, values, 3)?;
+                Record::Typing(TypingIndicator { thread_key: a.i64(0)?, sender_id: a.i64(1)?, typing: a.flag(2)? })
+            }
             p::UPDATE_READ_RECEIPT => {
                 let a = Args::new(p::UPDATE_READ_RECEIPT, values, 3)?;
                 Record::ReadReceipt(ReadReceipt {

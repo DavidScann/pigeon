@@ -1229,3 +1229,22 @@ fn record_errors_display_their_cause() {
         "LightSpeed record rejected: MissingValue { procedure: \"taskExists\", index: 0 }"
     );
 }
+
+#[test]
+fn reactions_and_typing_keep_their_distinct_columns_and_hide_content() {
+    let update = |action| Record::Reaction(ReactionUpdate {
+        thread_key: THREAD, actor_id: PEER, message_id: MID.into(), action
+    });
+    let set = one("upsertReaction", vec![int(THREAD), int(T0), json!(MID), int(PEER), json!("👍"), int(1)]).unwrap();
+    assert_eq!(set, update(ReactionAction::Set { timestamp_ms: T0, emoji: "👍".into() }));
+    assert_eq!(one("deleteReaction", vec![int(THREAD), json!(MID), int(PEER)]).unwrap(), update(ReactionAction::Delete));
+    assert_eq!(one("replaceOptimisticReaction", vec![int(THREAD), int(PEER), json!(MID)]).unwrap(), update(ReactionAction::Replaced));
+    for typing in [true, false] {
+        let row = one("updateTypingIndicator", vec![int(THREAD), int(PEER), json!(typing)]).unwrap();
+        assert_eq!(row, Record::Typing(TypingIndicator { thread_key: THREAD, sender_id: PEER, typing }));
+        let debug = format!("{set:?} {row:?}");
+        for private in [MID, "👍", &PEER.to_string(), &THREAD.to_string()] { assert!(!debug.contains(private)); }
+    }
+    assert!(one("deleteReaction", vec![int(THREAD), json!(""), int(PEER)]).is_err());
+    assert!(one("updateTypingIndicator", vec![int(THREAD), int(PEER), int(1)]).is_err());
+}

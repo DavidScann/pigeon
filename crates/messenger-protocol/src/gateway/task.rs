@@ -16,7 +16,9 @@
 //!   answering a message request), `send_type` 1 (text), `initiating_source`
 //!   1 (Facebook inbox), `sync_group` 1, the link flags 0 and `multitab_env`
 //!   0. `otid` is written as a decimal string. Reply, mention, attachment and
-//!   sticker fields are left out.
+//!   sticker fields are left out. Media uses type 3 and numeric attachment
+//!   IDs. Reaction task 29 uses a JSON-encoded queue per message. These
+//!   shapes come from the public protocol reference, pending live checks.
 //! - The initial thread fetch asks for parent thread key -1 at reference
 //!   timestamp 9999999999999, once for sync group 1 with the mailbox cursor
 //!   (an empty string when there is none) and once for sync group 95 with a
@@ -24,10 +26,17 @@
 //!
 //! Field order follows the reference so output is byte-for-byte stable.
 
-use super::{json::JsonObject, request::RequestError};
+use super::{
+    json::{JsonObject, push_string},
+    request::RequestError,
+};
 use std::fmt;
 
 pub const LABEL_SEND_MESSAGE: &str = "46";
+pub const LABEL_REACTION: &str = "29";
+const MAX_ATTACHMENTS: usize = 32;
+const MAX_MESSAGE_ID: usize = 512;
+const MAX_REACTION_BYTES: usize = 64;
 pub const LABEL_MARK_THREAD_READ: &str = "21";
 pub const LABEL_FETCH_THREADS: &str = "145";
 pub const LABEL_FETCH_MESSAGES: &str = "228";
@@ -161,7 +170,7 @@ impl MessageSource {
     }
 }
 
-/// Send a plain text message (label 46).
+/// Send text or uploaded media (label 46).
 #[derive(Clone, PartialEq, Eq)]
 pub struct SendTextMessage {
     pub thread_key: i64,
@@ -173,6 +182,9 @@ pub struct SendTextMessage {
     pub sync_group: i64,
     pub skip_url_preview_gen: bool,
     pub text_has_links: bool,
+    /// Numeric IDs from a completed upload. Empty for ordinary text.
+    attachments: Vec<i64>,
+    reply_to: Option<String>,
 }
 
 impl SendTextMessage {
@@ -185,7 +197,19 @@ impl SendTextMessage {
             sync_group: 1,
             skip_url_preview_gen: false,
             text_has_links: false,
+            attachments: Vec::new(),
+            reply_to: None,
         }
+    }
+
+    pub fn with_attachments(mut self, fbids: Vec<i64>) -> Self {
+        self.attachments = fbids;
+        self
+    }
+
+    pub fn replying_to(mut self, message_id: &str) -> Self {
+        self.reply_to = Some(message_id.to_owned());
+        self
     }
 }
 
@@ -194,9 +218,17 @@ impl fmt::Debug for SendTextMessage {
         f.debug_struct("SendTextMessage")
             .field("source", &self.source)
             .field("text_bytes", &self.text.len())
+            .field("attachments", &self.attachments.len())
             .field("ids", &"[REDACTED]")
             .finish()
     }
+}
+
+fn check_message_id(id: &str) -> Result<(), RequestError> {
+    if id.trim().is_empty() || id.len() > MAX_MESSAGE_ID || id.chars().any(char::is_control) {
+        return Err(RequestError::InvalidField("message_id"));
+    }
+    Ok(())
 }
 
 impl Task for SendTextMessage {
@@ -214,23 +246,98 @@ impl Task for SendTextMessage {
         if self.otid <= 0 {
             return Err(RequestError::InvalidOtid);
         }
-        if self.text.is_empty() {
+        if self.text.is_empty() && self.attachments.is_empty() {
             return Err(RequestError::EmptyText);
         }
         if self.text.len() > MAX_TEXT_BYTES {
             return Err(RequestError::TextTooLarge);
         }
-        Ok(JsonObject::new()
+        if self.attachments.len() > MAX_ATTACHMENTS || self.attachments.iter().any(|id| *id <= 0) {
+            return Err(RequestError::InvalidField("attachment_fbids"));
+        }
+        let mut obj = JsonObject::new()
             .int("thread_id", self.thread_key)
             .string("otid", &self.otid.to_string())
-            .int("source", self.source.code())
-            .int("send_type", 1)
-            .int("sync_group", self.sync_group)
-            .string("text", &self.text)
+            .int("source", self.source.code());
+        if self.attachments.is_empty() {
+            obj = obj.int("send_type", 1);
+        } else {
+            let ids = serde_json::to_string(&self.attachments)
+                .map_err(|_| RequestError::InvalidField("attachment_fbids"))?;
+            obj = obj.int("send_type", 3).raw("attachment_fbids", &ids);
+        }
+        obj = obj.int("sync_group", self.sync_group);
+        if let Some(id) = &self.reply_to {
+            check_message_id(id)?;
+            let reply = JsonObject::new()
+                .string("reply_source_id", id)
+                .int("reply_source_type", 1)
+                .int("reply_type", 0)
+                .finish();
+            obj = obj.raw("reply_metadata", &reply);
+        }
+        if !self.text.is_empty() {
+            obj = obj.string("text", &self.text);
+        }
+        Ok(obj
             .int("initiating_source", 1)
             .int("skip_url_preview_gen", i64::from(self.skip_url_preview_gen))
             .int("text_has_links", i64::from(self.text_has_links))
             .int("multitab_env", 0)
+            .finish())
+    }
+}
+
+/// An empty reaction removes this actor's current reaction on the target.
+pub struct SendReaction<'a> {
+    pub thread_key: i64,
+    pub timestamp_ms: i64,
+    pub message_id: &'a str,
+    pub actor_id: i64,
+    pub reaction: &'a str,
+}
+
+impl fmt::Debug for SendReaction<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SendReaction").finish_non_exhaustive()
+    }
+}
+
+impl Task for SendReaction<'_> {
+    fn label(&self) -> &'static str {
+        LABEL_REACTION
+    }
+
+    fn queue_name(&self) -> String {
+        let mut name = String::from(r#"["reaction","#);
+        push_string(&mut name, self.message_id);
+        name.push(']');
+        name
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        if self.thread_key <= 0 {
+            return Err(RequestError::InvalidThreadKey);
+        }
+        check_message_id(self.message_id)?;
+        if self.actor_id <= 0 {
+            return Err(RequestError::InvalidField("actor_id"));
+        }
+        if self.timestamp_ms <= 0 {
+            return Err(RequestError::InvalidField("timestamp_ms"));
+        }
+        if self.reaction.len() > MAX_REACTION_BYTES || self.reaction.chars().any(char::is_control) {
+            return Err(RequestError::InvalidField("reaction"));
+        }
+        Ok(JsonObject::new()
+            .int("thread_key", self.thread_key)
+            .int("timestamp_ms", self.timestamp_ms)
+            .string("message_id", self.message_id)
+            .int("actor_id", self.actor_id)
+            .string("reaction", self.reaction)
+            .null("reaction_style")
+            .int("sync_group", 1)
+            .int("send_attribution", MessageSource::InboxInThread.code())
             .finish())
     }
 }
@@ -552,6 +659,101 @@ mod tests {
         let secret = SendTextMessage::new(THREAD, 1 << 22 | 42, "SECRET_SENTINEL");
         assert!(!format!("{secret:?}").contains("SECRET_SENTINEL"));
         assert!(!format!("{secret:?}").contains(&THREAD.to_string()));
+    }
+
+    #[test]
+    fn uploaded_media_uses_numeric_ids_and_an_optional_caption() {
+        for caption in ["", "example"] {
+            let task =
+                SendTextMessage::new(THREAD, 1, caption).with_attachments(vec![42, i64::MAX]);
+            let media: Value = serde_json::from_str(&task.payload().unwrap()).unwrap();
+            assert_eq!(media["send_type"], 3);
+            assert_eq!(media["attachment_fbids"], json!([42, i64::MAX]));
+            assert_eq!(
+                media.get("text").and_then(Value::as_str),
+                (!caption.is_empty()).then_some(caption)
+            );
+            assert!(!format!("{task:?}").contains(&i64::MAX.to_string()));
+        }
+        for ids in [vec![0], vec![2, -1], vec![1; MAX_ATTACHMENTS + 1]] {
+            assert_eq!(
+                SendTextMessage::new(THREAD, 1, "")
+                    .with_attachments(ids)
+                    .payload(),
+                Err(RequestError::InvalidField("attachment_fbids"))
+            );
+        }
+    }
+
+    #[test]
+    fn message_reply_metadata_is_scoped_to_the_target() {
+        let task = SendTextMessage::new(THREAD, 5, "reply").replying_to("synthetic-id");
+        let payload: Value = serde_json::from_str(&task.payload().unwrap()).unwrap();
+        assert_eq!(
+            payload["reply_metadata"],
+            json!({"reply_source_id": "synthetic-id", "reply_source_type": 1, "reply_type": 0})
+        );
+        assert!(task.replying_to("").payload().is_err());
+    }
+
+    #[test]
+    fn reaction_and_removal_use_the_per_message_queue() {
+        let id = "synthetic-\"target\\";
+        for emoji in ["👍🏽", ""] {
+            let task = SendReaction {
+                thread_key: THREAD,
+                actor_id: 17,
+                timestamp_ms: T as i64,
+                message_id: id,
+                reaction: emoji,
+            };
+            let mut batch = TaskBatch::new();
+            batch.push(&task, 2).unwrap();
+            let outer: Value =
+                serde_json::from_str(&batch.encode(1, VERSION, None).unwrap()).unwrap();
+            let entry = &outer["tasks"][0];
+            assert_eq!(entry["label"], "29");
+            assert_eq!(entry["queue_name"], json!(["reaction", id]).to_string());
+            let payload: Value = serde_json::from_str(entry["payload"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                payload,
+                json!({"thread_key":THREAD, "actor_id":17, "timestamp_ms":T,
+                "message_id":id, "reaction":emoji,"reaction_style":null,"sync_group":1,"send_attribution":65537})
+            );
+            assert!(!format!("{task:?}").contains("synthetic"));
+            assert!(
+                SendReaction {
+                    actor_id: 0,
+                    ..task
+                }
+                .payload()
+                .is_err()
+            );
+            assert!(
+                SendReaction {
+                    message_id: "",
+                    ..task
+                }
+                .payload()
+                .is_err()
+            );
+            assert!(
+                SendReaction {
+                    reaction: "bad\n",
+                    ..task
+                }
+                .payload()
+                .is_err()
+            );
+            assert!(
+                SendReaction {
+                    reaction: &"a".repeat(MAX_REACTION_BYTES + 1),
+                    ..task
+                }
+                .payload()
+                .is_err()
+            );
+        }
     }
 
     #[test]

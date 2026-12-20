@@ -284,6 +284,8 @@ fn kind_name(record: &Record) -> &'static str {
         Record::ParticipantAdded(_) => "participant_added",
         Record::ParticipantRemoved { .. } => "participant_removed",
         Record::ParticipantsCleared { .. } => "participants_cleared",
+        Record::Reaction(_) => "reaction",
+        Record::Typing(_) => "typing",
         Record::ReadReceipt(_) => "read_receipt",
         Record::ThreadRead(_) => "thread_read",
         Record::SyncStart(_) => "sync_start",
