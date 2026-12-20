@@ -79,6 +79,26 @@ pub enum NotSentReason {
 }
 
 impl NotSentReason {
+    /// A stable short name for status output.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::NotOnline => "not_online",
+            Self::InvalidRecipient => "invalid_recipient",
+            Self::InvalidText => "invalid_text",
+            Self::DeviceLookupFailed { .. } => "device_lookup_failed",
+            Self::DeviceLookupTimedOut => "device_lookup_timed_out",
+            Self::NoDevices => "no_devices",
+            Self::BundleUnavailable => "bundle_unavailable",
+            Self::BundleTimedOut => "bundle_timed_out",
+            Self::BadBundle => "bad_bundle",
+            Self::IdentityChanged { .. } => "identity_changed",
+            Self::EncryptFailed => "encrypt_failed",
+            Self::Storage => "storage",
+            Self::ConnectionClosed => "connection_closed",
+            Self::TransmitFailed => "transmit_failed",
+        }
+    }
+
     /// A stable small number for status output and logs.
     pub const fn code(self) -> u32 {
         match self {
@@ -130,6 +150,15 @@ pub enum SendOutcome {
     Rejected { code: Option<u32> },
     Unconfirmed(UnconfirmedReason),
     NotSent(NotSentReason),
+}
+
+impl UnconfirmedReason {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ConnectionClosed => "connection_closed",
+            Self::TimedOut => "timed_out",
+        }
+    }
 }
 
 impl SendOutcome {
@@ -536,5 +565,7 @@ mod tests {
         ];
         let codes: Vec<u32> = all.iter().map(|r| r.code()).collect();
         assert_eq!(codes, (1..=14).collect::<Vec<u32>>());
+        let names: std::collections::BTreeSet<_> = all.iter().map(|r| r.name()).collect();
+        assert_eq!(names.len(), all.len(), "names are distinct too");
     }
 }

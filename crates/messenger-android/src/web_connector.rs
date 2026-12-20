@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 const POLL_BUDGET: Duration = Duration::from_millis(500);
 const MAX_PENDING_SENDS: usize = 16;
 const MAX_TRACKED_SENDS: usize = 64;
-const MAX_TEXT_BYTES: usize = 20_000;
+pub(crate) const MAX_TEXT_BYTES: usize = 20_000;
 const MAX_BATCH_MESSAGES: usize = 500;
 const SYNC_DATABASES: u64 = 3;
 const MAX_ERROR_DETAILS: usize = 8;
@@ -122,8 +122,8 @@ pub(crate) struct Shared {
     outgoing: Mutex<VecDeque<Outgoing>>,
     pub(crate) stop: AtomicBool,
     pub(crate) e2ee: E2eeControl,
-    allow_send: bool,
-    next_request: AtomicU64,
+    pub(crate) allow_send: bool,
+    pub(crate) next_request: AtomicU64,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
@@ -445,6 +445,24 @@ mod jni_boundary {
             let Some(shared) = super::session(handle as u64) else { return 0 };
             let Ok(text) = env.get_string(&text).map(String::from) else { return 0 };
             shared.queue_text(thread_key, &text).map_or(0, |request| request as jlong)
+        })).unwrap_or(0)
+    }
+
+    /// Sends one text into an encrypted one-to-one thread (`thread_id` is the inbox thread id, as
+    /// text). Returns a request ID, or 0 when refused: sending was not allowed when the session
+    /// started, the encrypted client is not online, or the thread id or text is unusable. The
+    /// request is executed at most once and never retried; its outcome is in the status JSON
+    /// (`e2ee.sends`). Whether the thread is an encrypted one-to-one chat is checked by the client
+    /// thread, which reports `not_sent` for any other.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendE2eeTextNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_id: JString<'_>, text: JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let Some(shared) = super::session(handle as u64) else { return 0 };
+            let Ok(thread_id) = env.get_string(&thread_id).map(String::from) else { return 0 };
+            let Ok(text) = env.get_string(&text).map(String::from) else { return 0 };
+            shared.queue_e2ee_text(&thread_id, &text).map_or(0, |request| request as jlong)
         })).unwrap_or(0)
     }
 

@@ -3,7 +3,8 @@
 //! One extra thread, started after the web session has loaded its bootstrap page. It reuses
 //! that page and the same cookies. The device state lives in an encrypted file
 //! ([`crate::e2ee_store`]). Nothing here registers a device unless Java asks for it, once, after
-//! the person tapped the button. Nothing here sends a message.
+//! the person tapped the button. A message is sent only when Java asks for one and the session was
+//! started with sending allowed; see [`Shared::queue_e2ee_text`] for the at-most-once rule.
 //!
 //! Java sees only [`E2eeStatus`]: a phase, a registered flag, counters, one error code and a few
 //! short error details. Message text never leaves this module except into the inbox database.
@@ -12,7 +13,7 @@ use crate::{
     e2ee_store::{EncryptedFileStore, KEY_BYTES, StoreFailure},
     web_connector::{self, Shared, lock},
 };
-use messenger_core::sqlite::inbox::{ChangeOutcome, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MessageKind};
+use messenger_core::sqlite::inbox::{ChangeOutcome, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MessageKind, ThreadPeer};
 use messenger_e2ee::{
     client::{Client, ClientConfig, ClientError},
     device::{DeviceState, RegistrationStatus},
@@ -22,14 +23,16 @@ use messenger_e2ee::{
     http::ReqwestPost,
     prekeys::Activity,
     registration::{CatRefresh, RegistrationError, RegistrationOptions, WebSession, refresh_cat, register},
+    send::{SendOutcome, SendReport},
 };
 use messenger_protocol::{
+    connector::Transport,
     e2ee_message::{Content, MediaKind, MediaStub},
     web_session::{BootstrapPage, WebHost, WebSessionCookies},
 };
 use rand::rngs::OsRng;
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{
         Mutex,
@@ -44,6 +47,12 @@ const MAX_ERROR_DETAILS: usize = 8;
 const MAX_ERROR_DETAIL_BYTES: usize = 200;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_ID_BYTES: usize = 512;
+/// Most sends waiting for the client thread at once.
+const MAX_PENDING_SENDS: usize = 4;
+/// Sends kept in the status: the newest ones.
+const MAX_TRACKED_SENDS: usize = 32;
+/// How long the client waits for each answer a send needs.
+const SEND_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(250);
 const IDLE: Duration = Duration::from_millis(200);
 
@@ -55,6 +64,54 @@ impl E2eePhase {
         match self {
             Self::Off => "off", Self::NotRegistered => "not_registered", Self::Registering => "registering",
             Self::Connecting => "connecting", Self::Online => "online", Self::Failed => "failed",
+        }
+    }
+}
+
+/// Where one encrypted send request stands. Content-free: no text, no peer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum E2eeSend {
+    /// Accepted, waiting for the client thread.
+    Queued,
+    /// The client thread is working on it; the message may be on the wire.
+    Sending,
+    Confirmed,
+    /// The server answered with an error.
+    Rejected { code: Option<u32> },
+    /// Transmitted, no verdict: it may or may not have been delivered. Never resent.
+    Unconfirmed { reason: &'static str },
+    /// Nothing was transmitted.
+    NotSent { reason: &'static str, code: u32 },
+}
+
+/// Reasons a send is not sent that come from this module rather than the client.
+pub(crate) const NOT_ENCRYPTED: (&str, u32) = ("not_encrypted", 101);
+pub(crate) const NOT_ONE_TO_ONE: (&str, u32) = ("not_one_to_one", 102);
+pub(crate) const UNKNOWN_THREAD: (&str, u32) = ("unknown_thread", 103);
+pub(crate) const INBOX_UNAVAILABLE: (&str, u32) = ("inbox_unavailable", 104);
+pub(crate) const NOT_CONNECTED: (&str, u32) = ("not_connected", 105);
+
+impl E2eeSend {
+    fn not_sent((reason, code): (&'static str, u32)) -> Self { Self::NotSent { reason, code } }
+
+    fn to_value(&self, request: u64) -> serde_json::Value {
+        let (state, reason, code) = match self {
+            Self::Queued => ("queued", None, None),
+            Self::Sending => ("sending", None, None),
+            Self::Confirmed => ("confirmed", None, None),
+            Self::Rejected { code } => ("rejected", None, *code),
+            Self::Unconfirmed { reason } => ("unconfirmed", Some(*reason), None),
+            Self::NotSent { reason, code } => ("not_sent", Some(*reason), Some(*code)),
+        };
+        serde_json::json!({ "request": request, "state": state, "reason": reason, "code": code })
+    }
+
+    fn from_outcome(outcome: &SendOutcome) -> Self {
+        match outcome {
+            SendOutcome::Confirmed(_) => Self::Confirmed,
+            SendOutcome::Rejected { code } => Self::Rejected { code: *code },
+            SendOutcome::Unconfirmed(reason) => Self::Unconfirmed { reason: reason.name() },
+            SendOutcome::NotSent(reason) => Self::NotSent { reason: reason.name(), code: reason.code() },
         }
     }
 }
@@ -84,12 +141,15 @@ pub(crate) struct E2eeStatus {
     /// edit or unsend by someone other than the sender, or a change past a storage cap.
     pub(crate) other: u64,
     pub(crate) error_details: Vec<String>,
+    /// Encrypted send requests by id, newest last. States only.
+    pub(crate) sends: BTreeMap<u64, E2eeSend>,
 }
 
 impl E2eeStatus {
     pub(crate) fn new() -> Self {
         Self { phase: E2eePhase::Off, registered: false, error: None, saved: 0, decrypt_failures: 0, reconnects: 0,
-            unmapped: 0, edited: 0, unsent: 0, reacted: 0, missing_target: 0, other: 0, error_details: Vec::new() }
+            unmapped: 0, edited: 0, unsent: 0, reacted: 0, missing_target: 0, other: 0, error_details: Vec::new(),
+            sends: BTreeMap::new() }
     }
 
     pub(crate) fn to_value(&self) -> serde_json::Value {
@@ -98,7 +158,20 @@ impl E2eeStatus {
             "saved": self.saved, "decrypt_failures": self.decrypt_failures, "reconnects": self.reconnects, "unmapped": self.unmapped,
             "edited": self.edited, "unsent": self.unsent, "reacted": self.reacted, "missing_target": self.missing_target,
             "other": self.other, "error_details": self.error_details,
+            "sends": self.sends.iter().map(|(request, state)| state.to_value(*request)).collect::<Vec<_>>(),
         })
+    }
+
+    pub(crate) fn track_send(&mut self, request: u64, state: E2eeSend) {
+        self.sends.insert(request, state);
+        while self.sends.len() > MAX_TRACKED_SENDS {
+            let oldest = *self.sends.keys().next().expect("nonempty");
+            self.sends.remove(&oldest);
+        }
+    }
+
+    fn pending_sends(&self) -> usize {
+        self.sends.values().filter(|state| matches!(state, E2eeSend::Queued | E2eeSend::Sending)).count()
     }
 
     /// Keeps up to eight distinct details, each cut to 200 bytes on a character boundary.
@@ -157,7 +230,13 @@ pub(crate) enum Command {
     Register,
     /// Remove the device from the account; the answer goes back on `reply`.
     SignOut { timeout: Duration, reply: mpsc::Sender<SignOutOutcome> },
+    /// One text for one encrypted one-to-one thread. Taken off the queue exactly once, and
+    /// whatever happens to it, never put back: a send is never retried.
+    SendText(SendJob),
 }
+
+/// One accepted send request.
+pub(crate) struct SendJob { pub(crate) request: u64, pub(crate) thread_id: String, pub(crate) text: String }
 
 /// Cross-thread control for the encrypted client.
 pub(crate) struct E2eeControl {
@@ -185,6 +264,32 @@ impl Shared {
         drop(status);
         lock(&self.e2ee.commands).push_back(Command::Register);
         true
+    }
+}
+
+impl Shared {
+    /// Accepts one text for an encrypted one-to-one thread, or refuses it with `None`: sending is
+    /// not allowed for this session, the id or text is unusable or too long, the encrypted client
+    /// is not online, or too many sends are waiting. An accepted request is executed at most once
+    /// ([`E2eeSend`] says how it ended); nothing queued survives a lost connection, it is marked
+    /// not sent instead.
+    pub(crate) fn queue_e2ee_text(&self, thread_id: &str, text: &str) -> Option<u64> {
+        if !self.allow_send || !usable_id(thread_id) || text.trim().is_empty() || text.len() > web_connector::MAX_TEXT_BYTES {
+            return None;
+        }
+        let mut status = lock(&self.status);
+        if status.e2ee.phase != E2eePhase::Online || self.e2ee.finished.load(Ordering::Acquire)
+            || status.e2ee.pending_sends() >= MAX_PENDING_SENDS { return None; }
+        let request = self.next_request.fetch_add(1, Ordering::Relaxed);
+        status.e2ee.track_send(request, E2eeSend::Queued);
+        drop(status);
+        lock(&self.e2ee.commands).push_back(Command::SendText(SendJob { request, thread_id: thread_id.to_owned(), text: text.to_owned() }));
+        Some(request)
+    }
+
+    /// Marks a queued send as not sent because the session could not run it.
+    fn refuse_send(&self, request: u64, why: (&'static str, u32)) {
+        lock(&self.status).e2ee.track_send(request, E2eeSend::not_sent(why));
     }
 }
 
@@ -309,6 +414,46 @@ fn fail(shared: &Shared, code: &'static str) { lock(&shared.status).e2ee.fail(co
 
 fn stopping(shared: &Shared) -> bool {
     shared.stop.load(Ordering::Acquire) || shared.e2ee.stop.load(Ordering::Acquire)
+}
+
+/// Whatever can send a text to a peer: the client, or a stand-in in tests.
+pub(crate) trait TextSender {
+    fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport;
+}
+
+impl<T: Transport> TextSender for Client<T> {
+    fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport { Client::send_text(self, peer, text, timeout) }
+}
+
+/// Runs one send request to its end. The request is handed to `sender` at most once, and only
+/// for an encrypted one-to-one thread: any other thread is refused here, before the client is
+/// involved. Only a confirmed message is written to the inbox, under the thread, from the
+/// account, keeping the id the message was sent with.
+pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str,
+    sequence: &mut u64, job: &SendJob) -> E2eeSend {
+    let SendJob { request, thread_id, text } = job;
+    let request = *request;
+    let finish = |state: E2eeSend| { lock(&shared.status).e2ee.track_send(request, state.clone()); state };
+    lock(&shared.status).e2ee.track_send(request, E2eeSend::Sending);
+    let peer = match store.encrypted_peer(account, thread_id) {
+        Ok(ThreadPeer::Peer(peer)) => peer,
+        Ok(ThreadPeer::NotEncrypted) => return finish(E2eeSend::not_sent(NOT_ENCRYPTED)),
+        Ok(ThreadPeer::NotOneToOne) => return finish(E2eeSend::not_sent(NOT_ONE_TO_ONE)),
+        Ok(ThreadPeer::Unknown) => return finish(E2eeSend::not_sent(UNKNOWN_THREAD)),
+        Err(_) => return finish(E2eeSend::not_sent(INBOX_UNAVAILABLE)),
+    };
+    let report = sender.send_text(&peer, text, SEND_TIMEOUT);
+    let state = E2eeSend::from_outcome(&report.outcome);
+    if let SendOutcome::Confirmed(confirmation) = &report.outcome {
+        let timestamp_ms = confirmation.server_time.map_or_else(now_ms, |seconds| seconds.saturating_mul(1000));
+        let message = InboxMessage { id: report.message_id.clone(), thread_id: thread_id.clone(), sender_id: account.to_owned(),
+            body: text.clone(), timestamp_ms };
+        if let Err((step, code)) = web_connector::persist_labelled(store, account, &[], &[message], sequence, "e2ee") {
+            // It was delivered; only our own copy is missing. Say so, and do not touch the send.
+            lock(&shared.status).e2ee.note_detail(&format!("storage: sent message {step} {code}"));
+        }
+    }
+    finish(state)
 }
 
 /// What one decrypted message becomes.
@@ -604,6 +749,7 @@ fn wait_for_tap(shared: &Shared) -> bool {
         match lock(&shared.e2ee.commands).pop_front() {
             Some(Command::Register) => return true,
             Some(Command::SignOut { reply, .. }) => { let _ = reply.send(SignOutOutcome::NotApplicable); }
+            Some(Command::SendText(job)) => shared.refuse_send(job.request, NOT_CONNECTED),
             None => std::thread::sleep(IDLE),
         }
     }
@@ -673,7 +819,11 @@ fn wait_to_reconnect(shared: &Shared, total: Duration) -> bool {
     loop {
         if stopping(shared) { lock(&shared.status).e2ee.phase = E2eePhase::Off; return false; }
         let command = lock(&shared.e2ee.commands).pop_front();
-        if let Some(Command::SignOut { reply, .. }) = command { let _ = reply.send(SignOutOutcome::NotConnected); }
+        match command {
+            Some(Command::SignOut { reply, .. }) => { let _ = reply.send(SignOutOutcome::NotConnected); }
+            Some(Command::SendText(job)) => shared.refuse_send(job.request, NOT_CONNECTED),
+            _ => {}
+        }
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() { return true; }
         std::thread::sleep(left.min(IDLE));
@@ -769,11 +919,22 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
     loop {
         if stopping(shared) { let _ = client.close(); lock(&shared.status).e2ee.phase = E2eePhase::Off; return Ended::Finished; }
         let command = lock(&shared.e2ee.commands).pop_front();
+        let (command, command_send) = match command {
+            Some(Command::SendText(job)) => (None, Some(job)),
+            other => (other, None),
+        };
         if let Some(Command::SignOut { timeout, reply }) = command {
             // Sends the removal request and waits for the answer. On success the client erases its
             // store and queues a `SignedOut` close, which the next pump returns.
             let outcome = sign_out_outcome(client.sign_out(timeout));
             let _ = reply.send(outcome);
+        }
+        if let Some(job) = command_send {
+            if sink.store.is_none() { sink.store = open_inbox(shared, inbox, account); }
+            match sink.store.as_mut() {
+                Some(store) => { execute_send(client, store, shared, account, &mut sink.sequence, &job); }
+                None => shared.refuse_send(job.request, INBOX_UNAVAILABLE),
+            }
         }
         let mut incoming = Incoming::default();
         let mut closed = None;
@@ -926,7 +1087,8 @@ mod tests {
         let mut keys: Vec<_> = json["e2ee"].as_object().unwrap().keys().cloned().collect();
         keys.sort();
         assert_eq!(keys, ["decrypt_failures", "edited", "error", "error_details", "missing_target", "other", "phase", "reacted",
-            "reconnects", "registered", "saved", "unmapped", "unsent"]);
+            "reconnects", "registered", "saved", "sends", "unmapped", "unsent"]);
+        assert_eq!(json["e2ee"]["sends"], serde_json::json!([]));
     }
 
     #[test]
@@ -1380,5 +1542,171 @@ mod tests {
         let codes: Vec<_> = [SignOutOutcome::NotApplicable, SignOutOutcome::Removed, SignOutOutcome::NotConnected,
             SignOutOutcome::Refused, SignOutOutcome::NoAnswer].iter().map(|o| o.code()).collect();
         assert_eq!(codes, [0, 1, 2, 3, 4]);
+    }
+
+    // --- sending ---------------------------------------------------------------------------
+
+    use messenger_e2ee::send::{Confirmation, NotSentReason, UnconfirmedReason};
+
+    /// Answers like the client would, and counts how often it was asked.
+    struct Scripted { outcome: SendOutcome, calls: Vec<(String, usize)> }
+
+    impl Scripted {
+        fn new(outcome: SendOutcome) -> Self { Self { outcome, calls: Vec::new() } }
+    }
+
+    impl TextSender for Scripted {
+        fn send_text(&mut self, peer: &str, text: &str, _timeout: Duration) -> SendReport {
+            self.calls.push((peer.to_owned(), text.len()));
+            SendReport { message_id: "7000000000000000042".into(), outcome: self.outcome.clone() }
+        }
+    }
+
+    const PEER: &str = "100000000000002";
+    const THREAD: &str = "1234567890123456";
+
+    /// An inbox with an encrypted one-to-one thread, a plain one, a group and a half-known one.
+    fn inbox_for_sends(dir: &std::path::Path) -> InboxStore {
+        use messenger_core::sqlite::inbox::{ParticipantChange, ThreadMeta};
+        let account = ACCOUNT.to_string();
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"), &account).unwrap();
+        let thread = |id: &str, encrypted: bool| ThreadMeta { thread_id: id.into(), name: None, kind: 15, encrypted,
+            last_activity_ms: 1, unread_count: None, has_messages: false };
+        store.upsert_threads(&account, &[thread(THREAD, true), thread("plain", false), thread("group", true), thread("empty", true)]).unwrap();
+        let add = |thread: &str, who: &str| ParticipantChange::Add { thread_id: thread.into(), contact_id: who.into() };
+        store.apply_participants(&account, &[add(THREAD, &account), add(THREAD, PEER), add("plain", &account), add("plain", PEER),
+            add("group", &account), add("group", PEER), add("group", "100000000000003")]).unwrap();
+        store
+    }
+
+    fn job(request: u64, thread_id: &str, text: &str) -> SendJob { SendJob { request, thread_id: thread_id.into(), text: text.into() } }
+
+    fn state_of(shared: &Shared, request: u64) -> E2eeSend { lock(&shared.status).e2ee.sends[&request].clone() }
+
+    #[test]
+    fn a_confirmed_send_is_stored_under_the_thread_from_the_account_with_its_id() {
+        let dir = scratch("send-confirmed");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let shared = Shared::new(true);
+        let confirmed = SendOutcome::Confirmed(Confirmation { server_time: Some(1_700_000_050), server_id: None, devices_stale: false });
+        let mut sender = Scripted::new(confirmed);
+        let mut sequence = 0;
+        let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job(5, THREAD, "synthetic hello"));
+        assert_eq!(state, E2eeSend::Confirmed);
+        assert_eq!(state_of(&shared, 5), E2eeSend::Confirmed);
+        // The client was asked once, about the peer taken from the thread, never about the account.
+        assert_eq!(sender.calls, [(PEER.to_owned(), "synthetic hello".len())]);
+        let saved = store.message("7000000000000000042").unwrap().unwrap();
+        assert_eq!((saved.thread_id.as_str(), saved.sender_id.as_str(), saved.body.as_str(), saved.timestamp_ms),
+            (THREAD, account.as_str(), "synthetic hello", 1_700_000_050_000));
+        let json = shared.status_json();
+        assert!(!json.contains("synthetic") && !json.contains(PEER), "{json}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_is_stored_unless_the_send_was_confirmed() {
+        let dir = scratch("send-unconfirmed");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let shared = Shared::new(true);
+        let cases = [
+            (SendOutcome::Rejected { code: Some(479) }, E2eeSend::Rejected { code: Some(479) }),
+            (SendOutcome::Unconfirmed(UnconfirmedReason::TimedOut), E2eeSend::Unconfirmed { reason: "timed_out" }),
+            (SendOutcome::Unconfirmed(UnconfirmedReason::ConnectionClosed), E2eeSend::Unconfirmed { reason: "connection_closed" }),
+            (SendOutcome::NotSent(NotSentReason::IdentityChanged { own_device: false }),
+                E2eeSend::NotSent { reason: "identity_changed", code: 10 }),
+        ];
+        let mut sequence = 0;
+        for (request, (outcome, expected)) in (1u64..).zip(cases) {
+            let mut sender = Scripted::new(outcome);
+            assert_eq!(execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job(request, THREAD, "synthetic text")), expected);
+            assert_eq!(sender.calls.len(), 1, "one request, one call, never a retry");
+        }
+        assert!(store.message("7000000000000000042").unwrap().is_none());
+        let json = lock(&shared.status).e2ee.to_value();
+        assert_eq!(json["sends"][1], serde_json::json!({ "request": 2, "state": "unconfirmed", "reason": "timed_out", "code": null }));
+        assert_eq!(json["sends"][0]["code"], 479);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn groups_plain_unknown_and_half_known_threads_are_refused_without_asking_the_client() {
+        let dir = scratch("send-refused");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let shared = Shared::new(true);
+        let mut sender = Scripted::new(SendOutcome::Confirmed(Confirmation { server_time: None, server_id: None, devices_stale: false }));
+        let mut sequence = 0;
+        for (request, (thread, expected)) in (1u64..).zip([("plain", NOT_ENCRYPTED), ("group", NOT_ONE_TO_ONE),
+            ("nope", UNKNOWN_THREAD), ("empty", UNKNOWN_THREAD)]) {
+            let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job(request, thread, "synthetic text"));
+            assert_eq!(state, E2eeSend::not_sent(expected), "{thread}");
+        }
+        assert!(sender.calls.is_empty(), "the client was never involved");
+        assert!(store.message("7000000000000000042").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queueing_needs_permission_an_online_client_and_usable_input() {
+        let online = |allow: bool| { let shared = Shared::new(allow); lock(&shared.status).e2ee.phase = E2eePhase::Online; shared };
+        // Off by default: sending is not allowed, so nothing is queued.
+        let off = online(false);
+        assert_eq!(off.queue_e2ee_text(THREAD, "synthetic"), None);
+        assert!(lock(&off.e2ee.commands).is_empty());
+        // Not online, finished, bad input.
+        let shared = Shared::new(true);
+        assert_eq!(shared.queue_e2ee_text(THREAD, "synthetic"), None);
+        let shared = online(true);
+        for (thread, text) in [("", "synthetic"), ("a\nb", "synthetic"), (THREAD, ""), (THREAD, "   \n"),
+            (THREAD, &"x".repeat(web_connector::MAX_TEXT_BYTES + 1))] {
+            assert_eq!(shared.queue_e2ee_text(thread, text), None, "{thread:?}");
+        }
+        shared.e2ee.finished.store(true, Ordering::Release);
+        assert_eq!(shared.queue_e2ee_text(THREAD, "synthetic"), None);
+        shared.e2ee.finished.store(false, Ordering::Release);
+        // Accepted: a fresh request id, queued, tracked.
+        let first = shared.queue_e2ee_text(THREAD, "synthetic").unwrap();
+        let second = shared.queue_e2ee_text(THREAD, "synthetic two").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(state_of(&shared, first), E2eeSend::Queued);
+        assert_eq!(lock(&shared.e2ee.commands).len(), 2);
+        // Only a few may wait at once.
+        for _ in 0..MAX_PENDING_SENDS { let _ = shared.queue_e2ee_text(THREAD, "synthetic"); }
+        assert_eq!(shared.queue_e2ee_text(THREAD, "synthetic"), None);
+        assert_eq!(lock(&shared.e2ee.commands).len(), MAX_PENDING_SENDS);
+    }
+
+    #[test]
+    fn a_queued_send_does_not_survive_a_lost_connection_or_a_stop() {
+        let shared = Shared::new(true);
+        lock(&shared.status).e2ee.phase = E2eePhase::Online;
+        let request = shared.queue_e2ee_text(THREAD, "synthetic").unwrap();
+        // The connection is gone; the wait before the next attempt takes the command off the queue.
+        lock(&shared.status).e2ee.phase = E2eePhase::Connecting;
+        assert!(wait_to_reconnect(&shared, Duration::from_millis(30)));
+        assert_eq!(state_of(&shared, request), E2eeSend::not_sent(NOT_CONNECTED));
+        assert!(lock(&shared.e2ee.commands).is_empty(), "nothing is left to run after the reconnect");
+        // The same while waiting for the registration tap.
+        lock(&shared.status).e2ee.phase = E2eePhase::Online;
+        let again = shared.queue_e2ee_text(THREAD, "synthetic").unwrap();
+        lock(&shared.e2ee.commands).push_back(Command::Register);
+        shared.e2ee.stop.store(true, Ordering::Release);
+        assert!(!wait_for_tap(&shared));
+        assert_eq!(lock(&shared.e2ee.commands).len(), 2, "a stopping session leaves the queue to be dropped with it");
+        let _ = again;
+    }
+
+    #[test]
+    fn the_send_status_is_bounded_and_content_free() {
+        let mut status = E2eeStatus::new();
+        for request in 0..(MAX_TRACKED_SENDS as u64 + 10) { status.track_send(request, E2eeSend::Confirmed); }
+        assert_eq!(status.sends.len(), MAX_TRACKED_SENDS);
+        assert_eq!(*status.sends.keys().next().unwrap(), 10);
+        let json = status.to_value();
+        assert_eq!(json["sends"].as_array().unwrap().len(), MAX_TRACKED_SENDS);
+        assert_eq!(json["sends"][0], serde_json::json!({ "request": 10, "state": "confirmed", "reason": null, "code": null }));
     }
 }
