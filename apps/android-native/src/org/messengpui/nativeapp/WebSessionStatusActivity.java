@@ -52,7 +52,7 @@ public final class WebSessionStatusActivity extends Activity {
     private Palette palette = Palette.LIGHT;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private TextView status, detail, openInbox, enableE2ee, connect, notificationSettings, sendNote;
-    private Switch allowSend, shareActivity;
+    private Switch allowSend, shareActivity, showPreviews;
     private boolean allowSendBound;
     private android.widget.ScrollView statusRoot;
     private String accountId;
@@ -170,6 +170,18 @@ public final class WebSessionStatusActivity extends Activity {
                 NativeWebSession.setActivityNative(current.handle, checked);
         });
         root.addView(shareActivity);
+        showPreviews = new Switch(this);
+        showPreviews.setText("Show names and text in message notifications");
+        showPreviews.setTextColor(palette.ink);
+        showPreviews.setPadding(0,pad / 2,0,pad / 2);
+        showPreviews.setVisibility(View.GONE);
+        showPreviews.setOnCheckedChangeListener((button,checked) -> {
+            if (!allowSendBound || signedOut || accountId == null || MessengerSyncState.signingOut) return;
+            ChatAlerts alerts = new ChatAlerts(this, accountId);
+            alerts.previews(checked);
+            if (!checked) MessageNotifier.hidePreviews(this);
+        });
+        root.addView(showPreviews);
         root.addView(actions);
         statusRoot = new android.widget.ScrollView(this);
         statusRoot.setBackgroundColor(palette.background);
@@ -335,7 +347,9 @@ public final class WebSessionStatusActivity extends Activity {
         allowSend.setVisibility(visible ? View.VISIBLE : View.GONE);
         sendNote.setVisibility(visible ? View.VISIBLE : View.GONE);
         shareActivity.setVisibility(visible ? View.VISIBLE : View.GONE);
+        showPreviews.setVisibility(visible ? View.VISIBLE : View.GONE);
         if (visible && !allowSendBound) {
+            showPreviews.setChecked(new ChatAlerts(this,accountId).previews());
             allowSend.setChecked(sendingOn());
             shareActivity.setEnabled(sendingOn());
             shareActivity.setChecked(NativeSendSetting.sharesActivity(NativeSendSetting.of(
@@ -413,6 +427,7 @@ public final class WebSessionStatusActivity extends Activity {
                     String stickers = StickerRecents.preferencesName(owner);
                     if (stickers != null) app.getSharedPreferences(stickers, MODE_PRIVATE).edit().clear().apply();
                     ChatMedia.clearAvatars(app, owner);
+                    new ChatAlerts(app, owner).clear();
                     app.getSharedPreferences(EmojiPicker.storeName(owner), MODE_PRIVATE).edit().clear().apply();
                     SharedPreferences.Editor forget = app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE).edit()
                             .remove(MessengerSyncService.cursorKey(owner)).remove(SyncRestart.KEY);

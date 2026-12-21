@@ -103,6 +103,21 @@ public final class NativeInboxStateTest {
         }
         org.json.JSONArray notices = new org.json.JSONObject(
                 NativeNotify.incomingNative(database,account,0,"",account,20)).getJSONArray("messages");
+        org.json.JSONArray active = new org.json.JSONObject(
+                NativeNotify.activeNative(database,account,new String[]{"m4","p1","m1","m2","missing"})).getJSONArray("messages");
+        check(active.length()==2 && active.getJSONObject(0).getString("id").equals("m4")
+                && active.getJSONObject(1).getString("body").equals("synthetic oranges"),
+                "recheck removes outgoing, withdrawn and missing messages and uses the edited text");
+        for (String[] invalidIds : new String[][]{null, new String[0], new String[51], {null}, {""}, {"bad\nid"}, {"\ud800"}}) {
+            check(!new org.json.JSONObject(NativeNotify.activeNative(database,account,invalidIds)).getBoolean("ok"),
+                    "malformed recheck request rejected");
+        }
+        String[] maximum = new String[50];
+        java.util.Arrays.fill(maximum,"m1");
+        check(new org.json.JSONObject(NativeNotify.activeNative(database,account,maximum)).getJSONArray("messages").length()==50,
+                "maximum-size batch");
+        check(!new org.json.JSONObject(NativeNotify.activeNative(database,"99",maximum)).getBoolean("ok"),
+                "wrong account cannot refresh a notice");
         check(notices.length()==4 && notices.getJSONObject(0).getString("id").equals("m1")
                 && notices.getJSONObject(1).getString("id").equals("m3"), "skip unsent and own notifications");
         check(notices.getJSONObject(1).getInt("kind")==NativeInbox.KIND_IMAGE

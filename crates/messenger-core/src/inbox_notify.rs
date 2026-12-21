@@ -10,7 +10,7 @@ use super::{
     InboxReader, InboxStore, MessageKind, StorageError, directory, error, read_progress, read_thread,
     threads_schema, valid_id,
 };
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 /// Most rows one call returns, whatever the caller asks for.
 pub const MAX_INCOMING: usize = 50;
@@ -39,7 +39,53 @@ pub struct AfterMessage<'a> {
     pub id: &'a str,
 }
 
+fn notice_row(r: &rusqlite::Row<'_>) -> Result<IncomingNotice, rusqlite::Error> {
+    Ok(IncomingNotice {
+        id: r.get(0)?, thread_id: r.get(1)?, sender_id: r.get(2)?, body: r.get(3)?,
+        timestamp_ms: u64::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
+        title: None, sender_name: None, encrypted: false,
+        kind: MessageKind::from_code(r.get(5)?).unwrap_or(MessageKind::Other),
+    })
+}
+
+/// Both new arrivals and rechecks of existing notifications apply the same
+/// visibility rules. An older store may predate message state or read marks.
+fn notice_query(tx: &Transaction<'_>, predicate: &str) -> Result<String, StorageError> {
+    let (kind, state, visible) = if super::state::available(tx)? {
+        ("coalesce(s.kind,0)", "LEFT JOIN inbox_message_state s ON s.message_id=m.id", "AND coalesce(s.unsent,0)=0")
+    } else { ("0", "", "") };
+    let unread = if super::receipts::available(tx)? {
+        "AND NOT EXISTS(SELECT 1 FROM inbox_read_state r
+                         WHERE r.thread_id=m.thread_id AND r.local_ms>0 AND r.local_ms>=m.timestamp_ms)"
+    } else { "" };
+    Ok(format!("SELECT m.id,m.thread_id,m.sender_id,m.body,m.timestamp_ms,{kind}
+                FROM inbox_messages m {state} WHERE {predicate} {visible} {unread}"))
+}
+
 impl InboxReader {
+    /// Re-read only the exact IDs Android still displays. Missing, withdrawn,
+    /// read and outgoing messages are omitted. A failure is distinct from an
+    /// empty result so callers never discard alerts on a transient read error.
+    pub fn active_incoming(&mut self, path: &std::path::Path, account: &str, ids: &[String])
+        -> Result<Vec<IncomingNotice>, StorageError> {
+        if ids.is_empty() || ids.len() > MAX_INCOMING {
+            return Err(error("input_invalid", "Invalid incoming recheck count"));
+        }
+        for id in ids { valid_id(id)?; }
+        self.read_checked(path, account, |tx| {
+            read_progress(tx, account)?;
+            let sql = notice_query(tx, "m.id=?1 AND m.sender_id<>?2")?;
+            let mut query = tx.prepare(&sql)?;
+            let mut rows = Vec::with_capacity(ids.len());
+            for id in ids {
+                if let Some(row) = query.query_row([id, account], notice_row).optional()? {
+                    rows.push(row);
+                }
+            }
+            InboxStore::name_notices(tx, account, rows)
+        })
+    }
+
     /// Messages strictly after `after` whose sender is not `exclude_sender`,
     /// at most `limit` of them (1..=[`MAX_INCOMING`]). When more match, the
     /// newest `limit` are kept. The result is oldest first, so the last row is
@@ -84,24 +130,17 @@ impl InboxStore {
         let timestamp = i64::try_from(after.timestamp_ms).map_err(|_| error("input_invalid", "Invalid incoming message cursor"))?;
         read_progress(tx, account)?;
         let mut rows: Vec<IncomingNotice> = {
-            let (kind, join, visible) = if super::state::available(tx)? {
-                ("coalesce(s.kind,0)", "LEFT JOIN inbox_message_state s ON s.message_id=m.id", "AND coalesce(s.unsent,0)=0")
-            } else { ("0", "", "") };
-            let mut statement = tx.prepare(&format!(
-                "SELECT m.id,m.thread_id,m.sender_id,m.body,m.timestamp_ms,{kind} FROM inbox_messages m {join}
-                 WHERE (m.timestamp_ms,m.id)>(?1,?2) AND m.sender_id<>?3 {visible}
-                 ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT ?4"))?;
-            let found = statement.query_map(params![timestamp, after.id, exclude_sender, limit as i64], |r| {
-                Ok(IncomingNotice {
-                    id: r.get(0)?, thread_id: r.get(1)?, sender_id: r.get(2)?, body: r.get(3)?,
-                    timestamp_ms: u64::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
-                    title: None, sender_name: None, encrypted: false,
-                    kind: MessageKind::from_code(r.get(5)?).unwrap_or(MessageKind::Other),
-                })
-            })?;
+            let sql = notice_query(tx, "(m.timestamp_ms,m.id)>(?1,?2) AND m.sender_id<>?3")?;
+            let mut statement = tx.prepare(&format!("{sql} ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT ?4"))?;
+            let found = statement.query_map(params![timestamp, after.id, exclude_sender, limit as i64], notice_row)?;
             found.collect::<Result<_, _>>()?
         };
         rows.reverse();
+        Self::name_notices(tx, account, rows)
+    }
+
+    fn name_notices(tx: &Transaction<'_>, account: &str, mut rows: Vec<IncomingNotice>)
+        -> Result<Vec<IncomingNotice>, StorageError> {
         if rows.is_empty() { return Ok(rows); }
         let has_threads = threads_schema(tx)?.is_some();
         let has_directory = directory::available(tx)?;
@@ -207,6 +246,38 @@ mod tests {
         assert_eq!(indexes(),1);
         assert_eq!(reader.incoming_after(&path,"100",after(0,""),"100",2).unwrap(),before);
         assert!(reader.incoming_after(&path,"100",after(20,"b"),"100",2).unwrap().is_empty());
+    }
+
+    #[test]
+    fn refresh_only_visible_incoming_ids_and_exclude_reads_before_limiting() {
+        let (path, mut store) = inbox();
+        let meta = |thread: &str| ThreadMeta { thread_id:thread.into(), name:Some(thread.into()), encrypted:false,
+            kind:1, last_activity_ms:1, unread_count:Some(0), has_messages:false };
+        store.upsert_threads("100", &[meta("one"),meta("two")]).unwrap();
+        save(&mut store,vec![message("a","one","200","a",1),message("b","two","300","before",2),
+            message("c","one","200","c",3),message("d","two","100","mine",4),message("e","one","200","e",5)]);
+        let selected = ["a","b","c","d","e","missing"].map(String::from);
+        let mut reader = InboxReader::default();
+        assert_eq!(ids(&reader.active_incoming(&path,"100",&selected).unwrap()),["a","b","c","e"]);
+        store.apply_edit("100","b","300","after",9).unwrap();
+        store.apply_unsend("100","e","200").unwrap();
+        assert!(store.sync_read("100","one",3).unwrap(), "new watermark even with an empty unread badge");
+        assert!(!store.sync_read("100","one",3).unwrap());
+        let updated = reader.active_incoming(&path,"100",&selected).unwrap();
+        assert_eq!(ids(&updated),["b"]);
+        assert_eq!(updated[0].body,"after");
+        assert_eq!(updated[0].title.as_deref(),Some("two"));
+        assert_eq!(updated, reader.incoming_after(&path,"100",after(0,""),"100",1).unwrap());
+        assert!(reader.active_incoming(&path,"101",&selected).is_err());
+        assert!(reader.active_incoming(&path,"100",&[]).is_err());
+        assert!(reader.active_incoming(&path,"100",&["bad\nid".into()]).is_err());
+        assert!(reader.active_incoming(&path,"100",&vec!["a".into(); MAX_INCOMING+1]).is_err());
+        save(&mut store,vec![message("new","one","200","new",6)]);
+        assert_eq!(ids(&reader.incoming_after(&path,"100",after(0,""),"100",10).unwrap()),["b","new"]);
+        assert!(store.view_head("100","one","new").unwrap().unwrap().changed);
+        assert!(reader.active_incoming(&path,"100",&["new".into()]).unwrap().is_empty());
+        drop(store);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

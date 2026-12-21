@@ -9,6 +9,9 @@ final class NativeNotify {
 
     private NativeNotify() {}
 
+    /** Recheck at most 50 already posted rows by ID, without moving the arrival cursor. */
+    static native String activeNative(String inboxPath, String account, String[] ids);
+
     /** Largest {@code limit} the native side accepts. */
     static final int MAX_LIMIT = 50;
 

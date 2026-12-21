@@ -1,0 +1,55 @@
+package org.messengpui.nativeapp;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/** On-device message notification preferences. These never change server
+ * settings, call alerts, read marks, typing or message delivery. */
+final class ChatAlerts {
+    static final long ALWAYS = Long.MAX_VALUE;
+    static final long MINUTE = 60_000L;
+    static final long[] DURATIONS = {15*MINUTE, 60*MINUTE, 8*60*MINUTE, 24*60*MINUTE, ALWAYS};
+    static final String[] LABELS = {"15 minutes", "1 hour", "8 hours", "24 hours", "Until I turn them back on"};
+    private static final String HIDE = "hide_previews";
+    private final SharedPreferences preferences;
+
+    ChatAlerts(Context context, String account) {
+        this.preferences = context.getSharedPreferences(file(account), Context.MODE_PRIVATE);
+    }
+
+    static String file(String account) {
+        if (NativeSendSetting.key(account)==null) throw new IllegalArgumentException("Invalid notification owner");
+        return "chat-alerts-" + account;
+    }
+
+    static String key(String thread) {
+        if (thread == null || thread.isEmpty()) throw new IllegalArgumentException("Invalid notification chat");
+        return "mute." + ChatMedia.avatarKey(thread);
+    }
+
+    static long until(long now, long duration) {
+        if (now < 0 || duration <= 0) return 0;
+        return duration >= ALWAYS-now ? ALWAYS : now+duration;
+    }
+
+    static boolean silent(long until, long now) {
+        return until == ALWAYS || until > now && now >= 0;
+    }
+
+    boolean muted(String thread) {
+        String k = key(thread);
+        long expires = preferences.getLong(k,0);
+        return silent(expires, System.currentTimeMillis());
+    }
+
+    void mute(String thread, long duration) {
+        SharedPreferences.Editor editor = preferences.edit();
+        if (duration <= 0) editor.remove(key(thread));
+        else editor.putLong(key(thread),until(System.currentTimeMillis(),duration));
+        editor.apply();
+    }
+
+    boolean previews() { return !preferences.getBoolean(HIDE,false); }
+    void previews(boolean show) { preferences.edit().putBoolean(HIDE,!show).apply(); }
+    void clear() { preferences.edit().clear().apply(); }
+}

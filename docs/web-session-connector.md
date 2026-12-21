@@ -182,5 +182,26 @@ reader clears its notification.
 
 The query keeps only the newest 20 matching messages across all chats per poll.
 An older message stored after the cursor passes it will not trigger an alert.
-The cursor tracks local notifications, so it cannot tell whether another device
-has already read a message.
+The reader excludes messages at or below a saved read watermark before
+applying the limit. The connector records positive viewer watermarks in
+thread updates and explicit read records, taking the newest value per thread.
+A read only affects this device once the corresponding record arrives.
+
+The service rechecks up to six displayed IDs per active conversation in
+groups of at most 50 on an inbox update or the 15-second safety poll. Edits
+change an active notification quietly. Read or withdrawn lines disappear.
+An empty notification is cancelled. Failure to read a batch leaves the
+existing notification alone until a later poll. Dismissing or opening a chat
+while a recheck runs prevents that result from reviving the old notification.
+The process retains up to 48 conversations. On a cold service restart, old
+message notifications without in-memory IDs are retired. Missed call and
+connection notifications are separate.
+
+**Mute messages on this device** offers 15 minutes, an hour, eight hours,
+a day or until manually unmuted. A muted chat still receives messages and
+its notification cursor moves forward. The mute is checked when the service
+would post a message. The account switch **Show names and text in message
+notifications** defaults to on. Turning it off clears existing message
+notifications and removes names, text and messaging style from future ones.
+The lock-screen public version is always generic. Neither setting affects
+calls, read receipts or another device. Sign-out clears the local choices.

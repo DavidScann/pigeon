@@ -2198,7 +2198,7 @@ public final class NativeInboxViewTest {
         ScriptedSender sender = new ScriptedSender();
         senderForNext = sender;
         ArrayDeque<String> reads = new ArrayDeque<>();
-        boolean[] active = {true};
+        boolean[] active = {true}, muted = {true};
         featuresForNext = new NativeInboxView.Features() {
             public void avatar(TextView view, String thread) {}
             public void openMedia(NativeInbox.Message row) {}
@@ -2208,6 +2208,7 @@ public final class NativeInboxViewTest {
             public void dispose() {}
             public void viewed(String thread, String id) { reads.add(thread + "|" + id); }
             public boolean typing(String thread) { return active[0] && SECOND.threadId.equals(thread); }
+            public boolean muted(String thread) { return muted[0] && SECOND.threadId.equals(thread); }
         };
         try (Inbox h = new Inbox()) {
             senderForNext=null;
@@ -2220,6 +2221,10 @@ public final class NativeInboxViewTest {
             h.complete(SECOND.threadId,null,page(HISTORY,SECOND,seen));
             sender.checks.remove(0).accept(Kind.READ_ONLY);
             check(h.banner.getText().toString().startsWith("Typing…"), "typing visible even on a read-only chat");
+            check(h.banner.getText().toString().contains("Messages muted"), "on-device mute on the chat banner");
+            muted[0]=false;
+            h.view.refreshSend();
+            check(!h.banner.getText().toString().contains("muted"),"unmute or expiry restores the banner");
             active[0]=false;
             h.view.refreshSend();
             check(!h.banner.getText().toString().contains("Typing"), "pause restores the normal header");

@@ -605,7 +605,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             avatar.setBackground(circle);
             avatar.setText(title.substring(0, title.offsetByCodePoints(0, 1)).toUpperCase(Locale.getDefault()));
             if (features != null) features.avatar(avatar, row.threadId);
-            identity.setText(title);
+            boolean muted = features != null && features.muted(row.threadId);
+            identity.setText(muted ? title + " · Muted" : title);
             identity.setTypeface(fresh ? bold : medium);
             String preview = NativeWebInbox.preview(row, mine(row));
             excerpt.setText(preview);
@@ -615,7 +616,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             String when = chatTime(row.timestampMs, LocalDate.now(zone), zone);
             stamp.setText(when);
             unread.setVisibility(fresh ? View.VISIBLE : View.GONE);
-            String prefix = title + (row.encrypted ? ". End-to-end encrypted" : "")
+            String prefix = title + (muted ? ". Messages muted" : "") + (row.encrypted ? ". End-to-end encrypted" : "")
                     + (fresh ? ". " + row.unread + " unread" : "") + ". ";
             container.setContentDescription(prefix + preview + ". " + when);
             long bound = generation;

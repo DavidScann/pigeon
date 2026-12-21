@@ -175,7 +175,17 @@ impl Shared {
     pub(super) fn plain_activity(&self, store: &mut InboxStore, account: &str, records: &[Record]) {
         let now = Instant::now();
         let mut changed = 0;
+        let mut read_marks = HashMap::<i64, i64>::new();
         for row in records {
+            let own_read = match row {
+                Record::Thread(t) => Some((t.thread_key, t.last_read_watermark_ms)),
+                Record::ThreadRead(t) => Some((t.thread_key,t.last_read_watermark_ms)),
+                _ => None,
+            };
+            if let Some((key, Some(stamp))) = own_read && key > 0 && stamp > 0 {
+                let latest = read_marks.entry(key).or_default();
+                *latest = (*latest).max(stamp);
+            }
             match row {
                 Record::Typing(t)
                     if t.thread_key > 0
@@ -200,16 +210,6 @@ impl Shared {
                         state.update(&m.thread_key.to_string(), &peer.to_string(), false, now);
                     }
                 }
-                Record::ThreadRead(t) if t.thread_key > 0 => {
-                    if let Some(stamp) = t.last_read_watermark_ms.filter(|s| *s > 0) {
-                        let _writer = inbox_write_lock();
-                        changed += u64::from(
-                            store
-                                .sync_read(account, &t.thread_key.to_string(), stamp)
-                                .unwrap_or(false),
-                        );
-                    }
-                }
                 Record::ReadReceipt(r) if r.contact_id > 0 && r.thread_key > 0 => {
                     if let Some(through_ms) = r.read_watermark_ms.filter(|s| *s > 0) {
                         let _writer = inbox_write_lock();
@@ -229,6 +229,11 @@ impl Shared {
                 }
                 _ => {}
             }
+        }
+        let marks: Vec<_> = read_marks.into_iter().map(|(id, at)| (id.to_string(),at)).collect();
+        for chunk in marks.chunks(MAX_DIRECTORY_UPDATES) {
+            let _writer = inbox_write_lock();
+            changed += store.sync_read_marks(account, chunk).unwrap_or(0) as u64;
         }
         if changed > 0 {
             lock(&self.status).changes += changed;

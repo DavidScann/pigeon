@@ -23,6 +23,8 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/WebInboxTextTest.java" \
     "$web_repo/tests/web-session-host/E2eeKeyNamespaceTest.java" \
     "$web_repo/tests/web-session-host/E2eeStatusTextTest.java" \
+    "$web_repo/tests/web-session-host/ChatAlertsTest.java" \
+    "$web_repo/tests/web-session-host/ActiveNoticesTest.java" \
     "$web_repo/tests/web-session-host/NotificationPlannerTest.java" \
     "$web_repo/tests/web-session-host/CallPlannerTest.java" \
     "$web_repo/tests/web-session-host/CallHandoffTest.java" \
@@ -57,3 +59,5 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AttachmentIn
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeChatDraftsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AttachmentExportTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AvatarDiskTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ActiveNoticesTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatAlertsTest

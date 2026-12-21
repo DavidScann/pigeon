@@ -34,19 +34,23 @@ pub(crate) fn incoming_json(
     };
     match reader.incoming_after(path, account, AfterMessage { timestamp_ms, id: after_id }, exclude_sender, limit) {
         Ok(rows) => {
-            let messages: Vec<Value> = rows
-                .into_iter()
-                .map(|m| json!({
-                    "id": m.id, "thread_id": m.thread_id, "sender_id": m.sender_id, "body": preview(&m.body),
-                    "kind": m.kind.code(),
-                    "timestamp_ms": m.timestamp_ms, "title": m.title, "sender_name": m.sender_name,
-                    "encrypted": m.encrypted,
-                }))
-                .collect();
-            json!({"ok": true, "messages": messages}).to_string()
+            messages_json(rows)
         }
         Err(error) => json!({"ok": false, "error": error.code()}).to_string(),
     }
+}
+
+fn messages_json(rows: Vec<messenger_core::sqlite::inbox::IncomingNotice>) -> String {
+    let messages: Vec<Value> = rows
+        .into_iter()
+        .map(|m| json!({
+            "id": m.id, "thread_id": m.thread_id, "sender_id": m.sender_id, "body": preview(&m.body),
+            "kind": m.kind.code(),
+            "timestamp_ms": m.timestamp_ms, "title": m.title, "sender_name": m.sender_name,
+            "encrypted": m.encrypted,
+        }))
+        .collect();
+    json!({"ok": true, "messages": messages}).to_string()
 }
 
 #[cfg(any(target_os = "android", feature = "host-jni"))]
@@ -54,7 +58,7 @@ mod jni_boundary {
     use crate::inbox_jni::{READER, identifier, read_path, read_text};
     use jni::{
         JNIEnv,
-        objects::{JClass, JString},
+        objects::{JClass, JString, JObjectArray},
         sys::{jint, jlong, jstring},
     };
     use std::{
@@ -64,6 +68,33 @@ mod jni_boundary {
     };
 
     const FAILED: &str = "{\"ok\":false,\"error\":\"input_invalid\"}";
+
+    /// A recheck never creates a cursor or advances a notification watermark.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeNotify_activeNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>, ids: JObjectArray<'_>,
+    ) -> jstring {
+        let reply = catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            if ids.is_null() { return None; }
+            let count = env.get_array_length(&ids).ok()?;
+            if !(1..=super::MAX_INCOMING as i32).contains(&count) { return None; }
+            let mut messages = Vec::with_capacity(count as usize);
+            for index in 0..count {
+                let item = JString::from(env.get_object_array_element(&ids, index).ok()?);
+                messages.push(identifier(&mut env, &item).ok()?);
+                env.delete_local_ref(item).ok()?;
+            }
+            let rows = READER.with_borrow_mut(|reader| {
+                reader.active_incoming(Path::new(&path), &account, &messages)
+            }).ok()?;
+            Some(super::messages_json(rows))
+        }));
+        if env.exception_check().unwrap_or(true) { return ptr::null_mut(); }
+        let value = reply.ok().flatten();
+        env.new_string(value.as_deref().unwrap_or(FAILED)).map(|s| s.into_raw()).unwrap_or(ptr::null_mut())
+    }
 
     /// Messages from anyone but `exclude` after (`after_ms`, `after_id`), newest `limit`, oldest first.
     /// `after_id` may be null or empty to start at a timestamp.

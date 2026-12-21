@@ -1200,6 +1200,36 @@ mod tests {
     }
 
     #[test]
+    fn thread_rows_advance_only_the_viewers_read_watermark_without_sharing() {
+        use messenger_core::sqlite::inbox::{AfterMessage, InboxReader};
+        let path = std::env::temp_dir().join(format!("messengpui-read-marks-{}",rand::random::<u64>()));
+        std::fs::create_dir(&path).unwrap();
+        let file = path.join("db");
+        let mut store = InboxStore::open(&file,"7").unwrap();
+        let shared = Shared::new(false);
+        let Record::Thread(mut t) = thread(17,1,"") else {unreachable!()};
+        t.last_read_watermark_ms = t.last_activity_ms;
+        let mut old = t.clone();
+        old.last_read_watermark_ms = Some(1);
+        let records = [Record::Thread(t), Record::Thread(old)];
+        let (threads,_) = map_records(&records);
+        let incoming = InboxMessage { id:"a".into(), thread_id:"17".into(),sender_id:"9".into(),
+            body:"fixture".into(),timestamp_ms:100 };
+        persist(&mut store,"7",&threads,&[incoming],&mut 0).unwrap();
+        let mut reader = InboxReader::default();
+        let mut count = || reader.incoming_after(&file,"7",AfterMessage { timestamp_ms:0,id:"" },"7",20).unwrap().len();
+        assert_eq!(count(),1);
+        shared.plain_activity(&mut store,"7",&records);
+        assert_eq!(count(),0);
+        assert_eq!(store.thread_meta("17").unwrap().unwrap().unread_count,Some(0));
+        shared.plain_activity(&mut store,"7",&records);
+        assert_eq!(lock(&shared.status).changes,1);
+        assert!(lock(&shared.outgoing).is_empty());
+        drop(store);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn maps_plain_threads_and_text_messages_and_skips_the_rest() {
         let mut admin = message("mid.admin", 42, Some("synthetic admin"));
         admin.is_admin_message = true;

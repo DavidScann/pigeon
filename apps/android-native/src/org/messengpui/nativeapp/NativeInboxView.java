@@ -51,6 +51,7 @@ final class NativeInboxView {
         default void voiceDiscard() {}
         /** Report just the visible head. The session checks the account, route and sharing switches. */
         default void viewed(String thread, String messageId) {}
+        default boolean muted(String thread) { return false; }
         default boolean typing(String thread) { return false; }
         /** Opens the emoji picker and hands back the one chosen. Nothing happens if the screen goes away first. */
         default void pickEmoji(java.util.function.Consumer<String> done) { }
@@ -144,7 +145,11 @@ final class NativeInboxView {
             TextView menu = action("•••", () -> {
                 if (displayed != null && current() && displayed.screen == Screen.HISTORY) {
                     String thread = displayed.selectedThreadId;
-                    features.options(thread, () -> applyTheme(thread));
+                    features.options(thread, () -> {
+                        if (!current() || displayed.screen != Screen.HISTORY || !thread.equals(displayed.selectedThreadId)) return;
+                        applyTheme(thread);
+                        showBanner();
+                    });
                 }
             });
             menu.setContentDescription("Chat options and theme");
@@ -1246,7 +1251,10 @@ final class NativeInboxView {
 
     private void showBanner() {
         String text = sendBar != null && sendBar.visible() ? sendBar.notice() : baseBanner;
-        if (features != null && sendThread != null && features.typing(sendThread)) text = "Typing… · " + text;
+        if (features != null && sendThread != null) {
+            if (features.muted(sendThread)) text += " · Messages muted";
+            if (features.typing(sendThread)) text = "Typing… · " + text;
+        }
         if (!text.contentEquals(banner.getText())) banner.setText(text);
     }
 

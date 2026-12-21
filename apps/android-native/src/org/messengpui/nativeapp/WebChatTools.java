@@ -34,6 +34,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private final Activity activity;
     private final String account;
     private final SharedPreferences themes;
+    private final ChatAlerts alerts;
     private final Palette palette;
     private final ExecutorService files = Executors.newSingleThreadExecutor();
     private final ChatMedia media;
@@ -72,6 +73,7 @@ final class WebChatTools implements NativeInboxView.Features {
     WebChatTools(Activity activity, String account) {
         this.activity = activity;
         this.account = account;
+        alerts = new ChatAlerts(activity, account);
         themes = activity.getSharedPreferences("chat-colors-" + account, Context.MODE_PRIVATE);
         palette = Palette.forUiMode(activity.getResources().getConfiguration().uiMode);
         String stickerFile = StickerRecents.preferencesName(account);
@@ -160,15 +162,38 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void options(String thread, Runnable refresh) {
         if (thread == null) return;
+        boolean muted = alerts.muted(thread);
         show(new AlertDialog.Builder(activity).setTitle("Chat options")
-                .setItems(new String[]{"Chat color (this device only)", "Open Meta’s Messenger for calls"}, (d,index) -> {
+                .setItems(new String[]{"Chat color (this device only)",
+                        muted ? "Unmute messages on this device" : "Mute messages on this device",
+                        "Open Meta’s Messenger for calls"}, (d,index) -> {
+                    if (disposed || MessengerSyncState.signingOut) return;
                     if (index == 0) chooseColor(thread,refresh);
-                    else {
+                    else if (index == 1) {
+                        if (muted) {
+                            alerts.mute(thread,0);
+                            note("Message notifications are on");
+                            refresh.run();
+                        } else chooseMute(thread,refresh);
+                    } else {
                         Intent intent = MessageNotifier.official(activity);
                         if (intent == null) note("Use Messenger on another device for calls");
                         else try { activity.startActivity(intent); }
                         catch (RuntimeException unavailable) { note("Could not open Messenger"); }
                     }
+                }).setNegativeButton("Cancel",null).create());
+    }
+
+    @Override public boolean muted(String thread) { return alerts.muted(thread); }
+
+    private void chooseMute(String thread, Runnable refresh) {
+        show(new AlertDialog.Builder(activity).setTitle("Mute messages only? Calls still ring.")
+                .setItems(ChatAlerts.LABELS, (d,index) -> {
+                    if (disposed || MessengerSyncState.signingOut) return;
+                    alerts.mute(thread, ChatAlerts.DURATIONS[index]);
+                    MessageNotifier.cancelMessages(activity, thread);
+                    note("Message notifications muted");
+                    refresh.run();
                 }).setNegativeButton("Cancel",null).create());
     }
 

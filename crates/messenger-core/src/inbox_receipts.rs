@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 const DDL: &str = "CREATE TABLE inbox_read_state(thread_id TEXT PRIMARY KEY,local_ms INTEGER NOT NULL DEFAULT 0 CHECK(local_ms>=0),seen_id TEXT,seen_by TEXT) STRICT";
 
-fn available(conn: &Connection) -> Result<bool, StorageError> {
+pub(super) fn available(conn: &Connection) -> Result<bool, StorageError> {
     let sql:Option<String> = conn.query_row(
         "SELECT sql FROM sqlite_schema WHERE name='inbox_read_state' COLLATE NOCASE AND type IN ('table','view')",[],|r|r.get(0)).optional()?;
     match sql.as_deref() {
@@ -40,7 +40,7 @@ fn advance(tx: &Transaction<'_>, thread: &str, at: i64) -> Result<bool, StorageE
     if at <= 0 {
         return Ok(false);
     }
-    tx.execute(
+    let recorded = tx.execute(
         "INSERT INTO inbox_read_state(thread_id,local_ms)
         SELECT thread_id,?2 FROM inbox_threads WHERE thread_id=?1
         ON CONFLICT(thread_id) DO UPDATE SET local_ms=?2 WHERE local_ms<?2",
@@ -50,7 +50,7 @@ fn advance(tx: &Transaction<'_>, thread: &str, at: i64) -> Result<bool, StorageE
         "UPDATE inbox_threads SET unread_count=0
         WHERE thread_id=?1 AND last_activity_ms<=?2 AND unread_count>0",
         params![thread, at],
-    )? > 0)
+    )? > 0 || recorded > 0)
 }
 
 pub struct VisibleHead {
@@ -134,6 +134,22 @@ impl InboxStore {
         valid_id(thread)?;
         let tx = self.receipt_tx(account)?;
         let changed = advance(&tx, thread, at)?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Apply a batch of the viewer's own read positions in one transaction.
+    /// Skip absent threads and do not queue any receipt for the peer.
+    pub fn sync_read_marks(&mut self, account: &str, marks: &[(String, i64)]) -> Result<usize, StorageError> {
+        if marks.len() > super::MAX_DIRECTORY_UPDATES {
+            return Err(error("input_invalid", "Too many read positions"));
+        }
+        let tx = self.receipt_tx(account)?;
+        let mut changed = 0;
+        for (thread, stamp) in marks {
+            valid_id(thread)?;
+            if advance(&tx,thread,*stamp)? { changed += 1; }
+        }
         tx.commit()?;
         Ok(changed)
     }

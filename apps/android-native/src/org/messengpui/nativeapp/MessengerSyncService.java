@@ -54,6 +54,7 @@ public final class MessengerSyncService extends Service {
     private static volatile CallPlanner activeCalls;
     private boolean keyUnavailable, everLive, announcedPermanent;
     private NotificationPlanner planner;
+    private ChatAlerts alerts;
     private long lastQuery, retryAt, backoff = RETRY_FIRST_MS;
 
     /** Starts the service, or reaches the one that runs. Call it from a visible activity. */
@@ -199,12 +200,15 @@ public final class MessengerSyncService extends Service {
             return false;
         }
         if (missing || failed) {
+            MessageNotifier.cancelAllMessages(this);
             MessengerSyncState.set(new MessengerSyncState.Snapshot(
                     missing ? MessengerSyncState.Phase.NO_SESSION : MessengerSyncState.Phase.BROKEN, 0, owner, null, keyFailed));
             main.post(this::stopSelf);
             return false;
         }
         if (!owner.equals(account)) {
+            alerts = new ChatAlerts(this,owner);
+            MessageNotifier.bind(this, owner);
             NotificationPlanner.Cursor saved = storedCursor(owner);
             planner = new NotificationPlanner(owner, startedAtMs, saved);
             // Even a first session with no incoming messages needs a position to resume from.
@@ -232,6 +236,7 @@ public final class MessengerSyncService extends Service {
         if (!signature.equals(lastSignature) || now - lastQuery >= SAFETY_POLL_MS) {
             lastSignature = signature;
             lastQuery = now;
+            refreshPosted();
             announce();
         }
         if (reconnectDue(status, now)) {
@@ -343,6 +348,24 @@ public final class MessengerSyncService extends Service {
         worker.postDelayed(() -> { if (!MessengerSyncState.signingOut && startSession()) tick(); }, STOP_GRACE_MS);
     }
 
+    private void refreshPosted() {
+        if (stopped || MessengerSyncState.signingOut || inboxPath == null) return;
+        ActiveNotices.Snapshot snapshot = MessageNotifier.snapshot(this);
+        if (snapshot == null) return;
+        List<String> ids = snapshot.ids();
+        List<NotificationPlanner.Notice> kept = new ArrayList<>(ids.size());
+        for (int i=0; i<ids.size(); i+=NativeNotify.MAX_LIMIT) {
+            if (stopped || MessengerSyncState.signingOut) return;
+            String[] part = ids.subList(i,Math.min(i+NativeNotify.MAX_LIMIT,ids.size())).toArray(new String[0]);
+            List<NotificationPlanner.Notice> refreshed = parse(NativeNotify.activeNative(inboxPath,account,part));
+            // A busy inbox leaves all previous lines alone. A later poll checks again.
+            if (refreshed == null) return;
+            kept.addAll(refreshed);
+        }
+        if (!stopped && !MessengerSyncState.signingOut)
+            MessageNotifier.refresh(this, account, alerts, snapshot, kept);
+    }
+
     private void announce() {
         if (planner == null || inboxPath == null) return;
         NotificationPlanner.Cursor after = planner.queryCursor();
@@ -354,7 +377,7 @@ public final class MessengerSyncService extends Service {
             for (List<NotificationPlanner.Notice> conversation : plan.conversations()) {
                 if (stopped || MessengerSyncState.signingOut) return;
                 if (!conversation.get(0).threadId.equals(MessengerSyncState.openThread))
-                    MessageNotifier.post(this, conversation);
+                    MessageNotifier.post(this, account, alerts, conversation);
             }
         }
         if (plan.persist != null && !stopped && !MessengerSyncState.signingOut) saveCursor(account, plan.persist);
