@@ -25,7 +25,7 @@ use crate::{
         request::{RequestError, RequestType, encode_request},
         response::parse_publish_response,
         sync::{DatabaseSync, INITIAL_DATABASES, SyncParams},
-        task::{MarkThreadRead, SendReaction, SendTextMessage, TaskBatch},
+        task::{MarkThreadRead, ModifyMessage, SendReaction, SendTextMessage, TaskBatch},
     },
     lightspeed::{
         self, ReactionAction, Record, SyncTransactionStart, TaskSignal, ThreadEncryption,
@@ -129,6 +129,9 @@ pub enum ConnectorEvent {
         task_id: i64,
         outcome: ReactionOutcome,
     },
+    /// Explicit rejection or transport loss. Success requires the actual
+    /// edit/tombstone, which can also arrive on a later sync push.
+    ModificationFailed { task_id: i64, rejected: bool },
     /// A sync database has no more pages.
     Synced {
         database: i64,
@@ -162,6 +165,10 @@ impl fmt::Debug for ConnectorEvent {
             Self::ReactionResult { outcome, .. } => {
                 f.debug_tuple("ReactionResult").field(outcome).finish()
             }
+            Self::ModificationFailed { rejected, .. } => f
+                .debug_struct("ModificationFailed")
+                .field("rejected", rejected)
+                .finish(),
             Self::Synced { database, cursor } => f
                 .debug_struct("Synced")
                 .field("database", database)
@@ -186,6 +193,7 @@ enum PendingKind {
         actor_id: i64,
         message_id: String,
     },
+    Modification,
     Other,
 }
 
@@ -555,6 +563,21 @@ impl Connector {
         Ok((task_id, timestamp_ms))
     }
 
+    /// Edit (Some) or unsend (None) one verified, account-owned message.
+    pub fn modify_message(
+        &mut self,
+        thread_key: i64,
+        id: &str,
+        replacement: Option<&str>,
+    ) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        let task = match replacement {
+            Some(text) => ModifyMessage::Edit { id, text },
+            None => ModifyMessage::Unsend { id },
+        };
+        self.open_task(&task, PendingKind::Modification)
+    }
+
     /// Mark a thread read up to now.
     pub fn mark_read(&mut self, thread_key: i64) -> Result<(), ConnectorError> {
         self.mark_read_through(thread_key, wall_millis()?)
@@ -740,6 +763,14 @@ impl Connector {
                             outcome: ReactionOutcome::Unconfirmed,
                         });
                     }
+                    Some(Pending {
+                        kind: PendingKind::Modification,
+                        task_id,
+                        ..
+                    }) => out.push(ConnectorEvent::ModificationFailed {
+                        task_id,
+                        rejected: false,
+                    }),
                     Some(_) => out.push(error_event("task stream", &error)),
                     None => out.push(error_event("stream", &error)),
                 },
@@ -777,7 +808,10 @@ impl Connector {
                 parse_publish_response(bytes).map_err(|e| error_event("response envelope", &e))?;
             if let Some(p) = pending
                 && (envelope.request_id().is_some()
-                    || matches!(p.kind, PendingKind::Reaction { .. }))
+                    || matches!(
+                        p.kind,
+                        PendingKind::Reaction { .. } | PendingKind::Modification
+                    ))
                 && !envelope.answers(p.request_id)
             {
                 return Err(ConnectorEvent::Error {
@@ -801,6 +835,28 @@ impl Connector {
             .and_then(Option::as_deref)
             .unwrap_or_default();
         let reaction = pending.and_then(|p| p.reaction_result(records));
+        if let Some(Pending {
+            kind: PendingKind::Modification,
+            task_id,
+            ..
+        }) = pending
+        {
+            let rejected = records.iter().any(|r| match r {
+                Record::Task(TaskSignal::Completed {
+                    task_id: id,
+                    success: false,
+                }) => id == task_id,
+                Record::Task(TaskSignal::Failed(f)) => f.task_id == *task_id,
+                Record::Task(TaskSignal::Error(e)) => e.task_id == *task_id,
+                _ => false,
+            });
+            if rejected || decoded.is_err() {
+                out.push(ConnectorEvent::ModificationFailed {
+                    task_id: *task_id,
+                    rejected,
+                });
+            }
+        }
         match decoded {
             Ok(Some(records)) => self.handle_records(live, records, now, out),
             Ok(None) => (),
@@ -823,7 +879,11 @@ impl Connector {
                     live.encrypted_threads.insert(thread.thread_key);
                     skipped += 1;
                 }
-                Record::ThreadVerified(thread) if thread.thread_type.is_some_and(|kind|kind.is_end_to_end_encrypted()) => {
+                Record::ThreadVerified(thread)
+                    if thread
+                        .thread_type
+                        .is_some_and(|kind| kind.is_end_to_end_encrypted()) =>
+                {
                     live.encrypted_threads.insert(thread.thread_key);
                     skipped += 1;
                 }

@@ -1248,3 +1248,15 @@ fn reactions_and_typing_keep_their_distinct_columns_and_hide_content() {
     assert!(one("deleteReaction", vec![int(THREAD), json!(""), int(PEER)]).is_err());
     assert!(one("updateTypingIndicator", vec![int(THREAD), int(PEER), int(1)]).is_err());
 }
+
+#[test]
+fn edits_have_a_monotonic_count_and_redacted_replacement() {
+    let update=one("editMessage",vec![json!(MID),int(2),json!("synthetic replacement"),int(5)]).unwrap();
+    assert!(!format!("{update:?}").contains("synthetic"));
+    let Record::MessageEdited(edit)=update else {panic!()};
+    assert_eq!((edit.message_id.as_str(),edit.text.as_str(),edit.edit_count),(MID,"synthetic replacement",5));
+    for (name,index) in [("upsertMessage",68),("insertMessage",68),("deleteThenInsertMessage",67)] {
+        let Record::Message(m)=one(name,message_row(72,&[(index,int(3))])).unwrap() else {panic!()};
+        assert_eq!(m.edit_count,Some(3));
+    }
+}

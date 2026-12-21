@@ -358,6 +358,46 @@ impl Task for SendReaction<'_> {
     }
 }
 
+/// A change to a single stored plain message. Only the caller can verify
+/// authorship and the chat because these tasks carry no thread key.
+pub enum ModifyMessage<'a> {
+    Edit { id: &'a str, text: &'a str },
+    Unsend { id: &'a str },
+}
+
+impl Task for ModifyMessage<'_> {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Edit { .. } => "742",
+            Self::Unsend { .. } => "33",
+        }
+    }
+    fn queue_name(&self) -> String {
+        match self {
+            Self::Edit { .. } => "edit_message",
+            Self::Unsend { .. } => "unsend_message",
+        }
+        .into()
+    }
+    fn payload(&self) -> Result<String, RequestError> {
+        let id = match self {
+            Self::Edit { id, .. } | Self::Unsend { id } => *id,
+        };
+        check_message_id(id)?;
+        let mut payload = JsonObject::new().string("message_id", id);
+        if let Self::Edit { text, .. } = self {
+            if text.trim().is_empty() {
+                return Err(RequestError::EmptyText);
+            }
+            if text.len() > MAX_TEXT_BYTES {
+                return Err(RequestError::TextTooLarge);
+            }
+            payload = payload.string("text", text);
+        }
+        Ok(payload.finish())
+    }
+}
+
 /// Move the read watermark of a thread (label 21).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MarkThreadRead {

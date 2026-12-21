@@ -1938,8 +1938,8 @@ public final class NativeInboxViewTest {
             return next++;
         }
         @Override public long react(String thread, Kind kind, String messageId, String emoji) { sent.add(thread + "|react|" + messageId + "|" + emoji); return next++; }
-        @Override public long edit(String thread, String messageId, String newText) { sent.add(thread + "|edit|" + messageId + "|" + newText); return next++; }
-        @Override public long unsend(String thread, String messageId) { sent.add(thread + "|unsend|" + messageId); return next++; }
+        @Override public long edit(String thread, Kind kind, String messageId, String newText) { sent.add(thread + "|edit|" + messageId + "|" + newText); return next++; }
+        @Override public long unsend(String thread, Kind kind, String messageId) { sent.add(thread + "|unsend|" + messageId); return next++; }
         @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
         @Override public boolean live() { return true; }
     }
@@ -2230,6 +2230,34 @@ public final class NativeInboxViewTest {
     }
 
     // The options panel offers Edit and Unsend on the person's own text message in an encrypted chat.
+    private static void confirmPlainUnsend() {
+        ScriptedSender sender=new ScriptedSender();
+        senderForNext=sender;
+        try (Inbox h=new Inbox()) {
+            senderForNext=null;
+            h.complete(null,null,page(null,SECOND,FIRST));
+            h.row(0,null).performClick();
+            h.drain();
+            NativeInbox.Message own = new NativeInbox.Message("mine",SECOND.threadId,"local-owner","own text",20);
+            h.complete(SECOND.threadId,null,page(HISTORY,own,OLDER));
+            sender.checks.remove(0).accept(Kind.PLAIN);
+            h.row(1,null).getChildAt(3).performClick();
+            LinearLayout options=(LinearLayout)h.rootView.getChildAt(9);
+            TextView unsend=(TextView)((LinearLayout)options.getChildAt(3)).getChildAt(1);
+            check(unsend.performClick() && sender.sent.isEmpty() && "Confirm unsend".contentEquals(unsend.getText()),
+                    "plain unsend only arms on first click");
+            h.view.back();
+            unsend.performClick();
+            check(sender.sent.isEmpty(),"stale confirmation cannot delete");
+            h.row(1,null).getChildAt(3).performClick();
+            unsend=(TextView)((LinearLayout)options.getChildAt(3)).getChildAt(1);
+            unsend.performClick();
+            unsend.performClick();
+            unsend.performClick();
+            check(sender.sent.size()==1 && sender.sent.get(0).endsWith("|unsend|mine"),"exactly one confirmed plain unsend");
+        }
+    }
+
     private static void editUnsendOwnMessage() {
         ScriptedSender session = new ScriptedSender();
         senderForNext = session;
@@ -2453,6 +2481,7 @@ public final class NativeInboxViewTest {
         savedReplyNavigation();
         signedInReadActivity();
         editUnsendOwnMessage();
+        confirmPlainUnsend();
         findWithDraft(false);
         findWithDraft(true);
         findFailureAndBack();

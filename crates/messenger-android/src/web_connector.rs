@@ -597,15 +597,23 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                     save_themes(&shared, &mut store, &account);
                     let (threads, mut messages) = map_records(&records);
                     let directory = map_directory(&records);
-                    match persist_directory(&mut store, &account, &directory)
-                        .and_then(|()| save_plain_media(&shared, &mut store, &account, &records, &mut messages))
-                        .and_then(|media| persist(&mut store, &account, &threads, &messages, &mut sequence).map(|n| n+media))
-                        .and_then(|n| plain::incoming(&mut store, &account, &records).map(|changes|(n,changes))) {
+                    let save = (|| {
+                        persist_directory(&mut store,&account,&directory)?;
+                        persist(&mut store,&account,&threads,&[],&mut sequence)?;
+                        let mut changes=plain::edits(&mut store,&account,&records,false)?;
+                        let media=save_plain_media(&shared,&mut store,&account,&records,&mut messages)?;
+                        let text=persist(&mut store,&account,&[],&messages,&mut sequence)?;
+                        changes+=plain::edits(&mut store,&account,&records,true)?;
+                        changes+=plain::incoming(&mut store,&account,&records)?;
+                        Ok::<_,(&'static str,&'static str)>((media+text,changes))
+                    })();
+                    match save {
                         Ok((inserted, changes)) => {
                             let removed=attachments::withdrawals(&shared,&mut store,&account,&records).unwrap_or_else(|_| {
                                 lock(&shared.status).note_error("storage: unsend unavailable"); 0
                             });
                             attachments::save(&shared,media_index.as_ref());
+                            outbox.observe_modifications(&shared,&store,&account,&records);
                             shared.plain_activity(&mut store,&account,&records);
                             for thread in &threads { seen_threads.insert(thread.thread_id.clone(), thread.encrypted); }
                             let mut status = lock(&shared.status);
@@ -631,6 +639,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                 ConnectorEvent::SendConfirmed { otid, .. } => outbox.message_result(&shared,otid,SendState::Confirmed),
                 ConnectorEvent::SendFailed { otid, rejected, .. } => outbox.message_result(&shared,otid,
                     SendState::Failed(if rejected { "rejected" } else { "unconfirmed" })),
+                ConnectorEvent::ModificationFailed {task_id,rejected} => outbox.modification_failed(&shared,task_id,rejected),
                 ConnectorEvent::ReactionResult { task_id,outcome } => outbox.reaction_result(&shared,&mut store,&account,task_id,outcome),
                 ConnectorEvent::Error { detail } => lock(&shared.status).note_error(&detail),
                 ConnectorEvent::Draining => {}
@@ -909,38 +918,38 @@ mod jni_boundary {
         })).unwrap_or(0)
     }
 
-    /// Edits one of the account's own messages (`message_id`) in an encrypted one-to-one thread
-    /// (`thread_id`), replacing its text with `new_text`. Refused on exactly the terms of
-    /// `sendE2eeTextNative`, and the target must be a message this account sent in that thread; the
-    /// client thread checks that before anything goes out. Executed at most once and never retried;
-    /// its outcome is in the status JSON (`e2ee.sends`). Returns a request ID, or 0 when refused.
+    /// The selected worker checks the stored message and its author before dispatch.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_editNative(
-        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_id: JString<'_>, message_id: JString<'_>, new_text: JString<'_>,
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, route:jint, thread_id: JString<'_>, message_id: JString<'_>, new_text: JString<'_>,
     ) -> jlong {
         catch_unwind(AssertUnwindSafe(|| {
             let Some(shared) = super::session(handle as u64) else { return 0 };
             let Ok(thread_id) = crate::inbox_jni::identifier(&mut env,&thread_id) else { return 0 };
             let Ok(message_id) = crate::inbox_jni::identifier(&mut env,&message_id) else { return 0 };
             let Ok(new_text) = crate::inbox_jni::read_text(&mut env,&new_text,super::MAX_TEXT_BYTES as i32) else { return 0 };
-            shared.queue_e2ee_edit(&thread_id, &message_id, &new_text).map_or(0, |request| request as jlong)
+            match route {
+                super::SEND_PLAIN => shared.queue_modify(&thread_id,&message_id,Some(&new_text)),
+                super::SEND_E2EE_ONE_TO_ONE => shared.queue_e2ee_edit(&thread_id, &message_id, &new_text),
+                _ => None,
+            }.map_or(0, |request|request as jlong)
         })).unwrap_or(0)
     }
 
-    /// Unsends (deletes for everyone) one of the account's own messages (`message_id`) in an
-    /// encrypted one-to-one thread (`thread_id`). Refused on exactly the terms of `editNative`; the
-    /// client thread checks the target is the account's own before anything goes out. Executed at
-    /// most once and never retried; its outcome is in the status JSON (`e2ee.sends`). Returns a
-    /// request ID, or 0 when refused.
+    /// The selected worker checks the stored message and its author before dispatch.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_unsendNative(
-        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_id: JString<'_>, message_id: JString<'_>,
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, route:jint, thread_id: JString<'_>, message_id: JString<'_>,
     ) -> jlong {
         catch_unwind(AssertUnwindSafe(|| {
             let Some(shared) = super::session(handle as u64) else { return 0 };
             let Ok(thread_id) = crate::inbox_jni::identifier(&mut env,&thread_id) else { return 0 };
             let Ok(message_id) = crate::inbox_jni::identifier(&mut env,&message_id) else { return 0 };
-            shared.queue_e2ee_unsend(&thread_id, &message_id).map_or(0, |request| request as jlong)
+            match route {
+                super::SEND_PLAIN => shared.queue_modify(&thread_id,&message_id,None),
+                super::SEND_E2EE_ONE_TO_ONE => shared.queue_e2ee_unsend(&thread_id, &message_id),
+                _ => None,
+            }.map_or(0, |request|request as jlong)
         })).unwrap_or(0)
     }
 
@@ -1056,7 +1065,7 @@ mod tests {
     fn message(id: &str, thread: i64, text: Option<&str>) -> Message {
         Message { source: MessageSource::Insert, thread_key: thread, message_id: id.into(), offline_threading_id: None,
             sender_id: Some(100000000000002), timestamp_ms: Some(1_700_000_000_500), text: text.map(Into::into),
-            sticker_id: None, is_admin_message: false, is_unsent: false, reply_to_message_id: None, has_attachments: false }
+            sticker_id: None, edit_count: None, is_admin_message: false, is_unsent: false, reply_to_message_id: None, has_attachments: false }
     }
 
     #[test]

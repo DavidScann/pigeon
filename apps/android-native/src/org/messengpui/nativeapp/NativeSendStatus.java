@@ -45,7 +45,7 @@ final class NativeSendStatus {
             case "sent": return new NativeSendFlow.Outcome("sending", null, 0);
             case "confirmed": return new NativeSendFlow.Outcome("confirmed", null, 0);
             case "failed":
-                if ("thread_changed".equals(reason) || "unknown_message".equals(reason) || "upload_failed".equals(reason))
+                if ("thread_changed".equals(reason) || "not_your_message".equals(reason) || "unknown_message".equals(reason) || "upload_failed".equals(reason))
                     return new NativeSendFlow.Outcome("not_sent", reason, 0);
                 return "rejected".equals(reason) ? new NativeSendFlow.Outcome("rejected", null, 0)
                         : new NativeSendFlow.Outcome("unconfirmed", "transmit_failed", 0);

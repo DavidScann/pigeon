@@ -60,10 +60,10 @@ final class NativeSendFlow {
         default long react(String thread, Kind kind, String messageId, String emoji) { return 0; }
 
         /** Edits one of the account's own messages once, replacing its text. 0 means refused and nothing was queued. */
-        default long edit(String thread, String messageId, String newText) { return 0; }
+        default long edit(String thread, Kind kind, String messageId, String newText) { return 0; }
 
         /** Unsends (deletes for everyone) one of the account's own messages once. 0 means refused and nothing was queued. */
-        default long unsend(String thread, String messageId) { return 0; }
+        default long unsend(String thread, Kind kind, String messageId) { return 0; }
 
         /** The newest known state of one request, or null while the session has not reported it yet. */
         Outcome outcome(long request);
@@ -220,9 +220,9 @@ final class NativeSendFlow {
         return accepted(sender.react(target, kind, messageId, emoji), null);
     }
 
-    /** Whether an edit or an unsend can be sent into the open conversation now: encrypted one-to-one chats only. */
+    /** Whether an edit or an unsend can be requested for this conversation. */
     boolean canModify(String target) {
-        return canSend() && threadId.equals(target) && kind == Kind.ENCRYPTED && sender != null && sender.allowed();
+        return canReact(target);
     }
 
     /**
@@ -233,13 +233,13 @@ final class NativeSendFlow {
      */
     boolean submitEdit(String target, String messageId, String newText) {
         if (!canModify(target) || messageId == null || messageId.isEmpty() || newText == null || newText.trim().isEmpty()) return false;
-        return accepted(sender.edit(target, messageId, newText), null);
+        return accepted(sender.edit(target, kind, messageId, newText), null);
     }
 
     /** One unsend, one request, on the same terms as {@link #submitEdit}. Never repeated. */
     boolean submitUnsend(String target, String messageId) {
         if (!canModify(target) || messageId == null || messageId.isEmpty()) return false;
-        return accepted(sender.unsend(target, messageId), null);
+        return accepted(sender.unsend(target, kind, messageId), null);
     }
 
     private boolean accepted(long id, String text) {

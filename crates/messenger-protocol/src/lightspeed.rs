@@ -48,7 +48,7 @@ pub use decode::{
     decode_payload, decode_publish_response, opcode,
 };
 pub use records::{
-    AttachmentKind, AttachmentRef, Contact, ContactSource, DeletedMessage, Message, MessageRange,
+    AttachmentKind, AttachmentRef, Contact, ContactSource, DeletedMessage, Message, MessageEdit, MessageRange,
     MessageSource, RangeSource, ReactionAction, ReactionUpdate, TypingIndicator, ReadReceipt, Record, RecordError, SendConfirmation, SendFailure,
     SyncFailure, SyncTransactionEnd, SyncTransactionStart, TaskError, TaskFailure, TaskSignal,
     Thread, ThreadEncryption, ThreadIdentity, ThreadParticipant, ThreadRead, ThreadSnippet,

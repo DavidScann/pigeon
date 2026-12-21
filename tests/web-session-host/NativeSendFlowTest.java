@@ -56,13 +56,15 @@ public final class NativeSendFlowTest {
             sent.add(thread + "|react|" + messageId + "|" + emoji);
             return next++;
         }
-        @Override public long edit(String thread, String messageId, String newText) {
+        @Override public long edit(String thread, Kind kind, String messageId, String newText) {
             if (refuse) return 0;
+            sentKind=kind;
             sent.add(thread + "|edit|" + messageId + "|" + newText);
             return next++;
         }
-        @Override public long unsend(String thread, String messageId) {
+        @Override public long unsend(String thread, Kind kind, String messageId) {
             if (refuse) return 0;
+            sentKind=kind;
             sent.add(thread + "|unsend|" + messageId);
             return next++;
         }
@@ -317,8 +319,12 @@ public final class NativeSendFlowTest {
         Fake editPlain = new Fake();
         editPlain.kind = Kind.PLAIN;
         NativeSendFlow editPlainFlow = ready(editPlain, redraws);
-        check(!editPlainFlow.canModify("100") && !editPlainFlow.submitEdit("100", "m1", "x") && !editPlainFlow.submitUnsend("100", "m1")
-                && editPlain.sent.isEmpty(), "a plain thread has no edits or unsends");
+        check(editPlainFlow.canModify("100") && editPlainFlow.submitEdit("100", "m1", "x") && editPlain.sentKind==Kind.PLAIN
+                && !editPlainFlow.submitUnsend("100", "m1"), "a plain edit locks the composer on its checked route");
+        editPlain.outcomes.put(1L,out("confirmed",null,0));
+        editPlainFlow.refresh();
+        check(editPlainFlow.submitUnsend("100","m1") && editPlain.sentKind==Kind.PLAIN && editPlain.sent.size()==2,
+                "a plain unsend is a separate action");
         Fake editOff = new Fake();
         NativeSendFlow editOffFlow = ready(editOff, redraws);
         editOff.allowed = false;

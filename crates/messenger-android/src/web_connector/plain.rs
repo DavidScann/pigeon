@@ -4,7 +4,7 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use super::*;
-use messenger_core::sqlite::inbox::{MAX_EMOJI_BYTES, ThreadPeer};
+use messenger_core::sqlite::inbox::{MAX_EMOJI_BYTES, MessageKind, PlainEdit, ThreadPeer};
 use messenger_protocol::{
     connector::ReactionOutcome,
     lightspeed::{ReactionAction, ThreadType},
@@ -28,6 +28,10 @@ enum Action {
     Reaction {
         target: String,
         emoji: String,
+    },
+    Modify {
+        target: String,
+        replacement: Option<String>,
     },
     Upload(File),
     Sticker {
@@ -100,6 +104,26 @@ impl Shared {
             Action::Message {
                 text: text.into(),
                 reply: reply.map(str::to_owned),
+            },
+        )
+    }
+
+    pub(super) fn queue_modify(
+        &self,
+        thread: &str,
+        target: &str,
+        replacement: Option<&str>,
+    ) -> Option<u64> {
+        if !valid_id(target)
+            || replacement.is_some_and(|s| s.trim().is_empty() || s.len() > MAX_TEXT_BYTES)
+        {
+            return None;
+        }
+        self.queue_plain(
+            key(thread)?,
+            Action::Modify {
+                target: target.into(),
+                replacement: replacement.map(str::to_owned),
             },
         )
     }
@@ -205,6 +229,7 @@ impl Shared {
 
 trait Gateway {
     fn allowed(&self, key: i64) -> bool;
+    fn modify(&mut self, key: i64, target: &str, replacement: Option<&str>) -> Option<i64>;
     fn message(&mut self, key: i64, text: &str, reply: Option<&str>) -> Option<i64>;
     fn attachment(&mut self, key: i64, id: i64) -> Option<i64>;
     fn sticker(&mut self, key: i64, id: i64) -> Option<i64>;
@@ -212,6 +237,9 @@ trait Gateway {
 }
 
 impl Gateway for Connector {
+    fn modify(&mut self, key: i64, target: &str, replacement: Option<&str>) -> Option<i64> {
+        self.modify_message(key, target, replacement).ok()
+    }
     fn allowed(&self, key: i64) -> bool {
         self.allows_plain(key)
     }
@@ -242,6 +270,14 @@ struct Reaction {
     expires: Instant,
 }
 
+struct Modification {
+    request: u64,
+    thread: String,
+    target: String,
+    replacement: Option<String>,
+    expires: Instant,
+}
+
 struct Transfer {
     request: u64,
     thread_key: i64,
@@ -256,6 +292,7 @@ pub(super) struct Outbox {
     transfer: Option<Transfer>,
     messages: HashMap<i64, (u64, Instant)>,
     reactions: HashMap<i64, Reaction>,
+    modifications: HashMap<i64, Modification>,
 }
 
 impl Outbox {
@@ -307,6 +344,8 @@ impl Outbox {
         };
         self.messages.retain(|_, (id, until)| expire(*id, *until));
         self.reactions.retain(|_, r| expire(r.request, r.expires));
+        self.modifications
+            .retain(|_, m| expire(m.request, m.expires));
         let allowed = |gateway: &_, key: i64| {
             shared.sending_allowed()
                 && !shared.stop.load(Ordering::Acquire)
@@ -355,6 +394,44 @@ impl Outbox {
                         gateway.message(thread_key, &text, reply.as_deref()),
                         now,
                     );
+                }
+                Action::Modify {
+                    target,
+                    replacement,
+                } => {
+                    let original = store.message(&target).ok().flatten();
+                    let Some(original) =
+                        original.filter(|m| m.thread_id == thread && m.sender_id == account)
+                    else {
+                        shared.plain_state(request, SendState::Failed("not_your_message"));
+                        continue;
+                    };
+                    let allowed = store.message_detail(&target).is_ok_and(|d| {
+                        !d.unsent && (replacement.is_none() || d.kind == MessageKind::Text)
+                    });
+                    if !allowed
+                        || replacement.as_deref() == Some(&original.body)
+                        || self.modifications.values().any(|m| m.target == target)
+                    {
+                        shared.plain_state(request, SendState::Failed("unknown_message"));
+                        continue;
+                    }
+                    if let Some(task) = gateway.modify(thread_key, &target, replacement.as_deref())
+                    {
+                        self.modifications.insert(
+                            task,
+                            Modification {
+                                request,
+                                thread,
+                                target,
+                                replacement,
+                                expires: now + MAX_WAIT,
+                            },
+                        );
+                        shared.plain_state(request, SendState::Sent);
+                    } else {
+                        shared.plain_state(request, SendState::Failed("not_sent"));
+                    }
                 }
                 Action::Reaction { target, emoji } => {
                     if !valid_target(store, &thread, &target) {
@@ -435,6 +512,70 @@ impl Outbox {
         }
     }
 
+    pub(super) fn modification_failed(&mut self, shared: &Shared, task: i64, rejected: bool) {
+        if let Some(m) = self.modifications.remove(&task) {
+            shared.plain_state(
+                m.request,
+                SendState::Failed(if rejected { "rejected" } else { "unconfirmed" }),
+            );
+        }
+    }
+
+    /// A generic success is insufficient. The exact replacement may arrive
+    /// later on the sync stream. Never retry, and only accept the stored result.
+    pub(super) fn observe_modifications(
+        &mut self,
+        shared: &Shared,
+        store: &InboxStore,
+        account: &str,
+        records: &[Record],
+    ) {
+        self.modifications.retain(|_, pending| {
+            let relevant = records.iter().any(|row| match row {
+                Record::MessageEdited(e) => {
+                    e.message_id == pending.target
+                        && e.edit_count > 0
+                        && pending.replacement.as_deref() == Some(e.text.as_str())
+                }
+                Record::MessageUnsent(m) => {
+                    pending.replacement.is_none()
+                        && m.message_id == pending.target
+                        && m.thread_key.to_string() == pending.thread
+                }
+                Record::Message(m) => {
+                    m.message_id == pending.target
+                        && m.thread_key.to_string() == pending.thread
+                        && if m.is_unsent {
+                            pending.replacement.is_none()
+                        } else {
+                            m.edit_count.is_some() && m.text == pending.replacement
+                        }
+                }
+                _ => false,
+            });
+            if !relevant || !plain_thread(store, account, &pending.thread) {
+                return true;
+            }
+            let Ok(Some(row)) = store.message(&pending.target) else {
+                return true;
+            };
+            let Ok(detail) = store.message_detail(&pending.target) else {
+                return true;
+            };
+            if row.thread_id != pending.thread || row.sender_id != account {
+                return true;
+            }
+            let confirmed = match &pending.replacement {
+                Some(text) => !detail.unsent && detail.edited && row.body == *text,
+                None => detail.unsent,
+            };
+            if confirmed {
+                shared.plain_state(pending.request, SendState::Confirmed);
+            }
+            !confirmed
+        });
+    }
+
     pub(super) fn reaction_result(
         &mut self,
         shared: &Shared,
@@ -475,6 +616,58 @@ impl Outbox {
         };
         shared.plain_state(r.request, state);
     }
+}
+
+/// Full rows can first arrive already edited or replace an older body.
+/// Advance existing versions before insertion to avoid a false ID conflict.
+/// Repeat after insertion to cover new rows and standalone updates.
+pub(super) fn edits(
+    store: &mut InboxStore,
+    account: &str,
+    records: &[Record],
+    after: bool,
+) -> Result<usize, (&'static str, &'static str)> {
+    let mut rows = Vec::new();
+    for record in records {
+        match record {
+            Record::Message(m) if !m.is_unsent && !m.is_admin_message && m.thread_key > 0 => {
+                if let (Some(n), Some(text), Some(sender)) =
+                    (m.edit_count, m.text.as_deref(), m.sender_id)
+                {
+                    rows.push((
+                        m.message_id.as_str(),
+                        Some((m.thread_key.to_string(), sender.to_string())),
+                        n,
+                        text,
+                    ));
+                }
+            }
+            Record::MessageEdited(e) if after => {
+                rows.push((e.message_id.as_str(), None, e.edit_count, e.text.as_str()))
+            }
+            _ => {}
+        }
+    }
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let _writer = inbox_write_lock();
+    let mut changed = 0;
+    for chunk in rows.chunks(messenger_core::sqlite::inbox::MAX_CHANGES) {
+        let updates: Vec<_> = chunk
+            .iter()
+            .map(|(message_id, source, version, text)| PlainEdit {
+                message_id,
+                original: source.as_ref().map(|(t, s)| (t.as_str(), s.as_str())),
+                version: *version,
+                text,
+            })
+            .collect();
+        changed += store
+            .apply_plain_edits(account, &updates)
+            .map_err(|e| ("edits", e.code()))?;
+    }
+    Ok(changed)
 }
 
 /// Apply only after the batch's messages and metadata have been stored.
@@ -622,10 +815,16 @@ mod tests {
         messages: Vec<(i64, Option<String>)>,
         attachments: Vec<(i64, i64)>,
         stickers: Vec<(i64, i64)>,
+        modifications: Vec<(i64, String, Option<String>)>,
         reactions: Vec<(i64, String, String)>,
     }
 
     impl Gateway for Mock {
+        fn modify(&mut self, key: i64, target: &str, replacement: Option<&str>) -> Option<i64> {
+            self.modifications
+                .push((key, target.into(), replacement.map(str::to_owned)));
+            Some(self.modifications.len() as i64)
+        }
         fn allowed(&self, _: i64) -> bool {
             !self.cutover
         }
@@ -649,6 +848,74 @@ mod tests {
     }
     fn state(shared: &Shared, request: u64) -> SendState {
         lock(&shared.status).sends[&request].clone()
+    }
+
+    #[test]
+    fn modifications_require_ownership_and_a_matching_persisted_update() {
+        use messenger_protocol::lightspeed::{MessageEdit, UnsentMessage};
+        fixture(|store, shared| {
+            let mut gateway = Mock::default();
+            let mut outbox = Outbox::default();
+            let now = Instant::now();
+            let message = InboxMessage {
+                id: "own".into(),
+                thread_id: "12".into(),
+                sender_id: OWNER.into(),
+                body: "before".into(),
+                timestamp_ms: 300,
+            };
+            persist(store, OWNER, &[], &[message], &mut 10).unwrap();
+            assert!(shared.queue_modify("12", "own", Some("   ")).is_none());
+            for (thread, id) in [
+                ("11", "own"),
+                ("12", "other"),
+                ("12", "missing"),
+                ("13", "private"),
+            ] {
+                shared.queue_modify(thread, id, None).unwrap();
+                shared.queue_modify(thread, id, Some("changed")).unwrap();
+            }
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert!(gateway.modifications.is_empty());
+            let request = shared.queue_modify("12", "own", Some("corrected")).unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(gateway.modifications.len(), 1);
+            let edit = |n, text: &str| {
+                Record::MessageEdited(MessageEdit {
+                    message_id: "own".into(),
+                    text: text.into(),
+                    edit_count: n,
+                })
+            };
+            for (n, body, changed, expected) in [
+                (1, "first", 1, SendState::Sent),
+                (1, "corrected", 0, SendState::Sent),
+                (2, "corrected", 1, SendState::Confirmed),
+            ] {
+                let records = [edit(n, body)];
+                assert_eq!(edits(store, OWNER, &records, true), Ok(changed));
+                outbox.observe_modifications(shared, store, OWNER, &records);
+                assert_eq!(state(shared, request), expected);
+            }
+            let refused = shared.queue_modify("12", "own", None).unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            outbox.modification_failed(shared, 2, true);
+            assert_eq!(state(shared, refused), SendState::Failed("rejected"));
+            assert!(!store.message_detail("own").unwrap().unsent);
+            let remove = shared.queue_modify("12", "own", None).unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            let records = [Record::MessageUnsent(UnsentMessage {
+                thread_key: 12,
+                message_id: "own".into(),
+                unsent_at_ms: Some(500),
+            })];
+            attachments::withdrawals(shared, store, OWNER, &records).unwrap();
+            outbox.observe_modifications(shared, store, OWNER, &records);
+            assert_eq!(state(shared, remove), SendState::Confirmed);
+            assert_eq!(edits(store, OWNER, &[edit(3, "late")], true), Ok(0));
+            assert!(store.message("own").unwrap().unwrap().body.is_empty());
+            assert!(!shared.status_json().contains("corrected"));
+        });
     }
 
     #[test]

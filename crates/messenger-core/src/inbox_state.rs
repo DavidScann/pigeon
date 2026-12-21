@@ -18,6 +18,8 @@ use std::collections::HashMap;
 pub(super) const STATE_TABLE: &str = "CREATE TABLE inbox_message_state(message_id TEXT PRIMARY KEY,kind INTEGER NOT NULL CHECK(kind BETWEEN 0 AND 7),edited_at_ms INTEGER CHECK(edited_at_ms IS NULL OR edited_at_ms>=0),unsent INTEGER NOT NULL CHECK(unsent IN (0,1))) STRICT";
 pub(super) const REACTIONS_TABLE: &str = "CREATE TABLE inbox_reactions(message_id TEXT NOT NULL,sender_id TEXT NOT NULL,emoji TEXT NOT NULL,timestamp_ms INTEGER NOT NULL CHECK(timestamp_ms>=0),PRIMARY KEY(message_id,sender_id)) STRICT";
 
+const EDITS_TABLE: &str = "CREATE TABLE inbox_edit_versions(message_id TEXT PRIMARY KEY,edit_count INTEGER NOT NULL CHECK(edit_count>0)) STRICT";
+
 const REPLIES_TABLE: &str = "CREATE TABLE inbox_replies(message_id TEXT PRIMARY KEY,target_id TEXT NOT NULL CHECK(target_id<>message_id)) STRICT";
 
 /// A reply received in a conversation. IDs are never printed in diagnostics.
@@ -180,7 +182,7 @@ fn exact(connection: &Connection, name: &str, expected: &str) -> Result<bool, St
 
 /// Create the missing companion tables.
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
-    for (name, ddl) in [("inbox_message_state", STATE_TABLE), ("inbox_reactions", REACTIONS_TABLE), ("inbox_replies", REPLIES_TABLE)] {
+    for (name, ddl) in [("inbox_message_state", STATE_TABLE), ("inbox_reactions", REACTIONS_TABLE), ("inbox_replies", REPLIES_TABLE), ("inbox_edit_versions", EDITS_TABLE)] {
         if !exact(tx, name, ddl)? {
             tx.execute_batch(ddl)?;
         }
@@ -348,7 +350,54 @@ pub struct ThreadReaction {
     pub timestamp_ms: Option<u64>,
 }
 
+/// LightSpeed uses a per-message edit count rather than an edit timestamp.
+/// A full row also pins the original thread and author. A standalone edit
+/// names only the message, so the existing account-bound row supplies both.
+pub struct PlainEdit<'a> {
+    pub message_id: &'a str,
+    pub original: Option<(&'a str, &'a str)>,
+    pub version: i64,
+    pub text: &'a str,
+}
+
 impl InboxStore {
+    /// Apply server edits only to known, live, ordinary plain messages. The
+    /// zero edit time is a display marker for an unknown time, never a revision.
+    pub fn apply_plain_edits(&mut self, account:&str, updates:&[PlainEdit<'_>]) -> Result<usize,StorageError> {
+        if account!=self.account {return Err(error("owner_mismatch","Inbox belongs to another account"));}
+        if updates.len()>MAX_CHANGES {return Err(error("input_invalid","Too many plain edits"));}
+        let tx=self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        read_progress(&tx,account)?;
+        if !available(&tx)? || !exact(&tx,"inbox_edit_versions",EDITS_TABLE)? || super::threads_schema(&tx)?.is_none() {
+            return Err(error("schema_unsupported","Inbox edit state unavailable"));
+        }
+        let mut changed=0;
+        {
+            let mut advance=tx.prepare(
+                "INSERT INTO inbox_edit_versions(message_id,edit_count)
+                 SELECT m.id,?2 FROM inbox_messages m JOIN inbox_threads t ON t.thread_id=m.thread_id
+                 LEFT JOIN inbox_message_state s ON s.message_id=m.id
+                 WHERE m.id=?1 AND t.encrypted=0 AND t.kind IN (1,2)
+                 AND coalesce(s.unsent,0)=0 AND coalesce(s.kind,0)=0
+                 AND (?3 IS NULL OR (m.thread_id=?3 AND m.sender_id=?4))
+                 ON CONFLICT(message_id) DO UPDATE SET edit_count=?2 WHERE edit_count<?2")?;
+            let mut body=tx.prepare("UPDATE inbox_messages SET body=?2 WHERE id=?1")?;
+            let mut state=tx.prepare(
+                "INSERT INTO inbox_message_state(message_id,kind,edited_at_ms,unsent) VALUES(?1,0,0,0)
+                 ON CONFLICT(message_id) DO UPDATE SET edited_at_ms=coalesce(edited_at_ms,0)")?;
+            for edit in updates {
+                if edit.version<=0 || edit.text.is_empty() || edit.text.len()>MAX_BODY_BYTES || valid_id(edit.message_id).is_err() {continue;}
+                let (thread,sender)=edit.original.unzip();
+                if advance.execute(params![edit.message_id,edit.version,thread,sender])?==0 {continue;}
+                body.execute([edit.message_id,edit.text])?;
+                state.execute([edit.message_id])?;
+                changed+=1;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
     /// An original may arrive after the reply. Resolve its thread and excerpt at
     /// read time so adoption, edits and unsends never leave stale text behind.
     pub fn link_replies(&mut self, account: &str, links: &[ReplyLink]) -> Result<usize, StorageError> {

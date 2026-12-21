@@ -542,7 +542,7 @@ final class NativeInboxView {
     }
 
     /**
-     * Edit and unsend for the person's own messages in an allowed encrypted chat. Both act through the
+     * Edit and unsend for the person's own messages in a supported chat. Both act through the
      * send bar, so they show only where {@code sendBar.canModify} allows. Edit needs a text message and
      * pre-fills the box labelled "Save edit"; unsend covers any of their own and confirms with a second
      * tap, because this view has no dialog to confirm in. The session re-checks that the target is

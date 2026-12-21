@@ -23,6 +23,7 @@
 //! | `moveThreadToE2EECutoverFolder` | `ThreadMovedToEncrypted` | 0 key |
 //! | `upsertMessage`, `insertMessage` | [`Message`] | 0 text, 3 thread, 5 timestamp, 8 message ID, 9 otid, 10 sender, 11 sticker, 12 admin flag, 17 unsent flag, 23 reply source ID |
 //! | `deleteThenInsertMessage` | [`UnsentMessage`] when 17 is set, else [`Message`] | as above, plus 18 unsent time |
+//! | `editMessage` | [`MessageEdit`] | 0 message ID, 2 replacement, 3 edit count |
 //! | `deleteMessage` | [`DeletedMessage`] | 0 thread, 1 message ID |
 //! | `insertAttachment` | [`AttachmentRef`] | 32 thread, 37 message ID |
 //! | `insertBlobAttachment` | [`AttachmentRef`] | 27 thread, 32 message ID |
@@ -73,6 +74,7 @@ pub mod procedure {
     pub const UPSERT_MESSAGE: &str = "upsertMessage";
     pub const INSERT_MESSAGE: &str = "insertMessage";
     pub const DELETE_THEN_INSERT_MESSAGE: &str = "deleteThenInsertMessage";
+    pub const EDIT_MESSAGE: &str = "editMessage";
     pub const DELETE_MESSAGE: &str = "deleteMessage";
     pub const INSERT_ATTACHMENT: &str = "insertAttachment";
     pub const INSERT_BLOB_ATTACHMENT: &str = "insertBlobAttachment";
@@ -119,6 +121,7 @@ pub mod procedure {
         UPSERT_MESSAGE,
         INSERT_MESSAGE,
         DELETE_THEN_INSERT_MESSAGE,
+        EDIT_MESSAGE,
         DELETE_MESSAGE,
         INSERT_ATTACHMENT,
         INSERT_BLOB_ATTACHMENT,
@@ -306,6 +309,7 @@ pub struct Message {
     pub sticker_id: Option<i64>,
     pub is_admin_message: bool,
     pub is_unsent: bool,
+    pub edit_count: Option<i64>,
     pub reply_to_message_id: Option<String>,
     /// Set by a sticker on the row, or by an attachment record for this
     /// message ID in the same response (see [`records`]).
@@ -317,6 +321,19 @@ impl Message {
         self.reply_to_message_id
             .as_deref()
             .is_some_and(|id| !id.is_empty())
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct MessageEdit {
+    pub message_id:String,
+    pub text:String,
+    pub edit_count:i64,
+}
+
+impl fmt::Debug for MessageEdit {
+    fn fmt(&self,f:&mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageEdit").field("text_bytes",&self.text.len()).finish_non_exhaustive()
     }
 }
 
@@ -566,6 +583,7 @@ pub enum Record {
         thread_key: i64,
     },
     Message(Message),
+    MessageEdited(MessageEdit),
     MessageUnsent(UnsentMessage),
     MessageDeleted(DeletedMessage),
     Attachment(AttachmentRef),
@@ -662,6 +680,10 @@ impl Record {
                 } else {
                     Record::Message(row)
                 }
+            }
+            p::EDIT_MESSAGE => {
+                let a = Args::new(p::EDIT_MESSAGE,values,4)?;
+                Record::MessageEdited(MessageEdit { message_id:a.string(0)?, text:a.string(2)?,edit_count:a.i64(3)? })
             }
             p::DELETE_MESSAGE => {
                 let a = Args::new(p::DELETE_MESSAGE, values, 2)?;
@@ -990,6 +1012,8 @@ fn message(a: &Args<'_>, source: MessageSource) -> Result<Message, RecordError> 
         sticker_id,
         is_admin_message: a.flag(12)?,
         is_unsent: a.flag(17)?,
+        // This column shifts on the delete-then-insert variant. Older rows omit it.
+        edit_count: a.opt_i64(if source == MessageSource::DeleteThenInsert {67} else {68}).ok().flatten().filter(|n| *n>0),
         reply_to_message_id: a.opt_string(23)?,
         has_attachments: sticker_id.is_some_and(|id| id != 0),
     })

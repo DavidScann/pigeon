@@ -1292,3 +1292,70 @@ fn typing_uses_stateless_requests_and_visible_read_uses_exact_timestamp() {
         serde_json::from_str(outer["tasks"][0]["payload"].as_str().unwrap()).unwrap();
     assert_eq!(inner["last_read_watermark_ts"], 12345);
 }
+
+#[test]
+fn message_changes_use_distinct_queues_and_a_success_flag_alone_cannot_confirm_an_edit() {
+    let mut h = harness();
+    let edit = h
+        .connector
+        .modify_message(THREAD, SERVER_MESSAGE_ID, Some("corrected"))
+        .unwrap();
+    let unsend = h
+        .connector
+        .modify_message(THREAD, SERVER_MESSAGE_ID, None)
+        .unwrap();
+    let frames = h.wire.take_sent();
+    let messages: Vec<_> = frames
+        .iter()
+        .filter(|f| matches!(f, Frame::Data(_)))
+        .map(request_json)
+        .collect();
+    assert_eq!(messages.len(), 2);
+    for (i, (label, queue, expected)) in [
+        (
+            "742",
+            "edit_message",
+            json!({"message_id":SERVER_MESSAGE_ID,"text":"corrected"}),
+        ),
+        (
+            "33",
+            "unsend_message",
+            json!({"message_id":SERVER_MESSAGE_ID}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let batch: Value = serde_json::from_str(messages[i]["payload"].as_str().unwrap()).unwrap();
+        let task = &batch["tasks"][0];
+        assert_eq!(task["label"], label);
+        assert_eq!(task["queue_name"], queue);
+        assert_eq!(
+            serde_json::from_str::<Value>(task["payload"].as_str().unwrap()).unwrap(),
+            expected
+        );
+    }
+    let complete = |id, ok| {
+        call(
+            "mailboxTaskCompletionApiOnTaskCompletion",
+            vec![int(id), json!(ok)],
+        )
+    };
+    answer(&h.wire, StreamId(0), Some(1), vec![complete(edit, true)]);
+    answer(&h.wire, StreamId(1), Some(2), vec![complete(unsend, false)]);
+    let events = h.poll(1);
+    assert!(events.contains(&ConnectorEvent::ModificationFailed {
+        task_id: unsend,
+        rejected: true
+    }));
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        ConnectorEvent::SendConfirmed { .. } | ConnectorEvent::ReactionResult { .. }
+    )));
+    assert!(
+        h.connector
+            .modify_message(THREAD, SERVER_MESSAGE_ID, Some(" "))
+            .is_err()
+    );
+    assert!(h.connector.modify_message(THREAD, "", None).is_err());
+}

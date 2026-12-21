@@ -72,6 +72,8 @@ public final class NativeInboxStateTest {
         for (int kind : new int[]{NativeWebSession.SEND_PLAIN, NativeWebSession.SEND_E2EE_ONE_TO_ONE}) {
             check(NativeWebSession.sendMediaNative(0,kind,"other","a.png","image/png",new byte[]{0},false,false,false,0,0,new byte[0])==0,
                     "absent session refuses media");
+            check(NativeWebSession.editNative(0,kind,"other","p1","test")==0, "absent session refuses edits");
+            check(NativeWebSession.unsendNative(0,kind,"other","p1")==0, "absent session refuses unsends");
             check(NativeWebSession.reactNative(0,kind,"other","p1","")==0, "absent session refuses reactions");
             check(NativeWebSession.replyNative(0,kind,"other","p1","test")==0, "absent session refuses replies");
         }

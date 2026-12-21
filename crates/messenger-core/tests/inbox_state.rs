@@ -424,3 +424,27 @@ fn legacy_inbox_migrates_before_receipts_and_preserves_original_rows() {
     assert_eq!(store.message("old-1").unwrap().unwrap().body,"synthetic first");
     assert_eq!(store.checkpoint().unwrap().as_deref(),Some("cp-1"));
 }
+
+#[test]
+fn plain_edits_use_server_counts_and_reject_wrong_author_thread_and_encryption() {
+    use messenger_core::sqlite::inbox::{PlainEdit,ThreadMeta};
+    let db=Database::new();
+    let mut store=db.open();
+    let thread=|encrypted|ThreadMeta {thread_id:THREAD.into(),kind:if encrypted {15} else {1},encrypted,name:None,
+        last_activity_ms:100,unread_count:None,has_messages:false};
+    store.upsert_threads(ME,&[thread(false)]).unwrap();
+    add(&mut store,&[message("a","peer","first",100)]);
+    let apply=|store:&mut InboxStore,ver,text,original|store.apply_plain_edits(ME,&[PlainEdit {message_id:"a",text,version:ver,original}]).unwrap();
+    assert_eq!(apply(&mut store,1,"ignored",Some((THREAD,"other"))),0);
+    assert_eq!(apply(&mut store,1,"ignored",Some(("other","peer"))),0);
+    assert_eq!(apply(&mut store,1,"second",Some((THREAD,"peer"))),1);
+    drop(store);
+    let mut store=db.open();
+    assert_eq!(apply(&mut store,3,"last",None),1);
+    assert_eq!(apply(&mut store,2,"stale",None),0);
+    assert_eq!(store.message("a").unwrap().unwrap().body,"last");
+    assert!(store.message_detail("a").unwrap().edited);
+    store.upsert_threads(ME,&[thread(true)]).unwrap();
+    assert_eq!(apply(&mut store,4,"ignored",None),0);
+    assert_eq!(store.message("a").unwrap().unwrap().body,"last");
+}
