@@ -74,6 +74,7 @@ pub(crate) struct Status {
     encrypted_threads: u64,
     messages: u64,
     changes: u64,
+    appearance: u64,
     databases_synced: u64,
     protocol_errors: u64,
     /// Distinct connector error details. These name protocol fields and numbers, never content.
@@ -86,7 +87,7 @@ pub(crate) struct Status {
 
 impl Status {
     pub(crate) fn new() -> Self {
-        Self { phase: Phase::Starting, error: None, permanent: false, threads: 0, encrypted_threads: 0, messages: 0, changes: 0,
+        Self { phase: Phase::Starting, error: None, permanent: false, threads: 0, encrypted_threads: 0, messages: 0, changes: 0, appearance: 0,
             databases_synced: 0, protocol_errors: 0, error_details: Vec::new(), synced_databases: Vec::new(),
             sends: BTreeMap::new(), e2ee: E2eeStatus::new() }
     }
@@ -103,7 +104,7 @@ impl Status {
         serde_json::json!({
             "phase": self.phase.name(), "error": self.error, "permanent": self.permanent,
             "threads": self.threads, "encrypted_threads": self.encrypted_threads, "messages": self.messages,
-            "changes": self.changes, "databases_synced": self.databases_synced, "protocol_errors": self.protocol_errors,
+            "changes": self.changes, "appearance": self.appearance, "databases_synced": self.databases_synced, "protocol_errors": self.protocol_errors,
             "error_details": self.error_details, "synced_databases": self.synced_databases, "sends": sends,
             "e2ee": self.e2ee.to_value(),
         }).to_string()
@@ -145,7 +146,7 @@ struct Pictures {
     /// Links the CDN refused. Never offered again and never stored again.
     dead: HashSet<String>,
     /// Links learned since the last store write, and links to delete from the store.
-    learned: Vec<PictureUpdate>,
+    learned: BTreeMap<(bool, i64), PictureUpdate>,
     forgotten: Vec<String>,
 }
 
@@ -153,29 +154,17 @@ const PICTURE_LIMIT: usize = 2000;
 const MAX_DEAD_LINKS: usize = 4096;
 
 impl Pictures {
-    fn update(&mut self, records: &[Record], owner: &str) {
+    fn update(&mut self, records: &[Record]) {
         for record in records {
             let (kind,map,id,raw) = match record {
                 Record::Thread(t) => (PictureOwner::Thread,&mut self.threads,t.thread_key,t.picture_url.as_deref()),
                 Record::Contact(c) => (PictureOwner::Contact,&mut self.contacts,c.contact_id,c.profile_picture_url.as_deref()),
-                Record::ParticipantsCleared {thread_key} | Record::ParticipantRemoved {thread_key,..} => {
-                    self.other.remove(thread_key);
-                    continue;
-                }
-                Record::ParticipantAdded(p) if p.contact_id.to_string()!=owner => {
-                    if self.other.len()<PICTURE_LIMIT || self.other.contains_key(&p.thread_key) {
-                        self.other.entry(p.thread_key).and_modify(|v| if *v!=p.contact_id { *v=0 }).or_insert(p.contact_id);
-                    }
-                    continue;
-                }
                 _=>continue,
             };
             if let Some(url) = raw.filter(|s| messenger_e2ee::media::avatar_url(s).is_some() && !self.dead.contains(*s)) {
                 if id>0 && (map.len()<PICTURE_LIMIT || map.contains_key(&id)) && map.get(&id).map(String::as_str)!=Some(url) {
                     map.insert(id,url.to_owned());
-                    if self.learned.len()<MAX_PICTURE_UPDATES {
-                        self.learned.push(PictureUpdate { owner: kind, id: id.to_string(), url: url.to_owned() });
-                    }
+                    self.learned.insert((kind == PictureOwner::Thread, id), PictureUpdate { owner: kind, id: id.to_string(), url: url.to_owned() });
                 }
             }
         }
@@ -199,7 +188,33 @@ impl Pictures {
     }
 
     fn url(&self, id: i64) -> Option<&String> {
-        self.threads.get(&id).or_else(|| self.contacts.get(self.other.get(&id).unwrap_or(&id)))
+        self.threads.get(&id).or_else(|| self.contacts.get(self.other.get(&id)?))
+    }
+
+    /// Refresh the peer mapping from the final database state. Never use the
+    /// first participant in a partial group as the group's picture.
+    fn replace_peers(&mut self, threads: &[String], peers: &[Option<String>]) -> bool {
+        let mut changed = false;
+        for (index, id) in threads.iter().enumerate() {
+            let Some(id) = plain::key(id) else { continue };
+            match peers.get(index).and_then(Option::as_deref).and_then(plain::key) {
+                Some(peer) if self.other.len() < PICTURE_LIMIT || self.other.contains_key(&id) => {
+                    changed |= self.other.insert(id, peer) != Some(peer);
+                }
+                _ => changed |= self.other.remove(&id).is_some(),
+            }
+        }
+        changed
+    }
+
+    /// Stable cache generation across reconnects. No URL leaves the native
+    /// layer. A zero stamp means that this conversation has no picture.
+    #[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
+    fn version(&self, id: i64) -> i64 {
+        use sha2::{Digest, Sha256};
+        let Some(url) = self.url(id) else { return 0 };
+        let hash = Sha256::digest(url.as_bytes());
+        (i64::from_be_bytes(hash[..8].try_into().unwrap()) & i64::MAX).max(1)
     }
 
     /// The CDN refused this link. Drop it from memory and queue its removal from the store.
@@ -208,12 +223,12 @@ impl Pictures {
         self.dead.insert(url.to_owned());
         self.threads.retain(|_,v| v!=url);
         self.contacts.retain(|_,v| v!=url);
-        self.learned.retain(|u| u.url!=url);
+        self.learned.retain(|_, u| u.url!=url);
         if self.forgotten.len()<MAX_PICTURE_UPDATES { self.forgotten.push(url.to_owned()); }
     }
 
     fn take_pending(&mut self) -> (Vec<PictureUpdate>,Vec<String>) {
-        (std::mem::take(&mut self.learned),std::mem::take(&mut self.forgotten))
+        (std::mem::take(&mut self.learned).into_values().collect(),std::mem::take(&mut self.forgotten))
     }
 }
 
@@ -222,7 +237,7 @@ fn save_pictures(shared: &Shared, store: &mut InboxStore, account: &str) {
     let (learned,forgotten) = lock(&shared.pictures).take_pending();
     if learned.is_empty() && forgotten.is_empty() { return; }
     let _writer = inbox_write_lock();
-    if !learned.is_empty() { let _ = store.upsert_pictures(account,&learned); }
+    for chunk in learned.chunks(MAX_PICTURE_UPDATES) { let _ = store.upsert_pictures(account,chunk); }
     if !forgotten.is_empty() { let _ = store.forget_pictures(account,&forgotten); }
 }
 
@@ -231,7 +246,7 @@ fn save_themes(shared: &Shared, store: &mut InboxStore, account: &str) {
     let learned = lock(&shared.themes).take_pending();
     if learned.is_empty() { return; }
     let _writer = inbox_write_lock();
-    let _ = store.apply_themes(account, &learned);
+    for chunk in learned.chunks(MAX_THEME_UPDATES) { let _ = store.apply_themes(account, chunk); }
 }
 
 /// The chat colors participants chose, newest wins. Changes queue in `pending` and go to the inbox store
@@ -262,16 +277,14 @@ impl Themes {
             match thread.outgoing_bubble_color.and_then(Self::bubble_color) {
                 Some(color) if thread.thread_key > 0 => {
                     if (self.bubbles.len() < Self::LIMIT || self.bubbles.contains_key(&thread.thread_key))
-                        && self.bubbles.insert(thread.thread_key, color) != Some(color)
-                        && (self.pending.len() < MAX_THEME_UPDATES || self.pending.contains_key(&thread.thread_key)) {
+                        && self.bubbles.insert(thread.thread_key, color) != Some(color) {
                         self.pending.insert(thread.thread_key, Some(color));
                     }
                 }
                 // A delete-then-insert row replaces the whole thread, so an empty color clears it. An
                 // update row may be short, so an empty color there says nothing.
                 _ if thread.source == ThreadSource::DeleteThenInsert => {
-                    if self.bubbles.remove(&thread.thread_key).is_some()
-                        && (self.pending.len() < MAX_THEME_UPDATES || self.pending.contains_key(&thread.thread_key)) {
+                    if self.bubbles.remove(&thread.thread_key).is_some() {
                         self.pending.insert(thread.thread_key, None);
                     }
                 }
@@ -326,6 +339,41 @@ impl Shared {
     }
 
     pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }
+
+    /// Appearance-only updates do not need a history query or notification scan.
+    fn sync_appearance(&self, store: &mut InboxStore, account: &str, records: &[Record],
+                       threads: &[ThreadMeta], directory: &Directory, metadata_changed: bool) {
+        let mut changed = {
+            let mut pictures = lock(&self.pictures);
+            pictures.update(records);
+            !pictures.learned.is_empty()
+        };
+        if metadata_changed {
+            let mut touched: HashSet<&str> = threads.iter().map(|t| t.thread_id.as_str()).collect();
+            for p in &directory.participants {
+                let id = match p {
+                    ParticipantChange::Add { thread_id, .. } | ParticipantChange::Remove { thread_id, .. }
+                    | ParticipantChange::Clear { thread_id } => thread_id,
+                };
+                touched.insert(id);
+            }
+            let mut ids = touched.into_iter().map(String::from);
+            loop {
+                let chunk: Vec<_> = ids.by_ref().take(MAX_PICTURE_UPDATES).collect();
+                if chunk.is_empty() { break; }
+                let peers = store.picture_peers(account, &chunk).unwrap_or_default();
+                changed |= lock(&self.pictures).replace_peers(&chunk, &peers);
+            }
+        }
+        {
+            let mut themes = lock(&self.themes);
+            themes.update(records);
+            changed |= !themes.pending.is_empty();
+        }
+        if changed { lock(&self.status).appearance += 1; }
+        save_pictures(self, store, account);
+        save_themes(self, store, account);
+    }
 
     pub(crate) fn sending_allowed(&self) -> bool { self.allow_send.load(Ordering::Acquire) }
 
@@ -594,6 +642,8 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
     shared.set_phase(Phase::Syncing);
     if let Ok(stored) = store.stored_pictures(&account) { lock(&shared.pictures).load(stored); }
     if let Ok(stored) = store.stored_themes(&account) { lock(&shared.themes).load(stored); }
+    // A reconnect can start displaying saved messages before these maps load.
+    lock(&shared.status).appearance += 1;
     // A thread can appear in several batches; status counts distinct threads.
     let mut seen_threads: HashMap<String, bool> = HashMap::new();
     let mut sequence = 0u64;
@@ -610,14 +660,11 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
         for event in connector.poll(Instant::now(), POLL_BUDGET) {
             match event {
                 ConnectorEvent::Records { records, .. } => {
-                    lock(&shared.pictures).update(&records, &account);
-                    lock(&shared.themes).update(&records);
-                    save_pictures(&shared, &mut store, &account);
-                    save_themes(&shared, &mut store, &account);
                     let (threads, mut messages) = map_records(&records);
                     let directory = map_directory(&records);
                     let save = (|| {
                         let mut changes = shared.save_metadata(&mut store, &account, &directory, &threads)?;
+                        shared.sync_appearance(&mut store, &account, &records, &threads, &directory, changes > 0);
                         changes += plain::edits(&mut store,&account,&records,false)?;
                         let media=save_plain_media(&shared,&mut store,&account,&records,&mut messages)?;
                         let text=persist(&mut store,&account,&[],&messages,&mut sequence)?;
@@ -755,10 +802,18 @@ mod jni_boundary {
             let thread = crate::inbox_jni::identifier(&mut env,&thread).ok()?;
             let bytes = if id.is_null() {
                 if sticker { return None; }
-                let url = super::lock(&shared.pictures).url(thread.parse().ok()?)?.clone();
+                let thread = super::plain::key(&thread)?;
+                let url = super::lock(&shared.pictures).url(thread)?.clone();
                 match messenger_e2ee::media::avatar_fetch(&url) {
-                    messenger_e2ee::media::Fetched::Image(bytes) => Zeroizing::new(bytes),
-                    messenger_e2ee::media::Fetched::Expired => { super::lock(&shared.pictures).expire(&url); return None; }
+                    messenger_e2ee::media::Fetched::Image(bytes) => {
+                        if super::lock(&shared.pictures).url(thread) != Some(&url) { return None; }
+                        Zeroizing::new(bytes)
+                    }
+                    messenger_e2ee::media::Fetched::Expired => {
+                        super::lock(&shared.pictures).expire(&url);
+                        super::lock(&shared.status).appearance += 1;
+                        return None;
+                    }
                     messenger_e2ee::media::Fetched::Failed => return None,
                 }
             } else {
@@ -777,6 +832,17 @@ mod jni_boundary {
             super::session(handle as u64)?;
             Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
         })).ok().flatten().unwrap_or(std::ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_avatarVersionNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::session(handle as u64)?;
+            let thread = super::plain::key(&crate::inbox_jni::identifier(&mut env, &thread).ok()?)?;
+            Some(super::lock(&shared.pictures).version(thread))
+        })).ok().flatten().unwrap_or(0)
     }
 
     /// Only a stored encrypted video can opt into silent looping playback.
@@ -1401,6 +1467,55 @@ mod tests {
     }
 
     #[test]
+    fn appearance_refreshes_without_changing_messages_and_cannot_mix_group_peers() {
+        let path = std::env::temp_dir().join(format!("appearance-{}", rand::random::<u64>()));
+        std::fs::create_dir(&path).unwrap();
+        let account = "7";
+        let mut store = InboxStore::open(&path.join("db"),account).unwrap();
+        let shared = Shared::new(false);
+        let version = |id| lock(&shared.pictures).version(id);
+        let change = || lock(&shared.status).appearance;
+        let mut update = |records: &[Record]| {
+            let (threads, _) = map_records(records);
+            let directory = map_directory(records);
+            let count = shared.save_metadata(&mut store, account, &directory, &threads).unwrap();
+            shared.sync_appearance(&mut store, account, records, &threads, &directory, count != 0);
+        };
+        let photo = |id, name: &str| {
+            let Record::Contact(mut c) = contact(id, Some("fixture")) else { unreachable!() };
+            c.profile_picture_url = Some(format!("https://example.fbcdn.net/{name}.jpg"));
+            Record::Contact(c)
+        };
+        update(&[thread(17, 15, ""), participant(17, 7), participant(17, 8),
+                 thread(8, 16, ""), participant(8, 7), participant(8, 9), photo(8, "one"), photo(9, "other")]);
+        let first = version(17);
+        assert!(first > 0);
+        assert_eq!(version(8), 0);
+        let before = change();
+        update(&[photo(8, "one"), participant(17, 8)]);
+        assert_eq!(change(), before);
+        update(&[photo(8, "two")]);
+        assert_eq!(change(), before+1);
+        assert_ne!(first, version(17));
+        let second = version(17);
+        update(&[themed(17, ThreadSource::UpdateOrInsert, Some(0xff112233))]);
+        assert_eq!(change(), before+2);
+        assert_eq!(version(17), second);
+        assert_eq!(lock(&shared.status).messages, 0);
+        assert!(!shared.status_json().contains("fbcdn"));
+        update(&[participant(17, 9)]);
+        assert_eq!(version(17), 0);
+        update(&[Record::ParticipantRemoved { thread_key:17, contact_id:9 }]);
+        assert_eq!(version(17), second);
+        let mut restarted = Pictures::default();
+        restarted.load(store.stored_pictures(account).unwrap());
+        assert_eq!(restarted.version(17), second);
+        assert_eq!(restarted.version(8), 0);
+        drop(store);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn picture_links_are_stored_loaded_and_forgotten_when_refused() {
         let dir = std::env::temp_dir().join(format!("messengpui-pictures-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1411,10 +1526,11 @@ mod tests {
         let good = "https://scontent-a.xx.fbcdn.net/v/t1/a.jpg?oh=1";
         let mut first = Pictures::default();
         first.threads.insert(5, good.into());
-        first.learned.push(PictureUpdate { owner: PictureOwner::Thread, id: "5".into(), url: good.into() });
-        first.learned.push(PictureUpdate { owner: PictureOwner::Contact, id: "9".into(), url: "https://scontent-b.xx.fbcdn.net/b.jpg".into() });
+        first.learned.insert((true, 5), PictureUpdate { owner: PictureOwner::Thread, id: "5".into(), url: good.into() });
+        first.learned.insert((false, 9), PictureUpdate { owner: PictureOwner::Contact, id: "9".into(), url: "https://scontent-b.xx.fbcdn.net/b.jpg".into() });
         let (learned, _) = first.take_pending();
         store.upsert_pictures(account, &learned).unwrap();
+        store.upsert_threads(account, &map_records(&[thread(7,1,"")]).0).unwrap();
         store.apply_participants(account, &[ParticipantChange::Add { thread_id: "7".into(), contact_id: account.into() },
             ParticipantChange::Add { thread_id: "7".into(), contact_id: "9".into() }]).unwrap();
         // A new launch has no records yet, and still finds the picture of a thread and of a one-to-one peer.

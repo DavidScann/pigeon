@@ -2,7 +2,7 @@
 //! Picture links in the web inbox store. All data is synthetic.
 
 use messenger_core::sqlite::inbox::{
-    ContactName, InboxStore, ParticipantChange, PictureOwner, PictureUpdate, StoredPictures, MAX_PICTURE_UPDATES,
+    ContactName, InboxStore, ParticipantChange, PictureOwner, PictureUpdate, StoredPictures, ThreadMeta, MAX_PICTURE_UPDATES,
 };
 use rusqlite::Connection;
 use std::{
@@ -61,13 +61,26 @@ fn links_survive_a_reopen_and_the_newest_one_wins() {
 }
 
 #[test]
-fn peers_are_threads_with_exactly_one_other_participant() {
+fn only_private_threads_with_both_members_can_use_a_peer_picture() {
     let db = Database::new();
     let mut store = InboxStore::open(&db.path(), ME).unwrap();
     store.upsert_contacts(ME, &[ContactName { contact_id: "7".into(), name: Some("Alex Example".into()) }]).unwrap();
     let add = |t: &str, c: &str| ParticipantChange::Add { thread_id: t.into(), contact_id: c.into() };
     store.apply_participants(ME, &[add("t1", ME), add("t1", "7"), add("g", ME), add("g", "7"), add("g", "8"), add("alone", ME)]).unwrap();
-    assert_eq!(store.stored_pictures(ME).unwrap().peers, vec![("t1".to_owned(), "7".to_owned())]);
+    assert!(store.stored_pictures(ME).unwrap().peers.is_empty());
+    let meta = |id: &str, kind| ThreadMeta { thread_id: id.into(), name: None, kind,
+        encrypted: kind == 15 || kind == 16, last_activity_ms: 1, unread_count: None, has_messages: false };
+    store.upsert_threads(ME, &[meta("t1",1),meta("g",2),meta("partial",16),meta("alone",15),meta("direct",15),
+        meta("missing",1)]).unwrap();
+    store.apply_participants(ME, &[add("partial",ME),add("partial","7"),add("direct",ME),
+        add("direct","8"),add("missing","7")]).unwrap();
+    assert_eq!(sorted(store.stored_pictures(ME).unwrap()).peers, vec![("direct".into(),"8".into()),("t1".into(),"7".into())]);
+    let ids: Vec<_> = ["t1", "g", "partial", "alone", "direct", "missing", "direct"].map(String::from).to_vec();
+    assert_eq!(store.picture_peers(ME,&ids).unwrap(), vec![Some("7".into()),None,None,None,Some("8".into()),None,Some("8".into())]);
+    store.apply_participants(ME, &[add("direct","9")]).unwrap();
+    assert_eq!(store.picture_peers(ME,&ids).unwrap()[4], None);
+    assert!(store.picture_peers("wrong",&ids).is_err());
+    assert!(store.picture_peers(ME,&vec!["t1".into();MAX_PICTURE_UPDATES+1]).is_err());
 }
 
 #[test]

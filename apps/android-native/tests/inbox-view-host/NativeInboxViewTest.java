@@ -2688,6 +2688,49 @@ public final class NativeInboxViewTest {
         };
     }
 
+    private static void appearanceRefreshKeepsTheOpenEditor() {
+        int[] state = {0xff773366,0};
+        String[] shown = {null};
+        ScriptedSender session = new ScriptedSender();
+        senderForNext = session;
+        featuresForNext = new NativeInboxView.Features() {
+            public void avatar(TextView view, String id) {}
+            public void headerAvatar(TextView view, String id) { shown[0]=id; }
+            public void invalidateAvatars() { state[1]++; }
+            public void openMedia(NativeInbox.Message row) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public void emoji(EditText input) {}
+            public int accent(String thread) { return state[0]; }
+            public void options(String thread, Runnable refresh) {}
+            public void dispose() {}
+        };
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            session.checks.remove(0).accept(Kind.ENCRYPTED);
+            LinearLayout root = (LinearLayout) h.rootView.getChildAt(8);
+            EditText input = (EditText)((LinearLayout) root.getChildAt(1)).getChildAt(2);
+            input.setText("local typing");
+            input.setSelection(2,7);
+            int reads = h.reads;
+            state[0] = 0xff119966;
+            shown[0] = null;
+            h.view.refreshAppearance();
+            h.drain();
+            check(state[1]==1 && SECOND.threadId.equals(shown[0]), "refresh current header picture");
+            check(h.adapter.accent==state[0] && h.back.getCurrentTextColor()==Palette.LIGHT.legible(state[0]),
+                    "live theme updates bubble and actions");
+            check(h.reads==reads && h.worker.isEmpty() && session.checks.isEmpty(), "no new history or route check");
+            check("local typing".contentEquals(input.getText()) && input.getSelectionStart()==2 && input.getSelectionEnd()==7,
+                    "presentation changes preserve text and selection");
+        } finally {
+            senderForNext = null;
+            featuresForNext = null;
+        }
+    }
+
     private static void paletteFollowsTheFeatures() {
         try (Inbox h = new Inbox()) {
             check(h.adapter.palette == Palette.LIGHT && h.title.getCurrentTextColor() == Palette.LIGHT.ink
@@ -2780,6 +2823,7 @@ public final class NativeInboxViewTest {
 
     public static void main(String[] args) {
         paletteFollowsTheFeatures();
+        appearanceRefreshKeepsTheOpenEditor();
         attachmentPreviews();
         signedInRows();
         draftsStayInTheirChat();

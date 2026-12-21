@@ -34,6 +34,7 @@ final class NativeInboxView {
         void avatar(TextView view, String thread);
         /** Puts the conversation picture next to {@code title}; a null thread removes it. */
         default void headerAvatar(TextView title, String thread) {}
+        default void invalidateAvatars() {}
         /**
          * Fills {@code view} with an inline preview of the attachment and returns true, or returns false
          * and leaves it hidden when the row has none. {@code maxWidthPx} is the widest box wanted.
@@ -1207,6 +1208,15 @@ final class NativeInboxView {
         chatMenu.setTextColor(text);
         chatCall.setTextColor(text);
         chatVideo.setTextColor(text);
+    }
+
+    /** Refresh presentation on the existing pane. Keep its editor and scroll anchor. */
+    void refreshAppearance() {
+        if (disposed || features == null || displayed == null) return;
+        String thread = displayed.screen == Screen.HISTORY ? displayed.selectedThreadId : null;
+        features.invalidateAvatars();
+        features.headerAvatar(heading, thread);
+        applyTheme(thread);
     }
 
     private void showBanner() {

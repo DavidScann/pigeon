@@ -65,6 +65,7 @@ public final class WebSessionStatusActivity extends Activity {
     private NativeInboxController inboxController;
     private String inboxPath, lastSignature = "", pendingThread, announcedThread;
     private NativeInboxController.SavedState retainedInbox;
+    private long lastAppearance, lastInboxHandle;
     private NativeSendFlow.Tracking sends = new NativeSendFlow.Tracking();
 
     private static final class Retained {
@@ -309,7 +310,7 @@ public final class WebSessionStatusActivity extends Activity {
                 connect.setVisibility(View.GONE);
                 if (snapshot.status != null) {
                     if (inboxView == null) render(snapshot.status);
-                    else publishIfChanged(snapshot.inboxSignature);
+                    else publishIfChanged(snapshot);
                 }
                 openPendingThread();
                 break;
@@ -456,6 +457,8 @@ public final class WebSessionStatusActivity extends Activity {
                 inboxPath, accountId, new NativeWebInbox.Reader(sender), null);
         // The initial page already includes these writes. Only later changes require a refresh.
         lastSignature = snapshot.inboxSignature;
+        lastAppearance = snapshot.appearance;
+        lastInboxHandle = snapshot.handle;
         boolean resumed = pendingThread == null && retainedInbox != null && controller.restoreState(retainedInbox);
         retainedInbox = null;
         if (!resumed) controller.start();
@@ -511,12 +514,18 @@ public final class WebSessionStatusActivity extends Activity {
     }
 
     // The sync writes without going through Java, so tell the open inbox when its counts moved.
-    private void publishIfChanged(String signature) {
+    private void publishIfChanged(MessengerSyncState.Snapshot snapshot) {
         if (inboxView == null || inboxPath == null) return;
         // A send in flight is answered through the status; look every poll, it costs one small JSON read.
         inboxView.refreshSend();
-        if (signature.equals(lastSignature)) return;
-        lastSignature = signature;
+        boolean reconnect = lastInboxHandle != snapshot.handle;
+        if (reconnect || lastAppearance != snapshot.appearance) {
+            lastAppearance = snapshot.appearance;
+            lastInboxHandle = snapshot.handle;
+            inboxView.refreshAppearance();
+        }
+        if (!reconnect && snapshot.inboxSignature.equals(lastSignature)) return;
+        lastSignature = snapshot.inboxSignature;
         NativeInbox.Changes.publish(inboxPath, accountId);
     }
 

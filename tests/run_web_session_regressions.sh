@@ -33,6 +33,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/GifTranscoder.java" "$web_src/StickerRecents.java" "$web_src/StickerTray.java" \
     "$web_repo/tests/web-session-host/GifTranscoderTest.java" \
     "$web_repo/tests/web-session-host/StickerRecentsTest.java" \
+    "$web_repo/tests/web-session-host/AvatarDiskTest.java" \
     "$web_repo/tests/web-session-host/ChatMediaTest.java" \
     "$web_src/EmojiText.java" "$web_src/EmojiCatalog.java" "$web_repo/tests/web-session-host/EmojiTextTest.java" \
     "$web_repo/tests/web-session-host/VoiceRecorderTest.java" "$web_repo/tests/web-session-host/CameraCaptureTest.java"
@@ -55,3 +56,4 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CameraCaptur
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AttachmentInputTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeChatDraftsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AttachmentExportTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AvatarDiskTest

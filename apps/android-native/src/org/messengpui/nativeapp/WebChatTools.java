@@ -206,6 +206,7 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void avatar(TextView view, String thread) { media.avatar(view, thread); }
 
     @Override public void headerAvatar(TextView title, String thread) { media.headerAvatar(title, thread); }
+    @Override public void invalidateAvatars() { media.invalidateAvatars(); }
 
     @Override public boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx) {
         return media.preview(view, row, maxWidthPx);

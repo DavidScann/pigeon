@@ -36,14 +36,22 @@ pub struct PictureUpdate {
     pub url: String,
 }
 
-/// What the store remembers: URLs by thread and by contact, and the one other person of each
-/// thread that has exactly one participant besides the account.
+/// What the store remembers: URLs by thread and by contact, and the other person
+/// for each private thread with complete participant data.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoredPictures {
     pub threads: Vec<(String, String)>,
     pub contacts: Vec<(String, String)>,
     pub peers: Vec<(String, String)>,
 }
+
+// A partially synced group can have two participants. Only confirmed private
+// threads can substitute the other person's photo for a thread picture.
+const PEERS: &str = "SELECT t.thread_id,p.contact_id FROM inbox_threads t
+    JOIN inbox_participants p ON p.thread_id=t.thread_id AND p.contact_id<>?1
+    WHERE ((t.kind=15 AND t.encrypted=1) OR (t.kind=1 AND t.encrypted=0))
+      AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=t.thread_id AND me.contact_id=?1)
+      AND (SELECT count(*) FROM inbox_participants q WHERE q.thread_id=t.thread_id)=2";
 
 fn exact(connection: &Connection) -> Result<bool, StorageError> {
     let schema: Option<String> = connection.query_row(
@@ -132,14 +140,33 @@ impl InboxStore {
             let rows = statement.query_map(params![kind, MAX_PICTURE_ROWS], |r| Ok((r.get(0)?, r.get(1)?)))?;
             *list = rows.collect::<Result<_, _>>()?;
         }
-        if directory::available(&tx)? {
-            let mut statement = tx.prepare(
-                "SELECT thread_id,MIN(contact_id) FROM inbox_participants WHERE contact_id<>?1
-                 GROUP BY thread_id HAVING count(DISTINCT contact_id)=1 LIMIT ?2")?;
+        if super::threads_schema(&tx)?.is_some() && directory::available(&tx)? {
+            let mut statement = tx.prepare(&format!("{PEERS} LIMIT ?2"))?;
             let rows = statement.query_map(params![account, MAX_PICTURE_ROWS], |r| Ok((r.get(0)?, r.get(1)?)))?;
             found.peers = rows.collect::<Result<_, _>>()?;
         }
         tx.commit()?;
         Ok(found)
+    }
+
+    /// Resolve only the thread keys affected by an incremental sync. Matching
+    /// entries correspond to the exact input order, including absent peers.
+    pub fn picture_peers(&self, account: &str, threads: &[String]) -> Result<Vec<Option<String>>, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        if threads.len() > MAX_PICTURE_UPDATES { return Err(error("input_invalid", "Too many inbox picture lookups")); }
+        for id in threads { valid_id(id)?; }
+        let tx = self.connection.unchecked_transaction()?;
+        read_progress(&tx, account)?;
+        if super::threads_schema(&tx)?.is_none() || !directory::available(&tx)? {
+            return Ok(vec![None; threads.len()]);
+        }
+        let mut statement = tx.prepare(&format!("{PEERS} AND t.thread_id=?2"))?;
+        let mut peers = Vec::with_capacity(threads.len());
+        for thread in threads {
+            peers.push(statement.query_row([account, thread.as_str()], |r| r.get(1)).optional()?);
+        }
+        drop(statement);
+        tx.commit()?;
+        Ok(peers)
     }
 }

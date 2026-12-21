@@ -3,7 +3,6 @@ package org.messengpui.nativeapp;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
@@ -20,9 +19,7 @@ import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.widget.ImageView;
 import android.widget.TextView;
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
+import java.io.ByteArrayOutputStream;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -163,7 +160,18 @@ final class ChatMedia {
     // image decode runs during ListView binding, even for a previously unseen row.
     private final ThreadPoolExecutor local = new ThreadPoolExecutor(1, 1, 10, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(24), new ThreadPoolExecutor.AbortPolicy());
-    private final String account;
+    private final AvatarDisk disk;
+    private volatile long appearance;
+    private static final class Avatar {
+        final Bitmap bitmap;
+        final long version, saved, appearance;
+        Avatar(Bitmap bitmap, long version, long saved, long appearance) {
+            this.bitmap = bitmap;
+            this.version = version;
+            this.saved = saved;
+            this.appearance = appearance;
+        }
+    }
     private final LongSupplier session;
     private final ThreadPoolExecutor loader = new ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(20), new ThreadPoolExecutor.AbortPolicy());
@@ -173,8 +181,8 @@ final class ChatMedia {
     private final android.util.LruCache<String, Sized> previews = new android.util.LruCache<String, Sized>(PREVIEW_CACHE_BYTES) {
         @Override protected int sizeOf(String key, Sized value) { return value.bitmap.getAllocationByteCount(); }
     };
-    private final android.util.LruCache<String, Bitmap> avatars = new android.util.LruCache<String, Bitmap>(AVATAR_CACHE_BYTES) {
-        @Override protected int sizeOf(String key, Bitmap value) { return value.getAllocationByteCount(); }
+    private final android.util.LruCache<String, Avatar> avatars = new android.util.LruCache<String, Avatar>(AVATAR_CACHE_BYTES) {
+        @Override protected int sizeOf(String key, Avatar value) { return value.bitmap.getAllocationByteCount(); }
     };
     // Main thread only.
     private final WeakHashMap<ImageView, String> shown = new WeakHashMap<>();
@@ -191,7 +199,7 @@ final class ChatMedia {
         this.activity = activity;
         palette = Palette.forUiMode(activity.getResources().getConfiguration().uiMode);
         local.allowCoreThreadTimeOut(true);
-        this.account = account;
+        disk = new AvatarDisk(activity.getCacheDir(), account);
         this.session = session;
         loader.allowCoreThreadTimeOut(true);
     }
@@ -214,11 +222,7 @@ final class ChatMedia {
 
     /** Removes every saved profile picture of the account. Called at sign-out. */
     static void clearAvatars(Context context, String account) {
-        File root = context.getCacheDir();
-        if (root == null) return;
-        File[] files = new File(root, avatarDirectory(account)).listFiles();
-        if (files != null) for (File file : files) file.delete();
-        new File(root, avatarDirectory(account)).delete();
+        AvatarDisk.clear(context.getCacheDir(), account);
     }
 
     // ---- inline previews ----------------------------------------------------------------------
@@ -364,15 +368,20 @@ final class ChatMedia {
 
     // ---- profile pictures ---------------------------------------------------------------------
 
-    /** Binds a round conversation picture to {@code view}. The caller has already drawn the initial. */
-    void avatar(TextView view, String thread) {
-        pictures.put(view, thread);
-        Bitmap saved = avatars.get(thread);
-        if (saved != null) { paintBackground(view, saved); return; }
-        want(thread);
+    /** A new appearance revision causes one worker check per bound thread.
+     * Unchanged links can reuse the existing bitmap without disk or network I/O. */
+    void invalidateAvatars() {
+        ++appearance;
+        failedAt.keySet().removeIf(id -> id.startsWith("a:"));
     }
 
-    /** Shows the picture of the conversation next to its title, or nothing when {@code thread} is null. */
+    void avatar(TextView view, String thread) {
+        pictures.put(view, thread);
+        Avatar saved = avatars.get(thread);
+        if (saved != null && saved.appearance == appearance) paintBackground(view, saved.bitmap);
+        want(thread, saved);
+    }
+
     void headerAvatar(TextView title, String thread) {
         if (thread == null) {
             titles.remove(title);
@@ -380,53 +389,90 @@ final class ChatMedia {
             return;
         }
         titles.put(title, thread);
-        Bitmap saved = avatars.get(thread);
-        if (saved != null) paintTitle(title, saved);
-        else {
-            title.setCompoundDrawablesRelative(null, null, null, null);
-            want(thread);
-        }
+        Avatar saved = avatars.get(thread);
+        if (saved != null && saved.appearance == appearance) paintTitle(title, saved.bitmap);
+        else title.setCompoundDrawablesRelative(null, null, null, null);
+        want(thread, saved);
     }
 
-    private void want(String thread) {
-        if (disposed || loadingAvatars.contains(thread) || !retryAllowed(failedAt.get("a:" + thread), System.currentTimeMillis())) return;
-        loadingAvatars.add(thread);
+    private boolean currentAvatar(long handle, long revision) {
+        return !disposed && disk.current() && revision == appearance && handle == session.getAsLong();
+    }
+
+    private void want(String thread, Avatar cached) {
+        long now = System.currentTimeMillis();
+        if (disposed || !disk.current() || loadingAvatars.contains(thread)
+                || cached != null && cached.appearance == appearance && !avatarStale(cached.saved, now)
+                || !retryAllowed(failedAt.get("a:" + thread), now)) return;
         long handle = session.getAsLong();
+        if (handle == 0) return;
+        long revision = appearance;
+        loadingAvatars.add(thread);
         try {
             loader.execute(() -> {
-                Bitmap result = null;
-                boolean failed = false;
+                boolean loaded = false;
                 try {
-                    File file = file(thread);
-                    Bitmap saved = file == null ? null : readSaved(file);
-                    boolean fresh = saved != null && !avatarStale(file.lastModified(), System.currentTimeMillis());
-                    if (saved != null) {
-                        result = round(saved);
-                        deliver(thread, result);
-                    }
-                    if (!fresh && handle != 0 && !disposed && handle == session.getAsLong()) {
-                        byte[] data = NativeWebSession.mediaNative(handle, thread, null);
-                        Bitmap square = data == null ? null : square(data);
-                        if (square != null) {
-                            if (file != null) write(file, square);
-                            result = round(square);
-                            deliver(thread, result);
-                        } else failed = true;
-                    }
-                } catch (RuntimeException | OutOfMemoryError ignored) { failed = true; }
-                boolean missed = failed;
+                    if (currentAvatar(handle, revision)) loaded = loadAvatar(handle, revision, thread, cached);
+                } catch (RuntimeException | LinkageError | OutOfMemoryError ignored) { }
+                boolean success = loaded;
                 activity.runOnUiThread(() -> {
                     loadingAvatars.remove(thread);
-                    if (missed) failedAt.put("a:" + thread, System.currentTimeMillis());
+                    if (disposed || !disk.current()) return;
+                    if (!currentAvatar(handle, revision)) {
+                        if (pictures.containsValue(thread) || titles.containsValue(thread)) want(thread, avatars.get(thread));
+                    } else if (!success) failedAt.put("a:" + thread, System.currentTimeMillis());
+                    else failedAt.remove("a:" + thread);
                 });
             });
         } catch (RejectedExecutionException full) { loadingAvatars.remove(thread); }
     }
 
-    private void deliver(String thread, Bitmap bitmap) {
+    private boolean loadAvatar(long handle, long revision, String thread, Avatar cached) {
+        long version = NativeWebSession.avatarVersionNative(handle, thread);
+        if (version == 0 || !currentAvatar(handle, revision)) return false;
+        long now = System.currentTimeMillis();
+        if (cached != null && version == cached.version) {
+            deliver(thread, cached.bitmap, version, cached.saved, handle, revision);
+            if (!avatarStale(cached.saved, now)) return true;
+        } else {
+            AvatarDisk.Entry saved = disk.read(thread, version);
+            if (saved != null) {
+                Bitmap bitmap;
+                try { bitmap = WebChatTools.sample(saved.jpeg, AVATAR_EDGE); }
+                finally { Arrays.fill(saved.jpeg, (byte)0); }
+                if (bitmap != null) {
+                    try { deliver(thread, round(bitmap), version, saved.saved, handle, revision); }
+                    finally { bitmap.recycle(); }
+                    if (!avatarStale(saved.saved, now)) return true;
+                }
+            }
+        }
+        if (!currentAvatar(handle, revision)) return false;
+        byte[] data = NativeWebSession.mediaNative(handle, thread, null);
+        if (data == null) return false;
+        Bitmap square = null;
+        try {
+            if (!currentAvatar(handle, revision) || version != NativeWebSession.avatarVersionNative(handle,thread)) return false;
+            square = square(data);
+            if (square == null) return false;
+            deliver(thread, round(square), version, System.currentTimeMillis(), handle, revision);
+            ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+            if (square.compress(Bitmap.CompressFormat.JPEG, 85, encoded) && currentAvatar(handle, revision)) {
+                byte[] jpeg = encoded.toByteArray();
+                try { disk.write(thread, version, jpeg); }
+                finally { Arrays.fill(jpeg, (byte)0); }
+            }
+            return true;
+        } finally {
+            if (square != null) square.recycle();
+            Arrays.fill(data, (byte)0);
+        }
+    }
+
+    private void deliver(String thread, Bitmap bitmap, long version, long saved, long handle, long revision) {
         activity.runOnUiThread(() -> {
-            if (disposed) return;
-            avatars.put(thread, bitmap);
+            if (!currentAvatar(handle, revision)) return;
+            avatars.put(thread, new Avatar(bitmap, version, saved, revision));
             for (Map.Entry<TextView, String> entry : pictures.entrySet()) {
                 if (thread.equals(entry.getValue())) paintBackground(entry.getKey(), bitmap);
             }
@@ -447,27 +493,6 @@ final class ChatMedia {
         drawable.setBounds(0, 0, edge, edge);
         title.setCompoundDrawablePadding(dp(10));
         title.setCompoundDrawablesRelative(drawable, null, null, null);
-    }
-
-    private File file(String thread) {
-        File root = activity.getCacheDir();
-        if (root == null) return null;
-        File directory = new File(root, avatarDirectory(account));
-        if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) return null;
-        return new File(directory, avatarKey(thread));
-    }
-
-    private static Bitmap readSaved(File file) {
-        if (!file.isFile() || file.length() <= 0 || file.length() > 256 * 1024) return null;
-        return BitmapFactory.decodeFile(file.getPath());
-    }
-
-    private static void write(File file, Bitmap square) {
-        File temporary = new File(file.getPath() + ".tmp");
-        try (FileOutputStream out = new FileOutputStream(temporary)) {
-            if (!square.compress(Bitmap.CompressFormat.JPEG, 85, out)) throw new IOException();
-        } catch (IOException failed) { temporary.delete(); return; }
-        if (!temporary.renameTo(file)) temporary.delete();
     }
 
     /** The centre of the picture as an opaque square, ready to store. */

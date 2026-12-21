@@ -15,6 +15,7 @@ public final class NativeInboxStateTest {
         String account = "7", thread = "state-thread";
 
         check(NativeWebSession.routeRevisionNative(0, thread) < 0, "no route watch on a stopped session");
+        check(NativeWebSession.avatarVersionNative(0, thread) == 0, "no picture stamp on a stopped session");
         NativeInbox.Page chats = await(NativeInbox.readThreadMetas(database, account, null, 1));
         check(chats.isSuccess() && chats.messages.size() == 1 && chats.nextCursor != null, "chat list pages");
         NativeInbox.Message top = chats.messages.get(0);

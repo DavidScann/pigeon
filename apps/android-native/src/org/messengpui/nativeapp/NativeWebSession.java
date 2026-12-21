@@ -26,6 +26,8 @@ final class NativeWebSession {
 
     /** Null message ID requests the conversation picture. Always call off the main thread. */
     static native byte[] mediaNative(long handle, String thread, String messageId);
+    /** Worker-only cache stamp for the current picture. No URL crosses into Java. */
+    static native long avatarVersionNative(long handle, String thread);
     /** Read a recent sticker only if it is still a sticker in the original conversation. */
     static native byte[] stickerNative(long handle, String thread, String messageId);
     /** Worker-only descriptor lookup. A video can explicitly request silent GIF playback. */

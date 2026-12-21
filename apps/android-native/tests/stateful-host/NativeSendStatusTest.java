@@ -42,6 +42,10 @@ public final class NativeSendStatusTest {
         check(NativeSendStatus.find("not json", 1) == null, "unreadable status");
         check(NativeSendStatus.find(null, 1) == null, "no status");
         String base = MessengerSyncState.signature("{\"e2ee\":{}}");
+        MessengerSyncState.Snapshot appearance = new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING,
+                11, "7", "{\"appearance\":17,\"e2ee\":{}}", false);
+        check(appearance.appearance == 17 && base.equals(appearance.inboxSignature),
+                "a picture or color update requires no message or notification read");
         MessengerSyncState.Snapshot plainOnly = new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING,
                 11, "7", "{\"phase\":\"live\",\"e2ee\":{\"phase\":\"connecting\"}}", false);
         check(plainOnly.canSend(NativeSendFlow.Kind.PLAIN) && !plainOnly.canSend(NativeSendFlow.Kind.ENCRYPTED),
