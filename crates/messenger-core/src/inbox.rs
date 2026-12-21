@@ -15,7 +15,7 @@ mod local;
 
 #[path = "inbox_activity.rs"]
 mod activity;
-pub use activity::{ActivityChange, ActivityPage, ActivityResult, LocalActivity, LocalReaction, ReadState};
+pub use activity::{ActivityChange, ActivityPage, ConversationPage, ActivityResult, LocalActivity, LocalReaction, ReadState};
 
 #[path = "inbox_compose.rs"]
 mod compose;

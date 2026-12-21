@@ -12,7 +12,7 @@ mod android {
         sys::{jint, jlong, jobject},
     };
     use messenger_core::sqlite::inbox::{
-        ComposePreview, InboxMessage, LocalActivity, MAX_DETAIL_LOOKUPS, MessageDetail, PageRequest,
+        ComposePreview, InboxMessage, LocalActivity, MessageDetail, PageRequest,
         ThreadSummary,
     };
     use std::{
@@ -308,7 +308,7 @@ mod android {
             let fetch = |request: PageRequest<'_>, cursor: Option<&str>| {
                 READER
                     .with_borrow_mut(|reader| {
-                        reader.page_with_activity(path, &account, request, cursor, limit)
+                        reader.conversation_page(path, &account, request, cursor, limit)
                     })
                     .map_err(|_| READ_FAILED)
             };
@@ -368,28 +368,7 @@ mod android {
                     )
                 }
             }?;
-            // Names are a convenience: a failed lookup leaves numeric sender IDs, never an error.
-            let mut senders: Vec<String> = Vec::new();
-            for message in &page.received.messages {
-                if !senders.contains(&message.sender_id) {
-                    senders.push(message.sender_id.clone());
-                }
-            }
-            let names = READER
-                .with_borrow_mut(|reader| reader.contact_names(path, &account, &senders))
-                .unwrap_or_default();
-            // Edits, unsends, attachment kinds and reactions are the same kind of convenience: a
-            // failed lookup shows each message as plain text, never an error.
-            let mut details = HashMap::new();
-            for chunk in page.received.messages.chunks(MAX_DETAIL_LOOKUPS) {
-                let ids: Vec<String> = chunk.iter().map(|message| message.id.clone()).collect();
-                if let Ok(found) =
-                    READER.with_borrow_mut(|reader| reader.message_details(path, &account, &ids))
-                {
-                    details.extend(found);
-                }
-            }
-            Ok((page, names, details))
+            Ok((page.page, page.names, page.details))
         }));
 
         match result {

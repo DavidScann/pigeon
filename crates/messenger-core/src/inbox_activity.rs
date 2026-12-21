@@ -6,7 +6,7 @@ use super::{
     error, local::Companion, valid_id,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 const STORE: Companion = Companion {
     suffix: ".activity",
@@ -108,6 +108,25 @@ pub struct ActivityPage {
     pub activity: Result<Vec<LocalActivity>, StorageError>,
 }
 
+/// One page for Android. All three projections of the main inbox come
+/// from one checked SQLite snapshot. Local draft and activity companions
+/// are read after that transaction closes, just as for a basic activity page.
+pub struct ConversationPage {
+    pub page: ActivityPage,
+    pub names: HashMap<String, String>,
+    pub details: HashMap<String, super::MessageDetail>,
+}
+
+fn check_cursor(request: PageRequest<'_>, cursor: Option<&str>) -> Result<(), StorageError> {
+    if matches!(
+        (request, cursor),
+        (PageRequest::FromMessage { .. }, Some(_)) | (PageRequest::Newer(_), None)
+    ) {
+        return Err(error("input_invalid", "Invalid activity page cursor"));
+    }
+    Ok(())
+}
+
 impl InboxReader {
     pub fn page_with_activity(
         &mut self,
@@ -117,13 +136,54 @@ impl InboxReader {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<ActivityPage, StorageError> {
-        if matches!(
-            (request, cursor),
-            (PageRequest::FromMessage { .. }, Some(_)) | (PageRequest::Newer(_), None)
-        ) {
-            return Err(error("input_invalid", "Invalid activity page cursor"));
-        }
+        check_cursor(request, cursor)?;
         let received = self.page(path, account, request, cursor, limit)?;
+        Ok(Self::with_companions(
+            path, account, request, cursor, received,
+        ))
+    }
+
+    pub fn conversation_page(
+        &mut self,
+        path: &Path,
+        account: &str,
+        request: PageRequest<'_>,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<ConversationPage, StorageError> {
+        check_cursor(request, cursor)?;
+        let (received, names, details) = self.read_checked(path, account, |tx| {
+            let page = super::InboxStore::page_in_transaction(tx, account, request, cursor, limit)?;
+            let mut senders = Vec::new();
+            let mut ids = Vec::with_capacity(page.messages.len());
+            for m in &page.messages {
+                if !senders.contains(&m.sender_id) {
+                    senders.push(m.sender_id.clone());
+                }
+                ids.push(m.id.clone());
+            }
+            // An unavailable optional table leaves its own projection empty,
+            // never discarding a valid message page or mixing snapshots.
+            let names = super::InboxStore::contact_names_in_transaction(tx, account, &senders)
+                .unwrap_or_default();
+            let details = super::InboxStore::message_details_in_transaction(tx, account, &ids)
+                .unwrap_or_default();
+            Ok((page, names, details))
+        })?;
+        Ok(ConversationPage {
+            page: Self::with_companions(path, account, request, cursor, received),
+            names,
+            details,
+        })
+    }
+
+    fn with_companions(
+        path: &Path,
+        account: &str,
+        request: PageRequest<'_>,
+        cursor: Option<&str>,
+        received: InboxPage,
+    ) -> ActivityPage {
         let threads = matches!(request, PageRequest::Threads);
         let latest = matches!(request, PageRequest::History(_)) && cursor.is_none();
         let previews = threads.then(|| compose::previews(path, account, &received));
@@ -147,11 +207,11 @@ impl InboxReader {
                 },
             )
         };
-        Ok(ActivityPage {
+        ActivityPage {
             received,
             previews,
             activity,
-        })
+        }
     }
 
     /// Compare and set an absolute choice. A removed reaction keeps its revision
