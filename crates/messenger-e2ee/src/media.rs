@@ -167,6 +167,24 @@ fn descriptor(payload: &[u8]) -> Option<Descriptor<'_>> {
     })
 }
 
+/// The caller must first establish that this is a video. Other media types
+/// use field 3 for unrelated data, including sticker width.
+pub fn gif_playback(payload: &[u8]) -> bool {
+    fn flag(payload: &[u8]) -> Option<bool> {
+        if payload.len() > MAX_DESCRIPTOR { return None; }
+        let mut fields = Reader::new(field(payload, 2)?, Limits::default()).ok()?;
+        let mut value = None;
+        while let Some(f) = fields.next_field().ok()? {
+            if f.number == 3 {
+                if value.is_some() { return None; }
+                value = Some(f.uint64().ok()? == 1);
+            }
+        }
+        value
+    }
+    flag(payload) == Some(true)
+}
+
 pub const MAX_THUMBNAIL: usize = 64 * 1024;
 
 /// Dimensions of a baseline or progressive JPEG, read from its start-of-frame marker.
@@ -630,6 +648,12 @@ mod tests {
         let stub = |u: &Upload| u.stub(&[1; 32], &[2; 32], "/v1/f", None);
         let on = stub(&gif_upload("video/mp4", true, 480, 270));
         let off = stub(&gif_upload("video/mp4", false, 480, 270));
+        assert!(gif_playback(&on.transport_payload));
+        assert!(!gif_playback(&off.transport_payload));
+        assert!(!gif_playback(&[]));
+        assert!(!gif_playback(&[0x12, 4, 0x18, 1, 0x18, 1]));
+        assert!(!gif_playback(&[0x12, 2, 0x18, 2]));
+        assert!(!gif_playback(&[0x12, 3, 0x18, 1, 0xff]));
         // transport -> extra (field 2): gifPlayback = 3, height = 4, width = 5.
         let extra = field(&on.transport_payload, 2).unwrap();
         assert_eq!(varint(extra, 3), Some(1));

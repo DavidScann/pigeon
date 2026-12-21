@@ -59,6 +59,11 @@ public final class ChatMediaTest {
         check(ChatMedia.defaultSize(NativeInbox.KIND_STICKER)[0] == 1 && ChatMedia.defaultSize(NativeInbox.KIND_VIDEO)[0] == 16
                 && ChatMedia.defaultSize(NativeInbox.KIND_IMAGE)[0] == 4, "default shapes");
 
+        check("0:00".equals(ChatPlayer.clock(-1)) && "0:10".equals(ChatPlayer.clock(10999))
+                && "3:07".equals(ChatPlayer.clock(187000)) && "60:00".equals(ChatPlayer.clock(3600000)),
+                "playback time and duration");
+        check(ChatPlayer.clamp(7, 90) == 7 && ChatPlayer.clamp(-1, 80) == 0
+                && ChatPlayer.clamp(6, -1) == 0 && ChatPlayer.clamp(95, 90) == 90, "seek bounds");
         // Decoder step.
         check(ChatMedia.sampleSize(720, 540, 720) == 1 && ChatMedia.sampleSize(1440, 1000, 720) == 2
                 && ChatMedia.sampleSize(4000, 3000, 720) == 4 && ChatMedia.sampleSize(100, 100, 720) == 1, "sample size");

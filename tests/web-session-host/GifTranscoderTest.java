@@ -16,6 +16,15 @@ public final class GifTranscoderTest {
         check(GifTranscoder.isGif(header("GIF89a")) && GifTranscoder.isGif(header("GIF87a")), "both GIF signatures");
         check(!GifTranscoder.isGif(header("GIF90a")) && !GifTranscoder.isGif(header("RIFF")) && !GifTranscoder.isGif(new byte[3])
                 && !GifTranscoder.isGif(null), "other bytes are not a GIF");
+        byte[] canvas = header("GIF89a");
+        check(!GifTranscoder.supportedCanvas(canvas), "empty GIF canvas");
+        canvas[7] = canvas[9] = 8;
+        check(GifTranscoder.supportedCanvas(canvas), "2048 square canvas");
+        canvas[8] = 1;
+        check(!GifTranscoder.supportedCanvas(canvas), "oversize pixel count");
+        canvas[7] = (byte)255;
+        canvas[9] = 0;
+        check(!GifTranscoder.supportedCanvas(canvas), "overlong edge");
 
         int[] big = GifTranscoder.fit(1920, 1080);
         check(big[0] == 480 && big[1] == 270, "long edge 480: " + big[0] + "x" + big[1]);

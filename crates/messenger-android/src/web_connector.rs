@@ -715,12 +715,26 @@ mod jni_boundary {
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_mediaNative(
-        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>,
+        env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>,
+    ) -> jni::sys::jbyteArray {
+        media_bytes(env, handle, thread, id, false)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_stickerNative(
+        env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>,
+    ) -> jni::sys::jbyteArray {
+        media_bytes(env, handle, thread, id, true)
+    }
+
+    fn media_bytes(
+        mut env: JNIEnv<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>, sticker: bool,
     ) -> jni::sys::jbyteArray {
         catch_unwind(AssertUnwindSafe(|| {
             let shared = super::session(handle as u64)?;
             let thread = crate::inbox_jni::identifier(&mut env,&thread).ok()?;
             let bytes = if id.is_null() {
+                if sticker { return None; }
                 let url = super::lock(&shared.pictures).url(thread.parse().ok()?)?.clone();
                 match messenger_e2ee::media::avatar_fetch(&url) {
                     messenger_e2ee::media::Fetched::Image(bytes) => Zeroizing::new(bytes),
@@ -729,19 +743,36 @@ mod jni_boundary {
                 }
             } else {
                 let id = crate::inbox_jni::identifier(&mut env,&id).ok()?;
-                let (_,encrypted) = shared.attachment_kind(&thread,&id)?;
+                let (kind,encrypted) = shared.attachment_kind(&thread,&id)?;
+                if sticker && kind != messenger_core::sqlite::inbox::MessageKind::Sticker { return None; }
                 let bytes = if encrypted {
                     shared.download(thread.clone(), id.clone())?
                 } else {
                     let raw=super::lock(&shared.pictures).attachments.get(&thread,&id)?.url.clone();
                     Zeroizing::new(messenger_e2ee::media::plain_attachment(&raw)?)
                 };
-                if shared.attachment_kind(&thread,&id)?.1!=encrypted {return None;}
+                if shared.attachment_kind(&thread,&id)? != (kind, encrypted) { return None; }
                 bytes
             };
             super::session(handle as u64)?;
             Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
         })).ok().flatten().unwrap_or(std::ptr::null_mut())
+    }
+
+    /// Only a stored encrypted video can opt into silent looping playback.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_gifNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>,
+    ) -> jboolean {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::session(handle as u64)?;
+            let thread = crate::inbox_jni::identifier(&mut env,&thread).ok()?;
+            let id = crate::inbox_jni::identifier(&mut env,&id).ok()?;
+            if shared.attachment_kind(&thread, &id)? != (messenger_core::sqlite::inbox::MessageKind::Video, true) {
+                return None;
+            }
+            Some(shared.gif_playback(&id))
+        })).ok().flatten().unwrap_or(false) as jboolean
     }
 
     /// The embedded preview of a received encrypted attachment. No network request.

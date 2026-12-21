@@ -100,9 +100,18 @@ final class GifTranscoder {
         return durationMs <= 0 ? 0 : (int) Math.min(durationMs - 1L, frameTimeUs(index) / 1000);
     }
 
+    /** Bound the logical canvas before passing the file to a decoder that may allocate it at full size. */
+    static boolean supportedCanvas(byte[] gif) {
+        if (!isGif(gif)) return false;
+        int width = (gif[6] & 255) | ((gif[7] & 255) << 8);
+        int height = (gif[8] & 255) | ((gif[9] & 255) << 8);
+        return width > 0 && height > 0 && width <= 4096 && height <= 4096 && (long)width * height <= 4_194_304;
+    }
+
     static Result transcode(Context context, byte[] gif) throws IOException {
         if (Build.VERSION.SDK_INT < 26) throw new Failure("GIFs need a newer Android version");
         if (!isGif(gif)) throw new Failure("This is not a GIF");
+        if (!supportedCanvas(gif)) throw new Failure("This GIF has invalid or oversized dimensions");
         long deadline = System.nanoTime() + TIMEOUT_MS * 1_000_000L;
         Movie movie;
         try { movie = Movie.decodeByteArray(gif, 0, gif.length); }
@@ -151,37 +160,37 @@ final class GifTranscoder {
         Surface surface = null;
         MediaMuxer muxer = null;
         boolean started = false;
-        Bitmap frame = null;
+        Bitmap frame = null, first = null;
         try {
             codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             surface = codec.createInputSurface();
             codec.start();
             muxer = new MediaMuxer(out.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-            frame = Bitmap.createBitmap(movie.width(), movie.height(), Bitmap.Config.ARGB_8888);
+            frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
             Canvas source = new Canvas(frame);
-            float scale = (float) width / movie.width();
-            float scaleY = (float) height / movie.height();
+            source.scale((float) width / movie.width(), (float) height / movie.height());
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             int[] track = {-1};
             int[] written = {0};
             long[] posted = new long[frameCount(duration)];
             int[] prior = {-1};
-            Bitmap first = null;
             int total = frameCount(duration);
             for (int i = 0; i < total; i++) {
                 if (System.nanoTime() > deadline) throw new Failure("Converting the GIF took too long");
                 source.drawColor(Color.WHITE); // MP4 has no alpha; transparent GIF pixels become white.
                 movie.setTime(movieTimeMs(i, duration));
                 movie.draw(source, 0, 0);
-                if (i == 0) first = Bitmap.createScaledBitmap(frame, width, height, true);
+                // createScaledBitmap can return the input itself at the same size. We
+                // need a snapshot before the next draw, independent of frame.recycle().
+                if (i == 0) {
+                    first = frame.copy(Bitmap.Config.ARGB_8888, false);
+                    if (first == null) throw new IOException();
+                }
                 long before = System.nanoTime() / 1000;
                 Canvas canvas = Build.VERSION.SDK_INT >= 26 ? surface.lockHardwareCanvas() : surface.lockCanvas(null);
                 try {
-                    canvas.save();
-                    canvas.scale(scale, scaleY);
                     canvas.drawBitmap(frame, 0, 0, null);
-                    canvas.restore();
                 } finally { surface.unlockCanvasAndPost(canvas); }
                 posted[i] = (before + System.nanoTime() / 1000) / 2;
                 started = drain(codec, muxer, info, track, written, posted, prior, started, false, deadline);
@@ -191,9 +200,12 @@ final class GifTranscoder {
             if (!started || written[0] == 0) throw new Failure("Could not convert this GIF");
             muxer.stop();
             started = false;
-            return first;
+            Bitmap snapshot = first;
+            first = null;
+            return snapshot;
         } finally {
             if (frame != null) frame.recycle();
+            if (first != null) first.recycle();
             if (codec != null) {
                 try { codec.stop(); } catch (RuntimeException ignored) { }
                 codec.release();

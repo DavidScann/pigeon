@@ -75,6 +75,17 @@ public final class StickerRecentsTest {
         for (int i = 0; i < 100; i++) many.append(i == 0 ? "" : "\n").append("t\tm").append(i).append('\t').append(i);
         check(StickerRecents.parse(many.toString()).size() == StickerRecents.CAP, "parse re-applies the cap");
 
+        check(StickerTray.gridEdge(84) == 84 && StickerTray.gridEdge(420) == 192, "density cap");
+        check(StickerTray.gridEdge(0) == 1 && StickerTray.gridEdge(Integer.MAX_VALUE) == 192, "valid pixel bounds");
+        check(StickerTray.gridEdge(420) * StickerTray.gridEdge(420) * 4 * StickerRecents.CAP <= StickerTray.CACHE_BYTES,
+                "a full tray of ARGB first frames fits the grid's byte budget");
+        check(!StickerTray.animate(27, 10) && !StickerTray.animate(28, 0) && StickerTray.animate(28, 131072)
+                && !StickerTray.animate(35, 131073), "animation size and API gate");
+        check(!StickerTray.validDimensions(0, 1) && !StickerTray.validDimensions(1, -1)
+                && StickerTray.validDimensions(512, 512) && !StickerTray.validDimensions(32769, 100), "confirmation bounds");
+        check(StickerTray.isWebp("RIFF0000WEBPmore".getBytes(java.nio.charset.StandardCharsets.US_ASCII))
+                && !StickerTray.isWebp(null) && !StickerTray.isWebp(new byte[16]), "encrypted sticker signature");
+
         System.out.println("StickerRecentsTest passed");
     }
 }

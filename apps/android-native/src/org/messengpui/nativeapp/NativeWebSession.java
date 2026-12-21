@@ -26,6 +26,10 @@ final class NativeWebSession {
 
     /** Null message ID requests the conversation picture. Always call off the main thread. */
     static native byte[] mediaNative(long handle, String thread, String messageId);
+    /** Read a recent sticker only if it is still a sticker in the original conversation. */
+    static native byte[] stickerNative(long handle, String thread, String messageId);
+    /** Worker-only descriptor lookup. A video can explicitly request silent GIF playback. */
+    static native boolean gifNative(long handle, String thread, String messageId);
     /**
      * The JPEG preview embedded in a received encrypted attachment, or null. Reads only the saved
      * descriptor and makes no request. Plain threads have none.

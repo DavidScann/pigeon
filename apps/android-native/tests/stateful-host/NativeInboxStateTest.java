@@ -65,6 +65,8 @@ public final class NativeInboxStateTest {
         // A synthetic, absent handle exercises all signatures without opening a session.
         check(NativeWebSession.catalogStickerNative(0,"source","id")==0 &&
                 NativeWebSession.sendStickerNative(0,"thread","source","id",123)==0,"catalog lookups require a real session");
+        check(NativeWebSession.stickerNative(0,"source","id")==null, "absent session cannot access sticker bytes");
+        check(!NativeWebSession.gifNative(0,"source","id"), "absent session never marks a video as a GIF");
         NativeWebSession.setActivityNative(0,false);
         NativeWebSession.viewedNative(0,"other","p1");
         NativeWebSession.composingNative(0,"other",NativeWebSession.SEND_PLAIN,true);

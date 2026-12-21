@@ -154,6 +154,16 @@ def build(production, work, packets=False, updates=False, chat=False):
     print(run("cargo", "run", "--locked", "--offline", "-p", "messenger-android",
               "--example", fixture, "--target-dir", target, "--", db), end="")
     payload["assets/inbox.sqlite"] = db.read_bytes()
+    if chat:
+        from io import BytesIO
+        from PIL import Image
+        # Equal-size conversion used to return a recycled last frame. Also
+        # exercise the downscaled path. These files never go into production.
+        for edge in (128, 640):
+            data = BytesIO()
+            frames = [Image.new("RGB", (edge, edge // 2), color) for color in ("red", "blue")]
+            frames[0].save(data, format="GIF", save_all=True, append_images=frames[1:], duration=500, loop=0)
+            payload[f"assets/test-{edge}.gif"] = data.getvalue()
     manifest = work / "AndroidManifest.xml"
     manifest.write_text(demo_manifest(package, label, launcher), encoding="utf-8")
     unsigned = work / "unsigned.apk"

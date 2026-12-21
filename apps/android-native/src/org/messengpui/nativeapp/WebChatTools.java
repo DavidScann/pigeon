@@ -417,8 +417,8 @@ final class WebChatTools implements NativeInboxView.Features {
             public long handle() { return WebChatTools.this.handle(); }
             public void note(String text) { WebChatTools.this.note(text); }
             public boolean catalogOnly() { return !bar.encrypted(); }
-            public void picked(StickerRecents.Entry entry, byte[] webp) {
-                confirmSticker(thread, bar, generation, entry, eligible.get(entry), webp);
+            public void picked(StickerRecents.Entry entry, StickerTray.Selection selection) {
+                confirmSticker(thread, bar, generation, entry, eligible.get(entry), selection);
             }
         });
         tray = opened;
@@ -427,33 +427,26 @@ final class WebChatTools implements NativeInboxView.Features {
         show(grid);
     }
 
-    private void confirmSticker(String thread, NativeSendBar bar, long opened, StickerRecents.Entry entry, Long catalog, byte[] webp) {
-        if (disposed || !bar.acceptsFile(thread, opened) || (!bar.encrypted() && catalog == null)) { Arrays.fill(webp,(byte)0); return; }
-        BitmapFactory.Options bounds = new BitmapFactory.Options();
-        bounds.inJustDecodeBounds = true;
-        BitmapFactory.decodeByteArray(webp,0,webp.length,bounds);
-        NativeSendFlow.File file = new NativeSendFlow.File("sticker.webp","image/webp",webp,true,
-                Math.max(0,bounds.outWidth),Math.max(0,bounds.outHeight),new byte[0]);
+    private void confirmSticker(String thread, NativeSendBar bar, long opened, StickerRecents.Entry entry,
+            Long catalog, StickerTray.Selection selection) {
+        if (disposed || !bar.acceptsFile(thread, opened) || (!bar.encrypted() && catalog == null)) {
+            selection.clear();
+            return;
+        }
+        NativeSendFlow.File file = new NativeSendFlow.File("sticker.webp","image/webp",selection.data,true,
+                selection.width,selection.height,new byte[0]);
         ImageView image = new ImageView(activity);
         image.setAdjustViewBounds(true);
         image.setMaxHeight(dp(180));
-        try {
-            Drawable preview = Build.VERSION.SDK_INT >= 28 ? Animated.decode(webp) : null;
-            if (preview == null) {
-                Bitmap still = sample(webp,480);
-                if (still != null) preview = new BitmapDrawable(activity.getResources(),still);
-            }
-            image.setImageDrawable(preview);
-            if (preview instanceof Animatable) ((Animatable)preview).start();
-        } catch (Exception ignored) { }
-        if (image.getDrawable() == null) { Arrays.fill(webp,(byte)0); note("That sticker is unavailable"); return; }
+        image.setImageDrawable(selection.preview);
+        if (selection.preview instanceof Animatable) ((Animatable)selection.preview).start();
         AlertDialog choice = new AlertDialog.Builder(activity).setTitle(bar.encrypted() ? "Send this sticker?" : "Send sticker without end-to-end encryption?").setView(image)
                 .setNegativeButton("Cancel",null).setPositiveButton("Send", (d,w) -> {
                     boolean accepted = catalog != null ? bar.sendSticker(thread, opened, entry.thread, entry.id, catalog)
                             : bar.sendFile(thread, opened, file);
                     if (!accepted) note("Sticker was not queued");
                 }).create();
-        choice.setOnDismissListener(d -> { Arrays.fill(webp,(byte)0); if (dialog == choice) dialog = null; });
+        choice.setOnDismissListener(d -> { selection.clear(); if (dialog == choice) dialog = null; });
         show(choice);
     }
 
@@ -598,6 +591,8 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (GifTranscoder.Failure refused) {
             String reason = refused.getMessage();
             activity.runOnUiThread(() -> note(reason == null ? "Could not convert this GIF" : reason));
+        } catch (OutOfMemoryError exhausted) {
+            activity.runOnUiThread(() -> note("Not enough memory to open this file"));
         } catch (Exception failed) {
             activity.runOnUiThread(() -> note("Choose a readable file up to 8 MiB"));
         }
@@ -632,9 +627,11 @@ final class WebChatTools implements NativeInboxView.Features {
                         Bitmap bitmap = sample(data,1600);
                         if (bitmap != null) image = new BitmapDrawable(activity.getResources(),bitmap);
                     }
-                } catch (Exception ignored) { }
+                } catch (Exception | OutOfMemoryError ignored) { }
             }
             Drawable result = image;
+            boolean loop = data != null && result == null && row.kind == NativeInbox.KIND_VIDEO
+                    && NativeWebSession.gifNative(session, row.threadId, row.id);
             activity.runOnUiThread(() -> {
                 if (disposed || !waiting.isShowing() || !activity.hasWindowFocus() && !waiting.getWindow().getDecorView().hasWindowFocus()) { if (data != null) Arrays.fill(data,(byte)0); waiting.dismiss(); return; }
                 waiting.dismiss();
@@ -643,13 +640,13 @@ final class WebChatTools implements NativeInboxView.Features {
                     note("Attachment unavailable, expired or over 8 MiB");
                     return;
                 }
-                present(row,data,result);
+                present(row,data,result,loop);
             });
         });
     }
 
-    private void present(NativeInbox.Message row, byte[] data, Drawable image) {
-        String title = image != null && row.kind == NativeInbox.KIND_VIDEO ? "GIF" : row.kind == NativeInbox.KIND_DOCUMENT ? safeName(row.body) : row.display().split("\\n",2)[0];
+    private void present(NativeInbox.Message row, byte[] data, Drawable image, boolean loop) {
+        String title = loop || image != null && GifTranscoder.isGif(data) ? "GIF" : row.kind == NativeInbox.KIND_DOCUMENT ? safeName(row.body) : row.display().split("\\n",2)[0];
         AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle(title)
                 .setNegativeButton("Close",null).setPositiveButton("Save a copy", (d,w) -> {
                     exporting = data;
@@ -671,7 +668,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 release = () -> ((Animatable)image).stop();
             }
         } else if (row.kind == NativeInbox.KIND_VIDEO || row.kind == NativeInbox.KIND_AUDIO || row.kind == NativeInbox.KIND_VOICE) {
-            ChatPlayer player = new ChatPlayer(activity,data,row.kind == NativeInbox.KIND_VIDEO);
+            ChatPlayer player = new ChatPlayer(activity,data,row.kind == NativeInbox.KIND_VIDEO,loop);
             builder.setView(player);
             release = player::release;
         } else builder.setMessage(android.text.format.Formatter.formatFileSize(activity,data.length));
@@ -690,7 +687,10 @@ final class WebChatTools implements NativeInboxView.Features {
     // Keep references to newer framework classes out of the API 26 path.
     private static final class Animated {
         static Drawable decode(byte[] data) throws IOException {
-            return ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(data)), (decoder,info,source) -> {
+            // The decoder can continue reading an animated source after dismissal.
+            // Only animated formats need a buffer independent of the export bytes.
+            byte[] sourceBytes = GifTranscoder.isGif(data) || StickerTray.isWebp(data) ? data.clone() : data;
+            return ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(sourceBytes)), (decoder,info,source) -> {
                 int width = info.getSize().getWidth(), height = info.getSize().getHeight();
                 if (width>32768 || height>32768) throw new IllegalArgumentException();
                 int edge = Math.max(width,height);

@@ -7,25 +7,67 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import java.util.Locale;
 
 /** Plays verified bytes directly. No file on shared storage, no external player intent. */
 final class ChatPlayer extends LinearLayout {
     private final MediaPlayer player = new MediaPlayer();
     private final Button toggle;
-    private boolean released;
+    private final TextView time;
+    private final SeekBar position;
+    private final boolean loop;
+    private boolean released, prepared, scrubbing, finished;
+    private int duration;
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (!prepared || released) return;
+            try {
+                if (!scrubbing) update(player.getCurrentPosition());
+                if (player.isPlaying()) postDelayed(this, 400);
+            } catch (IllegalStateException failed) { unavailable(); }
+        }
+    };
 
-    ChatPlayer(Context context, byte[] bytes, boolean video) {
+    static String clock(int millis) {
+        int seconds = Math.max(0, millis) / 1000;
+        return String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60);
+    }
+
+    static int clamp(int value, int duration) { return Math.max(0, Math.min(value, duration)); }
+
+    ChatPlayer(Context context, byte[] bytes, boolean video, boolean gif) {
         super(context);
+        loop = video && gif;
         setOrientation(VERTICAL);
         if (video) {
             SurfaceView surface = new SurfaceView(context);
             addView(surface, new LayoutParams(-1, Math.round(220 * context.getResources().getDisplayMetrics().density)));
             surface.getHolder().addCallback(new SurfaceHolder.Callback() {
-                public void surfaceCreated(SurfaceHolder holder) { if (!released) player.setDisplay(holder); }
+                public void surfaceCreated(SurfaceHolder holder) { display(holder); }
                 public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {}
-                public void surfaceDestroyed(SurfaceHolder holder) { if (!released) player.setDisplay(null); }
+                public void surfaceDestroyed(SurfaceHolder holder) { display(null); }
+            });
+            player.setOnVideoSizeChangedListener((p, width, height) -> {
+                if (released || width <= 0 || height <= 0) return;
+                surface.getHolder().setFixedSize(width, height);
+                int screen = getResources().getDisplayMetrics().widthPixels;
+                int limit = Math.round(360 * getResources().getDisplayMetrics().density);
+                int w = Math.max(1, Math.min(screen * 3 / 4, (int)((long)limit * width / height)));
+                int h = Math.max(1, (int)((long)w * height / width));
+                LayoutParams params = new LayoutParams(w, Math.min(limit,h));
+                params.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+                surface.setLayoutParams(params);
             });
         }
+        time = new TextView(context);
+        time.setGravity(android.view.Gravity.CENTER);
+        position = new SeekBar(context);
+        position.setContentDescription("Playback position");
+        position.setEnabled(false);
+        addView(position);
+        addView(time);
         toggle = new Button(context);
         toggle.setText("Loading…");
         toggle.setEnabled(false);
@@ -33,14 +75,46 @@ final class ChatPlayer extends LinearLayout {
         player.setOnErrorListener((p,what,extra) -> { unavailable(); return true; });
         player.setOnPreparedListener(p -> {
             if (released) return;
-            toggle.setText("Play");
-            toggle.setEnabled(true);
+            try {
+                prepared = true;
+                duration = Math.max(0, p.getDuration());
+                position.setMax(duration);
+                position.setEnabled(duration > 0);
+                update(0);
+                toggle.setText("Play");
+                toggle.setEnabled(true);
+                if (loop) {
+                    p.setVolume(0,0);
+                    p.setLooping(true);
+                    play();
+                }
+            } catch (IllegalStateException failed) { unavailable(); }
         });
-        player.setOnCompletionListener(p -> toggle.setText("Play"));
-        toggle.setOnClickListener(v -> {
+        player.setOnCompletionListener(p -> {
             if (released) return;
-            if (player.isPlaying()) { player.pause(); toggle.setText("Play"); }
-            else { player.start(); toggle.setText("Pause"); }
+            removeCallbacks(tick);
+            finished = true;
+            update(duration);
+            toggle.setText("Replay");
+        });
+        position.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onStartTrackingTouch(SeekBar bar) { scrubbing = true; }
+            public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                if (!fromUser || released || !prepared) return;
+                showTime(value);
+                if (!scrubbing) seek(value); // keyboard or accessibility action
+            }
+            public void onStopTrackingTouch(SeekBar bar) { scrubbing = false; seek(bar.getProgress()); }
+        });
+        toggle.setOnClickListener(v -> {
+            if (released || !prepared) return;
+            try {
+                if (player.isPlaying()) {
+                    player.pause();
+                    removeCallbacks(tick);
+                    toggle.setText("Play");
+                } else play();
+            } catch (IllegalStateException failed) { unavailable(); }
         });
         try {
             player.setDataSource(source(bytes));
@@ -48,26 +122,68 @@ final class ChatPlayer extends LinearLayout {
         } catch (Exception unsupported) { unavailable(); }
     }
 
+    private void display(SurfaceHolder holder) {
+        if (released) return;
+        try { player.setDisplay(holder); }
+        catch (IllegalStateException failed) { unavailable(); }
+    }
+
+    private void showTime(int value) {
+        String next = clock(value) + " / " + clock(duration);
+        if (!next.contentEquals(time.getText())) time.setText(next);
+    }
+
+    private void update(int value) {
+        int current = clamp(value, duration);
+        position.setProgress(current);
+        showTime(current);
+    }
+
+    private void seek(int value) {
+        if (!prepared || released || duration <= 0) return;
+        try {
+            player.seekTo(clamp(value, duration), MediaPlayer.SEEK_CLOSEST);
+            if (finished) toggle.setText("Play");
+            finished = false;
+        } catch (IllegalStateException failed) { unavailable(); }
+    }
+
+    private void play() {
+        if (finished) player.seekTo(0);
+        finished = false;
+        player.start();
+        toggle.setText("Pause");
+        removeCallbacks(tick);
+        post(tick);
+    }
+
     static MediaDataSource source(byte[] bytes) {
         return new MediaDataSource() {
-                @Override public long getSize() { return bytes.length; }
-                @Override public int readAt(long pos, byte[] dest, int offset, int count) {
-                    if (pos < 0 || pos >= bytes.length) return -1;
-                    int read = Math.min(count,bytes.length - (int)pos);
-                    System.arraycopy(bytes,(int)pos,dest,offset,read);
-                    return read;
-                }
-                @Override public void close() {}
-            };
+            @Override public long getSize() { return bytes.length; }
+            @Override public int readAt(long pos, byte[] dest, int offset, int count) {
+                if (count == 0) return 0;
+                if (pos < 0 || pos >= bytes.length) return -1;
+                int read = Math.min(count,bytes.length - (int)pos);
+                System.arraycopy(bytes,(int)pos,dest,offset,read);
+                return read;
+            }
+            @Override public void close() {}
+        };
     }
 
     private void unavailable() {
+        if (released) return;
         toggle.setText("Playback unavailable");
         toggle.setEnabled(false);
+        position.setEnabled(false);
         release();
     }
 
     void release() {
-        if (!released) { released = true; player.release(); }
+        if (!released) {
+            released = true;
+            removeCallbacks(tick);
+            player.release();
+        }
     }
 }

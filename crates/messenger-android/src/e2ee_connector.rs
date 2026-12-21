@@ -452,6 +452,11 @@ impl Shared {
         media::thumbnail(&payload).map(|(bytes, _, _)| Zeroizing::new(bytes))
     }
 
+    pub(crate) fn gif_playback(&self, id: &str) -> bool {
+        !stopping(self) && self.descriptor(id).and_then(|file| file.read().ok().flatten())
+            .is_some_and(|data| media::gif_playback(&data))
+    }
+
     fn descriptor(&self, id: &str) -> Option<EncryptedFileStore> {
         lock(&self.e2ee.store).as_ref().map(|s| s.media(id))
     }
