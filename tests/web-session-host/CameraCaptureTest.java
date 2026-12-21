@@ -33,6 +33,25 @@ public final class CameraCaptureTest {
         check(!CaptureProvider.knownPath("photo/../secret"), "embedded traversal is refused");
         check(!CaptureProvider.knownPath("/photo"), "an absolute path is refused");
 
+        String authority = CaptureProvider.AUTHORITY;
+        for (boolean video : new boolean[]{true,false}) {
+            String label = CaptureProvider.pathFor(video);
+            java.net.URI uri = java.net.URI.create("content://" + authority + "/" + label);
+            check(label.equals(CaptureProvider.capturePath(uri.getScheme(),uri.getRawAuthority(),uri.getRawPath(),
+                    uri.getRawQuery(),uri.getRawFragment())), "generated camera URI round-trip");
+        }
+        for (String bad : new String[]{null,"photo","//photo","/photo/","/%70hoto","/photo%2fvideo","/../photo","/else"}) {
+            check(CaptureProvider.capturePath("content",authority,bad,null,null)==null,"unexpected capture path");
+        }
+        check(CaptureProvider.capturePath("https",authority,"/photo",null,null)==null, "wrong scheme");
+        check(CaptureProvider.capturePath("content","other","/photo",null,null)==null, "wrong provider");
+        check(CaptureProvider.capturePath("content",authority,"/photo","x",null)==null, "query rejected");
+        check(CaptureProvider.capturePath("content",authority,"/photo",null,"x")==null, "fragment rejected");
+        for (String bad : new String[]{null,"","war","wrong","ra","wa"}) check(CaptureProvider.fileMode(bad)<0,"invalid file mode");
+        for (String mode : new String[]{"w","wt","rw","rwt"}) {
+            int flags=CaptureProvider.fileMode(mode);
+            check((flags & android.os.ParcelFileDescriptor.MODE_CREATE)!=0,"camera may create its output");
+        }
         System.out.println("CameraCaptureTest passed");
     }
 }

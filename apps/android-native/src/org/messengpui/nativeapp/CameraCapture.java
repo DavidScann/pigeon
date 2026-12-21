@@ -6,7 +6,7 @@ import android.net.Uri;
 import android.provider.MediaStore;
 
 /**
- * Camera capture for the encrypted composer. The capture intent writes into one app-private cache
+ * Camera capture for a supported chat. The capture intent writes into one app-private cache
  * file exposed through {@link CaptureProvider}; nothing is stripped, and the confirm dialog keeps its
  * metadata warning. The pure rules — mime and file names — are static members for host tests.
  *
@@ -27,6 +27,8 @@ final class CameraCapture {
     static Intent captureIntent(boolean video, Uri output) {
         Intent intent = new Intent(action(video));
         intent.putExtra(MediaStore.EXTRA_OUTPUT, output);
+        intent.setClipData(android.content.ClipData.newRawUri("Camera output", output));
+        if (video) intent.putExtra(MediaStore.EXTRA_SIZE_LIMIT, (long) AttachmentInput.LIMIT);
         intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         return intent;
     }

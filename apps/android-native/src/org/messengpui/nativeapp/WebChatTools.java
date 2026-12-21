@@ -25,7 +25,7 @@ import java.util.concurrent.*;
 
 /** Account-scoped UI for one inbox. No storage permission or persistent plaintext media cache. */
 final class WebChatTools implements NativeInboxView.Features {
-    private static final int PICK = 71, EXPORT = 72, CAPTURE = 73, LIMIT = 8 * 1024 * 1024;
+    private static final int PICK = 71, EXPORT = 72, CAPTURE = 73;
     /** The runtime-permission request code for the voice-note microphone. The activity forwards its result here. */
     public static final int VOICE_REQUEST = 74;
     private static final int[] COLORS = {0xff0060df, 0xff7436c9, 0xffb62061, 0xff006c58, 0xffb3410a, 0xff343a48};
@@ -108,9 +108,12 @@ final class WebChatTools implements NativeInboxView.Features {
         closeTray();
         discardVoiceNote();
         media.dispose();
-        files.shutdownNow();
+        // Let queued cleanup blocks run. They discard private files even on a closed screen.
+        files.shutdown();
+        if (exporting != null) Arrays.fill(exporting, (byte)0);
         exporting = null;
         target = null;
+        if (pendingCapture != null) finishCapture(pendingCapture);
         pendingCapture = null;
         pendingVoiceBar = null;
         pendingVoiceThread = null;
@@ -246,7 +249,17 @@ final class WebChatTools implements NativeInboxView.Features {
         asSticker = false;
         pendingCapture = output;
         try { activity.startActivityForResult(CameraCapture.captureIntent(video, output), CAPTURE); }
-        catch (RuntimeException unavailable) { pendingCapture = null; target = null; note("No camera app is available"); }
+        catch (RuntimeException unavailable) { finishCapture(output); pendingCapture = null; target = null; note("No camera app is available"); }
+    }
+
+    private void revokeCapture(Uri output) {
+        try { activity.revokeUriPermission(output, Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+        catch (RuntimeException ignored) {}
+    }
+
+    private void finishCapture(Uri output) {
+        revokeCapture(output);
+        CaptureProvider.discard(activity, output);
     }
 
     // ---- Voice notes ---------------------------------------------------
@@ -312,7 +325,7 @@ final class WebChatTools implements NativeInboxView.Features {
         final long opened = voiceGeneration;
         final long duration = rec.elapsed();
         final File file = rec.file();
-        if (!rec.stop()) { if (file != null) file.delete(); return; }
+        if (!rec.stop()) { note("Nothing was recorded"); return; }
         if (file == null || !file.isFile() || file.length() == 0) {
             if (file != null) file.delete();
             note("Nothing was recorded");
@@ -321,13 +334,7 @@ final class WebChatTools implements NativeInboxView.Features {
         files.execute(() -> {
             byte[] bytes = null;
             try (InputStream in = new FileInputStream(file)) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buf = new byte[32768];
-                for (int n; (n = in.read(buf)) != -1;) {
-                    if (out.size() + n > LIMIT) break;
-                    out.write(buf, 0, n);
-                }
-                if (out.size() > 0 && out.size() <= LIMIT) bytes = out.toByteArray();
+                if (!disposed) bytes = AttachmentInput.read(in, file.length());
             } catch (Exception failed) { bytes = null; }
             finally { file.delete(); }
             final byte[] data = bytes;
@@ -454,6 +461,7 @@ final class WebChatTools implements NativeInboxView.Features {
         if (request == CAPTURE) {
             // The camera writes to the file we named; its result carries no URI, so use the one we set.
             final Uri capture = pendingCapture;
+            if (capture != null) revokeCapture(capture);
             pendingCapture = null;
             final NativeSendBar bar = target;
             target = null;
@@ -477,6 +485,7 @@ final class WebChatTools implements NativeInboxView.Features {
         if (request == EXPORT) {
             byte[] bytes = exporting;
             exporting = null;
+            if (document == null && bytes != null) Arrays.fill(bytes,(byte)0);
             if (bytes != null && document != null) files.execute(() -> {
                 try {
                     try (OutputStream out = activity.getContentResolver().openOutputStream(document,"wt")) {
@@ -485,6 +494,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     }
                     activity.runOnUiThread(() -> note("File saved"));
                 } catch (Exception failed) { activity.runOnUiThread(() -> note("Could not save file")); }
+                finally { Arrays.fill(bytes, (byte)0); }
             });
             return true;
         }
@@ -498,24 +508,25 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private void prepare(Uri uri, NativeSendBar bar, String thread, long opened, boolean encrypted, boolean sticker) {
         try {
+            if (disposed) return;
             String type = activity.getContentResolver().getType(uri);
             String mime = type == null ? "application/octet-stream" : type;
             if (sticker && !"image/webp".equals(mime)) throw new IOException();
             String title = "Attachment";
-            try (Cursor c = activity.getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)) {
-                if (c != null && c.moveToFirst() && !c.isNull(0)) title = safeName(c.getString(0));
-            }
+            long expected = -1;
+            try (Cursor c = activity.getContentResolver().query(uri,
+                    new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},null,null,null)) {
+                if (c != null && c.moveToFirst()) {
+                    int label = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    int size = c.getColumnIndex(OpenableColumns.SIZE);
+                    if (label >= 0 && !c.isNull(label)) title = safeName(c.getString(label));
+                    if (size >= 0 && !c.isNull(size)) expected = c.getLong(size);
+                }
+            } catch (RuntimeException unavailable) { expected = -1; }
             final byte[] raw;
             try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new IOException();
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buf = new byte[32768];
-                for (int n; (n = in.read(buf)) != -1;) {
-                    if (out.size() + n > LIMIT) throw new IOException();
-                    out.write(buf,0,n);
-                }
-                if (out.size() == 0) throw new IOException();
-                raw = out.toByteArray();
+                raw = AttachmentInput.read(in, expected);
             }
             // Only the encrypted route uses the looping MP4 flag. Plain uploads keep GIF bytes.
             // Both conversion and the first frame run here, off the main thread; the original bytes are cleared.
@@ -562,7 +573,7 @@ final class WebChatTools implements NativeInboxView.Features {
             NativeSendFlow.File file = new NativeSendFlow.File(name,mime,data,sticker,gif,
                     Math.max(0,bounds.outWidth),Math.max(0,bounds.outHeight),thumbnail);
             activity.runOnUiThread(() -> {
-                if (disposed || !bar.acceptsFile(thread, opened)) { Arrays.fill(data,(byte)0); return; }
+                if (disposed || !bar.acceptsFile(thread, opened)) { Arrays.fill(data,(byte)0); Arrays.fill(file.thumbnail,(byte)0); return; }
                 AlertDialog.Builder confirm = new AlertDialog.Builder(activity)
                         .setTitle(encrypted ? (sticker ? "Send sticker?" : "Send attachment?")
                                 : (sticker ? "Send WebP image without end-to-end encryption?" : "Send without end-to-end encryption?"))
@@ -623,9 +634,10 @@ final class WebChatTools implements NativeInboxView.Features {
             }
             Drawable result = image;
             activity.runOnUiThread(() -> {
-                if (disposed || !waiting.isShowing() || !activity.hasWindowFocus() && !waiting.getWindow().getDecorView().hasWindowFocus()) { waiting.dismiss(); return; }
+                if (disposed || !waiting.isShowing() || !activity.hasWindowFocus() && !waiting.getWindow().getDecorView().hasWindowFocus()) { if (data != null) Arrays.fill(data,(byte)0); waiting.dismiss(); return; }
                 waiting.dismiss();
                 if (data == null || session != handle()) {
+                    if (data != null) Arrays.fill(data,(byte)0);
                     note("Attachment unavailable, expired or over 8 MiB");
                     return;
                 }
@@ -666,6 +678,7 @@ final class WebChatTools implements NativeInboxView.Features {
         playback = viewer;
         viewer.setOnDismissListener(d -> {
             cleanup.run();
+            if (exporting != data) Arrays.fill(data, (byte)0);
             if (dialog == viewer) dialog = null;
             if (playback == viewer) playback = null;
         });

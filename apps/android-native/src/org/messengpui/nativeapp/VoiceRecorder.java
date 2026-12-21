@@ -6,7 +6,7 @@ import android.os.Build;
 import java.io.File;
 
 /**
- * Push-to-talk voice-note recording for encrypted chats.
+ * Push-to-talk voice-note recording for supported chats.
  *
  * <p>The pure rules — mime by API level, file names, elapsed-time formatting, the five-minute cap and
  * the start/stop state machine — are static members so host tests can run them without a device. The
@@ -82,15 +82,19 @@ final class VoiceRecorder {
      * a failed start leaves no file behind.
      */
     boolean start() {
-        if (!machine.start(System.currentTimeMillis())) return false;
+        if (!machine.start(android.os.SystemClock.elapsedRealtime())) return false;
         boolean opus = opusForSdk(Build.VERSION.SDK_INT);
-        file = new File(context.getCacheDir(), recordingName(opus));
         try {
+            File cache = context.getCacheDir();
+            if (cache == null) throw new java.io.IOException();
+            // An earlier recording may still be waiting on the reader worker.
+            file = File.createTempFile("voice-recording-", opus ? ".ogg" : ".m4a", cache);
             recorder = new MediaRecorder();
             recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
             recorder.setOutputFormat(opus ? MediaRecorder.OutputFormat.OGG : MediaRecorder.OutputFormat.MPEG_4);
             recorder.setAudioEncoder(opus ? MediaRecorder.AudioEncoder.OPUS : MediaRecorder.AudioEncoder.AAC);
-            if (Build.VERSION.SDK_INT >= 29) recorder.setMaxDuration((int) MAX_MILLIS);
+            recorder.setMaxDuration((int) MAX_MILLIS);
+            recorder.setMaxFileSize(AttachmentInput.LIMIT);
             recorder.setOutputFile(file.getAbsolutePath());
             recorder.prepare();
             recorder.start();
@@ -102,13 +106,14 @@ final class VoiceRecorder {
     }
 
     /** Elapsed so far, capped at five minutes. */
-    long elapsed() { return machine.elapsed(System.currentTimeMillis()); }
+    long elapsed() { return machine.elapsed(android.os.SystemClock.elapsedRealtime()); }
 
     /** Stops and keeps the file; the caller reads it and must delete it. False when not recording. */
     boolean stop() {
         if (!machine.stop()) return false;
-        releaseRecorder();
-        return true;
+        if (releaseRecorder()) return true;
+        deleteFile();
+        return false;
     }
 
     /** Stops and deletes the file. Safe to call when idle. */
@@ -118,10 +123,15 @@ final class VoiceRecorder {
         deleteFile();
     }
 
-    private void releaseRecorder() {
-        if (recorder != null) {
-            try { recorder.stop(); } catch (Exception ignored) { }
-            try { recorder.release(); } catch (Exception ignored) { }
+    private boolean releaseRecorder() {
+        if (recorder == null) return false;
+        try {
+            recorder.stop();
+            return true;
+        } catch (RuntimeException failed) {
+            return false;
+        } finally {
+            try { recorder.release(); } catch (RuntimeException ignored) { }
             recorder = null;
         }
     }

@@ -27,14 +27,37 @@ public final class CaptureProvider extends ContentProvider {
     /** True only for the two fixed paths; anything else, including traversal, is refused. */
     static boolean knownPath(String path) { return PHOTO.equals(path) || VIDEO.equals(path); }
 
+    /** Uri.getEncodedPath includes the leading slash. Accept only the exact
+     * encoded path we generate, without decoding aliases or extra segments. */
+    static String capturePath(String scheme, String authority, String encodedPath, String query, String fragment) {
+        if (!"content".equals(scheme) || !AUTHORITY.equals(authority) || query != null || fragment != null
+                || encodedPath == null || !encodedPath.startsWith("/")) return null;
+        String path = encodedPath.substring(1);
+        return knownPath(path) ? path : null;
+    }
+
+    /** Restrict the provider to the Android read and camera output modes. */
+    static int fileMode(String mode) {
+        if ("r".equals(mode)) return ParcelFileDescriptor.MODE_READ_ONLY;
+        int create = ParcelFileDescriptor.MODE_CREATE;
+        if ("w".equals(mode) || "wt".equals(mode))
+            return create | ParcelFileDescriptor.MODE_WRITE_ONLY | ParcelFileDescriptor.MODE_TRUNCATE;
+        if ("rw".equals(mode)) return create | ParcelFileDescriptor.MODE_READ_WRITE;
+        if ("rwt".equals(mode)) return create | ParcelFileDescriptor.MODE_READ_WRITE | ParcelFileDescriptor.MODE_TRUNCATE;
+        return -1;
+    }
+
     /** The content URI the camera app writes to. */
     static Uri uri(boolean video) { return Uri.parse("content://" + AUTHORITY + "/" + pathFor(video)); }
 
     /** The one cache file behind {@code uri}, or null for any other path. */
     static File file(Context context, Uri uri) {
-        String path = uri == null ? null : uri.getPath();
-        if (!knownPath(path)) return null;
-        return new File(context.getCacheDir(), CameraCapture.fileName(VIDEO.equals(path)));
+        if (context == null || uri == null) return null;
+        String path = capturePath(uri.getScheme(), uri.getEncodedAuthority(), uri.getEncodedPath(),
+                uri.getEncodedQuery(), uri.getEncodedFragment());
+        if (path == null) return null;
+        File root = context.getCacheDir();
+        return root == null ? null : new File(root, CameraCapture.fileName(VIDEO.equals(path)));
     }
 
     /** Deletes the capture file behind {@code uri}. Best effort; never throws. */
@@ -56,15 +79,8 @@ public final class CaptureProvider extends ContentProvider {
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         File file = file(getContext(), uri);
         if (file == null) throw new FileNotFoundException("Unknown capture path");
-        boolean read = mode != null && mode.contains("r");
-        boolean write = mode != null && mode.contains("w");
-        int flags;
-        if (read && write) flags = ParcelFileDescriptor.MODE_READ_WRITE;
-        else if (write) {
-            flags = ParcelFileDescriptor.MODE_WRITE_ONLY | ParcelFileDescriptor.MODE_CREATE;
-            if (mode.contains("t")) flags |= ParcelFileDescriptor.MODE_TRUNCATE;
-            if (mode.contains("a")) flags |= ParcelFileDescriptor.MODE_APPEND;
-        } else flags = ParcelFileDescriptor.MODE_READ_ONLY;
+        int flags = fileMode(mode);
+        if (flags < 0) throw new FileNotFoundException("Unsupported capture mode");
         return ParcelFileDescriptor.open(file, flags);
     }
 

@@ -241,6 +241,7 @@ fn network() -> Option<Client> {
     Client::builder()
         .https_only(true)
         .redirect(Policy::none())
+        .retry(reqwest::retry::never())
         .no_gzip()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(20))
