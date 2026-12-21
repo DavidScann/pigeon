@@ -189,13 +189,13 @@ final class WebChatTools implements NativeInboxView.Features {
                 .setNegativeButton("Cancel", null).create());
     }
 
-    @Override public void emoji(EditText input) {
-        pickEmoji(emoji -> {
-            int a = input.getSelectionStart(), b = input.getSelectionEnd();
-            if (a < 0 || b < 0) a = b = input.length();
-            input.getText().replace(Math.min(a,b),Math.max(a,b),emoji);
-            input.setSelection(Math.min(a,b) + emoji.length());
-        });
+    @Override public void styleHeader(TextView back, TextView find, TextView call, TextView video, TextView menu) {
+        int size = dp(48);
+        ChatHeaderIcon.apply(back, ChatHeaderIcon.Icon.BACK, size);
+        ChatHeaderIcon.apply(find, ChatHeaderIcon.Icon.FIND, size);
+        ChatHeaderIcon.apply(call, ChatHeaderIcon.Icon.PHONE, size);
+        ChatHeaderIcon.apply(video, ChatHeaderIcon.Icon.VIDEO, size);
+        ChatHeaderIcon.apply(menu, ChatHeaderIcon.Icon.MORE, size);
     }
 
     @Override public void pickEmoji(java.util.function.Consumer<String> done) {

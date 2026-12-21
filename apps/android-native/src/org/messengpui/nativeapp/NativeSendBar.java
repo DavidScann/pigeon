@@ -137,7 +137,19 @@ final class NativeSendBar {
             attach.setOnClickListener(v -> { if (acceptsFile(thread, generation())) features.pick(thread, this); });
             bar.addView(attach, new LinearLayout.LayoutParams(dp(44), dp(48)));
             emojis = tool("☺", "Insert emoji");
-            emojis.setOnClickListener(v -> { if (ready()) features.emoji(input); });
+            emojis.setOnClickListener(v -> {
+                if (!ready()) return;
+                long opened = generation();
+                String editing = editTarget;
+                features.pickEmoji(emoji -> {
+                    if (!ready() || opened != generation() || !java.util.Objects.equals(editing, editTarget)
+                            || emoji == null || EmojiText.count(emoji) != 1) return;
+                    int a = input.getSelectionStart(), b = input.getSelectionEnd();
+                    if (a < 0 || b < 0) a = b = input.getText().length();
+                    input.getText().replace(Math.min(a,b), Math.max(a,b), emoji);
+                    input.setSelection(Math.min(a,b) + emoji.length());
+                });
+            });
             bar.addView(emojis, new LinearLayout.LayoutParams(dp(44), dp(48)));
         }
         bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
@@ -170,7 +182,9 @@ final class NativeSendBar {
     }
 
     private TextView tool(String symbol, String description) {
-        TextView button = new TextView(context);
+        TextView button = new TextView(context) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+        };
         button.setText(symbol);
         button.setTextSize(26);
         button.setGravity(Gravity.CENTER);
@@ -293,6 +307,13 @@ final class NativeSendBar {
             InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (keyboard != null) keyboard.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
         }
+    }
+
+    void hideKeyboard() {
+        if (!input.hasFocus()) return;
+        InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (keyboard != null) keyboard.hideSoftInputFromWindow(input.getWindowToken(), 0);
+        input.clearFocus();
     }
 
     /** An edit temporarily takes over the box. The draft and its quote remain in this conversation. */

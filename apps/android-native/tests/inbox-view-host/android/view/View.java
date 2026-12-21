@@ -4,6 +4,15 @@ import android.content.Context;
 import android.graphics.drawable.Drawable;
 
 public class View {
+    public static final int LAYOUT_DIRECTION_RTL = 1;
+    private float translationX;
+    private int direction;
+    public void setLayoutDirection(int direction) { this.direction = direction; }
+    public int getLayoutDirection() { return direction; }
+    public void setTranslationX(float x) { translationX = x; }
+    public float getTranslationX() { return translationX; }
+    public int getLeft() { return 0; }
+    public int getRight() { return 240; }
     public static final int VISIBLE = 0;
     public static final int INVISIBLE = 4;
     public static final int GONE = 8;

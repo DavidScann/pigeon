@@ -73,10 +73,14 @@ public class EditText extends TextView {
     }
 
     @Override public Editable getText() {
-        // Use the SDK interface, but model only the read-only text used by the inbox.
+        // Model text reads and replacement of an emoji selection.
         String text = super.getText().toString();
         return (Editable) Proxy.newProxyInstance(Editable.class.getClassLoader(),
                 new Class<?>[] { Editable.class }, (proxy, method, args) -> {
+                    if ("replace".equals(method.getName()) && args.length == 3) {
+                        setText(text.substring(0,(int)args[0]) + args[2] + text.substring((int)args[1]));
+                        return proxy;
+                    }
                     if (method.getDeclaringClass() == CharSequence.class
                             || method.getDeclaringClass() == Object.class) {
                         return method.invoke(text, args);

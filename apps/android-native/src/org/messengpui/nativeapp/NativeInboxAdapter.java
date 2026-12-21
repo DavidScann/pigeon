@@ -29,6 +29,7 @@ import java.util.function.BooleanSupplier;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.ToLongFunction;
 
 import static org.messengpui.nativeapp.NativeInboxController.Screen;
 import org.messengpui.nativeapp.NativeInboxCompose.Pending;
@@ -54,6 +55,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     private Predicate<NativeInbox.Message> fromOwner;
     private ChatDrafts drafts;
     private BooleanSupplier showDraft;
+    private ToLongFunction<NativeInbox.Message> replyGeneration;
+    private Consumer<NativeInbox.Message> reply;
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT);
     private static final DateTimeFormatter WEEKDAY = DateTimeFormatter.ofPattern("EEE");
     private static final DateTimeFormatter MONTH_DAY = DateTimeFormatter.ofPattern("MMM d");
@@ -96,6 +99,11 @@ final class NativeInboxAdapter extends BaseAdapter {
 
     /** Thread rows are web-session metadata: saved name, encryption state and last activity. */
     void showWebThreads(Predicate<NativeInbox.Message> owns) { fromOwner = owns; }
+
+    void swipeReplies(ToLongFunction<NativeInbox.Message> generation, Consumer<NativeInbox.Message> reply) {
+        this.replyGeneration = generation;
+        this.reply = reply;
+    }
 
     void showDrafts(ChatDrafts drafts, BooleanSupplier allowed) {
         this.drafts = drafts;
@@ -217,7 +225,88 @@ final class NativeInboxAdapter extends BaseAdapter {
     }
 
     private final class HistoryRow {
-        final LinearLayout container = new LinearLayout(context);
+        final ReplyRow container = new ReplyRow();
+        /** Let Android handle vertical scrolling, click, text selection and long
+         * press until a short, distinctly horizontal drag claims this bubble. */
+        private final class ReplyRow extends LinearLayout {
+            private NativeInbox.Message bound, target;
+            private long page, opened;
+            private float startX, startY, direction;
+            private boolean dragging;
+
+            ReplyRow() { super(NativeInboxAdapter.this.context); }
+
+            private boolean inside(View child, float x, float y) {
+                return child.getVisibility() == View.VISIBLE && x >= child.getLeft() && x < child.getRight()
+                        && y >= child.getTop() && y < child.getBottom();
+            }
+
+            void bindTo(NativeInbox.Message message) {
+                if (bound != message || page != generation) reset();
+                bound = message;
+                page = generation;
+            }
+
+            private void reset() {
+                if (dragging) {
+                    body.setTranslationX(0);
+                    preview.setTranslationX(0);
+                }
+                dragging = false;
+                target = null;
+            }
+
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    reset();
+                    startX = event.getX();
+                    startY = event.getY();
+                    if (replyGeneration != null && page == generation && bound != null && !body.hasSelection()
+                            && (inside(body,startX,startY) || inside(preview,startX,startY))) {
+                        opened = replyGeneration.applyAsLong(bound);
+                        if (opened >= 0) {
+                            target = bound;
+                            direction = mine(bound) ? -1 : 1;
+                            if (getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) direction = -direction;
+                        }
+                    }
+                    return super.dispatchTouchEvent(event);
+                }
+                if (target == null) return super.dispatchTouchEvent(event);
+                boolean consumed = dragging;
+                if (page != generation || action == MotionEvent.ACTION_CANCEL || event.getPointerCount() != 1
+                        || body.hasSelection() || !dragging && event.getEventTime() - event.getDownTime() > 320) {
+                    reset();
+                    return consumed || super.dispatchTouchEvent(event);
+                }
+                float distance = (event.getX()-startX)*direction;
+                float vertical = Math.abs(event.getY()-startY);
+                if (!dragging && action == MotionEvent.ACTION_MOVE) {
+                    if (distance < -dp(8) || vertical > dp(8) && distance < 2*vertical) {
+                        reset();
+                    } else if (distance >= dp(12) && distance >= 2*vertical) {
+                        MotionEvent cancel = MotionEvent.obtain(event);
+                        cancel.setAction(MotionEvent.ACTION_CANCEL);
+                        try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
+                        dragging = true;
+                    }
+                }
+                if (action == MotionEvent.ACTION_UP) {
+                    NativeInbox.Message message = target;
+                    boolean trigger = dragging && distance >= dp(56) && distance >= 2*vertical
+                            && replyGeneration.applyAsLong(message) == opened;
+                    reset();
+                    if (trigger) reply.accept(message);
+                    return consumed || super.dispatchTouchEvent(event);
+                }
+                if (!dragging) return super.dispatchTouchEvent(event);
+                float offset = direction * Math.max(0, Math.min(dp(72), distance));
+                body.setTranslationX(offset);
+                preview.setTranslationX(offset);
+                return true;
+            }
+        }
         final TextView date = new TextView(context);
         final TextView identity = new TextView(context);
         final TextView body = new TextView(context) {
@@ -286,6 +375,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         }
 
         void bind(NativeInbox.Message message, NativeInbox.Message previous, boolean selected) {
+            container.bindTo(message);
             long gap = previous == null ? Long.MAX_VALUE : message.timestampMs - previous.timestampMs;
             boolean stamp = gap >= TIME_GAP_MS;
             boolean start = selected || gap >= GROUP_GAP_MS || previous == null

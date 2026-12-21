@@ -35,6 +35,7 @@ final class NativeInboxView {
         /** Puts the conversation picture next to {@code title}; a null thread removes it. */
         default void headerAvatar(TextView title, String thread) {}
         default void invalidateAvatars() {}
+        default void styleHeader(TextView back, TextView find, TextView call, TextView video, TextView menu) {}
         /**
          * Fills {@code view} with an inline preview of the attachment and returns true, or returns false
          * and leaves it hidden when the row has none. {@code maxWidthPx} is the widest box wanted.
@@ -51,7 +52,6 @@ final class NativeInboxView {
         /** Report just the visible head. The session checks the account, route and sharing switches. */
         default void viewed(String thread, String messageId) {}
         default boolean typing(String thread) { return false; }
-        void emoji(EditText input);
         /** Opens the emoji picker and hands back the one chosen. Nothing happens if the screen goes away first. */
         default void pickEmoji(java.util.function.Consumer<String> done) { }
         int accent(String thread);
@@ -83,7 +83,7 @@ final class NativeInboxView {
     private String baseBanner = "", sendThread, readOnlyLabel = NativeWebInbox.READ_ONLY_NOTICE;
     private TextView chatMenu, chatCall, chatVideo;
     private NativeInbox.Message choosing;
-    private long optionGeneration;
+    private long optionGeneration, optionRoute;
     private String attemptedHead;
     private String lastActionNotice = "";
     private Composer composer;
@@ -238,6 +238,9 @@ final class NativeInboxView {
         NativeSendFlow.Sender sender = controller.sender();
         if (features != null && sender != null) adapter.showDrafts(features.drafts(), sender::allowed);
         sendBar = sender == null ? null : new NativeSendBar(context, root, density, sender, this::showBanner, features);
+        if (readOnly && sendBar != null) adapter.swipeReplies(this::replyGeneration, message -> {
+            if (replyGeneration(message) >= 0) sendBar.startReply(message);
+        });
         options = new LinearLayout(context);
         options.setOrientation(LinearLayout.VERTICAL);
         options.setVisibility(View.GONE);
@@ -247,6 +250,7 @@ final class NativeInboxView {
     }
 
     private void hideKeyboard() {
+        if (sendBar != null) sendBar.hideKeyboard();
         EditText field = composer == null ? search : composer.input;
         if (!field.hasFocus()) return;
         InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -328,7 +332,6 @@ final class NativeInboxView {
                 chatMenu.setVisibility(history ? View.VISIBLE : View.GONE);
                 chatCall.setVisibility(history ? View.VISIBLE : View.GONE);
                 chatVideo.setVisibility(history ? View.VISIBLE : View.GONE);
-                applyTheme(history ? state.selectedThreadId : null);
             }
             heading.setTextSize(history || scoped ? 18 : 21);
             NativeInbox.Message thread = readOnly && history ? threadRow(state) : null;
@@ -345,7 +348,8 @@ final class NativeInboxView {
                     : history || searching ? "‹ Inbox" : readOnly ? "‹ Status" : "‹ Chats");
             back.setContentDescription(scoped || state.viewingReply ? "Back to conversation"
                     : state.returnToSearch ? "Back to message results"
-                    : history || searching ? "Back to inbox threads" : "Back to local chats");
+                    : history || searching ? "Back to inbox threads" : readOnly ? "Back to connection status" : "Back to local chats");
+            if (features != null) applyTheme(history ? state.selectedThreadId : null);
             search.setHint(scoped ? "Find in conversation" : searching ? "Search all messages" : readOnly ? "Search chats" : "Filter loaded threads");
             search.setContentDescription(scoped ? "Find received messages in this conversation"
                     : searching ? "Search all local message text"
@@ -467,6 +471,17 @@ final class NativeInboxView {
                 && displayed.screen == Screen.HISTORY && sendBar.canReact(message.threadId);
     }
 
+    private long reactionGeneration(NativeInbox.Message message) {
+        if (!current() || choosing != null || displayed.loading || displayed.selectedMessageId != null
+                || displayed.searchThreadId != null || !canReactTo(message)
+                || !displayed.history.rows.contains(message)) return -1;
+        return sendBar.generation();
+    }
+
+    private long replyGeneration(NativeInbox.Message message) {
+        return sendBar != null && !sendBar.editing() ? reactionGeneration(message) : -1;
+    }
+
     private void showOptions(NativeInbox.Message message) {
         if (readOnly && !canReactTo(message)) return;
         if (!current() || displayed.loading || displayed.savingActivity || displayed.screen == Screen.SEARCH
@@ -475,6 +490,7 @@ final class NativeInboxView {
         hideKeyboard();
         if (composer != null) composer.cancelRemoval();
         choosing = message;
+        optionRoute = sendBar == null ? -1 : sendBar.generation();
         long generation = ++optionGeneration;
         boolean history = displayed.screen == Screen.HISTORY;
         LinearLayout top = new LinearLayout(context);
@@ -605,8 +621,10 @@ final class NativeInboxView {
         TextView more = action("+", () -> {
             if (generation != optionGeneration || choosing != message || !current()) return;
             dismissOptions();
+            long opened = reactionGeneration(message);
+            if (opened < 0) return;
             if (features != null) features.pickEmoji(emoji -> {
-                if (!current() || sendBar == null) return;
+                if (reactionGeneration(message) != opened) return;
                 sendBar.react(message.threadId, message.id, emoji);
             });
         });
@@ -1208,6 +1226,7 @@ final class NativeInboxView {
         chatMenu.setTextColor(text);
         chatCall.setTextColor(text);
         chatVideo.setTextColor(text);
+        features.styleHeader(back, find, chatCall, chatVideo, chatMenu);
     }
 
     /** Refresh presentation on the existing pane. Keep its editor and scroll anchor. */
@@ -1238,7 +1257,11 @@ final class NativeInboxView {
     /** Looks for the outcome of a send in flight. The screen calls it when the session status moves. */
     void refreshSend() {
         if (disposed) return;
-        if (sendBar != null) sendBar.refresh();
+        if (sendBar != null) {
+            sendBar.refresh();
+            if (choosing != null && (optionRoute != sendBar.generation() || !canReactTo(choosing)))
+                dismissOptions();
+        }
         if (sendThread != null) showBanner();
     }
 

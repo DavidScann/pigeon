@@ -72,6 +72,32 @@ public final class EmojiTextTest {
                 check(seen.add(e), "no repeats");
             }
         }
+        for (String[] pair : new String[][]{
+                {"THUMBS up","👍"}, {"red heart","❤️"}, {"party", "🎉"}, {"coder", "👩‍💻"},
+                {"united states", "🇺🇸"}, {"uk", "🇬🇧"}, {"vietnam","🇻🇳"}, {"😀","😀"}, {"thank you", "🙏"},
+                {"bike", "🚲"}, {"laugh", "😂"}, {"smile", "😊"}}) {
+            String[] found = EmojiSearch.matches(pair[0]);
+            check(java.util.Arrays.asList(found).contains(pair[1]), "offline search " + pair[0]);
+            check(new HashSet<>(java.util.Arrays.asList(found)).size()==found.length, "no duplicated results");
+        }
+        check(java.util.Arrays.equals(EmojiSearch.matches("👍🏿"),new String[]{"👍🏿"}), "pasted tone remains intact");
+        for (String no : new String[]{null, " ", " --- ", "no such emoji xxyy", new String(new char[65])})
+            check(EmojiSearch.matches(no).length==0,"empty or unmatched search");
+        check(EmojiSearch.variants("👩🏽‍💻")[5].equals("👩🏿‍💻") && EmojiSearch.variants("👩🏽‍💻")[0].equals("👩‍💻"),
+                "replace a tone on a joined sequence");
+        check(EmojiSearch.variants("✌️")[2].equals("✌🏼") && EmojiSearch.variants("✌🏼")[0].equals("✌️"),
+                "restore emoji presentation selector for the default");
+        for (String no : new String[]{null, "", "👨‍👩‍👧", "🧑‍🤝‍🧑", "👋👋", "💻","🇺🇸","🙂","abc"})
+            check(!EmojiSearch.hasVariants(no) && EmojiSearch.variants(no)==null,"no unsupported tone");
+        for (String value : seen) {
+            String[] variants = EmojiSearch.variants(value);
+            if (variants==null) continue;
+            check(variants.length==6 && new HashSet<>(java.util.Arrays.asList(variants)).size()==6, "six distinct variants");
+            for (String variant : variants) {
+                check(EmojiText.count(variant)==1 && EmojiText.pushRecent("",variant).equals(variant), "one complete recent tone");
+                check(java.util.Arrays.equals(EmojiSearch.variants(variant),variants), "idempotent tone selection");
+            }
+        }
         System.out.println("EmojiTextTest ok (" + checks + " checks)");
     }
 }

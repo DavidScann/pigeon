@@ -3,6 +3,7 @@ package org.messengpui.nativeapp;
 import android.content.Context;
 import android.text.TextUtils;
 import android.view.View;
+import android.view.MotionEvent;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.ImageView;
@@ -2070,6 +2071,99 @@ public final class NativeInboxViewTest {
         }
     }
 
+    private static boolean touch(View row, int action, int dx, int dy, int elapsed) {
+        return row.dispatchTouchEvent(new MotionEvent(action, 100+dx, 40+dy, elapsed, 1));
+    }
+
+    private static void dragReply(View row, int dx, int dy, int elapsed) {
+        touch(row, MotionEvent.ACTION_DOWN, 0, 0, 0);
+        touch(row, MotionEvent.ACTION_MOVE, dx, dy, elapsed);
+        touch(row, MotionEvent.ACTION_UP, dx, dy, elapsed+10);
+    }
+
+    private static void signedInSwipesAndPicker() {
+        for (Kind route : new Kind[]{Kind.ENCRYPTED, Kind.PLAIN}) {
+            ScriptedSender session = new ScriptedSender();
+            senderForNext = session;
+            ArrayDeque<Consumer<String>> emoji = new ArrayDeque<>();
+            featuresForNext = new NativeInboxView.Features() {
+                public void avatar(TextView view, String thread) {}
+                public void openMedia(NativeInbox.Message message) {}
+                public void pick(String thread, NativeSendBar bar) {}
+                public void pickEmoji(Consumer<String> accept) { emoji.add(accept); }
+                public int accent(String thread) { return Palette.LIGHT.outgoing; }
+                public void options(String thread, Runnable refresh) {}
+                public void dispose() {}
+            };
+            try (Inbox h = new Inbox()) {
+                h.complete(null,null,page(null,SECOND,FIRST));
+                h.row(0,null).performClick();
+                h.drain();
+                NativeInbox.Message own = new NativeInbox.Message("mine",SECOND.threadId,"local-owner","own text",20);
+                h.complete(SECOND.threadId,null,page(null,own,OLDER));
+                session.checks.remove(0).accept(route);
+                LinearLayout bar=(LinearLayout)h.rootView.getChildAt(8);
+                LinearLayout panel=(LinearLayout)((LinearLayout)bar.getChildAt(0)).getChildAt(1);
+                TextView quote=(TextView)panel.getChildAt(0);
+                LinearLayout entry=(LinearLayout)bar.getChildAt(1);
+                EditText input=(EditText)entry.getChildAt(2);
+                input.setText("abcde");
+                input.setSelection(1,4);
+                LinearLayout row=h.row(0,null);
+                TextView body=(TextView)row.getChildAt(3);
+                dragReply(row,25,0,80);
+                dragReply(row,-80,0,80);
+                dragReply(row,80,55,80);
+                dragReply(row,85,1,500);
+                body.setHasSelectionForTest(true);
+                dragReply(row,85,1,100);
+                body.setHasSelectionForTest(false);
+                check(panel.getVisibility()==View.GONE && body.getTranslationX()==0,"no reply on scroll, selection, hold or short drag");
+                touch(row,MotionEvent.ACTION_DOWN,0,0,0);
+                check(touch(row,MotionEvent.ACTION_MOVE,90,0,100) && body.getTranslationX()==72,"drag is visibly bounded");
+                row.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE,190,40,120,2));
+                touch(row,MotionEvent.ACTION_UP,90,0,142);
+                check(body.getTranslationX()==0 && panel.getVisibility()==View.GONE,"multi-touch cancels");
+                touch(row, MotionEvent.ACTION_DOWN,0,0,0);
+                touch(row, MotionEvent.ACTION_MOVE,70,0,90);
+                h.row(1,row);
+                touch(row, MotionEvent.ACTION_UP,70,0,100);
+                check(panel.getVisibility()==View.GONE && body.getTranslationX()==0,"recycled gesture cannot choose another message");
+                dragReply(row,-80,0,80);
+                check(panel.getVisibility()==View.VISIBLE && quote.getText().toString().contains("own text"),"drag own bubble inward to reply");
+                h.view.back();
+                row=h.row(0,row);
+                row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+                dragReply(row,-80,0,80);
+                check(panel.getVisibility()==View.VISIBLE && quote.getText().toString().contains("earlier"),"RTL reverses the inward gesture");
+                h.view.back();
+                row.setLayoutDirection(0);
+                dragReply(row,80,0,80);
+                check(panel.getVisibility()==View.VISIBLE && quote.getText().toString().contains("earlier")
+                        && "abcde".contentEquals(input.getText()) && session.sent.isEmpty(),"incoming swipe keeps text, sends nothing");
+                input.setSelection(1,4);
+                entry.getChildAt(1).performClick();
+                emoji.remove().accept("🚲");
+                check("a🚲e".contentEquals(input.getText()) && input.getSelectionStart()==3,"emoji replaces selection once");
+                h.view.back();
+                entry.getChildAt(1).performClick();
+                body.performClick();
+                LinearLayout options=(LinearLayout)h.rootView.getChildAt(9);
+                ((LinearLayout)options.getChildAt(2)).getChildAt(6).performClick();
+                touch(row,MotionEvent.ACTION_DOWN,0,0,0);
+                touch(row,MotionEvent.ACTION_MOVE,80,0,80);
+                session.revision++;
+                h.view.refreshSend();
+                session.checks.remove(0).accept(route);
+                touch(row,MotionEvent.ACTION_UP,80,0,90);
+                emoji.remove().accept("🌎");
+                emoji.remove().accept("👍");
+                check("a🚲e".contentEquals(input.getText()) && session.sent.isEmpty() && panel.getVisibility()==View.GONE,
+                        "stale reply swipe, emoji and reaction cannot act after rechecking");
+            } finally { senderForNext=null; featuresForNext=null; }
+        }
+    }
+
     private static void signedInReadActivity() {
         ScriptedSender sender = new ScriptedSender();
         senderForNext = sender;
@@ -2079,7 +2173,6 @@ public final class NativeInboxViewTest {
             public void avatar(TextView view, String thread) {}
             public void openMedia(NativeInbox.Message row) {}
             public void pick(String thread, NativeSendBar bar) {}
-            public void emoji(EditText input) {}
             public int accent(String thread) { return Palette.LIGHT.outgoing; }
             public void options(String thread, Runnable refresh) {}
             public void dispose() {}
@@ -2680,7 +2773,6 @@ public final class NativeInboxViewTest {
             public void avatar(TextView view, String thread) { }
             public void openMedia(NativeInbox.Message row) { }
             public void pick(String thread, NativeSendBar bar) { }
-            public void emoji(EditText input) { }
             public int accent(String thread) { return accent; }
             public void options(String thread, Runnable refresh) { }
             public void dispose() { }
@@ -2699,7 +2791,6 @@ public final class NativeInboxViewTest {
             public void invalidateAvatars() { state[1]++; }
             public void openMedia(NativeInbox.Message row) {}
             public void pick(String thread, NativeSendBar bar) {}
-            public void emoji(EditText input) {}
             public int accent(String thread) { return state[0]; }
             public void options(String thread, Runnable refresh) {}
             public void dispose() {}
@@ -2772,7 +2863,6 @@ public final class NativeInboxViewTest {
             @Override public void avatar(TextView view, String thread) { }
             @Override public void openMedia(NativeInbox.Message row) { opened.add(row.id); }
             @Override public void pick(String thread, NativeSendBar bar) { }
-            @Override public void emoji(EditText input) { }
             @Override public int accent(String thread) { return 0; }
             @Override public void options(String thread, Runnable refresh) { }
             @Override public void dispose() { }
@@ -2836,6 +2926,7 @@ public final class NativeInboxViewTest {
         quotedSend();
         savedReplyNavigation();
         signedInReadActivity();
+        signedInSwipesAndPicker();
         editUnsendOwnMessage();
         confirmPlainUnsend();
         findWithDraft(false);
