@@ -38,6 +38,14 @@ public final class ChatMediaTest {
         check(ChatMedia.loadsFull(NativeInbox.KIND_IMAGE) && ChatMedia.loadsFull(NativeInbox.KIND_STICKER)
                 && !ChatMedia.loadsFull(NativeInbox.KIND_VIDEO), "a video is never fetched on its own");
 
+        check(!ChatMedia.canPreview(NativeInbox.KIND_IMAGE, false, 0, null, now), "no empty preview when offline");
+        check(ChatMedia.canPreview(NativeInbox.KIND_IMAGE, true, 0, null, now), "cached preview works offline");
+        check(!ChatMedia.canPreview(NativeInbox.KIND_STICKER, false, 5, now - 10, now), "recent failure uses a tappable text fallback");
+        check(ChatMedia.canPreview(NativeInbox.KIND_IMAGE, true, 5, now, now), "a failed full image keeps the cached thumbnail");
+        ChatMedia.RecentFailures misses = new ChatMedia.RecentFailures();
+        for (int i=0; i<700; i++) misses.put("m"+i, now);
+        check(misses.size()==ChatMedia.RecentFailures.LIMIT && !misses.containsKey("m0") && misses.containsKey("m699"), "history cannot grow the miss cache");
+
         // Aspect boxes.
         int[] wide = {4, 3};
         check(same(ChatMedia.box(400, 300, 260, 320, 56, wide), 260, 195), "landscape fits the width");

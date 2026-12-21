@@ -13,6 +13,8 @@ Add --packets for the separate Packet test package. It starts empty. Use Apply
 partial packet, Retry full packet and Replay packet in order. Open Chats → Open
 local inbox → 7 → Open at any time to inspect the result. Search for lighthouse
 or picnic. Each launcher preserves its own inbox across restarts and updates.
+Use --chat for the signed-in layout with a synthetic database, a sender that
+always refuses and no permissions. It accepts a single-ABI production build.
 Use --updates for a separate Update test. Apply the same packet while reading
 the production inbox. The controls are compiled into the test launcher only.
 """
@@ -36,10 +38,11 @@ ABIS = ("arm64-v8a", "x86_64")
 
 
 def demo_manifest(package, label, launcher):
+    theme = "SessionTheme" if launcher == "ChatFixtureActivity" else "AppTheme"
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{package}">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
-    <application android:label="{label}" android:theme="@style/AppTheme"
+    <application android:label="{label}" android:theme="@style/{theme}"
         android:allowBackup="false" android:debuggable="false" android:supportsRtl="true">
         <activity android:name="{JAVA}.MainActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize|stateAlwaysHidden"/>
@@ -67,11 +70,11 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def check_offsets(apk, archive):
+def check_offsets(apk, archive, abis=ABIS):
     # ZIP data starts after the *local* filename and extra fields. Signing can
     # change these offsets, so inspect the final file as well as using zipalign.
     with apk.open("rb") as stream:
-        for abi in ABIS:
+        for abi in abis:
             entry = archive.getinfo(f"lib/{abi}/libmessenger_android.so")
             stream.seek(entry.header_offset)
             magic, name, extra = struct.unpack("<4s22xHH", stream.read(30))
@@ -81,8 +84,11 @@ def check_offsets(apk, archive):
             print(f"{abi} signed library offset {offset}")
 
 
-def build(production, work, packets=False, updates=False):
-    if updates:
+def build(production, work, packets=False, updates=False, chat=False):
+    if chat:
+        package, label = "org.messengpui.chatfixture", "Offline chat test"
+        launcher, fixture = "ChatFixtureActivity", "inbox_state_fixture"
+    elif updates:
         package, label = "org.messengpui.updatedemo", "Update test"
         launcher, fixture = "UpdateDemoActivity", "inbox_packet_fixture"
     elif packets:
@@ -111,6 +117,8 @@ def build(production, work, packets=False, updates=False):
         return files
 
     metadata = json.loads(source("manifest.json").read_text())
+    abis = tuple(metadata["libraries"]) if chat else ABIS
+    require(abis and set(abis).issubset(ABIS), "Unknown production ABI")
     original = source("messenger-native.apk")
     require(metadata["package"] == JAVA and sha(original.read_bytes()) == metadata["apk"]["sha256"],
             "Production APK does not match the build manifest")
@@ -134,7 +142,7 @@ def build(production, work, packets=False, updates=False):
         require(all(linked.read(name) == apk.read(name) for name in linked.namelist()),
                 "Production resources differ from the APK")
         payload = {ART: apk.read(ART)}
-        for abi in ABIS:
+        for abi in abis:
             name = f"lib/{abi}/libmessenger_android.so"
             data = source(name).read_bytes()
             require(sha(data) == metadata["libraries"][abi]["sha256"] and data == apk.read(name),
@@ -142,8 +150,9 @@ def build(production, work, packets=False, updates=False):
             payload[name] = data
 
     db = work / "inbox.sqlite"
+    target = ROOT / "target" if chat else work / "cargo"
     print(run("cargo", "run", "--locked", "--offline", "-p", "messenger-android",
-              "--example", fixture, "--target-dir", work / "cargo", "--", db), end="")
+              "--example", fixture, "--target-dir", target, "--", db), end="")
     payload["assets/inbox.sqlite"] = db.read_bytes()
     manifest = work / "AndroidManifest.xml"
     manifest.write_text(demo_manifest(package, label, launcher), encoding="utf-8")
@@ -183,7 +192,7 @@ def build(production, work, packets=False, updates=False):
         expected = {**linked, **payload}
         require(sorted(archive.namelist()) == sorted(expected) and archive.testzip() is None
                 and all(archive.read(k) == v for k, v in expected.items()), "Signed payload mismatch")
-        check_offsets(signed, archive)
+        check_offsets(signed, archive, abis)
     require(run(aapt, "dump", "permissions", signed).strip() == f"package: {package}",
             "Unexpected package or permissions")
     badges = run(aapt, "dump", "badging", signed).splitlines()
@@ -198,6 +207,7 @@ def main():
     parser.add_argument("--production", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--chat", action="store_true", help="Show the web inbox with an offline sender")
     mode.add_argument("--packets", action="store_true", help="Build the offline packet test launcher")
     mode.add_argument("--updates", action="store_true", help="Apply packets to an open inbox")
     args = parser.parse_args()
@@ -210,7 +220,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         os.environ.update(CARGO_NET_OFFLINE="true", RUSTUP_NO_UPDATE_CHECK="1", CARGO_BUILD_JOBS="2",
                           TMPDIR=temporary)
-        signed = build(production, Path(temporary), args.packets, args.updates)
+        signed = build(production, Path(temporary), args.packets, args.updates, args.chat)
         result = output / signed.name
         os.link(signed, result)
         print(f"{result}  SHA-256 {sha(result.read_bytes())}")

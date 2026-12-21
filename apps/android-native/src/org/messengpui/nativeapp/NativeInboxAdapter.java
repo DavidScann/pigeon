@@ -311,7 +311,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             bubble.setColor(blue ? accent : selected ? palette.selectionBubble : palette.incoming);
             boolean attachment = features != null && !message.unsent && message.kind != NativeInbox.KIND_TEXT;
             if (attachment && message.kind == NativeInbox.KIND_STICKER) features.seen(message);
-            boolean previewed = attachment && features.preview(preview, message, dp(260));
+            // A non-media rebind must also unregister the old media key.
+            boolean previewed = features != null && features.preview(preview, message, dp(260)) && attachment;
             if (!previewed) { preview.setTag(null); preview.setVisibility(View.GONE); }
             String caption = message.body == null ? "" : message.body;
             // A preview already says what the attachment is; only a caption goes in the bubble below it.
@@ -348,6 +349,11 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (bound != generation || body.hasSelection()) return;
                 if (attachment) features.openMedia(message);
                 else actions.accept(message);
+            });
+            body.setOnLongClickListener(!attachment ? null : view -> {
+                if (bound != generation || body.hasSelection()) return false;
+                actions.accept(message);
+                return true;
             });
             preview.setOnClickListener(!previewed ? null : view -> {
                 if (bound == generation) features.openMedia(message);

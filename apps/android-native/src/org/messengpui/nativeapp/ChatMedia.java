@@ -24,7 +24,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.security.MessageDigest;
-import java.util.HashMap;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -59,7 +60,6 @@ final class ChatMedia {
     static final int THUMBNAIL_EDGE = 320;
     static final int PHOTO_WIDTH_DP = 260, PHOTO_HEIGHT_DP = 320, STICKER_DP = 120, MIN_SIDE_DP = 56;
 
-    private static final int PLACEHOLDER = 0xffdfe1e5;
     private static final int PLAY_DISC = 0x99000000;
     private static final int PLAY_ARROW = 0xffffffff;
     private static final int WHITE = 0xffffffff;
@@ -138,6 +138,17 @@ final class ChatMedia {
         return new int[]{Math.min(maxWidth, Math.max(minSide, w)), Math.min(maxHeight, Math.max(minSide, h))};
     }
 
+    /** Negative cache entries must not grow with the entire conversation history. */
+    static final class RecentFailures extends LinkedHashMap<String, Long> {
+        private static final long serialVersionUID = 1L;
+        static final int LIMIT = 512;
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Long> entry) { return size() > LIMIT; }
+    }
+
+    static boolean canPreview(int kind, boolean cached, long handle, Long lastFailure, long now) {
+        return hasPreview(kind) && (cached || handle != 0 && retryAllowed(lastFailure, now));
+    }
+
     // ---- state --------------------------------------------------------------------------------
 
     private static final class Sized {
@@ -147,6 +158,11 @@ final class ChatMedia {
     }
 
     private final Activity activity;
+    private final Palette palette;
+    // Embedded JPEGs do not wait behind a stalled CDN request. No local file or
+    // image decode runs during ListView binding, even for a previously unseen row.
+    private final ThreadPoolExecutor local = new ThreadPoolExecutor(1, 1, 10, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(24), new ThreadPoolExecutor.AbortPolicy());
     private final String account;
     private final LongSupplier session;
     private final ThreadPoolExecutor loader = new ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS,
@@ -166,14 +182,15 @@ final class ChatMedia {
     private final WeakHashMap<TextView, String> titles = new WeakHashMap<>();
     private final Set<String> loadingPreviews = new HashSet<>();
     private final Set<String> loadingAvatars = new HashSet<>();
-    private final Set<String> noThumbnail = new HashSet<>();
-    private final Map<String, Long> failedAt = new HashMap<>();
+    private final RecentFailures failedAt = new RecentFailures();
     /** Keys on screen now, read by the loader threads so they skip rows already scrolled away. */
     private final Set<String> visible = ConcurrentHashMap.newKeySet();
     private volatile boolean disposed;
 
     ChatMedia(Activity activity, String account, LongSupplier session) {
         this.activity = activity;
+        palette = Palette.forUiMode(activity.getResources().getConfiguration().uiMode);
+        local.allowCoreThreadTimeOut(true);
         this.account = account;
         this.session = session;
         loader.allowCoreThreadTimeOut(true);
@@ -183,7 +200,9 @@ final class ChatMedia {
 
     void dispose() {
         disposed = true;
+        local.shutdownNow();
         loader.shutdownNow();
+        failedAt.clear();
         shown.clear();
         pictures.clear();
         titles.clear();
@@ -204,45 +223,96 @@ final class ChatMedia {
 
     // ---- inline previews ----------------------------------------------------------------------
 
-    /**
-     * Fills {@code view} for one attachment row and returns whether it shows a preview. The box is
-     * sized before any pixel arrives, from the embedded thumbnail when there is one. The view is
-     * recycled by the list, so every late result is checked against the key it was started for.
-     */
+    /** Bind only a cache hit or a placeholder. An unavailable image uses the ordinary
+     * attachment label and open action instead of an empty image-sized rectangle. */
     boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx) {
         String old = shown.remove(view);
-        if (old != null) visible.remove(old);
+        if (old != null && !shown.containsValue(old)) visible.remove(old);
         if (disposed || row.unsent || !hasPreview(row.kind)) { release(view); return false; }
         String key = row.threadId + "\n" + row.id;
+        long handle = session.getAsLong();
+        Sized full = previews.get(key);
+        Sized cached = full == null ? thumbnails.get(key) : full;
+        long now = System.currentTimeMillis();
+        if (!canPreview(row.kind, cached != null, handle, failedAt.get(key), now)) {
+            release(view);
+            return false;
+        }
         view.setTag(key);
         shown.put(view, key);
         visible.add(key);
-        long handle = session.getAsLong();
-        Sized thumbnail = thumbnails.get(key);
-        if (thumbnail == null && handle != 0 && !noThumbnail.contains(key)) thumbnail = readThumbnail(handle, row, key);
-        Sized full = previews.get(key);
-        style(view, row.kind, full != null ? full : thumbnail, maxWidthPx);
-        view.setImageBitmap(full != null ? full.bitmap : thumbnail == null ? null : thumbnail.bitmap);
-        if (full == null && loadsFull(row.kind) && handle != 0) requestFull(handle, row, key);
+        style(view, row.kind, cached, maxWidthPx);
+        if (cached == null) view.setImageDrawable(new PictureMark(palette.muted));
+        else view.setImageBitmap(cached.bitmap);
+        if (full == null && handle != 0 && retryAllowed(failedAt.get(key), now)
+                && (cached == null || loadsFull(row.kind)) && loadingPreviews.add(key)) {
+            if (cached != null) requestFull(handle, row, key);
+            else requestThumbnail(handle, row, key);
+        }
         return true;
     }
 
     private void release(ImageView view) {
         view.setTag(null);
         view.setImageBitmap(null);
+        view.setForeground(null);
         view.setVisibility(View.GONE);
     }
 
-    /** One local file read and a few-kilobyte JPEG decode: no request, so it is done in place. */
-    private Sized readThumbnail(long handle, NativeInbox.Message row, String key) {
-        byte[] jpeg = null;
-        try { jpeg = NativeWebSession.thumbnailNative(handle, row.threadId, row.id); }
-        catch (RuntimeException | UnsatisfiedLinkError ignored) { }
-        Bitmap bitmap = jpeg == null ? null : WebChatTools.sample(jpeg, THUMBNAIL_EDGE);
-        if (bitmap == null) { noThumbnail.add(key); return null; }
+    private boolean current(long handle, String key) {
+        return !disposed && visible.contains(key) && handle == session.getAsLong();
+    }
+
+    private void requestThumbnail(long handle, NativeInbox.Message row, String key) {
+        try {
+            local.execute(() -> {
+                Bitmap decoded = null;
+                byte[] jpeg = null;
+                try {
+                    if (current(handle, key)) {
+                        jpeg = NativeWebSession.thumbnailNative(handle, row.threadId, row.id);
+                        if (jpeg != null) decoded = WebChatTools.sample(jpeg, THUMBNAIL_EDGE);
+                    }
+                } catch (RuntimeException | UnsatisfiedLinkError | OutOfMemoryError ignored) {
+                } finally { if (jpeg != null) Arrays.fill(jpeg, (byte)0); }
+                Bitmap result = decoded;
+                activity.runOnUiThread(() -> {
+                    if (!current(handle, key)) { loadingPreviews.remove(key); return; }
+                    if (result != null) deliverPreview(row, key, result, false);
+                    if (loadsFull(row.kind)) requestFull(handle, row, key);
+                    else finishLoad(handle, row, key, result != null);
+                });
+            });
+        } catch (RejectedExecutionException full) { finishLoad(handle, row, key, false); }
+    }
+
+    private void deliverPreview(NativeInbox.Message row, String key, Bitmap bitmap, boolean full) {
         Sized sized = new Sized(bitmap);
-        thumbnails.put(key, sized);
-        return sized;
+        if (full) previews.put(key, sized);
+        else thumbnails.put(key, sized);
+        for (Map.Entry<ImageView, String> entry : shown.entrySet()) {
+            ImageView view = entry.getKey();
+            if (view != null && key.equals(entry.getValue()) && key.equals(view.getTag())) {
+                view.setImageBitmap(bitmap);
+                style(view, row.kind, sized, dp(PHOTO_WIDTH_DP));
+            }
+        }
+    }
+
+    private void finishLoad(long handle, NativeInbox.Message row, String key, boolean success) {
+        loadingPreviews.remove(key);
+        if (!current(handle, key)) return;
+        if (success) { failedAt.remove(key); return; }
+        failedAt.put(key, System.currentTimeMillis());
+        if (thumbnails.get(key) != null) return;
+        for (Map.Entry<ImageView, String> entry : shown.entrySet()) {
+            ImageView view = entry.getKey();
+            if (view != null && key.equals(entry.getValue()) && key.equals(view.getTag())) {
+                view.setContentDescription("Preview unavailable. Tap to open attachment");
+                view.setBackgroundColor(palette.surface);
+                view.setImageDrawable(new PictureMark(palette.muted));
+            }
+        }
     }
 
     private void style(ImageView view, int kind, Sized known, int maxWidthPx) {
@@ -259,8 +329,8 @@ final class ChatMedia {
             view.setLayoutParams(params);
         }
         view.setVisibility(View.VISIBLE);
-        view.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        view.setBackgroundColor(sticker ? 0 : PLACEHOLDER);
+        view.setScaleType(known == null ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
+        view.setBackgroundColor(sticker && known != null ? 0 : palette.surface);
         final int radius = dp(14);
         view.setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View v, android.graphics.Outline outline) {
@@ -272,39 +342,25 @@ final class ChatMedia {
     }
 
     private void requestFull(long handle, NativeInbox.Message row, String key) {
-        if (loadingPreviews.contains(key) || !retryAllowed(failedAt.get(key), System.currentTimeMillis())) return;
-        loadingPreviews.add(key);
         try {
             loader.execute(() -> {
                 Bitmap decoded = null;
+                byte[] data = null;
                 try {
-                    if (!disposed && visible.contains(key) && handle == session.getAsLong()) {
-                        byte[] data = NativeWebSession.mediaNative(handle, row.threadId, row.id);
+                    if (current(handle, key)) {
+                        data = NativeWebSession.mediaNative(handle, row.threadId, row.id);
                         if (data != null) decoded = WebChatTools.sample(data, PREVIEW_EDGE);
                     }
-                } catch (RuntimeException | OutOfMemoryError ignored) { }
+                } catch (RuntimeException | UnsatisfiedLinkError | OutOfMemoryError ignored) {
+                } finally { if (data != null) Arrays.fill(data, (byte)0); }
                 Bitmap result = decoded;
                 activity.runOnUiThread(() -> {
-                    loadingPreviews.remove(key);
-                    if (disposed) return;
-                    if (result == null) { failedAt.put(key, System.currentTimeMillis()); return; }
-                    if (handle != session.getAsLong()) return;
-                    Sized sized = new Sized(result);
-                    previews.put(key, sized);
-                    for (Map.Entry<ImageView, String> entry : shown.entrySet()) {
-                        ImageView view = entry.getKey();
-                        if (key.equals(entry.getValue()) && key.equals(view.getTag())) {
-                            ViewGroup.LayoutParams params = view.getLayoutParams();
-                            view.setImageBitmap(result);
-                            if (params != null) relayout(view, row.kind, sized);
-                        }
-                    }
+                    if (result != null && current(handle, key)) deliverPreview(row, key, result, true);
+                    finishLoad(handle, row, key, result != null);
                 });
             });
-        } catch (RejectedExecutionException full) { loadingPreviews.remove(key); }
+        } catch (RejectedExecutionException full) { finishLoad(handle, row, key, false); }
     }
-
-    private void relayout(ImageView view, int kind, Sized sized) { style(view, kind, sized, Integer.MAX_VALUE); }
 
     // ---- profile pictures ---------------------------------------------------------------------
 
@@ -442,6 +498,34 @@ final class ChatMedia {
         paint.setShader(shader);
         new Canvas(out).drawCircle(size / 2f, size / 2f, size / 2f, paint);
         return out;
+    }
+
+    /** A neutral picture glyph while a preview is pending or unavailable. */
+    private static final class PictureMark extends Drawable {
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Path hills = new Path();
+        PictureMark(int color) { paint.setColor(color); }
+        @Override public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            float r = Math.min(b.width(),b.height()) / 9f;
+            float x = b.exactCenterX(), y = b.exactCenterY();
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(2f, r / 10f));
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            canvas.drawRoundRect(x-r, y-r*.8f, x+r, y+r*.8f, r*.18f, r*.18f, paint);
+            hills.reset();
+            hills.moveTo(x-r*.95f,y+r*.52f);
+            hills.lineTo(x-r*.49f,y+r*.04f);
+            hills.lineTo(x-r*.19f,y+r*.32f);
+            hills.lineTo(x+r*.35f,y-r*.21f);
+            hills.lineTo(x+r*.95f,y+r*.38f);
+            canvas.drawPath(hills, paint);
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(x-r*.45f, y-r*.34f, r*.14f, paint);
+        }
+        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
+        @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
+        @Override @SuppressWarnings("deprecation") public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 
     /** A dark disc with a white arrow, drawn over the thumbnail of a video. */
