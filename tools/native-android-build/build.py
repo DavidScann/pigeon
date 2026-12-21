@@ -123,18 +123,18 @@ def main():
             for abi in selected:
                 zip_add(archive, output / "lib" / abi / "libmessenger_android.so", f"lib/{abi}/libmessenger_android.so")
         aligned = build / "aligned.apk"
-        run(zipalign, "-p", "-f", "16", unsigned, aligned)
-        run(zipalign, "-c", "-p", "16", aligned)
+        run(zipalign, "-P", "16", "-f", "4", unsigned, aligned)
+        run(zipalign, "-c", "-P", "16", "4", aligned)
         # Local development signing identity; never a production signing key.
         key = ROOT / ".cache/native-android/debug.keystore"
         key.parent.mkdir(parents=True, exist_ok=True)
         if not key.exists():
             run("keytool", "-genkeypair", "-keystore", key, "-storepass", "android", "-keypass", "android", "-alias", "androiddebugkey", "-dname", "CN=Native Android Local Demo,O=messengpui,C=US", "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000")
         apk = output / "messenger-native.apk"
-        run(apksigner, "sign", "--ks", key, "--ks-key-alias", "androiddebugkey", "--ks-pass", "pass:android", "--key-pass", "pass:android", "--out", apk, aligned)
+        run(apksigner, "sign", "--ks", key, "--ks-key-alias", "androiddebugkey", "--ks-pass", "pass:android", "--key-pass", "pass:android", "--lib-page-alignment", "16384", "--out", apk, aligned)
         run(apksigner, "verify", "--verbose", apk)
-        # apksigner rewrites the archive for signatures; verify alignment on the
-        # pre-sign aligned artifact above, since the signed ZIP is not offset-stable.
+        # Signing can change offsets. Check the file a device actually installs.
+        run(zipalign, "-c", "-P", "16", "4", apk)
     records, source_sha = source_identity()
     metadata = {
         "schema_version": 1, "package": "org.messengpui.nativeapp", "contract_version": 1,
@@ -143,7 +143,7 @@ def main():
         "sdk": str(sdk), "ndk": str(ndk), "build_tools": args.build_tools, "platform": args.platform,
         "libraries": native, "apk": None if apk is None else {"path": str(apk.relative_to(ROOT)), "sha256": digest(apk), "bytes": apk.stat().st_size},
         "derived_assets": derived_assets,
-        "architecture": "Android Views + shared Rust messenger-core and messenger-protocol through JNI; authentication transport implemented but unverified; inbox and sync remain local-only",
+        "architecture": "Android Views and Rust through JNI, with account-scoped inbox sync and opt-in sending",
     }
     (output / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
     print(json.dumps({"manifest": str(output / "manifest.json"), "source_sha256": source_sha, "libraries": native, "apk": metadata["apk"]}, indent=2))
