@@ -27,7 +27,6 @@ import java.nio.ByteBuffer;
 final class GifTranscoder {
     static final int MAX_EDGE = 480, FPS = 15, BITRATE = 1_000_000, MAX_DURATION_MS = 20_000;
     static final long TIMEOUT_MS = 15_000;
-    private static final long STEP_US = 10_000;
 
     /** A refusal whose message is safe to show; it never carries file names or content. */
     static final class Failure extends IOException {
@@ -74,25 +73,17 @@ final class GifTranscoder {
         return Math.max(2, (int) (((long) ms * FPS + 999) / 1000));
     }
 
-    /** The clock for frame {@code index}, in microseconds. Rebuilt on the output side, so encoder timestamps are ignored. */
+    /** The clock for frame {@code index}, in microseconds. Used by the encoder and muxer. */
     static long frameTimeUs(int index) { return index * 1_000_000L / FPS; }
 
-    /**
-     * Which rendered frame an encoder output belongs to. The encoder stamps each frame with the time it was
-     * posted to the surface; {@code posted} holds those times for frames 0..{@code count-1} (microseconds,
-     * rising). Returns the index of the closest one that is later than {@code after}, or {@code after + 1} when
-     * the stamp is unusable. A frame the encoder dropped therefore leaves a gap on the clock instead of
-     * shortening the clip.
-     */
-    static int frameIndexFor(long stampUs, long[] posted, int count, int after) {
-        int best = -1;
-        long distance = Long.MAX_VALUE;
-        for (int i = after + 1; i < count; i++) {
-            long d = Math.abs(posted[i] - stampUs);
-            if (d < distance) { distance = d; best = i; }
-            else if (posted[i] > stampUs) break;
-        }
-        return best < 0 ? after + 1 : best;
+    static long endTimeUs(int durationMs) {
+        return durationMs > 0 ? durationMs * 1000L : 1_000_000L;
+    }
+
+    // Each sample has to start before the explicit MP4 end marker, including
+    // the second frame of a GIF shorter than a single sampling interval.
+    static long sampleTimeUs(int index, int durationMs) {
+        return Math.min(frameTimeUs(index), endTimeUs(durationMs) - 1);
     }
 
     /** The point inside the GIF to draw for frame {@code index}; wraps nothing, a still image stays at 0. */
@@ -154,10 +145,11 @@ final class GifTranscoder {
         MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         format.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE);
-        format.setInteger(MediaFormat.KEY_FRAME_RATE, 60); // above the post rate so the encoder drops nothing
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, FPS);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
         MediaCodec codec = null;
         Surface surface = null;
+        GifEncoderSurface frames = null;
         MediaMuxer muxer = null;
         boolean started = false;
         Bitmap frame = null, first = null;
@@ -173,8 +165,7 @@ final class GifTranscoder {
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             int[] track = {-1};
             int[] written = {0};
-            long[] posted = new long[frameCount(duration)];
-            int[] prior = {-1};
+            frames = GifEncoderSurface.open(surface, frame);
             int total = frameCount(duration);
             for (int i = 0; i < total; i++) {
                 if (System.nanoTime() > deadline) throw new Failure("Converting the GIF took too long");
@@ -187,23 +178,23 @@ final class GifTranscoder {
                     first = frame.copy(Bitmap.Config.ARGB_8888, false);
                     if (first == null) throw new IOException();
                 }
-                long before = System.nanoTime() / 1000;
-                Canvas canvas = Build.VERSION.SDK_INT >= 26 ? surface.lockHardwareCanvas() : surface.lockCanvas(null);
-                try {
-                    canvas.drawBitmap(frame, 0, 0, null);
-                } finally { surface.unlockCanvasAndPost(canvas); }
-                posted[i] = (before + System.nanoTime() / 1000) / 2;
-                started = drain(codec, muxer, info, track, written, posted, prior, started, false, deadline);
+                frames.post(frame, sampleTimeUs(i, duration));
+                started = drain(codec, muxer, info, track, written, duration, started, false, deadline);
             }
             codec.signalEndOfInputStream();
-            started = drain(codec, muxer, info, track, written, posted, prior, started, true, deadline);
-            if (!started || written[0] == 0) throw new Failure("Could not convert this GIF");
+            started = drain(codec, muxer, info, track, written, duration, started, true, deadline);
+            if (!started || written[0] != total) throw new Failure("Could not convert every GIF frame");
+            // The final frame may last only part of a sampling interval.
+            // Give MediaMuxer the exact end of the source loop.
+            info.set(0, 0, endTimeUs(duration), MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+            muxer.writeSampleData(track[0], ByteBuffer.allocateDirect(1), info);
             muxer.stop();
             started = false;
             Bitmap snapshot = first;
             first = null;
             return snapshot;
         } finally {
+            if (frames != null) frames.close();
             if (frame != null) frame.recycle();
             if (first != null) first.recycle();
             if (codec != null) {
@@ -218,12 +209,9 @@ final class GifTranscoder {
         }
     }
 
-    /**
-     * Moves finished encoder output to the muxer. Each sample gets the frame clock's time (found from
-     * when its frame was posted), not the encoder's, so the video plays at the GIF's own pace. With {@code last} it waits for the end of stream.
-     */
-    private static boolean drain(MediaCodec codec, MediaMuxer muxer, MediaCodec.BufferInfo info, int[] track, int[] written,
-                                 long[] posted, int[] prior, boolean started, boolean last, long deadline) throws IOException {
+    /** Drain encoded samples in source order, waiting for EOS only after the last input. */
+    private static boolean drain(MediaCodec codec, MediaMuxer muxer, MediaCodec.BufferInfo info, int[] track,
+                                 int[] written, int duration, boolean started, boolean last, long deadline) throws IOException {
         while (true) {
             if (System.nanoTime() > deadline) throw new Failure("Converting the GIF took too long");
             int index = codec.dequeueOutputBuffer(info, last ? 20_000 : 0);
@@ -241,29 +229,30 @@ final class GifTranscoder {
             if (index < 0) continue;
             ByteBuffer data = codec.getOutputBuffer(index);
             boolean config = (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
+            boolean end = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
             if (!config && info.size > 0 && data != null) {
                 if (!started) throw new IOException();
                 data.position(info.offset);
                 data.limit(info.offset + info.size);
-                int frame = frameIndexFor(info.presentationTimeUs, posted, posted.length, prior[0]);
-                prior[0] = frame;
-                written[0]++;
-                info.presentationTimeUs = frameTimeUs(frame);
+                if (written[0] >= frameCount(duration)) throw new Failure("Unexpected GIF frame timing");
+                info.presentationTimeUs = sampleTimeUs(written[0]++, duration);
+                info.flags &= ~MediaCodec.BUFFER_FLAG_END_OF_STREAM;
                 muxer.writeSampleData(track[0], data, info);
             }
-            boolean end = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
             codec.releaseOutputBuffer(index, false);
             if (end) return started;
         }
     }
 
-    private static byte[] jpeg(Bitmap frame) {
+    /** Shared with photos and picked videos. The JNI upload limit is 32 KiB. */
+    static byte[] jpeg(Bitmap frame) {
         float factor = Math.min(1f, 160f / Math.max(frame.getWidth(), frame.getHeight()));
         Bitmap small = Bitmap.createScaledBitmap(frame, Math.max(1, Math.round(frame.getWidth() * factor)),
                 Math.max(1, Math.round(frame.getHeight() * factor)), true);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        small.compress(Bitmap.CompressFormat.JPEG, 65, out);
-        if (small != frame) small.recycle();
-        return out.toByteArray();
+        try {
+            if (!small.compress(Bitmap.CompressFormat.JPEG, 65, out) || out.size() > 32768) return new byte[0];
+            return out.toByteArray();
+        } finally { if (small != frame) small.recycle(); }
     }
 }

@@ -159,10 +159,13 @@ def build(production, work, packets=False, updates=False, chat=False):
         from PIL import Image
         # Equal-size conversion used to return a recycled last frame. Also
         # exercise the downscaled path. These files never go into production.
-        for edge in (128, 640):
+        for edge, delays in ((128, [500, 500]), (640, [500, 500]), (192, [240, 530])):
             data = BytesIO()
             frames = [Image.new("RGB", (edge, edge // 2), color) for color in ("red", "blue")]
-            frames[0].save(data, format="GIF", save_all=True, append_images=frames[1:], duration=500, loop=0)
+            for frame in frames:
+                # A persistent green strip checks the vertical orientation after GL upload.
+                frame.paste("lime", (0, edge * 3 // 8, edge, edge // 2))
+            frames[0].save(data, format="GIF", save_all=True, append_images=frames[1:], duration=delays, loop=0)
             payload[f"assets/test-{edge}.gif"] = data.getvalue()
     manifest = work / "AndroidManifest.xml"
     manifest.write_text(demo_manifest(package, label, launcher), encoding="utf-8")

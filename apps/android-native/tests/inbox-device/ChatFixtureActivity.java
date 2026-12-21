@@ -4,33 +4,55 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.function.Consumer;
 
 /** A separate package with no permissions, real inbox reader and a sender that always refuses. */
 public final class ChatFixtureActivity extends Activity {
     private NativeInboxView view;
     private WebChatTools features;
+    private static final Object SEED = new Object();
+
+    // Earlier installed demos may have an older files/inbox.sqlite without
+    // participants. Preserve it and seed the signed-in layout independently.
+    private Path seed(Path directory) throws Exception {
+        Path db = directory.resolve("web-inbox-7.sqlite");
+        synchronized (SEED) {
+            if (Files.notExists(db)) {
+                Path stage = Files.createTempFile(directory, "synthetic-", ".tmp");
+                try (InputStream in = getAssets().open("inbox.sqlite")) {
+                    Files.copy(in, stage, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    Files.move(stage, db);
+                } finally { Files.deleteIfExists(stage); }
+            }
+        }
+        return db;
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         new Thread(() -> {
+            String stage = "fixture";
             try {
-                InboxSeed.seedOnce(getApplicationContext());
-                String path = InboxSeed.existingPath(getApplicationContext());
+                String path = seed(getNoBackupFilesDir().toPath()).toString();
                 // Only the synthetic package's own no-backup directory and Keystore.
                 java.util.Arrays.fill(NativeE2eeKey.loadOrCreate(
                         NativeSessionStore.forE2eeDeviceKey(getApplicationContext()), "7"), (byte)0);
-                java.nio.file.Path db = getNoBackupFilesDir().toPath().resolve("web-inbox-7.sqlite");
-                if (java.nio.file.Files.notExists(db)) {
-                    java.nio.file.Files.copy(new java.io.File(path).toPath(), db);
-                }
                 runOnUiThread(() -> ready(path));
+                stage = "draft";
                 checkDraft();
-                checkGif(128, 128);
-                checkGif(640, 480);
-                android.util.Log.i("OfflineChatCheck", "PASS protected draft and both GIF conversions");
+                stage = "GIF 128";
+                checkGif(128, 128, 1000);
+                stage = "GIF 640";
+                checkGif(640, 480, 1000);
+                stage = "GIF 192";
+                checkGif(192, 192, 770);
+                android.util.Log.i("OfflineChatCheck", "PASS protected draft and three GIF conversions");
             } catch (Exception failed) {
-                android.util.Log.e("OfflineChatCheck", "FAIL " + failed.getClass().getSimpleName());
+                android.util.Log.e("OfflineChatCheck", "FAIL " + stage + " " + failed.getClass().getSimpleName()
+                        + " at " + failed.getStackTrace()[0].getLineNumber());
                 runOnUiThread(() -> {
                     if (isDestroyed() || isFinishing()) return;
                     if (view != null) { view.dispose(); view = null; }
@@ -43,26 +65,49 @@ public final class ChatFixtureActivity extends Activity {
     }
 
     private void checkDraft() throws Exception {
-        // Separate key slot from the two chats in the fixture.
-        String dir = getNoBackupFilesDir().getAbsolutePath();
-        int route = NativeWebSession.SEND_PLAIN;
+        // Each test gets a private directory. Never modify the open editor's draft.
+        Path folder = Files.createTempDirectory(getNoBackupFilesDir().toPath(), "draft-test-");
+        String dir = folder.toString();
+        int route = NativeWebSession.SEND_E2EE_ONE_TO_ONE;
         byte[] key = NativeE2eeKey.loadOrCreate(NativeSessionStore.forE2eeDeviceKey(getApplicationContext()), "7");
         try {
+            Path db = seed(folder);
+            if (NativeWebSession.sendKindNative(db.toString(), "7", "state-thread") != route)
+                throw new IllegalStateException();
             if (NativeWebSession.draftNative(dir,"7",key,route,"state-thread","fixture","m1") == null)
                 throw new java.io.IOException();
             String[] saved = NativeWebSession.draftNative(dir,"7",key,route,"state-thread",null,null);
             if (saved == null || !"fixture".equals(saved[0]) || !"m1".equals(saved[1])
                     || !"synthetic oranges".equals(saved[2])) throw new IllegalStateException();
-            if (NativeWebSession.draftNative(dir,"7",key,route,"state-thread","",null) == null)
+            if (!"fixture".equals(NativeWebSession.draftPreviewNative(dir,"7",key,route,"state-thread"))
+                    || NativeWebSession.draftPreviewNative(dir,"7",key,NativeWebSession.SEND_PLAIN,"state-thread") != null)
+                throw new IllegalStateException();
+            if (NativeWebSession.draftNative(dir,"7",key,route,"state-thread","",null) == null
+                    || NativeWebSession.draftPreviewNative(dir,"7",key,route,"state-thread") != null)
                 throw new java.io.IOException();
-        } finally { java.util.Arrays.fill(key, (byte)0); }
+            android.util.Log.i("OfflineChatCheck", "PASS draft save, read, quote, route, preview and clear");
+        } finally {
+            java.util.Arrays.fill(key, (byte)0);
+            try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(folder)) {
+                for (Path file : entries) Files.deleteIfExists(file);
+            }
+            Files.deleteIfExists(folder);
+        }
     }
 
-    private void checkGif(int sourceWidth, int expectedWidth) throws Exception {
+    private void checkGif(int sourceWidth, int expectedWidth, int duration) throws Exception {
         byte[] bytes;
         try (java.io.InputStream in = getAssets().open("test-" + sourceWidth + ".gif")) {
             bytes = AttachmentInput.read(in, -1);
         }
+        LegacyGif legacy = LegacyGif.decode(bytes);
+        if (legacy == null || legacy.getIntrinsicWidth() != sourceWidth) throw new IllegalStateException();
+        android.graphics.Bitmap canvas = android.graphics.Bitmap.createBitmap(
+                sourceWidth, sourceWidth / 2, android.graphics.Bitmap.Config.ARGB_8888);
+        legacy.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
+        legacy.draw(new android.graphics.Canvas(canvas));
+        if (android.graphics.Color.red(canvas.getPixel(10, 10)) < 180) throw new IllegalStateException();
+        canvas.recycle();
         GifTranscoder.Result result = GifTranscoder.transcode(getApplicationContext(), bytes);
         if (result.preview.isRecycled() || result.width != expectedWidth || result.height != expectedWidth / 2
                 || result.thumbnail.length == 0 || result.mp4.length == 0) throw new IllegalStateException();
@@ -70,16 +115,44 @@ public final class ChatFixtureActivity extends Activity {
         if (android.graphics.Color.red(first) < 180 || android.graphics.Color.blue(first) > 70)
             throw new IllegalArgumentException();
         result.preview.recycle();
+        android.media.MediaExtractor extractor = new android.media.MediaExtractor();
+        int frames = 0;
+        try {
+            extractor.setDataSource(ChatPlayer.source(result.mp4));
+            if (extractor.getTrackCount() != 1) throw new IllegalStateException();
+            extractor.selectTrack(0);
+            while (extractor.getSampleTime() >= 0) {
+                if (Math.abs(extractor.getSampleTime() - GifTranscoder.frameTimeUs(frames)) > 30)
+                    throw new IllegalStateException();
+                frames++;
+                if (!extractor.advance()) break;
+            }
+            if (frames != GifTranscoder.frameCount(duration)) throw new IllegalStateException();
+        } finally { extractor.release(); }
         android.media.MediaMetadataRetriever meta = new android.media.MediaMetadataRetriever();
         try {
             meta.setDataSource(ChatPlayer.source(result.mp4));
-            long ms = Long.parseLong(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION));
-            if (ms < 700 || ms > 1300) throw new java.io.IOException();
-            android.graphics.Bitmap last = meta.getFrameAtTime(850000, android.media.MediaMetadataRetriever.OPTION_CLOSEST);
-            if (last == null || last.getWidth() != expectedWidth || android.graphics.Color.blue(last.getPixel(10, 10)) < 170)
+            android.graphics.Bitmap thumb = WebChatTools.videoPreview(meta, result.width, result.height);
+            if (android.os.Build.VERSION.SDK_INT >= 27 && (thumb == null || thumb.getWidth() > 480
+                    || thumb.getHeight() > 480 || GifTranscoder.jpeg(thumb).length == 0))
                 throw new IllegalStateException();
+            if (thumb != null) thumb.recycle();
+            long ms = Long.parseLong(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION));
+            android.util.Log.i("OfflineChatCheck", "GIF " + sourceWidth + " to " + result.width
+                    + ", duration " + ms + ", frames " + frames);
+            android.graphics.Bitmap initial = meta.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST);
+            android.graphics.Bitmap last = meta.getFrameAtTime(duration * 1000L - 30000, android.media.MediaMetadataRetriever.OPTION_CLOSEST);
+            if (initial == null || last == null) throw new IllegalStateException();
+            android.util.Log.i("OfflineChatCheck", "MP4 synthetic top/bottom "
+                    + Integer.toHexString(initial.getPixel(10, 10)) + "/" + Integer.toHexString(initial.getPixel(10, initial.getHeight()-5))
+                    + " to " + Integer.toHexString(last.getPixel(10, 10)) + "/" + Integer.toHexString(last.getPixel(10, last.getHeight()-5)));
+            if (Math.abs(ms - duration) > 2) throw new java.io.IOException();
+            if (android.graphics.Color.red(initial.getPixel(10, 10)) < 170 || android.graphics.Color.green(initial.getPixel(10, initial.getHeight()-5)) < 170
+                    || last.getWidth() != expectedWidth || android.graphics.Color.blue(last.getPixel(10, 10)) < 170
+                    || android.graphics.Color.green(last.getPixel(10, last.getHeight()-5)) < 170)
+                throw new IllegalStateException();
+            initial.recycle();
             last.recycle();
-            android.util.Log.i("OfflineChatCheck", "GIF " + sourceWidth + " to " + result.width + ", duration " + ms);
         } finally { meta.release(); }
     }
 

@@ -44,6 +44,16 @@ public final class GifTranscoderTest {
         check(GifTranscoder.frameCount(GifTranscoder.MAX_DURATION_MS) == 300, "longest clip is 300 frames");
 
         check(GifTranscoder.frameTimeUs(0) == 0 && GifTranscoder.frameTimeUs(15) == 1_000_000L, "frame clock at the frame rate");
+        for (int duration=0; duration<=GifTranscoder.MAX_DURATION_MS; duration++) {
+            long end = GifTranscoder.endTimeUs(duration);
+            check(end == (duration==0 ? 1000L : duration)*1000L, "exact end time for every clip duration");
+            long previous = -1;
+            for (int frame=0; frame<GifTranscoder.frameCount(duration); frame++) {
+                long time = GifTranscoder.sampleTimeUs(frame, duration);
+                check(time > previous && time < end, "every frame precedes the end marker");
+                previous = time;
+            }
+        }
         long last = -1;
         for (int i = 0; i < 300; i++) {
             long t = GifTranscoder.frameTimeUs(i);
@@ -53,14 +63,6 @@ public final class GifTranscoderTest {
         check(GifTranscoder.movieTimeMs(0, 1000) == 0 && GifTranscoder.movieTimeMs(7, 1000) == 466, "sample point inside the GIF");
         check(GifTranscoder.movieTimeMs(29, 1000) == 999 && GifTranscoder.movieTimeMs(500, 1000) == 999, "never past the last millisecond");
         check(GifTranscoder.movieTimeMs(4, 0) == 0, "a still image stays at 0");
-
-        // Output stamps are mapped back to the frame that was posted, so a dropped frame leaves a gap.
-        long[] posted = {1000, 1030, 1090, 1120, 1190};
-        check(GifTranscoder.frameIndexFor(1002, posted, 5, -1) == 0, "first frame");
-        check(GifTranscoder.frameIndexFor(1088, posted, 5, 0) == 2 && GifTranscoder.frameIndexFor(1088, posted, 5, 1) == 2, "nearest post time");
-        check(GifTranscoder.frameIndexFor(1190, posted, 5, 2) == 4, "a dropped frame leaves a gap on the clock");
-        check(GifTranscoder.frameIndexFor(5, posted, 5, 1) == 2, "an unusable stamp still moves forward");
-        check(GifTranscoder.frameIndexFor(1190, posted, 5, 4) == 5, "past the end stays increasing");
 
         System.out.println("GifTranscoderTest passed");
     }
