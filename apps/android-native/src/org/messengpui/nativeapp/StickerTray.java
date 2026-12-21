@@ -32,6 +32,7 @@ final class StickerTray {
     interface Host {
         /** The running session for this account, or 0. */
         long handle();
+        boolean catalogOnly();
         /** Main thread. {@code webp} is the sticker as downloaded; the caller owns and later clears it. */
         void picked(StickerRecents.Entry entry, byte[] webp);
         void note(String text);
@@ -60,7 +61,8 @@ final class StickerTray {
     AlertDialog build(List<StickerRecents.Entry> list) {
         AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle("Stickers").setNegativeButton("Close", null);
         if (list.isEmpty()) {
-            builder.setMessage("No stickers yet. Stickers you send or receive in encrypted chats appear here.");
+            builder.setMessage(host.catalogOnly() ? "Recent Messenger stickers from chats without end-to-end encryption appear here."
+                    : "Stickers you send or receive appear here.");
             return builder.create();
         }
         final List<StickerRecents.Entry> entries = new ArrayList<>(list);
@@ -108,7 +110,7 @@ final class StickerTray {
                 Drawable result = decoded;
                 activity.runOnUiThread(() -> {
                     loading.remove(key);
-                    if (closed || result == null) return;
+                    if (closed || result == null || session != host.handle()) return;
                     cache.put(key, result);
                     for (java.util.Map.Entry<ImageView,String> item : bound.entrySet()) {
                         if (key.equals(item.getValue())) show(item.getKey(), result);
@@ -133,9 +135,14 @@ final class StickerTray {
                 catch (RuntimeException ignored) { }
                 byte[] result = data;
                 activity.runOnUiThread(() -> {
-                    if (closed) return;
-                    if (result == null || !isWebp(result)) host.note("That sticker is not available");
-                    else host.picked(entry, result);
+                    if (closed || session != host.handle()) {
+                        if (result != null) java.util.Arrays.fill(result, (byte)0);
+                        return;
+                    }
+                    if (result == null || !host.catalogOnly() && !isWebp(result)) {
+                        if (result != null) java.util.Arrays.fill(result, (byte)0);
+                        host.note("That sticker is not available");
+                    } else host.picked(entry, result);
                 });
             });
         } catch (RejectedExecutionException busy) { host.note("Try again in a moment"); }

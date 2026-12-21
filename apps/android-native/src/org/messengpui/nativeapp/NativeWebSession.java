@@ -42,6 +42,10 @@ final class NativeWebSession {
     /** A text reply. The native worker checks the conversation and resolves the original author. */
     static native long replyNative(long handle, int route, String thread, String messageId, String text);
 
+    /** Check the original on a worker and pin the sticker ID through user confirmation. */
+    static native long catalogStickerNative(long handle, String source, String id);
+    static native long sendStickerNative(long handle, String thread, String source, String id, long expected);
+
     static native String statusNative(long handle);
 
     /**

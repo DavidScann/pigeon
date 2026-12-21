@@ -461,6 +461,17 @@ impl Connector {
         self.send_message(thread_key, "", Some(fbid), None)
     }
 
+    pub fn send_sticker(&mut self, thread_key: i64, sticker: i64) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        let otid = self
+            .time_ids
+            .next_now()
+            .map_err(|_| ConnectorError::Clock)?;
+        let task = SendTextMessage::new(thread_key, otid, "").with_sticker(sticker);
+        self.open_task(&task, PendingKind::Send { otid })?;
+        Ok(otid)
+    }
+
     pub fn send_reply(
         &mut self,
         thread_key: i64,
@@ -809,6 +820,10 @@ impl Connector {
         for record in &records {
             match record {
                 Record::Thread(thread) if thread.encryption() == ThreadEncryption::EndToEnd => {
+                    live.encrypted_threads.insert(thread.thread_key);
+                    skipped += 1;
+                }
+                Record::ThreadVerified(thread) if thread.thread_type.is_some_and(|kind|kind.is_end_to_end_encrypted()) => {
                     live.encrypted_threads.insert(thread.thread_key);
                     skipped += 1;
                 }

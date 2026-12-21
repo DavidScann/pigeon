@@ -380,19 +380,46 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private void stickers(String thread, NativeSendBar bar, long generation) {
         closeTray();
+        if (bar.encrypted()) {
+            showStickers(thread, bar, generation, recents.list(), java.util.Collections.emptyMap());
+            return;
+        }
+        long session = handle();
+        if (session == 0) { note("Reconnect to use stickers"); return; }
+        java.util.List<StickerRecents.Entry> recent = recents.list();
+        files.execute(() -> {
+            // Never offer bytes from an encrypted conversation on the plain transport.
+            java.util.Map<StickerRecents.Entry,Long> eligible = new java.util.LinkedHashMap<>();
+            for (StickerRecents.Entry entry : recent) {
+                if (disposed || session != handle()) return;
+                long sticker = NativeWebSession.catalogStickerNative(session, entry.thread, entry.id);
+                if (sticker > 0) eligible.put(entry, sticker);
+            }
+            activity.runOnUiThread(() -> {
+                if (session == handle() && bar.acceptsFile(thread,generation))
+                    showStickers(thread,bar,generation,new java.util.ArrayList<>(eligible.keySet()),eligible);
+            });
+        });
+    }
+
+    private void showStickers(String thread, NativeSendBar bar, long generation, java.util.List<StickerRecents.Entry> list,
+            java.util.Map<StickerRecents.Entry,Long> eligible) {
         StickerTray opened = new StickerTray(activity, new StickerTray.Host() {
             public long handle() { return WebChatTools.this.handle(); }
             public void note(String text) { WebChatTools.this.note(text); }
-            public void picked(StickerRecents.Entry entry, byte[] webp) { confirmSticker(thread, bar, generation, webp); }
+            public boolean catalogOnly() { return !bar.encrypted(); }
+            public void picked(StickerRecents.Entry entry, byte[] webp) {
+                confirmSticker(thread, bar, generation, entry, eligible.get(entry), webp);
+            }
         });
         tray = opened;
-        AlertDialog grid = opened.build(recents.list());
+        AlertDialog grid = opened.build(list);
         grid.setOnDismissListener(d -> { if (tray == opened) closeTray(); if (dialog == grid) dialog = null; });
         show(grid);
     }
 
-    private void confirmSticker(String thread, NativeSendBar bar, long opened, byte[] webp) {
-        if (disposed || !bar.acceptsFile(thread, opened)) { Arrays.fill(webp,(byte)0); return; }
+    private void confirmSticker(String thread, NativeSendBar bar, long opened, StickerRecents.Entry entry, Long catalog, byte[] webp) {
+        if (disposed || !bar.acceptsFile(thread, opened) || (!bar.encrypted() && catalog == null)) { Arrays.fill(webp,(byte)0); return; }
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(webp,0,webp.length,bounds);
@@ -410,9 +437,12 @@ final class WebChatTools implements NativeInboxView.Features {
             image.setImageDrawable(preview);
             if (preview instanceof Animatable) ((Animatable)preview).start();
         } catch (Exception ignored) { }
-        AlertDialog choice = new AlertDialog.Builder(activity).setTitle(bar.encrypted() ? "Send this sticker?" : "Send WebP image without end-to-end encryption?").setView(image)
+        if (image.getDrawable() == null) { Arrays.fill(webp,(byte)0); note("That sticker is unavailable"); return; }
+        AlertDialog choice = new AlertDialog.Builder(activity).setTitle(bar.encrypted() ? "Send this sticker?" : "Send sticker without end-to-end encryption?").setView(image)
                 .setNegativeButton("Cancel",null).setPositiveButton("Send", (d,w) -> {
-                    if (!bar.sendFile(thread, opened, file)) note("Sticker was not queued");
+                    boolean accepted = catalog != null ? bar.sendSticker(thread, opened, entry.thread, entry.id, catalog)
+                            : bar.sendFile(thread, opened, file);
+                    if (!accepted) note("Sticker was not queued");
                 }).create();
         choice.setOnDismissListener(d -> { Arrays.fill(webp,(byte)0); if (dialog == choice) dialog = null; });
         show(choice);

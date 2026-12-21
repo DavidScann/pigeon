@@ -8,6 +8,7 @@
 
 pub(crate) mod activity;
 mod plain;
+mod attachments;
 use plain::Outgoing;
 
 use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
@@ -139,7 +140,7 @@ struct Pictures {
     threads: HashMap<i64, String>,
     contacts: HashMap<i64, String>,
     other: HashMap<i64, i64>,
-    attachments: HashMap<(String, String), String>,
+    attachments: attachments::Links,
     /// Links the CDN refused. Never offered again and never stored again.
     dead: HashSet<String>,
     /// Links learned since the last store write, and links to delete from the store.
@@ -306,6 +307,7 @@ pub(crate) struct Shared {
     pub(crate) stop: AtomicBool,
     pub(crate) e2ee: E2eeControl,
     pictures: Mutex<Pictures>,
+    inbox: OnceLock<(PathBuf,String)>,
     themes: Mutex<Themes>,
     /// Saved send preference. Plain sends check it again just before dispatch.
     allow_send: AtomicBool,
@@ -318,7 +320,7 @@ impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
             stop: AtomicBool::new(false),
-            e2ee: E2eeControl::new(), pictures: Mutex::default(), themes: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1) }
+            e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1) }
     }
 
     pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }
@@ -349,6 +351,16 @@ pub(crate) fn map_records(records: &[Record]) -> (Vec<ThreadMeta>, Vec<InboxMess
                 last_activity_ms: thread.last_activity_ms.unwrap_or(0).max(0) as u64,
                 unread_count: thread.unread_count.map(|count| count.clamp(0, i64::from(u32::MAX)) as u32),
                 has_messages: false,
+            }),
+            // A cutover may arrive without a new thread row. Persist a
+            // read-only boundary until metadata identifies the encrypted kind.
+            Record::ThreadMovedToEncrypted {thread_key} if *thread_key>0 => threads.push(ThreadMeta {
+                thread_id:thread_key.to_string(), name:None, kind:0, encrypted:true, last_activity_ms:0,
+                unread_count:None, has_messages:false,
+            }),
+            Record::ThreadVerified(t) if t.thread_key>0 && t.thread_type.is_some_and(|kind|kind.is_end_to_end_encrypted()) => threads.push(ThreadMeta {
+                thread_id:t.thread_key.to_string(), name:None, kind:t.thread_type.map_or(0,|kind|kind.0),
+                encrypted:true, last_activity_ms:0, unread_count:None, has_messages:false,
             }),
             Record::Message(message) => {
                 let Some(text) = message.text.as_deref().filter(|text| !text.is_empty()) else { continue };
@@ -408,7 +420,8 @@ fn save_plain_media(shared: &Shared, store: &mut InboxStore, account: &str, reco
         let message = InboxMessage {id:m.message_id.clone(),thread_id:m.thread_key.to_string(),
             sender_id:sender.to_string(),body:m.text.clone().unwrap_or_default(),
             timestamp_ms:m.timestamp_ms.unwrap_or_default().max(0) as u64};
-        links.push(((message.thread_id.clone(), message.id.clone()),url.clone()));
+        let sticker = if a.kind==AttachmentKind::Sticker {m.sticker_id.filter(|id| *id>0)} else {None};
+        links.push(((message.thread_id.clone(), message.id.clone()),attachments::Link {url:url.clone(),sticker}));
         changes.push(InboxChange::Attachment {message,kind});
     }
     let outcomes = e2ee_connector::persist_changes(store, account, &changes)?;
@@ -416,10 +429,7 @@ fn save_plain_media(shared: &Shared, store: &mut InboxStore, account: &str, reco
     let mut ids = std::collections::HashSet::new();
     for (key,url) in links {
         ids.insert(key.1.clone());
-        if pictures.attachments.len()>=512 && !pictures.attachments.contains_key(&key) {
-            if let Some(old) = pictures.attachments.keys().next().cloned() { pictures.attachments.remove(&old); }
-        }
-        pictures.attachments.insert(key,url);
+        pictures.attachments.remember(key,url);
     }
     messages.retain(|m| !ids.contains(&m.id));
     Ok(outcomes.iter().filter(|o| **o==ChangeOutcome::Applied).count())
@@ -541,6 +551,10 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
     let mut connector = Connector::new(&cookies, &bootstrap);
     let uploads = messenger_protocol::web_session::upload::PlainUploads::new(bootstrap.host, &cookies, &bootstrap.page).ok();
     let mut outbox = plain::Outbox::new(uploads, http);
+    let _ = shared.inbox.set((inbox.clone(),account.clone()));
+    let media_index = e2ee.as_ref().and_then(|(key,_)| {
+        crate::e2ee_store::EncryptedFileStore::new(inbox.parent()?,&account,key).ok().map(|store|store.plain_links())
+    });
     // The encrypted client reuses the page and the cookies. Its files sit beside the inbox.
     if let (Some((key, e2ee_cookies)), Some(directory)) = (e2ee, inbox.parent()) {
         e2ee_connector::spawn(E2eeStart { account: account.clone(), cookies: e2ee_cookies, page: bootstrap.page, key,
@@ -557,6 +571,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
     }
     let opened = { let _writer = inbox_write_lock(); InboxStore::open(&inbox, &account) };
     let Ok(mut store) = opened else { connector.disconnect(); return fail("storage", false) };
+    attachments::restore(&shared,media_index.as_ref());
     shared.set_phase(Phase::Syncing);
     if let Ok(stored) = store.stored_pictures(&account) { lock(&shared.pictures).load(stored); }
     if let Ok(stored) = store.stored_themes(&account) { lock(&shared.themes).load(stored); }
@@ -587,13 +602,17 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                         .and_then(|media| persist(&mut store, &account, &threads, &messages, &mut sequence).map(|n| n+media))
                         .and_then(|n| plain::incoming(&mut store, &account, &records).map(|changes|(n,changes))) {
                         Ok((inserted, changes)) => {
+                            let removed=attachments::withdrawals(&shared,&mut store,&account,&records).unwrap_or_else(|_| {
+                                lock(&shared.status).note_error("storage: unsend unavailable"); 0
+                            });
+                            attachments::save(&shared,media_index.as_ref());
                             shared.plain_activity(&mut store,&account,&records);
                             for thread in &threads { seen_threads.insert(thread.thread_id.clone(), thread.encrypted); }
                             let mut status = lock(&shared.status);
                             status.threads = seen_threads.len() as u64;
                             status.encrypted_threads = seen_threads.values().filter(|encrypted| **encrypted).count() as u64;
                             status.messages += inserted as u64;
-                            status.changes += changes as u64;
+                            status.changes += (changes+removed) as u64;
                         }
                         Err((step, code)) => {
                             connector.disconnect();
@@ -671,7 +690,7 @@ pub(crate) const SEND_E2EE_ONE_TO_ONE: i32 = 2;
 #[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
 pub(crate) fn send_kind(inbox: &std::path::Path, account: &str, thread_id: &str) -> i32 {
     use messenger_core::sqlite::inbox::ThreadPeer;
-    let Some(store) = InboxStore::open_existing(inbox, account).ok() else { return SEND_READ_ONLY };
+    let Some(store) = InboxStore::open_read_only(inbox, account).ok() else { return SEND_READ_ONLY };
     match store.encrypted_peer(account, thread_id) {
         Ok(ThreadPeer::Peer(_)) if matches!(store.thread_meta(thread_id),Ok(Some(meta)) if meta.encrypted && meta.kind==15) => SEND_E2EE_ONE_TO_ONE,
         Ok(ThreadPeer::NotEncrypted) if plain::key(thread_id).is_some() && plain::plain_thread(&store,account,thread_id) => SEND_PLAIN,
@@ -691,7 +710,7 @@ mod jni_boundary {
     ) -> jni::sys::jbyteArray {
         catch_unwind(AssertUnwindSafe(|| {
             let shared = super::session(handle as u64)?;
-            let thread = env.get_string(&thread).ok().map(String::from)?;
+            let thread = crate::inbox_jni::identifier(&mut env,&thread).ok()?;
             let bytes = if id.is_null() {
                 let url = super::lock(&shared.pictures).url(thread.parse().ok()?)?.clone();
                 match messenger_e2ee::media::avatar_fetch(&url) {
@@ -700,11 +719,16 @@ mod jni_boundary {
                     messenger_e2ee::media::Fetched::Failed => return None,
                 }
             } else {
-                let id = env.get_string(&id).ok().map(String::from)?;
-                let url = super::lock(&shared.pictures).attachments.get(&(thread.clone(),id.clone())).cloned();
-                if let Some(raw) = url {
+                let id = crate::inbox_jni::identifier(&mut env,&id).ok()?;
+                let (_,encrypted) = shared.attachment_kind(&thread,&id)?;
+                let bytes = if encrypted {
+                    shared.download(thread.clone(), id.clone())?
+                } else {
+                    let raw=super::lock(&shared.pictures).attachments.get(&thread,&id)?.url.clone();
                     Zeroizing::new(messenger_e2ee::media::plain_attachment(&raw)?)
-                } else { shared.download(thread, id)? }
+                };
+                if shared.attachment_kind(&thread,&id)?.1!=encrypted {return None;}
+                bytes
             };
             super::session(handle as u64)?;
             Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
@@ -719,11 +743,39 @@ mod jni_boundary {
         catch_unwind(AssertUnwindSafe(|| {
             let shared = super::session(handle as u64)?;
             if thread.is_null() || id.is_null() { return None; }
-            let _thread = env.get_string(&thread).ok().map(String::from)?;
-            let id = env.get_string(&id).ok().map(String::from)?;
+            let thread=crate::inbox_jni::identifier(&mut env,&thread).ok()?;
+            let id=crate::inbox_jni::identifier(&mut env,&id).ok()?;
+            if !shared.attachment_kind(&thread,&id)?.1 {return None;}
             let bytes = shared.thumbnail(&id)?;
+            super::session(handle as u64)?;
             Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
         })).ok().flatten().unwrap_or(std::ptr::null_mut())
+    }
+
+    /// Off-main-thread eligibility check. Return the ID to pin the sticker through confirmation.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_catalogStickerNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle:jlong, source:JString<'_>, id:JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared=super::session(handle as u64)?;
+            let source=crate::inbox_jni::identifier(&mut env,&source).ok()?;
+            let id=crate::inbox_jni::identifier(&mut env,&id).ok()?;
+            shared.sticker(&source,&id)
+        })).ok().flatten().unwrap_or(0) as jlong
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendStickerNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle:jlong, thread:JString<'_>, source:JString<'_>, id:JString<'_>, expected:jlong,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared=super::session(handle as u64)?;
+            let thread=crate::inbox_jni::identifier(&mut env,&thread).ok()?;
+            let source=crate::inbox_jni::identifier(&mut env,&source).ok()?;
+            let id=crate::inbox_jni::identifier(&mut env,&id).ok()?;
+            shared.queue_sticker(&thread,&source,&id,expected)
+        })).ok().flatten().unwrap_or(0) as jlong
     }
 
     #[unsafe(no_mangle)]
@@ -736,9 +788,9 @@ mod jni_boundary {
         catch_unwind(AssertUnwindSafe(|| {
             let shared = super::session(handle as u64)?;
             if !shared.sending_allowed() || !(1..=MAX_BYTES).contains(&(env.get_array_length(&bytes).ok()? as usize)) {return None;}
-            let thread = env.get_string(&thread).ok().map(String::from)?;
-            let name = env.get_string(&name).ok().map(String::from)?;
-            let mime = env.get_string(&mime).ok().map(String::from)?;
+            let thread = crate::inbox_jni::identifier(&mut env,&thread).ok()?;
+            let name = crate::inbox_jni::identifier(&mut env,&name).ok()?;
+            let mime = crate::inbox_jni::read_text(&mut env,&mime,128).ok()?;
             if name.len()>512 || mime.len()>128 || name.chars().any(char::is_control) || !mime.is_ascii() {return None;}
             if route == super::SEND_PLAIN {
                 if gif!=JNI_FALSE || (sticker!=JNI_FALSE && mime!="image/webp") { return None; }
@@ -798,7 +850,7 @@ mod jni_boundary {
     ) -> jlong {
         catch_unwind(AssertUnwindSafe(|| {
             let Some(shared) = super::session(handle as u64) else { return 0 };
-            let Ok(text) = env.get_string(&text).map(String::from) else { return 0 };
+            let Ok(text) = crate::inbox_jni::read_text(&mut env,&text,super::MAX_TEXT_BYTES as i32) else { return 0 };
             shared.queue_text(thread_key, &text).map_or(0, |request| request as jlong)
         })).unwrap_or(0)
     }
@@ -815,8 +867,8 @@ mod jni_boundary {
     ) -> jlong {
         catch_unwind(AssertUnwindSafe(|| {
             let Some(shared) = super::session(handle as u64) else { return 0 };
-            let Ok(thread_id) = env.get_string(&thread_id).map(String::from) else { return 0 };
-            let Ok(text) = env.get_string(&text).map(String::from) else { return 0 };
+            let Ok(thread_id) = crate::inbox_jni::identifier(&mut env,&thread_id) else { return 0 };
+            let Ok(text) = crate::inbox_jni::read_text(&mut env,&text,super::MAX_TEXT_BYTES as i32) else { return 0 };
             shared.queue_e2ee_text(&thread_id, &text).map_or(0, |request| request as jlong)
         })).unwrap_or(0)
     }
@@ -828,9 +880,9 @@ mod jni_boundary {
     ) -> jlong {
         catch_unwind(AssertUnwindSafe(|| {
             let shared = super::session(handle as u64)?;
-            let thread = env.get_string(&thread).ok().map(String::from)?;
-            let target = env.get_string(&target).ok().map(String::from)?;
-            let text = env.get_string(&text).ok().map(String::from)?;
+            let thread = crate::inbox_jni::identifier(&mut env,&thread).ok()?;
+            let target = crate::inbox_jni::identifier(&mut env,&target).ok()?;
+            let text = crate::inbox_jni::read_text(&mut env,&text,super::MAX_TEXT_BYTES as i32).ok()?;
             match route {
                 super::SEND_PLAIN => shared.queue_message(super::plain::key(&thread)?, &text, Some(&target)),
                 super::SEND_E2EE_ONE_TO_ONE => shared.queue_e2ee_reply(&thread, &target, &text),
@@ -846,9 +898,9 @@ mod jni_boundary {
     ) -> jlong {
         catch_unwind(AssertUnwindSafe(|| {
             let Some(shared) = super::session(handle as u64) else { return 0 };
-            let Ok(thread_id) = env.get_string(&thread_id).map(String::from) else { return 0 };
-            let Ok(message_id) = env.get_string(&message_id).map(String::from) else { return 0 };
-            let Ok(emoji) = env.get_string(&emoji).map(String::from) else { return 0 };
+            let Ok(thread_id) = crate::inbox_jni::identifier(&mut env,&thread_id) else { return 0 };
+            let Ok(message_id) = crate::inbox_jni::identifier(&mut env,&message_id) else { return 0 };
+            let Ok(emoji) = crate::inbox_jni::read_text(&mut env,&emoji,64) else { return 0 };
             match route {
                 super::SEND_PLAIN => shared.queue_plain_reaction(&thread_id,&message_id,&emoji),
                 super::SEND_E2EE_ONE_TO_ONE => shared.queue_e2ee_reaction(&thread_id,&message_id,&emoji),
@@ -868,9 +920,9 @@ mod jni_boundary {
     ) -> jlong {
         catch_unwind(AssertUnwindSafe(|| {
             let Some(shared) = super::session(handle as u64) else { return 0 };
-            let Ok(thread_id) = env.get_string(&thread_id).map(String::from) else { return 0 };
-            let Ok(message_id) = env.get_string(&message_id).map(String::from) else { return 0 };
-            let Ok(new_text) = env.get_string(&new_text).map(String::from) else { return 0 };
+            let Ok(thread_id) = crate::inbox_jni::identifier(&mut env,&thread_id) else { return 0 };
+            let Ok(message_id) = crate::inbox_jni::identifier(&mut env,&message_id) else { return 0 };
+            let Ok(new_text) = crate::inbox_jni::read_text(&mut env,&new_text,super::MAX_TEXT_BYTES as i32) else { return 0 };
             shared.queue_e2ee_edit(&thread_id, &message_id, &new_text).map_or(0, |request| request as jlong)
         })).unwrap_or(0)
     }
@@ -886,8 +938,8 @@ mod jni_boundary {
     ) -> jlong {
         catch_unwind(AssertUnwindSafe(|| {
             let Some(shared) = super::session(handle as u64) else { return 0 };
-            let Ok(thread_id) = env.get_string(&thread_id).map(String::from) else { return 0 };
-            let Ok(message_id) = env.get_string(&message_id).map(String::from) else { return 0 };
+            let Ok(thread_id) = crate::inbox_jni::identifier(&mut env,&thread_id) else { return 0 };
+            let Ok(message_id) = crate::inbox_jni::identifier(&mut env,&message_id) else { return 0 };
             shared.queue_e2ee_unsend(&thread_id, &message_id).map_or(0, |request| request as jlong)
         })).unwrap_or(0)
     }
@@ -1289,6 +1341,31 @@ mod tests {
         stranger.load(StoredPictures { threads: vec![("5".into(), "https://evil.test/a.jpg".into())], ..Default::default() });
         assert!(stranger.url(5).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cutover_without_new_metadata_blocks_plain_submissions_after_restart() {
+        let dir=std::env::temp_dir().join(format!("messengpui-cutover-{}",rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path=dir.join("inbox.sqlite");
+        let account="7";
+        let mut store=InboxStore::open(&path,account).unwrap();
+        let (plain,_)=map_records(&[thread(22,1,"synthetic")]);
+        let (cutover,_)=map_records(&[Record::ThreadMovedToEncrypted {thread_key:22}]);
+        store.upsert_threads(account,&plain).unwrap();
+        assert_eq!(send_kind(&path,account,"22"),SEND_PLAIN);
+        store.upsert_threads(account,&cutover).unwrap();
+        drop(store);
+        let mut store=InboxStore::open_existing(&path,account).unwrap();
+        assert_eq!(send_kind(&path,account,"22"),SEND_READ_ONLY);
+        store.upsert_threads(account,&plain).unwrap();
+        assert_eq!(send_kind(&path,account,"22"),SEND_READ_ONLY);
+        let (encrypted,_)=map_records(&[thread(22,15,"synthetic")]);
+        store.upsert_threads(account,&encrypted).unwrap();
+        assert_eq!(store.thread_meta("22").unwrap().unwrap().kind,15);
+        assert!(!super::plain::plain_thread(&store,account,"22"));
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -37,6 +37,10 @@ public final class NativeSendFlowTest {
             return next++;
         }
         final List<NativeSendFlow.File> files = new ArrayList<>();
+        @Override public long sticker(String thread,String source,String id,long expected) {
+            sent.add(thread + "|catalog|" + source + "|" + id + "|" + expected);
+            return next++;
+        }
         @Override public long reply(String thread, Kind kind, String target, String text) {
             return send(thread,kind,target + "|" + text);
         }
@@ -338,6 +342,16 @@ public final class NativeSendFlowTest {
             quoteFlow.refresh();
             check(quoteFlow.unknown() && quoteFlow.takeRestore()==null && quoting.sent.size()==1,"uncertain reply is never retried");
         }
+
+        Fake catalog = new Fake();
+        NativeSendFlow stickers = ready(catalog,redraws);
+        check(!stickers.submitSticker("100","200","m",123),"a catalog ID never goes over the encrypted route");
+        stickers.open("100");
+        catalog.kind = Kind.PLAIN;
+        catalog.answerCheck();
+        check(!stickers.submitSticker("300","200","m",123) && !stickers.submitSticker("100","200","m",0), "validate destination and sticker ID");
+        check(stickers.submitSticker("100","200","m",123) && !stickers.submitSticker("100","200","m",123)
+                && catalog.sent.get(0).equals("100|catalog|200|m|123") && catalog.files.isEmpty(), "one catalog task with no file upload");
 
         Fake writing = new Fake();
         NativeSendFlow typing = ready(writing, redraws);

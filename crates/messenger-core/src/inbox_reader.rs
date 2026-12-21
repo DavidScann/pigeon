@@ -350,6 +350,25 @@ impl InboxReader {
         })
     }
 
+    /// Validate the media locator against the same account and exact conversation.
+    /// This query never materializes message bodies, reactions or quotes.
+    pub fn attachment_kind(&mut self, path:&Path, account:&str, thread:&str, id:&str)
+        -> Result<Option<(MessageKind,bool)>, StorageError> {
+        valid_id(thread)?;
+        valid_id(id)?;
+        self.read_checked(path, account, |tx| {
+            super::read_progress(tx,account)?;
+            if !super::state::available(tx)? || super::threads_schema(tx)?.is_none() {return Ok(None);}
+            let found:Option<(i64,bool)> = tx.query_row(
+                "SELECT s.kind,coalesce(t.encrypted,1) FROM inbox_messages m
+                 JOIN inbox_message_state s ON s.message_id=m.id
+                 LEFT JOIN inbox_threads t ON t.thread_id=m.thread_id
+                 WHERE m.thread_id=?1 AND m.id=?2 AND s.unsent=0 AND s.kind<>0",
+                rusqlite::params![thread,id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            Ok(found.and_then(|(kind,encrypted)|Some((MessageKind::from_code(kind)?,encrypted))))
+        })
+    }
+
     /// Edit, unsend, attachment and reaction details for the given message IDs (at most 100), for
     /// the rows on a history page. A message with nothing to show is absent, and a store that
     /// has not yet been migrated for them returns none.

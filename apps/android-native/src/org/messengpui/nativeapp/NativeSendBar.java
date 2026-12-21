@@ -218,6 +218,10 @@ final class NativeSendBar {
         return generation() == opened && !editing() && quote == null && !recording && flow.canReact(target);
     }
 
+    boolean sendSticker(String target, long opened, String source, String id, long expected) {
+        return acceptsFile(target, opened) && flow.submitSticker(target, source, id, expected);
+    }
+
     boolean sendFile(String target, long opened, NativeSendFlow.File file) {
         return acceptsFile(target, opened) && flow.submitFile(target, file);
     }

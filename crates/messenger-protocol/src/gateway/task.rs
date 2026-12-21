@@ -184,6 +184,7 @@ pub struct SendTextMessage {
     pub text_has_links: bool,
     /// Numeric IDs from a completed upload. Empty for ordinary text.
     attachments: Vec<i64>,
+    sticker: Option<i64>,
     reply_to: Option<String>,
 }
 
@@ -198,12 +199,19 @@ impl SendTextMessage {
             skip_url_preview_gen: false,
             text_has_links: false,
             attachments: Vec::new(),
+            sticker: None,
             reply_to: None,
         }
     }
 
     pub fn with_attachments(mut self, fbids: Vec<i64>) -> Self {
         self.attachments = fbids;
+        self
+    }
+
+    /// A catalog sticker uses its original ID and never carries uploaded file bytes.
+    pub fn with_sticker(mut self, sticker: i64) -> Self {
+        self.sticker = Some(sticker);
         self
     }
 
@@ -246,7 +254,7 @@ impl Task for SendTextMessage {
         if self.otid <= 0 {
             return Err(RequestError::InvalidOtid);
         }
-        if self.text.is_empty() && self.attachments.is_empty() {
+        if self.text.is_empty() && self.attachments.is_empty() && self.sticker.is_none() {
             return Err(RequestError::EmptyText);
         }
         if self.text.len() > MAX_TEXT_BYTES {
@@ -259,7 +267,12 @@ impl Task for SendTextMessage {
             .int("thread_id", self.thread_key)
             .string("otid", &self.otid.to_string())
             .int("source", self.source.code());
-        if self.attachments.is_empty() {
+        if let Some(sticker) = self.sticker {
+            if sticker <= 0 || !self.text.is_empty() || !self.attachments.is_empty() {
+                return Err(RequestError::InvalidField("sticker_id"));
+            }
+            obj = obj.int("send_type", 2);
+        } else if self.attachments.is_empty() {
             obj = obj.int("send_type", 1);
         } else {
             let ids = serde_json::to_string(&self.attachments)
@@ -278,6 +291,9 @@ impl Task for SendTextMessage {
         }
         if !self.text.is_empty() {
             obj = obj.string("text", &self.text);
+        }
+        if let Some(sticker) = self.sticker {
+            obj = obj.int("sticker_id", sticker);
         }
         Ok(obj
             .int("initiating_source", 1)
@@ -659,6 +675,23 @@ mod tests {
         let secret = SendTextMessage::new(THREAD, 1 << 22 | 42, "SECRET_SENTINEL");
         assert!(!format!("{secret:?}").contains("SECRET_SENTINEL"));
         assert!(!format!("{secret:?}").contains(&THREAD.to_string()));
+    }
+
+    #[test]
+    fn catalog_sticker_is_a_distinct_numeric_send() {
+        let sticker = SendTextMessage::new(THREAD, 1, "").with_sticker(i64::MAX);
+        let row: Value = serde_json::from_str(&sticker.payload().unwrap()).unwrap();
+        assert_eq!(row["sticker_id"], i64::MAX);
+        assert_eq!(row["send_type"], 2);
+        assert!(row.get("text").is_none() && row.get("attachment_fbids").is_none());
+        assert!(sticker.clone().with_sticker(0).payload().is_err());
+        assert!(sticker.with_attachments(vec![1]).payload().is_err());
+        assert!(
+            SendTextMessage::new(THREAD, 1, "text")
+                .with_sticker(1)
+                .payload()
+                .is_err()
+        );
     }
 
     #[test]

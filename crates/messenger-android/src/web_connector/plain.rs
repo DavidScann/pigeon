@@ -21,9 +21,20 @@ pub(super) struct File {
 }
 
 enum Action {
-    Message { text: String, reply: Option<String> },
-    Reaction { target: String, emoji: String },
+    Message {
+        text: String,
+        reply: Option<String>,
+    },
+    Reaction {
+        target: String,
+        emoji: String,
+    },
     Upload(File),
+    Sticker {
+        source: String,
+        id: String,
+        sticker: i64,
+    },
 }
 
 pub(super) struct Outgoing {
@@ -89,6 +100,33 @@ impl Shared {
             Action::Message {
                 text: text.into(),
                 reply: reply.map(str::to_owned),
+            },
+        )
+    }
+
+    pub(super) fn queue_sticker(
+        &self,
+        thread: &str,
+        source: &str,
+        id: &str,
+        expected: i64,
+    ) -> Option<u64> {
+        if !self.sending_allowed() || !valid_id(id) {
+            return None;
+        }
+        let thread_key = key(thread)?;
+        key(source)?;
+        // In-memory lookup only on the JNI thread. Revalidated against the store by the worker.
+        let sticker = lock(&self.pictures).attachments.get(source, id)?.sticker?;
+        if expected != sticker {
+            return None;
+        }
+        self.queue_plain(
+            thread_key,
+            Action::Sticker {
+                source: source.into(),
+                id: id.into(),
+                sticker,
             },
         )
     }
@@ -169,6 +207,7 @@ trait Gateway {
     fn allowed(&self, key: i64) -> bool;
     fn message(&mut self, key: i64, text: &str, reply: Option<&str>) -> Option<i64>;
     fn attachment(&mut self, key: i64, id: i64) -> Option<i64>;
+    fn sticker(&mut self, key: i64, id: i64) -> Option<i64>;
     fn reaction(&mut self, key: i64, id: &str, emoji: &str) -> Option<(i64, i64)>;
 }
 
@@ -182,6 +221,9 @@ impl Gateway for Connector {
             None => self.send_text(key, text),
         }
         .ok()
+    }
+    fn sticker(&mut self, key: i64, id: i64) -> Option<i64> {
+        self.send_sticker(key, id).ok()
     }
     fn attachment(&mut self, key: i64, id: i64) -> Option<i64> {
         self.send_attachment(key, id).ok()
@@ -335,6 +377,19 @@ impl Outbox {
                     } else {
                         shared.plain_state(request, SendState::Failed("not_sent"));
                     }
+                }
+                Action::Sticker {
+                    source,
+                    id,
+                    sticker,
+                } => {
+                    if !plain_thread(store, account, &source)
+                        || shared.sticker(&source, &id) != Some(sticker)
+                    {
+                        shared.plain_state(request, SendState::Failed("unknown_message"));
+                        continue;
+                    }
+                    self.track_message(shared, request, gateway.sticker(thread_key, sticker), now);
                 }
                 Action::Upload(file) => {
                     let Some(upload) = self.upload.clone().filter(|_| self.transfer.is_none())
@@ -551,7 +606,12 @@ mod tests {
         )
         .unwrap();
         store.apply_unsend(OWNER, "removed", "202").unwrap();
-        test(&mut store, &Arc::new(Shared::new(true)));
+        let shared = Arc::new(Shared::new(true));
+        shared
+            .inbox
+            .set((dir.join("inbox.sqlite"), OWNER.into()))
+            .unwrap();
+        test(&mut store, &shared);
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -561,6 +621,7 @@ mod tests {
         cutover: bool,
         messages: Vec<(i64, Option<String>)>,
         attachments: Vec<(i64, i64)>,
+        stickers: Vec<(i64, i64)>,
         reactions: Vec<(i64, String, String)>,
     }
 
@@ -571,6 +632,10 @@ mod tests {
         fn message(&mut self, key: i64, _: &str, reply: Option<&str>) -> Option<i64> {
             self.messages.push((key, reply.map(str::to_owned)));
             Some(self.messages.len() as i64)
+        }
+        fn sticker(&mut self, key: i64, id: i64) -> Option<i64> {
+            self.stickers.push((key, id));
+            Some(44)
         }
         fn attachment(&mut self, key: i64, id: i64) -> Option<i64> {
             self.attachments.push((key, id));
@@ -584,6 +649,57 @@ mod tests {
     }
     fn state(shared: &Shared, request: u64) -> SendState {
         lock(&shared.status).sends[&request].clone()
+    }
+
+    #[test]
+    fn catalog_stickers_use_only_a_current_plain_source_and_never_upload() {
+        fixture(|store, shared| {
+            let mut gateway = Mock::default();
+            let mut outbox = Outbox::default();
+            let now = Instant::now();
+            let message = InboxMessage {
+                id: "sticker".into(),
+                thread_id: "11".into(),
+                sender_id: "202".into(),
+                body: String::new(),
+                timestamp_ms: 300,
+            };
+            store
+                .insert_attachment(
+                    OWNER,
+                    &message,
+                    messenger_core::sqlite::inbox::MessageKind::Sticker,
+                )
+                .unwrap();
+            let add = |sticker| {
+                lock(&shared.pictures).attachments.remember(
+                    ("11".into(), "sticker".into()),
+                    attachments::Link {
+                        url: "https://example.fbcdn.net/test".into(),
+                        sticker: Some(sticker),
+                    },
+                )
+            };
+            add(567);
+            assert!(shared.queue_sticker("12", "13", "sticker", 567).is_none());
+            assert!(shared.queue_sticker("12", "11", "sticker", 568).is_none());
+            let first = shared.queue_sticker("12", "11", "sticker", 567).unwrap();
+            add(568);
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(state(shared, first), SendState::Failed("unknown_message"));
+            let request = shared.queue_sticker("12", "11", "sticker", 568).unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(gateway.stickers, [(12, 568)]);
+            assert!(outbox.transfer.is_none() && gateway.attachments.is_empty());
+            assert_eq!(state(shared, request), SendState::Sent);
+            outbox.message_result(shared, 44, SendState::Confirmed);
+            assert_eq!(state(shared, request), SendState::Confirmed);
+            assert!(shared.queue_sticker("12", "11", "sticker", 568).is_some());
+            store.apply_unsend(OWNER, "sticker", "202").unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(gateway.stickers.len(), 1);
+        });
     }
 
     #[test]

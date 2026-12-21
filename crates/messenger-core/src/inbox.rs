@@ -375,6 +375,17 @@ impl InboxStore {
             };
             // Derived on read; a writer's value is ignored.
             let mut merged = ThreadMeta { has_messages: false, ..merged };
+            // A delayed plain row must never downgrade a thread after an
+            // encryption cutover, even with a newer activity timestamp.
+            if let Some(old) = &stored {
+                if old.encrypted && !update.encrypted {
+                    merged.encrypted = true;
+                    merged.kind = old.kind;
+                } else if update.encrypted && (!old.encrypted || old.kind == 0 || update.kind == 0) {
+                    merged.encrypted = true;
+                    merged.kind = if update.kind==0 && old.encrypted { old.kind } else { update.kind };
+                }
+            }
             if merged.unread_count.is_some_and(|n| n>0) && receipts::covered(&tx,&merged.thread_id,merged.last_activity_ms)? {
                 merged.unread_count = Some(0);
             }

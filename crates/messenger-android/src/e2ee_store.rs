@@ -90,6 +90,12 @@ impl EncryptedFileStore {
         Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone() }
     }
 
+    /// Disjoint from the hex-only descriptor filenames, and erased with media on sign-out.
+    pub(crate) fn plain_links(&self) -> Self {
+        let name = format!("media-{}-plain-links-v1", self.account);
+        Self {path:self.path.with_file_name(&name),account:name,key:self.key.clone()}
+    }
+
     fn temporary(&self) -> PathBuf {
         let mut name = self.path.as_os_str().to_owned();
         name.push(".tmp");
