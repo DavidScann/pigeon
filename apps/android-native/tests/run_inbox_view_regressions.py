@@ -16,7 +16,7 @@ def main():
     production = [source / (name + ".java") for name in (
         "NativeInbox", "NativeWebInbox", "NativeInboxRows", "NativeInboxController", "NativeInputCallbacks",
         "NativeInboxView", "NativeInboxAdapter", "NativeInboxCompose", "NativeInboxEditor", "NativeInboxActivity",
-        "NativeSendBar", "NativeSendFlow", "NativeE2eeText", "Palette", "EmojiText",
+        "NativeSendBar", "NativeSendFlow", "NativeE2eeText", "Palette", "EmojiText", "ChatDrafts",
     )]
     sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
     android = Path(sdk or Path.home() / "Android/Sdk").resolve() / "platforms/android-35/android.jar"

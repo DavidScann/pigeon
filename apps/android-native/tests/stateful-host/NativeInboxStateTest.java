@@ -77,6 +77,28 @@ public final class NativeInboxStateTest {
             check(NativeWebSession.reactNative(0,kind,"other","p1","")==0, "absent session refuses reactions");
             check(NativeWebSession.replyNative(0,kind,"other","p1","test")==0, "absent session refuses replies");
         }
+        String root = new java.io.File(database).getParent();
+        byte[] key = new byte[32], wrong = new byte[32];
+        wrong[0] = 1;
+        String body = "🍎\n  synthetic reply\u0000end";
+        int route = NativeWebSession.SEND_E2EE_ONE_TO_ONE;
+        check(NativeWebSession.draftNative(root, account, key, route, thread, body, "m1").length == 0, "draft saved");
+        String[] saved = NativeWebSession.draftNative(root, account, key, route, thread, null, null);
+        check(saved.length == 3 && body.equals(saved[0]) && "m1".equals(saved[1]) && "synthetic oranges".equals(saved[2]),
+                "exact text and current original on reopen");
+        check(NativeWebSession.draftNative(root, account, wrong, route, thread, null, null) == null, "no wrong key");
+        check(NativeWebSession.draftNative(root, account, key, route, thread, "\ud800", null) == null, "reject lone surrogate");
+        check(NativeWebSession.draftNative(root, account, key, route, thread, null, null)[0].equals(body), "failed save preserved draft");
+        check(NativeWebSession.draftNative(root, account, key, 1, thread, null, null)[0].isEmpty(), "route isolation");
+        check(NativeWebSession.draftNative(root, "70", key, route, thread, null, null)[0].isEmpty(), "account isolation");
+        for (String id : new String[]{"m2", "p1", "missing"}) {
+            check(NativeWebSession.draftNative(root, account, key, route, thread, "", id) != null, "quote-only save");
+            saved = NativeWebSession.draftNative(root, account, key, route, thread, null, null);
+            check(id.equals(saved[1]) && saved[2] == null, "no excerpt for wrong thread, removed or missing message");
+        }
+        check(NativeWebSession.draftNative(root, account, key, route, thread, "", null) != null, "erase");
+        saved = NativeWebSession.draftNative(root, account, key, route, thread, null, null);
+        check(saved[0].isEmpty() && saved[1] == null && saved[2] == null, "no draft after erase");
         System.out.println("NativeInboxStateTest: " + assertions + " assertions passed");
     }
 

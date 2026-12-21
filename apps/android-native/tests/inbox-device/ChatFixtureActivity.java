@@ -17,6 +17,13 @@ public final class ChatFixtureActivity extends Activity {
             try {
                 InboxSeed.seedOnce(getApplicationContext());
                 String path = InboxSeed.existingPath(getApplicationContext());
+                // Only the synthetic package's own no-backup directory and Keystore.
+                java.util.Arrays.fill(NativeE2eeKey.loadOrCreate(
+                        NativeSessionStore.forE2eeDeviceKey(getApplicationContext()), "7"), (byte)0);
+                java.nio.file.Path db = getNoBackupFilesDir().toPath().resolve("web-inbox-7.sqlite");
+                if (java.nio.file.Files.notExists(db)) {
+                    java.nio.file.Files.copy(new java.io.File(path).toPath(), db);
+                }
                 runOnUiThread(() -> ready(path));
             } catch (Exception failed) {
                 runOnUiThread(() -> {
@@ -51,6 +58,10 @@ public final class ChatFixtureActivity extends Activity {
     }
 
     @Override public void onBackPressed() { if (view != null) view.back(); else finish(); }
-    @Override protected void onPause() { if (features != null) features.pause(); super.onPause(); }
+    @Override protected void onPause() {
+        if (view != null) view.pauseTyping();
+        if (features != null) features.pause();
+        super.onPause();
+    }
     @Override protected void onDestroy() { if (view != null) view.dispose(); super.onDestroy(); }
 }

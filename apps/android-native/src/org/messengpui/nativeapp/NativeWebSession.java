@@ -4,7 +4,7 @@ package org.messengpui.nativeapp;
  * JNI boundary for the background Meta web-session connection.
  *
  * <p>Status strings are content-free JSON: phase, counts, error codes and send states.
- * Message text never crosses back into Java through this class.
+ * The separate local draft operation never touches the network or the status.
  */
 final class NativeWebSession {
     static { System.loadLibrary("messenger_android"); }
@@ -100,6 +100,11 @@ final class NativeWebSession {
 
     /** Which of the {@code SEND_*} paths the thread can use. Reads the inbox; call off the main thread. */
     static native int sendKindNative(String inboxPath, String account, String threadId);
+
+    /** Worker only. Null text loads. Empty text without a quote durably clears before submission.
+     * Returns {body, reply ID, current excerpt} on load, an empty array on write, null on failure. */
+    static native String[] draftNative(String directory, String account, byte[] key, int route,
+            String thread, String text, String replyId);
 
     /**
      * Explicit sign-out of the encrypted-chat device. Removes it from the Messenger account when it is

@@ -326,6 +326,7 @@ public final class WebSessionStatusActivity extends Activity {
         main.removeCallbacks(poll);
         signedOut = true;
         MessengerSyncState.signingOut = true;
+        NativeChatDrafts.signingOut();
         final long session = MessengerSyncState.get().handle;
         final Context app = getApplicationContext();
         enableE2ee.setVisibility(View.GONE);
@@ -370,7 +371,7 @@ public final class WebSessionStatusActivity extends Activity {
                     String sendKey = NativeSendSetting.key(owner);
                     if (sendKey != null) forget.remove(sendKey).remove(NativeSendSetting.activityKey(owner));
                     forget.apply();
-                    if (!NativeE2eeKey.eraseStateFiles(dir, owner)) removal |= 16;
+                    if (!NativeChatDrafts.eraseStateFiles(dir, owner)) removal |= 16;
                     try { NativeE2eeKey.discard(keyStore, owner); } catch (NativeSessionStore.StoreException e) { removal |= 16; }
                     store.clear(owner);
                 }

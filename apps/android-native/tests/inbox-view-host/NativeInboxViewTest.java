@@ -1925,7 +1925,8 @@ public final class NativeInboxViewTest {
 
     /** A scripted session for the send bar: counts every request and answers only when told to. */
     private static final class ScriptedSender implements NativeSendFlow.Sender {
-        long next = 1;
+        long next = 1, connection = 1;
+        @Override public long connection() { return connection; }
         final java.util.List<String> sent = new java.util.ArrayList<>();
         final java.util.List<Consumer<Kind>> checks = new java.util.ArrayList<>();
         final java.util.Map<Long, NativeSendFlow.Outcome> outcomes = new java.util.HashMap<>();
@@ -2366,9 +2367,163 @@ public final class NativeInboxViewTest {
         check(input.getText().length() == 0 && session.sent.isEmpty(), "closing clears the box without sending");
     }
 
+    private static final class DraftQueue implements ChatDrafts {
+        final ArrayDeque<Runnable> jobs = new ArrayDeque<>();
+        final java.util.Map<String,Draft> saved = new java.util.HashMap<>();
+        boolean fail;
+        public Slot open(Kind kind, String thread) {
+            String key = kind + ":" + thread;
+            return new Slot() {
+                boolean closed;
+                public boolean current() { return !closed; }
+                public void close() { closed = true; }
+                public void read(Consumer<Draft> done) {
+                    jobs.add(() -> done.accept(fail ? null : saved.getOrDefault(key, Draft.EMPTY)));
+                }
+                public void write(Draft draft, Consumer<Boolean> done) {
+                    jobs.add(() -> {
+                        if (!fail) {
+                            if (draft.empty()) saved.remove(key);
+                            else saved.put(key, draft);
+                        }
+                        done.accept(!fail);
+                    });
+                }
+            };
+        }
+        void run() { jobs.remove().run(); }
+        void drain() { while (!jobs.isEmpty()) run(); }
+    }
+
+    private static final class ChatEditor {
+        final ScriptedSender sender = new ScriptedSender();
+        final NativeSendBar bar;
+        final EditText input;
+        final TextView send, status, quote;
+        final LinearLayout mode;
+        ChatEditor(ChatDrafts drafts) {
+            Context context = new Context();
+            LinearLayout parent = new LinearLayout(context);
+            bar = new NativeSendBar(context, parent, 1f, sender, () -> {}, themed(Palette.LIGHT, 0, drafts));
+            LinearLayout root = (LinearLayout) parent.getChildAt(0);
+            LinearLayout state = (LinearLayout) root.getChildAt(0);
+            LinearLayout row = (LinearLayout) root.getChildAt(1);
+            input = (EditText) row.getChildAt(2);
+            send = (TextView) row.getChildAt(row.getChildCount()-1);
+            status = (TextView) state.getChildAt(0);
+            mode = (LinearLayout) state.getChildAt(1);
+            quote = (TextView) mode.getChildAt(0);
+        }
+        void open(Kind route) {
+            bar.open(OLDER.threadId);
+            sender.checks.remove(0).accept(route);
+        }
+    }
+
+    private static void signedInDraftPersistence() {
+        for (Kind route : new Kind[]{Kind.PLAIN, Kind.ENCRYPTED}) {
+            DraftQueue disk = new DraftQueue();
+            ChatEditor first = new ChatEditor(disk);
+            first.open(route);
+            check(!first.input.isEnabled() && !first.send.performClick() && !first.bar.canModify(OLDER.threadId),
+                    "wait for draft before accepting changes");
+            disk.run();
+            first.input.setText("initial");
+            first.input.setText("first 🍎");
+            first.bar.startReply(OLDER);
+            check(first.input.runDelayed() && disk.jobs.size()==1, "debounce typing and quote into one save");
+            first.input.setText("latest 🍎");
+            first.bar.startEdit("own","edit text");
+            first.bar.pauseTyping();
+            check(!first.input.runDelayed() && disk.jobs.size()==2,"pause flushes displaced draft");
+            first.bar.dispose();
+            ChatEditor second = new ChatEditor(disk);
+            second.open(route);
+            disk.drain();
+            check("latest 🍎".contentEquals(second.input.getText()) && second.mode.getVisibility()==View.VISIBLE
+                    && second.quote.getText().toString().contains(OLDER.body) && second.sender.sent.isEmpty(),
+                    "reopen restores latest text and quote, never edit mode or a send");
+            check(second.send.performClick() && !second.send.performClick() && !second.input.isEnabled()
+                    && second.sender.sent.isEmpty(), "one erase before one request");
+            disk.fail=true;
+            disk.run();
+            check(second.sender.sent.isEmpty() && "latest 🍎".contentEquals(second.input.getText())
+                    && second.send.isEnabled() && second.status.getText().toString().contains("Nothing was sent"),
+                    "failed erase keeps draft and cannot dispatch");
+            disk.fail=false;
+            second.send.performClick();
+            second.sender.connection++;
+            disk.run();
+            check(second.sender.sent.isEmpty() && second.input.runDelayed(),"connection change cancels send and preserves input");
+            second.send.performClick();
+            second.bar.pauseTyping();
+            disk.drain();
+            check(second.sender.sent.isEmpty() && disk.saved.size()==1 && second.send.isEnabled(),
+                    "pause while clearing preserves text without a late send");
+            second.send.performClick();
+            second.bar.close();
+            second.open(route);
+            disk.drain();
+            check(second.sender.sent.isEmpty() && "latest 🍎".contentEquals(second.input.getText()),
+                    "closing during erase cancels delivery and restores draft");
+            second.input.setText("final body");
+            check(second.input.runDelayed() && second.send.performClick(), "press during a pending save");
+            disk.run();
+            check(second.sender.sent.isEmpty() && disk.saved.size()==1, "save callback cannot authorize");
+            disk.run();
+            check(second.sender.sent.size()==1 && second.sender.sent.get(0).endsWith("|reply|"+route+"|"+OLDER.id+"|final body")
+                    && disk.saved.isEmpty() && !second.input.runDelayed(),"one handoff only after disk clear");
+            second.sender.outcomes.put(1L,new NativeSendFlow.Outcome("unconfirmed","timed_out",0));
+            second.bar.refresh();
+            second.bar.dispose();
+            ChatEditor third = new ChatEditor(disk);
+            third.open(route);
+            disk.drain();
+            check(third.input.getText().length()==0 && third.mode.getVisibility()==View.GONE && disk.saved.isEmpty(),
+                    "unknown delivery never revives on reopen");
+            third.bar.startReply(OLDER);
+            third.bar.pauseTyping();
+            third.bar.close();
+            third.open(route);
+            disk.drain();
+            check(third.input.getText().length()==0 && third.mode.getVisibility()==View.VISIBLE, "quote alone is a draft");
+            check(third.bar.cancelMode() && third.input.runDelayed(),"cancel saves removal");
+            disk.run();
+            check(disk.saved.isEmpty(), "canceled quote stays removed");
+            third.input.setText("cannot send");
+            third.bar.startReply(OLDER);
+            third.send.performClick();
+            third.sender.outcomes.put(1L,new NativeSendFlow.Outcome("not_sent","unknown_message",0));
+            third.bar.refresh();
+            third.bar.dispose();
+            disk.drain();
+            check(disk.saved.size()==1 && disk.saved.values().iterator().next().quote.id.equals(OLDER.id),
+                    "positive not-sent result returns text and quote to disk");
+            ChatEditor fourth = new ChatEditor(disk);
+            fourth.open(route);
+            fourth.open(route==Kind.PLAIN ? Kind.ENCRYPTED : Kind.PLAIN);
+            disk.run();
+            check(!fourth.input.isEnabled() && fourth.input.getText().length()==0,"old callback ignored after route change");
+            disk.run();
+            check(fourth.input.isEnabled() && fourth.input.getText().length()==0, "draft never crosses routes");
+            disk.fail=true;
+            fourth.open(route);
+            disk.run();
+            check(!fourth.input.isEnabled() && !fourth.send.performClick() && fourth.status.getText().toString().contains("Reopen"),
+                    "unreadable draft cannot be sent or overwritten");
+            fourth.bar.dispose();
+            check(disk.jobs.isEmpty() && disk.saved.size()==1, "failed load does not erase");
+        }
+    }
+
     /** A feature set that only chooses a palette and a chat color; every other hook does nothing. */
     private static NativeInboxView.Features themed(Palette palette, int accent) {
+        return themed(palette, accent, new ChatDrafts.Memory());
+    }
+
+    private static NativeInboxView.Features themed(Palette palette, int accent, ChatDrafts drafts) {
         return new NativeInboxView.Features() {
+            public ChatDrafts drafts() { return drafts; }
             public void avatar(TextView view, String thread) { }
             public void openMedia(NativeInbox.Message row) { }
             public void pick(String thread, NativeSendBar bar) { }
@@ -2475,6 +2630,7 @@ public final class NativeInboxViewTest {
         attachmentPreviews();
         signedInRows();
         draftsStayInTheirChat();
+        signedInDraftPersistence();
         sendBarInEncryptedChat();
         editModeInSendBar();
         quotedSend();

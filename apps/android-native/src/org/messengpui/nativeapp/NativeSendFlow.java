@@ -42,6 +42,9 @@ final class NativeSendFlow {
         /** Whether the person switched sending on for this account. */
         boolean allowed();
 
+        /** Identifies the current connection while a draft erase is pending. */
+        default long connection() { return allowed() ? 1 : 0; }
+
         /** Asks whether the thread can be sent into: a plain thread, or an encrypted chat with exactly one other person. {@code done} runs on the main thread. */
         void checkThread(String threadId, Consumer<Kind> done);
 
@@ -128,6 +131,8 @@ final class NativeSendFlow {
 
     /** Whether Send can be pressed. It cannot while any request waits for its result. */
     boolean canSend() { return visible() && request == 0; }
+
+    long connection() { return canSend() && sender != null ? sender.connection() : 0; }
 
     /** Whether a request is waiting for the session to say how it ended. */
     boolean sending() { return request != 0; }

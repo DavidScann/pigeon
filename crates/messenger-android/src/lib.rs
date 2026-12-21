@@ -20,6 +20,8 @@ mod session;
 pub mod incoming_message;
 mod web_connector;
 mod e2ee_store;
+#[cfg(any(target_os = "android", feature = "host-jni", test))]
+mod chat_drafts;
 mod e2ee_connector;
 
 /// Compatibility exports of shared protocol code, independent of local JSON/JNI commands.

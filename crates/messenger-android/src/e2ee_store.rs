@@ -96,6 +96,18 @@ impl EncryptedFileStore {
         Self {path:self.path.with_file_name(&name),account:name,key:self.key.clone()}
     }
 
+    /// Neither a thread ID nor the route becomes a path component. The name also
+    /// binds the sealed contents to this specific account, route and conversation.
+    #[cfg(any(target_os = "android", feature = "host-jni", test))]
+    pub(crate) fn draft(&self, route: u8, thread: &str) -> Self {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+        let digest = Sha256::new().chain_update([route]).chain_update(thread.as_bytes()).finalize();
+        let mut name = format!("draft-{}-v1-", self.account);
+        for byte in digest { let _ = write!(name, "{byte:02x}"); }
+        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone() }
+    }
+
     fn temporary(&self) -> PathBuf {
         let mut name = self.path.as_os_str().to_owned();
         name.push(".tmp");

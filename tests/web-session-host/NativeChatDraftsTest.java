@@ -1,0 +1,63 @@
+package org.messengpui.nativeapp;
+
+import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.Map;
+import org.messengpui.nativeapp.NativeSendFlow.Kind;
+import org.messengpui.nativeapp.ChatDrafts.Draft;
+import org.messengpui.nativeapp.ChatDrafts.Slot;
+
+public final class NativeChatDraftsTest {
+    private static int checks;
+    private static void check(boolean result, String name) {
+        ++checks;
+        if (!result) throw new AssertionError(name);
+    }
+
+    public static void main(String[] args) {
+        ArrayDeque<Runnable> worker = new ArrayDeque<>(), main = new ArrayDeque<>();
+        Map<String,String[]> disk = new HashMap<>();
+        NativeChatDrafts.Files storage = (route,thread,text,id) -> {
+            String key = route + ":" + thread;
+            if (text == null) return disk.getOrDefault(key,new String[]{"", null, null});
+            if ("storage failure".equals(text)) throw new IllegalArgumentException();
+            disk.put(key,new String[]{text,id,null});
+            return new String[0];
+        };
+        NativeChatDrafts original = new NativeChatDrafts("7", worker::add, main::add, storage);
+        Slot slot = original.open(Kind.PLAIN, "thread");
+        Draft value = new Draft("test",new NativeInboxCompose.Reply("original","someone","old content"));
+        slot.write(value, ok -> check(!ok,"no update to disposed screen"));
+        slot.close();
+        check(disk.isEmpty() && worker.size() == 1,"no blocking IO in UI");
+        NativeChatDrafts recreated = new NativeChatDrafts("7", worker::add, main::add, storage);
+        Slot next = recreated.open(Kind.PLAIN, "thread");
+        next.read(v -> check(value.same(v) && !v.quote.excerpt.equals("old content"),"save before reload, no saved excerpt"));
+        while (!worker.isEmpty()) worker.remove().run();
+        while (!main.isEmpty()) main.remove().run();
+        Slot different = recreated.open(Kind.ENCRYPTED,"thread");
+        different.read(v -> check(v.empty(),"separate route"));
+        worker.remove().run();
+        main.remove().run();
+        Slot duplicate = recreated.open(Kind.PLAIN,"thread");
+        check(!next.current() && duplicate.current() && different.current(),"take over only exact route");
+        next.write(Draft.EMPTY, ok -> check(!ok,"stale write refused"));
+        next.close();
+        check(worker.isEmpty() && duplicate.current(),"old close cannot release new screen");
+        duplicate.write(new Draft("storage failure",null), ok -> check(!ok,"report failed writes"));
+        worker.remove().run();
+        main.remove().run();
+        duplicate.write(Draft.EMPTY, ok -> check(!ok,"no successful stale erase callback"));
+        worker.remove().run();
+        different.write(value, ok -> check(!ok,"old work cannot revive draft"));
+        NativeChatDrafts.signingOut();
+        check(!different.current() && !duplicate.current() && !original.open(Kind.PLAIN, "thread").current(),
+                "sign-out closes every old handle");
+        worker.remove().run();
+        while (!main.isEmpty()) main.remove().run();
+        check(disk.size() == 1 && disk.get("1:thread")[0].isEmpty(), "old jobs never run after sign-out");
+        check(!new NativeChatDrafts("7", worker::add, main::add, storage).open(Kind.READ_ONLY, "thread").current(),
+                "read-only chats have no draft");
+        System.out.println("NativeChatDraftsTest passed " + checks + " checks");
+    }
+}

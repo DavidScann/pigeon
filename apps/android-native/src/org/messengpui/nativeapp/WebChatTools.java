@@ -121,6 +121,8 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public Palette palette() { return palette; }
 
+    @Override public ChatDrafts drafts() { return new NativeChatDrafts(activity, account); }
+
     /**
      * The color for this chat's outgoing bubbles. Implementation choice, in this order: the color picked on
      * this device, then the color the chat's participants chose (read only, from the server), then the

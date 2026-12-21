@@ -30,6 +30,7 @@ import static org.messengpui.nativeapp.NativeInboxController.State;
 /** One view and one controller per explicit local account selection. */
 final class NativeInboxView {
     interface Features {
+        default ChatDrafts drafts() { return new ChatDrafts.Memory(); }
         void avatar(TextView view, String thread);
         /** Puts the conversation picture next to {@code title}; a null thread removes it. */
         default void headerAvatar(TextView title, String thread) {}

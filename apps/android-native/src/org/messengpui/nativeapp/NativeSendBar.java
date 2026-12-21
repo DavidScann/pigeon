@@ -13,8 +13,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import java.util.HashMap;
-import java.util.Map;
+import org.messengpui.nativeapp.ChatDrafts.Draft;
 
 /**
  * The text box and Send button for a supported chat, with the line that says how the
@@ -45,9 +44,13 @@ final class NativeSendBar {
     private final Palette palette;
     private int accent;
     private final Runnable changed;
-    // Only for the lifetime of this inbox. Never move a draft between threads or send paths.
-    private final Map<String, String> drafts = new HashMap<>();
-    private String thread, draftKey;
+    private final ChatDrafts drafts;
+    private ChatDrafts.Slot slot;
+    private String thread;
+    private boolean loaded, dirty, clearing, mayHaveSaved;
+    private String draftNotice = "";
+    private long writeVersion;
+    private final Runnable saveLater = this::flushDraft;
     /** The id of the message being edited, or null. While set, Send becomes "Save edit" and routes to submitEdit. */
     private String editTarget, previousDraft;
     private NativeInboxCompose.Reply quote, submittedQuote;
@@ -62,6 +65,7 @@ final class NativeSendBar {
             NativeInboxView.Features features) {
         this.context = context;
         this.features = features;
+        this.drafts = features == null ? new ChatDrafts.Memory() : features.drafts();
         this.palette = features == null ? Palette.LIGHT : features.palette();
         this.accent = palette.link;
         this.density = density;
@@ -120,7 +124,10 @@ final class NativeSendBar {
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
             @Override public void afterTextChanged(Editable s) {
                 sendLabel();
-                if (!replacing && !editing()) flow.inputChanged(s.length() > 0, System.nanoTime() / 1_000_000L);
+                if (!replacing && !editing() && loaded) {
+                    changedDraft();
+                    flow.inputChanged(s.length() > 0, System.nanoTime() / 1_000_000L);
+                }
             }
         });
         if (features != null) {
@@ -128,7 +135,7 @@ final class NativeSendBar {
             attach.setOnClickListener(v -> { if (acceptsFile(thread, generation())) features.pick(thread, this); });
             bar.addView(attach, new LinearLayout.LayoutParams(dp(44), dp(48)));
             emojis = tool("☺", "Insert emoji");
-            emojis.setOnClickListener(v -> features.emoji(input));
+            emojis.setOnClickListener(v -> { if (ready()) features.emoji(input); });
             bar.addView(emojis, new LinearLayout.LayoutParams(dp(44), dp(48)));
         }
         bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
@@ -142,7 +149,7 @@ final class NativeSendBar {
             bar.addView(micCancel, new LinearLayout.LayoutParams(dp(36), dp(48)));
             mic = tool(RECORD, "Record a voice note");
             mic.setVisibility(View.GONE);
-            mic.setOnClickListener(v -> { if (features != null && flow.canSend()) features.voice(thread, NativeSendBar.this); });
+            mic.setOnClickListener(v -> { if (features != null && ready() && flow.canSend()) features.voice(thread, NativeSendBar.this); });
             bar.addView(mic, new LinearLayout.LayoutParams(dp(44), dp(48)));
         }
         send = new TextView(context) {
@@ -176,7 +183,7 @@ final class NativeSendBar {
         cancelContext.setTextColor(color);
         if (attach != null) { attach.setTextColor(color); emojis.setTextColor(color); }
         if (mic != null) { mic.setTextColor(color); micCancel.setTextColor(color); }
-        send.setTextColor(flow.canSend() ? color : palette.muted);
+        send.setTextColor(ready() && flow.canSend() ? color : palette.muted);
     }
 
     /**
@@ -203,7 +210,7 @@ final class NativeSendBar {
     /** The mic shows while the box is empty or a recording is in flight. */
     private void refreshMic() {
         if (mic == null) return;
-        mic.setVisibility(flow.visible() && (recording || flow.canSend() && !editing() && quote == null && input.getText().length() == 0)
+        mic.setVisibility(flow.visible() && (recording || ready() && flow.canSend() && !editing() && quote == null && input.getText().length() == 0)
                 ? View.VISIBLE : View.GONE);
     }
 
@@ -215,7 +222,7 @@ final class NativeSendBar {
     boolean encrypted() { return flow.kind() == NativeSendFlow.Kind.ENCRYPTED; }
 
     boolean acceptsFile(String target, long opened) {
-        return generation() == opened && !editing() && quote == null && !recording && flow.canReact(target);
+        return ready() && generation() == opened && !editing() && quote == null && !recording && flow.canReact(target);
     }
 
     boolean sendSticker(String target, long opened, String source, String id, long expected) {
@@ -227,7 +234,7 @@ final class NativeSendBar {
     }
 
     /** Whether a reaction can be sent into {@code target} now. */
-    boolean canReact(String target) { return !recording && flow.canReact(target); }
+    boolean canReact(String target) { return ready() && !recording && flow.canReact(target); }
 
     /** One reaction (empty removes it) as one request. Its outcome shows on the line under the box. */
     boolean react(String target, String messageId, String emoji) {
@@ -235,11 +242,11 @@ final class NativeSendBar {
     }
 
     /** Whether one of the account's own messages in {@code target} can be edited or unsent now. */
-    boolean canModify(String target) { return flow.canModify(target); }
+    boolean canModify(String target) { return ready() && !recording && flow.canModify(target); }
 
     /** Unsend one of the account's own messages as one request. Its outcome shows on the line under the box. */
     boolean unsend(String target, String messageId) {
-        return flow.submitUnsend(target, messageId);
+        return canModify(target) && flow.submitUnsend(target, messageId);
     }
 
     /** True while the box is editing a message rather than composing a new one. */
@@ -249,14 +256,17 @@ final class NativeSendBar {
         if (message.unsent || !canReact(message.threadId)) return;
         cancelEdit();
         quote = NativeInboxCompose.Reply.from(message);
+        changedDraft();
         updateMode();
         focusInput();
     }
 
     boolean cancelMode() {
+        if (clearing) { cancelClear(); return true; }
         if (editing()) { cancelEdit(); return true; }
         if (quote == null) return false;
         quote = null;
+        changedDraft();
         updateMode();
         return true;
     }
@@ -326,16 +336,81 @@ final class NativeSendBar {
         flow.open(threadId);
     }
 
+    private boolean ready() { return loaded && !clearing && slot != null && slot.current(); }
+
+    private Draft draft() {
+        return new Draft(editing() ? previousDraft : input.getText().toString(), quote);
+    }
+
+    private void bindDraft() {
+        final ChatDrafts.Slot opened = drafts.open(flow.kind(), thread);
+        slot = opened;
+        draftNotice = "Loading draft…";
+        input.setHint(encrypted() ? "Write an encrypted message" : "Write a message");
+        opened.read(saved -> {
+            if (opened != slot) return;
+            if (saved == null || !opened.current()) {
+                draftNotice = "Couldn’t open this draft. Reopen the chat to try again.";
+            } else {
+                loaded = true;
+                mayHaveSaved = !saved.empty();
+                draftNotice = "";
+                quote = saved.quote;
+                replaceInput(saved.text);
+                input.setSelection(saved.text.length());
+                updateMode();
+            }
+            render();
+        });
+    }
+
+    private void changedDraft() {
+        if (!loaded) return;
+        dirty = true;
+        input.removeCallbacks(saveLater);
+        if (!clearing) input.postDelayed(saveLater, 600);
+    }
+
+    private void flushDraft() {
+        input.removeCallbacks(saveLater);
+        if (!dirty || !ready()) return;
+        Draft value = draft();
+        dirty = false;
+        if (value.empty() && !mayHaveSaved) return;
+        mayHaveSaved = true; // Includes queued or uncertain writes, even while callbacks are outstanding.
+        final long version = ++writeVersion;
+        slot.write(value, ok -> {
+            if (writeVersion != version) return;
+            if (ok) mayHaveSaved = !value.empty();
+            else dirty = true;
+            draftNotice = ok ? "" : "Couldn’t save this draft on this device.";
+            render();
+        });
+    }
+
+    private void cancelClear() {
+        if (!clearing) return;
+        ++writeVersion;
+        clearing = false;
+        dirty = true;
+        draftNotice = "";
+        flushDraft();
+        render();
+    }
+
     private void leaveThread() {
         if (recording && features != null) features.voiceDiscard();
-        // Leaving the thread cancels an edit in progress; its text is not a message draft, so it is
-        // not carried over. A normal draft is saved as before.
-        String draft = editing() ? previousDraft : input.getText().toString();
+        // A pending erase cannot authorize a later send from a closed or replaced screen.
+        cancelClear();
+        flushDraft();
+        ++writeVersion;
+        if (slot != null) slot.close();
+        slot = null;
+        draftNotice = "";
+        loaded = dirty = clearing = mayHaveSaved = false;
         editTarget = previousDraft = null;
-        quote = submittedQuote = null;
+        quote = null;
         updateMode();
-        if (draftKey != null && !draft.isEmpty()) drafts.put(draftKey, draft);
-        draftKey = null;
         thread = null;
         replaceInput("");
     }
@@ -349,20 +424,25 @@ final class NativeSendBar {
         flow.refresh();
     }
 
-    void pauseTyping() { flow.pauseTyping(); }
+    void pauseTyping() {
+        flow.pauseTyping();
+        cancelClear();
+        flushDraft();
+    }
 
     /** Removes the bar for good. A request in flight keeps being tracked by the session, not by this view. */
     void dispose() {
         leaveThread();
         flow.close();
-        drafts.clear();
+        submittedQuote = null;
         replaceInput("");
         input.setEnabled(false);
         root.setVisibility(View.GONE);
     }
 
     private void press() {
-        if (!flow.canSend() || recording) return;
+        long connection = flow.connection();
+        if (!ready() || connection == 0 || recording) return;
         String text = input.getText().toString();
         if (editTarget != null) {
             // An edit needs text; an empty box saves nothing. One press, one request, never repeated.
@@ -374,41 +454,69 @@ final class NativeSendBar {
             }
             return;
         }
-        if (text.isEmpty()) text = LIKE;
-        // One press, one request. The box is emptied only once the session has taken it.
+        if (!text.isEmpty() && text.trim().isEmpty()) return;
+        input.removeCallbacks(saveLater);
+        Draft value = draft();
+        if (!mayHaveSaved) { submitDraft(value); return; }
+        // Order the durable erase after every older save. Never offer a previously
+        // submitted message after a crash, even if no send result came back.
+        clearing = true;
+        final long version = ++writeVersion;
+        draftNotice = "Preparing message…";
+        render();
+        slot.write(Draft.EMPTY, ok -> {
+            if (version != writeVersion || !clearing) return;
+            clearing = false;
+            draftNotice = "";
+            if (!ok || !ready()) {
+                dirty = true;
+                draftNotice = "Couldn’t clear the saved draft. Nothing was sent.";
+            } else {
+                mayHaveSaved = false;
+                if (connection == flow.connection() && value.same(draft())) submitDraft(value);
+                else {
+                    changedDraft();
+                    draftNotice = "Nothing was sent. Check the draft before sending.";
+                }
+            }
+            render();
+        });
+    }
+
+    private void submitDraft(Draft value) {
+        String text = value.text.isEmpty() ? LIKE : value.text;
         if (quote == null ? flow.submit(text) : flow.submitReply(thread, quote.id, text)) {
+            dirty = false;
+            draftNotice = "";
             submittedQuote = quote;
             quote = null;
             replaceInput("");
             updateMode();
             InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (keyboard != null) keyboard.hideSoftInputFromWindow(input.getWindowToken(), 0);
-        }
+        } else changedDraft();
     }
 
     private void render() {
         boolean visible = flow.visible();
         root.setVisibility(visible ? View.VISIBLE : View.GONE);
-        if (visible && draftKey == null) {
-            draftKey = flow.kind().name() + ":" + thread;
-            input.setHint(flow.kind() == NativeSendFlow.Kind.ENCRYPTED ? "Write an encrypted message" : "Write a message");
-            String draft = drafts.remove(draftKey);
-            if (draft != null) {
-                replaceInput(draft);
-                input.setSelection(draft.length());
-            }
-        }
-        String restored = flow.takeRestore();
-        if (restored != null && input.getText().length() == 0) {
+        if (visible && slot == null) bindDraft();
+        String restored = loaded ? flow.takeRestore() : null;
+        if (restored != null && input.getText().length() == 0 && quote == null && !editing()) {
             replaceInput(restored);
             input.setSelection(restored.length());
             if (submittedQuote != null) { quote = submittedQuote; updateMode(); }
+            changedDraft();
         }
-        if (!flow.sending()) submittedQuote = null;
+        if (!flow.sending() && (loaded || !visible)) submittedQuote = null;
         String text = flow.line();
+        if (!draftNotice.isEmpty()) text = text.isEmpty() ? draftNotice : text + "\n" + draftNotice;
+        if (loaded && !slot.current()) text = "This draft is open in another screen. Reopen the chat.";
         if (!text.contentEquals(line.getText())) line.setText(text);
         line.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
-        boolean enabled = flow.canSend();
+        boolean enabled = ready() && flow.canSend();
+        input.setEnabled(ready());
+        if (emojis != null) emojis.setEnabled(ready());
         send.setEnabled(enabled);
         send.setTextColor(enabled ? accent : palette.muted);
         if (attach != null) {

@@ -19,7 +19,7 @@ if [[ $inbox_target != /* ]]; then inbox_target="$PWD/$inbox_target"; fi
 (cd "$inbox_root" && cargo build --locked --offline --target-dir "$inbox_target" -p messenger-android --features host-jni)
 (cd "$inbox_root" && cargo run --locked --offline --target-dir "$inbox_target" -p messenger-android --features host-jni --example inbox_fixture -- "$inbox_database")
 (cd "$inbox_root" && cargo run --locked --offline --target-dir "$inbox_target" -p messenger-android --features host-jni --example inbox_packet_fixture -- "$sequence_database")
-state_database="$inbox_tmp/state.sqlite"
+state_database="$inbox_tmp/web-inbox-7.sqlite"
 (cd "$inbox_root" && cargo run --locked --offline --target-dir "$inbox_target" -p messenger-android --features host-jni --example inbox_state_fixture -- "$state_database")
 javac --release 8 -Xlint:-options -encoding UTF-8 -classpath "$inbox_json:$inbox_android" -d "$inbox_classes" \
     "$inbox_source/NativeInbox.java" "$inbox_source/NativeInboxRows.java" "$inbox_source/NativeInboxController.java" \

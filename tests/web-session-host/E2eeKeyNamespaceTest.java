@@ -111,10 +111,16 @@ public final class E2eeKeyNamespaceTest {
             Files.write(root.resolve("e2ee-device-" + ACCOUNT + ".bin"), new byte[] { 1 });
             Files.write(root.resolve("e2ee-device-" + ACCOUNT + ".bin.tmp"), new byte[] { 2 });
             Files.write(root.resolve("e2ee-device-100000000000002.bin"), new byte[] { 3 });
+            Files.write(root.resolve("draft-" + ACCOUNT + "-v1-xyz"), new byte[] {4});
+            Files.write(root.resolve("draft-" + ACCOUNT + "-v1-xyz.tmp"), new byte[] {5});
+            Files.write(root.resolve("draft-" + ACCOUNT + "2-v1-xyz"), new byte[] {6});
             check(NativeE2eeKey.eraseStateFiles(folder, ACCOUNT), "erase");
             check(!Files.exists(root.resolve("e2ee-device-" + ACCOUNT + ".bin"))
                     && !Files.exists(root.resolve("e2ee-device-" + ACCOUNT + ".bin.tmp")), "both gone");
             check(Files.exists(root.resolve("e2ee-device-100000000000002.bin")), "another account's file stays");
+            check(!Files.exists(root.resolve("draft-" + ACCOUNT + "-v1-xyz"))
+                    && !Files.exists(root.resolve("draft-" + ACCOUNT + "-v1-xyz.tmp")), "draft and temporary removed");
+            check(Files.exists(root.resolve("draft-" + ACCOUNT + "2-v1-xyz")), "only exact account drafts");
             check(NativeE2eeKey.eraseStateFiles(folder, ACCOUNT), "erase twice");
             check(!NativeE2eeKey.eraseStateFiles(folder, "../x") && !NativeE2eeKey.eraseStateFiles(folder, null), "bad account");
         } finally {

@@ -35,6 +35,11 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         return allowed(MessengerSyncState.get());
     }
 
+    @Override public long connection() {
+        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
+        return allowed(snapshot) ? snapshot.handle : 0;
+    }
+
     private boolean allowed(MessengerSyncState.Snapshot snapshot) {
         return account.equals(snapshot.account) && NativeSendSetting.allowed(store, account)
                 && snapshot.phase == MessengerSyncState.Phase.RUNNING
