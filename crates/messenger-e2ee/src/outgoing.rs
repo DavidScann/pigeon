@@ -122,7 +122,8 @@ impl<T: Transport> Client<T> {
         let conn = reply.child("media_conn")?;
         let hosts = conn.children().iter().filter(|n| n.tag == "host")
             .filter_map(|n| n.attr_string("hostname")).filter(|h| crate::media::cdn(h)).take(8).collect();
-        Some(crate::media::Connection { hosts, auth: conn.attr_string("auth").unwrap_or_default() })
+        let ttl = conn.attr_string("ttl").and_then(|seconds| seconds.parse::<u64>().ok());
+        Some(crate::media::Connection { hosts, auth: conn.attr_string("auth").unwrap_or_default(), ttl })
     }
 
     /// Sends one reaction (`reaction.emoji` empty removes it) to the one-to-one chat with `peer`.

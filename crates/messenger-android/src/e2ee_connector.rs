@@ -51,6 +51,8 @@ const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_ID_BYTES: usize = 512;
 /// Most sends waiting for the client thread at once.
 const MAX_PENDING_SENDS: usize = 4;
+const MAX_PENDING_DOWNLOADS: usize = 4;
+const DOWNLOAD_WAIT: Duration = Duration::from_secs(12);
 /// Sends kept in the status: the newest ones.
 const MAX_TRACKED_SENDS: usize = 32;
 /// How long the client waits for each answer a send needs.
@@ -270,7 +272,7 @@ pub(crate) enum Command {
     /// whatever happens to it, never put back: a send is never retried.
     SendText(SendJob),
     Activity(ActivityJob),
-    Download { thread: String, id: String, reply: mpsc::Sender<Download> },
+    Download { thread: String, id: String, reply: mpsc::Sender<Download>, expires: std::time::Instant },
 }
 
 /// Ephemeral requests expire before they can leak into a later connection.
@@ -301,11 +303,13 @@ impl Shared {
     }
 
     pub(crate) fn queue_encrypted_activity(&self,thread:String,read:Option<String>,typing:bool) {
-        if !self.activity_allowed() || stopping(self) || !usable_id(&thread) || read.as_ref().is_some_and(|id| !usable_id(id))
-            || lock(&self.status).e2ee.phase!=E2eePhase::Online {return;}
+        if !self.activity_allowed() || stopping(self) || !usable_id(&thread) || read.as_ref().is_some_and(|id| !usable_id(id)) { return; }
+        let status = lock(&self.status);
+        if status.e2ee.phase != E2eePhase::Online || self.e2ee.finished.load(Ordering::Acquire) { return; }
         let mut queue=lock(&self.e2ee.commands);
-        if !self.activity_allowed() || queue.len()>=MAX_PENDING_SENDS {return;}
+        if !self.activity_allowed() {return;}
         queue.retain(|cmd| !matches!(cmd,Command::Activity(job) if job.thread==thread && job.read.is_some()==read.is_some()));
+        if queue.iter().filter(|cmd| matches!(cmd, Command::Activity(_))).count() >= MAX_PENDING_SENDS { return; }
         queue.push_back(Command::Activity(ActivityJob {thread,read,typing,expires:std::time::Instant::now()+Duration::from_secs(6)}));
     }
 }
@@ -327,7 +331,7 @@ pub(crate) struct SendJob {
     action: SendAction,
 }
 
-type Download = (media::Connection, MediaKind, Zeroizing<Vec<u8>>);
+type Download = (media::DownloadHost, MediaKind, Zeroizing<Vec<u8>>);
 
 /// Cross-thread control for the encrypted client.
 pub(crate) struct E2eeControl {
@@ -352,7 +356,6 @@ impl Shared {
         if status.e2ee.phase != E2eePhase::NotRegistered || self.e2ee.finished.load(Ordering::Acquire) { return false; }
         status.e2ee.phase = E2eePhase::Registering;
         status.e2ee.error = None;
-        drop(status);
         lock(&self.e2ee.commands).push_back(Command::Register);
         true
     }
@@ -402,22 +405,41 @@ impl Shared {
         let mut status = lock(&self.status);
         if status.e2ee.phase != E2eePhase::Online || self.e2ee.finished.load(Ordering::Acquire)
             || status.e2ee.pending_sends() >= MAX_PENDING_SENDS { return None; }
+        // The status lock covers admission through insertion. A disconnect cannot
+        // drain the queue between those operations and leave an old send behind.
+        let mut queue = lock(&self.e2ee.commands);
+        if stopping(self) || !self.sending_allowed() { return None; }
         let request = self.next_request.fetch_add(1, Ordering::Relaxed);
         status.e2ee.track_send(request, E2eeSend::Queued);
-        drop(status);
-        lock(&self.e2ee.commands).push_back(Command::SendText(SendJob {
+        // Preserve send order but don't put a press of Send behind a grid of previews.
+        let at = queue.iter().position(|c| matches!(c, Command::Download { .. })).unwrap_or(queue.len());
+        queue.insert(at, Command::SendText(SendJob {
             request, thread_id: thread_id.to_owned(), text: text.to_owned(), action,
         }));
         Some(request)
     }
 
+    fn queue_download(&self, thread: String, id: String, now: std::time::Instant) -> Option<mpsc::Receiver<Download>> {
+        if !usable_id(&thread) || !usable_id(&id) { return None; }
+        let status = lock(&self.status);
+        if stopping(self) || self.e2ee.finished.load(Ordering::Acquire) || status.e2ee.phase != E2eePhase::Online {
+            return None;
+        }
+        let mut queue = lock(&self.e2ee.commands);
+        queue.retain(|c| !matches!(c, Command::Download { expires, .. } if *expires <= now));
+        if queue.iter().filter(|c| matches!(c, Command::Download { .. })).count() >= MAX_PENDING_DOWNLOADS {
+            return None;
+        }
+        let (reply, rx) = mpsc::channel();
+        queue.push_back(Command::Download { thread, id, reply, expires: now + DOWNLOAD_WAIT });
+        Some(rx)
+    }
+
     /// Resolve against the live account before any CDN transfer. HTTP runs on
     /// the requesting worker so a slow download never stalls the message pump.
     pub(crate) fn download(&self, thread: String, id: String) -> Option<Zeroizing<Vec<u8>>> {
-        if stopping(self) || lock(&self.status).e2ee.phase != E2eePhase::Online {return None;}
-        let (reply, rx) = mpsc::channel();
-        lock(&self.e2ee.commands).push_back(Command::Download {thread,id,reply});
-        let (conn, kind, payload) = rx.recv_timeout(Duration::from_secs(12)).ok()?;
+        let rx = self.queue_download(thread, id, std::time::Instant::now())?;
+        let (conn, kind, payload) = rx.recv_timeout(DOWNLOAD_WAIT).ok()?;
         if stopping(self) {return None;}
         conn.download(kind,&payload).map(Zeroizing::new)
     }
@@ -438,6 +460,24 @@ impl Shared {
     fn refuse_send(&self, request: u64, why: (&'static str, u32)) {
         lock(&self.status).e2ee.track_send(request, E2eeSend::not_sent(why));
     }
+
+    /// Called only by the client worker outside a live connection. Detach the
+    /// entire queue before the next connection, even with a zero backoff. Only
+    /// jobs still in the queue can safely be classified as never transmitted.
+    fn retire_encrypted_commands(&self) {
+        let pending = {
+            let mut status = lock(&self.status);
+            if status.e2ee.phase == E2eePhase::Online { status.e2ee.phase = E2eePhase::Off; }
+            std::mem::take(&mut *lock(&self.e2ee.commands))
+        };
+        for command in pending {
+            match command {
+                Command::SendText(job) => self.refuse_send(job.request, NOT_CONNECTED),
+                Command::SignOut { reply, .. } => { let _ = reply.send(SignOutOutcome::NotConnected); }
+                Command::Download { .. } | Command::Activity(_) | Command::Register => {}
+            }
+        }
+    }
 }
 
 impl Shared {
@@ -446,19 +486,22 @@ impl Shared {
     /// and never blocks the local erase. Blocks for up to `timeout` plus a few seconds; call it
     /// from a worker thread.
     pub(crate) fn sign_out_e2ee(&self, timeout: Duration, slack: Duration) -> i32 {
-        let (registered, online) = {
+        self.set_sending_allowed(false);
+        let (registered, answer) = {
             let status = lock(&self.status);
-            (status.e2ee.registered, status.e2ee.phase == E2eePhase::Online)
+            let answer = if status.e2ee.registered && status.e2ee.phase == E2eePhase::Online
+                    && !stopping(self) && !self.e2ee.finished.load(Ordering::Acquire) {
+                let (reply, answer) = mpsc::channel();
+                lock(&self.e2ee.commands).push_front(Command::SignOut { timeout, reply });
+                Some(answer)
+            } else { None };
+            (status.e2ee.registered, answer)
         };
         let outcome = if !registered {
             SignOutOutcome::NotApplicable
-        } else if !online || self.e2ee.finished.load(Ordering::Acquire) {
-            SignOutOutcome::NotConnected
-        } else {
-            let (reply, answer) = mpsc::channel();
-            lock(&self.e2ee.commands).push_back(Command::SignOut { timeout, reply });
+        } else if let Some(answer) = answer {
             answer.recv_timeout(timeout + slack).unwrap_or(SignOutOutcome::NoAnswer)
-        };
+        } else { SignOutOutcome::NotConnected };
         let store = lock(&self.e2ee.store).clone();
         let mut erased = true;
         if let Some(store) = store {
@@ -487,6 +530,7 @@ pub(crate) fn spawn(start: E2eeStart, shared: std::sync::Arc<Shared>) {
     let worker = std::sync::Arc::clone(&shared);
     if std::thread::Builder::new().name("e2ee-session".into()).spawn(move || {
         run(start, &worker);
+        worker.retire_encrypted_commands();
         worker.e2ee.finished.store(true, Ordering::Release);
     }).is_err() {
         shared.e2ee.finished.store(true, Ordering::Release);
@@ -679,16 +723,34 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
     finish(state)
 }
 
+/// A confirmed local change needs the same refresh signal as a remote echo.
+/// Missing or duplicate echoes must neither stall the UI nor count twice.
+fn confirmed_change(shared: &Shared, store: &mut InboxStore, account: &str, change: InboxChange) {
+    let changes = [change];
+    match persist_changes(store, account, &changes) {
+        Ok(outcomes) => {
+            if let InboxChange::Unsend { message_id, .. } = &changes[0]
+                && outcomes.first() == Some(&ChangeOutcome::Applied)
+                && let Some(file) = shared.descriptor(message_id) {
+                let _ = file.erase();
+            }
+            tally(&mut lock(&shared.status).e2ee, &changes, &outcomes);
+        }
+        Err(_) => lock(&shared.status).e2ee.note_detail("storage: sent change unavailable"),
+    }
+}
+
 /// Sends one reaction and, only once it is confirmed, records it as the account's own. The target
 /// must be a message stored in this thread; whether it is the account's own decides `fromMe`.
 fn execute_reaction(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str, peer: &str,
     thread_id: &str, target: &str, emoji: &str) -> E2eeSend {
     let from_me = match store.message(target) {
-        Ok(Some(message)) if message.thread_id == thread_id => message.sender_id == account,
+        Ok(Some(message)) if message.thread_id == thread_id && (message.sender_id == peer || message.sender_id == account)
+            && store.message_detail(target).is_ok_and(|d| !d.unsent) => message.sender_id == account,
         Ok(_) => return E2eeSend::not_sent(UNKNOWN_MESSAGE),
         Err(_) => return E2eeSend::not_sent(INBOX_UNAVAILABLE),
     };
-    if stopping(shared) { return E2eeSend::not_sent(NOT_CONNECTED); }
+    if stopping(shared) || !shared.sending_allowed() { return E2eeSend::not_sent(NOT_CONNECTED); }
     let sent_at = now_ms();
     let reaction = Reaction { key: MessageKey { remote_jid: None, from_me: Some(from_me), id: Some(target.to_owned()), participant: None },
         emoji: emoji.to_owned(), sender_timestamp_ms: Some(sent_at as i64) };
@@ -699,7 +761,7 @@ fn execute_reaction(sender: &mut impl TextSender, store: &mut InboxStore, shared
     }
     if matches!(report.outcome, SendOutcome::Confirmed(_)) {
         let change = InboxChange::Reaction { message_id: target.to_owned(), sender_id: account.to_owned(), emoji: emoji.to_owned(), timestamp_ms: sent_at };
-        if persist_changes(store, account, &[change]).is_err() { lock(&shared.status).e2ee.note_detail("storage: sent reaction unavailable"); }
+        confirmed_change(shared, store, account, change);
     }
     E2eeSend::from_outcome(&report.outcome)
 }
@@ -709,8 +771,8 @@ fn execute_reaction(sender: &mut impl TextSender, store: &mut InboxStore, shared
 /// recorded as the account's own, so the inbox shows the new text at once.
 fn execute_edit(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str, peer: &str,
     thread_id: &str, target: &str, new_text: &str) -> E2eeSend {
-    if let Err(reason) = own_message(store, account, thread_id, target) { return E2eeSend::not_sent(reason); }
-    if stopping(shared) { return E2eeSend::not_sent(NOT_CONNECTED); }
+    if let Err(reason) = own_message(store, account, thread_id, target, Some(new_text)) { return E2eeSend::not_sent(reason); }
+    if stopping(shared) || !shared.sending_allowed() { return E2eeSend::not_sent(NOT_CONNECTED); }
     let edit = Edit { key: MessageKey { remote_jid: None, from_me: Some(true), id: Some(target.to_owned()), participant: None },
         new_text: MessageText::plain(new_text), timestamp_ms: Some(now_ms() as i64) };
     let report = sender.send_edit(peer, &edit, SEND_TIMEOUT);
@@ -720,7 +782,7 @@ fn execute_edit(sender: &mut impl TextSender, store: &mut InboxStore, shared: &S
     }
     if matches!(report.outcome, SendOutcome::Confirmed(_)) {
         let change = InboxChange::Edit { message_id: target.to_owned(), sender_id: account.to_owned(), text: new_text.to_owned(), edited_at_ms: now_ms() };
-        if persist_changes(store, account, &[change]).is_err() { lock(&shared.status).e2ee.note_detail("storage: sent edit unavailable"); }
+        confirmed_change(shared, store, account, change);
     }
     E2eeSend::from_outcome(&report.outcome)
 }
@@ -730,8 +792,8 @@ fn execute_edit(sender: &mut impl TextSender, store: &mut InboxStore, shared: &S
 /// Only a confirmed unsend is recorded, so the inbox drops the message at once.
 fn execute_unsend(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str, peer: &str,
     thread_id: &str, target: &str) -> E2eeSend {
-    if let Err(reason) = own_message(store, account, thread_id, target) { return E2eeSend::not_sent(reason); }
-    if stopping(shared) { return E2eeSend::not_sent(NOT_CONNECTED); }
+    if let Err(reason) = own_message(store, account, thread_id, target, None) { return E2eeSend::not_sent(reason); }
+    if stopping(shared) || !shared.sending_allowed() { return E2eeSend::not_sent(NOT_CONNECTED); }
     let revoke = Revoke { key: MessageKey { remote_jid: None, from_me: Some(true), id: Some(target.to_owned()), participant: None } };
     let report = sender.send_unsend(peer, &revoke, SEND_TIMEOUT);
     if matches!(report.outcome, SendOutcome::NotSent(_)) && !sender.last_send_detail().is_empty() {
@@ -740,7 +802,7 @@ fn execute_unsend(sender: &mut impl TextSender, store: &mut InboxStore, shared: 
     }
     if matches!(report.outcome, SendOutcome::Confirmed(_)) {
         let change = InboxChange::Unsend { message_id: target.to_owned(), sender_id: account.to_owned() };
-        if persist_changes(store, account, &[change]).is_err() { lock(&shared.status).e2ee.note_detail("storage: sent unsend unavailable"); }
+        confirmed_change(shared, store, account, change);
     }
     E2eeSend::from_outcome(&report.outcome)
 }
@@ -748,10 +810,15 @@ fn execute_unsend(sender: &mut impl TextSender, store: &mut InboxStore, shared: 
 /// An edit or unsend target must be a message stored in this thread and sent by this account. A
 /// message that is not stored here is unknown; one stored here but written by someone else is not
 /// yours to change.
-fn own_message(store: &InboxStore, account: &str, thread_id: &str, target: &str) -> Result<(), (&'static str, u32)> {
+fn own_message(store: &InboxStore, account: &str, thread_id: &str, target: &str, replacement: Option<&str>) -> Result<(), (&'static str, u32)> {
     match store.message(target) {
         Ok(Some(message)) if message.thread_id == thread_id => {
-            if message.sender_id == account { Ok(()) } else { Err(NOT_YOUR_MESSAGE) }
+            if message.sender_id != account { return Err(NOT_YOUR_MESSAGE); }
+            let detail = store.message_detail(target).map_err(|_| INBOX_UNAVAILABLE)?;
+            if detail.unsent || replacement.is_some_and(|text| detail.kind != MessageKind::Text || text == message.body) {
+                return Err(UNKNOWN_MESSAGE);
+            }
+            Ok(())
         }
         Ok(_) => Err(UNKNOWN_MESSAGE),
         Err(_) => Err(INBOX_UNAVAILABLE),
@@ -1079,7 +1146,9 @@ fn run(start: E2eeStart, shared: &Shared) {
 fn wait_for_tap(shared: &Shared) -> bool {
     loop {
         if stopping(shared) { lock(&shared.status).e2ee.phase = E2eePhase::Off; return false; }
-        match lock(&shared.e2ee.commands).pop_front() {
+        // Release the queue lock before sleeping or touching status.
+        let command = lock(&shared.e2ee.commands).pop_front();
+        match command {
             Some(Command::Register) => return true,
             Some(Command::SignOut { reply, .. }) => { let _ = reply.send(SignOutOutcome::NotApplicable); }
             Some(Command::SendText(job)) => shared.refuse_send(job.request, NOT_CONNECTED),
@@ -1149,15 +1218,10 @@ fn fresh_cat(shared: &Shared, http: &ReqwestPost, web: &mut WebSession, force: b
 /// Waits `total` in short slices. Returns `false` when the session is stopping. A sign-out asked
 /// for meanwhile is answered as "not connected", as when the phase is not online.
 fn wait_to_reconnect(shared: &Shared, total: Duration) -> bool {
+    shared.retire_encrypted_commands();
     let deadline = std::time::Instant::now() + total;
     loop {
         if stopping(shared) { lock(&shared.status).e2ee.phase = E2eePhase::Off; return false; }
-        let command = lock(&shared.e2ee.commands).pop_front();
-        match command {
-            Some(Command::SignOut { reply, .. }) => { let _ = reply.send(SignOutOutcome::NotConnected); }
-            Some(Command::SendText(job)) => shared.refuse_send(job.request, NOT_CONNECTED),
-            _ => {}
-        }
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() { return true; }
         std::thread::sleep(left.min(IDLE));
@@ -1264,15 +1328,18 @@ fn resolve_media(shared: &Shared, store: &InboxStore, thread: &str, id: &str) ->
 fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeWebSocket>, sink: &mut Sink,
     inbox: &std::path::Path, account: &str) -> Ended {
     let mut online_since: Option<std::time::Instant> = None;
+    let mut hosts = media::DownloadHosts::default();
     loop {
         if stopping(shared) { let _ = client.close(); lock(&shared.status).e2ee.phase = E2eePhase::Off; return Ended::Finished; }
         let command = lock(&shared.e2ee.commands).pop_front();
         let (command, command_send) = match command {
-            Some(Command::Download { thread, id, reply }) => {
-                if let Some((kind, payload)) = sink.store.as_ref().and_then(|s| resolve_media(shared,s,&thread,&id)) {
-                    if let Some(conn) = client.media_connection(Duration::from_secs(8)) {
-                        let _ = reply.send((conn,kind,payload));
-                    }
+            Some(Command::Download { thread, id, reply, expires }) => {
+                if std::time::Instant::now() < expires
+                    && let Some((kind, payload)) = sink.store.as_ref().and_then(|s| resolve_media(shared,s,&thread,&id))
+                    && let Some(left) = expires.checked_duration_since(std::time::Instant::now())
+                    && !left.is_zero()
+                    && let Some(conn) = hosts.get(std::time::Instant::now(), || client.media_connection(left.min(Duration::from_secs(8)))) {
+                    let _ = reply.send((conn,kind,payload));
                 }
                 (None,None)
             }
@@ -2347,6 +2414,7 @@ mod tests {
         assert_eq!(execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &reaction_job(3, THREAD, "m-peer", "")), E2eeSend::Confirmed);
         assert_eq!(sender.reactions[2].1.emoji, "");
         assert!(store.message_detail("m-peer").unwrap().reaction_summary().is_empty());
+        assert_eq!(lock(&shared.status).e2ee.reacted, 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2444,6 +2512,14 @@ mod tests {
         // The inbox shows the edit and the unsend.
         assert!(store.message_detail("m-own").unwrap().edited);
         assert!(store.message_detail("m-own2").unwrap().unsent);
+        assert_eq!(lock(&shared.status).e2ee.edited, 1);
+        assert_eq!(lock(&shared.status).e2ee.unsent, 1);
+        for request in [edit_job(3,THREAD,"m-own","corrected"), edit_job(4,THREAD,"m-own2","changed"),
+                unsend_job(5,THREAD,"m-own2"), reaction_job(6,THREAD,"m-own2","👍")] {
+            assert_eq!(execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &request),
+                E2eeSend::not_sent(UNKNOWN_MESSAGE));
+        }
+        assert_eq!((sender.edits.len(),sender.unsends.len(),sender.reactions.len()),(1,1,0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2469,6 +2545,47 @@ mod tests {
         // None of it reached the client.
         assert!(sender.edits.is_empty() && sender.unsends.is_empty() && sender.calls.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_disconnect_retires_every_waiter_before_an_immediate_reconnect() {
+        let shared = Shared::new(true);
+        let now = std::time::Instant::now();
+        let request = || shared.queue_download(THREAD.into(), "m".into(), now);
+        assert!(request().is_none());
+        lock(&shared.status).e2ee.phase = E2eePhase::Online;
+        let downloads: Vec<_> = (0..MAX_PENDING_DOWNLOADS).map(|_| request().unwrap()).collect();
+        assert!(request().is_none());
+        let sends: Vec<_> = (0..MAX_PENDING_SENDS).map(|_| shared.queue_e2ee_text(THREAD, "test").unwrap()).collect();
+        shared.set_share_activity(true);
+        shared.queue_encrypted_activity(THREAD.into(), None, true);
+        let (reply, answer) = mpsc::channel();
+        lock(&shared.e2ee.commands).push_back(Command::SignOut { timeout: Duration::from_secs(1), reply });
+        {
+            let queue = lock(&shared.e2ee.commands);
+            for (i, id) in sends.iter().enumerate() {
+                assert!(matches!(&queue[i], Command::SendText(job) if job.request == *id));
+            }
+            assert_eq!(queue.len(), MAX_PENDING_DOWNLOADS + MAX_PENDING_SENDS + 2);
+        }
+        lock(&shared.status).e2ee.phase = E2eePhase::Connecting;
+        assert!(wait_to_reconnect(&shared, Duration::ZERO));
+        assert_eq!(answer.try_recv(), Ok(SignOutOutcome::NotConnected));
+        for id in sends { assert_eq!(state_of(&shared,id), E2eeSend::not_sent(NOT_CONNECTED)); }
+        for rx in downloads { assert!(matches!(rx.try_recv(),Err(mpsc::TryRecvError::Disconnected))); }
+        assert!(lock(&shared.e2ee.commands).is_empty());
+        assert!(request().is_none());
+        lock(&shared.status).e2ee.phase = E2eePhase::Online;
+        let old = request().unwrap();
+        let _fresh = shared.queue_download(THREAD.into(), "m".into(), now + DOWNLOAD_WAIT).unwrap();
+        assert!(matches!(old.try_recv(),Err(mpsc::TryRecvError::Disconnected)));
+        assert_eq!(lock(&shared.e2ee.commands).len(), 1);
+        let unsent = shared.queue_e2ee_text(THREAD, "test").unwrap();
+        lock(&shared.status).e2ee.fail("closed");
+        shared.retire_encrypted_commands();
+        assert_eq!(lock(&shared.status).e2ee.phase, E2eePhase::Failed);
+        assert_eq!(state_of(&shared,unsent), E2eeSend::not_sent(NOT_CONNECTED));
+        assert!(lock(&shared.e2ee.commands).is_empty());
     }
 
     #[test]

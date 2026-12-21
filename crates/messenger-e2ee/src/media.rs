@@ -15,7 +15,7 @@ use reqwest::{
     redirect::Policy,
 };
 use sha2::{Digest, Sha256};
-use std::{io::Read, time::Duration};
+use std::{io::Read, time::{Duration, Instant}};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -25,6 +25,33 @@ pub const MAX_DESCRIPTOR: usize = 256 * 1024;
 pub struct Connection {
     pub(crate) hosts: Vec<String>,
     pub(crate) auth: String,
+    pub(crate) ttl: Option<u64>,
+}
+
+/// Only the validated hostname goes to the download worker. Upload credentials
+/// are never part of a cached host or shared between requests.
+#[derive(Clone)]
+pub struct DownloadHost(String);
+
+/// Owned by one live socket. A missing TTL permits one use. Even a longer
+/// server TTL never keeps the host around for more than a minute.
+#[derive(Default)]
+pub struct DownloadHosts(Option<(Instant, DownloadHost)>);
+
+impl DownloadHosts {
+    pub fn get(&mut self, now: Instant, fetch: impl FnOnce() -> Option<Connection>) -> Option<DownloadHost> {
+        if let Some((expires, host)) = &self.0
+            && *expires > now {
+            return Some(host.clone());
+        }
+        self.0 = None;
+        let conn = fetch()?;
+        let host = conn.download_host()?;
+        if let Some(ttl) = conn.ttl.filter(|ttl| *ttl > 0) {
+            self.0 = Some((now + Duration::from_secs(ttl.min(60)), host.clone()));
+        }
+        Some(host)
+    }
 }
 
 pub struct Upload {
@@ -347,13 +374,10 @@ pub(crate) fn cdn(host: &str) -> bool {
             || host == "mmg.facebook.com")
 }
 
-impl Connection {
+impl DownloadHost {
     pub fn download(&self, kind: MediaKind, payload: &[u8]) -> Option<Vec<u8>> {
         let d = descriptor(payload)?;
-        let host = self
-            .hosts
-            .iter()
-            .find(|h| cdn(h) && *h != "rupload.facebook.com")?;
+        let host = &self.0;
         let sep = if d.path.contains('?') { '&' } else { '?' };
         let media_type = if kind == MediaKind::Sticker {
             "image"
@@ -376,6 +400,16 @@ impl Connection {
             .send()
             .ok()?;
         open(kind, &d, bounded(response, MAX_BYTES + 26)?)
+    }
+}
+
+impl Connection {
+    fn download_host(&self) -> Option<DownloadHost> {
+        self.hosts.iter().find(|h| cdn(h) && *h != "rupload.facebook.com").cloned().map(DownloadHost)
+    }
+
+    pub fn download(&self, kind: MediaKind, payload: &[u8]) -> Option<Vec<u8>> {
+        self.download_host()?.download(kind, payload)
     }
 
     pub fn upload(&self, file: &Upload) -> Option<MediaStub> {
@@ -498,6 +532,32 @@ mod tests {
         Content, decode_message,
         encode::{encode_media_application, encode_transport},
     };
+    #[test]
+    fn connection_scoped_download_hosts_respect_expiry_and_never_cache_upload_auth() {
+        let mut cache = DownloadHosts::default();
+        let now = Instant::now();
+        let conn = |ttl| Some(Connection {
+            hosts: vec!["rupload.facebook.com".into(), "invalid.example".into(), "mmg.facebook.com".into()],
+            auth: "upload-only".into(),
+            ttl,
+        });
+        let first = cache.get(now, || conn(Some(12))).unwrap();
+        assert_eq!(first.0, "mmg.facebook.com");
+        let later = |n| now + Duration::from_secs(n);
+        assert_eq!(cache.get(later(11), || panic!("unexpected query")).unwrap().0, first.0);
+        assert!(cache.get(later(12), || None).is_none());
+        for ttl in [None, Some(0)] {
+            assert!(cache.get(later(15), || conn(ttl)).is_some());
+            assert!(cache.get(later(15), || None).is_none());
+        }
+        assert!(cache.get(later(17), || conn(Some(u64::MAX))).is_some());
+        assert!(cache.get(later(76), || None).is_some());
+        assert!(cache.get(later(77), || None).is_none());
+        assert!(cache.get(later(78), || Some(Connection {
+            hosts: vec!["rupload.facebook.com".into(), "invalid.example".into()], auth: String::new(), ttl: Some(4),
+        })).is_none());
+    }
+
     #[test]
     fn authenticated_media_roundtrip() {
         for kind in [
