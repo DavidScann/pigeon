@@ -10,7 +10,8 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
@@ -43,6 +44,12 @@ final class NativeInboxController implements AutoCloseable {
         default NativeSendFlow.Sender sender() { return null; }
 
         Future<NativeInbox.Page> readThreads(String path, String account, String cursor, int limit);
+
+        /** A source with full chat search returns already-filtered pages. */
+        default boolean searchesChats() { return false; }
+        default Future<NativeInbox.Page> searchChats(String path, String account, String filter, String cursor, int limit) {
+            throw new UnsupportedOperationException();
+        }
 
         Future<NativeInbox.Page> readHistory(
                 String path, String account, String threadId, String cursor, int limit);
@@ -315,6 +322,7 @@ final class NativeInboxController implements AutoCloseable {
         final long generation;
         final BooleanSupplier stillAtTop;
         FutureTask<Void> waiter;
+        Future<?> delayed;
         Future<NativeInbox.Page> pageFuture;
 
         Request(Supplier<Future<NativeInbox.Page>> read, Change type, long generation,
@@ -327,7 +335,7 @@ final class NativeInboxController implements AutoCloseable {
         }
     }
 
-    private enum Change { IGNORE, RENDER, READ, READ_NEWER, REFRESH }
+    private enum Change { IGNORE, RENDER, READ, READ_NEWER, REFRESH, FILTER }
     private final Object lock = new Object();
     private final Reader reader;
     private final Executor worker;
@@ -411,11 +419,13 @@ final class NativeInboxController implements AutoCloseable {
     }
 
     private static ExecutorService newWorker() {
-        return Executors.newSingleThreadExecutor(task -> {
+        ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1, task -> {
             Thread thread = new Thread(task, "messenger-inbox-controller");
             thread.setDaemon(true);
             return thread;
         });
+        worker.setRemoveOnCancelPolicy(true);
+        return worker;
     }
 
     private static Executor mainLooperExecutor() {
@@ -612,7 +622,7 @@ final class NativeInboxController implements AutoCloseable {
         });
     }
 
-    /** The thread filter starts again at the first page and only examines loaded heads. */
+    /** Each query owns its first page and its continuations. */
     void setQuery(String value) {
         String next = value == null ? "" : value;
         change(() -> {
@@ -626,6 +636,7 @@ final class NativeInboxController implements AutoCloseable {
             if (resume && request.refresh) return Change.RENDER;
             Change restart = resume && request.newer ? Change.READ_NEWER : Change.READ;
             cancelLocked();
+            if (!resume && reader.searchesChats() && hasQueryText(query)) return Change.FILTER;
             return restart;
         });
     }
@@ -963,12 +974,14 @@ final class NativeInboxController implements AutoCloseable {
 
     private boolean change(Supplier<Change> transition, BooleanSupplier stillAtTop, boolean renderNow) {
         Request pending = null;
+        boolean filter = false;
         State changed;
         synchronized (lock) {
             if (closed) return false;
             Change result = transition.get();
             if (result == Change.IGNORE) return false;
             if (result != Change.RENDER) {
+                filter = result == Change.FILTER;
                 Pane pane = activeLocked().withError(NativeInbox.Error.NONE, false, false);
                 setPaneLocked(screen, pane);
                 Pane source = result == Change.REFRESH ? Pane.EMPTY : pane;
@@ -978,7 +991,7 @@ final class NativeInboxController implements AutoCloseable {
             state = changed = new State(this);
         }
         if (renderNow) deliver(changed); else emit(changed);
-        if (pending != null) execute(pending);
+        if (pending != null) execute(pending, filter);
         return true;
     }
 
@@ -987,7 +1000,11 @@ final class NativeInboxController implements AutoCloseable {
         String anchor = historyMessageId, search = messageQuery;
         String cursor = newer ? pane.newerCursor : pane.nextCursor;
         switch (screen) {
-            case THREADS: return () -> reader.readThreads(file, owner, cursor, pageSize);
+            case THREADS:
+                String filter = query;
+                if (reader.searchesChats() && hasQueryText(filter))
+                    return () -> reader.searchChats(file, owner, filter, cursor, pageSize);
+                return () -> reader.readThreads(file, owner, cursor, pageSize);
             case SEARCH:
                 if (origin == null) return () -> reader.searchMessages(file, owner, search, cursor, pageSize);
                 String scope = origin.thread;
@@ -1002,7 +1019,7 @@ final class NativeInboxController implements AutoCloseable {
         }
     }
 
-    private void execute(Request pending) {
+    private void execute(Request pending, boolean filter) {
         FutureTask<Void> task = new FutureTask<>(() -> {
             synchronized (lock) {
                 if (pending != request) return null;
@@ -1034,7 +1051,15 @@ final class NativeInboxController implements AutoCloseable {
             pending.waiter = task;
         }
         try {
-            worker.execute(task);
+            // Retire stale rows immediately but coalesce bursts of typed queries.
+            // Clearing the field, paging and navigation never wait for this timer.
+            if (filter && worker instanceof ScheduledThreadPoolExecutor) {
+                Future<?> delay = ((ScheduledThreadPoolExecutor)worker).schedule(task, 120, TimeUnit.MILLISECONDS);
+                synchronized (lock) {
+                    if (pending == request) pending.delayed = delay;
+                    else delay.cancel(false);
+                }
+            } else worker.execute(task);
         } catch (RejectedExecutionException ignored) {
             finishLater(pending, NativeInbox.Page.failure(NativeInbox.Error.BUSY));
         }
@@ -1069,7 +1094,7 @@ final class NativeInboxController implements AutoCloseable {
                         }
                     }
                 }
-                Pane result = page.isSuccess() ? source.merge(page, screen == Screen.THREADS ? query : "",
+                Pane result = page.isSuccess() ? source.merge(page, screen == Screen.THREADS && !reader.searchesChats() ? query : "",
                         pending.newer, pending.generation)
                         : activeLocked().withError(page.error, pending.newer, pending.refresh);
                 setPaneLocked(screen, result);
@@ -1103,6 +1128,7 @@ final class NativeInboxController implements AutoCloseable {
         Request retired = request;
         request = null;
         if (retired == null) return;
+        if (retired.delayed != null) retired.delayed.cancel(false);
         if (retired.waiter != null) retired.waiter.cancel(true);
         if (retired.pageFuture != null) retired.pageFuture.cancel(true);
     }

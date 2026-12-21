@@ -353,6 +353,7 @@ final class NativeInboxView {
             search.setHint(scoped ? "Find in conversation" : searching ? "Search all messages" : readOnly ? "Search chats" : "Filter loaded threads");
             search.setContentDescription(scoped ? "Find received messages in this conversation"
                     : searching ? "Search all local message text"
+                    : readOnly ? "Search saved chats by name, participant or preview"
                     : "Filter inbox threads starting with the first page");
             rows.setContentDescription(history ? "Local conversation history"
                     : scoped ? "Conversation search results" : searching ? "Local message results" : "Local inbox threads");
@@ -377,7 +378,8 @@ final class NativeInboxView {
         trackSendBar(state);
         showBanner();
         boolean failed = pane.error != NativeInbox.Error.NONE;
-        boolean invalid = searching && pane.error == NativeInbox.Error.INVALID_REQUEST;
+        boolean invalid = (searching || readOnly && state.screen == Screen.THREADS)
+                && pane.error == NativeInbox.Error.INVALID_REQUEST;
         boolean hasMore = pane.nextCursor != null;
         String notice = notice(state, pane, invalid);
         if (!failed && !state.loading && !lastActionNotice.isEmpty()) notice = lastActionNotice;
@@ -948,7 +950,11 @@ final class NativeInboxView {
             if (pane.nextCursor != null) return count + " matches shown · More available";
             return count == 1 ? "1 matching message" : count + " matching messages";
         }
-        boolean filtering = state.screen == Screen.THREADS && !state.query.trim().isEmpty();
+        boolean filtering = state.screen == Screen.THREADS && NativeInboxController.hasQueryText(state.query);
+        if (readOnly && filtering && pane.loaded) {
+            if (pane.rows.isEmpty()) return "No matching chats on this device.";
+            return pane.nextCursor == null ? "" : "More matching chats available.";
+        }
         if (pane.loaded && pane.rows.isEmpty()) {
             if (readOnly && state.screen == Screen.HISTORY) return NativeWebInbox.EMPTY + ".";
             if (!filtering) return "No local messages are available.";

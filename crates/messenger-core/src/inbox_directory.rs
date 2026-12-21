@@ -336,7 +336,7 @@ impl InboxStore {
     /// contact whose ID is the thread's (a private chat before any participant
     /// row arrived). None when nothing is known.
     pub(super) fn derived_thread_name(tx: &Transaction<'_>, account: &str, thread_id: &str) -> Result<Option<String>, StorageError> {
-        let mut statement = tx.prepare(
+        let mut statement = tx.prepare_cached(
             "SELECT c.name FROM inbox_participants p JOIN inbox_contacts c ON c.contact_id=p.contact_id
              WHERE p.thread_id=?1 AND p.contact_id<>?2 AND c.name IS NOT NULL ORDER BY p.rowid LIMIT ?3")?;
         let mut names: Vec<String> = Vec::with_capacity(TITLE_NAMES);
@@ -364,6 +364,7 @@ impl InboxStore {
 }
 
 fn name_of(connection: &Connection, contact_id: &str) -> Result<Option<String>, StorageError> {
-    let name: Option<Option<String>> = connection.query_row("SELECT name FROM inbox_contacts WHERE contact_id=?1", [contact_id], |r| r.get(0)).optional()?;
+    let name: Option<Option<String>> = connection.prepare_cached("SELECT name FROM inbox_contacts WHERE contact_id=?1")?
+        .query_row([contact_id], |r| r.get(0)).optional()?;
     Ok(name.flatten().filter(|name| !name.is_empty() && name.len() <= MAX_NAME_BYTES))
 }

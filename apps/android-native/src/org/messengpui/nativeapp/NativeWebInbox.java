@@ -52,6 +52,12 @@ final class NativeWebInbox {
             return NativeInbox.readThreadMetas(path, account, cursor, limit);
         }
 
+        @Override public boolean searchesChats() { return true; }
+
+        @Override public Future<NativeInbox.Page> searchChats(String path, String account, String filter, String cursor, int limit) {
+            return NativeInbox.searchChats(path, account, filter, cursor, limit);
+        }
+
         @Override public Future<NativeInbox.Page> readHistory(
                 String path, String account, String threadId, String cursor, int limit) {
             return NativeInbox.readHistory(path, account, threadId, cursor, limit);

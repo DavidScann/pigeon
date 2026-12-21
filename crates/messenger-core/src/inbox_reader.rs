@@ -292,49 +292,88 @@ impl InboxReader {
         limit: usize,
     ) -> Result<ThreadSummaryPage, StorageError> {
         self.read_checked(path, account, |tx| {
-            let page = InboxStore::thread_metas_in_transaction(tx, account, cursor, limit, true)?;
-            let (fields, join) = if super::state::available(tx)? {
-                ("coalesce(s.kind,0),s.edited_at_ms IS NOT NULL,coalesce(s.unsent,0)",
-                 "LEFT JOIN inbox_message_state s ON s.message_id=m.id")
-            } else {
-                ("0,0,0", "")
-            };
-            let (name, contacts) = if super::directory::available(tx)? {
-                ("c.name", "LEFT JOIN inbox_contacts c ON c.contact_id=m.sender_id")
-            } else {
-                ("NULL", "")
-            };
-            let mut head = tx.prepare(&format!(
-                "SELECT m.sender_id,substr(m.body,1,161),{fields},{name} FROM inbox_messages m {join} {contacts}
-                 WHERE m.thread_id=?1 ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT 1"
-            ))?;
-            let mut rows = Vec::with_capacity(page.threads.len());
-            for thread in page.threads {
-                let latest = if thread.has_messages {
-                    head.query_row([&thread.thread_id], |row| {
-                        let unsent = row.get(4)?;
-                        let mut excerpt: String = if unsent { String::new() } else { row.get(1)? };
-                        if let Some((end, _)) = excerpt.char_indices().nth(160) {
-                            excerpt.truncate(end);
-                            excerpt.push('…');
-                        }
-                        Ok(ThreadPreview {
-                            sender_id: row.get(0)?,
-                            sender_name: row.get::<_, Option<String>>(5)?
-                                .filter(|s| !s.is_empty() && s.len() <= super::MAX_NAME_BYTES),
-                            excerpt,
-                            kind: MessageKind::from_code(row.get(2)?).unwrap_or_default(),
-                            edited: row.get(3)?,
-                            unsent,
-                        })
-                    }).optional()?
-                } else {
-                    None
-                };
-                rows.push(ThreadSummary { thread, latest });
-            }
-            Ok(ThreadSummaryPage { rows, next_cursor: page.next_cursor })
+            Self::summaries(tx, account, None, cursor, limit)
         })
+    }
+
+    /// Search all locally saved conversation heads, titles and other participants.
+    /// Never reads the draft store. Full history search remains a separate operation.
+    pub fn search_chats(
+        &mut self, path: &Path, account: &str, query: &str, cursor: Option<&str>, limit: usize,
+    ) -> Result<ThreadSummaryPage, StorageError> {
+        self.read_checked(path, account, |tx| Self::summaries(tx, account, Some(query), cursor, limit))
+    }
+
+    fn summaries(
+        tx: &rusqlite::Transaction<'_>, account: &str, filter: Option<&str>, cursor: Option<&str>, limit: usize,
+    ) -> Result<ThreadSummaryPage, StorageError> {
+        let needle = filter.map(|query| query.trim().to_lowercase());
+        let (fields, join) = if super::state::available(tx)? {
+            ("coalesce(s.kind,0),s.edited_at_ms IS NOT NULL,coalesce(s.unsent,0)",
+             "LEFT JOIN inbox_message_state s ON s.message_id=m.id")
+        } else {
+            ("0,0,0", "")
+        };
+        let directory = super::directory::available(tx)?;
+        let (name, contacts) = if directory {
+            ("c.name", "LEFT JOIN inbox_contacts c ON c.contact_id=m.sender_id")
+        } else {
+            ("NULL", "")
+        };
+        let mut head = tx.prepare(&format!(
+            "SELECT m.sender_id,substr(m.body,1,161),{fields},{name} FROM inbox_messages m {join} {contacts}
+             WHERE m.thread_id=?1 ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT 1"
+        ))?;
+        let mut members = if directory && filter.is_some() {
+            Some(tx.prepare("SELECT c.name FROM inbox_participants p
+                JOIN inbox_contacts c ON c.contact_id=p.contact_id
+                WHERE p.thread_id=?1 AND p.contact_id<>?2 AND c.name IS NOT NULL")?)
+        } else { None };
+        let mut rows = Vec::with_capacity(limit.min(100));
+        let next_cursor = InboxStore::visit_thread_metas(tx, account, cursor, limit, true, filter, |thread| {
+            let latest = if thread.has_messages {
+                head.query_row([&thread.thread_id], |row| {
+                    let unsent = row.get(4)?;
+                    let mut excerpt: String = if unsent { String::new() } else { row.get(1)? };
+                    if let Some((end, _)) = excerpt.char_indices().nth(160) {
+                        excerpt.truncate(end);
+                        excerpt.push('…');
+                    }
+                    Ok(ThreadPreview {
+                        sender_id: row.get(0)?,
+                        sender_name: row.get::<_, Option<String>>(5)?
+                            .filter(|s| !s.is_empty() && s.len() <= super::MAX_NAME_BYTES),
+                        excerpt,
+                        kind: MessageKind::from_code(row.get(2)?).unwrap_or_default(),
+                        edited: row.get(3)?,
+                        unsent,
+                    })
+                }).optional()?
+            } else {
+                None
+            };
+            if let Some(needle) = &needle {
+                let contains = |value: &str| value.to_lowercase().contains(needle);
+                let mut found = contains(&thread.thread_id) || thread.name.as_deref().is_some_and(contains)
+                    || latest.as_ref().is_some_and(|p| contains(&p.sender_id)
+                        || p.sender_name.as_deref().is_some_and(contains)
+                        || (!p.unsent && contains(&p.excerpt)));
+                if !found && let Some(members) = &mut members {
+                    let mut names = members.query([thread.thread_id.as_str(), account])?;
+                    while let Some(row) = names.next()? {
+                        let name: String = row.get(0)?;
+                        if name.len() <= super::MAX_NAME_BYTES && contains(&name) {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                if !found { return Ok(false); }
+            }
+            if rows.len() < limit { rows.push(ThreadSummary { thread, latest }); }
+            Ok(true)
+        })?;
+        Ok(ThreadSummaryPage { rows, next_cursor })
     }
 
     /// Contact names for the given IDs (at most 100), for the senders on a history page.

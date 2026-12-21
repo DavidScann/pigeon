@@ -9,6 +9,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -43,6 +44,12 @@ public final class NativeInboxControllerTest {
     }
 
     private static final class FakeReader implements NativeInboxController.Reader {
+        boolean filter;
+        @Override public boolean searchesChats() { return filter; }
+        @Override public CompletableFuture<NativeInbox.Page> searchChats(
+                String path, String account, String query, String cursor, int limit) {
+            return searchMessages(path, account, query, cursor, limit);
+        }
         NativeInboxCompose.Store drafts;
         @Override public NativeInboxCompose.Store compose(String path, String account, String thread, Executor ui) {
             return drafts;
@@ -196,6 +203,7 @@ public final class NativeInboxControllerTest {
     }
 
     public static void main(String[] args) throws Exception {
+        typedChatQueriesCancelEarlierTimers();
         quotedSourceNavigation();
         searchOneThread();
         activityLifecycle();
@@ -214,6 +222,39 @@ public final class NativeInboxControllerTest {
         insertsDuringNavigationAndRecreation();
         closeDoesNotJoinItsWorker();
         System.out.println("NativeInboxControllerTest: " + assertions + " assertions passed");
+    }
+
+    private static void typedChatQueriesCancelEarlierTimers() throws Exception {
+        FakeReader reader = new FakeReader();
+        reader.filter = true;
+        ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1);
+        worker.setRemoveOnCancelPolicy(true);
+        QueueExecutor ui = new QueueExecutor();
+        java.util.concurrent.CountDownLatch hold = new java.util.concurrent.CountDownLatch(1);
+        worker.execute(() -> {
+            try { hold.await(); } catch (InterruptedException closed) { Thread.currentThread().interrupt(); }
+        });
+        try (NativeInboxController controller = new NativeInboxController("db", "owner", reader, worker, ui, 25, null)) {
+            for (String query : new String[]{"a","ab","abc","abc ","abc 🚲"}) controller.setQuery(query);
+            check(worker.getQueue().size()==1 && reader.reads.isEmpty(),"one delayed chat search");
+            reader.searchReplies.add(CompletableFuture.completedFuture(page(Collections.singletonList(HIT),null)));
+            hold.countDown();
+            ui.pumpUntil(controller,state -> state.threads.loaded);
+            Read search=reader.reads.remove();
+            check("abc 🚲".equals(search.query) && reader.reads.isEmpty() && controller.state().threads.rows.get(0)==HIT,
+                    "only the current query reads and publishes");
+            controller.setQuery("retired");
+            reader.threadReplies.add(CompletableFuture.completedFuture(page(Collections.singletonList(OTHER),null)));
+            controller.setQuery("");
+            ui.pumpUntil(controller,state -> state.threads.loaded);
+            check(reader.reads.remove().query==null && reader.reads.isEmpty() && worker.getQueue().isEmpty(),
+                    "empty query retires timer and reads unfiltered heads");
+            controller.setQuery("closed");
+        } finally {
+            hold.countDown();
+            check(worker.getQueue().isEmpty(),"close releases scheduled work");
+            worker.shutdownNow();
+        }
     }
 
     private static void searchOneThread() {

@@ -29,6 +29,26 @@ public final class NativeInboxStateTest {
                 "attachment preview and author survive JNI");
         check(!await(NativeInbox.readThreadMetas(database, "99", null, 1)).isSuccess(), "no cross-account preview");
 
+        NativeInbox.Page lake = await(NativeInbox.searchChats(database, account, " LAKE ", null, 1));
+        check(lake.isSuccess() && lake.messages.size()==1 && "other".equals(lake.messages.get(0).threadId)
+                && lake.nextCursor==null, "one matching chat beyond the first unfiltered page");
+        NativeInbox.Page names = await(NativeInbox.searchChats(database, account, "AdA", null, 1));
+        check(names.isSuccess() && names.messages.size()==1 && "Team".equals(names.messages.get(0).title)
+                && names.nextCursor!=null, "search named chat members");
+        NativeInbox.Page rest = await(NativeInbox.searchChats(database, account, "AdA", names.nextCursor, 1));
+        check(rest.isSuccess() && "other".equals(rest.messages.get(0).id) && rest.nextCursor==null, "page matching chats");
+        check(!await(NativeInbox.searchChats(database, account, "ada", names.nextCursor, 1)).isSuccess(),
+                "query-scoped cursor");
+        check(!await(NativeInbox.searchChats(database, account, "AdA", chats.nextCursor, 1)).isSuccess(),
+                "list cursor cannot be used in chat search");
+        check(!await(NativeInbox.readThreadMetas(database, account, names.nextCursor, 1)).isSuccess(),
+                "search cursor cannot be used in chat list");
+        check(!await(NativeInbox.searchChats(database, "99", "lake", null, 1)).isSuccess(), "no cross-account search");
+        for (String value : new String[]{null, "", " \u00a0", "\ud800", new String(new char[513]).replace('\0','x')}) {
+            check(await(NativeInbox.searchChats(database, account, value, null, 1)).error==NativeInbox.Error.INVALID_REQUEST,
+                    "invalid search input");
+        }
+
         NativeInbox.Page own = await(NativeInbox.readHistory(database, account, "other", null, 20));
         check(own.isSuccess() && own.messages.get(0).seen && !top.seen, "peer receipt on history only");
 
@@ -99,6 +119,8 @@ public final class NativeInboxStateTest {
         String body = "🍎\n  synthetic reply\u0000end";
         int route = NativeWebSession.SEND_E2EE_ONE_TO_ONE;
         check(NativeWebSession.draftNative(root, account, key, route, thread, body, "m1").length == 0, "draft saved");
+        check(await(NativeInbox.searchChats(database, account,"synthetic reply",null,10)).messages.isEmpty(),
+                "chat search never reads drafts");
         check(body.equals(NativeWebSession.draftPreviewNative(root,account,key,route,thread)), "exact saved draft preview");
         check(NativeWebSession.draftPreviewNative(root,account,wrong,route,thread)==null, "wrong key hides preview");
         check(NativeWebSession.draftNative(root,account,key,1,thread,"wrong route",null)!=null

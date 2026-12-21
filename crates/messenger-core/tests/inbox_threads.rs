@@ -580,3 +580,61 @@ fn measure_chat_list() {
         for line in status.lines().filter(|line| line.starts_with("VmHWM:")) { println!("{line}"); }
     }
 }
+
+#[test]
+fn search_chats_fills_pages_across_nonmatching_heads_and_checks_its_scope() {
+    use messenger_core::sqlite::inbox::{ContactName, InboxBatch, InboxMessage, InboxReader, ParticipantChange};
+    let db = Database::new();
+    let mut store = db.open();
+    let owner = "account-a";
+    let mut threads: Vec<_> = (0..160).map(|n| meta(&format!("id-{n:03}"),Some("Daily"),1000+n)).collect();
+    threads.extend([meta("a",Some("Zoë"),20),meta("b",Some("Project"),20),
+                    meta("c",None,10),meta("d",None,1),meta("hidden",Some("Private"),30)]);
+    store.upsert_threads(owner,&threads).unwrap();
+    let contact = |id:&str, name:&str| ContactName { contact_id:id.into(),name:Some(name.into()) };
+    let member = |id:&str, who:&str| ParticipantChange::Add {thread_id:id.into(),contact_id:who.into()};
+    store.upsert_contacts(owner,&[contact("person","Zoë 🚲"),contact(owner,"Never match the owner"),
+        contact("c","ZÖE"),contact("d","Zoë percent %_")]).unwrap();
+    store.apply_participants(owner,&[member("b",owner), member("b","person")]).unwrap();
+    let message = |id:&str, thread:&str, body:&str, time| InboxMessage {id:id.into(), thread_id:thread.into(),
+        sender_id:"friend".into(),body:body.into(),timestamp_ms:time};
+    store.apply_batch(&InboxBatch {account:owner.into(),expected_checkpoint:None,next_checkpoint:"search".into(),
+        messages:vec![message("m0","hidden","old Zoë",1),message("m1","hidden","removed Zoë",2),
+            message("m2","orphan","latest Zoë",14),message("m3","c",&("🚲".repeat(160)+"Zoë"),10)]}).unwrap();
+    store.apply_unsend(owner,"m1","friend").unwrap();
+    let mut reader=InboxReader::default();
+    let path=db.path();
+    let query="  ZOË ";
+    let hits=reader.search_chats(&path,owner,query,None,2).unwrap();
+    assert_eq!(hits.rows.iter().map(|x| x.thread.thread_id.as_str()).collect::<Vec<_>>(), vec!["b","a"]);
+    assert_eq!(hits.rows[0].thread.name.as_deref(),Some("Project"));
+    let cursor=hits.next_cursor.as_deref().unwrap();
+    let rest=reader.search_chats(&path,owner,query,Some(cursor),2).unwrap();
+    assert_eq!(rest.rows.iter().map(|x|x.thread.thread_id.as_str()).collect::<Vec<_>>(), vec!["orphan","d"]);
+    assert!(rest.next_cursor.is_none());
+    assert!(reader.search_chats(&path,"wrong",query,None,2).is_err());
+    for invalid in ["zoë","  ","unknown",&"a".repeat(513)] {
+        assert!(reader.search_chats(&path,owner,invalid,Some(cursor),10).is_err());
+    }
+    assert!(reader.search_chats(&path,owner,query,None,101).is_err());
+    assert!(reader.thread_summaries_page(&path,owner,Some(cursor),2).is_err());
+    let unfiltered=reader.thread_summaries_page(&path,owner,None,2).unwrap();
+    assert!(reader.search_chats(&path,owner,query,unfiltered.next_cursor.as_deref(),2).is_err());
+    assert_eq!(reader.search_chats(&path,owner,"%_",None,2).unwrap().rows[0].thread.thread_id,"d");
+    for no_match in ["never match the owner", "old Zoë", "removed Zoë", "Daily' OR 1=1"] {
+        let page=reader.search_chats(&path,owner,no_match,None,20).unwrap();
+        assert!(page.rows.is_empty() && page.next_cursor.is_none());
+    }
+    let mut ids=Vec::new();
+    let mut cursor=None;
+    loop {
+        let page=reader.search_chats(&path,owner,"daily",cursor.as_deref(),13).unwrap();
+        ids.extend(page.rows.into_iter().map(|r|r.thread.thread_id));
+        cursor=page.next_cursor;
+        if cursor.is_none() {break;}
+    }
+    assert_eq!(ids,(0..160).rev().map(|n|format!("id-{n:03}")).collect::<Vec<_>>());
+    let old=Database::new();
+    old.old();
+    assert_eq!(reader.search_chats(&old.path(),owner,"HELLO",None,1).unwrap().rows[0].thread.thread_id,"t1");
+}

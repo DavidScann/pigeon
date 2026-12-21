@@ -369,6 +369,13 @@ final class NativeInbox {
         return submit(() -> readThreadMetasNative(path, account, cursor, limit));
     }
 
+    /** Search all chat headers, participant names and visible saved excerpts in one checked read. */
+    static Future<Page> searchChats(String path, String account, String query, String cursor, int limit) {
+        if (!validCommon(path, account, cursor, limit) || query == null || query.length() > MAX_QUERY_CHARS
+                || !NativeInboxController.hasQueryText(query)) return completed(Page.failure(Error.INVALID_REQUEST));
+        return submit(() -> searchChatsNative(path, account, query, cursor, limit));
+    }
+
     /** Read one conversation on the dedicated database worker. */
     static Future<Page> readHistory(
             String path, String account, String threadId, String cursor, int limit) {
@@ -475,6 +482,7 @@ final class NativeInbox {
     private static native Page readThreadsNative(String path, String account, String cursor, int limit);
 
     private static native Page readThreadMetasNative(String path, String account, String cursor, int limit);
+    private static native Page searchChatsNative(String path, String account, String query, String cursor, int limit);
 
     private static native Page readHistoryNative(
             String path, String account, String threadId, String cursor, int limit);

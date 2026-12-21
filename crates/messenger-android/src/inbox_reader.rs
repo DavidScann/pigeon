@@ -257,6 +257,7 @@ mod android {
         mut env: JNIEnv<'_>,
         path: JString<'_>,
         account: JString<'_>,
+        query: Option<JString<'_>>,
         cursor: JString<'_>,
         limit: jint,
     ) -> jobject {
@@ -266,15 +267,21 @@ mod android {
             }
             let path = read_path(&mut env, &path)?;
             let account = identifier(&mut env, &account)?;
+            let filter = match query {
+                Some(query) => {
+                    let value = read_text(&mut env, &query, QUERY_BYTES_MAX as i32)?;
+                    if value.len() > QUERY_BYTES_MAX || value.trim().is_empty() {
+                        return Err(INVALID_REQUEST);
+                    }
+                    Some(value)
+                }
+                None => None,
+            };
             let cursor = read_cursor(&mut env, &cursor)?;
             READER
-                .with_borrow_mut(|reader| {
-                    reader.thread_summaries_page(
-                        Path::new(&path),
-                        &account,
-                        cursor.as_deref(),
-                        limit as usize,
-                    )
+                .with_borrow_mut(|reader| match filter.as_deref() {
+                    None => reader.thread_summaries_page(Path::new(&path), &account, cursor.as_deref(), limit as usize),
+                    Some(query) => reader.search_chats(Path::new(&path), &account, query, cursor.as_deref(), limit as usize),
                 })
                 .map_err(|_| READ_FAILED)
         }));
@@ -413,7 +420,20 @@ mod android {
         cursor: JString<'_>,
         limit: jint,
     ) -> jobject {
-        read_thread_metas(env, path, account, cursor, limit)
+        read_thread_metas(env, path, account, None, cursor, limit)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_searchChatsNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        path: JString<'_>,
+        account: JString<'_>,
+        query: JString<'_>,
+        cursor: JString<'_>,
+        limit: jint,
+    ) -> jobject {
+        read_thread_metas(env, path, account, Some(query), cursor, limit)
     }
 
     #[unsafe(no_mangle)]

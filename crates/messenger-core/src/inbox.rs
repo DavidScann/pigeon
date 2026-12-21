@@ -122,7 +122,11 @@ pub struct ThreadMetaPage {
 
 #[derive(serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct ThreadMetaScope { thread_meta: bool }
+struct ThreadMetaScope {
+    thread_meta: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat_query_hex: Option<String>,
+}
 
 /// Which received rows to include in a local activity projection.
 #[derive(Clone, Copy, Debug)]
@@ -427,20 +431,44 @@ impl InboxStore {
         tx: &rusqlite::Transaction<'_>, account: &str, cursor: Option<&str>, limit: usize,
         with_messages: bool,
     ) -> Result<ThreadMetaPage, StorageError> {
+        let mut threads = Vec::new();
+        let next_cursor = Self::visit_thread_metas(
+            tx, account, cursor, limit, with_messages, None,
+            |thread| { threads.push(thread); Ok(true) },
+        )?;
+        Ok(ThreadMetaPage { threads, next_cursor })
+    }
+
+    /// Scan the activity order once. The callback keeps a matching row and
+    /// returns true. Only matched rows count against the page limit.
+    fn visit_thread_metas(
+        tx: &rusqlite::Transaction<'_>, account: &str, cursor: Option<&str>, limit: usize,
+        with_messages: bool, filter: Option<&str>, mut visit: impl FnMut(ThreadMeta) -> Result<bool,StorageError>,
+    ) -> Result<Option<String>, StorageError> {
         if !(1..=100).contains(&limit) { return Err(error("input_invalid", "Invalid inbox page size")); }
+        let chat_query_hex = match filter {
+            Some(query) => {
+                let CursorScope::Search { query_hex } = PageRequest::Search(query).scope()? else { unreachable!() };
+                Some(query_hex)
+            }
+            None => None,
+        };
+        let expected = ThreadMetaScope { thread_meta: true, chat_query_hex };
         let invalid = || error("input_invalid", "Invalid inbox page cursor");
         let after = match cursor {
             None => None,
             Some(token) => {
                 if token.len() > MAX_CURSOR_BYTES { return Err(invalid()); }
                 let (owner, scope, time, id): (String, ThreadMetaScope, i64, String) = serde_json::from_str(token).map_err(|_| invalid())?;
-                if owner != account || !scope.thread_meta || time < 0 { return Err(invalid()); }
+                if owner != account || scope != expected || time < 0 { return Err(invalid()); }
                 valid_id(&id)?;
                 Some((time, id))
             }
         };
         read_progress(tx, account)?;
-        let mut threads = Vec::with_capacity(limit);
+        let mut matched = 0;
+        let mut boundary = None;
+        let derive_titles = with_messages && directory::available(tx)?;
         let has_threads = threads_schema(tx)?.is_some();
         if has_threads || with_messages {
             let sql = match (has_threads, with_messages) {
@@ -474,23 +502,28 @@ impl InboxStore {
                  ORDER BY activity DESC,thread_id DESC LIMIT ?3",
             };
             let mut statement = tx.prepare(sql)?;
-            let mut rows = statement.query(params![after.as_ref().map(|a| a.0), after.as_ref().map(|a| a.1.as_str()), (limit + 1) as i64])?;
-            while let Some(row) = rows.next()? { threads.push(thread_from_row(row)?); }
-        }
-        let has_more = threads.len() > limit;
-        if threads.len() > limit { threads.truncate(limit); }
-        if with_messages && directory::available(tx)? {
-            // Only the reader fills in titles; stored thread names are never rewritten.
-            for thread in threads.iter_mut().filter(|t| t.name.as_deref().is_none_or(|name| name.trim().is_empty())) {
-                thread.name = Self::derived_thread_name(tx, account, &thread.thread_id)?;
+            let scan_limit = if filter.is_some() { -1 } else { (limit + 1) as i64 };
+            let mut rows = statement.query(params![after.as_ref().map(|a| a.0), after.as_ref().map(|a| a.1.as_str()), scan_limit])?;
+            while let Some(row) = rows.next()? {
+                let mut thread = thread_from_row(row)?;
+                // The unfiltered reader needs no title or preview on the lookahead row.
+                if matched == limit && filter.is_none() { return Ok(boundary); }
+                if derive_titles && thread.name.as_deref().is_none_or(|name| name.trim().is_empty()) {
+                    thread.name = Self::derived_thread_name(tx, account, &thread.thread_id)?;
+                }
+                let candidate = if matched + 1 == limit {
+                    Some((thread.last_activity_ms as i64, thread.thread_id.clone()))
+                } else { None };
+                if !visit(thread)? { continue; }
+                if matched == limit { return Ok(boundary); }
+                matched += 1;
+                if let Some((time, id)) = candidate {
+                    boundary = Some(serde_json::to_string(&(account, &expected, time, id))
+                        .map_err(|_| error("storage_corrupt", "Invalid inbox page boundary"))?);
+                }
             }
         }
-        let next_cursor = if has_more {
-            let last = &threads[limit - 1];
-            Some(serde_json::to_string(&(account, ThreadMetaScope { thread_meta: true }, last.last_activity_ms as i64, &last.thread_id))
-                .map_err(|_| error("storage_corrupt", "Invalid inbox page boundary"))?)
-        } else { None };
-        Ok(ThreadMetaPage { threads, next_cursor })
+        Ok(None)
     }
 
     /// Opt a pristine inbox into sequence mode exactly once. The caller must

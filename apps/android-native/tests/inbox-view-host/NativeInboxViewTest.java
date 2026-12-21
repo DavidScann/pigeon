@@ -143,6 +143,11 @@ public final class NativeInboxViewTest {
 
         @Override public NativeSendFlow.Sender sender() { return sender; }
         @Override public boolean readOnly() { return sender != null; }
+        @Override public boolean searchesChats() { return sender != null; }
+        @Override public Future<NativeInbox.Page> searchChats(String path, String account, String query, String cursor, int limit) {
+            requestedQuery = query;
+            return respond(null, cursor);
+        }
 
         TextView reaction(int code) {
             return (TextView) ((LinearLayout) options.getChildAt(1)).getChildAt(code - 1);
@@ -2164,6 +2169,31 @@ public final class NativeInboxViewTest {
         }
     }
 
+    private static void signedInChatSearch() {
+        senderForNext = new ScriptedSender();
+        try (Inbox h = new Inbox()) {
+            h.complete(null,null,page(THREADS,SECOND));
+            h.search.setText("  member ");
+            h.complete(null,null,page("filtered",FIRST));
+            check("  member ".equals(h.requestedQuery) && h.adapter.getItem(0)==FIRST,
+                    "keep a matching member outside the displayed heading and excerpt");
+            h.notice("More matching chats available.");
+            h.more.performClick();
+            h.complete(null,"filtered",page(null,SECOND));
+            check(h.adapter.getCount()==2 && h.adapter.getItem(1)==SECOND,"append filtered results");
+            h.search.setText("missing");
+            h.complete(null,null,page(null));
+            h.notice("No matching chats on this device.");
+            h.search.setText("too long");
+            h.complete(null,null,NativeInbox.Page.failure(NativeInbox.Error.INVALID_REQUEST));
+            h.notice("Try a shorter search or change the text.");
+            action(h.retry,false);
+            h.search.setText("");
+            h.complete(null,null,page(null,SECOND));
+            check(h.adapter.getItem(0)==SECOND, "clear returns to normal listing");
+        } finally { senderForNext=null; }
+    }
+
     private static void signedInReadActivity() {
         ScriptedSender sender = new ScriptedSender();
         senderForNext = sender;
@@ -2926,6 +2956,7 @@ public final class NativeInboxViewTest {
         quotedSend();
         savedReplyNavigation();
         signedInReadActivity();
+        signedInChatSearch();
         signedInSwipesAndPicker();
         editUnsendOwnMessage();
         confirmPlainUnsend();
