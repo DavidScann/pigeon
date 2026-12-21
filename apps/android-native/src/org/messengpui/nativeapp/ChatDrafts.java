@@ -40,6 +40,27 @@ interface ChatDrafts {
 
     Slot open(Kind kind, String thread);
 
+    /** A null result leaves the received preview in place. An empty one is a reply-only draft. */
+    default void preview(boolean encrypted, String thread, Consumer<String> done) {}
+    default void invalidatePreviews() {}
+
+    static String label(String text) {
+        StringBuilder compact = new StringBuilder();
+        boolean space = false;
+        for (int i = 0, n = 0; i < text.length() && n < 161; n++) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            if (Character.isWhitespace(cp) || Character.isSpaceChar(cp) || Character.isISOControl(cp)) {
+                space = compact.length() > 0;
+            } else {
+                if (space) compact.append(' ');
+                space = false;
+                compact.appendCodePoint(cp);
+            }
+        }
+        return compact.length() == 0 ? "Draft" : "Draft · " + compact;
+    }
+
     /** Only for standalone views with no signed-in storage (including the offline fixture). */
     final class Memory implements ChatDrafts {
         private final Map<String, Draft> values = new LinkedHashMap<>();

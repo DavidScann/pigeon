@@ -235,6 +235,7 @@ final class NativeInboxView {
         composition.setVisibility(View.GONE);
         root.addView(composition, new LinearLayout.LayoutParams(-1, -2));
         NativeSendFlow.Sender sender = controller.sender();
+        if (features != null && sender != null) adapter.showDrafts(features.drafts(), sender::allowed);
         sendBar = sender == null ? null : new NativeSendBar(context, root, density, sender, this::showBanner, features);
         options = new LinearLayout(context);
         options.setOrientation(LinearLayout.VERTICAL);

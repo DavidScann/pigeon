@@ -10,7 +10,7 @@ use std::path::Path;
 /// `peer` is null when the thread is a group, is not known yet, or does not exist.
 #[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
 pub(crate) fn target_json(inbox: &Path, account: &str, thread_id: &str) -> String {
-    let Ok(store) = InboxStore::open_existing(inbox, account) else {
+    let Ok(store) = InboxStore::open_read_only(inbox, account) else {
         return json!({"ok": false, "error": "unavailable"}).to_string();
     };
     match store.call_target(account, thread_id) {
@@ -59,7 +59,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("inbox.sqlite");
         let mut store = InboxStore::open(&path, "100").unwrap();
-        let thread = |id: &str| ThreadMeta { thread_id: id.into(), name: Some("Pat".into()), kind: 15, encrypted: false,
+        let thread = |id: &str| ThreadMeta { thread_id: id.into(), name: Some("Pat".into()), kind: 1, encrypted: false,
             last_activity_ms: 1, unread_count: None, has_messages: false };
         store.upsert_threads("100", &[thread("one"), thread("group")]).unwrap();
         let add = |t: &str, who: &str| ParticipantChange::Add { thread_id: t.into(), contact_id: who.into() };

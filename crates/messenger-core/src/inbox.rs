@@ -36,7 +36,7 @@ pub use state::{
 
 #[path = "inbox_directory.rs"]
 mod directory;
-pub use directory::{CallTarget, ContactName, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPDATES, MAX_NAME_LOOKUPS, ParticipantChange, ThreadPeer};
+pub use directory::{CallTarget, ContactName, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPDATES, MAX_NAME_LOOKUPS, ParticipantChange, ThreadPeer, ThreadRoute};
 
 #[path = "inbox_pictures.rs"]
 mod pictures;

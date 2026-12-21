@@ -25,6 +25,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.FormatStyle;
 import java.util.Locale;
 import java.util.function.Predicate;
+import java.util.function.BooleanSupplier;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -51,6 +52,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     private String anchor;
     private boolean quoted;
     private Predicate<NativeInbox.Message> fromOwner;
+    private ChatDrafts drafts;
+    private BooleanSupplier showDraft;
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT);
     private static final DateTimeFormatter WEEKDAY = DateTimeFormatter.ofPattern("EEE");
     private static final DateTimeFormatter MONTH_DAY = DateTimeFormatter.ofPattern("MMM d");
@@ -79,6 +82,7 @@ final class NativeInboxAdapter extends BaseAdapter {
     void submit(Screen screen, List<NativeInbox.Message> next, String anchor, List<Pending> unsent, boolean quoted) {
         if (this.screen == screen && messages == next && pending == unsent && this.quoted == quoted
                 && Objects.equals(this.anchor, anchor)) return;
+        if (drafts != null && (this.screen == Screen.THREADS || screen == Screen.THREADS)) drafts.invalidatePreviews();
         this.quoted = quoted;
         this.screen = screen;
         this.anchor = anchor;
@@ -92,6 +96,11 @@ final class NativeInboxAdapter extends BaseAdapter {
 
     /** Thread rows are web-session metadata: saved name, encryption state and last activity. */
     void showWebThreads(Predicate<NativeInbox.Message> owns) { fromOwner = owns; }
+
+    void showDrafts(ChatDrafts drafts, BooleanSupplier allowed) {
+        this.drafts = drafts;
+        this.showDraft = allowed;
+    }
 
     private boolean mine(NativeInbox.Message message) {
         return fromOwner != null && fromOwner.test(message);
@@ -447,6 +456,7 @@ final class NativeInboxAdapter extends BaseAdapter {
 
     /** The signed-in inbox has separate recycled rows from the local demo and search results. */
     private final class WebRow {
+        long binding;
         final LinearLayout container = new LinearLayout(context);
         final TextView avatar = new TextView(context);
         final GradientDrawable circle = new GradientDrawable();
@@ -515,9 +525,20 @@ final class NativeInboxAdapter extends BaseAdapter {
             String when = chatTime(row.timestampMs, LocalDate.now(zone), zone);
             stamp.setText(when);
             unread.setVisibility(fresh ? View.VISIBLE : View.GONE);
-            container.setContentDescription(title + (row.encrypted ? ". End-to-end encrypted" : "")
-                    + (fresh ? ". " + row.unread + " unread" : "") + ". " + preview + ". " + when);
+            String prefix = title + (row.encrypted ? ". End-to-end encrypted" : "")
+                    + (fresh ? ". " + row.unread + " unread" : "") + ". ";
+            container.setContentDescription(prefix + preview + ". " + when);
             long bound = generation;
+            long mine = ++binding;
+            if (drafts != null && showDraft.getAsBoolean()) {
+                drafts.preview(row.encrypted, row.threadId, text -> {
+                    if (text == null || bound != generation || binding != mine || !showDraft.getAsBoolean()) return;
+                    String label = ChatDrafts.label(text);
+                    excerpt.setText(label);
+                    excerpt.setTextColor(palette.danger);
+                    container.setContentDescription(prefix + label + ". " + when);
+                });
+            }
             container.setOnClickListener(view -> {
                 if (bound == generation) open.accept(row);
             });

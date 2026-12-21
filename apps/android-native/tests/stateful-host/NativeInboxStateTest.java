@@ -14,6 +14,7 @@ public final class NativeInboxStateTest {
         String database = new java.io.File(args[0]).getPath();
         String account = "7", thread = "state-thread";
 
+        check(NativeWebSession.routeRevisionNative(0, thread) < 0, "no route watch on a stopped session");
         NativeInbox.Page chats = await(NativeInbox.readThreadMetas(database, account, null, 1));
         check(chats.isSuccess() && chats.messages.size() == 1 && chats.nextCursor != null, "chat list pages");
         NativeInbox.Message top = chats.messages.get(0);
@@ -79,12 +80,30 @@ public final class NativeInboxStateTest {
             check(NativeWebSession.reactNative(0,kind,"other","p1","")==0, "absent session refuses reactions");
             check(NativeWebSession.replyNative(0,kind,"other","p1","test")==0, "absent session refuses replies");
         }
+        org.json.JSONArray notices = new org.json.JSONObject(
+                NativeNotify.incomingNative(database,account,0,"",account,20)).getJSONArray("messages");
+        check(notices.length()==4 && notices.getJSONObject(0).getString("id").equals("m1")
+                && notices.getJSONObject(1).getString("id").equals("m3"), "skip unsent and own notifications");
+        check(notices.getJSONObject(1).getInt("kind")==NativeInbox.KIND_IMAGE
+                && notices.getJSONObject(2).getInt("kind")==NativeInbox.KIND_VOICE, "attachment kinds reach the planner");
+        check(!new org.json.JSONObject(NativeNotify.incomingNative(database,"8",0,"","8",20)).getBoolean("ok"),
+                "wrong notification account rejected");
+        check(new org.json.JSONObject(NativeCalls.targetNative(database, account, "other")).getString("peer").equals("8"),
+                "calls resolve plain one-to-one");
+        check(new org.json.JSONObject(NativeCalls.targetNative(database, account, "missing")).isNull("peer"),
+                "an unresolved call target stays unset");
         String root = new java.io.File(database).getParent();
         byte[] key = new byte[32], wrong = new byte[32];
         wrong[0] = 1;
         String body = "🍎\n  synthetic reply\u0000end";
         int route = NativeWebSession.SEND_E2EE_ONE_TO_ONE;
         check(NativeWebSession.draftNative(root, account, key, route, thread, body, "m1").length == 0, "draft saved");
+        check(body.equals(NativeWebSession.draftPreviewNative(root,account,key,route,thread)), "exact saved draft preview");
+        check(NativeWebSession.draftPreviewNative(root,account,wrong,route,thread)==null, "wrong key hides preview");
+        check(NativeWebSession.draftNative(root,account,key,1,thread,"wrong route",null)!=null
+                && NativeWebSession.draftPreviewNative(root,account,key,1,thread)==null,
+                "existing draft on old encryption route has no chat-list preview");
+        NativeWebSession.draftNative(root,account,key,1,thread,"",null);
         String[] saved = NativeWebSession.draftNative(root, account, key, route, thread, null, null);
         check(saved.length == 3 && body.equals(saved[0]) && "m1".equals(saved[1]) && "synthetic oranges".equals(saved[2]),
                 "exact text and current original on reopen");
@@ -97,8 +116,14 @@ public final class NativeInboxStateTest {
             check(NativeWebSession.draftNative(root, account, key, route, thread, "", id) != null, "quote-only save");
             saved = NativeWebSession.draftNative(root, account, key, route, thread, null, null);
             check(id.equals(saved[1]) && saved[2] == null, "no excerpt for wrong thread, removed or missing message");
+            check("".equals(NativeWebSession.draftPreviewNative(root,account,key,route,thread)), "quote-only draft hides target");
         }
+        String prefix = new String(new char[159]).replace('\0','x') + "🚲";
+        check(NativeWebSession.draftNative(root,account,key,route,thread,prefix+"tail",null)!=null
+                && (prefix+"…").equals(NativeWebSession.draftPreviewNative(root,account,key,route,thread)),
+                "160 complete Unicode scalar values in a preview");
         check(NativeWebSession.draftNative(root, account, key, route, thread, "", null) != null, "erase");
+        check(NativeWebSession.draftPreviewNative(root,account,key,route,thread)==null,"no preview after clear");
         saved = NativeWebSession.draftNative(root, account, key, route, thread, null, null);
         check(saved[0].isEmpty() && saved[1] == null && saved[2] == null, "no draft after erase");
         System.out.println("NativeInboxStateTest: " + assertions + " assertions passed");

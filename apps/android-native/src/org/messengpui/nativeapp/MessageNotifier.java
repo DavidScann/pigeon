@@ -10,7 +10,7 @@ import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.service.notification.StatusBarNotification;
 import java.util.ArrayDeque;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -27,7 +27,7 @@ final class MessageNotifier {
     static final int CALL_ID = 3, MISSED_ID = 4;
     private static final int THREAD_ID = 2;
     private static final String TAG_PREFIX = "thread:", GROUP = "org.messengpui.nativeapp.MESSAGES";
-    private static final int STYLE_LINES = 6, MAX_BODY_CHARS = 400;
+    private static final int STYLE_LINES = 6;
 
     private static final class Line {
         final String text, sender;
@@ -35,7 +35,13 @@ final class MessageNotifier {
         Line(String text, String sender, long at) { this.text = text; this.sender = sender; this.at = at; }
     }
 
-    private static final Map<String, ArrayDeque<Line>> RECENT = new HashMap<>();
+    private static final Map<String, ArrayDeque<Line>> RECENT =
+            new LinkedHashMap<String, ArrayDeque<Line>>(16, 0.75f, true) {
+                private static final long serialVersionUID = 1L;
+                @Override protected boolean removeEldestEntry(Map.Entry<String, ArrayDeque<Line>> oldest) {
+                    return size() > 48;
+                }
+            };
 
     private MessageNotifier() {}
 
@@ -89,6 +95,7 @@ final class MessageNotifier {
         PendingIntent openPending = PendingIntent.getActivity(context, 3, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent dismissPending = PendingIntent.getService(context, 4,
                 new Intent(context, MessengerSyncService.class).setAction(MessengerSyncService.ACTION_DISMISS_CALL)
+                        .setData(Uri.fromParts("messengpui", "dismiss/" + call.token, null))
                         .putExtra(CallOpenActivity.EXTRA_TOKEN, call.token),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification hidden = new Notification.Builder(context, CHANNEL_RINGING)
@@ -101,7 +108,8 @@ final class MessageNotifier {
                 .setContentText(installed ? (title == null || title.trim().isEmpty() ? "Open Meta’s Messenger to answer"
                         : kind + " · answer in Meta’s Messenger") : "Answer on another device")
                 .setTimeoutAfter(Math.min(45000, left)).setAutoCancel(true).setOnlyAlertOnce(true)
-                .setContentIntent(openPending);
+                .setDeleteIntent(dismissPending);
+        if (installed) notice.setContentIntent(openPending);
         if (installed) notice.addAction(new Notification.Action.Builder(
                 Icon.createWithResource(context, android.R.drawable.sym_action_call), "Open Messenger", openPending).build());
         notice.addAction(new Notification.Action.Builder(
@@ -132,7 +140,7 @@ final class MessageNotifier {
                 .setCategory(Notification.CATEGORY_MISSED_CALL).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setPublicVersion(hidden)
                 .setContentTitle(title == null || title.trim().isEmpty() ? kind : title.trim())
-                .setContentText(title == null || title.trim().isEmpty() ? "Open Messenger to call back" : kind)
+                .setContentText(title == null || title.trim().isEmpty() ? "Open chats" : kind)
                 .setShowWhen(true).setWhen(System.currentTimeMillis()).setAutoCancel(true);
         if (call.thread != null) {
             Intent open = new Intent(context, WebSessionStatusActivity.class)
@@ -140,6 +148,11 @@ final class MessageNotifier {
                     .putExtra(WebSessionStatusActivity.EXTRA_THREAD, call.thread)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             notice.setContentIntent(PendingIntent.getActivity(context, 5, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+        } else {
+            Intent open = new Intent(context, WebSessionStatusActivity.class)
+                    .putExtra(WebSessionStatusActivity.EXTRA_CHATS, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            notice.setContentIntent(PendingIntent.getActivity(context, 6, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         }
         // One per conversation, so a second miss replaces the first rather than stacking.
         manager.notify(call.thread == null ? "call" : "call:" + call.thread, MISSED_ID, notice.build());
@@ -208,9 +221,7 @@ final class MessageNotifier {
             }
             for (NotificationPlanner.Notice item : conversation) {
                 String sender = firstNonBlank(item.senderName, item.title, "Someone");
-                String text = item.body == null || item.body.trim().isEmpty() ? "New message"
-                        : item.body.length() > MAX_BODY_CHARS ? item.body.substring(0, MAX_BODY_CHARS) + "…" : item.body;
-                lines.addLast(new Line(text, sender, item.timestampMs));
+                lines.addLast(new Line(NotificationPlanner.preview(item.body), sender, item.timestampMs));
             }
             while (lines.size() > STYLE_LINES) lines.removeFirst();
             latest = lines.getLast();
@@ -259,7 +270,10 @@ final class MessageNotifier {
         String tag = TAG_PREFIX + threadId;
         synchronized (RECENT) { RECENT.remove(tag); }
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (manager != null) manager.cancel(tag, THREAD_ID);
+        if (manager != null) {
+            manager.cancel(tag, THREAD_ID);
+            manager.cancel("call:" + threadId, MISSED_ID);
+        }
     }
 
     /** Sign-out: no conversation notification outlives the account. */

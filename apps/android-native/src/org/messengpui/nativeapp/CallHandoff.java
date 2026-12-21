@@ -70,7 +70,7 @@ final class CallHandoff {
 
     static String message(Result result) {
         switch (result) {
-            case CHAT: return "Opened Messenger. Use the call button in this chat.";
+            case CHAT: return "Opened Messenger. Check the chat before calling.";
             case APP: return "Opened Messenger. Find this chat there to call.";
             case STORE: return "Messenger is not installed. Opened its store page.";
             default: return "Could not open Messenger";
@@ -93,7 +93,7 @@ final class CallHandoff {
         if (thread == null) return;
         new AlertDialog.Builder(activity)
                 .setTitle(video ? "Video call in Messenger" : "Call in Messenger")
-                .setMessage("Calls open in Meta’s Messenger. This app opens that chat and never places a call itself.")
+                .setMessage("Open Meta’s Messenger and check the chat there. You’ll still need to start the call.")
                 .setPositiveButton("Open Messenger", (dialog, which) -> new Thread(() -> {
                     String peer = peerOf(activity, account, thread);
                     activity.runOnUiThread(() -> {

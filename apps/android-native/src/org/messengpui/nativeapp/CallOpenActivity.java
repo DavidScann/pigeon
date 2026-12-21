@@ -1,7 +1,6 @@
 package org.messengpui.nativeapp;
 
 import android.app.Activity;
-import android.app.NotificationManager;
 import android.os.Bundle;
 
 /**
@@ -16,10 +15,7 @@ public final class CallOpenActivity extends Activity {
         super.onCreate(state);
         String token = getIntent().getStringExtra(EXTRA_TOKEN);
         String peer = getIntent().getStringExtra(EXTRA_PEER);
-        MessengerSyncService.callHandled(token);
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        if (manager != null) manager.cancel(MessageNotifier.CALL_ID);
-        CallHandoff.open(this, peer);
+        if (MessengerSyncService.callHandled(this, token)) CallHandoff.open(this, peer);
         finish();
     }
 }

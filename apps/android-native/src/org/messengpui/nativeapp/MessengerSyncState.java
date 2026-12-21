@@ -31,6 +31,7 @@ final class MessengerSyncState {
         final String status;
         /** Computed once by the service worker and reused on the UI thread. */
         final String inboxSignature;
+        private final boolean gatewayLive, encryptedOnline;
         /** True when this phone's key for encrypted chats could not be opened. */
         final boolean e2eeKeyUnavailable;
 
@@ -39,8 +40,18 @@ final class MessengerSyncState {
             this.handle = handle;
             this.account = account;
             this.status = status;
-            this.inboxSignature = status == null ? "" : signature(status);
+            JSONObject parsed = parse(status);
+            JSONObject sealed = parsed == null ? null : parsed.optJSONObject("e2ee");
+            this.inboxSignature = signature(parsed);
+            this.gatewayLive = parsed != null && "live".equals(parsed.optString("phase"));
+            this.encryptedOnline = sealed != null && "online".equals(sealed.optString("phase"));
             this.e2eeKeyUnavailable = e2eeKeyUnavailable;
+        }
+
+        boolean canSend(NativeSendFlow.Kind kind) {
+            return phase == Phase.RUNNING && handle != 0 &&
+                    (kind == NativeSendFlow.Kind.PLAIN && gatewayLive
+                    || kind == NativeSendFlow.Kind.ENCRYPTED && encryptedOnline && !e2eeKeyUnavailable);
         }
     }
 
@@ -67,15 +78,21 @@ final class MessengerSyncState {
 
     /** Changes whenever the saved counts move, so a listener knows to re-read the inbox. */
     static String signature(String snapshot) {
-        try {
-            JSONObject s = new JSONObject(snapshot);
-            JSONObject e = s.optJSONObject("e2ee");
-            return s.optLong("threads") + ":" + s.optLong("encrypted_threads") + ":" + s.optLong("messages") + ":" + s.optLong("changes")
-                    + ":" + (e == null ? 0 : e.optLong("saved")) + ":" + (e == null ? 0 : e.optLong("sent"))
-                    + ":" + (e == null ? 0 : e.optLong("edited")) + ":" + (e == null ? 0 : e.optLong("unsent"))
-                    + ":" + (e == null ? 0 : e.optLong("reacted"));
-        } catch (Exception e) {
-            return "";
-        }
+        return signature(parse(snapshot));
+    }
+
+    private static JSONObject parse(String snapshot) {
+        if (snapshot == null) return null;
+        try { return new JSONObject(snapshot); }
+        catch (Exception unreadable) { return null; }
+    }
+
+    private static String signature(JSONObject s) {
+        if (s == null) return "";
+        JSONObject e = s.optJSONObject("e2ee");
+        return s.optLong("threads") + ":" + s.optLong("encrypted_threads") + ":" + s.optLong("messages") + ":" + s.optLong("changes")
+                + ":" + (e == null ? 0 : e.optLong("saved")) + ":" + (e == null ? 0 : e.optLong("sent"))
+                + ":" + (e == null ? 0 : e.optLong("edited")) + ":" + (e == null ? 0 : e.optLong("unsent"))
+                + ":" + (e == null ? 0 : e.optLong("reacted"));
     }
 }

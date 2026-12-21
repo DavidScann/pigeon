@@ -102,6 +102,9 @@ final class NativeWebSession {
     /** An encrypted chat with exactly one other person: send with {@link #sendE2eeTextNative}. */
     static final int SEND_E2EE_ONE_TO_ONE = 2;
 
+    /** Memory-only session watch. Negative when unavailable. */
+    static native long routeRevisionNative(long handle, String thread);
+
     /** Which of the {@code SEND_*} paths the thread can use. Reads the inbox; call off the main thread. */
     static native int sendKindNative(String inboxPath, String account, String threadId);
 
@@ -109,6 +112,8 @@ final class NativeWebSession {
      * Returns {body, reply ID, current excerpt} on load, an empty array on write, null on failure. */
     static native String[] draftNative(String directory, String account, byte[] key, int route,
             String thread, String text, String replyId);
+    /** Visible chat rows only. Never reads the quoted original or returns an unbounded body. */
+    static native String draftPreviewNative(String directory, String account, byte[] key, int route, String thread);
 
     /**
      * Explicit sign-out of the encrypted-chat device. Removes it from the Messenger account when it is

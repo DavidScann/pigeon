@@ -1,11 +1,19 @@
 //! JNI bridge for message notifications: incoming messages after a cursor, as JSON.
 //!
 //! The text and names in the reply are personal data. Java hands them straight to a
-//! notification and keeps none; nothing here logs them.
+//! notification. Only a bounded preview crosses JNI. Nothing here logs them.
 
 use messenger_core::sqlite::inbox::{AfterMessage, InboxReader, MAX_INCOMING};
 use serde_json::{Value, json};
 use std::path::Path;
+
+/// Keep at most 400 Unicode scalar values, even for a 64 KiB caption.
+fn preview(body: &str) -> std::borrow::Cow<'_, str> {
+    match body.char_indices().nth(400) {
+        Some((end, _)) => std::borrow::Cow::Owned(format!("{}…", &body[..end])),
+        None => std::borrow::Cow::Borrowed(body),
+    }
+}
 
 // Only the JNI boundary below calls it outside tests, and that exists on Android and host-jni builds.
 #[cfg_attr(not(any(target_os = "android", feature = "host-jni")), allow(dead_code))]
@@ -29,7 +37,8 @@ pub(crate) fn incoming_json(
             let messages: Vec<Value> = rows
                 .into_iter()
                 .map(|m| json!({
-                    "id": m.id, "thread_id": m.thread_id, "sender_id": m.sender_id, "body": m.body,
+                    "id": m.id, "thread_id": m.thread_id, "sender_id": m.sender_id, "body": preview(&m.body),
+                    "kind": m.kind.code(),
                     "timestamp_ms": m.timestamp_ms, "title": m.title, "sender_name": m.sender_name,
                     "encrypted": m.encrypted,
                 }))
@@ -93,6 +102,14 @@ mod jni_boundary {
 mod tests {
     use super::*;
     use messenger_core::sqlite::inbox::{InboxBatch, InboxMessage, InboxStore};
+
+    #[test]
+    fn previews_do_not_split_utf8_or_forward_the_entire_message() {
+        let allowed = "🍎".repeat(400);
+        assert_eq!(preview(&allowed), allowed);
+        assert_eq!(preview(&format!("{allowed}extra")), format!("{allowed}…"));
+        assert_eq!(preview(""), "");
+    }
 
     #[test]
     fn replies_with_json_and_reports_refusals_by_code() {

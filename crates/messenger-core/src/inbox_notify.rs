@@ -7,7 +7,7 @@
 //! logs or formats them outside the returned values.
 
 use super::{
-    InboxReader, InboxStore, StorageError, directory, error, read_progress, read_thread,
+    InboxReader, InboxStore, MessageKind, StorageError, directory, error, read_progress, read_thread,
     threads_schema, valid_id,
 };
 use rusqlite::{Transaction, params};
@@ -29,6 +29,7 @@ pub struct IncomingNotice {
     /// The sender's known contact name.
     pub sender_name: Option<String>,
     pub encrypted: bool,
+    pub kind: MessageKind,
 }
 
 /// A position in message order: the timestamp, then the opaque ID.
@@ -60,6 +61,18 @@ impl InboxReader {
 }
 
 impl InboxStore {
+    /// Only a signed-in sync owner needs a global notification scan. Keep the
+    /// offline companion free of its storage and write costs. Older readers
+    /// and read-only opens continue to work with or without this index.
+    pub fn prepare_notifications(&mut self, account: &str) -> Result<(), StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        let tx = self.connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        read_progress(&tx, account)?;
+        tx.execute_batch("CREATE INDEX IF NOT EXISTS inbox_notice_order ON inbox_messages(timestamp_ms,id)")?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn incoming_in_transaction(
         tx: &Transaction<'_>,
         account: &str,
@@ -71,15 +84,19 @@ impl InboxStore {
         let timestamp = i64::try_from(after.timestamp_ms).map_err(|_| error("input_invalid", "Invalid incoming message cursor"))?;
         read_progress(tx, account)?;
         let mut rows: Vec<IncomingNotice> = {
-            let mut statement = tx.prepare(
-                "SELECT id,thread_id,sender_id,body,timestamp_ms FROM inbox_messages
-                 WHERE (timestamp_ms,id)>(?1,?2) AND sender_id<>?3
-                 ORDER BY timestamp_ms DESC,id DESC LIMIT ?4")?;
+            let (kind, join, visible) = if super::state::available(tx)? {
+                ("coalesce(s.kind,0)", "LEFT JOIN inbox_message_state s ON s.message_id=m.id", "AND coalesce(s.unsent,0)=0")
+            } else { ("0", "", "") };
+            let mut statement = tx.prepare(&format!(
+                "SELECT m.id,m.thread_id,m.sender_id,m.body,m.timestamp_ms,{kind} FROM inbox_messages m {join}
+                 WHERE (m.timestamp_ms,m.id)>(?1,?2) AND m.sender_id<>?3 {visible}
+                 ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT ?4"))?;
             let found = statement.query_map(params![timestamp, after.id, exclude_sender, limit as i64], |r| {
                 Ok(IncomingNotice {
                     id: r.get(0)?, thread_id: r.get(1)?, sender_id: r.get(2)?, body: r.get(3)?,
                     timestamp_ms: u64::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
                     title: None, sender_name: None, encrypted: false,
+                    kind: MessageKind::from_code(r.get(5)?).unwrap_or(MessageKind::Other),
                 })
             })?;
             found.collect::<Result<_, _>>()?
@@ -169,6 +186,27 @@ mod tests {
         // An empty ID starts at a timestamp, so rows stamped exactly then are included.
         let at = reader.incoming_after(&path, "100", after(20, ""), "100", 10).unwrap();
         assert_eq!(ids(&at), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn notification_index_preserves_order_and_excludes_withdrawn_messages_before_the_limit() {
+        let (path, mut store) = inbox();
+        save(&mut store, vec![message("a","t","200","kept",10),message("c","t","200","removed",30)]);
+        store.insert_attachment("100", &message("b","t","200","",20), MessageKind::Voice).unwrap();
+        store.apply_unsend("100","c","200").unwrap();
+        let mut reader = InboxReader::default();
+        let before = reader.incoming_after(&path,"100",after(0,""),"100",2).unwrap();
+        assert_eq!(ids(&before),["a","b"]);
+        assert_eq!(before[1].kind,MessageKind::Voice);
+        assert!(store.prepare_notifications("999").is_err());
+        let indexes = || rusqlite::Connection::open(&path).unwrap().query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='inbox_notice_order'",[],|r| r.get::<_,i64>(0)).unwrap();
+        assert_eq!(indexes(),0);
+        store.prepare_notifications("100").unwrap();
+        store.prepare_notifications("100").unwrap();
+        assert_eq!(indexes(),1);
+        assert_eq!(reader.incoming_after(&path,"100",after(0,""),"100",2).unwrap(),before);
+        assert!(reader.incoming_after(&path,"100",after(20,"b"),"100",2).unwrap().is_empty());
     }
 
     #[test]

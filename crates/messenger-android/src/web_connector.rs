@@ -9,6 +9,7 @@
 pub(crate) mod activity;
 mod plain;
 mod attachments;
+mod routes;
 use plain::Outgoing;
 
 use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
@@ -303,6 +304,7 @@ pub(crate) struct Shared {
     pub(crate) status: Mutex<Status>,
     outgoing: Mutex<VecDeque<Outgoing>>,
     activity: Mutex<activity::Activity>,
+    routes: Mutex<routes::Watches>,
     share_activity: AtomicBool,
     pub(crate) stop: AtomicBool,
     pub(crate) e2ee: E2eeControl,
@@ -319,7 +321,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwr
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
-            stop: AtomicBool::new(false),
+            stop: AtomicBool::new(false), routes: Mutex::default(),
             e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1) }
     }
 
@@ -473,17 +475,27 @@ pub(crate) fn map_directory(records: &[Record]) -> Directory {
     directory
 }
 
-/// Writes contacts, then participants. Errors name the failed step and the store's error code.
-pub(crate) fn persist_directory(store: &mut InboxStore, account: &str, directory: &Directory)
-    -> Result<(), (&'static str, &'static str)> {
+/// Keep both writers from adopting between participant chunks and the thread
+/// metadata that identifies a group. Refresh the UI for changed names and read
+/// counts even when this batch did not include a single message.
+fn persist_metadata(store: &mut InboxStore, account: &str, directory: &Directory, threads: &[ThreadMeta])
+    -> Result<usize, (&'static str, &'static str)> {
     let _writer = inbox_write_lock();
+    let mut names = 0;
     for chunk in directory.contacts.chunks(MAX_DIRECTORY_UPDATES) {
-        store.upsert_contacts(account, chunk).map_err(|e| ("contacts", e.code()))?;
+        names += store.upsert_contacts(account, chunk).map_err(|e| ("contacts", e.code()))?;
+    }
+    let mut changed = 0;
+    for chunk in threads.chunks(1_000) {
+        changed += store.upsert_threads(account, chunk).map_err(|e| ("threads", e.code()))?;
     }
     for chunk in directory.participants.chunks(MAX_DIRECTORY_UPDATES) {
-        store.apply_participants(account, chunk).map_err(|e| ("participants", e.code()))?;
+        changed += store.apply_participants(account, chunk).map_err(|e| ("participants", e.code()))?;
     }
-    Ok(())
+    if changed > 0 && (!directory.participants.is_empty() || threads.iter().any(|t| t.encrypted)) {
+        changed += store.adopt_orphan_messages(account).map_err(|e| ("adopt", e.code()))?;
+    }
+    Ok(names + changed)
 }
 
 /// Writes one decoded batch. Each message chunk gets a fresh, never-reused checkpoint.
@@ -571,6 +583,13 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
     }
     let opened = { let _writer = inbox_write_lock(); InboxStore::open(&inbox, &account) };
     let Ok(mut store) = opened else { connector.disconnect(); return fail("storage", false) };
+    // An optional scan accelerator must never prevent receiving new messages.
+    {
+        let _writer = inbox_write_lock();
+        if store.prepare_notifications(&account).is_err() {
+            lock(&shared.status).note_error("storage: notification index unavailable");
+        }
+    }
     attachments::restore(&shared,media_index.as_ref());
     shared.set_phase(Phase::Syncing);
     if let Ok(stored) = store.stored_pictures(&account) { lock(&shared.pictures).load(stored); }
@@ -598,9 +617,8 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                     let (threads, mut messages) = map_records(&records);
                     let directory = map_directory(&records);
                     let save = (|| {
-                        persist_directory(&mut store,&account,&directory)?;
-                        persist(&mut store,&account,&threads,&[],&mut sequence)?;
-                        let mut changes=plain::edits(&mut store,&account,&records,false)?;
+                        let mut changes = shared.save_metadata(&mut store, &account, &directory, &threads)?;
+                        changes += plain::edits(&mut store,&account,&records,false)?;
                         let media=save_plain_media(&shared,&mut store,&account,&records,&mut messages)?;
                         let text=persist(&mut store,&account,&[],&messages,&mut sequence)?;
                         changes+=plain::edits(&mut store,&account,&records,true)?;
@@ -698,13 +716,15 @@ pub(crate) const SEND_E2EE_ONE_TO_ONE: i32 = 2;
 /// unknown threads and anything unreadable are read-only.
 #[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
 pub(crate) fn send_kind(inbox: &std::path::Path, account: &str, thread_id: &str) -> i32 {
-    use messenger_core::sqlite::inbox::ThreadPeer;
-    let Some(store) = InboxStore::open_read_only(inbox, account).ok() else { return SEND_READ_ONLY };
-    match store.encrypted_peer(account, thread_id) {
-        Ok(ThreadPeer::Peer(_)) if matches!(store.thread_meta(thread_id),Ok(Some(meta)) if meta.encrypted && meta.kind==15) => SEND_E2EE_ONE_TO_ONE,
-        Ok(ThreadPeer::NotEncrypted) if plain::key(thread_id).is_some() && plain::plain_thread(&store,account,thread_id) => SEND_PLAIN,
-        _ => SEND_READ_ONLY,
+    use messenger_core::sqlite::inbox::{InboxReader, ThreadPeer};
+    thread_local! {
+        static READER: std::cell::RefCell<InboxReader> = std::cell::RefCell::new(InboxReader::default());
     }
+    let Ok(route) = READER.with(|reader| reader.borrow_mut().thread_route(inbox, account, thread_id))
+        else { return SEND_READ_ONLY };
+    if matches!(route.peer, ThreadPeer::Peer(_)) { SEND_E2EE_ONE_TO_ONE }
+    else if plain::key(thread_id).is_some() && plain::plain_route(route) { SEND_PLAIN }
+    else { SEND_READ_ONLY }
 }
 
 #[cfg(any(target_os = "android", feature = "host-jni"))]
@@ -1032,6 +1052,18 @@ mod jni_boundary {
         }));
     }
 
+    /// A bounded, memory-only lookup. No thread or participant IDs in status JSON.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_routeRevisionNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::session(handle as u64)?;
+            let thread = crate::inbox_jni::identifier(&mut env, &thread).ok()?;
+            Some(shared.route_revision(thread) as jlong)
+        })).ok().flatten().unwrap_or(-1)
+    }
+
     /// Which send path the thread can use: 0 read-only, 1 plain text (`sendTextNative` with the
     /// thread's numeric key), 2 encrypted one-to-one (`sendE2eeTextNative`). Reads the saved inbox;
     /// 0 for anything unknown, including encrypted groups.
@@ -1043,6 +1075,8 @@ mod jni_boundary {
         catch_unwind(AssertUnwindSafe(|| {
             let (Ok(path), Ok(account), Ok(thread)) = (read_path(&mut env, &inbox), identifier(&mut env, &account), identifier(&mut env, &thread_id))
                 else { return super::SEND_READ_ONLY };
+            // A participant list may be cleared and repopulated in separate chunks.
+            let _writer = super::inbox_write_lock();
             super::send_kind(std::path::Path::new(&path), &account, &thread)
         })).unwrap_or(super::SEND_READ_ONLY)
     }
@@ -1151,6 +1185,30 @@ mod tests {
     }
 
     #[test]
+    fn metadata_alone_adopts_a_late_conversation_and_invalidates_the_view_once() {
+        let dir = std::env::temp_dir().join(format!("messengpui-late-metadata-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let account = "100";
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"), account).unwrap();
+        let msg = InboxMessage { id:"m".into(), thread_id:"7".into(), sender_id:"7".into(),
+            body:"fixture".into(), timestamp_ms:100 };
+        persist_labelled(&mut store,account,&[],&[msg],&mut 0,"e2ee").unwrap();
+        let (threads,_) = map_records(&[thread(42,15,"")]);
+        let first = map_directory(&[participant(42,100)]);
+        assert_eq!(persist_metadata(&mut store,account,&first,&threads),Ok(2));
+        assert_eq!(store.message("m").unwrap().unwrap().thread_id, "7");
+        let late = map_directory(&[participant(42,7)]);
+        assert_eq!(persist_metadata(&mut store,account,&late,&[]),Ok(2));
+        assert_eq!(store.message("m").unwrap().unwrap().thread_id, "42");
+        assert_eq!(persist_metadata(&mut store,account,&late,&threads),Ok(0));
+        let names = map_directory(&[contact(7,Some("Name"))]);
+        assert_eq!(persist_metadata(&mut store,account,&names,&[]),Ok(1));
+        assert_eq!(persist_metadata(&mut store,account,&names,&[]),Ok(0));
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn persists_directory_in_chunks_without_erasing_known_names() {
         let dir = std::env::temp_dir().join(format!("messengpui-web-directory-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1161,13 +1219,13 @@ mod tests {
         records.push(participant(42, 100000000000001));
         records.push(participant(42, 7));
         let directory = map_directory(&records);
-        assert_eq!(persist_directory(&mut store, account, &directory), Ok(()));
+        assert_eq!(persist_metadata(&mut store, account, &directory, &[]), Ok(MAX_DIRECTORY_UPDATES + 7));
         // A later row without a name keeps the known one.
-        assert_eq!(persist_directory(&mut store, account, &map_directory(&[contact(7, None)])), Ok(()));
+        assert_eq!(persist_metadata(&mut store, account, &map_directory(&[contact(7, None)]), &[]), Ok(0));
         assert_eq!(store.contact_name("7").unwrap().as_deref(), Some("Synthetic"));
         let (threads, _) = map_records(&[thread(42, 2, "")]);
         assert_eq!(persist(&mut store, account, &threads, &[], &mut 0), Ok(0));
-        assert_eq!(persist_directory(&mut store, "100000000000009", &directory), Err(("contacts", "owner_mismatch")));
+        assert_eq!(persist_metadata(&mut store, "100000000000009", &directory, &[]), Err(("contacts", "owner_mismatch")));
         drop(store);
         let mut reader = messenger_core::sqlite::inbox::InboxReader::default();
         let page = reader.thread_metas_page(&dir.join("inbox.sqlite"), account, None, 10).unwrap();

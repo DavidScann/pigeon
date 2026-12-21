@@ -46,6 +46,8 @@ final class NativeSendBar {
     private final Runnable changed;
     private final ChatDrafts drafts;
     private ChatDrafts.Slot slot;
+    private NativeSendFlow.Kind draftKind;
+    private boolean online;
     private String thread;
     private boolean loaded, dirty, clearing, mayHaveSaved;
     private String draftNotice = "";
@@ -328,7 +330,10 @@ final class NativeSendBar {
     /** True while the bar is shown. */
     boolean visible() { return flow.visible(); }
 
-    String notice() { return flow.kind() == NativeSendFlow.Kind.ENCRYPTED ? ENCRYPTED_NOTICE : PLAIN_NOTICE; }
+    String notice() {
+        if (!flow.online()) return (encrypted() ? "End-to-end encrypted" : "No end-to-end encryption") + " · Sending unavailable";
+        return encrypted() ? ENCRYPTED_NOTICE : PLAIN_NOTICE;
+    }
 
     void open(String threadId) {
         leaveThread();
@@ -345,6 +350,7 @@ final class NativeSendBar {
     private void bindDraft() {
         final ChatDrafts.Slot opened = drafts.open(flow.kind(), thread);
         slot = opened;
+        draftKind = flow.kind();
         draftNotice = "Loading draft…";
         input.setHint(encrypted() ? "Write an encrypted message" : "Write a message");
         opened.read(saved -> {
@@ -402,16 +408,25 @@ final class NativeSendBar {
         if (recording && features != null) features.voiceDiscard();
         // A pending erase cannot authorize a later send from a closed or replaced screen.
         cancelClear();
-        flushDraft();
+        releaseDraft();
+        thread = null;
+    }
+
+    private void releaseDraft() {
+        input.removeCallbacks(saveLater);
         ++writeVersion;
+        if (dirty && ready()) {
+            Draft current = draft();
+            if (!current.empty() || mayHaveSaved) slot.write(current, ignored -> {});
+        }
         if (slot != null) slot.close();
         slot = null;
+        draftKind = null;
         draftNotice = "";
         loaded = dirty = clearing = mayHaveSaved = false;
         editTarget = previousDraft = null;
         quote = null;
         updateMode();
-        thread = null;
         replaceInput("");
     }
 
@@ -422,6 +437,18 @@ final class NativeSendBar {
     void refresh() {
         flow.expireTyping(System.nanoTime() / 1_000_000L);
         flow.refresh();
+        if (thread != null && flow.needsCheck(thread)) {
+            cancelClear();
+            if (recording && features != null) features.voiceDiscard();
+            flow.recheck(thread);
+        } else if (online != flow.online() || loaded && !slot.current() && input.isEnabled()) {
+            if (!flow.online()) {
+                cancelClear();
+                flow.pauseTyping();
+                if (recording && features != null) features.voiceDiscard();
+            }
+            render();
+        }
     }
 
     void pauseTyping() {
@@ -499,13 +526,25 @@ final class NativeSendBar {
 
     private void render() {
         boolean visible = flow.visible();
+        online = flow.online();
+        // A route change retires the old editor before loading any new draft.
+        // Rechecking an unchanged route keeps the selection and IME composition.
+        if (slot != null && draftKind != flow.kind()) {
+            if (clearing) { clearing = false; dirty = true; }
+            releaseDraft();
+        }
         root.setVisibility(visible ? View.VISIBLE : View.GONE);
         if (visible && slot == null) bindDraft();
         String restored = loaded ? flow.takeRestore() : null;
+        String replyId = loaded ? flow.takeRestoredReply() : null;
         if (restored != null && input.getText().length() == 0 && quote == null && !editing()) {
             replaceInput(restored);
             input.setSelection(restored.length());
-            if (submittedQuote != null) { quote = submittedQuote; updateMode(); }
+            if (replyId != null) {
+                quote = submittedQuote != null && replyId.equals(submittedQuote.id) ? submittedQuote
+                        : new NativeInboxCompose.Reply(replyId, "", "Original message");
+                updateMode();
+            }
             changedDraft();
         }
         if (!flow.sending() && (loaded || !visible)) submittedQuote = null;

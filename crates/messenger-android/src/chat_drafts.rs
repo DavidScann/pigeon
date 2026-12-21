@@ -68,19 +68,56 @@ fn load(file: &EncryptedFileStore) -> Option<Draft> {
 
 #[cfg(any(target_os = "android", feature = "host-jni"))]
 fn excerpt(directory: &Path, account: &str, thread: &str, id: &str) -> Option<String> {
-    use messenger_core::sqlite::inbox::InboxStore;
     let db = directory.join(format!("web-inbox-{account}.sqlite"));
-    let store = InboxStore::open_read_only(&db, account).ok()?;
-    let original = store.message(id).ok()??;
-    if original.thread_id != thread || store.message_detail(id).ok()?.unsent {
-        return None;
-    }
-    let mut chars = original.body.chars();
-    let mut text: String = chars.by_ref().take(160).collect();
-    if chars.next().is_some() {
-        text.push('…');
-    }
-    (!text.is_empty()).then_some(text)
+    crate::inbox_jni::READER.with(|reader| {
+        reader.borrow_mut().reply_excerpt(&db, account, thread, id).ok().flatten()
+    })
+}
+
+#[cfg(any(target_os = "android", feature = "host-jni"))]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_draftPreviewNative(
+    mut env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    directory: jni::objects::JString<'_>,
+    account: jni::objects::JString<'_>,
+    key: jni::objects::JByteArray<'_>,
+    route: i32,
+    thread: jni::objects::JString<'_>,
+) -> jni::sys::jstring {
+    use crate::inbox_jni::{identifier, read_path};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    catch_unwind(AssertUnwindSafe(|| {
+        let directory = read_path(&mut env, &directory).ok()?;
+        let directory = Path::new(&directory);
+        let account = identifier(&mut env, &account).ok()?;
+        let thread = identifier(&mut env, &thread).ok()?;
+        if key.is_null() || env.get_array_length(&key).ok()? != crate::e2ee_store::KEY_BYTES as i32
+        {
+            return None;
+        }
+        let key = Zeroizing::new(env.convert_byte_array(&key).ok()?);
+        let file = slot(directory, &account, &key, route, &thread)?;
+        let (body, quote) = load(&file)?;
+        if body.is_empty() && quote.is_none() {
+            return None;
+        }
+        // Reuse the same eligibility check as the editor only for actual drafts.
+        // A cached list row may now be a group or have changed encryption.
+        let db = directory.join(format!("web-inbox-{account}.sqlite"));
+        if crate::web_connector::send_kind(&db, &account, &thread) != route {
+            return None;
+        }
+        let mut chars = body.chars();
+        let mut excerpt = Zeroizing::new(chars.by_ref().take(160).collect::<String>());
+        if chars.next().is_some() {
+            excerpt.push('…');
+        }
+        Some(env.new_string(excerpt.as_str()).ok()?.into_raw())
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[cfg(any(target_os = "android", feature = "host-jni"))]

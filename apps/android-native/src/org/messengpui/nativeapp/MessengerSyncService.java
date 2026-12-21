@@ -76,16 +76,21 @@ public final class MessengerSyncService extends Service {
     @Override public IBinder onBind(Intent intent) { return null; }
 
     /** The person tapped "Open Messenger" on the ringing notification: that call is not missed. */
-    static void callHandled(String token) {
+    static boolean callHandled(Context context, String token) {
         CallPlanner planner = activeCalls;
-        if (planner != null && token != null) planner.handled(token);
+        if (planner == null || token == null || MessengerSyncState.signingOut) return false;
+        synchronized (planner) {
+            if (activeCalls != planner || !planner.handled(token)) return false;
+            MessageNotifier.cancelCall(context);
+            return true;
+        }
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_DISMISS_CALL.equals(intent.getAction())) {
             // Only the notification's own action reaches here. The service is already running.
-            callHandled(intent.getStringExtra(CallOpenActivity.EXTRA_TOKEN));
-            MessageNotifier.cancelCall(this);
+            callHandled(this, intent.getStringExtra(CallOpenActivity.EXTRA_TOKEN));
+            if (!begun) { stopSelf(startId); return START_NOT_STICKY; }
             return START_STICKY;
         }
         if (intent != null && ACTION_DISCONNECT.equals(intent.getAction())) {
@@ -127,8 +132,12 @@ public final class MessengerSyncService extends Service {
 
     @Override public void onDestroy() {
         stopped = true;
-        MessageNotifier.cancelCall(this);
-        activeCalls = null;
+        synchronized (calls) {
+            if (activeCalls == calls) {
+                activeCalls = null;
+                MessageNotifier.cancelCall(this);
+            }
+        }
         if (worker != null) worker.removeCallbacksAndMessages(null);
         long session = handle;
         handle = 0;
@@ -268,17 +277,22 @@ public final class MessengerSyncService extends Service {
                 encrypted == null || encrypted.isNull("call_thread") ? null : encrypted.optString("call_thread", null),
                 online || MessengerSyncState.signingOut,
                 encrypted == null ? null : encrypted.optString("last_call_token", null),
-                encrypted != null && encrypted.optBoolean("last_call_answered"));
+                encrypted != null && encrypted.optBoolean("last_call_answered"),
+                encrypted == null ? 0 : encrypted.optLong("last_call_at_ms"),
+                encrypted != null && encrypted.optBoolean("last_video_call"));
         CallPlanner.Step step = calls.plan(snapshot, System.currentTimeMillis());
         if (step.idle()) return;
         if (step.cancel) MessageNotifier.cancelCall(this);
         if (step.missed != null && !MessengerSyncState.signingOut) {
             String[] named = lookup(step.missed.thread);
-            MessageNotifier.missed(this, step.missed, named[1]);
+            if (!stopped && !MessengerSyncState.signingOut) MessageNotifier.missed(this, step.missed, named[1]);
         }
         if (step.ring != null) {
             String[] named = lookup(step.ring.thread);
-            MessageNotifier.ring(this, step.ring, named[1], named[0]);
+            synchronized (calls) {
+                if (!stopped && !MessengerSyncState.signingOut && calls.ringing(step.ring.token))
+                    MessageNotifier.ring(this, step.ring, named[1], named[0]);
+            }
         }
     }
 
@@ -354,8 +368,11 @@ public final class MessengerSyncService extends Service {
             List<NotificationPlanner.Notice> found = new ArrayList<>(rows.length());
             for (int i = 0; i < rows.length(); i++) {
                 JSONObject row = rows.getJSONObject(i);
+                String label = NativeInbox.Message.placeholder(row.optInt("kind", NativeInbox.KIND_TEXT));
+                String body = row.optString("body");
+                if (label != null) body = body.isEmpty() ? label : label + " · " + body;
                 found.add(new NotificationPlanner.Notice(row.getString("id"), row.getString("thread_id"),
-                        row.getString("sender_id"), row.optString("body"), row.getLong("timestamp_ms"),
+                        row.getString("sender_id"), body, row.getLong("timestamp_ms"),
                         row.isNull("title") ? null : row.optString("title"),
                         row.isNull("sender_name") ? null : row.optString("sender_name")));
             }

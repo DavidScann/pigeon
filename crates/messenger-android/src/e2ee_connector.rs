@@ -158,15 +158,26 @@ pub(crate) struct E2eeStatus {
     /// The one-to-one conversation the call came from, when it maps to one. Shown in the live
     /// status only while the call rings; never written anywhere.
     call_thread: Option<String>,
-    /// The last call that ended: its token and whether someone answered or rejected it.
-    last_call: Option<(u64,bool)>,
+    /// A short-lived completion can reach the service even if the entire call
+    /// fit between two polls. Store no caller identity or name with it.
+    last_call: Option<EndedCall>,
+    closed_calls: VecDeque<u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct EndedCall {
+    token: u64,
+    answered: bool,
+    video: bool,
+    at: u64,
 }
 
 impl E2eeStatus {
     pub(crate) fn new() -> Self {
         Self { phase: E2eePhase::Off, registered: false, error: None, saved: 0, sent: 0, decrypt_failures: 0, reconnects: 0,
             unmapped: 0, edited: 0, unsent: 0, reacted: 0, missing_target: 0, other: 0, error_details: Vec::new(),
-            sends: BTreeMap::new(), call: None, call_caller: None, call_thread: None, last_call: None }
+            sends: BTreeMap::new(), call: None, call_caller: None, call_thread: None, last_call: None,
+            closed_calls: VecDeque::new() }
     }
 
     pub(crate) fn to_value(&self) -> serde_json::Value {
@@ -185,11 +196,34 @@ impl E2eeStatus {
                 if let Some(thread) = &self.call_thread { status["call_thread"] = thread.clone().into(); }
             }
         }
-        if let Some((token,answered)) = self.last_call {
-            status["last_call_token"] = format!("{token:x}").into();
-            status["last_call_answered"] = answered.into();
+        if let Some(ended) = self.last_call {
+            status["last_call_token"] = format!("{:x}", ended.token).into();
+            status["last_call_answered"] = ended.answered.into();
+            status["last_call_at_ms"] = ended.at.into();
+            status["last_video_call"] = ended.video.into();
         }
         status
+    }
+
+    fn remember_ended(&mut self, token: u64) {
+        if !self.closed_calls.contains(&token) {
+            self.closed_calls.push_back(token);
+            if self.closed_calls.len() > 16 { self.closed_calls.pop_front(); }
+        }
+    }
+
+    fn expire_call(&mut self, now: u64) {
+        if let Some((token, until, video)) = self.call && until <= now {
+            self.finish_call(token, false, video, until);
+        }
+    }
+
+    fn finish_call(&mut self, token: u64, answered: bool, video: bool, at: u64) {
+        self.call = None;
+        self.call_caller = None;
+        self.call_thread = None;
+        self.last_call = Some(EndedCall { token, answered, video, at });
+        self.remember_ended(token);
     }
 
     /// Attaches a ringing call to the one-to-one conversation with its caller, once. The caller id
@@ -655,7 +689,12 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
     let request = *request;
     let finish = |state: E2eeSend| { lock(&shared.status).e2ee.track_send(request, state.clone()); state };
     lock(&shared.status).e2ee.track_send(request, E2eeSend::Sending);
-    let peer = match store.encrypted_peer(account, thread_id) {
+    // Never resolve the recipient from a partially replaced participant list.
+    let route = {
+        let _writer = web_connector::inbox_write_lock();
+        store.encrypted_peer(account, thread_id)
+    };
+    let peer = match route {
         Ok(ThreadPeer::Peer(peer)) => peer,
         Ok(ThreadPeer::NotEncrypted) => return finish(E2eeSend::not_sent(NOT_ENCRYPTED)),
         Ok(ThreadPeer::NotOneToOne) => return finish(E2eeSend::not_sent(NOT_ONE_TO_ONE)),
@@ -663,10 +702,6 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         Err(_) => return finish(E2eeSend::not_sent(INBOX_UNAVAILABLE)),
     };
     if stopping(shared) || !shared.sending_allowed() { return finish(E2eeSend::not_sent(NOT_CONNECTED)); }
-    // Two known participants alone are insufficient while an encrypted group is still syncing.
-    if !matches!(store.thread_meta(thread_id), Ok(Some(meta)) if meta.encrypted && meta.kind == 15) {
-        return finish(E2eeSend::not_sent(NOT_ONE_TO_ONE));
-    }
     let (report, media) = match action {
         SendAction::Reaction(target) => return finish(execute_reaction(sender, store, shared, account, &peer, thread_id, target, text)),
         SendAction::Edit(target) => return finish(execute_edit(sender, store, shared, account, &peer, thread_id, target, text)),
@@ -932,20 +967,27 @@ impl Incoming {
 pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, out: &mut Incoming) {
     match event {
         ClientEvent::Call {token,offer,video,timestamp,caller,answered} => {
+            status.expire_call(now_ms);
             let start = timestamp.saturating_mul(1000);
             let until = start.saturating_add(45_000);
-            if offer && start <= now_ms.saturating_add(5_000) && until > now_ms {
-                // A repeated offer for the ringing call changes nothing.
-                if status.call.is_none_or(|c| c.0 != token) {
-                    status.call = Some((token,until,video));
-                    status.call_caller = (caller != 0).then_some(caller);
-                    status.call_thread = None;
+            if offer {
+                if start > now_ms.saturating_add(5_000) || until <= now_ms || status.closed_calls.contains(&token) {
+                    return;
                 }
-            } else if !offer && status.call.is_some_and(|c| c.0 == token) {
-                status.call = None;
-                status.call_caller = None;
+                if let Some((current, deadline, old_video)) = status.call {
+                    // Retransmissions and older offers cannot replace the current call or extend it.
+                    if current == token || until < deadline { return; }
+                    status.finish_call(current, false, old_video, now_ms);
+                }
+                status.call = Some((token,until,video));
+                status.call_caller = (caller != 0).then_some(caller);
                 status.call_thread = None;
-                status.last_call = Some((token, answered));
+            } else if let Some((current, _, was_video)) = status.call && current == token {
+                status.finish_call(token, answered, was_video, now_ms);
+            } else {
+                // Do not ring a late copy of an offer whose terminal signal arrived first.
+                status.remember_ended(token);
+                if let Some(last) = &mut status.last_call && last.token == token { last.answered |= answered; }
             }
         }
         ClientEvent::Message(message) => {
@@ -1402,6 +1444,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                     }
                 }
             }
+            status.e2ee.expire_call(now_ms());
             if let Some(store) = sink.store.as_ref() { status.e2ee.resolve_call_thread(store, account); }
         }
         // Save before looking at a close: messages that arrived with it are already acknowledged.
@@ -1540,6 +1583,25 @@ mod tests {
         assert_eq!(status.to_value()["video_call"],true);
         absorb(&mut status,call(72,false,200),200_000,&mut incoming);
         assert!(status.to_value().get("call_until_ms").is_none() && incoming.is_empty());
+        let done = status.to_value();
+        assert_eq!(done["last_call_at_ms"], 200_000);
+        assert_eq!(done["last_video_call"], true);
+        absorb(&mut status,call(72,true,199),200_000,&mut incoming);
+        assert!(status.call.is_none());
+        // An end before the corresponding offer must suppress that offer.
+        absorb(&mut status,call(74,false,200),200_000,&mut incoming);
+        absorb(&mut status,call(74,true,199),200_000,&mut incoming);
+        assert!(status.call.is_none());
+        absorb(&mut status,call(75,true,200),200_000,&mut incoming);
+        absorb(&mut status,call(73,true,198),200_000,&mut incoming);
+        assert_eq!(status.call.unwrap().0,75);
+        status.expire_call(245_000);
+        assert!(status.call.is_none());
+        assert_eq!(status.to_value()["last_call_at_ms"],245_000);
+        for i in 76..1000 {
+            absorb(&mut status,call(i,false,246),246_000,&mut incoming);
+        }
+        assert_eq!(status.closed_calls.len(),16);
     }
 
     #[test]

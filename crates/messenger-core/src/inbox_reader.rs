@@ -369,6 +369,25 @@ impl InboxReader {
         })
     }
 
+    /// A saved reply draft only needs a short, still-visible original in this thread.
+    /// Test the withdrawal flag and read the excerpt in the same snapshot.
+    pub fn reply_excerpt(&mut self, path: &Path, account: &str, thread: &str, id: &str)
+        -> Result<Option<String>, StorageError> {
+        valid_id(thread)?;
+        valid_id(id)?;
+        self.read_checked(path, account, |tx| {
+            super::read_progress(tx, account)?;
+            if !super::state::available(tx)? { return Ok(None); }
+            let text: Option<String> = tx.query_row(
+                "SELECT substr(m.body,1,161) FROM inbox_messages m
+                 LEFT JOIN inbox_message_state s ON s.message_id=m.id
+                 WHERE m.id=?1 AND m.thread_id=?2 AND coalesce(s.unsent,0)=0",
+                [id, thread], |row| row.get(0),
+            ).optional()?;
+            Ok(text.filter(|body| !body.is_empty()).map(|body| super::compose::excerpt(&body)))
+        })
+    }
+
     /// Edit, unsend, attachment and reaction details for the given message IDs (at most 100), for
     /// the rows on a history page. A message with nothing to show is absent, and a store that
     /// has not yet been migrated for them returns none.
@@ -571,6 +590,36 @@ impl InboxReader {
 #[cfg(test)]
 thread_local! {
     pub(super) static INTEGRITY_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[test]
+fn eligibility_reads_reuse_only_integrity_and_refresh_on_a_member_change() {
+    use super::{ParticipantChange, ThreadPeer};
+    let dir = std::env::temp_dir().join(format!("messenger-route-watch-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("inbox.sqlite");
+    let mut writer = InboxStore::open(&file, "owner").unwrap();
+    let meta = ThreadMeta { thread_id: "10".into(), name: None, kind: 15, encrypted: true,
+        last_activity_ms: 1, unread_count: None, has_messages: false };
+    writer.upsert_threads("owner", &[meta]).unwrap();
+    let add = |member: &str| ParticipantChange::Add { thread_id: "10".into(), contact_id: member.into() };
+    writer.apply_participants("owner", &[add("owner"), add("other")]).unwrap();
+    let mut reader = InboxReader::default();
+    INTEGRITY_SCANS.set(0);
+    for _ in 0..32 {
+        assert_eq!(reader.thread_route(&file, "owner", "10").unwrap().peer, ThreadPeer::Peer("other".into()));
+    }
+    let scans = INTEGRITY_SCANS.get();
+    assert_eq!(scans, if reader.validated.is_some() { 1 } else { 32 });
+    writer.apply_participants("owner", &[add("third")]).unwrap();
+    assert_eq!(reader.thread_route(&file, "owner", "10").unwrap().peer, ThreadPeer::NotOneToOne);
+    assert_eq!(INTEGRITY_SCANS.get(), scans + 1);
+    assert!(reader.thread_route(&file, "wrong", "10").is_err());
+    assert!(reader.validated.is_none());
+    drop(writer);
+    drop(reader);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(test)]

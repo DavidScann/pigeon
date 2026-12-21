@@ -42,6 +42,30 @@ public final class NativeSendStatusTest {
         check(NativeSendStatus.find("not json", 1) == null, "unreadable status");
         check(NativeSendStatus.find(null, 1) == null, "no status");
         String base = MessengerSyncState.signature("{\"e2ee\":{}}");
+        MessengerSyncState.Snapshot plainOnly = new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING,
+                11, "7", "{\"phase\":\"live\",\"e2ee\":{\"phase\":\"connecting\"}}", false);
+        check(plainOnly.canSend(NativeSendFlow.Kind.PLAIN) && !plainOnly.canSend(NativeSendFlow.Kind.ENCRYPTED),
+                "plain readiness");
+        MessengerSyncState.Snapshot sealedOnly = new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING,
+                11, "7", "{\"phase\":\"connecting\",\"e2ee\":{\"phase\":\"online\"}}", false);
+        check(!sealedOnly.canSend(NativeSendFlow.Kind.PLAIN) && sealedOnly.canSend(NativeSendFlow.Kind.ENCRYPTED),
+                "separate encrypted readiness");
+        check(!MessengerSyncState.IDLE.canSend(NativeSendFlow.Kind.PLAIN)
+                && !sealedOnly.canSend(NativeSendFlow.Kind.READ_ONLY), "no sender for idle or read-only");
+        NativeSendFlow.Tracking tracking = new NativeSendFlow.Tracking();
+        tracking.sentOn = 11;
+        NativeSessionSender resumed = new NativeSessionSender(null, "7", new java.io.File("fixture"),
+                Runnable::run, Runnable::run, tracking);
+        MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING,
+                11, "7", plain("confirmed", null), false));
+        check(resumed.live() && "confirmed".equals(resumed.outcome(7).state), "read outcome on original handle");
+        MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING,
+                12, "7", plain("confirmed", null), false));
+        check(!resumed.live() && resumed.outcome(7)==null, "ignore reused request number on new handle");
+        MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING,
+                11, "17", plain("confirmed", null), false));
+        check(!resumed.live() && resumed.outcome(7)==null, "no cross-account outcome");
+        MessengerSyncState.set(MessengerSyncState.IDLE);
         check(!base.equals(MessengerSyncState.signature("{\"changes\":1}")), "refresh plain reactions and read state");
         for (String field : new String[]{"edited", "unsent", "reacted"}) {
             String changed = MessengerSyncState.signature("{\"e2ee\":{\"" + field + "\":1}}");

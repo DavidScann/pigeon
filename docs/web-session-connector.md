@@ -102,9 +102,29 @@ signed in on Meta's page and solved a reCAPTCHA themselves. No message was sent.
   plain-text messages were saved. A text sent from another device to a plain
   group chat arrived live within seconds. Live pushes carry messages, not
   thread rows, so the inbox orders threads by their newest saved message.
-- **Not yet handled.** Stickers and other non-text messages are skipped.
-  One-to-one titles and sender names need contact and participant rows.
-  Encrypted chats need the separate encrypted-chat socket.
+- **Scope of this observation.** That run covered plain text and thread metadata.
+  Later builds resolve names from contacts and participants and handle supported
+  attachments, catalog stickers, reactions and message changes offline. The
+  [encrypted client](e2ee-client.md) uses a separate socket.
+
+## Later Android changes
+
+Plain uploads use one bounded transfer and recheck the destination before the
+message is queued. Recent catalog stickers retain the checked source ID.
+A picked WebP image uses the file upload path. Up to 512 plain attachment
+locators can survive a restart in an encrypted account file. Withdrawal and
+cutover records remove the corresponding links. A saved encryption cutover
+continues to prevent plain submission after a restart.
+
+Edits and unsends require the original sender and conversation to match.
+A matching persisted change confirms them. Editing uses the server edit
+version to ignore older updates. A transport failure that might have sent a
+message leaves an uncertain outcome and never triggers a retry.
+
+A local read requires the visible head. With **Allow sending (beta)** enabled,
+it can advance a plain read mark through that message’s timestamp. The
+separate sharing switch controls outgoing typing and encrypted read receipts.
+These are implementation choices tested against synthetic records.
 
 ## Background sync and notifications
 
@@ -136,7 +156,15 @@ notifications are off and offers a shortcut to the system settings.
 `InboxReader::incoming_after` in `inbox_notify.rs`: messages after a
 `(timestamp_ms, id)` cursor from anyone but the account, the newest 20, oldest
 first, each with the thread title (saved name, else up to three other
-participants) and the sender's contact name. `NotificationPlanner` then decides:
+participants) and the sender's contact name. The reader excludes withdrawn
+messages before limiting the result. Previews carry the media kind and at most
+400 Unicode characters of text plus an ellipsis. Java compares equal-time IDs
+in SQLite UTF-8 order and keeps up to six lines per chat for 48 chats. The
+optional [notification index](../evidence/native-android/daily-driver/README.md#notification-query-cost)
+cost 1.61 MiB on a synthetic 50,000-message inbox. The service can still
+read notifications if the index is unavailable.
+
+`NotificationPlanner` applies the following rules.
 
 - On first sign-in it saves the service start time, even if no messages arrive.
   Initial history stays quiet.

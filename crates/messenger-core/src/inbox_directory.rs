@@ -6,7 +6,7 @@
 //! server left unnamed and to show who sent a message. Names are personal
 //! data: nothing here logs, formats or returns one outside a result value.
 
-use super::{InboxStore, MAX_NAME_BYTES, StorageError, error, read_progress, valid_id};
+use super::{InboxReader, InboxStore, MAX_NAME_BYTES, StorageError, error, read_progress, valid_id};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::HashMap;
 
@@ -20,7 +20,7 @@ pub const MAX_DIRECTORY_UPDATES: usize = 1_000;
 const MAX_CONTACTS: i64 = 200_000;
 const MAX_PARTICIPANT_ROWS: i64 = 500_000;
 const MAX_PARTICIPANTS_PER_THREAD: i64 = 2_000;
-/// Most orphan thread keys examined by one adoption call.
+/// Most unambiguous peer keys moved by one adoption call.
 pub const MAX_ADOPTED_KEYS: usize = 1_000;
 /// Names shown in a derived group title.
 const TITLE_NAMES: usize = 3;
@@ -52,6 +52,44 @@ pub enum ThreadPeer {
     NotEncrypted,
     /// Encrypted, but not made of the account and one other person.
     NotOneToOne,
+}
+
+/// The stored thread type and the matching participant decision, from one snapshot.
+/// A missing thread or directory cannot authorize a send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadRoute {
+    pub kind: i64,
+    pub peer: ThreadPeer,
+}
+
+fn route_in_transaction(tx: &Transaction<'_>, account: &str, id: &str) -> Result<ThreadRoute, StorageError> {
+    valid_id(id)?;
+    read_progress(tx, account)?;
+    let unknown = ThreadRoute { kind: 0, peer: ThreadPeer::Unknown };
+    if super::threads_schema(tx)?.is_none() || !available(tx)? { return Ok(unknown); }
+    let Some(meta) = super::read_thread(tx, id)? else { return Ok(unknown) };
+    let peer = match (meta.encrypted, meta.kind) {
+        (false, _) => ThreadPeer::NotEncrypted,
+        (true, 15) => {
+            let mut statement = tx.prepare("SELECT contact_id FROM inbox_participants WHERE thread_id=?1 LIMIT 3")?;
+            let members = statement.query_map([id], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+            match members.as_slice() {
+                [] => ThreadPeer::Unknown,
+                [a, b] if a == account && b != account => ThreadPeer::Peer(b.clone()),
+                [a, b] if b == account && a != account => ThreadPeer::Peer(a.clone()),
+                _ => ThreadPeer::NotOneToOne,
+            }
+        }
+        _ => ThreadPeer::NotOneToOne,
+    };
+    Ok(ThreadRoute { kind: meta.kind, peer })
+}
+
+impl InboxReader {
+    /// Reuse the worker's integrity watch, never a previous eligibility decision.
+    pub fn thread_route(&mut self, path: &std::path::Path, account: &str, id: &str) -> Result<ThreadRoute, StorageError> {
+        self.read_checked(path, account, |tx| route_in_transaction(tx, account, id))
+    }
 }
 
 /// The counterpart of a one-to-one thread, for handing a call to another app.
@@ -183,8 +221,8 @@ impl InboxStore {
     /// which is not the thread key the web sync uses for the same chat.
     ///
     /// A key with no match, or with several, is left alone, and so is every
-    /// message whose thread has a row. At most [`MAX_ADOPTED_KEYS`] keys are
-    /// examined per call; the rest wait for the next. Returns the number of
+    /// message whose thread has a row. At most [`MAX_ADOPTED_KEYS`] eligible
+    /// keys move per call. Unresolvable keys cannot starve the rest. Returns the number of
     /// messages moved. Nothing is derived from messages beyond their thread
     /// (previews, activity and search read them on demand), and moving keeps
     /// row IDs, so a pinned history cursor of another thread stays valid; a
@@ -194,32 +232,27 @@ impl InboxStore {
         let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         read_progress(&tx, account)?;
         if super::threads_schema(&tx)?.is_none() || !available(&tx)? { return Ok(0); }
-        let orphans: Vec<String> = {
+        // Look up candidate peer keys in the thread/time index instead of walking
+        // the entire message history whenever an encrypted event arrives. Apply
+        // the limit only after all matches for a key have been considered.
+        let matches: Vec<(String, String)> = {
             let mut statement = tx.prepare(
-                "SELECT DISTINCT m.thread_id FROM inbox_messages m
-                 WHERE NOT EXISTS(SELECT 1 FROM inbox_threads t WHERE t.thread_id=m.thread_id) LIMIT ?1")?;
-            let rows = statement.query_map([MAX_ADOPTED_KEYS as i64], |r| r.get(0))?;
+                "SELECT other.contact_id, min(t.thread_id) FROM inbox_threads t
+                 JOIN inbox_participants other ON other.thread_id=t.thread_id AND other.contact_id<>?1
+                 WHERE t.encrypted=1 AND t.kind=15
+                   AND NOT EXISTS(SELECT 1 FROM inbox_threads known WHERE known.thread_id=other.contact_id)
+                   AND EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=other.contact_id)
+                   AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=t.thread_id AND me.contact_id=?1)
+                   AND (SELECT count(*) FROM inbox_participants q WHERE q.thread_id=t.thread_id)=2
+                 GROUP BY other.contact_id HAVING count(*)=1 LIMIT ?2")?;
+            let rows = statement.query_map(params![account, MAX_ADOPTED_KEYS as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<Result<_, _>>()?
         };
-        if orphans.is_empty() { return Ok(0); }
-        // Encrypted two-party threads that include the account, keyed by the other party.
-        let mut candidates: HashMap<String, Vec<String>> = HashMap::new();
-        {
-            let mut statement = tx.prepare(
-                "SELECT other.contact_id, t.thread_id FROM inbox_threads t
-                 JOIN inbox_participants other ON other.thread_id=t.thread_id AND other.contact_id<>?1
-                 WHERE t.encrypted=1
-                   AND (SELECT count(*) FROM inbox_participants q WHERE q.thread_id=t.thread_id)=2
-                   AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=t.thread_id AND me.contact_id=?1)")?;
-            let mut rows = statement.query([account])?;
-            while let Some(row) = rows.next()? {
-                candidates.entry(row.get(0)?).or_default().push(row.get(1)?);
-            }
-        }
         let mut moved = 0;
-        for key in &orphans {
-            if let Some([thread]) = candidates.get(key).map(Vec::as_slice) {
-                moved += tx.execute("UPDATE inbox_messages SET thread_id=?1 WHERE thread_id=?2", [thread, key])?;
+        if !matches.is_empty() {
+            let mut adopt = tx.prepare("UPDATE inbox_messages SET thread_id=?1 WHERE thread_id=?2")?;
+            for (key, thread) in matches {
+                moved += adopt.execute([thread, key])?;
             }
         }
         tx.commit()?;
@@ -229,26 +262,13 @@ impl InboxStore {
     /// Who the other person is in an encrypted one-to-one thread. Reads only the thread row and
     /// its participants, which never hold message content.
     pub fn encrypted_peer(&self, account: &str, thread_id: &str) -> Result<ThreadPeer, StorageError> {
+        Ok(self.thread_route(account, thread_id)?.peer)
+    }
+
+    pub fn thread_route(&self, account: &str, thread_id: &str) -> Result<ThreadRoute, StorageError> {
         if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
-        valid_id(thread_id)?;
         let tx = self.connection.unchecked_transaction()?;
-        read_progress(&tx, account)?;
-        if super::threads_schema(&tx)?.is_none() || !available(&tx)? { return Ok(ThreadPeer::Unknown); }
-        let encrypted: Option<i64> = tx.query_row("SELECT encrypted FROM inbox_threads WHERE thread_id=?1", [thread_id], |r| r.get(0)).optional()?;
-        let found = match encrypted {
-            None => ThreadPeer::Unknown,
-            Some(0) => ThreadPeer::NotEncrypted,
-            Some(_) => {
-                let mut statement = tx.prepare("SELECT contact_id FROM inbox_participants WHERE thread_id=?1 LIMIT 3")?;
-                let members: Vec<String> = statement.query_map([thread_id], |r| r.get(0))?.collect::<Result<_, _>>()?;
-                match members.as_slice() {
-                    [] => ThreadPeer::Unknown,
-                    [a, b] if a == account && b != account => ThreadPeer::Peer(b.clone()),
-                    [a, b] if b == account && a != account => ThreadPeer::Peer(a.clone()),
-                    _ => ThreadPeer::NotOneToOne,
-                }
-            }
-        };
+        let found = route_in_transaction(&tx, account, thread_id)?;
         tx.commit()?;
         Ok(found)
     }
@@ -263,6 +283,8 @@ impl InboxStore {
         read_progress(&tx, account)?;
         if super::threads_schema(&tx)?.is_none() || !available(&tx)? { return Ok(None); }
         let Some(meta) = super::read_thread(&tx, thread_id)? else { return Ok(None) };
+        // A group can temporarily have just two known participants during sync.
+        if !matches!((meta.encrypted, meta.kind), (true,15) | (false,1)) { return Ok(None); }
         let mut statement = tx.prepare("SELECT contact_id FROM inbox_participants WHERE thread_id=?1 LIMIT 3")?;
         let members: Vec<String> = statement.query_map([thread_id], |r| r.get(0))?.collect::<Result<_, _>>()?;
         drop(statement);
@@ -282,12 +304,14 @@ impl InboxStore {
     pub fn thread_with_peer(&self, account: &str, contact_id: &str) -> Result<Option<String>, StorageError> {
         if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
         valid_id(contact_id)?;
+        if contact_id == account { return Ok(None); }
         let tx = self.connection.unchecked_transaction()?;
         read_progress(&tx, account)?;
         if super::threads_schema(&tx)?.is_none() || !available(&tx)? { return Ok(None); }
         let mut statement = tx.prepare(
             "SELECT t.thread_id FROM inbox_threads t
-             WHERE EXISTS(SELECT 1 FROM inbox_participants p WHERE p.thread_id=t.thread_id AND p.contact_id=?1)
+             WHERE ((t.encrypted=1 AND t.kind=15) OR (t.encrypted=0 AND t.kind=1))
+               AND EXISTS(SELECT 1 FROM inbox_participants p WHERE p.thread_id=t.thread_id AND p.contact_id=?1)
                AND EXISTS(SELECT 1 FROM inbox_participants p WHERE p.thread_id=t.thread_id AND p.contact_id=?2)
                AND (SELECT COUNT(*) FROM inbox_participants p WHERE p.thread_id=t.thread_id)=2
              ORDER BY t.encrypted DESC, t.last_activity_ms DESC, t.thread_id LIMIT 1")?;

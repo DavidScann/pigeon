@@ -7,6 +7,9 @@ import java.io.File;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -28,7 +31,25 @@ final class NativeChatDrafts implements ChatDrafts {
 
     interface Files {
         String[] update(int route, String thread, String text, String reply);
+        default String[] previews(int[] routes, String[] threads) { return null; }
     }
+
+    // Only pending visible row callbacks and a small page of excerpts. Invalidate
+    // all screens at the start of a write, before an older read can be delivered.
+    private static long revision;
+    private long cacheVersion, listGeneration;
+    private boolean scheduled, retired;
+    private final Map<String, String> cache = new LinkedHashMap<String, String>(32, 0.75f, true) {
+        private static final long serialVersionUID = 1L;
+        @Override protected boolean removeEldestEntry(Map.Entry<String, String> oldest) { return size() > 100; }
+    };
+    private static final class Row {
+        final String thread;
+        final int route;
+        final Consumer<String> done;
+        Row(String thread, int route, Consumer<String> done) { this.thread = thread; this.route = route; this.done = done; }
+    }
+    private final Map<String, Row> waiting = new LinkedHashMap<>();
 
     NativeChatDrafts(Context context, String account) {
         this(account, WORKER, new Handler(Looper.getMainLooper())::post, storage(context.getApplicationContext(), account));
@@ -42,18 +63,96 @@ final class NativeChatDrafts implements ChatDrafts {
     }
 
     private static Files storage(Context app, String account) {
-        return (route, thread, text, reply) -> {
-            // Use only an existing key. Reconnecting or signing out must never cause a draft
-            // save to provision another device key. Do not retain it in a field or callback.
-            try (NativeSessionStore.Candidate candidate = NativeSessionStore.forE2eeDeviceKey(app).readCandidate(account)) {
-                if (candidate == null) return null;
-                byte[] key = candidate.takeBytes();
-                try {
-                    return NativeWebSession.draftNative(app.getNoBackupFilesDir().getAbsolutePath(), account, key,
-                            route, thread, text, reply);
-                } finally { Arrays.fill(key, (byte)0); }
-            } catch (NativeSessionStore.StoreException failure) { return null; }
+        return new Files() {
+            private String[] withKey(java.util.function.BiFunction<String,byte[],String[]> work) {
+                // Only an existing key. No key provisioning or long-lived Java key cache.
+                try (NativeSessionStore.Candidate candidate = NativeSessionStore.forE2eeDeviceKey(app).readCandidate(account)) {
+                    if (candidate == null) return null;
+                    byte[] key = candidate.takeBytes();
+                    try { return work.apply(app.getNoBackupFilesDir().getAbsolutePath(), key); }
+                    finally { Arrays.fill(key, (byte)0); }
+                } catch (NativeSessionStore.StoreException failure) { return null; }
+            }
+
+            public String[] update(int route, String thread, String text, String reply) {
+                return withKey((dir,key) -> NativeWebSession.draftNative(dir, account, key, route, thread, text, reply));
+            }
+
+            public String[] previews(int[] routes, String[] threads) {
+                return withKey((dir,key) -> {
+                    String[] results = new String[threads.length];
+                    for (int i = 0; i < threads.length; i++) {
+                        results[i] = NativeWebSession.draftPreviewNative(dir, account, key, routes[i], threads[i]);
+                    }
+                    return results;
+                });
+            }
         };
+    }
+
+    @Override public void preview(boolean encrypted, String thread, Consumer<String> done) {
+        if (retired || opened != epoch || MessengerSyncState.signingOut) return;
+        if (cacheVersion != revision) { cache.clear(); cacheVersion = revision; }
+        int route = encrypted ? NativeWebSession.SEND_E2EE_ONE_TO_ONE : NativeWebSession.SEND_PLAIN;
+        String key = route + ":" + thread;
+        if (cache.containsKey(key)) { done.accept(cache.get(key)); return; }
+        waiting.put(key, new Row(thread, route, done));
+        if (waiting.size() > 32) waiting.remove(waiting.keySet().iterator().next());
+        if (!scheduled) {
+            scheduled = true;
+            main.execute(this::loadBatch);
+        }
+    }
+
+    // One keystore read for consecutive row bindings, and at most one batch in flight.
+    private void loadBatch() {
+        if (retired || opened != epoch || MessengerSyncState.signingOut || waiting.isEmpty()) {
+            scheduled = false;
+            waiting.clear();
+            return;
+        }
+        long version = revision;
+        long generation = listGeneration;
+        List<Row> rows = new ArrayList<>(waiting.values());
+        waiting.clear();
+        worker.execute(() -> {
+            String[] threads = new String[rows.size()];
+            int[] routes = new int[rows.size()];
+            for (int i=0; i<rows.size(); ++i) {
+                threads[i] = rows.get(i).thread;
+                routes[i] = rows.get(i).route;
+            }
+            String[] results = null;
+            synchronized (FILES) {
+                if (opened == epoch && !MessengerSyncState.signingOut) {
+                    try { results = files.previews(routes, threads); }
+                    catch (RuntimeException | LinkageError ignored) { }
+                }
+            }
+            final String[] values = results;
+            main.execute(() -> {
+                if (!retired && generation == listGeneration && version == revision && opened == epoch && !MessengerSyncState.signingOut
+                        && values != null && values.length == rows.size()) {
+                    for (int i=0; i<rows.size(); ++i) {
+                        cache.put(routes[i]+":"+threads[i], values[i]);
+                        rows.get(i).done.accept(values[i]);
+                    }
+                }
+                if (waiting.isEmpty()) scheduled = false;
+                else loadBatch();
+            });
+        });
+    }
+
+    @Override public void invalidatePreviews() {
+        ++listGeneration;
+        waiting.clear();
+        cache.clear();
+    }
+
+    void dispose() {
+        retired = true;
+        invalidatePreviews();
     }
 
     /** Called on the UI thread before sign-out starts. A stopped worker cannot recreate a draft. */
@@ -89,6 +188,7 @@ final class NativeChatDrafts implements ChatDrafts {
             }
 
             public void write(Draft draft, Consumer<Boolean> done) {
+                if (current()) ++revision;
                 submit(draft.text, NativeInboxCompose.Reply.id(draft.quote), result -> done.accept(result != null));
             }
 

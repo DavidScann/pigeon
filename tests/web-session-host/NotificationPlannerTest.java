@@ -101,6 +101,14 @@ public final class NotificationPlannerTest {
         for (String bad : new String[] { null, "", "x", ":id", "-1:id", "abc:id", "12" })
             check(Cursor.parse(bad) == null, "rejects [" + bad + "]");
         check(new Cursor(1, "b").compareTo(new Cursor(2, "a")) < 0 && new Cursor(2, "a").compareTo(new Cursor(2, "b")) < 0, "order");
+        check(new Cursor(10, "🍎").compareTo(new Cursor(10, "\ue000")) > 0, "same tie break as SQLite UTF-8");
+        check(new Cursor(10, "🍎").compareTo(new Cursor(10, "🍎x")) < 0, "prefix order");
+        String longPreview = new String(new char[399]).replace('\0','a') + "🍎";
+        check(NotificationPlanner.preview(longPreview).equals(longPreview), "preview keeps complete supplementary characters");
+        check(NotificationPlanner.preview(longPreview + "x").equals(longPreview + "…"), "preview never cuts a surrogate pair");
+        check(NotificationPlanner.preview("  ").equals("New message"), "blank fallback");
+        for (String id : new String[]{"\u0000", "bad\n", "\ud800", "\udc00", new String(new char[129]).replace("\0","🍎")})
+            check(Cursor.parse("10:"+id)==null,"a malformed persisted ID cannot stall notification reads");
 
         System.out.println("NotificationPlannerTest: " + checks + " checks passed");
     }

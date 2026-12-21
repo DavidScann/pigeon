@@ -37,6 +37,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private final Palette palette;
     private final ExecutorService files = Executors.newSingleThreadExecutor();
     private final ChatMedia media;
+    private final NativeChatDrafts drafts;
     private volatile boolean disposed;
     private AlertDialog dialog;
     private AlertDialog playback;
@@ -79,6 +80,7 @@ final class WebChatTools implements NativeInboxView.Features {
             public void write(String value) { if (stickerPrefs != null) stickerPrefs.edit().putString("recent", value).apply(); }
         });
         media = new ChatMedia(activity, account, this::handle);
+        drafts = new NativeChatDrafts(activity, account);
     }
 
     long handle() {
@@ -108,6 +110,7 @@ final class WebChatTools implements NativeInboxView.Features {
         closeTray();
         discardVoiceNote();
         media.dispose();
+        drafts.dispose();
         // Let queued cleanup blocks run. They discard private files even on a closed screen.
         files.shutdown();
         if (exporting != null) Arrays.fill(exporting, (byte)0);
@@ -121,7 +124,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public Palette palette() { return palette; }
 
-    @Override public ChatDrafts drafts() { return new NativeChatDrafts(activity, account); }
+    @Override public ChatDrafts drafts() { return drafts; }
 
     /**
      * The color for this chat's outgoing bubbles. Implementation choice, in this order: the color picked on

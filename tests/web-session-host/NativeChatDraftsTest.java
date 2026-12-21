@@ -44,6 +44,37 @@ public final class NativeChatDraftsTest {
         next.write(Draft.EMPTY, ok -> check(!ok,"stale write refused"));
         next.close();
         check(worker.isEmpty() && duplicate.current(),"old close cannot release new screen");
+        NativeChatDrafts previewer = new NativeChatDrafts("7", worker::add, main::add, new NativeChatDrafts.Files() {
+            public String[] update(int route,String id,String text,String quote) { throw new AssertionError("preview never writes"); }
+            public String[] previews(int[] routes, String[] ids) {
+                String[] values = new String[ids.length];
+                for (int i = 0; i < ids.length; i++) values[i] = routes[i] + "/" + ids[i];
+                return values;
+            }
+        });
+        java.util.List<String> summaries = new java.util.ArrayList<>();
+        previewer.preview(true, "one", summaries::add);
+        previewer.preview(false, "two", summaries::add);
+        check(main.size()==1 && worker.isEmpty(), "adjacent row requests form one batch");
+        main.remove().run();
+        check(worker.size()==1 && main.isEmpty(), "one worker job");
+        worker.remove().run();
+        main.remove().run();
+        check(summaries.equals(java.util.Arrays.asList("2/one","1/two")), "preview results keep their route and thread");
+        previewer.preview(true, "one", summaries::add);
+        check(summaries.size()==3 && worker.isEmpty() && main.isEmpty(), "cached row does not read again");
+        previewer.invalidatePreviews();
+        for (int i=0;i<80;i++) previewer.preview(false, "row"+i, summaries::add);
+        main.remove().run();
+        worker.remove().run();
+        main.remove().run();
+        check(summaries.size()==35 && summaries.get(3).equals("1/row48"), "preview work bounded to last 32 rows");
+        previewer.preview(true, "after", summaries::add);
+        main.remove().run();
+        worker.remove().run();
+        previewer.dispose();
+        main.remove().run();
+        check(summaries.size()==35 && duplicate.current(), "disposed screen ignores results and never takes editor ownership");
         duplicate.write(new Draft("storage failure",null), ok -> check(!ok,"report failed writes"));
         worker.remove().run();
         main.remove().run();

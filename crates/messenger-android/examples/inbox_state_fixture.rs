@@ -51,6 +51,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     }])?;
     let add = |id:&str| ParticipantChange::Add {thread_id:"other".into(),contact_id:id.into()};
     store.apply_participants(ACCOUNT,&[add(ACCOUNT),add("8")])?;
+    let private = |id:&str| ParticipantChange::Add {thread_id:THREAD.into(),contact_id:id.into()};
+    store.apply_participants(ACCOUNT,&[private(ACCOUNT),private("8")])?;
     store.note_seen(ACCOUNT,Receipt::Plain {thread:"other",contact:"8",through_ms:4000})?;
     Ok(())
 }

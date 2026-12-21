@@ -44,6 +44,9 @@ final class NativeSendFlow {
 
         /** Identifies the current connection while a draft erase is pending. */
         default long connection() { return allowed() ? 1 : 0; }
+        default long routeRevision(String thread) { return 0; }
+        default Tracking tracking() { return new Tracking(); }
+        default boolean online(Kind kind) { return allowed(); }
 
         /** Asks whether the thread can be sent into: a plain thread, or an encrypted chat with exactly one other person. {@code done} runs on the main thread. */
         void checkThread(String threadId, Consumer<Kind> done);
@@ -87,18 +90,31 @@ final class NativeSendFlow {
         }
     }
 
+    /** One account's outstanding request. Retained in memory only, with no Activity,
+     * callbacks, media, or quoted content. There is deliberately no dispatch method.
+     * A terminal result drops the text unless delivery was conclusively ruled out. */
+    static final class Tracking {
+        long sentOn;
+        private long request, route;
+        private String thread, line = "", pendingText, reply;
+        private Kind kind;
+        private boolean unknown;
+    }
+
     private final Sender sender;
     private final Runnable changed;
-    private String threadId, line = "", lineThread, restore, requestThread, pendingText;
-    private Kind kind = Kind.READ_ONLY, requestKind;
-    private boolean unknown;
-    private long request, generation;
+    private final Tracking tracked;
+    private String threadId, restore, restoreReply;
+    private Kind kind = Kind.READ_ONLY;
+    private long generation;
+    private long checkedConnection, checkedRoutes;
+    private boolean checking;
     private boolean typing;
     private long lastInput, lastComposing;
 
     /** User changes only. A paused signal is sent on empty input, send, exit or inactivity. */
     void inputChanged(boolean hasText, long nowMs) {
-        if (!hasText || !visible() || sender == null || !sender.allowed()) { pauseTyping(); return; }
+        if (!hasText || !online()) { pauseTyping(); return; }
         lastInput = nowMs;
         if (!typing || nowMs - lastComposing >= 5000) {
             typing = true;
@@ -112,12 +128,13 @@ final class NativeSendFlow {
     }
 
     void pauseTyping() {
-        if (typing && visible() && sender != null && sender.allowed()) sender.typing(threadId, kind, false);
+        if (typing && online()) sender.typing(threadId, kind, false);
         typing = false;
     }
 
     NativeSendFlow(Sender sender, Runnable changed) {
         this.sender = sender;
+        tracked = sender == null ? new Tracking() : sender.tracking();
         this.changed = changed == null ? () -> { } : changed;
     }
 
@@ -130,18 +147,30 @@ final class NativeSendFlow {
     long generation() { return generation; }
 
     /** Whether Send can be pressed. It cannot while any request waits for its result. */
-    boolean canSend() { return visible() && request == 0; }
+    boolean online() {
+        return visible() && !checking && sender != null && sender.allowed() && checkedConnection != 0
+                && checkedConnection == sender.connection() && checkedRoutes >= 0
+                && checkedRoutes == sender.routeRevision(threadId) && sender.online(kind);
+    }
+
+    boolean canSend() { return !sending() && online(); }
 
     long connection() { return canSend() && sender != null ? sender.connection() : 0; }
 
+    /** Polling only triggers a new database read for a new session or changed directory. */
+    boolean needsCheck(String thread) {
+        return sender != null && sender.allowed() && sender.connection() != 0
+                && (checkedConnection != sender.connection() || checkedRoutes < 0 || checkedRoutes != sender.routeRevision(thread));
+    }
+
     /** Whether a request is waiting for the session to say how it ended. */
-    boolean sending() { return request != 0; }
+    boolean sending() { return tracked.request != 0; }
 
     /** The line under the text box for the open conversation: empty, or the state of its newest send. */
-    String line() { return threadId != null && threadId.equals(lineThread) ? line : ""; }
+    String line() { return threadId != null && threadId.equals(tracked.thread) ? tracked.line : ""; }
 
     /** True while the last outcome shown is "not confirmed", which is never resolved by sending again. */
-    boolean unknown() { return unknown && threadId != null && threadId.equals(lineThread); }
+    boolean unknown() { return tracked.unknown && threadId != null && threadId.equals(tracked.thread); }
 
     /** Text to put back in the box after a request that provably never left, once. Null otherwise. */
     String takeRestore() {
@@ -150,18 +179,42 @@ final class NativeSendFlow {
         return text;
     }
 
+    String takeRestoredReply() {
+        String id = restoreReply;
+        restoreReply = null;
+        return id;
+    }
+
     /** A conversation was opened. The bar appears only for an allowed conversation the session can send into. */
     void open(String thread) {
         pauseTyping();
         generation++;
         threadId = thread == null || thread.isEmpty() ? null : thread;
         kind = Kind.READ_ONLY;
-        restore = null;
+        restore = restoreReply = null;
+        checking = false;
+        checkedConnection = 0;
         if (threadId == null || sender == null || !sender.allowed()) { threadId = null; fire(); return; }
+        checkRoute(threadId);
+    }
+
+    void recheck(String thread) {
+        pauseTyping();
+        generation++;
+        threadId = thread;
+        restore = restoreReply = null;
+        checkRoute(thread);
+    }
+
+    private void checkRoute(String opened) {
         final long mine = generation;
-        final String opened = threadId;
+        checkedConnection = sender.connection();
+        checkedRoutes = sender.routeRevision(opened);
+        checking = true;
         sender.checkThread(opened, answer -> {
             if (mine != generation || !opened.equals(threadId)) return;
+            checking = false;
+            if (needsCheck(opened) || !sender.allowed()) { checkedConnection = 0; fire(); return; }
             kind = answer != null && sender.allowed() ? answer : Kind.READ_ONLY;
             if (kind == Kind.READ_ONLY) threadId = null;
             fire();
@@ -173,9 +226,10 @@ final class NativeSendFlow {
     void close() {
         pauseTyping();
         generation++;
+        checking = false;
         threadId = null;
         kind = Kind.READ_ONLY;
-        restore = null;
+        restore = restoreReply = null;
         fire();
     }
 
@@ -191,7 +245,7 @@ final class NativeSendFlow {
 
     boolean submitReply(String target, String messageId, String text) {
         if (!canReact(target) || messageId == null || messageId.isEmpty() || text == null || text.trim().isEmpty()) return false;
-        return accepted(sender.reply(target, kind, messageId, text), text);
+        return accepted(sender.reply(target, kind, messageId, text), text, messageId);
     }
 
     boolean submitSticker(String target, String source, String id, long expected) {
@@ -248,53 +302,61 @@ final class NativeSendFlow {
     }
 
     private boolean accepted(long id, String text) {
-        lineThread = threadId;
-        unknown = false;
+        return accepted(id, text, null);
+    }
+
+    private boolean accepted(long id, String text, String reply) {
+        tracked.thread = threadId;
+        tracked.unknown = false;
         if (id == 0) {
             restore = text;
-            line = "Not sent. The connection is not ready, or the message was refused.";
+            restoreReply = reply;
+            tracked.line = "Not sent. The connection is not ready, or the message was refused.";
             fire();
             return false;
         }
         pauseTyping();
-        request = id;
-        requestThread = threadId;
-        requestKind = kind;
-        pendingText = text;
-        restore = null;
-        line = NativeE2eeText.sendState("queued", null, 0);
+        tracked.request = id;
+        tracked.kind = kind;
+        tracked.route = checkedRoutes;
+        tracked.pendingText = text;
+        tracked.reply = reply;
+        restore = restoreReply = null;
+        tracked.line = NativeE2eeText.sendState("queued", null, 0);
         fire();
         return true;
     }
 
     /** Looks for news about the request in flight. Call it whenever the session's status may have changed. */
     void refresh() {
-        if (request == 0 || sender == null) return;
-        Outcome outcome = sender.outcome(request);
+        if (!sending() || sender == null) return;
+        Outcome outcome = sender.outcome(tracked.request);
         if (outcome == null || !sender.live() && !NativeE2eeText.sendIsFinal(outcome.state)) {
-            // The session is gone without a word about this request: whether it arrived is not known.
             if (!sender.live()) finish("unconfirmed", "session_ended", 0);
             return;
         }
         if (NativeE2eeText.sendIsFinal(outcome.state)) {
-            if (NativeE2eeText.sendNotSent(outcome.state) && kind == requestKind && threadId != null && threadId.equals(requestThread)) {
-                // Nothing left this phone, so the text may be sent again by hand.
-                restore = pendingText;
+            if (NativeE2eeText.sendNotSent(outcome.state) && threadId != null && threadId.equals(tracked.thread)) {
+                // Recreation may race the terminal result. Wait for the new route
+                // check before returning any definitely unsent text.
+                if (checking && sender.live()) return;
+                if (kind == tracked.kind && tracked.route == sender.routeRevision(threadId)) {
+                    restore = tracked.pendingText;
+                    restoreReply = tracked.reply;
+                }
             }
             finish(outcome.state, outcome.reason, outcome.code);
         } else {
             String next = NativeE2eeText.sendState(outcome.state, outcome.reason, outcome.code);
-            if (!next.equals(line)) { line = next; fire(); }
+            if (!next.equals(tracked.line)) { tracked.line = next; fire(); }
         }
     }
 
     private void finish(String state, String reason, long code) {
-        line = NativeE2eeText.sendState(state, reason, code);
-        lineThread = requestThread;
-        unknown = "unconfirmed".equals(state);
-        request = 0;
-        requestThread = null;
-        pendingText = null;
+        tracked.line = NativeE2eeText.sendState(state, reason, code);
+        tracked.unknown = "unconfirmed".equals(state);
+        tracked.request = 0;
+        tracked.pendingText = tracked.reply = null;
         fire();
     }
 

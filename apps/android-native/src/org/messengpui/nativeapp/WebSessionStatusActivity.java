@@ -64,6 +64,19 @@ public final class WebSessionStatusActivity extends Activity {
     private WebChatTools chatTools;
     private NativeInboxController inboxController;
     private String inboxPath, lastSignature = "", pendingThread, announcedThread;
+    private NativeInboxController.SavedState retainedInbox;
+    private NativeSendFlow.Tracking sends = new NativeSendFlow.Tracking();
+
+    private static final class Retained {
+        final String account;
+        final NativeInboxController.SavedState inbox;
+        final NativeSendFlow.Tracking sends;
+        Retained(String account, NativeInboxController.SavedState inbox, NativeSendFlow.Tracking sends) {
+            this.account = account;
+            this.inbox = inbox;
+            this.sends = sends;
+        }
+    }
 
     private final Runnable poll = new Runnable() {
         @Override public void run() {
@@ -76,6 +89,13 @@ public final class WebSessionStatusActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Object retained = getLastNonConfigurationInstance();
+        if (retained instanceof Retained && !MessengerSyncState.signingOut) {
+            Retained previous = (Retained) retained;
+            accountId = previous.account;
+            retainedInbox = previous.inbox;
+            sends = previous.sends;
+        }
         palette = Palette.forUiMode(getResources().getConfiguration().uiMode);
         float density = getResources().getDisplayMetrics().density;
         int pad = Math.round(20 * density);
@@ -169,6 +189,13 @@ public final class WebSessionStatusActivity extends Activity {
         state.putBoolean(EXTRA_CHATS, !signedOut && (openChatsWhenLive || inboxView != null));
     }
 
+    /** Keep the pane, scroll anchor and request tracking only through in-process recreation. */
+    @Override public Object onRetainNonConfigurationInstance() {
+        if (signedOut || MessengerSyncState.signingOut) return null;
+        return accountId == null ? null : new Retained(accountId,
+                inboxView == null ? retainedInbox : inboxView.saveState(), sends);
+    }
+
     /** A tap on a message notification while this screen is already open. */
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -176,6 +203,11 @@ public final class WebSessionStatusActivity extends Activity {
         openChatsWhenLive = intent.getBooleanExtra(EXTRA_CHATS, false);
         String thread = intent.getStringExtra(EXTRA_THREAD);
         if (thread != null) { pendingThread = thread; apply(MessengerSyncState.get()); }
+        else if (openChatsWhenLive) {
+            pendingThread = null;
+            if (inboxView == null) apply(MessengerSyncState.get());
+            else openChatsWhenLive = false;
+        }
     }
 
     private TextView action(String label, Runnable click) {
@@ -235,6 +267,20 @@ public final class WebSessionStatusActivity extends Activity {
 
     /** Shows what the service reports. The service does the loading, so this only reads. */
     private void apply(MessengerSyncState.Snapshot snapshot) {
+        if (accountId != null && (snapshot.phase == MessengerSyncState.Phase.NO_SESSION
+                || snapshot.phase == MessengerSyncState.Phase.BROKEN
+                || snapshot.account != null && !accountId.equals(snapshot.account))) {
+            detachInbox();
+            pendingThread = null;
+            retainedInbox = null;
+            sends = new NativeSendFlow.Tracking();
+            accountId = null;
+            allowSendBound = false;
+            showSwitch(false);
+            detail.setText("");
+        }
+        if (inboxView != null && (snapshot.phase != MessengerSyncState.Phase.RUNNING || snapshot.status == null))
+            inboxView.refreshSend();
         switch (snapshot.phase) {
             case STARTING:
                 openInbox.setVisibility(View.GONE);
@@ -325,6 +371,8 @@ public final class WebSessionStatusActivity extends Activity {
         // Take the session over from the poll loop and keep the service from reconnecting under it.
         main.removeCallbacks(poll);
         signedOut = true;
+        retainedInbox = null;
+        sends = new NativeSendFlow.Tracking();
         MessengerSyncState.signingOut = true;
         NativeChatDrafts.signingOut();
         final long session = MessengerSyncState.get().handle;
@@ -403,16 +451,19 @@ public final class WebSessionStatusActivity extends Activity {
         root.setFitsSystemWindows(true);
         NativeSendFlow.Sender sender = new NativeSessionSender(
                 NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId,
-                new File(inboxPath), worker, task -> main.post(task));
+                new File(inboxPath), worker, task -> main.post(task), sends);
         NativeInboxController controller = NativeInboxController.forReader(
                 inboxPath, accountId, new NativeWebInbox.Reader(sender), null);
         // The initial page already includes these writes. Only later changes require a refresh.
         lastSignature = snapshot.inboxSignature;
-        controller.start();
+        boolean resumed = pendingThread == null && retainedInbox != null && controller.restoreState(retainedInbox);
+        retainedInbox = null;
+        if (!resumed) controller.start();
         setContentView(root);
         inboxController = controller;
         chatTools = new WebChatTools(this, accountId);
         inboxView = new NativeInboxView(this, root, controller, density, this::closeInbox, chatTools);
+        if (resumed) NativeInbox.Changes.publish(inboxPath, accountId);
     }
 
     /** Opens the conversation a notification asked for, once the session is up, and clears its notification. */
@@ -439,16 +490,19 @@ public final class WebSessionStatusActivity extends Activity {
 
     private void closeInbox() {
         if (inboxView == null) return;
+        detachInbox();
+        if (!isDestroyed() && !signedOut) apply(MessengerSyncState.get());
+    }
+
+    private void detachInbox() {
+        if (inboxView == null) return;
         inboxView.dispose();
         chatTools = null;
         inboxView = null;
         inboxController = null;
         MessengerSyncState.openThread = null;
         announcedThread = null;
-        if (!isDestroyed()) {
-            setContentView(statusRoot);
-            if (!signedOut) apply(MessengerSyncState.get());
-        }
+        if (!isDestroyed()) setContentView(statusRoot);
     }
 
     @Override public void onBackPressed() {

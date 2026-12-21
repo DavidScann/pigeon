@@ -276,7 +276,7 @@ final class NativeInbox {
          * The line shown for an attachment of this kind, or null for text. It lives here, not on the outer
          * class, so showing a message never loads the native library.
          */
-        private static String placeholder(int kind) {
+        static String placeholder(int kind) {
             switch (kind) {
                 case KIND_IMAGE: return "📷 Photo";
                 case KIND_VIDEO: return "🎥 Video";

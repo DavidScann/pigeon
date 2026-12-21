@@ -343,7 +343,7 @@ fn sender_names_resolve_known_contacts_only() {
 
 /// An encrypted chat thread as the web sync stores it, with its participants.
 fn chat(store: &mut InboxStore, id: &str, encrypted: bool, members: &[&str]) {
-    store.upsert_threads(ME, &[thread(id, None, 15, encrypted, 5)]).unwrap();
+    store.upsert_threads(ME, &[thread(id, None, if encrypted { 15 } else { 1 }, encrypted, 5)]).unwrap();
     let changes: Vec<_> = members.iter().map(|member| add(id, member)).collect();
     store.apply_participants(ME, &changes).unwrap();
 }
@@ -438,6 +438,21 @@ fn adoption_waits_for_the_participants_and_then_follows_a_late_thread() {
 }
 
 #[test]
+fn unresolvable_history_cannot_starve_a_late_valid_match() {
+    let db = Database::new();
+    let mut store = db.open();
+    Connection::open(db.path()).unwrap().execute(
+        "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<?1)
+         INSERT INTO inbox_messages SELECT 'm'||i,'a'||i,'other','fixture',i FROM n",
+        [MAX_ADOPTED_KEYS as i64]).unwrap();
+    chat(&mut store, "destination", true, &[ME, "z"]);
+    say(&db, "last", "z", 100);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 1);
+    assert_eq!(owner_of(&db, "last"), "destination");
+    assert_eq!(owner_of(&db, "m0"), "a0");
+}
+
+#[test]
 fn adoption_is_bounded_and_checks_the_owner() {
     let db = Database::new();
     let mut store = db.open();
@@ -496,6 +511,28 @@ fn the_peer_of_an_encrypted_one_to_one_thread_is_found_and_nothing_else_is_one()
     // Another account's view, or a bad id, is an error and reveals nothing.
     assert!(store.encrypted_peer("account-b", "t-enc").is_err());
     assert!(store.encrypted_peer(ME, "").is_err());
+}
+
+#[test]
+fn a_partial_group_cannot_receive_private_history_or_be_a_call_target() {
+    use messenger_core::sqlite::inbox::ThreadPeer;
+    let db = Database::new();
+    let mut store = db.open();
+    for (id, kind, encrypted) in [("group",16,true), ("plain",2,false), ("unknown",0,true),
+            ("cutover",1,true), ("other",15,false)] {
+        store.upsert_threads(ME,&[thread(id,None,kind,encrypted,1)]).unwrap();
+        store.apply_participants(ME,&[add(id,ME),add(id,"peer")]).unwrap();
+        assert_eq!(store.call_target(ME,id).unwrap(),None);
+        assert!(!matches!(store.encrypted_peer(ME,id).unwrap(),ThreadPeer::Peer(_)));
+    }
+    say(&db,"one","peer",10);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(),0);
+    assert_eq!(store.thread_with_peer(ME,"peer").unwrap(),None);
+    chat(&mut store,"private",true,&[ME,"peer"]);
+    assert_eq!(store.thread_with_peer(ME,"peer").unwrap().as_deref(),Some("private"));
+    assert_eq!(store.thread_with_peer(ME,ME).unwrap(),None);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(),1);
+    assert_eq!(owner_of(&db,"one"),"private");
 }
 
 #[test]

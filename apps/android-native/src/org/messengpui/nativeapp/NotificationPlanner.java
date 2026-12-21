@@ -16,6 +16,14 @@ import java.util.Set;
  * A restart can announce recent messages missed while the service was down.
  */
 final class NotificationPlanner {
+    static String preview(String body) {
+        if (body == null || body.trim().isEmpty()) return "New message";
+        if (body.length() <= 400) return body;
+        int end = 0;
+        for (int i = 0; i < 400 && end < body.length(); i++) end += Character.charCount(body.codePointAt(end));
+        return end == body.length() ? body : body.substring(0, end) + "…";
+    }
+
     /** A position in message order: timestamp, then the opaque ID. */
     static final class Cursor implements Comparable<Cursor> {
         final long timestampMs;
@@ -28,7 +36,15 @@ final class NotificationPlanner {
 
         @Override public int compareTo(Cursor other) {
             if (timestampMs != other.timestampMs) return timestampMs < other.timestampMs ? -1 : 1;
-            return id.compareTo(other.id);
+            // SQLite BINARY sorts our UTF-8 IDs by scalar, while String.compareTo
+            // would put supplementary characters before some BMP characters.
+            for (int i = 0, j = 0; i < id.length() && j < other.id.length();) {
+                int a = id.codePointAt(i), b = other.id.codePointAt(j);
+                if (a != b) return Integer.compare(a, b);
+                i += Character.charCount(a);
+                j += Character.charCount(b);
+            }
+            return Integer.compare(id.length(), other.id.length());
         }
 
         @Override public boolean equals(Object other) {
@@ -47,7 +63,15 @@ final class NotificationPlanner {
             if (colon <= 0) return null;
             try {
                 long at = Long.parseLong(text.substring(0, colon));
-                return at < 0 ? null : new Cursor(at, text.substring(colon + 1));
+                String id = text.substring(colon + 1);
+                if (at < 0 || id.length() > 512 || id.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 512)
+                    return null;
+                for (int i=0; i<id.length();) {
+                    int c = id.codePointAt(i);
+                    if (Character.isISOControl(c) || c >= 0xd800 && c <= 0xdfff) return null;
+                    i += Character.charCount(c);
+                }
+                return new Cursor(at, id);
             } catch (NumberFormatException e) {
                 return null;
             }

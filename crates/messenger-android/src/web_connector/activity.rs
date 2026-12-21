@@ -64,8 +64,7 @@ pub(crate) fn encrypted_peer(store: &InboxStore, account: &str, thread: &str) ->
     let ThreadPeer::Peer(peer) = store.encrypted_peer(account, thread).ok()? else {
         return None;
     };
-    let meta = store.thread_meta(thread).ok()??;
-    (meta.encrypted && meta.kind == 15).then_some(peer)
+    Some(peer)
 }
 
 impl Shared {

@@ -1925,7 +1925,13 @@ public final class NativeInboxViewTest {
 
     /** A scripted session for the send bar: counts every request and answers only when told to. */
     private static final class ScriptedSender implements NativeSendFlow.Sender {
-        long next = 1, connection = 1;
+        long next = 1, connection = 1, revision;
+        final NativeSendFlow.Tracking tracking = new NativeSendFlow.Tracking();
+        @Override public NativeSendFlow.Tracking tracking() { return tracking; }
+        boolean online = true;
+        @Override public boolean online(Kind kind) { return online; }
+        final java.util.Map<String,Long> routeChanges = new java.util.HashMap<>();
+        @Override public long routeRevision(String thread) { return routeChanges.getOrDefault(thread, revision); }
         @Override public long connection() { return connection; }
         final java.util.List<String> sent = new java.util.ArrayList<>();
         final java.util.List<Consumer<Kind>> checks = new java.util.ArrayList<>();
@@ -2396,12 +2402,16 @@ public final class NativeInboxViewTest {
     }
 
     private static final class ChatEditor {
-        final ScriptedSender sender = new ScriptedSender();
+        final ScriptedSender sender;
         final NativeSendBar bar;
         final EditText input;
         final TextView send, status, quote;
         final LinearLayout mode;
         ChatEditor(ChatDrafts drafts) {
+            this(drafts, new ScriptedSender());
+        }
+        ChatEditor(ChatDrafts drafts, ScriptedSender sender) {
+            this.sender = sender;
             Context context = new Context();
             LinearLayout parent = new LinearLayout(context);
             bar = new NativeSendBar(context, parent, 1f, sender, () -> {}, themed(Palette.LIGHT, 0, drafts));
@@ -2418,6 +2428,44 @@ public final class NativeInboxViewTest {
             bar.open(OLDER.threadId);
             sender.checks.remove(0).accept(route);
         }
+    }
+
+    private static void signedInDraftRows() {
+        ArrayDeque<Consumer<String>> callbacks = new ArrayDeque<>();
+        ChatDrafts previews = new ChatDrafts() {
+            public Slot open(Kind route, String thread) { throw new AssertionError("preview takes no ownership"); }
+            public void preview(boolean encrypted, String thread, Consumer<String> done) { callbacks.add(done); }
+        };
+        boolean[] allowed = {true};
+        NativeInboxAdapter adapter = new NativeInboxAdapter(new Context(),1f,m -> {},p -> {},m -> {},r -> {});
+        adapter.showWebThreads(m -> false);
+        adapter.showDrafts(previews, () -> allowed[0]);
+        adapter.submit(NativeInboxController.Screen.THREADS,java.util.Arrays.asList(FIRST, SECOND),null,java.util.Collections.emptyList());
+        LinearLayout row = (LinearLayout) adapter.getView(0, null, null);
+        adapter.getView(1, row, null);
+        callbacks.remove().accept("wrong chat");
+        check(!row.getContentDescription().toString().contains("wrong chat"),"delayed draft cannot leak into a recycled row");
+        callbacks.remove().accept(" 🚲  meeting\n  plans ");
+        TextView excerpt = (TextView)((LinearLayout)((LinearLayout)row.getChildAt(1)).getChildAt(1)).getChildAt(0);
+        check("Draft · 🚲 meeting plans".contentEquals(excerpt.getText()) && excerpt.getCurrentTextColor()==Palette.LIGHT.danger
+                && row.getContentDescription().toString().contains("Draft · 🚲 meeting plans"),"draft preview and accessibility text");
+        adapter.getView(0, row, null);
+        check(!row.getContentDescription().toString().contains("meeting plans"), "rebind drops old preview immediately");
+        callbacks.remove().accept("");
+        check("Draft".contentEquals(excerpt.getText()),"quote-only draft has no excerpt");
+        adapter.getView(0,row,null);
+        allowed[0] = false;
+        callbacks.remove().accept("hide");
+        check(!row.getContentDescription().toString().contains("hide"), "off at delivery hides the preview");
+        adapter.getView(0,row,null);
+        check(callbacks.isEmpty() && !excerpt.getText().toString().startsWith("Draft"), "sending off requests no draft");
+        allowed[0] = true;
+        adapter.getView(1,row,null);
+        adapter.submit(NativeInboxController.Screen.SEARCH,java.util.Collections.singletonList(FIRST),null,java.util.Collections.emptyList());
+        callbacks.remove().accept("old list");
+        check(!row.getContentDescription().toString().contains("old list"),"retired list ignores callback");
+        adapter.getView(0,row,null);
+        check(callbacks.isEmpty(),"message search never asks for a private draft");
     }
 
     private static void signedInDraftPersistence() {
@@ -2455,6 +2503,9 @@ public final class NativeInboxViewTest {
             second.sender.connection++;
             disk.run();
             check(second.sender.sent.isEmpty() && second.input.runDelayed(),"connection change cancels send and preserves input");
+            check(!second.send.isEnabled(), "sending waits for a new route check");
+            second.bar.refresh();
+            second.sender.checks.remove(0).accept(route);
             second.send.performClick();
             second.bar.pauseTyping();
             disk.drain();
@@ -2468,6 +2519,10 @@ public final class NativeInboxViewTest {
                     "closing during erase cancels delivery and restores draft");
             second.input.setText("final body");
             check(second.input.runDelayed() && second.send.performClick(), "press during a pending save");
+            second.sender.routeChanges.put("other", 2L);
+            second.bar.refresh();
+            check(second.sender.checks.isEmpty() && !second.input.isEnabled(),
+                    "updates to another chat never cancel an ordered erase");
             disk.run();
             check(second.sender.sent.isEmpty() && disk.saved.size()==1, "save callback cannot authorize");
             disk.run();
@@ -2514,6 +2569,104 @@ public final class NativeInboxViewTest {
             fourth.bar.dispose();
             check(disk.jobs.isEmpty() && disk.saved.size()==1, "failed load does not erase");
         }
+    }
+
+    private static void signedInSendRecreation() {
+        for (Kind route : new Kind[]{Kind.PLAIN, Kind.ENCRYPTED}) {
+            for (String outcome : new String[]{"confirmed", "rejected", "unconfirmed", "not_sent", "newer", "changed"}) {
+                DraftQueue disk = new DraftQueue();
+                ChatEditor original = new ChatEditor(disk);
+                original.open(route);
+                disk.drain();
+                original.bar.startReply(OLDER);
+                original.input.setText("first body");
+                original.send.performClick();
+                check(original.sender.sent.size()==1, "only the initial button press dispatches");
+                if (outcome.equals("newer")) original.input.setText("second body");
+                original.bar.pauseTyping();
+                original.bar.dispose();
+                if (outcome.equals("changed")) original.sender.revision++;
+                ChatEditor next = new ChatEditor(disk, original.sender);
+                next.bar.open(OLDER.threadId);
+                boolean safe = outcome.equals("not_sent") || outcome.equals("newer") || outcome.equals("changed");
+                next.sender.outcomes.put(1L,new NativeSendFlow.Outcome(safe ? "not_sent" : outcome,"unknown_message",0));
+                if (safe) next.bar.refresh();
+                next.sender.checks.remove(0).accept(route);
+                disk.drain();
+                check(!next.send.performClick() && next.status.getText().toString().contains("Sending"),
+                        "recreated screen waits for outcome and retains the lock");
+                next.bar.refresh();
+                next.bar.refresh();
+                check(next.sender.sent.size()==1 && next.send.isEnabled(), "the replacement screen never repeats the request");
+                String expected = outcome.equals("not_sent") ? "first body" : outcome.equals("newer") ? "second body" : "";
+                check(expected.contentEquals(next.input.getText()) && (next.mode.getVisibility()==View.VISIBLE)==outcome.equals("not_sent"),
+                        "restore text and quote only on the same verified route with an empty input and positive refusal");
+                if (outcome.equals("unconfirmed")) {
+                    check(next.status.getText().toString().contains("Not confirmed"), "a lost confirmation stays visible");
+                    next.bar.dispose();
+                    ChatEditor third = new ChatEditor(disk, original.sender);
+                    third.open(route);
+                    disk.drain();
+                    check(third.input.getText().length()==0 && third.status.getText().toString().contains("Not confirmed"),
+                            "repeated recreation cannot turn an unknown outcome into a draft");
+                    third.bar.dispose();
+                } else next.bar.dispose();
+            }
+        }
+    }
+
+    private static void signedInReconnection() {
+        ChatEditor chat = new ChatEditor(new ChatDrafts.Memory());
+        chat.open(Kind.PLAIN);
+        chat.input.setText("unsubmitted");
+        chat.input.setSelection(2,5);
+        long initial = chat.bar.generation();
+        chat.sender.routeChanges.put("other", 300L);
+        chat.bar.refresh();
+        check(chat.bar.acceptsFile(OLDER.threadId, initial) && chat.sender.checks.isEmpty(),
+                "an unrelated update keeps the pending picker and skips a route read");
+        chat.bar.voiceState(true, "0:08");
+        chat.sender.routeChanges.put("other", 301L);
+        chat.bar.refresh();
+        check(chat.bar.generation()==initial && chat.sender.checks.isEmpty(),
+                "an unrelated update does not retire a recording");
+        chat.bar.voiceState(false, null);
+        chat.sender.online = false;
+        chat.bar.refresh();
+        check(!chat.send.performClick() && chat.input.isEnabled() && chat.bar.notice().contains("unavailable"),
+                "offline preserves the draft, disables delivery and explains why");
+        chat.sender.connection = 2;
+        chat.sender.online = true;
+        chat.bar.refresh();
+        chat.bar.refresh();
+        check(!chat.send.performClick() && chat.sender.checks.size()==1 && !chat.bar.acceptsFile(OLDER.threadId, initial),
+                "reconnect schedules one route check and invalidates old pickers");
+        chat.sender.checks.remove(0).accept(Kind.PLAIN);
+        check("unsubmitted".contentEquals(chat.input.getText()) && chat.input.getSelectionStart()==2
+                && chat.input.getSelectionEnd()==5 && chat.send.isEnabled(), "same route retains live editing state");
+        chat.sender.revision++;
+        check(!chat.bar.canReact(OLDER.threadId), "new metadata invalidates actions before next refresh");
+        chat.bar.refresh();
+        chat.sender.revision++;
+        chat.sender.checks.remove(0).accept(Kind.PLAIN);
+        check(!chat.send.performClick(), "outdated answer cannot authorize a send");
+        chat.bar.refresh();
+        chat.sender.checks.remove(0).accept(Kind.ENCRYPTED);
+        check(chat.input.getText().length()==0 && chat.bar.encrypted() && chat.send.isEnabled(),
+                "cutover opens an independent encrypted draft");
+        chat.input.setText("this stays encrypted");
+        chat.sender.revision++;
+        chat.bar.refresh();
+        chat.sender.checks.remove(0).accept(Kind.READ_ONLY);
+        check(!chat.bar.visible() && !chat.input.isEnabled() && chat.input.getText().length()==0, "a group becomes read-only");
+        chat.sender.revision++;
+        chat.bar.refresh();
+        chat.sender.checks.remove(0).accept(Kind.ENCRYPTED);
+        check("this stays encrypted".contentEquals(chat.input.getText()), "recover eligible route and draft after late metadata");
+        chat.bar.open(OLDER.threadId);
+        chat.sender.checks.remove(0).accept(Kind.PLAIN);
+        check("unsubmitted".contentEquals(chat.input.getText()) && chat.sender.sent.isEmpty(), "no automatic send or cross-route draft");
+        chat.bar.dispose();
     }
 
     /** A feature set that only chooses a palette and a chat color; every other hook does nothing. */
@@ -2631,6 +2784,9 @@ public final class NativeInboxViewTest {
         signedInRows();
         draftsStayInTheirChat();
         signedInDraftPersistence();
+        signedInReconnection();
+        signedInSendRecreation();
+        signedInDraftRows();
         sendBarInEncryptedChat();
         editModeInSendBar();
         quotedSend();

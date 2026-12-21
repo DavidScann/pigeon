@@ -16,7 +16,7 @@ final class NativeNotify {
      * Messages strictly after ({@code afterMs}, {@code afterId}) from anyone but {@code exclude}, the newest
      * {@code limit} of them, oldest first. {@code afterId} may be null or empty to start at a timestamp.
      * JSON: {@code {"ok":true,"messages":[{id,thread_id,sender_id,body,timestamp_ms,title,sender_name,
-     * encrypted}]}} or {@code {"ok":false,"error":"<code>"}}. Call it from one worker thread so the native
+     * encrypted,kind}]}} or {@code {"ok":false,"error":"<code>"}}. Call it from one worker thread so the native
      * reader keeps its change watch.
      */
     static native String incomingNative(String inboxPath, String account, long afterMs, String afterId,

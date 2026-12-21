@@ -20,9 +20,16 @@ final class CallPlanner {
         final String token, thread, lastToken;
         final long until;
         final boolean video, online, lastAnswered;
+        final long lastEndedAt;
+        final boolean lastVideo;
         Snapshot(String token, long until, boolean video, String thread, boolean online, String lastToken, boolean lastAnswered) {
+            this(token, until, video, thread, online, lastToken, lastAnswered, 0, false);
+        }
+        Snapshot(String token, long until, boolean video, String thread, boolean online, String lastToken,
+                boolean lastAnswered, long lastEndedAt, boolean lastVideo) {
             this.token = token; this.until = until; this.video = video; this.thread = thread;
             this.online = online; this.lastToken = lastToken; this.lastAnswered = lastAnswered;
+            this.lastEndedAt = lastEndedAt; this.lastVideo = lastVideo;
         }
     }
 
@@ -65,11 +72,20 @@ final class CallPlanner {
     private Call current;
     private final ArrayDeque<String> seen = new ArrayDeque<>();
 
+    private void remember(String token) {
+        seen.addLast(token);
+        while (seen.size() > SEEN) seen.removeFirst();
+    }
+
     synchronized Step plan(Snapshot s, long now) {
         Step step = new Step();
         String active = s.token != null && !s.token.isEmpty() && s.until > now && s.online ? s.token : null;
         // A reconnecting client reports no call. Hold the ringing one until its own window is over.
-        if (current != null && !s.online && now < current.until) return step;
+        boolean endedCurrent = current != null && current.token.equals(s.lastToken);
+        if (current != null && !s.online && now < current.until && !endedCurrent) return step;
+        if (active != null && seen.contains(active) && current != null && !active.equals(current.token)
+                && !endedCurrent && now < current.until) return step;
+        if (active != null && active.equals(s.lastToken)) active = null;
         if (current != null && (active == null || !active.equals(current.token))) {
             Call ended = current;
             current = null;
@@ -77,11 +93,17 @@ final class CallPlanner {
             boolean answered = ended.token.equals(s.lastToken) && s.lastAnswered;
             if (!ended.handled && !answered) step.missed = new Missed(ended.token, ended.video, ended.thread);
         }
+        // Only a native completion paired with a fresh offer carries an end time.
+        // A stale end or an unrelated termination must not manufacture a missed call.
+        if (s.lastToken != null && !s.lastToken.isEmpty() && !seen.contains(s.lastToken)
+                && s.lastEndedAt > 0 && s.lastEndedAt <= now && now - s.lastEndedAt <= 10_000) {
+            remember(s.lastToken);
+            if (!s.lastAnswered && step.missed == null) step.missed = new Missed(s.lastToken, s.lastVideo, null);
+        }
         if (active != null) {
             if (current == null) {
                 if (!seen.contains(active)) {
-                    seen.addLast(active);
-                    while (seen.size() > SEEN) seen.removeFirst();
+                    remember(active);
                     current = new Call(active, s.until, s.video, s.thread);
                     step.ring = new Ring(active, s.until, s.video, s.thread);
                 }
@@ -94,9 +116,12 @@ final class CallPlanner {
     }
 
     /** The person tapped "Open Messenger" or "Dismiss" for this call: it is not missed. */
-    synchronized void handled(String token) {
-        if (current != null && current.token.equals(token)) current.handled = true;
+    synchronized boolean handled(String token) {
+        if (!ringing(token)) return false;
+        current.handled = true;
+        return true;
     }
 
     synchronized boolean ringing() { return current != null && !current.handled; }
+    synchronized boolean ringing(String token) { return ringing() && current.token.equals(token); }
 }

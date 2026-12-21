@@ -1,7 +1,9 @@
 # End-to-end encrypted chat client (`messenger-e2ee`)
 
-Status: implemented and tested **offline only**. Nothing here has talked to
-Meta. The research behind it is in
+The emulator has received encrypted messages. On December 20, 2026, the server
+acknowledged one encrypted text and the sender’s iPhone decrypted its own copy.
+Recipient delivery and the newer send operations still need live verification.
+The research behind the implementation is in
 `orchestration/2026-12-20-e2ee-research/notes.md`; section numbers below
 refer to it.
 
@@ -19,6 +21,8 @@ refer to it.
 | `receive` | `<message>` stanza to events and replies. |
 | `client` | `Client`: the blocking driver that ties it together. |
 | `events`, `diagnostics` | What the owner sees. |
+| `media`, `outgoing`, `send` | Bounded uploads and downloads, message operations and their outcomes. |
+| `activity` | Typing and read receipt events for encrypted one-to-one conversations. |
 
 ## Using it
 
@@ -178,14 +182,32 @@ Tests that pin this (`send_tests.rs`, `e2ee_connector.rs`, `NativeSendFlowTest`)
 closed-then-reconnected all leave exactly one `message` stanza on the wire; every `NotSent` reason leaves
 none; identity change for a peer and for an own device send nothing and keep the stored key.
 
-### Not done
+### Other one-to-one operations
 
-- Sending to groups, media, replies, edits and reactions; prekey replenishment while sending; marking the
-  chat read. Only a text to one other person is sent.
-- Acting on `<notification>` contents (device-list changes, prekey top-ups), read receipts, typing, history (§6).
-- CAT lifecycle scheduling (the Android owner reconnects on `Closed`; see below).
-- Device-list refresh for contacts, groups metadata.
-- Media download: an attachment is stored as a kind and its caption (a document's file name), never its bytes.
+The Android client checks both the encrypted thread type and its participants.
+A reply also checks the original message and its author. A reaction, edit or
+unsend targets an existing message in the exact conversation. Only the
+author can edit or unsend it. These actions have synthetic round-trip or
+scripted tests. A confirmed change refreshes the open inbox even without an echo.
+
+Attachments up to 8 MiB are encrypted before upload. The no-backup directory
+holds encrypted descriptors keyed by message ID. A reader verifies ownership
+and withdrawal state before returning bytes. A socket can queue four download
+requests, each with a 12-second handoff deadline. The client can reuse a
+validated download hostname within that socket for up to a minute if the server
+supplies a positive lifetime. Each upload obtains its own authorization.
+The worker retires the entire waiting queue on disconnect. It classifies
+only still-queued sends as never transmitted.
+
+The visible message controls local read state. With sending enabled, the
+separate **Share typing and encrypted read receipts** preference allows
+typing and encrypted read marks. Both controls default to off. Typing
+expires in memory. Presence events do not include draft text.
+
+### Remaining gaps
+
+Group sending, secure history restoration, independent recipient checks,
+device-list and prekey notification handling, and scheduled CAT refresh remain open.
 
 ## In the Android app
 
@@ -209,9 +231,12 @@ The web-session thread starts the client on its own thread once the bootstrap pa
   unusable ids or text and refused changes count as `other`; decrypt failures are counted with their kind code.
   A one-to-one chat's thread key is the other person's account ID, which is not the web thread key, so
   the message first lands under a key with no thread row. `adopt_orphan_messages` then moves it into
-  the one encrypted thread whose participants are exactly the account and that person, once at connect
-  and after every save (a failure shows as `storage: adopt <code>` and is not fatal). A moved message
-  delivered again is skipped, not a conflict.
+  a unique encrypted type 15 thread containing just the account and that person.
+  Connect, message saves and changed encrypted thread or participant metadata
+  can trigger this lookup. The metadata writer waits until all participant chunks
+  are applied. Only unambiguous matches count toward the 1,000-key limit.
+  A redelivered original that moved to the conversation is skipped. A group with
+  two participants synced so far remains ineligible for a private call or send.
 - **Edits, unsends, reactions, attachments.** Each pump saves its plain messages first, then applies
   these in arrival order under the same write lock (`InboxStore::apply_changes`), so a change that
   arrives with its message finds it. Two additive tables beside `inbox_messages`
@@ -228,8 +253,9 @@ The web-session thread starts the client on its own thread once the bootstrap pa
     message is not stored yet is kept and appears when the message arrives. The reader shows the counts
     under the message, such as `❤️ 2  😂 1`. At most 64 bytes of emoji, 500,000 rows.
   - *Attachment:* a message row with a kind (photo, video, voice message, audio, file, sticker, other)
-    and the caption as its text (a document without one keeps its file name). The reader draws a
-    placeholder such as "📷 Photo" plus the caption. Nothing is downloaded.
+    and the caption as its text (a document without one keeps its file name).
+    The reader can load an embedded preview from the descriptor on a worker.
+    Photos and stickers can then download in full. Video waits for an explicit tap.
   - A redelivered original of an edited or unsent message, or of an attachment already adopted into its
     thread, is a duplicate, not a conflict.
   - An edit or unsend whose message is not stored is dropped and counted in `missing_target`; it is not
@@ -250,8 +276,8 @@ The web-session thread starts the client on its own thread once the bootstrap pa
   unsends for a message not stored), `other` and up to eight `error_details` of at most 200 bytes. A repeat
   or an older edit or reaction is not counted. The status text shows `other` and `missing_target` once
   `WebSessionStatusActivity` passes the latter to `NativeE2eeText.summary`.
-- **Inbox.** An encrypted thread with saved messages (`ThreadMeta::has_messages`) opens read-only like a
-  plain thread and says "End-to-end encrypted".
+- **Inbox.** Encrypted conversations can open even without local messages.
+  Group chats and unresolved routes remain read-only.
 - **Sign-out.** `signOutE2eeNative` sends the device removal when registered and online, stops the
   client and erases the state file; Java then discards the key and clears the web session. The result
   (0 none, 1 removed, 2 not connected, 3 refused, 4 no answer, +16 local erase failed) is shown plainly
@@ -280,9 +306,12 @@ The web-session thread starts the client on its own thread once the bootstrap pa
     button. The text is cleared on a press and returned to the box only when it provably never left
     (`NotSent`, or the session refused it). If the session ends without reporting, the line says "Not
     confirmed". Leaving the chat keeps the request tracked. The checked thread
-    type controls both the encryption label and the send path. While the inbox
-    is open, each chat keeps its unfinished text in memory, separate for plain
-    and encrypted messages. Closing the inbox discards those drafts.
+    type controls both the encryption label and the send path.
+  - *Drafts.* A single worker saves encrypted text and an optional quote ID
+    after a short pause, on leaving a thread or on activity pause. An existing
+    draft must be durably cleared before the session receives a send. If the
+    clear fails, the text stays available and the session gets no request.
+    See [signed-in drafts](native-android.md#signed-in-drafts-and-read-state).
 - **Not done.** No abandon-attempt UI, and
   a message is saved only after the client has already acknowledged it, so a failed inbox write loses it
   (`storage` error, client closed).
@@ -296,8 +325,8 @@ redacted. `Diagnostics` and `ErrorCode` hold no identifiers at all.
 ## Assumptions that need a live check, in priority order
 
 1. **Signal wire compatibility** of the clean-room session layer with real
-   Messenger ciphertexts (notes §10.3). Everything here is round-tripped
-   only against our own implementation.
+   Messenger ciphertexts (notes §10.3). The observed devices establish a
+   narrow working case. Cross-device and recipient coverage remains incomplete.
 2. **Registration:** that `fb_register_v2` accepts our fields, whether the
    cookies are needed (`RegistrationOptions::cookies`), that 401 and an inner
    non-200 status mean "no device created".

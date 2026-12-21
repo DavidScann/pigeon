@@ -16,14 +16,17 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
     private final NativeSendSetting.Store store;
     private final String account, inboxPath;
     private final Executor worker, main;
-    /** The session handle the one request in flight was made on; a different handle means a new session. */
-    private long sentOn;
+    private final NativeSendFlow.Tracking tracked;
+
+    @Override public NativeSendFlow.Tracking tracking() { return tracked; }
 
     /**
      * @param worker runs the inbox read behind {@link #checkThread}
      * @param main runs the answer on the main thread
      */
-    NativeSessionSender(NativeSendSetting.Store store, String account, File inbox, Executor worker, Executor main) {
+    NativeSessionSender(NativeSendSetting.Store store, String account, File inbox, Executor worker, Executor main,
+            NativeSendFlow.Tracking tracked) {
+        this.tracked = tracked;
         this.store = store;
         this.account = account;
         this.inboxPath = inbox.getAbsolutePath();
@@ -39,6 +42,14 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         return allowed(snapshot) ? snapshot.handle : 0;
     }
+
+    @Override public long routeRevision(String thread) {
+        long handle = connection();
+        if (handle == 0 || thread == null) return -1;
+        try { return NativeWebSession.routeRevisionNative(handle, thread); }
+        catch (RuntimeException | LinkageError unavailable) { return -1; }
+    }
+    @Override public boolean online(Kind kind) { return MessengerSyncState.get().canSend(kind); }
 
     private boolean allowed(MessengerSyncState.Snapshot snapshot) {
         return account.equals(snapshot.account) && NativeSendSetting.allowed(store, account)
@@ -65,7 +76,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
 
     @Override public long send(String threadId, Kind kind, String text) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
-        if (!allowed(snapshot)) return 0;
+        if (!allowed(snapshot) || !snapshot.canSend(kind)) return 0;
         long request;
         if (kind == Kind.ENCRYPTED) {
             request = NativeWebSession.sendE2eeTextNative(snapshot.handle, threadId, text);
@@ -77,7 +88,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         } else {
             return 0;
         }
-        if (request != 0) sentOn = snapshot.handle;
+        if (request != 0) tracked.sentOn = snapshot.handle;
         return request;
     }
 
@@ -88,69 +99,71 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
 
     @Override public void typing(String thread, Kind kind, boolean active) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
-        if (route(kind) != 0 && allowed(snapshot) && NativeSendSetting.sharesActivity(store, account)) {
+        if (route(kind) != 0 && allowed(snapshot) && snapshot.canSend(kind) && NativeSendSetting.sharesActivity(store, account)) {
             NativeWebSession.composingNative(snapshot.handle, thread, route(kind), active);
         }
     }
 
     @Override public long reply(String thread, Kind kind, String messageId, String text) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
-        if (!allowed(snapshot) || route(kind) == 0) return 0;
+        if (!allowed(snapshot) || !snapshot.canSend(kind) || route(kind) == 0) return 0;
         long request = NativeWebSession.replyNative(snapshot.handle, route(kind), thread, messageId, text);
-        if (request != 0) sentOn = snapshot.handle;
+        if (request != 0) tracked.sentOn = snapshot.handle;
         return request;
     }
 
     @Override public long sticker(String thread, String source, String id, long expected) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
-        if (!allowed(snapshot)) return 0;
+        if (!allowed(snapshot) || !snapshot.canSend(Kind.PLAIN)) return 0;
         long request = NativeWebSession.sendStickerNative(snapshot.handle, thread, source, id, expected);
-        if (request != 0) sentOn = snapshot.handle;
+        if (request != 0) tracked.sentOn = snapshot.handle;
         return request;
     }
 
     @Override public long sendFile(String thread, Kind kind, NativeSendFlow.File file) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
-        if (!allowed(snapshot) || route(kind) == 0) return 0;
+        if (!allowed(snapshot) || !snapshot.canSend(kind) || route(kind) == 0) return 0;
         long request = NativeWebSession.sendMediaNative(snapshot.handle, route(kind), thread, file.name, file.mime, file.bytes,
                 file.sticker, file.gif, file.voiceNote, file.width, file.height, file.thumbnail);
-        if (request != 0) sentOn = snapshot.handle;
+        if (request != 0) tracked.sentOn = snapshot.handle;
         return request;
     }
 
     @Override public long react(String thread, Kind kind, String messageId, String emoji) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
-        if (!allowed(snapshot) || route(kind) == 0) return 0;
+        if (!allowed(snapshot) || !snapshot.canSend(kind) || route(kind) == 0) return 0;
         long request = NativeWebSession.reactNative(snapshot.handle, route(kind), thread, messageId, emoji);
-        if (request != 0) sentOn = snapshot.handle;
+        if (request != 0) tracked.sentOn = snapshot.handle;
         return request;
     }
 
     @Override public long edit(String thread, Kind kind, String messageId, String newText) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
-        if (!allowed(snapshot) || route(kind) == 0) return 0;
+        if (!allowed(snapshot) || !snapshot.canSend(kind) || route(kind) == 0) return 0;
         long request = NativeWebSession.editNative(snapshot.handle, route(kind), thread, messageId, newText);
-        if (request != 0) sentOn = snapshot.handle;
+        if (request != 0) tracked.sentOn = snapshot.handle;
         return request;
     }
 
     @Override public long unsend(String thread, Kind kind, String messageId) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
-        if (!allowed(snapshot) || route(kind) == 0) return 0;
+        if (!allowed(snapshot) || !snapshot.canSend(kind) || route(kind) == 0) return 0;
         long request = NativeWebSession.unsendNative(snapshot.handle, route(kind), thread, messageId);
-        if (request != 0) sentOn = snapshot.handle;
+        if (request != 0) tracked.sentOn = snapshot.handle;
         return request;
     }
 
     @Override public NativeSendFlow.Outcome outcome(long request) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
-        if (snapshot.status == null || snapshot.handle != sentOn) return null;
+        if (snapshot.status == null || snapshot.handle != tracked.sentOn || !account.equals(snapshot.account)
+                || MessengerSyncState.signingOut) return null;
         return find(snapshot.status, request);
     }
 
     @Override public boolean live() {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
-        return snapshot.phase == MessengerSyncState.Phase.RUNNING && snapshot.handle != 0 && snapshot.handle == sentOn;
+        return snapshot.phase == MessengerSyncState.Phase.RUNNING && snapshot.handle != 0 && snapshot.handle == tracked.sentOn
+                && account.equals(snapshot.account) && !MessengerSyncState.signingOut;
     }
 
     /** Reads one request's state out of a status JSON; null when the status does not list it (yet). */

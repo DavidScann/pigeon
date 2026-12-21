@@ -90,6 +90,28 @@ public final class CallPlannerTest {
         p.handled("other");
         check(p.ringing() && p.plan(quiet("j", false), 52_000).missed != null, "a tap on another call does not count");
 
+        p = new CallPlanner();
+        Snapshot brief = new Snapshot(null, 0, false, null, true, "k", false, 59000, true);
+        Step missed = p.plan(brief, 60_000);
+        check(!missed.cancel && missed.ring == null && missed.missed != null && missed.missed.video,
+                "call entirely between polls leaves a quiet video miss");
+        check(p.plan(brief, 61_000).idle() && p.plan(ringing("k", 99000, "tk"), 62000).idle(),
+                "one alert, no ring for a delayed copy");
+        p = new CallPlanner();
+        check(p.plan(brief, 70_000).idle(), "stale missed event ignored");
+        check(p.plan(brief, 58_000).idle(), "future missed event ignored");
+        check(p.plan(new Snapshot(null,0,false,null,true,"x",true,59000,false),60000).idle(),
+                "short call answered elsewhere never missed");
+        p.plan(ringing("first", 90000, "one"), 60000);
+        p.plan(ringing("next", 93000, "two"), 65000);
+        check(!p.handled("first") && p.ringing("next"), "stale notification cannot dismiss the new call");
+        check(p.plan(ringing("first",90000,"one"),66000).idle() && p.ringing("next"), "late duplicate cannot end a newer call");
+        check(p.handled("next") && !p.handled("next"), "only the first tap can hand off the call");
+        p = new CallPlanner();
+        p.plan(ringing("n", 90000, "one"), 60000);
+        Step disconnected = p.plan(new Snapshot(null,0,false,null,false,"n",true,60100,false),61000);
+        check(disconnected.cancel && disconnected.missed == null, "answer in the disconnecting pump ends the ring");
+
         System.out.println("CallPlannerTest: " + checks + " checks");
     }
 }

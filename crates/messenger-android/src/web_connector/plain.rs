@@ -4,7 +4,7 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use super::*;
-use messenger_core::sqlite::inbox::{MAX_EMOJI_BYTES, MessageKind, PlainEdit, ThreadPeer};
+use messenger_core::sqlite::inbox::{MAX_EMOJI_BYTES, MessageKind, PlainEdit, ThreadPeer, ThreadRoute};
 use messenger_protocol::{
     connector::ReactionOutcome,
     lightspeed::{ReactionAction, ThreadType},
@@ -61,19 +61,13 @@ fn usable_emoji(emoji: &str) -> bool {
     emoji.len() <= MAX_EMOJI_BYTES && !emoji.chars().any(char::is_control)
 }
 
+pub(super) fn plain_route(route: ThreadRoute) -> bool {
+    route.peer == ThreadPeer::NotEncrypted
+        && matches!(ThreadType(route.kind), ThreadType::ONE_TO_ONE | ThreadType::GROUP)
+}
+
 pub(super) fn plain_thread(store: &InboxStore, account: &str, thread: &str) -> bool {
-    matches!(
-        store.encrypted_peer(account, thread),
-        Ok(ThreadPeer::NotEncrypted)
-    ) && store.thread_meta(thread).is_ok_and(|m| {
-        m.is_some_and(|t| {
-            !t.encrypted
-                && matches!(
-                    ThreadType(t.kind),
-                    ThreadType::ONE_TO_ONE | ThreadType::GROUP
-                )
-        })
-    })
+    store.thread_route(account, thread).is_ok_and(plain_route)
 }
 
 fn valid_target(store: &InboxStore, thread: &str, id: &str) -> bool {
