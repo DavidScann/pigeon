@@ -27,6 +27,7 @@ public final class JumpInChatTest {
         loadedPinStaysAndOlderPagingGoesOn();
         aWindowLooksLikeTheChat();
         aPinWindowGoesBackToWhereTheReaderWas();
+        aTurnedPhoneKeepsTheWindowAndItsWayBack();
         aWindowFollowsChangesAndGuardsItsRows();
         theNewestEndOfAWindowIsTheChat();
         sendingReturnsToTheNewest();
@@ -295,6 +296,27 @@ public final class JumpInChatTest {
             chat.settle();
             check(chat.state().selectedMessageId == null && chat.h.worker.isEmpty()
                     && chat.h.rows.getFirstVisiblePosition() == chat.at("m5"), "Back is where the reader was");
+        }
+    }
+
+    private static void aTurnedPhoneKeepsTheWindowAndItsWayBack() {
+        try (Chat chat = window(NativeSendFlow.Kind.PLAIN)) {
+            NativeInboxController.SavedState saved = chat.h.view.saveState();
+            chat.h.view.dispose();
+            NativeInboxViewTest.senderForNext = chat.session;
+            try (NativeInboxViewTest.Inbox turned = new NativeInboxViewTest.Inbox(saved)) {
+                NativeInboxViewTest.senderForNext = null;
+                turned.rows.runPosted();
+                turned.drain();
+                check("far".equals(turned.controller.state().selectedMessageId) && turned.adapter.find("far") >= 0
+                        && turned.worker.isEmpty(), "the same window, without a read");
+                check(turned.latest.getVisibility() == View.GONE && turned.down.getVisibility() == View.VISIBLE,
+                        "still looking like the chat");
+                turned.view.back();
+                turned.drain();
+                check(turned.controller.state().selectedMessageId == null && turned.adapter.find("m30") >= 0,
+                        "Back is still the chat");
+            }
         }
     }
 
