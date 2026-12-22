@@ -965,6 +965,20 @@ mod jni_boundary {
         })).ok().flatten().unwrap_or(std::ptr::null_mut())
     }
 
+    /// The stated size of a received encrypted attachment, or 0 when unknown. No network request.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeGallery_sizeNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::session(handle as u64)?;
+            let thread = crate::inbox_jni::identifier(&mut env, &thread).ok()?;
+            let id = crate::inbox_jni::identifier(&mut env, &id).ok()?;
+            if !shared.attachment_kind(&thread, &id)?.1 { return None; }
+            shared.media_size(&id)
+        })).ok().flatten().unwrap_or(0) as jlong
+    }
+
     /// An in-memory hint for the already checked sticker list. A send still
     /// validates this catalog ID and its exact source against current history.
     #[unsafe(no_mangle)]

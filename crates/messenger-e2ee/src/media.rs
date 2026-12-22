@@ -185,6 +185,25 @@ pub fn gif_playback(payload: &[u8]) -> bool {
     flag(payload) == Some(true)
 }
 
+/// The file size the sender stated in a saved descriptor, when it is one we would download. Nothing is fetched.
+pub fn file_length(payload: &[u8]) -> Option<u64> {
+    if payload.len() > MAX_DESCRIPTOR {
+        return None;
+    }
+    let info = field(field(field(payload, 1)?, 1)?, 2)?;
+    let mut fields = Reader::new(info, Limits::default()).ok()?;
+    let mut length = None;
+    while let Some(f) = fields.next_field().ok()? {
+        if f.number == 1 {
+            if length.is_some() {
+                return None;
+            }
+            length = Some(f.uint64().ok()?);
+        }
+    }
+    length.filter(|n| (1..=MAX_BYTES as u64).contains(n))
+}
+
 pub const MAX_THUMBNAIL: usize = 64 * 1024;
 
 /// Dimensions of a baseline or progressive JPEG, read from its start-of-frame marker.
@@ -730,6 +749,8 @@ mod tests {
         let stub = file.stub(&[1; 32], &[2; 32], "/v1/file", None);
         let (bytes, w, h) = thumbnail(&stub.transport_payload).unwrap();
         assert_eq!((bytes.as_slice(), w, h), (&jpeg[..], 40, 30));
+        assert_eq!(file_length(&stub.transport_payload), Some(9));
+        assert_eq!(file_length(b"junk"), None);
         let none = Upload { thumbnail: Zeroizing::new(Vec::new()), ..file };
         assert!(thumbnail(&none.stub(&[1; 32], &[2; 32], "/v1/file", None).transport_payload).is_none());
     }

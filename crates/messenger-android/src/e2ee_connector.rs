@@ -504,6 +504,12 @@ impl Shared {
         media::thumbnail(&payload).map(|(bytes, _, _)| Zeroizing::new(bytes))
     }
 
+    /// The size the saved descriptor states. One local read, like the thumbnail.
+    pub(crate) fn media_size(&self, id: &str) -> Option<u64> {
+        if stopping(self) { return None; }
+        media::file_length(&self.descriptor(id)?.read().ok()??)
+    }
+
     pub(crate) fn gif_playback(&self, id: &str) -> bool {
         !stopping(self) && self.descriptor(id).and_then(|file| file.read().ok().flatten())
             .is_some_and(|data| media::gif_playback(&data))

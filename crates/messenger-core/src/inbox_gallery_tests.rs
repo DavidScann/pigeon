@@ -141,7 +141,7 @@ fn unsent_removed_and_withdrawn_messages_never_appear_and_leave_an_open_list() {
     for tab in [GalleryTab::Media, GalleryTab::Links] {
         assert_eq!(all(&dir.path(), "chat", tab, 2), ids(&["a"]));
         assert_eq!(all(&dir.path(), "sealed", tab, 2), ids(&["sc", "sb", "sa"]));
-        let kept = reader.gallery_current(&dir.path(), "7", "chat", tab, &shown).unwrap();
+        let kept = reader.gallery_current(&dir.path(), "7", "chat", tab, &shown).unwrap().items;
         assert_eq!(kept.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["a"]);
     }
     // The cursor taken at "c" still continues although that message is gone.
@@ -153,6 +153,7 @@ fn unsent_removed_and_withdrawn_messages_never_appear_and_leave_an_open_list() {
     assert!(reader
         .gallery_current(&dir.path(), "7", "chat", GalleryTab::Media, &ids(&["sa"]))
         .unwrap()
+        .items
         .is_empty());
 }
 
@@ -188,7 +189,8 @@ fn links_are_the_messages_that_hold_a_web_address() {
     let mut reader = InboxReader::default();
     let kept = reader
         .gallery_current(&dir.path(), "7", "chat", GalleryTab::Links, &["edited".into(), "caption".into()])
-        .unwrap();
+        .unwrap()
+        .items;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].body, "from https://example.org/p");
     assert_eq!(all(&dir.path(), "chat", GalleryTab::Links, 60), ["caption", "text"]);

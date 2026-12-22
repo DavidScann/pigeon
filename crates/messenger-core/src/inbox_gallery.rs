@@ -218,7 +218,7 @@ impl InboxReader {
         thread: &str,
         tab: GalleryTab,
         ids: &[String],
-    ) -> Result<Vec<GalleryItem>, StorageError> {
+    ) -> Result<GalleryPage, StorageError> {
         valid_id(thread)?;
         if ids.len() > GALLERY_CHECK_MAX {
             return Err(error("input_invalid", "Too many gallery messages"));
@@ -227,15 +227,15 @@ impl InboxReader {
             valid_id(id)?;
         }
         self.read_checked(path, account, |tx| {
-            if route(tx, account, thread)?.is_none() {
-                return Ok(Vec::new());
-            }
+            let Some(encrypted) = route(tx, account, thread)? else {
+                return Ok(GalleryPage::default());
+            };
             let mut statement = tx.prepare(ONE)?;
-            let mut kept = Vec::with_capacity(ids.len());
+            let mut kept = GalleryPage { encrypted, ..GalleryPage::default() };
             for id in ids {
                 let mut rows = statement.query(params![thread, id, body_chars(tab)])?;
                 if let Some(row) = rows.next()? {
-                    kept.extend(item(row, tab)?);
+                    kept.items.extend(item(row, tab)?);
                 }
             }
             Ok(kept)

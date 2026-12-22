@@ -9,6 +9,8 @@ mod inbox_activity;
 #[cfg(any(target_os = "android", feature = "host-jni"))]
 mod inbox_compose;
 #[cfg(any(target_os = "android", feature = "host-jni"))]
+mod inbox_gallery;
+#[cfg(any(target_os = "android", feature = "host-jni"))]
 mod inbox_jni;
 mod inbox_reader;
 mod inbox_notify;
