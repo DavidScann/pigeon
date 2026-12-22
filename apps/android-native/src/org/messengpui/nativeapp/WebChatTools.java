@@ -1529,6 +1529,20 @@ final class WebChatTools implements NativeInboxView.Features {
         viewer.show();
     }
 
+    /** For a screen that is being made again: where the open viewer is, with its file, or null. */
+    ViewerKept keepViewer() { return viewer == null ? null : viewer.keep(); }
+
+    /** Opens the viewer of the screen before, or wipes what it left. */
+    void restoreViewer(ViewerKept kept) {
+        if (disposed || viewer != null || activity.isFinishing() || activity.isDestroyed()
+                || MessengerSyncState.signingOut) {
+            kept.release();
+            return;
+        }
+        viewer = new MediaViewer(activity, account, kept.thread, kept.album, new ViewerHost(), () -> viewer = null);
+        viewer.show(kept);
+    }
+
     private final class ViewerHost implements MediaViewer.Host {
         public long handle() { return source.session(); }
         public long stamp(NativeInbox.Message row) { return mediaStamp(row); }

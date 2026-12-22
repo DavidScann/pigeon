@@ -29,6 +29,9 @@ final class ChatPlayer extends LinearLayout {
     private boolean released, prepared, scrubbing, finished;
     /** A video starts once, when it is both prepared and on a surface, unless it was paused first. */
     private boolean starts, visible;
+    /** Where to go once it can be seen, or -1. A paused one shows that frame. */
+    private int resumeAt = -1;
+    private boolean still;
     private Runnable firstFrame = () -> {};
     private int duration;
     private final Runnable tick = new Runnable() {
@@ -61,6 +64,12 @@ final class ChatPlayer extends LinearLayout {
                 if (what != MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START || released) return false;
                 firstFrame.run();
                 return true;
+            });
+            // A paused video that is taken up again draws its frame without ever starting.
+            player.setOnSeekCompleteListener(p -> {
+                if (!still || released) return;
+                still = false;
+                firstFrame.run();
             });
             setGravity(android.view.Gravity.CENTER);
             surface = new SurfaceView(context);
@@ -155,9 +164,40 @@ final class ChatPlayer extends LinearLayout {
     void onFirstFrame(Runnable action) { firstFrame = action; }
 
     private void start() {
-        if (!starts || !prepared || !visible || released) return;
+        if (!prepared || !visible || released) return;
+        if (resumeAt >= 0) {
+            int at = clamp(resumeAt, duration);
+            resumeAt = -1;
+            finished = !starts && !loop && duration > 0 && at >= duration;
+            still = !starts;
+            player.seekTo(at, MediaPlayer.SEEK_CLOSEST);
+            update(at);
+            if (finished) toggle.setText("Replay");
+        }
+        if (!starts) return;
         starts = false;
         play();
+    }
+
+    /** Where it is, for the player that takes its place. */
+    int position() {
+        if (resumeAt >= 0) return resumeAt;
+        if (released || !prepared) return 0;
+        try { return finished ? duration : clamp(player.getCurrentPosition(), duration); }
+        catch (IllegalStateException failed) { return 0; }
+    }
+
+    /** Whether it plays, or is about to. */
+    boolean playing() {
+        if (released) return false;
+        try { return starts || prepared && player.isPlaying(); }
+        catch (IllegalStateException failed) { return false; }
+    }
+
+    /** Before it is prepared: take up a video where another player left it. */
+    void resume(int position, boolean play) {
+        resumeAt = Math.max(0, position);
+        starts = play;
     }
 
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {

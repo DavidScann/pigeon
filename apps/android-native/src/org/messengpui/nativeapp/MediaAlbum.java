@@ -206,6 +206,12 @@ final class MediaAlbum {
         return added;
     }
 
+    /** A new screen takes this over: a read the old one was waiting for will not arrive. */
+    void resume() {
+        loading = false;
+        failed = false;
+    }
+
     /**
      * Fills in the entry on screen once its message's photos and videos are known. Several become entries of
      * their own: arriving from a newer message lands on the last one, otherwise on the first.

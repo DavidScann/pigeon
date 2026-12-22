@@ -340,6 +340,33 @@ public final class MediaViewerTest {
         }, mark) == null && reads[0] == MediaAlbum.NEWEST_PAGES, "and it gives up");
     }
 
+    // ---- across a turn of the phone ----------------------------------------------------------------
+
+    private static void turned() {
+        MediaAlbum album = opened(photo("m3", 3));
+        album.loading = true;
+        album.failed = true;
+        album.resume();
+        check(album.wantsPage(), "a read the old screen was waiting for is asked again");
+        album.loaded(photos(photo("m3", 3), photo("m2", 2)), null);
+
+        ViewerKept kept = new ViewerKept("t", album);
+        check(kept.item == album.current() && kept.position == -1 && kept.bars, "the entry on screen");
+        byte[] file = {1, 2, 3};
+        kept.carry(part(0, 1), 4, file, true);
+        check(kept.take(album.peek(ViewerMath.OLDER), 4) == null, "not for another entry");
+        check(kept.take(album.current(), 5) == null, "nor another session");
+        check(kept.take(album.current(), 4) == file && kept.loop(), "handed over");
+        check(kept.take(album.current(), 4) == null, "once");
+        kept.release();
+        check(file[0] == 1, "what was taken is its taker's to wipe");
+
+        kept = new ViewerKept("t", album);
+        kept.carry(part(0, 1), 4, file, false);
+        kept.release();
+        check(file[0] == 0 && file[2] == 0 && kept.take(album.current(), 4) == null, "unused, it is wiped");
+    }
+
     // ---- the one full file -----------------------------------------------------------------------
 
     private static final class Queue implements Executor {
@@ -506,6 +533,7 @@ public final class MediaViewerTest {
         withdrawals();
         arrivals();
         newestEnd();
+        turned();
         oneAtATime();
         staleResults();
         releasedOnClose();

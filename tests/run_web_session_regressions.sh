@@ -38,7 +38,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/ViewerMath.java" "$web_src/MediaAlbum.java" "$web_src/MediaLoad.java" "$web_src/MediaStage.java" \
     "$web_src/MediaViewer.java" "$web_src/ChatPlayer.java" "$web_src/LegacyGif.java" \
     "$web_repo/tests/web-session-host/MediaViewerTest.java" \
-    "$web_src/ViewerRegion.java" "$web_src/ViewerSharpener.java" "$web_src/NativeGallery.java" \
+    "$web_src/ViewerRegion.java" "$web_src/ViewerKept.java" "$web_src/ViewerSharpener.java" "$web_src/NativeGallery.java" \
     "$web_repo/tests/web-session-host/ViewerRegionTest.java" \
     "$web_repo/tests/web-session-host/WebSessionCookiesTest.java" \
     "$web_repo/tests/web-session-host/WebInboxTextTest.java" \

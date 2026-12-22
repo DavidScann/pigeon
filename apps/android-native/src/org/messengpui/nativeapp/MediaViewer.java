@@ -78,6 +78,9 @@ final class MediaViewer {
         boolean loop;
         /** Takes it off the screen. Main thread; null while it was never put there. */
         Runnable detach;
+        /** Set when the phone turned: where the video goes on from, and how it and a GIF stood. */
+        int position = -1;
+        boolean playing, paused;
 
         @Override public void release() {
             if (detach != null) detach.run();
@@ -121,6 +124,10 @@ final class MediaViewer {
     private boolean done, bars = true;
     /** Made at the first zoom. */
     private ViewerSharpener sharpener;
+    /** What the screen before a turn left behind, until the entry has been taken up again. */
+    private ViewerKept kept;
+    /** The GIF on screen was paused by the person. */
+    private BooleanSupplier paused;
     /** The viewer itself opened another screen, so a pause is not the person leaving. */
     private boolean leaving;
 
@@ -213,7 +220,7 @@ final class MediaViewer {
         message.setGravity(Gravity.CENTER);
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         waiting.addView(message);
-        retry = button(context, "Retry", 16, () -> showCurrent(ViewerMath.STAY));
+        retry = button(context, "Retry", 16, () -> showCurrent(ViewerMath.STAY, kept));
         retry.setBackgroundColor(BAR);
         waiting.addView(retry, new LinearLayout.LayoutParams(dp(120), dp(48)));
         root.addView(waiting, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
@@ -300,7 +307,50 @@ final class MediaViewer {
         if (window != null) window.setLayout(-1, -1);
         changes = NativeInbox.Changes.observe(path, account, changed);
         readChat();
-        showCurrent(ViewerMath.STAY);
+        ViewerKept previous = kept;
+        if (previous == null) {
+            showCurrent(ViewerMath.STAY);
+            return;
+        }
+        leaving = previous.leaving;
+        if (!previous.bars) toggleBars();
+        showCurrent(ViewerMath.STAY, previous);
+        // What was unsent, or arrived, while the screen was being made.
+        verify();
+    }
+
+    /** Opens where the viewer of the screen before a turn was. */
+    void show(ViewerKept previous) {
+        kept = previous;
+        previous.album.resume();
+        show();
+    }
+
+    /**
+     * The phone turned: hands over where this one is, with its file, and closes. Null when already closed.
+     */
+    ViewerKept keep() {
+        if (done || album.current() == null) return null;
+        ViewerKept next = new ViewerKept(thread, album);
+        Shown shown = load.held();
+        if (kept != null && kept.item == next.item && (shown == null || shown.data == null)) {
+            // Turned again before the file was taken up: it goes on as it came.
+            next = kept;
+            kept = null;
+        } else if (shown != null && shown.data != null) {
+            next.carry(shown.part, shown.session, shown.data, shown.loop);
+            if (player != null) {
+                next.position = player.position();
+                next.playing = player.playing();
+            }
+            next.paused = paused != null && paused.getAsBoolean();
+            // The next viewer wipes it now.
+            shown.data = null;
+        }
+        next.bars = bars;
+        next.leaving = leaving;
+        close();
+        return next;
     }
 
     /** Releases everything now; the dismiss notice Android posts afterwards finds nothing left to do. */
@@ -309,10 +359,14 @@ final class MediaViewer {
         if (dialog != null) dialog.dismiss();
     }
 
-    /** The screen is going away: as the old dialog did, the viewer closes with it, unless it opened the other screen. */
+    /**
+     * The screen is going away: as the old dialog did, the viewer closes with it, unless it opened the other
+     * screen, or the screen is only being made again, when {@link #keep} follows.
+     */
     void pause() {
-        if (!leaving) close();
-        else if (player != null) player.pause();
+        if (leaving) {
+            if (player != null) player.pause();
+        } else if (!activity.isChangingConfigurations()) close();
     }
 
     private void finished() {
@@ -320,6 +374,8 @@ final class MediaViewer {
         done = true;
         load.close();
         if (sharpener != null) sharpener.close();
+        if (kept != null) kept.release();
+        kept = null;
         if (changes != null) changes.remove(changed);
         main.removeCallbacks(check);
         if (stage != null) {
@@ -365,8 +421,15 @@ final class MediaViewer {
     // ---- the entry on screen ---------------------------------------------------------------------
 
     /** Lets go of the previous file and starts on the current entry. {@code arrived} is the step taken to it. */
-    private void showCurrent(int arrived) {
+    private void showCurrent(int arrived) { showCurrent(arrived, null); }
+
+    private void showCurrent(int arrived, ViewerKept from) {
         if (done) return;
+        // Any other entry makes what a turn left behind stale.
+        if (kept != from) {
+            if (kept != null) kept.release();
+            kept = null;
+        }
         MediaAlbum.Item item = album.current();
         if (item == null) {
             close();
@@ -383,16 +446,27 @@ final class MediaViewer {
         int edge = ViewerMath.decodeEdge(activity.getResources().getDisplayMetrics().widthPixels,
                 activity.getResources().getDisplayMetrics().heightPixels);
         // Releases the held file before the next one is fetched.
-        load.show(wanted -> fetch(item, edge, wanted), shown -> ready(shown, arrived));
+        load.show(wanted -> fetch(item, edge, from, wanted), shown -> ready(shown, arrived));
         thumbnail(poster, item);
         readMore();
     }
 
     /** Worker only. Null means unavailable. */
-    private Shown fetch(MediaAlbum.Item item, int edge, BooleanSupplier wanted) {
+    private Shown fetch(MediaAlbum.Item item, int edge, ViewerKept from, BooleanSupplier wanted) {
         Shown shown = new Shown();
         long session = shown.session = host.handle();
+        if (from != null && from.item == item) {
+            shown.position = from.position;
+            shown.playing = from.playing;
+            shown.paused = from.paused;
+        }
         if (session == 0) return shown;
+        byte[] carried = from == null ? null : from.take(item, session);
+        if (carried != null) {
+            shown.data = carried;
+            shown.part = from.part();
+            return prepare(shown, item, edge, from.loop());
+        }
         NativeWebSession.Part part = item.session == session ? item.part : null;
         if (part == null) {
             shown.parts = MediaAlbum.media(host.parts(session, item.row));
@@ -407,9 +481,16 @@ final class MediaViewer {
         if (!wanted.getAsBoolean() || host.handle() != session) return null;
         shown.data = host.load(session, item.row, part.token);
         if (shown.data == null) return null;
+        return prepare(shown, item, edge, null);
+    }
+
+    /** Makes what goes on screen from the file. {@code loop} is null when it has to be asked. Worker only. */
+    private Shown prepare(Shown shown, MediaAlbum.Item item, int edge, Boolean loop) {
+        NativeWebSession.Part part = shown.part;
         boolean whole = false;
         try {
-            shown.loop = part.kind == NativeInbox.KIND_VIDEO && part.token == 0 && host.loop(session, item.row);
+            shown.loop = loop != null ? loop
+                    : part.kind == NativeInbox.KIND_VIDEO && part.token == 0 && host.loop(shown.session, item.row);
             if (part.kind == NativeInbox.KIND_IMAGE) shown.image = host.picture(shown.data, edge);
             whole = true;
         } finally {
@@ -446,11 +527,15 @@ final class MediaViewer {
     private void attach(Shown shown) {
         spinner.setVisibility(View.GONE);
         waiting.setVisibility(View.GONE);
+        // Taken up: nothing of what the screen before left is needed now.
+        if (kept != null) kept.release();
+        kept = null;
         Context context = dialog.getContext();
         if (shown.part.kind == NativeInbox.KIND_VIDEO) {
             stage.zoomable(false);
             ChatPlayer made = new ChatPlayer(context, shown.data, true, shown.loop);
             player = made;
+            if (shown.position >= 0) made.resume(shown.position, shown.playing);
             stage.content.addView(made, new FrameLayout.LayoutParams(-1, -1));
             controls.addView(made.controls());
             // The surface cuts through what is under it, so the still stays above it until there is a frame.
@@ -475,9 +560,15 @@ final class MediaViewer {
                 });
                 controls.addView(toggle);
                 animation.start();
+                if (shown.paused) {
+                    animation.stop();
+                    toggle.setText("Play");
+                }
+                paused = () -> !animation.isRunning();
             }
             shown.detach = () -> {
                 if (sharpener != null) sharpener.release();
+                paused = null;
                 if (animation != null) animation.stop();
                 stage.picture.set(null);
                 stage.zoomable(false);
