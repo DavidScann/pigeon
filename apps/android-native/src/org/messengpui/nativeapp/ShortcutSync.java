@@ -8,7 +8,7 @@ import java.util.List;
 final class ShortcutSync {
     static final int MAX = 8;
     /** How long an unchanged inbox is left before it is looked at again. */
-    static final long RECHECK_MS = 60_000;
+    static final long RECHECK_MS = 10 * 60_000;
     private static final String PREFIX = "chat.";
 
     static final class Chat {
