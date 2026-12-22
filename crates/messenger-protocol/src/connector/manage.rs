@@ -14,7 +14,7 @@ use crate::{
         ids::new_uuid_v4,
         manage::{
             AcceptMessageRequest, AddParticipants, CreateGroup, DeleteThread, MuteThread,
-            RemoveParticipant, RenameThread, SetUserBlock,
+            RemoveMessage, RemoveParticipant, RenameThread, SetUserBlock,
         },
     },
     lightspeed::{Record, TaskSignal, Value},
@@ -68,6 +68,24 @@ impl Connector {
             &DeleteThread { thread_key },
             PendingKind::Manage { thread_key },
         )
+    }
+
+    /// Remove one message from this account's copy of a plain chat. Has a server
+    /// effect. The caller checks that the stored message belongs to this thread;
+    /// this refuses encrypted threads it knows. The answer is
+    /// [`ConnectorEvent::RemovalResult`], and the server's own row for the removal
+    /// arrives as [`crate::lightspeed::Record::MessageDeleted`].
+    pub fn remove_message(
+        &mut self,
+        thread_key: i64,
+        message_id: &str,
+    ) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        let task = RemoveMessage {
+            thread_key,
+            message_id,
+        };
+        self.open_task(&task, PendingKind::Removal)
     }
 
     /// Set the account-wide mute. See [`crate::gateway::manage::MuteThread`].
@@ -179,6 +197,24 @@ pub(super) fn block_answered(
         outcome,
         created: None,
     }
+}
+
+/// A completed task or nothing: the removal row is matched by the caller.
+pub(super) fn removal_answered(task_id: i64, records: Option<&[Record]>) -> ConnectorEvent {
+    let outcome = match records {
+        None => ChatOutcome::Unanswered,
+        Some(records) if failed(task_id, records) => ChatOutcome::Rejected,
+        Some(records) if completed(task_id, records) => ChatOutcome::Confirmed,
+        Some(_) => ChatOutcome::Answered,
+    };
+    ConnectorEvent::RemovalResult { task_id, outcome }
+}
+
+fn completed(task: i64, records: &[Record]) -> bool {
+    records.iter().any(|record| {
+        matches!(record, Record::Task(TaskSignal::Completed { task_id, success })
+            if *task_id == task && *success)
+    })
 }
 
 pub(super) fn answered(

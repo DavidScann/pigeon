@@ -1360,6 +1360,111 @@ fn message_changes_use_distinct_queues_and_a_success_flag_alone_cannot_confirm_a
     assert!(h.connector.modify_message(THREAD, "", None).is_err());
 }
 
+#[test]
+fn removing_a_message_is_one_task_and_only_a_completed_task_confirms_the_answer() {
+    let completion = |id, ok| {
+        call(
+            "mailboxTaskCompletionApiOnTaskCompletion",
+            vec![int(id), json!(ok)],
+        )
+    };
+    let mut h = harness();
+    let mut tasks = Vec::new();
+    for _ in 0..4 {
+        tasks.push(
+            h.connector
+                .remove_message(THREAD, SERVER_MESSAGE_ID)
+                .unwrap(),
+        );
+    }
+    let frames = h.wire.take_sent();
+    let sent: Vec<_> = frames
+        .iter()
+        .filter(|f| matches!(f, Frame::Data(_)))
+        .map(request_json)
+        .collect();
+    assert_eq!(sent.len(), 4);
+    let batch: Value = serde_json::from_str(sent[0]["payload"].as_str().unwrap()).unwrap();
+    let task = &batch["tasks"][0];
+    assert_eq!(task["label"], "155");
+    assert_eq!(task["queue_name"], "155");
+    assert_eq!(
+        serde_json::from_str::<Value>(task["payload"].as_str().unwrap()).unwrap(),
+        json!({"thread_key":THREAD,"message_id":SERVER_MESSAGE_ID})
+    );
+    // Completed, refused, a readable answer that says neither, and another request's ID.
+    answer(&h.wire, StreamId(0), Some(1), vec![completion(tasks[0], true)]);
+    answer(&h.wire, StreamId(1), Some(2), vec![completion(tasks[1], false)]);
+    answer(&h.wire, StreamId(2), Some(3), vec![completion(tasks[0], true)]);
+    answer(&h.wire, StreamId(3), Some(1), vec![completion(tasks[3], true)]);
+    let events = h.poll(1);
+    let outcomes: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            ConnectorEvent::RemovalResult { task_id, outcome } => Some((*task_id, *outcome)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            (tasks[0], ChatOutcome::Confirmed),
+            (tasks[1], ChatOutcome::Rejected),
+            (tasks[2], ChatOutcome::Answered),
+            (tasks[3], ChatOutcome::Unanswered),
+        ]
+    );
+    // A lost connection leaves the outcome unknown, and nothing is sent again.
+    let lost = h
+        .connector
+        .remove_message(THREAD, SERVER_MESSAGE_ID)
+        .unwrap();
+    h.wire.take_sent();
+    let events = h.poll(120);
+    assert!(events.contains(&ConnectorEvent::RemovalResult {
+        task_id: lost,
+        outcome: ChatOutcome::Unanswered
+    }));
+    assert!(
+        !h.wire
+            .take_sent()
+            .iter()
+            .any(|f| matches!(f, Frame::Data(_)))
+    );
+    assert!(h.connector.remove_message(THREAD, "").is_err());
+    assert!(h.connector.remove_message(0, SERVER_MESSAGE_ID).is_err());
+}
+
+#[test]
+fn a_chat_that_cut_over_to_encryption_takes_no_removal_task() {
+    let mut h = harness();
+    let pending = h
+        .connector
+        .remove_message(THREAD, SERVER_MESSAGE_ID)
+        .unwrap();
+    h.wire.take_sent();
+    answer(
+        &h.wire,
+        StreamId(0),
+        Some(1),
+        vec![
+            call("moveThreadToE2EECutoverFolder", vec![int(THREAD)]),
+            call(
+                "mailboxTaskCompletionApiOnTaskCompletion",
+                vec![int(pending), json!(true)],
+            ),
+        ],
+    );
+    h.poll(1);
+    h.wire.take_sent();
+    assert!(
+        h.connector
+            .remove_message(THREAD, SERVER_MESSAGE_ID)
+            .is_err()
+    );
+    assert!(h.wire.take_sent().is_empty());
+}
+
 // ---- person search and chat creation ------------------------------------
 
 const PERSON: i64 = 100_000_000_000_030;

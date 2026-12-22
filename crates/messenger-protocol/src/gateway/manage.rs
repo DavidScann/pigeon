@@ -1,5 +1,6 @@
 //! Tasks that manage a chat: rename, members, delete, mute and new groups for
-//! unencrypted chats, accepting a message request, and blocking a person.
+//! unencrypted chats, removing one message for the account, accepting a message
+//! request, and blocking a person.
 //!
 //! **Unverified on a live account.** Labels, queue names and payload keys are
 //! wire facts read from public protocol sources. None has crossed the wire
@@ -14,12 +15,13 @@
 //! | `144` | the thread key | mute on the account |
 //! | `130` | the new thread ID | create a group |
 //! | `66` | `message_request` | accept a message request |
+//! | `155` | `155` | remove one message for this account only |
 //! | `334` | `native_sync_block` | block or unblock a person |
 
 use super::{
     json::{JsonObject, push_string},
     request::RequestError,
-    task::Task,
+    task::{Task, check_message_id},
 };
 use std::fmt;
 
@@ -31,6 +33,7 @@ pub const LABEL_MUTE_THREAD: &str = "144";
 pub const LABEL_DELETE_THREAD: &str = "146";
 pub const LABEL_ACCEPT_REQUEST: &str = "66";
 pub const LABEL_BLOCK_USER: &str = "334";
+pub const LABEL_REMOVE_MESSAGE: &str = "155";
 const ACCEPT_QUEUE: &str = "message_request";
 const BLOCK_QUEUE: &str = "native_sync_block";
 /// The sync group an end-to-end encrypted thread is accepted in.
@@ -123,6 +126,13 @@ pub struct MuteThread {
     pub expire_time_ms: i64,
 }
 
+/// Remove one message from this account's copy of a plain chat (label 155).
+/// Everyone else keeps it.
+pub struct RemoveMessage<'a> {
+    pub thread_key: i64,
+    pub message_id: &'a str,
+}
+
 /// Create a group (label 130).
 pub struct CreateGroup<'a> {
     /// The other members. The account is not listed.
@@ -157,6 +167,7 @@ redacted!(
     DeleteThread => "DeleteThread",
     MuteThread => "MuteThread",
     CreateGroup<'_> => "CreateGroup",
+    RemoveMessage<'_> => "RemoveMessage",
 );
 
 impl Task for RenameThread<'_> {
@@ -264,6 +275,25 @@ impl Task for MuteThread {
             .int("mailbox_type", 0)
             .int("mute_expire_time_ms", self.expire_time_ms)
             .int("sync_group", 1)
+            .finish())
+    }
+}
+
+impl Task for RemoveMessage<'_> {
+    fn label(&self) -> &'static str {
+        LABEL_REMOVE_MESSAGE
+    }
+
+    fn queue_name(&self) -> String {
+        LABEL_REMOVE_MESSAGE.to_owned()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread(self.thread_key)?;
+        check_message_id(self.message_id)?;
+        Ok(JsonObject::new()
+            .int("thread_key", self.thread_key)
+            .string("message_id", self.message_id)
             .finish())
     }
 }
@@ -442,6 +472,27 @@ mod tests {
                 .into()
             )
         );
+    }
+
+    #[test]
+    fn gateway_remove_message_exact_json() {
+        let task = |thread_key, message_id| RemoveMessage {
+            thread_key,
+            message_id,
+        };
+        assert_eq!(
+            parts(&task(THREAD, "mid.$synthetic\"1")),
+            (
+                "155",
+                "155".into(),
+                r#"{"thread_key":800000000000001,"message_id":"mid.$synthetic\"1"}"#.into()
+            )
+        );
+        for (thread_key, message_id) in [(0, "mid"), (-1, "mid"), (THREAD, "")] {
+            assert!(task(thread_key, message_id).payload().is_err());
+        }
+        let shown = format!("{:?}", task(THREAD, "mid.$secret"));
+        assert!(!shown.contains("8000000") && !shown.contains("secret"), "{shown}");
     }
 
     #[test]

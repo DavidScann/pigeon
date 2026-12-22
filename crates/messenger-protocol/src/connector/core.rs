@@ -161,6 +161,11 @@ pub enum ConnectorEvent {
     /// themselves arrive as [`ConnectorEvent::Records`], before this event or
     /// on a later sync push.
     HistoryAnswered { task_id: i64, accepted: bool },
+    /// The answer to [`Connector::remove_message`].
+    RemovalResult {
+        task_id: i64,
+        outcome: super::people::ChatOutcome,
+    },
     /// The answer to one chat-management request. See [`Connector::rename_thread`] and its
     /// neighbours.
     ManageResult {
@@ -215,6 +220,9 @@ impl fmt::Debug for ConnectorEvent {
             Self::ChatRequest { outcome, .. } => {
                 f.debug_tuple("ChatRequest").field(outcome).finish()
             }
+            Self::RemovalResult { outcome, .. } => {
+                f.debug_tuple("RemovalResult").field(outcome).finish()
+            }
             Self::ManageResult { outcome, .. } => {
                 f.debug_tuple("ManageResult").field(outcome).finish()
             }
@@ -232,6 +240,8 @@ pub(super) enum PendingKind {
         message_id: String,
     },
     Modification,
+    /// One message removed for this account.
+    Removal,
     Search,
     Chat {
         user_id: i64,
@@ -834,6 +844,14 @@ impl Connector {
                         rejected: false,
                     }),
                     Some(Pending {
+                        kind: PendingKind::Removal,
+                        task_id,
+                        ..
+                    }) => out.push(ConnectorEvent::RemovalResult {
+                        task_id,
+                        outcome: super::people::ChatOutcome::Unanswered,
+                    }),
+                    Some(Pending {
                         kind: PendingKind::Search,
                         task_id,
                         ..
@@ -908,6 +926,7 @@ impl Connector {
                         p.kind,
                         PendingKind::Reaction { .. }
                             | PendingKind::Modification
+                            | PendingKind::Removal
                             | PendingKind::Chat { .. }
                             | PendingKind::Manage { .. }
                             | PendingKind::Block { .. }
@@ -960,6 +979,7 @@ impl Connector {
         // Read before the records move on; an unreadable answer reads as none.
         let answered = decoded.as_ref().ok().and_then(Option::as_deref);
         let people = pending.and_then(|p| match p.kind {
+            PendingKind::Removal => Some(super::manage::removal_answered(p.task_id, answered)),
             PendingKind::Search => Some(super::people::found(p.task_id, answered)),
             PendingKind::Chat { user_id } => {
                 Some(super::people::answered(p.task_id, user_id, answered))

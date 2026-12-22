@@ -232,7 +232,7 @@ impl fmt::Debug for SendTextMessage {
     }
 }
 
-fn check_message_id(id: &str) -> Result<(), RequestError> {
+pub(super) fn check_message_id(id: &str) -> Result<(), RequestError> {
     if id.trim().is_empty() || id.len() > MAX_MESSAGE_ID || id.chars().any(char::is_control) {
         return Err(RequestError::InvalidField("message_id"));
     }
