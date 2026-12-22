@@ -23,6 +23,8 @@ mod device;
 mod envelope;
 mod epoch;
 mod message;
+#[cfg(test)]
+mod testing;
 
 pub use code::RecoveryKey;
 pub use device::{EncryptedSecrets, VirtualDevice};
