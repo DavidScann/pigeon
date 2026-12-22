@@ -80,7 +80,7 @@ pub(super) fn plain_thread(store: &InboxStore, account: &str, thread: &str) -> b
 /// A plain thread that may be written into: not one in requests, spam or a hidden folder, and
 /// not a one-to-one with a blocked person.
 /// Incoming data uses [`plain_thread`], which cares about neither.
-fn open_plain_thread(store: &InboxStore, account: &str, thread: &str) -> bool {
+pub(super) fn open_plain_thread(store: &InboxStore, account: &str, thread: &str) -> bool {
     store
         .thread_route(account, thread)
         .is_ok_and(|route| route.held.is_none() && !route.blocked && plain_route(route))
@@ -321,7 +321,7 @@ struct Transfer {
     result: Receiver<Option<i64>>,
 }
 
-type Upload = dyn Fn(i64, File) -> Option<i64> + Send + Sync;
+pub(super) type Upload = dyn Fn(i64, File) -> Option<i64> + Send + Sync;
 
 #[derive(Default)]
 pub(super) struct Outbox {
@@ -353,6 +353,11 @@ impl Outbox {
             upload,
             ..Self::default()
         }
+    }
+
+    /// The session's plain upload, shared with a group photo change.
+    pub(super) fn uploader(&self) -> Option<Arc<Upload>> {
+        self.upload.clone()
     }
 
     pub(super) fn drain(

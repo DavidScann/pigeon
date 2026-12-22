@@ -1,5 +1,5 @@
-//! Tasks that manage a chat: rename, nicknames, members, delete, mute and new groups for
-//! unencrypted chats, removing one message for the account, accepting a message
+//! Tasks that manage a chat: rename, nicknames, quick emoji, group photo, theme, members,
+//! delete, mute and new groups for unencrypted chats, removing one message for the account, accepting a message
 //! request, and blocking a person.
 //!
 //! **Unverified on a live account.** Labels, queue names and payload keys are
@@ -10,6 +10,9 @@
 //! | --- | --- | --- |
 //! | `32` | the thread key | rename a group |
 //! | `44` | `thread_participant_nickname` | set or clear one person's nickname |
+//! | `100003` | `thread_quick_reaction` | set the chat's quick emoji for everyone |
+//! | `37` | `thread_image` | set a group's photo from an uploaded image |
+//! | `43` | `thread_theme` | set the chat's theme for everyone |
 //! | `23` | the thread key | add members |
 //! | `140` | `remove_participant_v2` | remove a member, or leave |
 //! | `146` | the thread key | delete the chat from this account |
@@ -29,6 +32,9 @@ use std::fmt;
 pub const LABEL_ADD_PARTICIPANTS: &str = "23";
 pub const LABEL_RENAME_THREAD: &str = "32";
 pub const LABEL_SET_NICKNAME: &str = "44";
+pub const LABEL_QUICK_EMOJI: &str = "100003";
+pub const LABEL_THREAD_IMAGE: &str = "37";
+pub const LABEL_THREAD_THEME: &str = "43";
 pub const LABEL_CREATE_GROUP: &str = "130";
 pub const LABEL_REMOVE_PARTICIPANT: &str = "140";
 pub const LABEL_MUTE_THREAD: &str = "144";
@@ -39,6 +45,9 @@ pub const LABEL_REMOVE_MESSAGE: &str = "155";
 const ACCEPT_QUEUE: &str = "message_request";
 const NICKNAME_QUEUE: &str = "thread_participant_nickname";
 const BLOCK_QUEUE: &str = "native_sync_block";
+const QUICK_EMOJI_QUEUE: &str = "thread_quick_reaction";
+const THREAD_IMAGE_QUEUE: &str = "thread_image";
+const THREAD_THEME_QUEUE: &str = "thread_theme";
 /// The sync group an end-to-end encrypted thread is accepted in.
 const ENCRYPTED_SYNC_GROUP: i64 = 95;
 const REMOVE_PARTICIPANT_QUEUE: &str = "remove_participant_v2";
@@ -48,6 +57,7 @@ const GROUP_SEND_TYPE: i64 = 8;
 /// Local caps, not protocol limits.
 pub const MAX_GROUP_NAME_CHARS: usize = 100;
 pub const MAX_NICKNAME_CHARS: usize = 50;
+pub const MAX_QUICK_EMOJI_BYTES: usize = 64;
 pub const MAX_ADDED_MEMBERS: usize = 50;
 /// A group needs this many people besides the account.
 pub const MIN_GROUP_OTHERS: usize = 2;
@@ -69,6 +79,16 @@ pub fn valid_nickname(name: &str) -> bool {
         || !name.trim().is_empty()
             && name.chars().count() <= MAX_NICKNAME_CHARS
             && !name.chars().any(char::is_control)
+}
+
+/// One short emoji: not text, a space or a control character.
+pub fn valid_quick_emoji(emoji: &str) -> bool {
+    !emoji.is_empty()
+        && emoji.len() <= MAX_QUICK_EMOJI_BYTES
+        && !emoji.is_ascii()
+        && !emoji
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c.is_ascii_alphabetic())
 }
 
 /// `-1`, `0`, or a positive Unix time in milliseconds.
@@ -121,6 +141,25 @@ pub struct SetNickname<'a> {
     pub thread_key: i64,
     pub contact_id: i64,
     pub nickname: &'a str,
+}
+
+/// Set the emoji everyone in the chat sends with one tap (label 100003).
+pub struct SetQuickEmoji<'a> {
+    pub thread_key: i64,
+    pub emoji: &'a str,
+}
+
+/// Set a group's photo to an image already uploaded (label 37).
+pub struct SetThreadImage {
+    pub thread_key: i64,
+    pub image_id: i64,
+}
+
+/// Set the chat's theme for everyone (label 43). Some public clients send more
+/// tasks beside this one; they disagree on the need, so none is sent here.
+pub struct SetThreadTheme {
+    pub thread_key: i64,
+    pub theme_id: i64,
 }
 
 /// Add people to a group (label 23).
@@ -184,6 +223,9 @@ redacted!(
     SetUserBlock<'_> => "SetUserBlock",
     RenameThread<'_> => "RenameThread",
     SetNickname<'_> => "SetNickname",
+    SetQuickEmoji<'_> => "SetQuickEmoji",
+    SetThreadImage => "SetThreadImage",
+    SetThreadTheme => "SetThreadTheme",
     AddParticipants<'_> => "AddParticipants",
     RemoveParticipant => "RemoveParticipant",
     DeleteThread => "DeleteThread",
@@ -238,6 +280,74 @@ impl Task for SetNickname<'_> {
             .string("contact_id", &self.contact_id.to_string())
             .string("nickname", self.nickname)
             .int("sync_group", 1)
+            .finish())
+    }
+}
+
+impl Task for SetQuickEmoji<'_> {
+    fn label(&self) -> &'static str {
+        LABEL_QUICK_EMOJI
+    }
+
+    fn queue_name(&self) -> String {
+        QUICK_EMOJI_QUEUE.to_owned()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread(self.thread_key)?;
+        if !valid_quick_emoji(self.emoji) {
+            return Err(RequestError::InvalidField("custom_emoji"));
+        }
+        Ok(JsonObject::new()
+            .int("thread_key", self.thread_key)
+            .string("custom_emoji", self.emoji)
+            .int("sync_group", 1)
+            .finish())
+    }
+}
+
+impl Task for SetThreadImage {
+    fn label(&self) -> &'static str {
+        LABEL_THREAD_IMAGE
+    }
+
+    fn queue_name(&self) -> String {
+        THREAD_IMAGE_QUEUE.to_owned()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread(self.thread_key)?;
+        if self.image_id <= 0 {
+            return Err(RequestError::InvalidField("image_id"));
+        }
+        Ok(JsonObject::new()
+            .int("thread_key", self.thread_key)
+            .int("image_id", self.image_id)
+            .int("sync_group", 1)
+            .finish())
+    }
+}
+
+impl Task for SetThreadTheme {
+    fn label(&self) -> &'static str {
+        LABEL_THREAD_THEME
+    }
+
+    fn queue_name(&self) -> String {
+        THREAD_THEME_QUEUE.to_owned()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread(self.thread_key)?;
+        if self.theme_id <= 0 {
+            return Err(RequestError::InvalidField("theme_fbid"));
+        }
+        Ok(JsonObject::new()
+            .int("thread_key", self.thread_key)
+            .int("theme_fbid", self.theme_id)
+            .null("source")
+            .int("sync_group", 1)
+            .null("payload")
             .finish())
     }
 }
@@ -547,6 +657,74 @@ mod tests {
         }
         let shown = format!("{:?}", task(THREAD, A, "Secret"));
         assert!(!shown.contains("8000000") && !shown.contains("Secret"), "{shown}");
+    }
+
+    #[test]
+    fn gateway_quick_emoji_exact_json_and_bounds() {
+        let task = |thread_key, emoji| SetQuickEmoji { thread_key, emoji };
+        assert_eq!(
+            parts(&task(THREAD, "👍🏽")),
+            (
+                "100003",
+                "thread_quick_reaction".into(),
+                r#"{"thread_key":800000000000001,"custom_emoji":"👍🏽","sync_group":1}"#.into()
+            )
+        );
+        let long = "🌱".repeat(17);
+        for bad in [
+            task(0, "👍"),
+            task(-1, "👍"),
+            task(THREAD, ""),
+            task(THREAD, "a"),
+            task(THREAD, "ok"),
+            task(THREAD, "👍 "),
+            task(THREAD, "👍\n"),
+            task(THREAD, "👍x"),
+            task(THREAD, &long),
+        ] {
+            assert!(bad.payload().is_err());
+        }
+        let longest = "🌱".repeat(16);
+        assert!(task(THREAD, &longest).payload().is_ok());
+        let shown = format!("{:?}", task(THREAD, "🌱"));
+        assert!(!shown.contains("8000000") && !shown.contains('🌱'), "{shown}");
+    }
+
+    #[test]
+    fn gateway_thread_image_exact_json_and_bounds() {
+        let task = |thread_key, image_id| SetThreadImage { thread_key, image_id };
+        assert_eq!(
+            parts(&task(THREAD, A)),
+            (
+                "37",
+                "thread_image".into(),
+                r#"{"thread_key":800000000000001,"image_id":900000000000007,"sync_group":1}"#
+                    .into()
+            )
+        );
+        for (thread_key, image_id) in [(0, A), (-1, A), (THREAD, 0), (THREAD, -1)] {
+            assert!(task(thread_key, image_id).payload().is_err());
+        }
+        let shown = format!("{:?}", task(THREAD, A));
+        assert!(!shown.contains("8000000") && !shown.contains("9000000"), "{shown}");
+    }
+
+    #[test]
+    fn gateway_thread_theme_exact_json_and_bounds() {
+        let task = |thread_key, theme_id| SetThreadTheme { thread_key, theme_id };
+        assert_eq!(
+            parts(&task(THREAD, A)),
+            (
+                "43",
+                "thread_theme".into(),
+                r#"{"thread_key":800000000000001,"theme_fbid":900000000000007,"source":null,"sync_group":1,"payload":null}"#.into()
+            )
+        );
+        for (thread_key, theme_id) in [(0, A), (-1, A), (THREAD, 0), (THREAD, -1)] {
+            assert!(task(thread_key, theme_id).payload().is_err());
+        }
+        let shown = format!("{:?}", task(THREAD, A));
+        assert!(!shown.contains("8000000") && !shown.contains("9000000"), "{shown}");
     }
 
     #[test]

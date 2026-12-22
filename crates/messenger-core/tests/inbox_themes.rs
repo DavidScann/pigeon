@@ -47,6 +47,32 @@ fn colors_survive_a_reopen_and_clear() {
 }
 
 #[test]
+fn received_themes_keep_their_latest_colour_and_are_bounded() {
+    use messenger_core::sqlite::inbox::MAX_THEME_CHOICES;
+    let db = Database::new();
+    let (a, b) = (0xFF11_2233u32 as i32, 0xFF44_5566u32 as i32);
+    {
+        let mut store = InboxStore::open(&db.path(), ME).unwrap();
+        assert!(store.theme_choices(ME).unwrap().is_empty());
+        assert_eq!(store.apply_theme_choices(ME, &[(9, a), (5, a)]).unwrap(), 2);
+        assert_eq!(store.apply_theme_choices(ME, &[(9, a)]).unwrap(), 0);
+        assert_eq!(store.apply_theme_choices(ME, &[(9, b)]).unwrap(), 1);
+        for bad in [(0, a), (-1, a), (7, 0)] {
+            assert!(store.apply_theme_choices(ME, &[bad]).is_err());
+        }
+        assert!(store.apply_theme_choices("other", &[]).is_err());
+        assert!(store.theme_choices("other").is_err());
+    }
+    let mut store = InboxStore::open_existing(&db.path(), ME).unwrap();
+    assert_eq!(store.theme_choices(ME).unwrap(), vec![(5, a), (9, b)]);
+    let many: Vec<_> = (100..100 + MAX_THEME_CHOICES).map(|id| (id, a)).collect();
+    store.apply_theme_choices(ME, &many).unwrap();
+    assert_eq!(store.theme_choices(ME).unwrap().len() as i64, MAX_THEME_CHOICES);
+    // A known theme still changes colour when the table is full.
+    assert_eq!(store.apply_theme_choices(ME, &[(5, b)]).unwrap(), 1);
+}
+
+#[test]
 fn another_account_cannot_read_or_write() {
     let db = Database::new();
     let mut store = InboxStore::open(&db.path(), ME).unwrap();

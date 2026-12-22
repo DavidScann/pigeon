@@ -1,5 +1,5 @@
-//! Chat management on an open connection: rename, members, delete, mute, new
-//! groups, accepting a message request and blocking a person.
+//! Chat management on an open connection: rename, members, quick emoji, group
+//! photo, theme, delete, mute, new groups, accepting a message request and blocking a person.
 //!
 //! **Unverified on a live account.** Each request is one task on its own
 //! one-off stream, sent at most once and never retried. The queues and labels
@@ -14,7 +14,8 @@ use crate::{
         ids::new_uuid_v4,
         manage::{
             AcceptMessageRequest, AddParticipants, CreateGroup, DeleteThread, MuteThread,
-            RemoveMessage, RemoveParticipant, RenameThread, SetNickname, SetUserBlock,
+            RemoveMessage, RemoveParticipant, RenameThread, SetNickname, SetQuickEmoji,
+            SetThreadImage, SetThreadTheme, SetUserBlock,
         },
     },
     lightspeed::{Record, TaskSignal, Value},
@@ -46,6 +47,42 @@ impl Connector {
             thread_key,
             contact_id,
             nickname,
+        };
+        self.open_task(&task, PendingKind::Manage { thread_key })
+    }
+
+    /// Set the chat's quick emoji for everyone. Has a server effect.
+    pub fn set_quick_emoji(&mut self, thread_key: i64, emoji: &str) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        let task = SetQuickEmoji { thread_key, emoji };
+        self.open_task(&task, PendingKind::Manage { thread_key })
+    }
+
+    /// Set a group's photo to an uploaded image. Has a server effect. The caller
+    /// checks that the thread is a group the account is in.
+    pub fn set_thread_image(
+        &mut self,
+        thread_key: i64,
+        image_id: i64,
+    ) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        let task = SetThreadImage {
+            thread_key,
+            image_id,
+        };
+        self.open_task(&task, PendingKind::Manage { thread_key })
+    }
+
+    /// Set the chat's theme for everyone. Has a server effect.
+    pub fn set_thread_theme(
+        &mut self,
+        thread_key: i64,
+        theme_id: i64,
+    ) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        let task = SetThreadTheme {
+            thread_key,
+            theme_id,
         };
         self.open_task(&task, PendingKind::Manage { thread_key })
     }

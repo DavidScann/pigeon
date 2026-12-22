@@ -91,6 +91,9 @@ pub use quick_emoji::valid_quick_emoji;
 
 #[path = "inbox_themes.rs"]
 mod themes;
+#[path = "inbox_theme_choices.rs"]
+mod theme_choices;
+pub use theme_choices::MAX_THEME_CHOICES;
 #[path = "inbox_nicknames.rs"]
 mod nicknames;
 #[path = "inbox_events.rs"]
@@ -332,6 +335,7 @@ impl InboxStore {
             directory::migrate(&tx)?;
             pictures::migrate(&tx)?;
             themes::migrate(&tx)?;
+            theme_choices::migrate(&tx)?;
             quick_emoji::migrate(&tx)?;
             state::migrate(&tx)?;
             withdrawals::migrate(&tx)?;
@@ -408,6 +412,7 @@ impl InboxStore {
         directory::migrate(&tx)?;
         pictures::migrate(&tx)?;
         themes::migrate(&tx)?;
+        theme_choices::migrate(&tx)?;
         quick_emoji::migrate(&tx)?;
         state::migrate(&tx)?;
         withdrawals::migrate(&tx)?;

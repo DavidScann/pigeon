@@ -114,6 +114,31 @@ fn color_of(name: &str, args: Vec<Json>) -> Option<i64> {
 }
 
 #[test]
+fn thread_theme_id_is_read_at_each_procedures_own_position_and_leniently() {
+    const THEME: i64 = 196_241_301_102_133;
+    for (name, index) in [("deleteThenInsertThread", 34), ("updateOrInsertThread", 38)] {
+        for (value, expected) in [
+            (int(THEME), Some(THEME)),
+            (Json::Null, None),
+            (int(0), None),
+            (int(-5), None),
+            (json!("blue"), None),
+        ] {
+            let mut args = thread_row(90, None);
+            args[index] = value;
+            let Record::Thread(t) = one(name, args).unwrap() else {
+                panic!("thread expected")
+            };
+            assert_eq!(t.theme_id, expected);
+        }
+    }
+    let Record::Thread(short) = one("deleteThenInsertThread", thread_row(20, None)).unwrap() else {
+        panic!("thread expected")
+    };
+    assert_eq!(short.theme_id, None);
+}
+
+#[test]
 fn optional_chat_emoji_distinguishes_absent_clear_and_custom_choice() {
     for (name,index) in [("deleteThenInsertThread",31),("updateOrInsertThread",35)] {
         for (value,expected) in [

@@ -14,7 +14,7 @@
 //! | `updateOrInsertThread` | [`Thread`] | as above, without an unread count |
 //!
 //! `Thread::outgoing_bubble_color` is a tail field read at 33 for `deleteThenInsertThread` and at 37 for
-//! `updateOrInsertThread`. The positions and the field name come from the public mautrix/meta table
+//! `updateOrInsertThread`. `Thread::theme_id` follows one column later, at 34 and 38. The positions and the field names come from the public mautrix/meta table
 //! definitions, a protocol reference only (this code is independent). They are not confirmed by a capture
 //! from this project, so the value is display-only and a wrong or missing one reads as absent.
 //! | `verifyThreadExists` | [`ThreadIdentity`] | 0 key, 1 type, 2 folder, 3 parent key, 5 sync group |
@@ -276,6 +276,9 @@ pub struct Thread {
     /// The color the chat's participants chose for outgoing bubbles, as the server sends it. Absent when
     /// the column is missing, null or not an integer.
     pub outgoing_bubble_color: Option<i64>,
+    /// The ID of the theme the chat uses. Absent when the column is missing, null or not a
+    /// positive integer.
+    pub theme_id: Option<i64>,
     /// Missing or unrecognized, explicitly cleared, or supplied in a thread row.
     pub custom_emoji: Option<Option<String>>,
     /// The account-wide mute: negative until turned off, 0 not muted, else a Unix time in ms.
@@ -1179,6 +1182,13 @@ fn thread(
                 ThreadSource::UpdateOrInsert => 37,
             })
             .unwrap_or(None),
+        theme_id: a
+            .opt_i64(match source {
+                ThreadSource::DeleteThenInsert => 34,
+                ThreadSource::UpdateOrInsert => 38,
+            })
+            .unwrap_or(None)
+            .filter(|id| *id > 0),
         mute_expire_time_ms: a.opt_i64(14).unwrap_or(None),
     })
 }

@@ -270,15 +270,17 @@ fn save_pictures(shared: &Shared, store: &mut InboxStore, account: &str) {
 
 /// Best effort: a failed color write never ends the sync. Colors lost that way come back with the next thread row.
 fn save_themes(shared: &Shared, store: &mut InboxStore, account: &str) {
-    let (learned, emojis) = {
+    let (learned, emojis, choices) = {
         let mut themes = lock(&shared.themes);
         (themes.take_pending(), std::mem::take(&mut themes.pending_emoji).into_iter()
-            .map(|(id,value)| (id.to_string(),value)).collect::<Vec<_>>())
+            .map(|(id,value)| (id.to_string(),value)).collect::<Vec<_>>(),
+            std::mem::take(&mut themes.pending_choices).into_iter().collect::<Vec<_>>())
     };
-    if learned.is_empty() && emojis.is_empty() { return; }
+    if learned.is_empty() && emojis.is_empty() && choices.is_empty() { return; }
     let _writer = inbox_write_lock();
     for chunk in learned.chunks(MAX_THEME_UPDATES) { let _ = store.apply_themes(account, chunk); }
     for chunk in emojis.chunks(MAX_THEME_UPDATES) { let _ = store.apply_quick_emoji(account, chunk); }
+    for chunk in choices.chunks(MAX_THEME_UPDATES) { let _ = store.apply_theme_choices(account, chunk); }
 }
 
 /// The chat colors participants chose, newest wins. Changes queue in `pending` and go to the inbox store
@@ -289,6 +291,9 @@ struct Themes {
     bubbles: HashMap<i64, i32>,
     emoji: HashMap<i64, String>,
     pending_emoji: HashMap<i64, Option<String>>,
+    /// Theme IDs seen with their colour, and those still to be saved for the theme chooser.
+    choices: HashMap<i64, i32>,
+    pending_choices: HashMap<i64, i32>,
     /// Latest change per thread since the last save: `None` clears the stored color.
     pending: HashMap<i64, Option<i32>>,
 }
@@ -321,6 +326,11 @@ impl Themes {
                     None if self.emoji.remove(&id).is_some() => { self.pending_emoji.insert(id,None); }
                     _ => {}
                 }
+            }
+            if let (Some(theme), Some(color)) = (thread.theme_id, thread.outgoing_bubble_color.and_then(Self::bubble_color))
+                && (self.choices.len() < Self::LIMIT || self.choices.contains_key(&theme))
+                && self.choices.insert(theme, color) != Some(color) {
+                self.pending_choices.insert(theme, color);
             }
             match thread.outgoing_bubble_color.and_then(Self::bubble_color) {
                 Some(color) if thread.thread_key > 0 => {
@@ -741,7 +751,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
             outbox.drain(&mut connector,&store,&account,&shared);
             shared.drain_people(&mut connector);
             shared.drain_history(&mut connector,&mut store,&account);
-            shared.drain_manage(&mut connector,&store,&account);
+            shared.drain_manage(&mut connector,&store,&account,outbox.uploader());
             shared.drain_activity(&mut store,&account,&mut connector);
         }
         sequence_started = true;
@@ -1413,7 +1423,8 @@ mod tests {
         Record::Thread(Thread { source: ThreadSource::DeleteThenInsert, thread_key: key, thread_type: Some(ThreadType(kind)),
             name: Some(name.into()), picture_url: None, snippet: Some("synthetic snippet".into()),
             last_activity_ms: Some(1_700_000_000_000), last_read_watermark_ms: None, folder: Some("inbox".into()),
-            unread_count: Some(2), outgoing_bubble_color: None, custom_emoji: None, mute_expire_time_ms: None })
+            unread_count: Some(2), outgoing_bubble_color: None, theme_id: None, custom_emoji: None,
+            mute_expire_time_ms: None })
     }
 
     pub(super) fn message(id: &str, thread: i64, text: Option<&str>) -> Message {
@@ -1910,6 +1921,32 @@ mod tests {
         assert!(stranger.bubbles.is_empty());
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_theme_is_remembered_with_the_colour_from_the_same_row() {
+        let root = std::env::temp_dir().join(format!("theme-choices-{}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let mut store = InboxStore::open(&root.join("inbox"), "7").unwrap();
+        let shared = Shared::new(false);
+        let apply = |store: &mut InboxStore, theme, color| {
+            let Record::Thread(mut row) = thread(42, 2, "Synthetic") else { unreachable!() };
+            row.theme_id = theme;
+            row.outgoing_bubble_color = color;
+            lock(&shared.themes).update(&[Record::Thread(row)]);
+            save_themes(&shared, store, "7");
+        };
+        apply(&mut store, Some(5), None);
+        apply(&mut store, None, Some(0xFF11_2233));
+        apply(&mut store, Some(5), Some(12));
+        assert!(store.theme_choices("7").unwrap().is_empty());
+        apply(&mut store, Some(5), Some(0xFF11_2233));
+        apply(&mut store, Some(6), Some(0xFF44_5566));
+        // A later chat of another theme does not forget an earlier one.
+        assert_eq!(store.theme_choices("7").unwrap(),
+            vec![(5, 0xFF11_2233u32 as i32), (6, 0xFF44_5566u32 as i32)]);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

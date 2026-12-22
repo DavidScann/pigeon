@@ -1,5 +1,5 @@
-//! Chat management on the running session: rename, nicknames, members, leave, delete,
-//! account-wide mute and new groups for unencrypted chats; accepting a message
+//! Chat management on the running session: rename, nicknames, quick emoji, group photo,
+//! theme, members, leave, delete, account-wide mute and new groups for unencrypted chats; accepting a message
 //! request and blocking a person for either kind.
 //!
 //! **Unverified on a live account.** Java queues one command here; only the
@@ -16,13 +16,29 @@
 //! - Nothing is changed locally on the strength of a request. The inbox moves
 //!   when the server's own rows arrive, with one exception: a confirmed accept
 //!   moves the chat to Chats unless a later folder row says otherwise.
+//! - A quick emoji or theme is `done` only when a thread row for the chat
+//!   carries that value; a task answer alone is not enough. A group photo row
+//!   carries a link and no image ID, so it cannot be matched to the upload:
+//!   it needs both a successful task answer and a new picture row for the chat.
+//! - A group photo is uploaded off the socket thread first. The permission,
+//!   route and sending checks run before the upload and again before the task.
 
 use super::*;
 use messenger_core::sqlite::inbox::{ChatInfo, InboxReader, MAX_MUTE_UPDATES, ThreadFolder};
 use messenger_protocol::{
     connector::{ChatOutcome, replaced_thread},
     gateway::manage::{MIN_GROUP_OTHERS, valid_group_name, valid_members, valid_mute, valid_nickname},
+    web_session::upload::valid_file,
 };
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+/// Messenger's default blue theme, as two public community sources list it. Unverified live.
+const DEFAULT_THEME: (i64, i32) = (196_241_301_102_133, 0xFF00_84FF_u32 as i32);
+/// The one picture a group photo upload carries. Java always makes a JPEG.
+const PHOTO_NAME: &str = "group-photo.jpg";
+const PHOTO_MIME: &str = "image/jpeg";
+/// Longer than the upload request's own timeout.
+const UPLOAD_WAIT: Duration = Duration::from_secs(45);
 
 const MAX_WAIT: Duration = Duration::from_secs(45);
 /// How long to wait for the server's row after an answer that says neither
@@ -40,6 +56,12 @@ pub(crate) enum Action {
         contact: i64,
         name: Zeroizing<String>,
     },
+    /// The emoji everyone in the chat sends with one tap.
+    QuickEmoji(String),
+    /// A theme this account has received, or the default.
+    Theme(i64),
+    /// A group's photo. The bytes are held by the command, not here.
+    Photo,
     Add(Vec<i64>),
     Remove(i64),
     Leave,
@@ -57,6 +79,8 @@ pub(crate) enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     Queued,
+    /// The photo is uploading; no task has left.
+    Uploading(Instant),
     Sent(Instant),
     Done,
     Failed,
@@ -65,12 +89,13 @@ enum Stage {
 
 impl Stage {
     fn active(self) -> bool {
-        matches!(self, Self::Queued | Self::Sent(_))
+        matches!(self, Self::Queued | Self::Uploading(_) | Self::Sent(_))
     }
 
     fn name(self) -> &'static str {
         match self {
-            Self::Queued => "queued",
+            // Java waits on both.
+            Self::Queued | Self::Uploading(_) => "queued",
             Self::Sent(_) => "sent",
             Self::Done => "done",
             Self::Failed => "failed",
@@ -102,6 +127,13 @@ struct Command {
     awaiting: Vec<i64>,
     /// The folder the newest row named for the chat since an accept left.
     filed: Option<ThreadFolder>,
+    /// The photo bytes until the upload takes them.
+    photo: Option<Zeroizing<Vec<u8>>>,
+    upload: Option<Receiver<Option<i64>>>,
+    /// A picture row for the chat arrived since the photo task left.
+    pictured: bool,
+    /// The server answered that the photo task succeeded.
+    accepted: bool,
 }
 
 #[derive(Default)]
@@ -119,6 +151,9 @@ impl Requests {
 trait ManageGateway {
     fn rename(&mut self, key: i64, name: &str) -> Option<i64>;
     fn nickname(&mut self, key: i64, contact: i64, name: &str) -> Option<i64>;
+    fn quick_emoji(&mut self, key: i64, emoji: &str) -> Option<i64>;
+    fn theme(&mut self, key: i64, theme: i64) -> Option<i64>;
+    fn photo(&mut self, key: i64, image: i64) -> Option<i64>;
     fn add(&mut self, key: i64, ids: &[i64]) -> Option<i64>;
     fn remove(&mut self, key: i64, contact: i64) -> Option<i64>;
     fn delete(&mut self, key: i64) -> Option<i64>;
@@ -135,6 +170,15 @@ impl ManageGateway for Connector {
     }
     fn nickname(&mut self, key: i64, contact: i64, name: &str) -> Option<i64> {
         self.set_nickname(key, contact, name).ok()
+    }
+    fn quick_emoji(&mut self, key: i64, emoji: &str) -> Option<i64> {
+        self.set_quick_emoji(key, emoji).ok()
+    }
+    fn theme(&mut self, key: i64, theme: i64) -> Option<i64> {
+        self.set_thread_theme(key, theme).ok()
+    }
+    fn photo(&mut self, key: i64, image: i64) -> Option<i64> {
+        self.set_thread_image(key, image).ok()
     }
     fn add(&mut self, key: i64, ids: &[i64]) -> Option<i64> {
         self.add_participants(key, ids).ok()
@@ -209,6 +253,9 @@ fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
                     || info.peer.as_deref().and_then(plain::key) == Some(*contact)
                     || info.members.iter().any(|member| member.contact_id == contact.to_string()))
         }
+        // A change everyone sees, so not toward a blocked person.
+        Action::QuickEmoji(_) | Action::Theme(_) => inside && !info.blocked,
+        Action::Photo => own_group,
         Action::Delete => true,
         Action::Mute(_) => inside,
         // Decided above.
@@ -221,6 +268,9 @@ fn valid_input(action: &Action) -> bool {
         Action::Rename(name) => valid_group_name(name),
         Action::Nickname { contact, name } => *contact > 0 && valid_nickname(name),
         Action::Add(ids) => valid_members(ids, 1),
+        Action::QuickEmoji(emoji) => messenger_core::sqlite::inbox::valid_quick_emoji(emoji),
+        Action::Theme(id) => *id > 0,
+        Action::Photo => true,
         Action::Remove(id) => *id > 0,
         Action::Mute(expire) => valid_mute(*expire),
         Action::Leave | Action::Delete | Action::Accept | Action::Block { .. } => true,
@@ -264,6 +314,28 @@ fn confirmed_by(command: &mut Command, account: i64, records: &[Record]) -> bool
                 if added.thread_key == key && added.contact_id == *contact
                     && added.nickname.as_deref() == Some(name.as_str()))
         }),
+        Action::QuickEmoji(emoji) => records.iter().any(|r| {
+            matches!(r, Record::Thread(t)
+                if t.thread_key == key && matches!(&t.custom_emoji, Some(Some(set)) if set == emoji))
+        }),
+        Action::Theme(theme) => records
+            .iter()
+            .any(|r| matches!(r, Record::Thread(t) if t.thread_key == key && t.theme_id == Some(*theme))),
+        Action::Photo => {
+            command.pictured |= records.iter().any(|r| {
+                let link = match r {
+                    Record::ThreadUpdate(ThreadUpdate::Image {
+                        thread_key,
+                        url,
+                        fallback,
+                    }) if *thread_key == key => url.as_ref().or(fallback.as_ref()),
+                    Record::Thread(t) if t.thread_key == key => t.picture_url.as_ref(),
+                    _ => None,
+                };
+                link.is_some_and(|link| !link.is_empty())
+            });
+            command.accepted && command.pictured
+        }
         Action::Add(_) => {
             for record in records {
                 if let Record::ParticipantAdded(added) = record
@@ -341,6 +413,58 @@ pub(super) fn apply_mutes(
     Ok(changed)
 }
 
+/// The themes a chooser may offer: the default, then every other theme this account has received.
+fn offered_themes(saved: Vec<(i64, i32)>) -> Vec<(i64, i32)> {
+    let default = saved
+        .iter()
+        .find(|(id, _)| *id == DEFAULT_THEME.0)
+        .copied()
+        .unwrap_or(DEFAULT_THEME);
+    std::iter::once(default)
+        .chain(saved.into_iter().filter(|(id, _)| *id != DEFAULT_THEME.0))
+        .collect()
+}
+
+/// Whether this account may pick this theme. Reads the inbox; off the main thread.
+fn known_theme(path: &std::path::Path, account: &str, theme: i64) -> bool {
+    let saved = {
+        let _writer = inbox_write_lock();
+        InboxReader::default()
+            .theme_choices(path, account)
+            .unwrap_or_default()
+    };
+    offered_themes(saved).iter().any(|(id, _)| *id == theme)
+}
+
+/// The plain photo upload on a thread of its own, or nothing when the session
+/// cannot upload. Nothing is uploaded once the session has stopped (sign-out or
+/// another account) or sending was switched off.
+fn start_upload(
+    session: Arc<Shared>,
+    upload: Option<Arc<plain::Upload>>,
+) -> impl FnOnce(i64, Zeroizing<Vec<u8>>) -> Option<Receiver<Option<i64>>> {
+    move |key, bytes| {
+        let upload = upload?;
+        let (tx, result) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("group-photo".into())
+            .spawn(move || {
+                if !session.stop.load(Ordering::Acquire) && session.sending_allowed() {
+                    let file = plain::File {
+                        name: PHOTO_NAME.into(),
+                        mime: PHOTO_MIME.into(),
+                        caption: String::new(),
+                        voice_note: false,
+                        bytes,
+                    };
+                    let _ = tx.send(upload(key, file));
+                }
+            })
+            .ok()?;
+        Some(result)
+    }
+}
+
 /// The saved chat behind a queue request. Reads the inbox; off the main thread.
 fn saved_chat(path: &std::path::Path, account: &str, thread: &str) -> Option<ChatInfo> {
     thread_local! {
@@ -359,6 +483,30 @@ impl Shared {
     /// sending is off, the session is not live, another command is running,
     /// the input is unusable or the saved chat does not allow it.
     pub(crate) fn queue_manage(&self, thread: &str, action: Action) -> Option<u64> {
+        // A photo needs its bytes; see `queue_photo`.
+        if matches!(action, Action::Photo) {
+            return None;
+        }
+        self.queue_chat(thread, action, None)
+    }
+
+    /// Queue a new photo for a group. The bytes are uploaded once, and only if
+    /// every check still passes when the socket thread takes the command.
+    pub(crate) fn queue_photo(&self, thread: &str, bytes: Zeroizing<Vec<u8>>) -> Option<u64> {
+        if !bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+            || !valid_file(PHOTO_NAME, PHOTO_MIME, false, bytes.len())
+        {
+            return None;
+        }
+        self.queue_chat(thread, Action::Photo, Some(bytes))
+    }
+
+    fn queue_chat(
+        &self,
+        thread: &str,
+        action: Action,
+        photo: Option<Zeroizing<Vec<u8>>>,
+    ) -> Option<u64> {
         if !self.sending_allowed() || !self.live() || !valid_input(&action) {
             return None;
         }
@@ -372,14 +520,16 @@ impl Shared {
             },
             other => other,
         };
-        if !permitted(&info, account, &action) {
+        if !permitted(&info, account, &action)
+            || matches!(action, Action::Theme(theme) if !known_theme(path, account, theme))
+        {
             return None;
         }
         let awaiting = match &action {
             Action::Add(ids) => ids.clone(),
             _ => Vec::new(),
         };
-        self.queue(Target::Chat { key, action }, awaiting, Stage::Queued)
+        self.queue(Target::Chat { key, action }, awaiting, Stage::Queued, photo)
     }
 
     /// Queue a new group with these people. A set whose earlier request has an
@@ -403,10 +553,16 @@ impl Shared {
                 Stage::Queued
             }
         };
-        self.queue(Target::Group(others), Vec::new(), stage)
+        self.queue(Target::Group(others), Vec::new(), stage, None)
     }
 
-    fn queue(&self, target: Target, awaiting: Vec<i64>, stage: Stage) -> Option<u64> {
+    fn queue(
+        &self,
+        target: Target,
+        awaiting: Vec<i64>,
+        stage: Stage,
+        photo: Option<Zeroizing<Vec<u8>>>,
+    ) -> Option<u64> {
         let mut requests = lock(&self.manage);
         if requests.busy() {
             return None;
@@ -421,6 +577,10 @@ impl Shared {
             created: None,
             awaiting,
             filed: None,
+            photo,
+            upload: None,
+            pictured: false,
+            accepted: false,
         });
         Some(id)
     }
@@ -457,9 +617,11 @@ impl Shared {
         connector: &mut Connector,
         store: &InboxStore,
         account: &str,
+        upload: Option<Arc<plain::Upload>>,
     ) {
         let plain = |connector: &Connector, key| connector.allows_plain(key);
-        self.dispatch_manage(connector, plain, store, account, Instant::now());
+        let start = start_upload(Arc::clone(self), upload);
+        self.dispatch_manage(connector, plain, store, account, start, Instant::now());
     }
 
     fn dispatch_manage<G: ManageGateway>(
@@ -468,10 +630,11 @@ impl Shared {
         allows_plain: impl Fn(&G, i64) -> bool,
         store: &InboxStore,
         account: &str,
+        start_upload: impl FnOnce(i64, Zeroizing<Vec<u8>>) -> Option<Receiver<Option<i64>>>,
         now: Instant,
     ) {
         // Take the work, then check and send without holding the lock Java reads through.
-        let (id, target) = {
+        let (id, target, photo, image) = {
             let mut requests = lock(&self.manage);
             let Some(command) = requests.command.as_mut() else {
                 return;
@@ -485,12 +648,32 @@ impl Shared {
                     }
                     return;
                 }
-                Stage::Queued => (command.id, command.target.clone()),
+                Stage::Queued => (
+                    command.id,
+                    command.target.clone(),
+                    command.photo.take(),
+                    None,
+                ),
+                // Nothing but the upload has left, so every failure here changes nothing.
+                Stage::Uploading(until) => {
+                    let image = match command.upload.as_ref().map(Receiver::try_recv) {
+                        Some(Err(TryRecvError::Empty)) if now < until => return,
+                        Some(Ok(Some(image))) if image > 0 => image,
+                        _ => {
+                            command.upload = None;
+                            command.stage = Stage::Failed;
+                            return;
+                        }
+                    };
+                    command.upload = None;
+                    (command.id, command.target.clone(), None, Some(image))
+                }
                 _ => return,
             }
         };
         let allowed = self.sending_allowed() && self.live();
         let mut temporary = None;
+        let mut upload = None;
         let task = match &target {
             _ if !allowed => None,
             Target::Chat { key, action } => {
@@ -508,6 +691,19 @@ impl Shared {
                     _ if !allows_plain(gateway, key) => None,
                     Action::Rename(name) => gateway.rename(key, name),
                     Action::Nickname { contact, name } => gateway.nickname(key, *contact, name),
+                    Action::QuickEmoji(emoji) => gateway.quick_emoji(key, emoji),
+                    Action::Theme(theme) => gateway.theme(key, *theme),
+                    // The same route check as a plain photo, before and after the upload.
+                    Action::Photo if !plain::open_plain_thread(store, account, &key.to_string()) => {
+                        None
+                    }
+                    Action::Photo => match image {
+                        Some(image) => gateway.photo(key, image),
+                        None => {
+                            upload = photo.and_then(|bytes| start_upload(key, bytes));
+                            None
+                        }
+                    },
                     Action::Add(ids) => gateway.add(key, ids),
                     Action::Remove(contact) => gateway.remove(key, *contact),
                     Action::Leave => plain::key(account).and_then(|own| gateway.remove(key, own)),
@@ -524,10 +720,12 @@ impl Shared {
         if let Some(command) = requests.command.as_mut().filter(|c| c.id == id) {
             command.task = task;
             command.temporary = temporary;
-            command.stage = match task {
-                Some(_) => Stage::Sent(now + MAX_WAIT),
-                None => Stage::Failed,
+            command.stage = match (task, &upload) {
+                (Some(_), _) => Stage::Sent(now + MAX_WAIT),
+                (None, Some(_)) => Stage::Uploading(now + UPLOAD_WAIT),
+                (None, None) => Stage::Failed,
             };
+            command.upload = upload;
         }
     }
 
@@ -596,6 +794,25 @@ impl Shared {
         let Stage::Sent(until) = command.stage else {
             return;
         };
+        // For these three a successful answer is not enough on its own.
+        let outcome = match &command.target {
+            Target::Chat {
+                action: Action::QuickEmoji(_) | Action::Theme(_),
+                ..
+            } if outcome == ChatOutcome::Confirmed => ChatOutcome::Answered,
+            Target::Chat {
+                action: Action::Photo,
+                ..
+            } if outcome == ChatOutcome::Confirmed => {
+                command.accepted = true;
+                if command.pictured {
+                    outcome
+                } else {
+                    ChatOutcome::Answered
+                }
+            }
+            _ => outcome,
+        };
         command.stage = match outcome {
             ChatOutcome::Confirmed => Stage::Done,
             ChatOutcome::Rejected => Stage::Failed,
@@ -613,8 +830,11 @@ impl Shared {
     /// The session ended: what never left failed, what left is unknown.
     pub(super) fn finish_manage(&self) {
         if let Some(command) = lock(&self.manage).command.as_mut() {
+            command.photo = None;
+            command.upload = None;
             command.stage = match command.stage {
-                Stage::Queued => Stage::Failed,
+                // An upload alone changes nothing.
+                Stage::Queued | Stage::Uploading(_) => Stage::Failed,
                 Stage::Sent(_) => Stage::Unknown,
                 stage => stage,
             };
@@ -628,7 +848,7 @@ mod jni_boundary {
     use crate::inbox_jni::{READER, identifier, read_path, read_text};
     use jni::{
         JNIEnv,
-        objects::{JClass, JObject, JObjectArray, JString},
+        objects::{JByteArray, JClass, JObject, JObjectArray, JString},
         sys::{JNI_FALSE, jboolean, jint, jlong, jobjectArray, jstring},
     };
     use std::{
@@ -651,6 +871,9 @@ mod jni_boundary {
     const UNBLOCK: jint = 10;
     /// 11 and 12 are Java's message removals, which never come here.
     const NICKNAME: jint = 13;
+    const QUICK_EMOJI: jint = 14;
+    /// 15 is a group photo, which comes through `photoNative`.
+    const THEME: jint = 16;
     /// Longest ID list accepted from Java.
     const MAX_IDS: i32 = 64;
 
@@ -799,6 +1022,11 @@ mod jni_boundary {
                     },
                     _ => return None,
                 },
+                QUICK_EMOJI => Action::QuickEmoji(read_text(&mut env, &name, 64).ok()?),
+                THEME => match ids.as_slice() {
+                    [theme] => Action::Theme(*theme),
+                    _ => return None,
+                },
                 ADD => Action::Add(ids),
                 REMOVE => match ids.as_slice() {
                     [id] => Action::Remove(*id),
@@ -819,6 +1047,60 @@ mod jni_boundary {
         .ok()
         .flatten()
         .map_or(0, |id| id as jlong)
+    }
+
+    /// Returns a request number, or 0 when nothing was queued. Reads the inbox;
+    /// call off the main thread.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_photoNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        thread: JString<'_>,
+        bytes: JByteArray<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::super::session(handle as u64)?;
+            let limit = messenger_protocol::web_session::upload::MAX_UPLOAD_BYTES;
+            if !(1..=limit).contains(&(env.get_array_length(&bytes).ok()? as usize)) {
+                return None;
+            }
+            let thread = identifier(&mut env, &thread).ok()?;
+            let bytes = Zeroizing::new(env.convert_byte_array(&bytes).ok()?);
+            shared.queue_photo(&thread, bytes)
+        }))
+        .ok()
+        .flatten()
+        .map_or(0, |id| id as jlong)
+    }
+
+    /// The themes a chooser may offer, as ID and ARGB colour pairs. Null when the
+    /// inbox cannot be read. Call off the main thread.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_themesNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        inbox: JString<'_>,
+        account: JString<'_>,
+    ) -> jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &inbox).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let saved = {
+                let _writer = super::super::inbox_write_lock();
+                READER
+                    .with_borrow_mut(|r| r.theme_choices(Path::new(&path), &account))
+                    .ok()?
+            };
+            let values: Vec<String> = super::offered_themes(saved)
+                .into_iter()
+                .flat_map(|(id, color)| [id.to_string(), color.to_string()])
+                .collect();
+            strings(&mut env, &values)
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(ptr::null_mut())
     }
 
     #[unsafe(no_mangle)]

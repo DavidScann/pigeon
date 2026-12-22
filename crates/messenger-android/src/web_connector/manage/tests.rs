@@ -3,6 +3,7 @@
 use super::*;
 use messenger_core::sqlite::inbox::ParticipantChange;
 use messenger_protocol::lightspeed::{ThreadMute, ThreadParticipant, Value};
+use std::sync::mpsc;
 
 const OWN: &str = "7";
 const GROUP: i64 = 42;
@@ -14,6 +15,8 @@ struct Fake {
     sent: Vec<String>,
     refuse: bool,
     encrypted: Vec<i64>,
+    /// Every upload started, with the sender its result comes through.
+    uploads: Vec<(i64, Vec<u8>, mpsc::SyncSender<Option<i64>>)>,
 }
 
 impl Fake {
@@ -32,6 +35,15 @@ impl ManageGateway for Fake {
     }
     fn nickname(&mut self, key: i64, contact: i64, name: &str) -> Option<i64> {
         self.task(format!("nickname {key} {contact} {name}"))
+    }
+    fn quick_emoji(&mut self, key: i64, emoji: &str) -> Option<i64> {
+        self.task(format!("emoji {key} {emoji}"))
+    }
+    fn theme(&mut self, key: i64, theme: i64) -> Option<i64> {
+        self.task(format!("theme {key} {theme}"))
+    }
+    fn photo(&mut self, key: i64, image: i64) -> Option<i64> {
+        self.task(format!("photo {key} {image}"))
     }
     fn add(&mut self, key: i64, ids: &[i64]) -> Option<i64> {
         self.task(format!("add {key} {ids:?}"))
@@ -135,13 +147,21 @@ impl Fixture {
 
     fn dispatch(&mut self, seconds: u64) {
         let plain = |gateway: &Fake, key| !gateway.encrypted.contains(&key);
+        let mut started = Vec::new();
+        let start = |key, bytes: Zeroizing<Vec<u8>>| {
+            let (tx, rx) = mpsc::sync_channel(1);
+            started.push((key, bytes.to_vec(), tx));
+            Some(rx)
+        };
         self.shared.dispatch_manage(
             &mut self.gateway,
             plain,
             &self.store,
             OWN,
+            start,
             self.now + Duration::from_secs(seconds),
         );
+        self.gateway.uploads.extend(started);
     }
 
     fn state(&self, request: u64) -> &'static str {
@@ -182,7 +202,13 @@ fn every_action() -> Vec<Action> {
         Action::Delete,
         Action::Mute(-1),
         nick(8, "Sammy"),
+        emoji("🌻"),
+        Action::Theme(DEFAULT_THEME.0),
     ]
+}
+
+fn emoji(value: &str) -> Action {
+    Action::QuickEmoji(value.into())
 }
 
 fn nick(contact: i64, value: &str) -> Action {
@@ -762,4 +788,339 @@ fn only_a_full_row_with_that_name_confirms_a_nickname() {
         f.observe(&[row(8, shown)]);
         assert_eq!(f.state(request), "done");
     }
+}
+
+/// A thread row carrying only the values these changes are confirmed by.
+fn row(key: i64, emoji: Option<Option<&str>>, theme: Option<i64>, picture: Option<&str>) -> Record {
+    let Record::Thread(mut thread) = crate::web_connector::tests::thread(key, 2, "Synthetic") else {
+        unreachable!()
+    };
+    thread.custom_emoji = emoji.map(|value| value.map(str::to_owned));
+    thread.theme_id = theme;
+    thread.picture_url = picture.map(str::to_owned);
+    Record::Thread(thread)
+}
+
+fn image(key: i64, url: &str) -> Record {
+    Record::ThreadUpdate(ThreadUpdate::Image {
+        thread_key: key,
+        url: Some(url.into()),
+        fallback: None,
+    })
+}
+
+const PICTURE: &str = "https://example.invalid/new.jpg";
+const SEEN_THEME: i64 = 900_000_000_000_001;
+
+fn jpeg() -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2])
+}
+
+fn block_contact(f: &mut Fixture, contact: &str) {
+    f.store.set_blocked(OWN, &[(contact.into(), true)]).unwrap();
+}
+
+#[test]
+fn an_emoji_or_theme_is_for_a_current_member_of_a_plain_chat() {
+    let mut f = Fixture::new();
+    f.store.apply_theme_choices(OWN, &[(SEEN_THEME, -1)]).unwrap();
+    for (chat, action, wire) in [
+        (GROUP, emoji("👍🏽"), "emoji 42 👍🏽".to_owned()),
+        (DIRECT, emoji("🌻"), "emoji 8 🌻".to_owned()),
+        (GROUP, Action::Theme(SEEN_THEME), format!("theme 42 {SEEN_THEME}")),
+        (DIRECT, Action::Theme(DEFAULT_THEME.0), format!("theme 8 {}", DEFAULT_THEME.0)),
+    ] {
+        f.gateway.sent.clear();
+        let request = f.sent(chat, action.clone());
+        f.dispatch(1);
+        assert_eq!(f.gateway.sent, [wire]);
+        // Unanswered is unknown, and never sent again.
+        f.answer(ChatOutcome::Unanswered);
+        f.dispatch(100);
+        assert_eq!((f.state(request), f.gateway.sent.len()), ("unknown", 1));
+        assert_eq!(f.queue(SECRET, action), None);
+    }
+    for bad in [
+        emoji(""),
+        emoji("a"),
+        emoji("👍 👍"),
+        Action::Theme(0),
+        // Never received, so never offered.
+        Action::Theme(SEEN_THEME + 1),
+        Action::Photo,
+    ] {
+        assert_eq!(f.queue(GROUP, bad), None);
+    }
+    block_contact(&mut f, "8");
+    for action in [emoji("🌻"), Action::Theme(DEFAULT_THEME.0)] {
+        assert_eq!(f.queue(DIRECT, action), None, "blocked");
+    }
+    f.store
+        .apply_participants(
+            OWN,
+            &[ParticipantChange::Remove {
+                thread_id: GROUP.to_string(),
+                contact_id: OWN.into(),
+            }],
+        )
+        .unwrap();
+    for action in [emoji("🌻"), Action::Theme(DEFAULT_THEME.0)] {
+        assert_eq!(f.queue(GROUP, action), None, "no longer in the group");
+    }
+}
+
+#[test]
+fn an_emoji_or_theme_is_checked_again_when_it_leaves() {
+    let mut f = Fixture::new();
+    for action in [emoji("🌻"), Action::Theme(DEFAULT_THEME.0)] {
+        let held = f.queue(GROUP, action.clone()).unwrap();
+        f.shared.set_sending_allowed(false);
+        f.dispatch(0);
+        assert_eq!((f.state(held), f.gateway.sent.len()), ("failed", 0));
+        f.shared.set_sending_allowed(true);
+        let held = f.queue(GROUP, action).unwrap();
+        f.gateway.encrypted = vec![GROUP];
+        f.dispatch(0);
+        assert_eq!((f.state(held), f.gateway.sent.len()), ("failed", 0));
+        f.gateway.encrypted.clear();
+    }
+}
+
+#[test]
+fn only_a_thread_row_with_that_value_confirms_an_emoji_or_theme() {
+    let mut f = Fixture::new();
+    for (action, wrong, right) in [
+        (
+            emoji("🌻"),
+            vec![
+                row(DIRECT, Some(Some("🌻")), None, None),
+                row(GROUP, Some(Some("🌵")), None, None),
+                row(GROUP, Some(None), None, None),
+                row(GROUP, None, None, None),
+            ],
+            row(GROUP, Some(Some("🌻")), None, None),
+        ),
+        (
+            Action::Theme(DEFAULT_THEME.0),
+            vec![
+                row(DIRECT, None, Some(DEFAULT_THEME.0), None),
+                row(GROUP, None, Some(SEEN_THEME), None),
+                row(GROUP, None, None, None),
+            ],
+            row(GROUP, None, Some(DEFAULT_THEME.0), None),
+        ),
+    ] {
+        // A successful answer alone is not the change showing.
+        let request = f.sent(GROUP, action.clone());
+        f.observe(&wrong);
+        f.answer(ChatOutcome::Confirmed);
+        assert_eq!(f.state(request), "sent");
+        f.dispatch(11);
+        assert_eq!(f.state(request), "unknown");
+
+        let request = f.sent(GROUP, action.clone());
+        f.answer(ChatOutcome::Confirmed);
+        f.observe(std::slice::from_ref(&right));
+        assert_eq!(f.state(request), "done");
+
+        let request = f.sent(GROUP, action);
+        f.answer(ChatOutcome::Rejected);
+        f.observe(&[right]);
+        assert_eq!(f.state(request), "failed");
+    }
+}
+
+#[test]
+fn a_group_photo_is_for_a_group_the_account_is_in() {
+    let mut f = Fixture::new();
+    let photo = |f: &Fixture, chat: i64, bytes| f.shared.queue_photo(&chat.to_string(), bytes);
+    for chat in [DIRECT, SECRET, 999] {
+        assert_eq!(photo(&f, chat, jpeg()), None);
+    }
+    let big = {
+        let mut bytes = vec![0; messenger_protocol::web_session::upload::MAX_UPLOAD_BYTES + 1];
+        bytes[..3].copy_from_slice(&[0xFF, 0xD8, 0xFF]);
+        Zeroizing::new(bytes)
+    };
+    for bytes in [Zeroizing::new(Vec::new()), Zeroizing::new(b"not a jpeg".to_vec()), big] {
+        assert_eq!(photo(&f, GROUP, bytes), None);
+    }
+    f.shared.set_sending_allowed(false);
+    assert_eq!(photo(&f, GROUP, jpeg()), None);
+    f.shared.set_sending_allowed(true);
+    f.store
+        .apply_participants(
+            OWN,
+            &[ParticipantChange::Remove {
+                thread_id: GROUP.to_string(),
+                contact_id: OWN.into(),
+            }],
+        )
+        .unwrap();
+    assert_eq!(photo(&f, GROUP, jpeg()), None);
+    f.dispatch(0);
+    assert!(f.gateway.uploads.is_empty() && f.gateway.sent.is_empty());
+}
+
+/// A queued photo whose upload has started.
+fn uploading(f: &mut Fixture) -> u64 {
+    f.gateway.uploads.clear();
+    f.gateway.sent.clear();
+    let request = f.shared.queue_photo(&GROUP.to_string(), jpeg()).unwrap();
+    f.dispatch(0);
+    assert_eq!(f.state(request), "queued");
+    assert_eq!(f.gateway.uploads.len(), 1);
+    assert_eq!(f.gateway.uploads[0].0, GROUP);
+    assert_eq!(f.gateway.uploads[0].1, *jpeg());
+    assert!(f.gateway.sent.is_empty(), "no task before the upload ends");
+    request
+}
+
+fn uploaded(f: &Fixture, image: Option<i64>) {
+    let _ = f.gateway.uploads[0].2.send(image);
+}
+
+#[test]
+fn a_photo_uploads_once_then_sends_one_task() {
+    let mut f = Fixture::new();
+    let request = uploading(&mut f);
+    f.dispatch(1);
+    assert_eq!(f.queue(GROUP, emoji("🌻")), None, "one at a time");
+    uploaded(&f, Some(555));
+    f.dispatch(2);
+    f.dispatch(3);
+    assert_eq!(f.gateway.sent, ["photo 42 555"]);
+    assert_eq!((f.state(request), f.gateway.uploads.len()), ("sent", 1));
+    f.answer(ChatOutcome::Unanswered);
+    f.dispatch(100);
+    assert_eq!((f.state(request), f.gateway.sent.len()), ("unknown", 1));
+}
+
+#[test]
+fn a_failed_or_late_upload_changes_nothing() {
+    let mut f = Fixture::new();
+    for result in [None, Some(0)] {
+        let request = uploading(&mut f);
+        uploaded(&f, result);
+        f.dispatch(1);
+        assert_eq!((f.state(request), f.gateway.sent.len()), ("failed", 0));
+    }
+    let request = uploading(&mut f);
+    f.gateway.uploads.clear();
+    f.dispatch(1);
+    assert_eq!(f.state(request), "failed", "the upload thread is gone");
+    let request = uploading(&mut f);
+    f.dispatch(100);
+    uploaded(&f, Some(555));
+    f.dispatch(101);
+    assert_eq!((f.state(request), f.gateway.sent.len()), ("failed", 0));
+}
+
+#[test]
+fn what_changes_during_an_upload_stops_the_task() {
+    // Sending switched off.
+    let mut f = Fixture::new();
+    let request = uploading(&mut f);
+    f.shared.set_sending_allowed(false);
+    uploaded(&f, Some(555));
+    f.dispatch(1);
+    assert_eq!((f.state(request), f.gateway.sent.len()), ("failed", 0));
+    f.shared.set_sending_allowed(true);
+    // The chat stops being plain.
+    let request = uploading(&mut f);
+    f.gateway.encrypted = vec![GROUP];
+    uploaded(&f, Some(555));
+    f.dispatch(1);
+    assert_eq!((f.state(request), f.gateway.sent.len()), ("failed", 0));
+    f.gateway.encrypted.clear();
+    // Removed from the group.
+    let request = uploading(&mut f);
+    f.store
+        .apply_participants(
+            OWN,
+            &[ParticipantChange::Remove {
+                thread_id: GROUP.to_string(),
+                contact_id: OWN.into(),
+            }],
+        )
+        .unwrap();
+    uploaded(&f, Some(555));
+    f.dispatch(1);
+    assert_eq!((f.state(request), f.gateway.sent.len()), ("failed", 0));
+    // Sign-out or another account ends the session.
+    let mut f = Fixture::new();
+    let request = uploading(&mut f);
+    f.shared.finish_manage();
+    uploaded(&f, Some(555));
+    f.dispatch(1);
+    assert_eq!((f.state(request), f.gateway.sent.len()), ("failed", 0));
+}
+
+#[test]
+fn a_stopped_or_switched_off_session_uploads_nothing() {
+    use std::sync::atomic::AtomicUsize;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let upload: Arc<plain::Upload> = Arc::new(move |_, file: plain::File| {
+        assert_eq!((file.name.as_str(), file.mime.as_str()), (PHOTO_NAME, PHOTO_MIME));
+        counted.fetch_add(1, Ordering::SeqCst);
+        Some(555)
+    });
+    let session = Arc::new(Shared::new(true));
+    let run = || {
+        start_upload(Arc::clone(&session), Some(Arc::clone(&upload)))(GROUP, jpeg())
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+    };
+    assert_eq!(run().unwrap(), Some(555));
+    session.set_sending_allowed(false);
+    assert!(run().is_err());
+    session.set_sending_allowed(true);
+    session.stop.store(true, Ordering::Release);
+    assert!(run().is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(start_upload(session, None)(GROUP, jpeg()).is_none());
+}
+
+#[test]
+fn a_photo_needs_both_the_answer_and_a_new_picture_row() {
+    let mut f = Fixture::new();
+    let sent = |f: &mut Fixture| {
+        let request = uploading(f);
+        uploaded(f, Some(555));
+        f.dispatch(1);
+        assert_eq!(f.state(request), "sent");
+        request
+    };
+    // A picture row alone could be anyone's change.
+    let request = sent(&mut f);
+    f.observe(&[image(GROUP, PICTURE), row(GROUP, None, None, Some(PICTURE))]);
+    assert_eq!(f.state(request), "sent");
+    f.answer(ChatOutcome::Confirmed);
+    assert_eq!(f.state(request), "done");
+    // An answer alone shows nothing, and other chats or empty links do not count.
+    let request = sent(&mut f);
+    f.answer(ChatOutcome::Confirmed);
+    f.observe(&[image(DIRECT, PICTURE), image(GROUP, ""), row(GROUP, None, None, None)]);
+    assert_eq!(f.state(request), "sent");
+    f.dispatch(20);
+    assert_eq!(f.state(request), "unknown");
+    let request = sent(&mut f);
+    f.answer(ChatOutcome::Confirmed);
+    f.observe(&[row(GROUP, None, None, Some(PICTURE))]);
+    assert_eq!(f.state(request), "done");
+    // A refused task after a good upload is a failure.
+    let request = sent(&mut f);
+    f.observe(&[image(GROUP, PICTURE)]);
+    f.answer(ChatOutcome::Rejected);
+    assert_eq!(f.state(request), "failed");
+}
+
+#[test]
+fn the_default_theme_is_always_offered_once_and_first() {
+    assert_eq!(offered_themes(Vec::new()), [DEFAULT_THEME]);
+    assert_eq!(
+        offered_themes(vec![(5, -5), (DEFAULT_THEME.0, -9)]),
+        [(DEFAULT_THEME.0, -9), (5, -5)]
+    );
 }
