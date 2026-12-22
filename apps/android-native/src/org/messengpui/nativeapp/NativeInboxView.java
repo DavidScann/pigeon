@@ -447,6 +447,8 @@ final class NativeInboxView {
             return;
         }
         long ticket = features.searchServer(state.searchThreadId, query);
+        // Offline: keep what earlier pages brought.
+        if (ticket == 0 && current != null && current.query.equals(query) && current.canRetryPage()) return;
         if (!controller.serverStarted(ServerSearch.started(state.searchThreadId, query, ticket))) {
             features.endServerSearch(ticket);
         }
@@ -716,7 +718,7 @@ final class NativeInboxView {
         return true;
     }
 
-    /** Whether the server can have more for the list on show. A search covers this device only. */
+    /** Whether older rows of the list on show can be asked for. A search pages its own server matches. */
     private boolean serverHasOlder() {
         if (features == null || !live()) return false;
         if (displayed.screen == Screen.THREADS) return !NativeInboxController.hasQueryText(query(displayed));

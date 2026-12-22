@@ -2256,7 +2256,7 @@ public final class NativeInboxViewTest {
     private static final class ServerFeatures implements NativeInboxView.Features {
         final ArrayDeque<String> calls = new ArrayDeque<>();
         final java.util.Map<Long, String[]> answers = new java.util.HashMap<>();
-        boolean online = true;
+        boolean online = true, pages = true;
         long last;
         public void avatar(TextView view, String thread) {}
         public void openMedia(NativeInbox.Message row) {}
@@ -2273,8 +2273,8 @@ public final class NativeInboxViewTest {
         @Override public String[] serverSearchResult(long search) { return answers.get(search); }
         @Override public boolean serverSearchMore(long search) {
             calls.add("more " + search);
-            answers.remove(search);
-            return true;
+            if (pages) answers.remove(search);
+            return pages;
         }
         @Override public void endServerSearch(long search) { calls.add("end " + search); }
 
@@ -2430,6 +2430,12 @@ public final class NativeInboxViewTest {
             layoutAtEnd(h);
             check(server.calls.isEmpty() && "mid:match mid:old1".equals(shown(h)), "no retry by itself");
             action(h.retry, true);
+            server.pages = server.online = false;
+            h.retry.performClick();
+            h.drain();
+            check("more 3, search someth".equals(server.asked())
+                    && "mid:match mid:old1".equals(shown(h)), "offline keeps the page that came");
+            server.pages = server.online = true;
             h.retry.performClick();
             h.drain();
             check("more 3".equals(server.asked()), "that page again");
