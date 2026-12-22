@@ -109,6 +109,14 @@ final class ComposerPanel extends LinearLayout {
         return wanted;
     }
 
+    /** Something covers the composer: stop waiting for a keyboard, which would now not come, and stay as tall. */
+    void hold() {
+        if (!state.returning()) return;
+        removeCallbacks(waited);
+        state.show(state.tab());
+        sync();
+    }
+
     /** Returns whether there was a panel to close. */
     boolean close() {
         if (!state.close()) return false;

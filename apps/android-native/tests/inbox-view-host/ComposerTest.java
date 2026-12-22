@@ -140,7 +140,7 @@ public final class ComposerTest {
         check(c.panelShows() && c.panel().heightForTest() == 320, "nothing moves before the keyboard arrives");
         c.screen.keyboard = 180;
         check(c.panel().heightForTest() == 0, "the keyboard takes the panel's place in the same pass");
-        c.panel().runPosted();
+        View.runPostedForTest();
         check(!c.panelShows() && "Insert emoji".contentEquals(c.emojis.getContentDescription()), "and the panel is gone");
         check(c.screen.sizes[0] == 180, "the keyboard's height is remembered, got " + c.screen.sizes[0]);
 
@@ -280,11 +280,13 @@ public final class ComposerTest {
         c.emojis.performClick();
         check(c.bar.closePanel() && !c.panelShows() && !c.bar.closePanel(), "back closes it once");
         c.emojis.performClick();
-        c.bar.choosing(true);
-        check(!c.panelShows(), "message actions close it");
-        c.bar.choosing(false);
-        check(!c.panelShows(), "and it does not come back by itself");
         c.emojis.performClick();
+        c.bar.choosing(true);
+        check(c.root.getVisibility() == View.GONE, "hidden with the composer");
+        check(!c.panel().runDelayed() && c.panelShows() && c.panel().heightForTest() == 320,
+                "and as tall as before: no keyboard is waited for under message actions");
+        c.bar.choosing(false);
+        check(c.root.getVisibility() == View.VISIBLE && c.panelShows(), "back with it");
         c.key(2).performClick();
         c.chat("200");
         check(!c.panelShows() && c.screen.stickersClosed == 1, "another chat starts without it");

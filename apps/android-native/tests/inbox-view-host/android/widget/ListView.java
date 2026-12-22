@@ -16,6 +16,9 @@ public class ListView extends ViewGroup {
     private int previousPosition, previousTop;
     private boolean bottom;
     private boolean focused = true;
+    private Runnable posted;
+    public boolean post(Runnable r) { posted = r; return true; }
+    public void runPosted() { Runnable r = posted; posted = null; if (r != null) r.run(); }
     public boolean isShown() { return true; }
     public boolean hasWindowFocus() { return focused; }
     public void onWindowFocusChanged(boolean value) { focused = value; }
@@ -59,6 +62,7 @@ public class ListView extends ViewGroup {
     }
     protected void layoutChildren() {}
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {}
+    public void requestLayout() {}
     public int getFirstVisiblePosition() { return firstVisiblePosition; }
     public int getLastVisiblePosition() { return firstVisiblePosition + getChildCount() - 1; }
     @Override public int getHeight() { return height; }

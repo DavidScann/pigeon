@@ -649,7 +649,8 @@ final class NativeSendBar {
     void choosing(boolean active) {
         choosing = active;
         if (active) {
-            closePanel();
+            // The panel hides with the composer and keeps its height, so the list does not move under a held message.
+            if (panel != null) panel.hold();
             flow.pauseTyping();
             flushDraft();
         }

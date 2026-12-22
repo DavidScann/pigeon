@@ -14,4 +14,5 @@ public class Drawable {
     public void setAlpha(int value) {}
     public void setColorFilter(android.graphics.ColorFilter filter) {}
     public int getOpacity() { return 0; }
+    public void invalidateSelf() {}
 }

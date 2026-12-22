@@ -18,6 +18,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.text.DateFormat;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.time.ZoneId;
@@ -271,6 +272,22 @@ final class NativeInboxAdapter extends BaseAdapter {
             label = (local.draft ? "Draft · " : "") + local.pendingCount + " unsent";
         }
         return NativeInboxController.hasQueryText(local.excerpt) ? label + " · " + local.excerpt : label;
+    }
+
+    /**
+     * The parts of a history row that are its message, in drawing order, when {@code row} shows the message
+     * {@code id}; else null. The time, the sender's name, the picture and the read line are not among them.
+     */
+    List<View> heldParts(View row, String id) {
+        if (!(row.getTag() instanceof HistoryRow)) return null;
+        HistoryRow held = (HistoryRow) row.getTag();
+        NativeInbox.Message bound = held.container.bound;
+        if (held.container != row || bound == null || !bound.id.equals(id)) return null;
+        List<View> parts = new ArrayList<>();
+        for (View part : new View[] {held.quote, held.preview, held.body, held.card, held.reactions}) {
+            if (part != null && part.getVisibility() == View.VISIBLE) parts.add(part);
+        }
+        return parts;
     }
 
     /** The callback belongs to the current binding only. A failed worker
