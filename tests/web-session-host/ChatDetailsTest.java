@@ -68,8 +68,10 @@ public final class ChatDetailsTest {
                 + "\nPrivacy & support: " + CALLS + " | Delete chat", "a left group");
         for (String kind : new String[] {"15", "16"}) {
             String peer = kind.equals("15") ? "8" : "";
-            expect(chat("1", kind, "1", "1", "0", peer, "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
-                    + "\nPrivacy & support: " + CALLS + (peer.isEmpty() ? "" : " | Block"), "encrypted " + kind);
+            String own = kind.equals("16") ? "Members | Edit group name | Change group photo | " : "";
+            expect(chat("1", kind, "1", "1", "0", peer, "0", "0"), BUTTONS + LOOK + "\nChat info: " + own + MEDIA
+                    + "\nPrivacy & support: " + CALLS + (peer.isEmpty() ? " | Leave group" : " | Block"),
+                    "encrypted " + kind);
         }
         expect(chat("0", "1", "1", "1", "1", "8", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
                 + "\nPrivacy & support: Accept request | " + CALLS + " | Block | Delete chat", "a request");

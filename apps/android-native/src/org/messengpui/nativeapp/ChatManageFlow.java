@@ -38,11 +38,14 @@ final class ChatManageFlow {
     static final String BUSY = "Still waiting for the last change.";
     static final String SENDING = "Sending to Messenger…";
     static final String DONE = "Done.";
+    static final String PARTIAL_TITLE = "Couldn't add everyone to group";
+    static final String PARTIAL = "Some of these people were not added. Check who is in the group.";
     static final String FAILED = "Failed. The change was not made.";
     static final String UNKNOWN = "Unknown: Messenger has not confirmed this change. It may or may not have "
             + "happened. It will not be sent again; check the chat before trying again.";
 
-    enum Outcome { DONE, FAILED, UNKNOWN }
+    /** {@code PARTIAL} is an add that only some of the people were part of. */
+    enum Outcome { DONE, PARTIAL, FAILED, UNKNOWN }
 
     static final class Member {
         /** The saved name and what this chat calls the person; either can be empty. */
@@ -95,11 +98,14 @@ final class ChatManageFlow {
             }
         }
 
-        /** A one-to-one (1) or group (2) without encryption. Nothing here applies to any other chat. */
+        /** A one-to-one (1) or group (2) without encryption. */
         boolean plain() { return !encrypted && (kind == 1 || kind == 2); }
 
         /** A plain group the account is in. */
         boolean inGroup() { return plain() && kind == 2 && member; }
+
+        /** An encrypted group the account is in: only its name, photo and members can change. */
+        boolean sealedGroup() { return encrypted && kind == 16 && member; }
 
         boolean mutedAt(long now) { return muteUntil == MUTE_UNTIL_OFF || muteUntil > now; }
 
@@ -152,6 +158,12 @@ final class ChatManageFlow {
             return out;
         }
         if (!chat.plain()) {
+            if (chat.sealedGroup()) {
+                out.add(Option.MEMBERS);
+                out.add(Option.RENAME);
+                out.add(Option.PHOTO);
+                out.add(Option.LEAVE);
+            }
             if (block != null) out.add(block);
             return out;
         }
@@ -339,7 +351,12 @@ final class ChatManageFlow {
     }
 
     static String text(Outcome outcome) {
-        return outcome == Outcome.DONE ? DONE : outcome == Outcome.FAILED ? FAILED : UNKNOWN;
+        switch (outcome) {
+            case DONE: return DONE;
+            case PARTIAL: return PARTIAL;
+            case FAILED: return FAILED;
+            default: return UNKNOWN;
+        }
     }
 
     private boolean ready() {
@@ -425,6 +442,7 @@ final class ChatManageFlow {
             }
             // "absent" means the session that took the command is gone, so its fate is not known.
             Outcome outcome = "done".equals(state) ? Outcome.DONE
+                    : "partial".equals(state) ? Outcome.PARTIAL
                     : "failed".equals(state) ? Outcome.FAILED : Outcome.UNKNOWN;
             String created = outcome == Outcome.DONE && command.action == CREATE ? port.created(request) : null;
             if (created != null) awaitSaved(command, created, timer.now() + SAVED_TIMEOUT_MS);
