@@ -204,6 +204,11 @@ public final class PinsAndReactionsViewTest {
         Sheet s = new Sheet();
         for (int i = 0; i < 120; i++) s.saved.add(String.format("p%03d", i), "Person " + i, i % 2 == 0 ? "x" : "y");
         s.open(false);
+        // As the sheet stands on a screen, inside a scroll that a new page must start at the top of.
+        int[] scrolled = {-1};
+        new android.widget.ScrollView(new Context()) {
+            @Override public void scrollTo(int x, int y) { scrolled[0] = y; }
+        }.addView(s.view());
         check(find(s.view(), "Person 49") != null && find(s.view(), "Person 50") == null, "fifty at a time");
         check(find(s.view(), "Previous") == null, "nothing before the first page");
         TextView next = find(s.view(), "Next");
@@ -211,6 +216,7 @@ public final class PinsAndReactionsViewTest {
         next.performClick();
         check(find(s.view(), "Person 50") != null && find(s.view(), "Person 49") == null
                 && s.saved.asked.size() == 2, "one page further: " + s.saved.asked);
+        check(scrolled[0] == 0, "from its top");
         find(s.view(), "Next").performClick();
         check(find(s.view(), "Person 119") != null && find(s.view(), "Next") == null, "the last twenty");
         find(s.view(), "Previous").performClick();

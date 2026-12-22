@@ -5,4 +5,5 @@ import android.view.ViewGroup;
 
 public class ScrollView extends ViewGroup {
     public ScrollView(Context context) { super(context); }
+    public void scrollTo(int x, int y) {}
 }

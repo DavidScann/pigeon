@@ -115,9 +115,14 @@ public final class ChatFixtureActivity extends Activity {
                         || !recent[0].id.equals("sample-sticker-4")) throw new IllegalStateException();
                 android.util.Log.i("OfflineChatCheck","PASS sticker history, withdrawal and catalog filter");
                 NativeInbox.Reaction[] saved = NativeInbox.reactionPeopleNative(path, "7", "state-thread", "m3", null, null);
-                if (saved == null || saved.length != 3 || !"😂  You".equals(saved[1].label("7")))
+                if (saved == null || saved.length != 3 || !"😂".equals(saved[1].emoji) || !"You".equals(saved[1].who("7")))
                     throw new IllegalStateException();
                 android.util.Log.i("OfflineChatCheck","PASS reaction people and viewer choice");
+                NativeInbox.Message[] pins = NativeInbox.pinsNative(path, "7", "700");
+                String[] counts = NativeInbox.reactionCountsNative(path, "7", "700", "e2");
+                if (pins == null || pins.length != 2 || !pins[0].senderId.isEmpty() || !"e2".equals(pins[1].id)
+                        || counts == null || !"81".equals(counts[0])) throw new IllegalStateException();
+                android.util.Log.i("OfflineChatCheck","PASS pinned messages and many reactions");
                 // Only the synthetic package's own no-backup directory and Keystore.
                 java.util.Arrays.fill(NativeE2eeKey.loadOrCreate(
                         NativeSessionStore.forE2eeDeviceKey(getApplicationContext()), "7"), (byte)0);
@@ -465,6 +470,15 @@ public final class ChatFixtureActivity extends Activity {
                     due[2] = 2;
                     android.util.Log.i("OfflineChatCheck", "Server search page asked");
                     return true;
+                case "removalKind":
+                    // So that a held message of the plain group offers Pin, Unpin and Remove for you. The
+                    // chat tools have no session here, so a choice says that nothing was sent.
+                    if (!"700".equals(args[0])) {
+                        try { return method.invoke(features, args); }
+                        catch (java.lang.reflect.InvocationTargetException failed) { throw failed.getCause(); }
+                    }
+                    ((java.util.function.IntConsumer) args[1]).accept(MessageActions.FOR_YOU);
+                    return null;
                 case "endServerSearch":
                     android.util.Log.i("OfflineChatCheck", "Server search closed");
                     return null;

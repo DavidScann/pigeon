@@ -7,6 +7,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -213,6 +214,8 @@ final class ReactionSheet {
             if (shown != generation) return;
             move.run();
             load();
+            // A new page starts at its top, not where the button was.
+            if (view.getParent() instanceof ScrollView) ((ScrollView) view.getParent()).scrollTo(0, 0);
         });
         ScreenParts.touchable(to);
         pager.addView(to, new LinearLayout.LayoutParams(-2, -2));
