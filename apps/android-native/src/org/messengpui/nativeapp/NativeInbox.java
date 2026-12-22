@@ -208,6 +208,10 @@ final class NativeInbox {
         String[] poll;
         /** The link card or shared post under the message, or null. Set once by the reader. */
         LinkCard card;
+        /** A saved row, or a server search match whose message is saved here or is not. */
+        static final int SAVED_ROW = 0, MATCH_SAVED = 1, MATCH_ELSEWHERE = 2;
+        /** One of those. A server match's body is a snippet, not the message. Set once by {@link ServerSearch}. */
+        int serverMatch;
 
         Message(String id, String threadId, String senderId, String body, long timestampMs) {
             this(id, threadId, senderId, body, timestampMs, null);
@@ -344,6 +348,7 @@ final class NativeInbox {
             copy.mentions = mentions;
             copy.poll = poll;
             copy.card = card;
+            copy.serverMatch = serverMatch;
             return copy;
         }
     }

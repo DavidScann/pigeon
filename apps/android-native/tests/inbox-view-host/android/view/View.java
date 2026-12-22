@@ -41,6 +41,23 @@ public class View {
 
     public View(Context context) {}
 
+    private Runnable later;
+    public boolean postDelayed(Runnable task, long delay) {
+        if (delay <= 0) throw new AssertionError("missing delay");
+        later = task;
+        return true;
+    }
+    public boolean removeCallbacks(Runnable task) {
+        if (task == later) later = null;
+        return true;
+    }
+    public boolean runDelayed() {
+        Runnable task = later;
+        later = null;
+        if (task != null) task.run();
+        return task != null;
+    }
+
     public void setTag(Object value) { tag = value; }
     public Object getTag() { return tag; }
     public void setLayoutParams(ViewGroup.LayoutParams value) { layout = value; }

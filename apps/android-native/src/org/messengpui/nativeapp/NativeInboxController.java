@@ -165,6 +165,11 @@ final class NativeInboxController implements AutoCloseable {
             return EMPTY;
         }
 
+        Pane withRows(List<NativeInbox.Message> value) {
+            return new Pane(value, nextCursor, newerCursor, newerCount, loaded, error,
+                    retryNewer, retryRefresh, firstVisible, topOffsetPx, generation, paged);
+        }
+
         Pane withError(NativeInbox.Error value, boolean newer, boolean refresh) {
             if (error == value && retryNewer == newer && retryRefresh == refresh) return this;
             return new Pane(rows, nextCursor, newerCursor, newerCount, loaded, value,
@@ -254,6 +259,8 @@ final class NativeInboxController implements AutoCloseable {
         final boolean submitted, returnToSearch;
         final String selectedThreadId, selectedMessageId, searchThreadId;
         final Pane threads, results, history;
+        /** The server part of the conversation search, or null. {@link #results} already includes it. */
+        final ServerSearch server;
         final boolean loading, closed, updatesAvailable;
         final boolean viewingReply;
         final boolean savingActivity;
@@ -274,8 +281,9 @@ final class NativeInboxController implements AutoCloseable {
             viewingReply = owner.replyOrigin != null;
             searchThreadId = owner.origin == null ? null : owner.origin.thread;
             threads = owner.threads;
-            results = owner.results;
+            results = owner.shownResultsLocked();
             history = owner.history;
+            server = owner.server;
             loading = owner.request != null;
             closed = owner.closed;
             savingActivity = owner.write != null;
@@ -328,7 +336,8 @@ final class NativeInboxController implements AutoCloseable {
         private final HistoryPosition position;
         private final Write write;
         private final SearchOrigin origin;
-        private final Pane replyOrigin, chats;
+        private final Pane replyOrigin, chats, results;
+        private final ServerSearch server;
         private final boolean matchWasVisible;
 
         private SavedState(NativeInboxController owner, boolean matchWasVisible) {
@@ -345,6 +354,8 @@ final class NativeInboxController implements AutoCloseable {
             origin = owner.origin;
             replyOrigin = owner.replyOrigin;
             chats = owner.chats;
+            results = owner.results;
+            server = owner.server;
         }
     }
 
@@ -398,6 +409,9 @@ final class NativeInboxController implements AutoCloseable {
     private NativeInboxEditor editor;
     private HistoryPosition position;
     private Pane threads = Pane.EMPTY, results = Pane.EMPTY, history = Pane.EMPTY;
+    // Server matches of the conversation search. Never written into `results`.
+    private ServerSearch server;
+    private List<NativeInbox.Message> mergedSaved, mergedHits, merged;
     // `threads` is the list on show. While it is a folder, Chats waits here with its place.
     private ThreadList list = ThreadList.CHATS;
     private Pane chats = Pane.EMPTY;
@@ -662,6 +676,7 @@ final class NativeInboxController implements AutoCloseable {
             replyOrigin = null;
             list = ThreadList.CHATS;
             threads = results = history = chats = Pane.EMPTY;
+            forgetServerLocked();
             return Change.READ;
         });
     }
@@ -740,6 +755,7 @@ final class NativeInboxController implements AutoCloseable {
             messageQuery = "";
             results = Pane.EMPTY;
             submitted = false;
+            forgetServerLocked();
             return navigateLocked(Screen.SEARCH);
         });
     }
@@ -755,6 +771,7 @@ final class NativeInboxController implements AutoCloseable {
         submitted = origin.submitted;
         returnToSearch = origin.returnToSearch;
         origin = null;
+        forgetServerLocked();
     }
 
     /** Edits retire old results immediately. Only an explicit submission scans the store. */
@@ -766,8 +783,47 @@ final class NativeInboxController implements AutoCloseable {
             messageQuery = next;
             submitted = false;
             results = Pane.EMPTY;
+            // A trailing space asks the server nothing new.
+            if (server != null && !server.query.equals(ServerSearch.wanted(next))) forgetServerLocked();
             return Change.RENDER;
         });
+    }
+
+    /** Records a request just made for the conversation search on show. False when the screen has moved on. */
+    boolean serverStarted(ServerSearch next) {
+        return change(() -> {
+            if (screen != Screen.SEARCH || origin == null || !origin.thread.equals(next.thread)
+                    || !next.query.equals(ServerSearch.wanted(messageQuery))) return Change.IGNORE;
+            server = next;
+            return Change.RENDER;
+        });
+    }
+
+    /** Replaces the server search {@code from} with what became of it, unless it has been replaced or closed. */
+    void serverUpdated(ServerSearch from, ServerSearch next) {
+        change(() -> {
+            if (server != from || next == from) return Change.IGNORE;
+            server = next;
+            return Change.RENDER;
+        });
+    }
+
+    private void forgetServerLocked() {
+        server = null;
+        mergedSaved = mergedHits = merged = null;
+    }
+
+    // The same list object for the same parts, so that the view can tell what changed.
+    private Pane shownResultsLocked() {
+        if (server == null || server.hits.isEmpty() || origin == null || !submitted || !results.loaded) {
+            return results;
+        }
+        if (mergedSaved != results.rows || mergedHits != server.hits) {
+            mergedSaved = results.rows;
+            mergedHits = server.hits;
+            merged = ServerSearch.merge(mergedSaved, mergedHits);
+        }
+        return results.withRows(merged);
     }
 
     void submitSearch() {
@@ -815,7 +871,8 @@ final class NativeInboxController implements AutoCloseable {
             // A detached or recycled result must never become a navigation target.
             if (screen != Screen.SEARCH || match == null || match.id == null
                     || origin != null && !origin.thread.equals(match.threadId)
-                    || !results.rows.contains(match)) return Change.IGNORE;
+                    || match.serverMatch == NativeInbox.Message.MATCH_ELSEWHERE
+                    || !shownResultsLocked().rows.contains(match)) return Change.IGNORE;
             return openLocked(match.threadId, match.id, true);
         });
     }
@@ -1014,7 +1071,8 @@ final class NativeInboxController implements AutoCloseable {
             historyThreadId = saved.historyThreadId;
             historyMessageId = saved.historyMessageId;
             threads = previous.threads;
-            results = previous.results;
+            results = saved.results;
+            server = saved.server;
             history = previous.history;
             list = previous.list;
             chats = saved.chats;
@@ -1249,6 +1307,7 @@ final class NativeInboxController implements AutoCloseable {
             editor = null;
             replyOrigin = null;
             origin = null;
+            forgetServerLocked();
             state = new State(this);
         }
         // Activity teardown runs on the UI thread. Late callbacks are already invalid.

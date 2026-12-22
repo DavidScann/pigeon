@@ -2252,6 +2252,261 @@ public final class NativeInboxViewTest {
         } finally { senderForNext=null; }
     }
 
+    /** The server part of a chat search: what was asked, and what the test says came back. */
+    private static final class ServerFeatures implements NativeInboxView.Features {
+        final ArrayDeque<String> calls = new ArrayDeque<>();
+        final java.util.Map<Long, String[]> answers = new java.util.HashMap<>();
+        boolean online = true;
+        long last;
+        public void avatar(TextView view, String thread) {}
+        public void openMedia(NativeInbox.Message row) {}
+        public void pick(String thread, NativeSendBar bar) {}
+        public int accent(String thread) { return Palette.LIGHT.outgoing; }
+        public void options(String thread, Runnable refresh) {}
+        public void dispose() {}
+        @Override public boolean searchesServer() { return true; }
+        @Override public long searchServer(String thread, String query) {
+            check(SECOND.threadId.equals(thread), "the open chat only");
+            calls.add("search " + query);
+            return online ? ++last : 0;
+        }
+        @Override public String[] serverSearchResult(long search) { return answers.get(search); }
+        @Override public boolean serverSearchMore(long search) {
+            calls.add("more " + search);
+            answers.remove(search);
+            return true;
+        }
+        @Override public void endServerSearch(long search) { calls.add("end " + search); }
+
+        String asked() {
+            String all = String.join(", ", calls);
+            calls.clear();
+            return all;
+        }
+    }
+
+    private static final NativeInbox.Message MATCH = new NativeInbox.Message(
+            "mid:match", SECOND.threadId, "sender:1", "saved some", 50);
+
+    /** ID, time and whether it is saved here, for each match. */
+    private static String[] matches(String state, boolean more, Object... hits) {
+        ArrayList<String> out = new ArrayList<>(Arrays.asList(state, more ? "1" : "0"));
+        for (int i = 0; i < hits.length; i += 3) {
+            out.addAll(Arrays.asList((String) hits[i], String.valueOf(hits[i + 1]), "Ada", "server some",
+                    (Boolean) hits[i + 2] ? "1" : "0"));
+        }
+        return out.toArray(new String[0]);
+    }
+
+    private static String shown(Inbox h) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < h.adapter.getCount(); i++) {
+            out.append(i == 0 ? "" : " ").append(((NativeInbox.Message) h.adapter.getItem(i)).id);
+        }
+        return out.toString();
+    }
+
+    private static Inbox openFind(ServerFeatures server, ScriptedSender session, boolean encrypted) {
+        senderForNext = session;
+        featuresForNext = server;
+        Inbox h = new Inbox();
+        NativeInbox.Message thread = new NativeInbox.Message(SECOND.id, SECOND.threadId, "sender", "head", 10,
+                null, NativeInbox.Activity.EMPTY, "Synthetic chat", encrypted, 0);
+        h.complete(null, null, page(null, thread));
+        h.row(0, null).performClick();
+        h.drain();
+        h.complete(SECOND.threadId, null, page(null, SECOND, OLDER));
+        h.find.performClick();
+        h.drain();
+        return h;
+    }
+
+    private static void type(Inbox h, String text) {
+        h.search.typeForTest(text);
+        h.drain();
+    }
+
+    /** The answer arrives at the next poll. */
+    private static void arrive(Inbox h, ServerFeatures server, long search, String[] answer) {
+        server.answers.put(search, answer);
+        check(h.status.runDelayed(), "polling while a request is open");
+        h.drain();
+    }
+
+    private static void layoutAtEnd(Inbox h) {
+        h.drain();
+        h.rows.runPosted();
+        h.drain();
+    }
+
+    private static void signedInServerSearch() {
+        ServerFeatures server = new ServerFeatures();
+        ScriptedSender session = new ScriptedSender();
+        try (Inbox h = openFind(server, session, false)) {
+            type(h, "s");
+            check(!h.search.runDelayed() && server.calls.isEmpty(), "one character asks nothing");
+            type(h, "so");
+            type(h, "som");
+            type(h, "some");
+            check(server.calls.isEmpty() && h.worker.isEmpty(), "nothing while typing");
+            check(h.search.runDelayed() && !h.search.runDelayed(), "one pause");
+            h.drain();
+            check("search some".equals(server.asked()), "one request for the word");
+            h.complete(SECOND.threadId, null, page(null, MATCH));
+            check("mid:match".equals(shown(h)), "saved matches show without waiting");
+            h.notice("1 matches shown · Searching older messages…");
+            check(h.status.runDelayed(), "poll");
+            h.drain();
+            h.notice("1 matches shown · Searching older messages…");
+            arrive(h, server, 1, matches("done", false,
+                    "mid:far", 20, false, "mid:new", 60, true, "mid:match", 50, true));
+            check("mid:new mid:match mid:far".equals(shown(h)), "one list in time order: " + shown(h));
+            check(h.adapter.getItem(1) == MATCH, "the saved row stands for the server's copy");
+            h.notice("3 matching messages");
+            h.submit.performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(null, MATCH));
+            check(server.calls.isEmpty() && "mid:new mid:match mid:far".equals(shown(h)),
+                    "the same text is not asked twice");
+            layoutAtEnd(h);
+            check(server.calls.isEmpty(), "no more was offered");
+
+            // A match that is not saved shows its text and goes nowhere.
+            h.rows.setSelectionFromTop(1, -7);
+            h.drain();
+            LinearLayout far = h.row(2, null);
+            check(far.getContentDescription().toString().startsWith("Show matching text from "), "marked");
+            far.performClick();
+            h.drain();
+            LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);
+            check(options.getVisibility() == View.VISIBLE && h.worker.isEmpty(), "no history is read");
+            check(((TextView) ((LinearLayout) options.getChildAt(0)).getChildAt(0)).getText().toString()
+                    .equals("Not on this phone"), "said so");
+            check(((TextView) options.getChildAt(1)).getText().toString().startsWith("Ada · "), "sender and date");
+            check("server some".contentEquals(((TextView) options.getChildAt(2)).getText()), "snippet");
+            h.view.back();
+            check(options.getVisibility() == View.GONE && h.search.getVisibility() == View.VISIBLE, "closed");
+
+            // A saved one opens the chat at it, and the results wait.
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(null,
+                    new NativeInbox.Message("mid:new", SECOND.threadId, "sender:1", "whole", 60)));
+            check("mid:new".equals(h.requestedMessage), "opened at the message");
+            h.view.back();
+            h.drain();
+            check("mid:new mid:match mid:far".equals(shown(h)) && server.calls.isEmpty(), "kept");
+
+            // An unsent message takes its match with it.
+            server.answers.put(1L, matches("done", false, "mid:new", 60, true));
+            NativeInbox.Changes.publish("/fixture/inbox.sqlite", "local-owner");
+            h.drain();
+            h.drain();
+            check("mid:new mid:match".equals(shown(h)) && server.calls.isEmpty(), "reread, not asked: " + shown(h));
+
+            type(h, "somet");
+            check("end 1".equals(server.asked()) && shown(h).isEmpty(), "a new text drops the old matches");
+            check(h.search.runDelayed(), "pause");
+            h.drain();
+            h.complete(SECOND.threadId, null, page(null, MATCH));
+            server.asked();
+            type(h, "someth");
+            check("end 2".equals(server.asked()), "superseded");
+            check(h.search.runDelayed(), "pause");
+            h.drain();
+            h.complete(SECOND.threadId, null, page(null, MATCH));
+            server.answers.put(2L, matches("done", false, "mid:late", 1, false));
+            arrive(h, server, 3, matches("done", true, "mid:old1", 40, false));
+            check("mid:match mid:old1".equals(shown(h)), "a late answer is dropped: " + shown(h));
+            server.asked();
+
+            // The next page only near the end, one at a time.
+            layoutAtEnd(h);
+            check("more 3".equals(server.asked()), "near the end");
+            layoutAtEnd(h);
+            check(server.calls.isEmpty(), "one page at a time");
+            arrive(h, server, 3, matches("failed", true, "mid:old1", 40, false));
+            h.notice("Couldn’t load more matches");
+            layoutAtEnd(h);
+            check(server.calls.isEmpty() && "mid:match mid:old1".equals(shown(h)), "no retry by itself");
+            action(h.retry, true);
+            h.retry.performClick();
+            h.drain();
+            check("more 3".equals(server.asked()), "that page again");
+            arrive(h, server, 3, matches("done", false, "mid:old1", 40, false, "mid:old2", 30, false));
+            check("mid:match mid:old1 mid:old2".equals(shown(h)), "added");
+            layoutAtEnd(h);
+            check(server.calls.isEmpty(), "no more");
+
+            type(h, "other");
+            server.asked();
+            h.submit.performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(null, MATCH));
+            check("search other".equals(server.asked()), "Search asks at once");
+            check(!h.search.runDelayed(), "and cancels the pause");
+            arrive(h, server, 4, matches("failed", false));
+            h.notice("Showing messages saved on this phone");
+            check("mid:match".equals(shown(h)), "saved matches stay");
+            action(h.retry, true);
+            layoutAtEnd(h);
+            check(server.calls.isEmpty(), "no retry loop");
+            h.retry.performClick();
+            h.drain();
+            check("search other, end 4".equals(server.asked()), "one retry when asked");
+            arrive(h, server, 5, matches("done", false));
+            action(h.retry, false);
+            h.notice("1 matching message");
+
+            h.back.performClick();
+            h.drain();
+            check("end 5".equals(server.asked()) && h.search.getVisibility() == View.GONE,
+                    "leaving search forgets it");
+            check(session.sent.isEmpty(), "nothing is sent");
+        } finally { senderForNext = null; featuresForNext = null; }
+
+        ServerFeatures offline = new ServerFeatures();
+        offline.online = false;
+        try (Inbox h = openFind(offline, new ScriptedSender(), false)) {
+            type(h, "some");
+            check(h.search.runDelayed(), "pause");
+            h.drain();
+            h.complete(SECOND.threadId, null, page(null, MATCH));
+            h.notice("Showing messages saved on this phone");
+            check("mid:match".equals(shown(h)) && !h.status.runDelayed(), "nothing to wait for");
+        } finally { senderForNext = null; featuresForNext = null; }
+
+        ServerFeatures encrypted = new ServerFeatures();
+        try (Inbox h = openFind(encrypted, new ScriptedSender(), true)) {
+            type(h, "some");
+            check(!h.search.runDelayed(), "an encrypted chat waits for Search, as before");
+            h.submit.performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(null, MATCH));
+            h.notice("1 matching message");
+            check(encrypted.calls.isEmpty(), "and never asks the server");
+        } finally { senderForNext = null; featuresForNext = null; }
+
+        // Recreation keeps the matches and goes on waiting.
+        ServerFeatures kept = new ServerFeatures();
+        ScriptedSender sender = new ScriptedSender();
+        Inbox first = openFind(kept, sender, false);
+        type(first, "some");
+        first.submit.performClick();
+        first.drain();
+        first.complete(SECOND.threadId, null, page(null, MATCH));
+        NativeInboxController.SavedState saved = first.view.saveState();
+        first.close();
+        senderForNext = sender;
+        featuresForNext = kept;
+        try (Inbox h = new Inbox(saved)) {
+            h.drain();
+            check("mid:match".equals(shown(h)), "saved matches are back");
+            arrive(h, kept, 1, matches("done", false, "mid:far", 20, false));
+            check("mid:match mid:far".equals(shown(h)) && "search some".equals(kept.asked()), "no second request");
+        } finally { senderForNext = null; featuresForNext = null; }
+    }
+
     /** A group event is a grey line: no bubble, sender, avatar or action, and never the read mark. */
     private static void eventLines() {
         ScriptedSender sender = new ScriptedSender();
@@ -4053,6 +4308,7 @@ public final class NativeInboxViewTest {
         heldChatOffersItsChoices();
         holdingAChatOpensItsOptions();
         signedInChatSearch();
+        signedInServerSearch();
         signedInSwipesAndPicker();
         editUnsendOwnMessage();
         confirmPlainUnsend();

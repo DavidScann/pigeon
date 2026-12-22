@@ -219,7 +219,11 @@ final class NativeInboxAdapter extends BaseAdapter {
         boolean showLocal = local != null && (local.draft || local.pendingCount > 0);
         String displayed = showLocal ? localText(local) : message.display();
         String identity = message.threadId;
-        if (result && !message.threadId.equals(message.senderId)) identity += " · " + message.sender();
+        boolean elsewhere = message.serverMatch == NativeInbox.Message.MATCH_ELSEWHERE;
+        if (result && message.serverMatch != NativeInbox.Message.SAVED_ROW) {
+            if (message.senderName != null) identity += " · " + message.senderName;
+            if (elsewhere) identity += " · " + time.format(new Date(message.timestampMs)) + " · Not on this phone";
+        } else if (result && !message.threadId.equals(message.senderId)) identity += " · " + message.sender();
         boolean unread = !result && message.activity.read == NativeInbox.Activity.UNREAD;
         row.identity.setText(unread ? "●  " + identity : identity);
         row.identity.setTextColor(unread ? palette.linkStrong : palette.ink);
@@ -227,8 +231,8 @@ final class NativeInboxAdapter extends BaseAdapter {
         row.body.setText(displayed);
         row.body.setTextColor(!showLocal ? palette.secondary
                 : local.draft ? palette.danger : palette.linkStrong);
-        row.container.setContentDescription((result ? "Open matching message in "
-                : "Open local conversation ") + identity + (unread ? ". Unread. " : ". ") + displayed);
+        row.container.setContentDescription((elsewhere ? "Show matching text from "
+                : result ? "Open matching message in " : "Open local conversation ") + identity + (unread ? ". Unread. " : ". ") + displayed);
         // ListView can still dispatch a click from an old child before the next layout.
         long bound = generation;
         row.container.setOnClickListener(view -> {

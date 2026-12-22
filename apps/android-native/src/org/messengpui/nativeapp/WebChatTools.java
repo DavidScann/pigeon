@@ -492,6 +492,38 @@ final class WebChatTools implements NativeInboxView.Features {
                 : NativeHistory.askNative(session, thread, shownMs);
     }
 
+    /** The session of the last server search made here, or 0 before one. */
+    private long searchedOn;
+
+    private long searchSession() {
+        long session = handle();
+        return searchedOn == 0 || session == searchedOn ? session : 0;
+    }
+
+    @Override public boolean searchesServer() { return true; }
+
+    @Override public long searchServer(String thread, String query) {
+        long session = handle();
+        if (session == 0) return 0;
+        searchedOn = session;
+        return NativeSearch.searchNative(session, thread, query);
+    }
+
+    @Override public String[] serverSearchResult(long search) {
+        long session = searchSession();
+        return session == 0 ? new String[] {"failed", "0"} : NativeSearch.resultNative(session, search);
+    }
+
+    @Override public boolean serverSearchMore(long search) {
+        long session = searchSession();
+        return session != 0 && NativeSearch.moreNative(session, search);
+    }
+
+    @Override public void endServerSearch(long search) {
+        long session = searchSession();
+        if (session != 0 && search != 0) NativeSearch.closeNative(session, search);
+    }
+
     @Override public long olderState(String thread) {
         long session = handle();
         if (session == 0) return NativeHistory.UNAVAILABLE;

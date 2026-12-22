@@ -16,6 +16,8 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
+import java.text.DateFormat;
+import java.util.Date;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -115,6 +117,13 @@ final class NativeInboxView {
          */
         default long askOlder(String thread, long shownMs) { return NativeHistory.UNAVAILABLE; }
         default long olderState(String thread) { return NativeHistory.UNAVAILABLE; }
+        /** Whether an unencrypted chat can also be searched on the server. */
+        default boolean searchesServer() { return false; }
+        /** Starts a server search of one chat, or returns 0 when the session cannot. See {@link NativeSearch}. */
+        default long searchServer(String thread, String query) { return 0; }
+        default String[] serverSearchResult(long search) { return new String[] {"failed", "0"}; }
+        default boolean serverSearchMore(long search) { return false; }
+        default void endServerSearch(long search) {}
         default boolean muted(String thread) { return false; }
         default boolean typing(String thread) { return false; }
         /** Opens the emoji picker and hands back the one chosen. Nothing happens if the screen goes away first. */
@@ -152,6 +161,10 @@ final class NativeInboxView {
     private TextView chatMenu, chatCall, chatVideo, compose, folders;
     private NativeInbox.Message choosing;
     private long optionGeneration, optionRoute, headingGeneration;
+    private final Runnable searchPause = this::searchPaused, searchPoll = this::pollServer;
+    /** The server search this screen has open, so that it can be closed. */
+    private long serverTicket;
+    private boolean serverPolling;
     private boolean optionSend, confirmingUnsend;
     private String attemptedHead;
     private String lastActionNotice = "";
@@ -279,7 +292,10 @@ final class NativeInboxView {
             // A second keystroke may precede delivery of the first one's state.
             if (updatingSearch || !sameRoute(controller.state())) return;
             String text = search.getText().toString();
-            if (displayed.screen == Screen.SEARCH) controller.setMessageQuery(text);
+            if (displayed.screen == Screen.SEARCH) {
+                controller.setMessageQuery(text);
+                searchAfterPause(text);
+            }
             else if (displayed.screen == Screen.THREADS) controller.setQuery(text);
         }, null));
         search.setOnEditorActionListener((view, action, event) -> {
@@ -308,6 +324,11 @@ final class NativeInboxView {
         adapter = new NativeInboxAdapter(context, density, message -> {
             if (!current() || displayed.screen == Screen.HISTORY) return;
             hideKeyboard();
+            // Stays on the results, so there is no position to save.
+            if (message.serverMatch == NativeInbox.Message.MATCH_ELSEWHERE) {
+                showElsewhere(message);
+                return;
+            }
             saveViewport();
             if (displayed.screen == Screen.SEARCH) controller.openResult(message);
             else controller.openThread(message.threadId);
@@ -377,8 +398,118 @@ final class NativeInboxView {
         if (displayed.screen == Screen.SEARCH) {
             if (!NativeInboxController.hasQueryText(controller.state().messageQuery)) return;
             controller.submitSearch();
+            askServer();
         }
         hideKeyboard();
+    }
+
+    /** Typing restarts the wait; a pause searches as the Search button does. */
+    private void searchAfterPause(String text) {
+        search.removeCallbacks(searchPause);
+        if (serverSearchable(controller.state()) && ServerSearch.wanted(text) != null) {
+            search.postDelayed(searchPause, ServerSearch.PAUSE_MS);
+        }
+    }
+
+    private void searchPaused() {
+        State state = controller.state();
+        if (!serverSearchable(state)) return;
+        if (!state.submitted) controller.submitSearch();
+        askServer();
+    }
+
+    /** Only the search of one unencrypted chat. Rust checks the chat again before anything leaves. */
+    private boolean serverSearchable(State state) {
+        if (disposed || features == null || !features.searchesServer() || state.screen != Screen.SEARCH
+                || state.searchThreadId == null) return false;
+        for (NativeInbox.Message row : state.threads.rows) {
+            if (row.threadId.equals(state.searchThreadId)) return !row.encrypted;
+        }
+        return true;
+    }
+
+    /** One request for the text on show, unless it is already answered or on its way. */
+    private void askServer() {
+        search.removeCallbacks(searchPause);
+        State state = controller.state();
+        if (!serverSearchable(state)) return;
+        String query = ServerSearch.wanted(state.messageQuery);
+        if (query == null) return;
+        ServerSearch current = state.server;
+        if (current != null && current.covers(state.searchThreadId, query)) {
+            rereadServer(current);
+            return;
+        }
+        if (current != null && current.query.equals(query) && current.canRetryPage()
+                && features.serverSearchMore(current.ticket)) {
+            controller.serverUpdated(current, current.loading());
+            pollLater();
+            return;
+        }
+        long ticket = features.searchServer(state.searchThreadId, query);
+        if (!controller.serverStarted(ServerSearch.started(state.searchThreadId, query, ticket))) {
+            features.endServerSearch(ticket);
+        }
+    }
+
+    private void pollLater() {
+        if (serverPolling) return;
+        serverPolling = true;
+        status.postDelayed(searchPoll, ServerSearch.POLL_MS);
+    }
+
+    private void pollServer() {
+        serverPolling = false;
+        if (disposed) return;
+        ServerSearch current = controller.state().server;
+        if (current == null || current.status != ServerSearch.Status.PENDING) return;
+        String[] result = features.serverSearchResult(current.ticket);
+        if (result == null) pollLater();
+        else controller.serverUpdated(current, current.answered(current.ticket, result));
+    }
+
+    /** Looks at a finished search again, without a request: an unsent message takes its match with it. */
+    private void rereadServer(ServerSearch current) {
+        if (current == null || current.ticket == 0 || current.status == ServerSearch.Status.PENDING) return;
+        String[] result = features.serverSearchResult(current.ticket);
+        controller.serverUpdated(current, current.reread(current.ticket, result));
+    }
+
+    private void moreFromServer() {
+        ServerSearch current = displayed.server;
+        if (current == null || !current.canLoadMore()) return;
+        boolean asked = features.serverSearchMore(current.ticket);
+        controller.serverUpdated(current, asked ? current.loading() : current.failed());
+        if (asked) pollLater();
+    }
+
+    /** A server match of a message that is not saved: all there is to show is its snippet. */
+    private void showElsewhere(NativeInbox.Message match) {
+        dismissOptions();
+        rereadServer(displayed.server);
+        // It may just have been unsent.
+        if (controller.state().server != displayed.server) return;
+        choosing = match;
+        long generation = ++optionGeneration;
+        LinearLayout top = new LinearLayout(context);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(14), 0, 0, 0);
+        top.addView(label("Not on this phone", 14, palette.ink, true), new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(action("Close", () -> {
+            if (generation == optionGeneration && current()) dismissOptions();
+        }));
+        options.addView(top);
+        String name = match.senderName == null ? "Unknown sender" : match.senderName;
+        String sent = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+                .format(new Date(match.timestampMs));
+        String[] lines = {name + " · " + sent, match.body,
+                "This message is not saved on this phone, so the chat can’t open at it."};
+        for (int i = 0; i < lines.length; i++) {
+            TextView line = label(lines[i], i == 1 ? 16 : 13, i == 1 ? palette.ink : palette.muted, false);
+            line.setPadding(dp(14), dp(4), dp(14), dp(4));
+            options.addView(line);
+        }
+        options.setVisibility(View.VISIBLE);
     }
 
     private boolean current() {
@@ -548,6 +679,13 @@ final class NativeInboxView {
         showNotice();
         if (attach) composer.attach();
         if (state != controller.state()) return;
+        long ticket = state.server == null ? 0 : state.server.ticket;
+        if (ticket != serverTicket) {
+            if (serverTicket != 0 && features != null) features.endServerSearch(serverTicket);
+            serverTicket = ticket;
+        }
+        if (state.server != null && state.server.status == ServerSearch.Status.PENDING) pollLater();
+        else if (searching && state.updatesAvailable && state.server != null) rereadServer(state.server);
         rows.watchHead((!readOnly || features != null) && history && state.selectedMessageId == null && state.searchThreadId == null && (readOnly || !state.loading) && !state.savingActivity
                 && !state.updatesAvailable && !failed && !pane.rows.isEmpty()
                 && unmarkedHead(pane.rows) ? this::markVisibleHead : null);
@@ -609,6 +747,7 @@ final class NativeInboxView {
         if (!current() || choosing != null) return;
         NativeInboxController.Pane pane = displayed.active();
         if (!pane.loaded || displayed.loading || pane.error != NativeInbox.Error.NONE || catchUp()) return;
+        if (displayed.screen == Screen.SEARCH && oldestWithin(AHEAD)) moreFromServer();
         if (pane.nextCursor != null && oldestWithin(AHEAD)) {
             controller.loadMore(displayed.screen);
             return;
@@ -659,11 +798,13 @@ final class NativeInboxView {
         if (!notice.contentEquals(status.getText())) status.setText(notice);
         status.setVisibility(notice.isEmpty() ? View.GONE : View.VISIBLE);
         boolean refused = server && olderRefused();
-        String action = failed ? "Retry" : !refused ? "Inbox updated · Refresh"
+        boolean unanswered = !failed && state.screen == Screen.SEARCH && state.server != null
+                && state.server.status == ServerSearch.Status.FAILED;
+        String action = failed || unanswered ? "Retry" : !refused ? "Inbox updated · Refresh"
                 : state.screen == Screen.HISTORY ? "Couldn’t load older messages · Retry" : "Couldn’t load older chats · Retry";
         if (!action.contentEquals(retry.getText())) retry.setText(action);
         showAction(retry, !state.loading && !invalid
-                && (failed || refused || state.updatesAvailable && !(readOnly && live())));
+                && (failed || refused || unanswered || state.updatesAvailable && !(readOnly && live())));
     }
 
     private boolean olderRefused() {
@@ -1318,8 +1459,22 @@ final class NativeInboxView {
                     ? "Search the text of messages stored on this device."
                     : "Search received messages in this conversation.";
             int count = pane.rows.size();
+            ServerSearch server = state.server;
+            boolean more = pane.nextCursor != null;
+            if (server != null) {
+                switch (server.status) {
+                    case PENDING:
+                        return count == 0 ? "Searching older messages…"
+                                : count + " matches shown · Searching older messages…";
+                    case FAILED:
+                        return !server.hits.isEmpty() ? "Couldn’t load more matches"
+                                : count == 0 ? "No matches in messages saved on this phone"
+                                : "Showing messages saved on this phone";
+                    default: more |= server.canLoadMore();
+                }
+            }
             if (count == 0) return "No matching messages.";
-            if (pane.nextCursor != null) return count + " matches shown · More available";
+            if (more) return count + " matches shown · More available";
             return count == 1 ? "1 matching message" : count + " matching messages";
         }
         if (state.screen == Screen.THREADS && state.list != ThreadList.CHATS) {
@@ -1505,6 +1660,8 @@ final class NativeInboxView {
     private void retryOrRefresh() {
         if (!current() || !retry.isEnabled()) return;
         if (displayed.active().error != NativeInbox.Error.NONE) controller.retry();
+        else if (displayed.screen == Screen.SEARCH && displayed.server != null
+                && displayed.server.status == ServerSearch.Status.FAILED) askServer();
         else if (olderRefused()) {
             older = features.askOlder(olderThread(), 0);
             showNotice();
@@ -1677,6 +1834,8 @@ final class NativeInboxView {
         if (sendBar != null) sendBar.dispose();
         rows.watchHead(null);
         rows.watchEdges(null);
+        search.removeCallbacks(searchPause);
+        status.removeCallbacks(searchPoll);
         dismissOptions();
         disposed = true;
         detachComposer();
