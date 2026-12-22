@@ -64,7 +64,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
                 try { kind = NativeWebSession.sendKindNative(inboxPath, account, threadId); }
                 catch (RuntimeException | UnsatisfiedLinkError e) { kind = NativeWebSession.SEND_READ_ONLY; }
                 final Kind answer = kind == NativeWebSession.SEND_PLAIN ? Kind.PLAIN
-                        : kind == NativeWebSession.SEND_E2EE_ONE_TO_ONE ? Kind.ENCRYPTED : Kind.READ_ONLY;
+                        : kind == NativeWebSession.SEND_ENCRYPTED ? Kind.ENCRYPTED : Kind.READ_ONLY;
                 try {
                     main.execute(() -> done.accept(answer));
                 } catch (RuntimeException ignored) { }
@@ -93,7 +93,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
     }
 
     private static int route(Kind kind) {
-        return kind == Kind.ENCRYPTED ? NativeWebSession.SEND_E2EE_ONE_TO_ONE
+        return kind == Kind.ENCRYPTED ? NativeWebSession.SEND_ENCRYPTED
                 : kind == Kind.PLAIN ? NativeWebSession.SEND_PLAIN : NativeWebSession.SEND_READ_ONLY;
     }
 

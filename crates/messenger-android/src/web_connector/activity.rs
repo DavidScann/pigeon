@@ -117,7 +117,7 @@ impl Shared {
         let mut state = lock(&self.activity);
         if !self.activity_allowed()
             || !usable(&thread)
-            || !matches!(route, SEND_PLAIN | SEND_E2EE_ONE_TO_ONE)
+            || !matches!(route, SEND_PLAIN | SEND_ENCRYPTED)
         {
             return;
         }
@@ -127,7 +127,7 @@ impl Shared {
         if state.typing.len() < MAX_PENDING_READS {
             state.typing.push_back(Typing {
                 thread,
-                encrypted: route == SEND_E2EE_ONE_TO_ONE,
+                encrypted: route == SEND_ENCRYPTED,
                 active,
                 expires: now + LIFETIME,
             });

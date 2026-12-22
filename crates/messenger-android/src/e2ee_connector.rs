@@ -649,7 +649,7 @@ fn stopping(shared: &Shared) -> bool {
 /// Whatever can send a text to a peer: the client, or a stand-in in tests.
 pub(crate) trait TextSender {
     fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport;
-    fn send_reply(&mut self, peer: &str, text: &str, target: &str, from_me: bool, timeout: Duration) -> SendReport;
+    fn send_reply(&mut self, peer: &str, text: &str, target: &str, author: &str, timeout: Duration) -> SendReport;
     fn send_file(&mut self, _peer: &str, _file: &Upload, _timeout: Duration) -> Option<(SendReport, MediaStub)> { None }
     fn send_reaction(&mut self, _peer: &str, _reaction: &Reaction, _timeout: Duration) -> SendReport {
         SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
@@ -666,8 +666,8 @@ pub(crate) trait TextSender {
 
 impl<T: Transport> TextSender for Client<T> {
     fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport { Client::send_text(self, peer, text, timeout) }
-    fn send_reply(&mut self, peer: &str, text: &str, target: &str, from_me: bool, timeout: Duration) -> SendReport {
-        Client::send_reply(self, peer, text, target, from_me, timeout)
+    fn send_reply(&mut self, peer: &str, text: &str, target: &str, author: &str, timeout: Duration) -> SendReport {
+        Client::send_reply(self, peer, text, target, author, timeout)
     }
     fn send_file(&mut self, peer: &str, file: &Upload, timeout: Duration) -> Option<(SendReport, MediaStub)> {
         let media = self.media_connection(timeout)?.upload(file)?;
@@ -679,9 +679,38 @@ impl<T: Transport> TextSender for Client<T> {
     fn last_send_detail(&self) -> &[String] { Client::last_send_detail(self) }
 }
 
+/// Where an encrypted send goes.
+enum Chat {
+    /// One other person, by account id.
+    Person(String),
+    /// A group, by the address the client knows it under.
+    Group(String),
+}
+
+impl Chat {
+    fn address(&self) -> &str {
+        match self { Self::Person(name) | Self::Group(name) => name }
+    }
+
+    /// Whether a message by `sender` can be one of this chat's.
+    fn has(&self, account: &str, sender: &str) -> bool {
+        match self {
+            Self::Person(peer) => sender == peer || sender == account,
+            Self::Group(_) => !sender.is_empty() && sender.bytes().all(|b| b.is_ascii_digit()),
+        }
+    }
+
+    /// Names a message by `sender` to the others. Only a group must be told which other person wrote it.
+    fn key(&self, account: &str, sender: &str, id: &str) -> MessageKey {
+        let from_me = sender == account;
+        let participant = (matches!(self, Self::Group(_)) && !from_me).then(|| format!("{sender}@msgr"));
+        MessageKey { remote_jid: None, from_me: Some(from_me), id: Some(id.to_owned()), participant }
+    }
+}
+
 /// Runs one send request to its end. The request is handed to `sender` at most once, and only
-/// for an encrypted one-to-one thread: any other thread is refused here, before the client is
-/// involved. Only a confirmed message is written to the inbox, under the thread, from the
+/// for an encrypted chat with one person or a group the account is in: any other thread is
+/// refused here, before the client is involved. Only a confirmed message is written to the inbox, under the thread, from the
 /// account, keeping the id the message was sent with.
 pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str,
     sequence: &mut u64, job: &SendJob) -> E2eeSend {
@@ -694,8 +723,9 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         let _writer = web_connector::inbox_write_lock();
         store.encrypted_peer(account, thread_id)
     };
-    let peer = match route {
-        Ok(ThreadPeer::Peer(peer)) => peer,
+    let chat = match route {
+        Ok(ThreadPeer::Peer(peer)) => Chat::Person(peer),
+        Ok(ThreadPeer::Group) => Chat::Group(messenger_e2ee::group::address(thread_id)),
         Ok(ThreadPeer::NotEncrypted) => return finish(E2eeSend::not_sent(NOT_ENCRYPTED)),
         Ok(ThreadPeer::NotOneToOne) => return finish(E2eeSend::not_sent(NOT_ONE_TO_ONE)),
         Ok(ThreadPeer::Unknown) => return finish(E2eeSend::not_sent(UNKNOWN_THREAD)),
@@ -703,25 +733,25 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
     };
     if stopping(shared) || !shared.sending_allowed() { return finish(E2eeSend::not_sent(NOT_CONNECTED)); }
     let (report, media) = match action {
-        SendAction::Reaction(target) => return finish(execute_reaction(sender, store, shared, account, &peer, thread_id, target, text)),
-        SendAction::Edit(target) => return finish(execute_edit(sender, store, shared, account, &peer, thread_id, target, text)),
-        SendAction::Unsend(target) => return finish(execute_unsend(sender, store, shared, account, &peer, thread_id, target)),
-        SendAction::File(file) => match sender.send_file(&peer, file, SEND_TIMEOUT) {
+        SendAction::Reaction(target) => return finish(execute_reaction(sender, store, shared, account, &chat, thread_id, target, text)),
+        SendAction::Edit(target) => return finish(execute_edit(sender, store, shared, account, chat.address(), thread_id, target, text)),
+        SendAction::Unsend(target) => return finish(execute_unsend(sender, store, shared, account, chat.address(), thread_id, target)),
+        SendAction::File(file) => match sender.send_file(chat.address(), file, SEND_TIMEOUT) {
             Some((report, media)) => (report, Some(media)),
             None => return finish(E2eeSend::not_sent(("upload_failed",106))),
         },
         SendAction::Reply(target) => {
             let original = match store.message(target) {
-                Ok(Some(m)) if m.thread_id == *thread_id && (m.sender_id == account || m.sender_id == peer) => m,
+                Ok(Some(m)) if m.thread_id == *thread_id && chat.has(account, &m.sender_id) => m,
                 Ok(_) => return finish(E2eeSend::not_sent(UNKNOWN_MESSAGE)),
                 Err(_) => return finish(E2eeSend::not_sent(INBOX_UNAVAILABLE)),
             };
             if !store.message_detail(target).is_ok_and(|d| !d.unsent) {
                 return finish(E2eeSend::not_sent(UNKNOWN_MESSAGE));
             }
-            (sender.send_reply(&peer, text, target, original.sender_id == account, SEND_TIMEOUT), None)
+            (sender.send_reply(chat.address(), text, target, &original.sender_id, SEND_TIMEOUT), None)
         }
-        SendAction::Text => (sender.send_text(&peer, text, SEND_TIMEOUT), None),
+        SendAction::Text => (sender.send_text(chat.address(), text, SEND_TIMEOUT), None),
     };
     let state = E2eeSend::from_outcome(&report.outcome);
     if matches!(report.outcome, SendOutcome::NotSent(_)) && !sender.last_send_detail().is_empty() {
@@ -782,19 +812,19 @@ fn confirmed_change(shared: &Shared, store: &mut InboxStore, account: &str, chan
 
 /// Sends one reaction and, only once it is confirmed, records it as the account's own. The target
 /// must be a message stored in this thread; whether it is the account's own decides `fromMe`.
-fn execute_reaction(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str, peer: &str,
+fn execute_reaction(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str, chat: &Chat,
     thread_id: &str, target: &str, emoji: &str) -> E2eeSend {
-    let from_me = match store.message(target) {
-        Ok(Some(message)) if message.thread_id == thread_id && (message.sender_id == peer || message.sender_id == account)
-            && store.message_detail(target).is_ok_and(|d| !d.unsent) => message.sender_id == account,
+    let key = match store.message(target) {
+        Ok(Some(message)) if message.thread_id == thread_id && chat.has(account, &message.sender_id)
+            && store.message_detail(target).is_ok_and(|d| !d.unsent) => chat.key(account, &message.sender_id, target),
         Ok(_) => return E2eeSend::not_sent(UNKNOWN_MESSAGE),
         Err(_) => return E2eeSend::not_sent(INBOX_UNAVAILABLE),
     };
     if stopping(shared) || !shared.sending_allowed() { return E2eeSend::not_sent(NOT_CONNECTED); }
     let sent_at = now_ms();
-    let reaction = Reaction { key: MessageKey { remote_jid: None, from_me: Some(from_me), id: Some(target.to_owned()), participant: None },
+    let reaction = Reaction { key,
         emoji: emoji.to_owned(), sender_timestamp_ms: Some(sent_at as i64) };
-    let report = sender.send_reaction(peer, &reaction, SEND_TIMEOUT);
+    let report = sender.send_reaction(chat.address(), &reaction, SEND_TIMEOUT);
     if matches!(report.outcome, SendOutcome::NotSent(_)) && !sender.last_send_detail().is_empty() {
         let mut status = lock(&shared.status);
         for line in sender.last_send_detail() { status.e2ee.note_detail(line); }
@@ -2122,7 +2152,7 @@ mod tests {
 
     /// Answers like the client would, and counts how often it was asked.
     struct Scripted { outcome: SendOutcome, calls: Vec<(String, usize)>, detail: Vec<String>, reactions: Vec<(String, Reaction)>,
-        replies: Vec<(String,String,bool)>, edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)> }
+        replies: Vec<(String,String,String)>, edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)> }
 
     impl Scripted {
         fn new(outcome: SendOutcome) -> Self {
@@ -2135,8 +2165,8 @@ mod tests {
             self.calls.push((peer.to_owned(), text.len()));
             SendReport { message_id: "7000000000000000042".into(), outcome: self.outcome.clone() }
         }
-        fn send_reply(&mut self, peer: &str, text: &str, target: &str, from_me: bool, timeout: Duration) -> SendReport {
-            self.replies.push((peer.into(),target.into(),from_me));
+        fn send_reply(&mut self, peer: &str, text: &str, target: &str, author: &str, timeout: Duration) -> SendReport {
+            self.replies.push((peer.into(),target.into(),author.into()));
             self.send_text(peer,text,timeout)
         }
         fn send_reaction(&mut self, peer: &str, reaction: &Reaction, _timeout: Duration) -> SendReport {
@@ -2210,6 +2240,49 @@ mod tests {
     }
 
     fn state_of(shared: &Shared, request: u64) -> E2eeSend { lock(&shared.status).e2ee.sends[&request].clone() }
+
+    #[test]
+    fn a_group_we_are_in_is_addressed_as_one_and_names_who_wrote_the_target() {
+        use messenger_core::sqlite::inbox::{ParticipantChange, ThreadMeta};
+        const GROUP: &str = "2234567890123456";
+        const THIRD: &str = "100000000000003";
+        let dir = scratch("send-group");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        store.upsert_threads(&account, &[ThreadMeta { thread_id: GROUP.into(), name: None, kind: 16, encrypted: true,
+            last_activity_ms: 1, unread_count: None, has_messages: false }]).unwrap();
+        let add = |who: &str| ParticipantChange::Add { thread_id: GROUP.into(), contact_id: who.into() };
+        store.apply_participants(&account, &[add(&account), add(PEER), add(THIRD)]).unwrap();
+        store_message(&mut store, &account, "theirs", GROUP, THIRD, 1);
+        store_message(&mut store, &account, "mine", GROUP, &account, 2);
+
+        let shared = Shared::new(true);
+        let mut sequence = 100;
+        let mut sender = Scripted::new(SendOutcome::Confirmed(Confirmation { server_time: Some(1_700_000_050), server_id: None, devices_stale: false }));
+        let mut run = |sender: &mut Scripted, store: &mut InboxStore, request, text: &str, action| {
+            execute_send(sender, store, &shared, &account, &mut sequence, &SendJob { action, ..job(request, GROUP, text) })
+        };
+        let to = format!("{GROUP}@g.us");
+        assert_eq!(run(&mut sender, &mut store, 1, "answer", SendAction::Reply("theirs".into())), E2eeSend::Confirmed);
+        assert_eq!(sender.replies, [(to.clone(), "theirs".into(), THIRD.into())]);
+        for (request, target) in [(2, "theirs"), (3, "mine")] {
+            assert_eq!(run(&mut sender, &mut store, request, "👍", SendAction::Reaction(target.into())), E2eeSend::Confirmed);
+        }
+        let keys: Vec<_> = sender.reactions.iter().map(|(chat, r)| (chat.as_str(), r.key.from_me, r.key.participant.clone())).collect();
+        assert_eq!(keys, [(to.as_str(), Some(false), Some(format!("{THIRD}@msgr"))), (to.as_str(), Some(true), None)]);
+        // Someone else's message stays theirs, in a group too.
+        assert_eq!(run(&mut sender, &mut store, 4, "changed", SendAction::Edit("theirs".into())), E2eeSend::not_sent(NOT_YOUR_MESSAGE));
+        assert_eq!(run(&mut sender, &mut store, 5, "", SendAction::Unsend("mine".into())), E2eeSend::Confirmed);
+        assert_eq!(sender.unsends[0].0, to);
+
+        // Once the account has left, nothing reaches the client.
+        store.apply_participants(&account, &[ParticipantChange::Remove { thread_id: GROUP.into(), contact_id: account.clone() }]).unwrap();
+        let asked = sender.calls.len();
+        assert_eq!(run(&mut sender, &mut store, 6, "late", SendAction::Text), E2eeSend::not_sent(NOT_ONE_TO_ONE));
+        assert_eq!(sender.calls.len(), asked);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_confirmed_send_is_stored_under_the_thread_from_the_account_with_its_id() {
@@ -2409,7 +2482,7 @@ mod tests {
         assert!(store.message(sent_id).unwrap().is_none());
         sender.outcome = SendOutcome::Confirmed(Confirmation { server_time:Some(1_700_000_020),server_id:None,devices_stale:false });
         assert_eq!(reply(&mut sender,&mut store,"peer"),E2eeSend::Confirmed);
-        assert_eq!(sender.replies,[(PEER.into(),"own".into(),true),(PEER.into(),"peer".into(),false)]);
+        assert_eq!(sender.replies,[(PEER.into(),"own".into(),account.clone()),(PEER.into(),"peer".into(),PEER.into())]);
         assert_eq!(store.message_detail(sent_id).unwrap().reply.unwrap().message_id,"peer");
         assert!(!shared.status_json().contains("synthetic"));
         let _ = std::fs::remove_dir_all(dir);

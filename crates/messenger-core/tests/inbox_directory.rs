@@ -508,6 +508,14 @@ fn the_peer_of_an_encrypted_one_to_one_thread_is_found_and_nothing_else_is_one()
     assert_eq!(store.encrypted_peer(ME, "t-others").unwrap(), ThreadPeer::NotOneToOne);
     assert_eq!(store.encrypted_peer(ME, "t-late").unwrap(), ThreadPeer::Unknown);
     assert_eq!(store.encrypted_peer(ME, "missing").unwrap(), ThreadPeer::Unknown);
+    // A group is one by its kind, and only while the account is in it.
+    for (id, members) in [("g-ours", &[ME, "p1", "p2"][..]), ("g-left", &["p1", "p2"]), ("g-late", &[])] {
+        store.upsert_threads(ME, &[thread(id, None, 16, true, 1)]).unwrap();
+        store.apply_participants(ME, &members.iter().map(|m| add(id, m)).collect::<Vec<_>>()).unwrap();
+    }
+    assert_eq!(store.encrypted_peer(ME, "g-ours").unwrap(), ThreadPeer::Group);
+    assert_eq!(store.encrypted_peer(ME, "g-left").unwrap(), ThreadPeer::NotOneToOne);
+    assert_eq!(store.encrypted_peer(ME, "g-late").unwrap(), ThreadPeer::Unknown);
     // Another account's view, or a bad id, is an error and reveals nothing.
     assert!(store.encrypted_peer("account-b", "t-enc").is_err());
     assert!(store.encrypted_peer(ME, "").is_err());

@@ -27,6 +27,7 @@ use crate::{
     diagnostics::{Diagnostics, ErrorCode, ErrorKind, Phase},
     events::{ClientClose, ClientEvent, OfflineStage},
     failure::Action,
+    jid::GROUP_SERVER,
     node::Node,
     noise::KeyPair,
     payload::ClientPayload,
@@ -137,6 +138,8 @@ pub struct Client<T: Transport> {
     pub(crate) reply_wait: Option<ReplyWait>,
     /// Device ids per user, for the life of this connection.
     pub(crate) device_cache: BTreeMap<String, Vec<u16>>,
+    /// Members per group JID, until the server says a group changed.
+    pub(crate) group_cache: BTreeMap<String, Vec<String>>,
     /// Ten-bit counter in the next message id.
     pub(crate) otid_counter: u32,
     /// Content-free outline of why the last send stopped at the key fetch; empty otherwise.
@@ -266,6 +269,7 @@ impl<T: Transport> Client<T> {
             sign_out: None,
             reply_wait: None,
             device_cache: BTreeMap::new(),
+            group_cache: BTreeMap::new(),
             otid_counter: OsRng.next_u32() & 0x3ff,
             last_send_detail: Vec::new(),
         };
@@ -661,12 +665,26 @@ impl<T: Transport> Client<T> {
                 if let Some(event) = receive::call_signal(&node, self.device.account_id()) {
                     self.emit(event);
                 }
+                if node.tag == "notification" {
+                    self.forget_recipients(&node);
+                }
                 if let Some(ack) = receive::stanza_ack(&node) {
                     let _ = self.send(&ack);
                 }
             }
             // Acks to our own requests and presence need no answer.
             _ => {}
+        }
+    }
+
+    /// A notice from a group or about someone's devices makes what we cached
+    /// about them old. The next send asks again.
+    fn forget_recipients(&mut self, node: &Node) {
+        let Some(from) = node.attr_jid("from") else { return };
+        if from.server == GROUP_SERVER {
+            self.group_cache.remove(&from.to_non_device().to_string());
+        } else if matches!(node.attr_string("type").as_deref(), Some("devices" | "fbid:devices" | "account_sync")) {
+            self.device_cache.remove(&from.user);
         }
     }
 

@@ -241,19 +241,65 @@ pub fn encode_transport(
     padding_len: usize,
     dsm_destination: Option<&str>,
 ) -> Result<Vec<u8>, EncodeError> {
+    transport(Some(application), padding_len, dsm_destination, None)
+}
+
+/// The one plaintext a group message seals with the sender key. It names its own
+/// message for the backup (`Ancillary.backupDirective = 5 { messageID = 1, actionType = 2 }`).
+pub fn encode_group_transport(application: &[u8], padding_len: usize, message_id: &str) -> Result<Vec<u8>, EncodeError> {
+    /// `BackupDirective.ActionType.UPSERT`.
+    const UPSERT: i32 = 1;
+    if message_id.is_empty() {
+        return Err(EncodeError::EmptyTarget);
+    }
+    let mut backup = Writer::new();
+    backup.string(1, message_id).int32(2, UPSERT);
+    let mut ancillary = Writer::new();
+    ancillary.message(5, &backup);
+    transport(Some(application), padding_len, None, Some(&ancillary))
+}
+
+/// A sender-key distribution for one device: no application payload, only
+/// `Ancillary.skdm = 2 { groupID = 1, axolotlSenderKeyDistributionMessage = 2 }`.
+/// It carries a chain key, so it may only travel inside a pairwise session.
+pub fn encode_distribution_transport(
+    group_id: &str,
+    distribution: &[u8],
+    padding_len: usize,
+    dsm_destination: Option<&str>,
+) -> Result<Vec<u8>, EncodeError> {
+    if group_id.is_empty() || distribution.is_empty() {
+        return Err(EncodeError::EmptyDestination);
+    }
+    let mut skdm = Writer::new();
+    skdm.string(1, group_id).bytes(2, distribution);
+    let mut ancillary = Writer::new();
+    ancillary.message(2, &skdm);
+    transport(None, padding_len, dsm_destination, Some(&ancillary))
+}
+
+fn transport(
+    application: Option<&[u8]>,
+    padding_len: usize,
+    dsm_destination: Option<&str>,
+    ancillary: Option<&Writer>,
+) -> Result<Vec<u8>, EncodeError> {
     if !(MIN_PADDING_LEN..=MAX_PADDING_LEN).contains(&padding_len) {
         return Err(EncodeError::InvalidPaddingLen(padding_len));
     }
     if dsm_destination == Some("") {
         return Err(EncodeError::EmptyDestination);
     }
-
-    // WACommon.SubProtocol, version 2 for the Messenger application payload.
-    let mut app_sub = Writer::new();
-    app_sub.bytes(1, application).int32(2, APPLICATION_PAYLOAD_VERSION);
-    // MessageTransport.Payload { applicationPayload = 1, futureProof = 3 }
-    let mut payload = Writer::new();
-    payload.message(1, &app_sub).int32(3, FUTURE_PROOF_PLACEHOLDER);
+    let mut transport = Writer::new();
+    if let Some(application) = application {
+        // WACommon.SubProtocol, version 2 for the Messenger application payload.
+        let mut app_sub = Writer::new();
+        app_sub.bytes(1, application).int32(2, APPLICATION_PAYLOAD_VERSION);
+        // MessageTransport.Payload { applicationPayload = 1, futureProof = 3 }
+        let mut payload = Writer::new();
+        payload.message(1, &app_sub).int32(3, FUTURE_PROOF_PLACEHOLDER);
+        transport.message(1, &payload);
+    }
 
     // MessageTransport.Protocol.Integral { padding = 1, DSM = 2 { destinationJID = 1 } }
     let mut integral = Writer::new();
@@ -263,11 +309,13 @@ pub fn encode_transport(
         dsm.string(1, destination);
         integral.message(2, &dsm);
     }
+    // MessageTransport.Protocol { integral = 1, ancillary = 2 }
     let mut protocol = Writer::new();
     protocol.message(1, &integral);
-
-    let mut transport = Writer::new();
-    transport.message(1, &payload).message(2, &protocol);
+    if let Some(ancillary) = ancillary {
+        protocol.message(2, ancillary);
+    }
+    transport.message(2, &protocol);
     Ok(transport.finish())
 }
 
@@ -357,6 +405,30 @@ mod tests {
             assert!(msg.transport.dsm.is_none());
             assert!((1..=15).contains(&msg.transport.padding_len));
         }
+    }
+
+    #[test]
+    fn group_and_distribution_transports_decode_to_their_own_layers() {
+        use crate::e2ee_message::{transport::decode_transport, wire::{Limits, Reader}};
+        let app = encode_text_application("synthetic group text", &[7; FRANKING_KEY_LEN]).unwrap();
+        let sealed = encode_group_transport(&app, 5, "123456").unwrap();
+        let decoded = decode_message(&sealed).unwrap();
+        assert_eq!(decoded.content.plain_text(), Some("synthetic group text"));
+        assert!(decoded.transport.dsm.is_none() && decoded.transport.sender_key_distribution.is_none());
+        // backupDirective { messageID, actionType = UPSERT }
+        assert!(sealed.windows(12).any(|w| w == [0x2a, 10, 0x0a, 6, b'1', b'2', b'3', b'4', b'5', b'6', 0x10, 1]));
+
+        for dsm in [None, Some("77@g.us")] {
+            let bytes = encode_distribution_transport("77@g.us", &[1, 2, 3], 4, dsm).unwrap();
+            let layer = decode_transport(&mut Reader::new(&bytes, Limits::default()).unwrap()).unwrap();
+            assert!(layer.application_payload.is_none(), "a distribution shows nothing");
+            let skdm = layer.meta.sender_key_distribution.unwrap();
+            assert_eq!((skdm.group_id.as_deref(), skdm.distribution_message.as_slice()), (Some("77@g.us"), &[1u8, 2, 3][..]));
+            assert_eq!(layer.meta.dsm.and_then(|d| d.destination_jid).as_deref(), dsm);
+        }
+        assert_eq!(encode_group_transport(&app, 5, ""), Err(EncodeError::EmptyTarget));
+        assert_eq!(encode_distribution_transport("", &[1], 5, None), Err(EncodeError::EmptyDestination));
+        assert_eq!(encode_distribution_transport("7@g.us", &[], 5, None), Err(EncodeError::EmptyDestination));
     }
 
     #[test]

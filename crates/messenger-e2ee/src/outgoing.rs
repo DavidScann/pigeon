@@ -6,14 +6,15 @@ use crate::{
     client::Client,
     device::address_of,
     diagnostics::{ErrorCode, ErrorKind, Phase},
-    jid::{Jid, MESSENGER_SERVER},
+    group,
+    jid::{GROUP_SERVER, Jid, MESSENGER_SERVER},
     node::Node,
     prekeys::{self, IqOutcome},
     send::{
-        Confirmation, DEVICE_QUERY_BATCH, DeviceCiphertext, NotSentReason, OTID_COUNTER_MASK,
-        REQUEST_ID_LEN, SendOutcome, SendReport, UnconfirmedReason, content_type_stanza, devices_query,
-        franking_tag, keys_query, keys_reply_outline, reaction_stanza, typed_stanza, otid,
-        parse_devices_reply, parse_keys_reply, participant_hash,
+        Confirmation, ContentAttrs, DEVICE_QUERY_BATCH, DeviceCiphertext, GroupCiphertext, NotSentReason,
+        OTID_COUNTER_MASK, REQUEST_ID_LEN, SendOutcome, SendReport, UnconfirmedReason, content_stanza,
+        devices_query, franking_tag, keys_query, keys_reply_outline, otid, parse_devices_reply,
+        parse_keys_reply, participant_hash,
     },
 };
 use messenger_protocol::{
@@ -21,11 +22,12 @@ use messenger_protocol::{
     e2ee_message::{
         Edit, MediaStub, Reaction, Revoke, EncodeError, encode_reply_application, encode::{random_franking_key, random_padding_len}, encode_edit_application,
         encode_reaction_application, encode_revoke_application, encode_text_application, encode_transport,
+        encode::{encode_distribution_transport, encode_group_transport},
     },
 };
-use messenger_signal::{SignalError, session};
+use messenger_signal::{SignalError, group::GroupSession, session};
 use rand::{RngCore, rngs::OsRng};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{collections::BTreeSet, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 /// A reply the client is waiting for: an `<iq>` or the message `<ack>`.
 pub(crate) struct ReplyWait {
@@ -76,19 +78,50 @@ fn unix_millis() -> u64 {
 #[derive(Clone, Copy)]
 enum Outgoing<'a> {
     Text(&'a str),
-    Reply { text: &'a str, target: &'a str, from_me: bool },
+    Reply { text: &'a str, target: &'a str, author: &'a str },
     Media(&'a MediaStub),
     Reaction(&'a Reaction),
     Edit(&'a Edit),
     Revoke(&'a Revoke),
 }
 
+impl Outgoing<'_> {
+    fn attrs(&self) -> ContentAttrs {
+        match self {
+            Self::Text(_) | Self::Reply { .. } => ContentAttrs::TEXT,
+            Self::Media(stub) if stub.voice_note == Some(true) => ContentAttrs::media(Some("ptt")),
+            Self::Media(stub) => ContentAttrs::media(stub.kind.map(crate::media::label)),
+            Self::Reaction(_) => ContentAttrs::REACTION,
+            Self::Edit(_) => ContentAttrs::EDIT,
+            Self::Revoke(_) => ContentAttrs::REVOKE,
+        }
+    }
+}
+
 /// Everything prepared for transmission.
 struct Prepared {
     stanza: Node,
-    peer_user: String,
-    own_user: String,
+    /// The accounts whose device lists this send relied on.
+    users: Vec<String>,
+    /// The group whose member list it relied on.
+    group: Option<String>,
     phash: String,
+}
+
+/// Who gets a copy.
+struct Audience {
+    users: Vec<String>,
+    /// Every device in the chat, ours included.
+    everyone: Vec<Jid>,
+    /// All of them but this one.
+    targets: Vec<Jid>,
+}
+
+/// Fills in the chat a message key belongs to.
+fn name_chat(key: &mut messenger_protocol::e2ee_message::common::MessageKey, chat: &str) {
+    if key.remote_jid.is_none() {
+        key.remote_jid = group::chat(chat).map(|jid| jid.to_string());
+    }
 }
 
 impl<T: Transport> Client<T> {
@@ -97,8 +130,9 @@ impl<T: Transport> Client<T> {
         &self.last_send_detail
     }
 
-    /// Sends `text` to the one-to-one chat with account `peer` (a decimal
-    /// account id) and waits up to `timeout` for each answer it needs.
+    /// Sends `text` to `peer` and waits up to `timeout` for each answer it needs.
+    /// `peer` is a decimal account id for a one-to-one chat, or
+    /// [`group::address`] for a group, here and in every other send call.
     ///
     /// Blocking and serial: this is the only send in progress, and incoming
     /// stanzas are processed while it waits (their events come out of the
@@ -108,9 +142,9 @@ impl<T: Transport> Client<T> {
         self.send_payload(peer, Outgoing::Text(text), timeout)
     }
 
-    /// Send a text reply to a message by the peer or our own account.
-    pub fn send_reply(&mut self, peer: &str, text: &str, target: &str, from_me: bool, timeout: Duration) -> SendReport {
-        self.send_payload(peer, Outgoing::Reply { text, target, from_me }, timeout)
+    /// Send a text reply to a message `author` (a decimal account id) wrote in this chat.
+    pub fn send_reply(&mut self, peer: &str, text: &str, target: &str, author: &str, timeout: Duration) -> SendReport {
+        self.send_payload(peer, Outgoing::Reply { text, target, author }, timeout)
     }
 
     pub fn media_connection(&mut self, timeout: Duration) -> Option<crate::media::Connection> {
@@ -126,29 +160,29 @@ impl<T: Transport> Client<T> {
         Some(crate::media::Connection { hosts, auth: conn.attr_string("auth").unwrap_or_default(), ttl })
     }
 
-    /// Sends one reaction (`reaction.emoji` empty removes it) to the one-to-one chat with `peer`.
+    /// Sends one reaction (`reaction.emoji` empty removes it) to the chat `peer`.
     /// Same at-most-once contract as [`Client::send_text`]; the stanza is transmitted at most once.
     pub fn send_reaction(&mut self, peer: &str, reaction: &messenger_protocol::e2ee_message::Reaction, timeout: Duration) -> SendReport {
         // The chat key names the conversation; fill it in from the peer when the caller left it out.
         let mut reaction = reaction.clone();
-        if reaction.key.remote_jid.is_none() { reaction.key.remote_jid = Some(Jid::new(peer, MESSENGER_SERVER).to_string()); }
+        name_chat(&mut reaction.key, peer);
         self.send_payload(peer, Outgoing::Reaction(&reaction), timeout)
     }
 
-    /// Sends an edit of one message (`edit.key.id` is the target) in the one-to-one chat with `peer`.
+    /// Sends an edit of one message (`edit.key.id` is the target) in the chat `peer`.
     /// Same at-most-once contract as [`Client::send_text`]; the stanza is transmitted at most once and
     /// never retried. The replacement text obeys the same bounds as a send.
     pub fn send_edit(&mut self, peer: &str, edit: &messenger_protocol::e2ee_message::Edit, timeout: Duration) -> SendReport {
         let mut edit = edit.clone();
-        if edit.key.remote_jid.is_none() { edit.key.remote_jid = Some(Jid::new(peer, MESSENGER_SERVER).to_string()); }
+        name_chat(&mut edit.key, peer);
         self.send_payload(peer, Outgoing::Edit(&edit), timeout)
     }
 
-    /// Unsends (revokes for everyone) one message (`revoke.key.id` is the target) in the one-to-one
-    /// chat with `peer`. Same at-most-once contract as [`Client::send_text`]; at most one stanza.
+    /// Unsends (revokes for everyone) one message (`revoke.key.id` is the target) in the
+    /// chat `peer`. Same at-most-once contract as [`Client::send_text`]; at most one stanza.
     pub fn send_unsend(&mut self, peer: &str, revoke: &messenger_protocol::e2ee_message::Revoke, timeout: Duration) -> SendReport {
         let mut revoke = revoke.clone();
-        if revoke.key.remote_jid.is_none() { revoke.key.remote_jid = Some(Jid::new(peer, MESSENGER_SERVER).to_string()); }
+        name_chat(&mut revoke.key, peer);
         self.send_payload(peer, Outgoing::Revoke(&revoke), timeout)
     }
 
@@ -253,8 +287,12 @@ impl<T: Transport> Client<T> {
     }
 
     fn forget_devices(&mut self, prepared: &Prepared) {
-        self.device_cache.remove(&prepared.peer_user);
-        self.device_cache.remove(&prepared.own_user);
+        for user in &prepared.users {
+            self.device_cache.remove(user);
+        }
+        if let Some(group) = &prepared.group {
+            self.group_cache.remove(group);
+        }
     }
 
     /// Sends `request` and waits for the `<iq>` with the same id. Only for
@@ -285,10 +323,12 @@ impl<T: Transport> Client<T> {
         result
     }
 
-    /// The device ids of `users`, from the cache or one query.
+    /// The device ids of `users`, from the cache or one query. With `skip_unknown`
+    /// an account the server cannot answer for is left out instead of failing.
     fn lookup_devices(
         &mut self,
         users: &[String],
+        skip_unknown: bool,
         timeout: Duration,
     ) -> Result<(), NotSentReason> {
         let missing: Vec<Jid> = users
@@ -308,14 +348,135 @@ impl<T: Transport> Client<T> {
                 return Err(NotSentReason::DeviceLookupFailed { code });
             }
             for entry in parse_devices_reply(&reply) {
-                if let Ok(devices) = entry.devices {
-                    self.device_cache.insert(entry.user, devices);
-                } else if let Err(code) = entry.devices {
-                    return Err(NotSentReason::DeviceLookupFailed { code });
+                match entry.devices {
+                    Ok(devices) => {
+                        self.device_cache.insert(entry.user, devices);
+                    }
+                    Err(_) if skip_unknown => {}
+                    Err(code) => return Err(NotSentReason::DeviceLookupFailed { code }),
                 }
             }
         }
         Ok(())
+    }
+
+    /// The accounts in `group`, from the cache or one query.
+    fn group_members(&mut self, group: &Jid, timeout: Duration) -> Result<Vec<String>, NotSentReason> {
+        let name = group.to_string();
+        if let Some(members) = self.group_cache.get(&name) {
+            return Ok(members.clone());
+        }
+        let id = self.next_id();
+        let reply = self
+            .request(&group::members_query(&id, group), timeout)
+            .map_err(|e| match e {
+                WaitError::Closed | WaitError::Send => NotSentReason::ConnectionClosed,
+                WaitError::TimedOut => NotSentReason::GroupLookupTimedOut,
+            })?;
+        if let Some(IqOutcome::Error { code }) = prekeys::iq_outcome(&reply) {
+            return Err(NotSentReason::GroupLookupFailed { code });
+        }
+        let members = group::parse_members(&reply, group)
+            .ok_or(NotSentReason::GroupLookupFailed { code: None })?;
+        self.group_cache.insert(name, members.clone());
+        Ok(members)
+    }
+
+    /// Every device that gets a copy: the other people's, and our own others.
+    fn audience(&mut self, chat: &Jid, own_user: &str, own_device: u16, timeout: Duration) -> Result<Audience, NotSentReason> {
+        let in_group = chat.server == GROUP_SERVER;
+        let users = if in_group {
+            let members = self.group_members(chat, timeout)?;
+            if !members.iter().any(|m| m == own_user) {
+                return Err(NotSentReason::NotInGroup);
+            }
+            members
+        } else {
+            vec![chat.user.clone(), own_user.to_owned()]
+        };
+        self.lookup_devices(&users, in_group, timeout)?;
+        let this = Jid::messenger(own_user, own_device);
+        let targets: Vec<Jid> = users
+            .iter()
+            .flat_map(|user| {
+                let devices = self.device_cache.get(user).map_or(&[][..], Vec::as_slice);
+                devices.iter().map(|device| Jid::messenger(user.clone(), *device))
+            })
+            .filter(|jid| *jid != this)
+            .collect();
+        if targets.iter().all(|jid| jid.user == own_user) {
+            return Err(NotSentReason::NoDevices);
+        }
+        // The server's view of the participants includes our own device.
+        let mut everyone = targets.clone();
+        everyone.push(this);
+        Ok(Audience { users, everyone, targets })
+    }
+
+    /// Seals one plaintext per target; `plaintext` is told whether the device is our own.
+    fn seal_for(
+        &mut self,
+        targets: &[Jid],
+        own_user: &str,
+        plaintext: impl Fn(bool) -> Result<Vec<u8>, EncodeError>,
+    ) -> Result<Vec<DeviceCiphertext>, NotSentReason> {
+        let mut ciphertexts = Vec::with_capacity(targets.len());
+        for jid in targets {
+            let own_device = jid.user == own_user;
+            let transport = zeroize::Zeroizing::new(plaintext(own_device).map_err(|_| NotSentReason::EncryptFailed)?);
+            let mut stores = self.device.stores();
+            let sealed = session::encrypt(&address_of(jid), &transport, &mut stores.sessions, &stores.identities)
+                .map_err(|e| match e {
+                    SignalError::UntrustedIdentity => NotSentReason::IdentityChanged { own_device },
+                    _ => NotSentReason::EncryptFailed,
+                })?;
+            ciphertexts.push(DeviceCiphertext {
+                device: jid.clone(),
+                enc_type: sealed.enc_type(),
+                bytes: sealed.serialize(),
+            });
+        }
+        Ok(ciphertexts)
+    }
+
+    /// Seals a group message once with our sender key, and that key for every
+    /// device in a pairwise session. The key is handed out with each message, as
+    /// the public client does, so a device that missed one is not left behind.
+    /// It is replaced first when a device that holds it has left the group.
+    fn seal_group(
+        &mut self,
+        id: &str,
+        chat: &Jid,
+        application: &[u8],
+        audience: &Audience,
+        own_user: &str,
+        own_device: u16,
+    ) -> Result<(Vec<DeviceCiphertext>, Vec<u8>), NotSentReason> {
+        let failed = |_| NotSentReason::EncryptFailed;
+        let group = chat.to_string();
+        let session = GroupSession::new(group.clone(), address_of(&Jid::messenger(own_user, own_device)));
+        let present: BTreeSet<String> = audience.everyone.iter().map(ToString::to_string).collect();
+        let fresh = self.device.sender_key_outlived(&group, &present);
+        let distribution = {
+            let mut stores = self.device.stores();
+            if fresh {
+                session.rotate_sender_key(&mut stores.sender_keys, &mut OsRng)
+            } else {
+                session.create_distribution_message(&mut stores.sender_keys, &mut OsRng)
+            }
+            .map_err(failed)?
+        };
+        let distribution = zeroize::Zeroizing::new(distribution.serialize());
+        let ciphertexts = self.seal_for(&audience.targets, own_user, |own| {
+            encode_distribution_transport(&group, &distribution, random_padding_len(&mut OsRng), own.then_some(group.as_str()))
+        })?;
+        let plaintext = encode_group_transport(application, random_padding_len(&mut OsRng), id)
+            .map_err(|_| NotSentReason::EncryptFailed)?;
+        let sealed = session
+            .encrypt(&mut self.device.stores().sender_keys, &plaintext, &mut OsRng)
+            .map_err(failed)?;
+        self.device.note_sender_key_holders(&group, audience.targets.iter().map(ToString::to_string), fresh);
+        Ok((ciphertexts, sealed.serialized().to_vec()))
     }
 
     /// Everything up to the stanza: validation, devices, sessions, ciphertexts.
@@ -330,21 +491,20 @@ impl<T: Transport> Client<T> {
             return Err(NotSentReason::NotOnline);
         }
         let own_user = self.device.account_id().to_string();
-        let (Some(own_device), true) = (
+        let (Some(own_device), Some(chat)) = (
             self.device.wa_device_id(),
-            !peer.is_empty()
-                && peer.bytes().all(|b| b.is_ascii_digit())
-                && peer != own_user,
+            group::chat(peer).filter(|chat| chat.user != own_user),
         ) else {
             return Err(NotSentReason::InvalidRecipient);
         };
-        let peer_jid = Jid::new(peer, MESSENGER_SERVER);
+        let in_group = chat.server == GROUP_SERVER;
 
         let franking_key = random_franking_key(&mut OsRng);
         let application = match operation {
             Outgoing::Text(text) => encode_text_application(text, &franking_key),
-            Outgoing::Reply { text, target, from_me } =>
-                encode_reply_application(text, target, if from_me { &own_user } else { peer }, &franking_key),
+            Outgoing::Reply { author, .. } if !in_group && author != own_user && author != chat.user =>
+                return Err(NotSentReason::InvalidRecipient),
+            Outgoing::Reply { text, target, author } => encode_reply_application(text, target, author, &franking_key),
             Outgoing::Media(stub) => messenger_protocol::e2ee_message::encode::encode_media_application(stub, &franking_key),
             Outgoing::Reaction(reaction) => encode_reaction_application(reaction, &franking_key),
             Outgoing::Edit(edit) => encode_edit_application(edit, &franking_key),
@@ -356,93 +516,64 @@ impl<T: Transport> Client<T> {
         })?;
         let tag = franking_tag(&franking_key, &application);
 
-        // Who gets a copy: the peer's devices and our own other devices.
-        self.lookup_devices(&[peer.to_owned(), own_user.clone()], timeout)?;
-        let peer_devices = self.device_cache.get(peer).cloned().unwrap_or_default();
-        let own_devices = self.device_cache.get(&own_user).cloned().unwrap_or_default();
-        if peer_devices.is_empty() {
-            return Err(NotSentReason::NoDevices);
-        }
-        let targets: Vec<Jid> = peer_devices
-            .iter()
-            .map(|d| Jid::messenger(peer, *d))
-            .chain(
-                own_devices
-                    .iter()
-                    .filter(|d| **d != own_device)
-                    .map(|d| Jid::messenger(own_user.clone(), *d)),
-            )
-            .collect();
-        // The server's view of the participants includes our own device.
-        let mut everyone = targets.clone();
-        everyone.push(Jid::messenger(own_user.clone(), own_device));
-        let phash = participant_hash(&everyone);
+        let mut audience = self.audience(&chat, &own_user, own_device, timeout)?;
+        let phash = participant_hash(&audience.everyone);
 
         // Sessions for devices we have none with.
-        let missing: Vec<Jid> = targets
+        let missing: Vec<Jid> = audience
+            .targets
             .iter()
             .filter(|jid| !self.device.has_session(&address_of(jid)))
             .cloned()
             .collect();
         if !missing.is_empty() {
-            self.start_sessions(&missing, &own_user, timeout)?;
+            self.start_sessions(&missing, &own_user, in_group, timeout)?;
+        }
+        if in_group {
+            // One member's dead device must not silence the group. It gets no
+            // key and cannot read the message; everyone else can.
+            let before = audience.targets.len();
+            let device = &self.device;
+            audience.targets.retain(|jid| device.has_session(&address_of(jid)));
+            if audience.targets.iter().all(|jid| jid.user == own_user) {
+                return Err(NotSentReason::BundleUnavailable);
+            }
+            let skipped = before - audience.targets.len();
+            if skipped > 0 {
+                self.last_send_detail = vec![format!("group: {skipped} of {before} devices had no usable keys")];
+            }
         }
 
-        // Per-device ciphertexts.
-        let dsm_destination = peer_jid.to_string();
-        let mut ciphertexts = Vec::with_capacity(targets.len());
-        for jid in &targets {
-            let own_device_copy = jid.user == own_user;
-            let transport = encode_transport(
-                &application,
-                random_padding_len(&mut OsRng),
-                own_device_copy.then_some(dsm_destination.as_str()),
-            )
-            .map_err(|_| NotSentReason::EncryptFailed)?;
-            let address = address_of(jid);
-            let mut stores = self.device.stores();
-            let sealed = session::encrypt(
-                &address,
-                &transport,
-                &mut stores.sessions,
-                &stores.identities,
-            )
-            .map_err(|e| match e {
-                SignalError::UntrustedIdentity => NotSentReason::IdentityChanged {
-                    own_device: own_device_copy,
-                },
-                _ => NotSentReason::EncryptFailed,
+        let (ciphertexts, shared) = if in_group {
+            let (ciphertexts, bytes) = self.seal_group(id, &chat, &application, &audience, &own_user, own_device)?;
+            (ciphertexts, Some(GroupCiphertext { phash: phash.clone(), bytes }))
+        } else {
+            let destination = chat.to_string();
+            let ciphertexts = self.seal_for(&audience.targets, &own_user, |own| {
+                encode_transport(&application, random_padding_len(&mut OsRng), own.then_some(destination.as_str()))
             })?;
-            ciphertexts.push(DeviceCiphertext {
-                device: jid.clone(),
-                enc_type: sealed.enc_type(),
-                bytes: sealed.serialize(),
-            });
-        }
+            (ciphertexts, None)
+        };
 
         let mut request_id = [0u8; REQUEST_ID_LEN];
         OsRng.fill_bytes(&mut request_id);
-        let stanza = match operation {
-            Outgoing::Reaction(_) => reaction_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id),
-            Outgoing::Edit(_) => content_type_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id, "edit"),
-            Outgoing::Revoke(_) => content_type_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id, "revoke"),
-            Outgoing::Media(stub) => typed_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id, stub.kind.map(crate::media::label)),
-            Outgoing::Text(_) | Outgoing::Reply { .. } => typed_stanza(id, &peer_jid, &ciphertexts, &tag, &request_id, None),
-        };
         Ok(Prepared {
-            stanza,
-            peer_user: peer.to_owned(),
-            own_user,
+            stanza: content_stanza(id, &chat, &ciphertexts, &tag, &request_id, operation.attrs(), shared.as_ref()),
+            users: audience.users,
+            group: in_group.then(|| chat.to_string()),
             phash,
         })
     }
 
-    /// Fetches bundles for `devices` and starts a session with each. All or
-    /// nothing as far as the caller is concerned: any failure means no send.
+    /// Fetches bundles for `devices` and starts a session with each. Any failure
+    /// means no send, except that with `skip_unusable` a device without a valid
+    /// bundle is passed over and simply has no session afterwards. A changed
+    /// identity always stops the send.
     fn start_sessions(
         &mut self,
         devices: &[Jid],
         own_user: &str,
+        skip_unusable: bool,
         timeout: Duration,
     ) -> Result<(), NotSentReason> {
         let id = self.next_id();
@@ -458,37 +589,36 @@ impl<T: Transport> Client<T> {
         }
         let mut bundles = parse_keys_reply(&reply);
         for jid in devices {
-            let Some(position) = bundles.iter().position(|(answered, _)| answered == jid) else {
-                self.last_send_detail = keys_reply_outline(&reply, devices, own_user);
-                return Err(NotSentReason::BundleUnavailable);
-            };
-            let (_, bundle) = bundles.swap_remove(position);
-            let bundle = match bundle {
-                Ok(bundle) => bundle,
-                Err(error) => {
+            let found = bundles.iter().position(|(answered, _)| answered == jid).map(|at| bundles.swap_remove(at).1);
+            let bundle = match found {
+                Some(Ok(bundle)) => bundle,
+                _ if skip_unusable => continue,
+                other => {
                     self.last_send_detail = keys_reply_outline(&reply, devices, own_user);
-                    self.last_send_detail.push(format!("keys: unusable entry: {error:?}"));
+                    if let Some(Err(error)) = other {
+                        self.last_send_detail.push(format!("keys: unusable entry: {error:?}"));
+                    }
                     return Err(NotSentReason::BundleUnavailable);
                 }
             };
-            let address = address_of(jid);
             let mut stores = self.device.stores();
-            session::process_pre_key_bundle(
-                &address,
+            match session::process_pre_key_bundle(
+                &address_of(jid),
                 &bundle,
                 &mut stores.sessions,
                 &mut stores.identities,
                 &mut OsRng,
-            )
-            .map_err(|e| match e {
-                SignalError::UntrustedIdentity => NotSentReason::IdentityChanged {
-                    own_device: jid.user == own_user,
-                },
-                other => {
-                    self.last_send_detail = vec![format!("keys: session setup failed: {other:?}")];
-                    NotSentReason::BadBundle
+            ) {
+                Ok(_) => {}
+                Err(SignalError::UntrustedIdentity) => {
+                    return Err(NotSentReason::IdentityChanged { own_device: jid.user == own_user });
                 }
-            })?;
+                Err(_) if skip_unusable => {}
+                Err(other) => {
+                    self.last_send_detail = vec![format!("keys: session setup failed: {other:?}")];
+                    return Err(NotSentReason::BadBundle);
+                }
+            }
         }
         Ok(())
     }

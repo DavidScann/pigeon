@@ -93,7 +93,7 @@ final class NativeChatDrafts implements ChatDrafts {
     @Override public void preview(boolean encrypted, String thread, Consumer<String> done) {
         if (retired || opened != epoch || MessengerSyncState.signingOut) return;
         if (cacheVersion != revision) { cache.clear(); cacheVersion = revision; }
-        int route = encrypted ? NativeWebSession.SEND_E2EE_ONE_TO_ONE : NativeWebSession.SEND_PLAIN;
+        int route = encrypted ? NativeWebSession.SEND_ENCRYPTED : NativeWebSession.SEND_PLAIN;
         String key = route + ":" + thread;
         if (cache.containsKey(key)) { done.accept(cache.get(key)); return; }
         waiting.put(key, new Row(thread, route, done));
@@ -167,7 +167,7 @@ final class NativeChatDrafts implements ChatDrafts {
     }
 
     public Slot open(Kind kind, String thread) {
-        int route = kind == Kind.PLAIN ? NativeWebSession.SEND_PLAIN : NativeWebSession.SEND_E2EE_ONE_TO_ONE;
+        int route = kind == Kind.PLAIN ? NativeWebSession.SEND_PLAIN : NativeWebSession.SEND_ENCRYPTED;
         String key = account + ":" + route + ":" + thread;
         Object owner = new Object();
         if (opened == epoch && kind != Kind.READ_ONLY && !MessengerSyncState.signingOut) OWNERS.put(key, owner);

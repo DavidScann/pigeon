@@ -2,7 +2,7 @@
 //! All calls run on the serial draft worker. Clearing must finish before a send.
 use crate::{
     e2ee_store::EncryptedFileStore,
-    web_connector::{SEND_E2EE_ONE_TO_ONE, SEND_PLAIN},
+    web_connector::{SEND_ENCRYPTED, SEND_PLAIN},
 };
 use std::path::Path;
 use zeroize::Zeroizing;
@@ -21,7 +21,7 @@ fn slot(
     route: i32,
     thread: &str,
 ) -> Option<EncryptedFileStore> {
-    if !matches!(route, SEND_PLAIN | SEND_E2EE_ONE_TO_ONE) || !valid_id(thread) {
+    if !matches!(route, SEND_PLAIN | SEND_ENCRYPTED) || !valid_id(thread) {
         return None;
     }
     Some(
@@ -196,7 +196,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let draft = |account, route, thread| slot(&dir, account, &[7; 32], route, thread).unwrap();
         let a = draft("71", SEND_PLAIN, "../thread");
-        let b = draft("71", SEND_E2EE_ONE_TO_ONE, "../thread");
+        let b = draft("71", SEND_ENCRYPTED, "../thread");
         let c = draft("72", SEND_PLAIN, "../thread");
         let d = draft("71", SEND_PLAIN, "thread");
         assert_eq!(a.path().parent(), Some(dir.as_path()));

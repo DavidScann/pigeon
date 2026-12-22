@@ -48,7 +48,7 @@ final class NativeSendFlow {
         default Tracking tracking() { return new Tracking(); }
         default boolean online(Kind kind) { return allowed(); }
 
-        /** Asks whether the thread can be sent into: a plain thread, or an encrypted chat with exactly one other person. {@code done} runs on the main thread. */
+        /** Asks whether the thread can be sent into: a plain thread, or an encrypted chat with one other person or a group we are in. {@code done} runs on the main thread. */
         void checkThread(String threadId, Consumer<Kind> done);
 
         /** Hands one text to the session once. 0 means it was refused and nothing was queued. */

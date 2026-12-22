@@ -47,10 +47,12 @@ pub enum ParticipantChange {
 pub enum ThreadPeer {
     /// An encrypted chat with exactly two participants, the account and this one.
     Peer(String),
+    /// An encrypted group the account is in. Who gets a message is the server's list, not ours.
+    Group,
     /// No such thread, or participants not known yet.
     Unknown,
     NotEncrypted,
-    /// Encrypted, but not made of the account and one other person.
+    /// Encrypted, but neither a chat with one other person nor a group of ours.
     NotOneToOne,
 }
 
@@ -78,6 +80,16 @@ fn route_in_transaction(tx: &Transaction<'_>, account: &str, id: &str) -> Result
                 [a, b] if a == account && b != account => ThreadPeer::Peer(b.clone()),
                 [a, b] if b == account && a != account => ThreadPeer::Peer(a.clone()),
                 _ => ThreadPeer::NotOneToOne,
+            }
+        }
+        (true, 16) => {
+            let (members, ours) = tx.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(contact_id=?2),0) FROM inbox_participants WHERE thread_id=?1",
+                [id, account], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+            match (members, ours) {
+                (0, _) => ThreadPeer::Unknown,
+                (_, 0) => ThreadPeer::NotOneToOne,
+                _ => ThreadPeer::Group,
             }
         }
         _ => ThreadPeer::NotOneToOne,
@@ -259,7 +271,7 @@ impl InboxStore {
         Ok(moved)
     }
 
-    /// Who the other person is in an encrypted one-to-one thread. Reads only the thread row and
+    /// Who an encrypted thread's messages go to. Reads only the thread row and
     /// its participants, which never hold message content.
     pub fn encrypted_peer(&self, account: &str, thread_id: &str) -> Result<ThreadPeer, StorageError> {
         Ok(self.thread_route(account, thread_id)?.peer)

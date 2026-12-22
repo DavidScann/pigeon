@@ -76,6 +76,12 @@ pub enum NotSentReason {
     ConnectionClosed,
     /// The machine refused to queue the stanza.
     TransmitFailed,
+    /// The group's member list could not be read, or was unusable.
+    GroupLookupFailed { code: Option<u32> },
+    /// The member-list query got no answer in time.
+    GroupLookupTimedOut,
+    /// The server's member list does not include this account.
+    NotInGroup,
 }
 
 impl NotSentReason {
@@ -96,6 +102,9 @@ impl NotSentReason {
             Self::Storage => "storage",
             Self::ConnectionClosed => "connection_closed",
             Self::TransmitFailed => "transmit_failed",
+            Self::GroupLookupFailed { .. } => "group_lookup_failed",
+            Self::GroupLookupTimedOut => "group_lookup_timed_out",
+            Self::NotInGroup => "not_in_group",
         }
     }
 
@@ -116,6 +125,9 @@ impl NotSentReason {
             Self::Storage => 12,
             Self::ConnectionClosed => 13,
             Self::TransmitFailed => 14,
+            Self::GroupLookupFailed { .. } => 15,
+            Self::GroupLookupTimedOut => 16,
+            Self::NotInGroup => 17,
         }
     }
 }
@@ -399,10 +411,14 @@ pub fn franking_tag(key: &[u8; FRANKING_KEY_LEN], application: &[u8]) -> [u8; 32
 }
 
 /// The participant hash `2:` + base64 of the first 6 bytes of SHA-256 over the
-/// sorted device JIDs. This is the WhatsApp "v2" participant hash from
-/// memory; the notes only say the ack's `phash` is compared with "ours".
+/// sorted device addresses, each written out in full as
+/// `<user>.<agent>:<device>@<server>` even when agent and device are 0. A group
+/// stanza carries it; for one other person only the ack's copy is compared.
 pub fn participant_hash(devices: &[Jid]) -> String {
-    let mut names: Vec<String> = devices.iter().map(ToString::to_string).collect();
+    let mut names: Vec<String> = devices
+        .iter()
+        .map(|jid| format!("{}.{}:{}@{}", jid.user, jid.agent, jid.device, jid.server))
+        .collect();
     names.sort();
     let mut hasher = Sha256::new();
     for name in &names {
@@ -419,68 +435,96 @@ pub struct DeviceCiphertext {
     pub bytes: Vec<u8>,
 }
 
-/// The outgoing stanza (notes §4.6).
-pub fn message_stanza(
+/// What the stanza says in clear about its content.
+///
+/// The values follow the public whatsmeow client. A change to an earlier
+/// message is not a stanza type of its own: it stays `text` and names itself in
+/// `edit`. `hide` asks a recipient who cannot decrypt it to show nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ContentAttrs {
+    kind: &'static str,
+    media: Option<&'static str>,
+    edit: Option<&'static str>,
+    hide: bool,
+}
+
+impl ContentAttrs {
+    pub(crate) const TEXT: Self = Self { kind: "text", media: None, edit: None, hide: false };
+    pub(crate) const REACTION: Self = Self { kind: "reaction", media: None, edit: None, hide: true };
+    /// `edit="1"`: the sender edits their own message.
+    pub(crate) const EDIT: Self = Self { kind: "text", media: None, edit: Some("1"), hide: true };
+    /// `edit="7"`: the sender takes their own message back.
+    pub(crate) const REVOKE: Self = Self { kind: "text", media: None, edit: Some("7"), hide: true };
+
+    pub(crate) const fn media(label: Option<&'static str>) -> Self {
+        match label {
+            Some(_) => Self { kind: "media", media: label, edit: None, hide: false },
+            None => Self::TEXT,
+        }
+    }
+}
+
+/// The part of a group message every member shares.
+pub(crate) struct GroupCiphertext {
+    pub phash: String,
+    /// A serialized Signal sender-key message.
+    pub bytes: Vec<u8>,
+}
+
+/// The outgoing stanza (notes §4.6). For a group, `ciphertexts` hold each
+/// device's sender-key distribution and the message itself follows once.
+pub(crate) fn content_stanza(
     id: &str,
-    peer: &Jid,
+    chat: &Jid,
     ciphertexts: &[DeviceCiphertext],
     franking_tag: &[u8; 32],
     request_id: &[u8; REQUEST_ID_LEN],
+    attrs: ContentAttrs,
+    group: Option<&GroupCiphertext>,
 ) -> Node {
-    typed_stanza(id, peer, ciphertexts, franking_tag, request_id, None)
-}
-
-/// The stanza for a reaction: the same shape as a text, typed `reaction`. Implementation choice:
-/// the type follows the reference client library's rule for reaction content.
-pub(crate) fn reaction_stanza(
-    id: &str, peer: &Jid, ciphertexts: &[DeviceCiphertext], franking_tag: &[u8;32],
-    request_id: &[u8; REQUEST_ID_LEN],
-) -> Node {
-    let mut stanza = typed_stanza(id, peer, ciphertexts, franking_tag, request_id, None);
-    for (key, value) in &mut stanza.attrs {
-        if key == "type" { *value = "reaction".into(); }
-    }
-    stanza
-}
-
-/// The stanza for a content type that targets an existing message — an edit or an unsend: the same
-/// shape as a text, with a content-specific `type`. Implementation choice, and a guess: as with the
-/// reaction type, the exact attribute value is not confirmed against a live server; the encrypted
-/// payload (which the receiver decodes) carries the real edit/revoke content either way.
-pub(crate) fn content_type_stanza(
-    id: &str, peer: &Jid, ciphertexts: &[DeviceCiphertext], franking_tag: &[u8;32],
-    request_id: &[u8; REQUEST_ID_LEN], content_type: &str,
-) -> Node {
-    let mut stanza = typed_stanza(id, peer, ciphertexts, franking_tag, request_id, None);
-    for (key, value) in &mut stanza.attrs {
-        if key == "type" { *value = content_type.into(); }
-    }
-    stanza
-}
-
-pub(crate) fn typed_stanza(
-    id: &str, peer: &Jid, ciphertexts: &[DeviceCiphertext], franking_tag: &[u8;32],
-    request_id: &[u8; REQUEST_ID_LEN], media_type: Option<&str>,
-) -> Node {
+    let sealed = |kind: &'static str, media: Option<&'static str>, bytes: &[u8]| {
+        let mut enc = Node::new("enc").with_attr("v", "3").with_attr("type", kind);
+        if let Some(media) = media {
+            enc = enc.with_attr("mediatype", media);
+        }
+        enc.with_bytes(bytes.to_vec())
+    };
+    // In a group the media type sits on the shared message, not on the distributions.
+    let copy_media = if group.is_none() { attrs.media } else { None };
     let participants = ciphertexts
         .iter()
         .map(|c| {
-            let mut enc = Node::new("enc").with_attr("v", "3").with_attr("type", c.enc_type);
-            if let Some(kind) = media_type { enc = enc.with_attr("mediatype", kind); }
-            Node::new("to").with_attr("jid", c.device.clone()).with_children(vec![enc.with_bytes(c.bytes.clone())])
+            let mut enc = sealed(c.enc_type, copy_media, &c.bytes);
+            if attrs.hide {
+                enc = enc.with_attr("decrypt-fail", "hide");
+            }
+            Node::new("to").with_attr("jid", c.device.clone()).with_children(vec![enc])
         })
         .collect();
-    Node::new("message")
+    let mut children = vec![Node::new("participants").with_children(participants)];
+    if attrs.hide {
+        children.push(Node::new("meta").with_attr("decrypt-fail", "hide"));
+    }
+    children.push(
+        Node::new("franking")
+            .with_children(vec![Node::new("franking_tag").with_bytes(franking_tag.to_vec())]),
+    );
+    children.push(
+        Node::new("trace")
+            .with_children(vec![Node::new("request_id").with_bytes(request_id.to_vec())]),
+    );
+    let mut stanza = Node::new("message")
         .with_attr("id", id)
-        .with_attr("type", if media_type.is_some() { "media" } else { "text" })
-        .with_attr("to", peer.clone())
-        .with_children(vec![
-            Node::new("participants").with_children(participants),
-            Node::new("franking")
-                .with_children(vec![Node::new("franking_tag").with_bytes(franking_tag.to_vec())]),
-            Node::new("trace")
-                .with_children(vec![Node::new("request_id").with_bytes(request_id.to_vec())]),
-        ])
+        .with_attr("type", attrs.kind)
+        .with_attr("to", chat.clone());
+    if let Some(edit) = attrs.edit {
+        stanza = stanza.with_attr("edit", edit);
+    }
+    if let Some(group) = group {
+        stanza = stanza.with_attr("phash", group.phash.clone());
+        children.push(sealed("skmsg", attrs.media, &group.bytes));
+    }
+    stanza.with_children(children)
 }
 
 #[cfg(test)]
@@ -641,12 +685,22 @@ mod tests {
     }
 
     #[test]
+    fn the_participant_hash_covers_full_addresses_in_order() {
+        // SHA-256 of "1.0:0@msgr2.0:3@msgr", first six bytes, computed apart from this code.
+        assert_eq!(participant_hash(&[Jid::messenger("2", 3), Jid::messenger("1", 0)]), "2:CRWTLeX4");
+    }
+
+    #[test]
     fn the_stanza_has_the_documented_shape() {
         let ciphertexts = vec![
             DeviceCiphertext { device: Jid::messenger("200", 3), enc_type: "pkmsg", bytes: vec![1, 2] },
             DeviceCiphertext { device: Jid::messenger("100", 2), enc_type: "msg", bytes: vec![3] },
         ];
-        let stanza = message_stanza("123", &Jid::new("200", "msgr"), &ciphertexts, &[5; 32], &[6; 16]);
+        let stanza = content_stanza(
+            "123", &Jid::new("200", "msgr"), &ciphertexts, &[5; 32], &[6; 16], ContentAttrs::TEXT, None,
+        );
+        assert!(stanza.child("meta").is_none() && stanza.child("enc").is_none());
+        assert_eq!((stanza.attr("edit"), stanza.attr("phash")), (None, None));
         assert_eq!(stanza.attr_string("id").as_deref(), Some("123"));
         assert_eq!(stanza.attr_string("type").as_deref(), Some("text"));
         assert_eq!(stanza.attr_string("to").as_deref(), Some("200@msgr"));
@@ -682,9 +736,12 @@ mod tests {
             NotSentReason::Storage,
             NotSentReason::ConnectionClosed,
             NotSentReason::TransmitFailed,
+            NotSentReason::GroupLookupFailed { code: None },
+            NotSentReason::GroupLookupTimedOut,
+            NotSentReason::NotInGroup,
         ];
         let codes: Vec<u32> = all.iter().map(|r| r.code()).collect();
-        assert_eq!(codes, (1..=14).collect::<Vec<u32>>());
+        assert_eq!(codes, (1..=17).collect::<Vec<u32>>());
         let names: std::collections::BTreeSet<_> = all.iter().map(|r| r.name()).collect();
         assert_eq!(names.len(), all.len(), "names are distinct too");
     }

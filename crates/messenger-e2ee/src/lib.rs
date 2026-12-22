@@ -33,6 +33,7 @@ pub mod diagnostics;
 pub mod events;
 pub mod failure;
 pub mod frame;
+pub mod group;
 pub mod handshake;
 pub mod http;
 pub mod jid;
@@ -52,6 +53,8 @@ pub mod websocket;
 
 #[cfg(test)]
 mod fake_server;
+#[cfg(test)]
+mod group_send_tests;
 #[cfg(test)]
 mod send_tests;
 #[cfg(test)]

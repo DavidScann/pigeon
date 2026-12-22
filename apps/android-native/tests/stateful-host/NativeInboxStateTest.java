@@ -118,7 +118,7 @@ public final class NativeInboxStateTest {
         NativeWebSession.viewedNative(0,"other","p1");
         NativeWebSession.composingNative(0,"other",NativeWebSession.SEND_PLAIN,true);
         check(!NativeWebSession.typingNative(0,"other"), "absent session has no typing activity");
-        for (int kind : new int[]{NativeWebSession.SEND_PLAIN, NativeWebSession.SEND_E2EE_ONE_TO_ONE}) {
+        for (int kind : new int[]{NativeWebSession.SEND_PLAIN, NativeWebSession.SEND_ENCRYPTED}) {
             check(NativeWebSession.sendMediaNative(0,kind,"other","a.png","image/png",new byte[]{0},false,false,false,0,0,new byte[0])==0,
                     "absent session refuses media");
             check(NativeWebSession.editNative(0,kind,"other","p1","test")==0, "absent session refuses edits");
@@ -176,7 +176,7 @@ public final class NativeInboxStateTest {
         byte[] key = new byte[32], wrong = new byte[32];
         wrong[0] = 1;
         String body = "🍎\n  synthetic reply\u0000end";
-        int route = NativeWebSession.SEND_E2EE_ONE_TO_ONE;
+        int route = NativeWebSession.SEND_ENCRYPTED;
         check(NativeWebSession.draftNative(root, account, key, route, thread, body, "m1").length == 0, "draft saved");
         check(await(NativeInbox.searchChats(database, account,"synthetic reply",null,10)).messages.isEmpty(),
                 "chat search never reads drafts");

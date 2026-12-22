@@ -248,6 +248,9 @@ pub struct FakeServer {
     pub peers: Vec<PeerDevice>,
     /// Device ids per user, answering device queries.
     pub device_lists: BTreeMap<String, Vec<u16>>,
+    /// Members per group JID, answering group queries; an unlisted one is a 403.
+    pub groups: BTreeMap<String, Vec<String>>,
+    pub answer_groups: bool,
     pub answer_devices: bool,
     pub devices_error: Option<u32>,
     pub answer_keys: bool,
@@ -310,6 +313,8 @@ impl FakeServer {
             closed: None,
             peers: Vec::new(),
             device_lists: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            answer_groups: true,
             answer_devices: true,
             devices_error: None,
             answer_keys: true,
@@ -389,6 +394,20 @@ impl FakeServer {
             .collect();
         let list = Node::new("usync").with_children(vec![Node::new("list").with_children(users)]);
         self.reply_iq(node, vec![list]);
+    }
+
+    fn answer_group(&mut self, node: &Node) {
+        assert_eq!(node.child("query").unwrap().attr_string("request").as_deref(), Some("interactive"));
+        let group = node.attr_jid("to").unwrap();
+        let Some(members) = self.groups.get(&group.to_string()) else {
+            return self.reply_error(node, 403);
+        };
+        let members = members
+            .iter()
+            .map(|m| Node::new("participant").with_attr("jid", Jid::new(m.clone(), "msgr")))
+            .collect();
+        let group = Node::new("group").with_attr("id", group.user).with_children(members);
+        self.reply_iq(node, vec![group]);
     }
 
     fn answer_keys(&mut self, node: &Node) {
@@ -478,6 +497,7 @@ impl FakeServer {
                         self.reply_iq(&node, vec![]);
                     }
                 }
+                ("w:g2", "get") if self.answer_groups => self.answer_group(&node),
                 ("fbid:devices", "get") => self.answer_devices(&node),
                 ("encrypt", "get") if node.child("key").is_some() => self.answer_keys(&node),
                 ("passive", "set") => self.reply_iq(&node, vec![]),

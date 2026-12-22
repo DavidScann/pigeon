@@ -755,11 +755,11 @@ pub(crate) fn stop(handle: u64) {
 /// Which send path a thread can use: nothing (read-only), a plain LightSpeed text, or the encrypted client.
 pub(crate) const SEND_READ_ONLY: i32 = 0;
 pub(crate) const SEND_PLAIN: i32 = 1;
-pub(crate) const SEND_E2EE_ONE_TO_ONE: i32 = 2;
+pub(crate) const SEND_ENCRYPTED: i32 = 2;
 
 /// Classifies a saved thread. Plain threads (one-to-one or group) qualify when their id is a
-/// LightSpeed thread key; encrypted one-to-one threads use the encrypted client. Encrypted groups,
-/// unknown threads and anything unreadable are read-only.
+/// LightSpeed thread key; encrypted ones, with one person or a group the account is in, use the
+/// encrypted client. Unknown threads and anything unreadable are read-only.
 #[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
 pub(crate) fn send_kind(inbox: &std::path::Path, account: &str, thread_id: &str) -> i32 {
     use messenger_core::sqlite::inbox::{InboxReader, ThreadPeer};
@@ -768,7 +768,7 @@ pub(crate) fn send_kind(inbox: &std::path::Path, account: &str, thread_id: &str)
     }
     let Ok(route) = READER.with(|reader| reader.borrow_mut().thread_route(inbox, account, thread_id))
         else { return SEND_READ_ONLY };
-    if matches!(route.peer, ThreadPeer::Peer(_)) { SEND_E2EE_ONE_TO_ONE }
+    if matches!(route.peer, ThreadPeer::Peer(_) | ThreadPeer::Group) { SEND_ENCRYPTED }
     else if plain::key(thread_id).is_some() && plain::plain_route(route) { SEND_PLAIN }
     else { SEND_READ_ONLY }
 }
@@ -944,7 +944,7 @@ mod jni_boundary {
                     bytes: Zeroizing::new(env.convert_byte_array(&bytes).ok()?)};
                 return shared.queue_plain_file(&thread,file).map(|v| v as jlong);
             }
-            if route != super::SEND_E2EE_ONE_TO_ONE { return None; }
+            if route != super::SEND_ENCRYPTED { return None; }
             let kind = kind_for(&mime, sticker!=JNI_FALSE, gif!=JNI_FALSE, voice_note!=JNI_FALSE)?;
             if !(0..=32768).contains(&width) || !(0..=32768).contains(&height) || env.get_array_length(&thumbnail).ok()? > 32768 {return None;}
             let file = Upload {kind, name, mime, width:width as u32, height:height as u32,
@@ -1042,7 +1042,7 @@ mod jni_boundary {
             let text = crate::inbox_jni::read_text(&mut env,&text,super::MAX_TEXT_BYTES as i32).ok()?;
             match route {
                 super::SEND_PLAIN => shared.queue_message(super::plain::key(&thread)?, &text, Some(&target)),
-                super::SEND_E2EE_ONE_TO_ONE => shared.queue_e2ee_reply(&thread, &target, &text),
+                super::SEND_ENCRYPTED => shared.queue_e2ee_reply(&thread, &target, &text),
                 _ => None,
             }.map(|request|request as jlong)
         })).ok().flatten().unwrap_or(0)
@@ -1060,7 +1060,7 @@ mod jni_boundary {
             let Ok(emoji) = crate::inbox_jni::read_text(&mut env,&emoji,64) else { return 0 };
             match route {
                 super::SEND_PLAIN => shared.queue_plain_reaction(&thread_id,&message_id,&emoji),
-                super::SEND_E2EE_ONE_TO_ONE => shared.queue_e2ee_reaction(&thread_id,&message_id,&emoji),
+                super::SEND_ENCRYPTED => shared.queue_e2ee_reaction(&thread_id,&message_id,&emoji),
                 _ => None,
             }.map_or(0, |request| request as jlong)
         })).unwrap_or(0)
@@ -1078,7 +1078,7 @@ mod jni_boundary {
             let Ok(new_text) = crate::inbox_jni::read_text(&mut env,&new_text,super::MAX_TEXT_BYTES as i32) else { return 0 };
             match route {
                 super::SEND_PLAIN => shared.queue_modify(&thread_id,&message_id,Some(&new_text)),
-                super::SEND_E2EE_ONE_TO_ONE => shared.queue_e2ee_edit(&thread_id, &message_id, &new_text),
+                super::SEND_ENCRYPTED => shared.queue_e2ee_edit(&thread_id, &message_id, &new_text),
                 _ => None,
             }.map_or(0, |request|request as jlong)
         })).unwrap_or(0)
@@ -1095,7 +1095,7 @@ mod jni_boundary {
             let Ok(message_id) = crate::inbox_jni::identifier(&mut env,&message_id) else { return 0 };
             match route {
                 super::SEND_PLAIN => shared.queue_modify(&thread_id,&message_id,None),
-                super::SEND_E2EE_ONE_TO_ONE => shared.queue_e2ee_unsend(&thread_id, &message_id),
+                super::SEND_ENCRYPTED => shared.queue_e2ee_unsend(&thread_id, &message_id),
                 _ => None,
             }.map_or(0, |request|request as jlong)
         })).unwrap_or(0)
@@ -1686,7 +1686,7 @@ mod tests {
     }
 
     #[test]
-    fn send_kind_tells_plain_encrypted_one_to_one_and_read_only_threads_apart() {
+    fn send_kind_tells_plain_encrypted_and_read_only_threads_apart() {
         use messenger_core::sqlite::inbox::ParticipantChange;
         let dir = std::env::temp_dir().join(format!("messengpui-one-to-one-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1694,17 +1694,20 @@ mod tests {
         let path = dir.join("inbox.sqlite");
         let account = "100000000000001";
         let mut store = InboxStore::open(&path, account).unwrap();
-        let meta = |id: &str, encrypted: bool| ThreadMeta { thread_id: id.into(), name: None, kind: if encrypted {15} else if id=="12" {2} else {1}, encrypted,
+        let meta = |id: &str, encrypted: bool| ThreadMeta { thread_id: id.into(), name: None, kind: if id.starts_with('g') {16} else if encrypted {15} else if id=="12" {2} else {1}, encrypted,
             last_activity_ms: 1, unread_count: None, has_messages: false };
-        store.upsert_threads(account, &[meta("a", true), meta("11", false), meta("c", true), meta("12", false), meta("d", true), meta("odd", false)]).unwrap();
+        store.upsert_threads(account, &[meta("a", true), meta("11", false), meta("c", true), meta("12", false), meta("d", true), meta("odd", false), meta("g", true), meta("g-left", true)]).unwrap();
         let add = |thread: &str, who: &str| ParticipantChange::Add { thread_id: thread.into(), contact_id: who.into() };
         store.apply_participants(account, &[add("a", account), add("a", "100000000000002"), add("11", account), add("11", "100000000000002"), add("12", account), add("12", "2"), add("12", "3"),
-            add("c", account), add("c", "2"), add("c", "3"), add("d", account)]).unwrap();
+            add("c", account), add("c", "2"), add("c", "3"), add("d", account),
+            add("g", account), add("g", "2"), add("g", "3"), add("g-left", "2"), add("g-left", "3")]).unwrap();
         drop(store);
-        assert_eq!(send_kind(&path, account, "a"), SEND_E2EE_ONE_TO_ONE);
+        assert_eq!(send_kind(&path, account, "a"), SEND_ENCRYPTED);
         assert_eq!(send_kind(&path, account, "11"), SEND_PLAIN, "plain one-to-one");
         assert_eq!(send_kind(&path, account, "12"), SEND_PLAIN, "plain group");
-        assert_eq!(send_kind(&path, account, "c"), SEND_READ_ONLY, "encrypted group");
+        assert_eq!(send_kind(&path, account, "g"), SEND_ENCRYPTED, "encrypted group");
+        assert_eq!(send_kind(&path, account, "g-left"), SEND_READ_ONLY, "encrypted group we left");
+        assert_eq!(send_kind(&path, account, "c"), SEND_READ_ONLY, "a one-to-one chat with a third person");
         assert_eq!(send_kind(&path, account, "d"), SEND_READ_ONLY, "encrypted, alone");
         assert_eq!(send_kind(&path, account, "odd"), SEND_READ_ONLY, "plain but not a numeric key");
         assert_eq!(send_kind(&path, account, "missing"), SEND_READ_ONLY, "unknown");

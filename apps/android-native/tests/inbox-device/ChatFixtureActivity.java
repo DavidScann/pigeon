@@ -95,7 +95,7 @@ public final class ChatFixtureActivity extends Activity {
         // Each test gets a private directory. Never modify the open editor's draft.
         Path folder = Files.createTempDirectory(getNoBackupFilesDir().toPath(), "draft-test-");
         String dir = folder.toString();
-        int route = NativeWebSession.SEND_E2EE_ONE_TO_ONE;
+        int route = NativeWebSession.SEND_ENCRYPTED;
         byte[] key = NativeE2eeKey.loadOrCreate(NativeSessionStore.forE2eeDeviceKey(getApplicationContext()), "7");
         try {
             Path db = seed(folder);

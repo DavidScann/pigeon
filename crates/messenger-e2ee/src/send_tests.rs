@@ -25,14 +25,14 @@ use messenger_signal::store::ProtocolAddress;
 use rand::rngs::OsRng;
 use std::time::Duration;
 
-const PEER: &str = "200000000000002";
-const WAIT: Duration = Duration::from_millis(400);
+pub(crate) const PEER: &str = "200000000000002";
+pub(crate) const WAIT: Duration = Duration::from_millis(400);
 
-fn us() -> ProtocolAddress {
+pub(crate) fn us() -> ProtocolAddress {
     ProtocolAddress::new(ACCOUNT.to_string(), u32::from(DEVICE_ID))
 }
 
-fn own() -> String {
+pub(crate) fn own() -> String {
     ACCOUNT.to_string()
 }
 
@@ -54,17 +54,17 @@ fn server_with(peer_devices: &[u16], own_extra: &[u16]) -> FakeServer {
     server
 }
 
-fn online_with(server: FakeServer) -> Harness {
+pub(crate) fn online_with(server: FakeServer) -> Harness {
     let mut h = harness_with(registered_device(), server, fast_config());
     h.go_online();
     h
 }
 
-fn sent_messages(h: &Harness) -> Vec<Node> {
+pub(crate) fn sent_messages(h: &Harness) -> Vec<Node> {
     h.server().received_tagged("message").into_iter().cloned().collect()
 }
 
-fn iq_count(h: &Harness, xmlns: &str) -> usize {
+pub(crate) fn iq_count(h: &Harness, xmlns: &str) -> usize {
     h.server().received_iqs(xmlns).len()
 }
 
@@ -103,14 +103,14 @@ fn open_all(h: &Harness, stanza: &Node) -> Vec<Opened> {
         .collect()
 }
 
-fn confirmed(outcome: &SendOutcome) -> &Confirmation {
+pub(crate) fn confirmed(outcome: &SendOutcome) -> &Confirmation {
     match outcome {
         SendOutcome::Confirmed(c) => c,
         other => panic!("expected Confirmed, got {other:?}"),
     }
 }
 
-fn not_sent(outcome: &SendOutcome) -> NotSentReason {
+pub(crate) fn not_sent(outcome: &SendOutcome) -> NotSentReason {
     match outcome {
         SendOutcome::NotSent(reason) => *reason,
         other => panic!("expected NotSent, got {other:?}"),
@@ -396,7 +396,7 @@ fn a_connection_that_fails_while_the_stanza_leaves_is_unconfirmed_not_not_sent()
     assert_eq!(h.client.diagnostics().sends_transmitted, 2);
 }
 
-fn assert_nothing_transmitted(h: &Harness, report: &crate::send::SendReport) {
+pub(crate) fn assert_nothing_transmitted(h: &Harness, report: &crate::send::SendReport) {
     assert!(!report.outcome.was_transmitted());
     assert!(sent_messages(h).is_empty(), "a NotSent request put no message on the wire");
     assert_eq!(h.client.diagnostics().sends_transmitted, 0);
@@ -651,6 +651,30 @@ fn attachment_is_sent_once_to_the_peer_and_own_other_device() {
     for copy in copies { assert_eq!(copy.decoded.content,Content::Media(media.clone())); }
 }
 
+/// A change to an earlier message must not show up as an undecryptable new one.
+pub(crate) fn assert_changes_quietly(stanza: &Node, kind: &str, edit: Option<&str>) {
+    assert_eq!(stanza.attr_string("type").as_deref(), Some(kind));
+    assert_eq!(stanza.attr_string("edit").as_deref(), edit);
+    assert_eq!(stanza.child("meta").unwrap().attr_string("decrypt-fail").as_deref(), Some("hide"));
+    for to in stanza.child("participants").unwrap().children() {
+        assert_eq!(to.child("enc").unwrap().attr_string("decrypt-fail").as_deref(), Some("hide"));
+    }
+}
+
+#[test]
+fn a_voice_note_is_labelled_as_one() {
+    use messenger_protocol::e2ee_message::{MediaKind, MediaStub};
+    for (voice_note, label) in [(Some(true), "ptt"), (Some(false), "audio"), (None, "audio")] {
+        let mut h = online_with(server_with(&[2], &[]));
+        let media = MediaStub { kind: Some(MediaKind::Audio), voice_note, transport_version: Some(1),
+            transport_payload: vec![10, 2, 10, 0], ..Default::default() };
+        confirmed(&h.client.send_media(PEER, &media, WAIT).outcome);
+        let sent = sent_messages(&h);
+        let enc = sent[0].child("participants").unwrap().children()[0].child("enc").unwrap().clone();
+        assert_eq!(enc.attr_string("mediatype").as_deref(), Some(label));
+    }
+}
+
 fn synthetic_reaction(emoji: &str) -> messenger_protocol::e2ee_message::Reaction {
     use messenger_protocol::e2ee_message::{Reaction, common::MessageKey};
     Reaction {
@@ -669,7 +693,7 @@ fn a_reaction_is_sent_once_typed_and_opened_by_the_peer_and_own_other_device() {
     assert!(matches!(h.client.send_reaction(PEER, &reaction, WAIT).outcome, SendOutcome::Confirmed(_)));
     let sent = sent_messages(&h);
     assert_eq!(sent.len(), 1, "one stanza, never repeated");
-    assert_eq!(sent[0].attr_string("type").as_deref(), Some("reaction"));
+    assert_changes_quietly(&sent[0], "reaction", None);
     let copies = open_all(&h, &sent[0]);
     assert_eq!(copies.len(), 2);
     for copy in copies { assert_eq!(copy.decoded.content, Content::Reaction(reaction.clone())); }
@@ -722,7 +746,7 @@ fn an_edit_is_sent_once_typed_and_opened_by_the_peer_and_own_other_device() {
     assert!(matches!(h.client.send_edit(PEER, &edit, WAIT).outcome, SendOutcome::Confirmed(_)));
     let sent = sent_messages(&h);
     assert_eq!(sent.len(), 1, "one stanza, never repeated");
-    assert_eq!(sent[0].attr_string("type").as_deref(), Some("edit"));
+    assert_changes_quietly(&sent[0], "text", Some("1"));
     let copies = open_all(&h, &sent[0]);
     assert_eq!(copies.len(), 2);
     for copy in copies { assert_eq!(copy.decoded.content, Content::Edit(edit.clone())); }
@@ -736,7 +760,7 @@ fn an_unsend_is_sent_once_typed_and_opened_by_the_peer_and_own_other_device() {
     assert!(matches!(h.client.send_unsend(PEER, &revoke, WAIT).outcome, SendOutcome::Confirmed(_)));
     let sent = sent_messages(&h);
     assert_eq!(sent.len(), 1, "one stanza, never repeated");
-    assert_eq!(sent[0].attr_string("type").as_deref(), Some("revoke"));
+    assert_changes_quietly(&sent[0], "text", Some("7"));
     let copies = open_all(&h, &sent[0]);
     assert_eq!(copies.len(), 2);
     for copy in copies { assert_eq!(copy.decoded.content, Content::Revoke(revoke.clone())); }
@@ -766,13 +790,13 @@ fn an_unsend_without_a_target_is_not_sent() {
 fn quoted_replies_reach_peer_and_other_devices_once_with_the_original_author() {
     for from_me in [false,true] {
         let mut h = online_with(server_with(&[2], &[3]));
-        confirmed(&h.client.send_reply(PEER,"reply","synthetic-target",from_me,WAIT).outcome);
+        let sender = if from_me { own() } else { PEER.into() };
+        confirmed(&h.client.send_reply(PEER,"reply","synthetic-target",&sender,WAIT).outcome);
         let sent = sent_messages(&h);
         assert_eq!(sent.len(),1);
         assert_eq!(sent[0].attr_string("type").as_deref(),Some("text"));
         let copies = open_all(&h,&sent[0]);
         assert_eq!(copies.len(),2);
-        let sender = if from_me { own() } else { PEER.into() };
         for copy in copies {
             let quoted = copy.decoded.application.quoted.unwrap();
             assert_eq!(quoted.stanza_id.as_deref(),Some("synthetic-target"));
@@ -789,8 +813,11 @@ fn quoted_replies_reach_peer_and_other_devices_once_with_the_original_author() {
 #[test]
 fn invalid_quote_is_refused_before_lookup() {
     let mut h = online_with(server_with(&[2],&[]));
-    let report = h.client.send_reply(PEER,"reply","",false,WAIT);
+    let report = h.client.send_reply(PEER,"reply","",PEER,WAIT);
     assert_eq!(not_sent(&report.outcome),NotSentReason::InvalidText);
+    // Nobody else can have written in this chat.
+    let report = h.client.send_reply(PEER,"reply","target","300000000000003",WAIT);
+    assert_eq!(not_sent(&report.outcome),NotSentReason::InvalidRecipient);
     assert_eq!(iq_count(&h,"fbid:devices"),0);
     assert!(sent_messages(&h).is_empty());
 }

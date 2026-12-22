@@ -25,7 +25,7 @@ use messenger_signal::{
 use rand::{CryptoRng, RngCore};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt,
     sync::{Arc, Mutex},
 };
@@ -116,6 +116,9 @@ pub struct DeviceState {
     icdc: Option<IcdcRecord>,
     sessions: BTreeMap<String, SessionRecord>,
     sender_keys: BTreeMap<String, SenderKeyRecord>,
+    /// Per group, the devices that were given our current sender key.
+    #[serde(default)]
+    sender_key_holders: BTreeMap<String, BTreeSet<String>>,
     identities: BTreeMap<String, PublicKey>,
     seen_messages: VecDeque<String>,
 }
@@ -194,6 +197,7 @@ impl DeviceState {
             icdc: None,
             sessions: BTreeMap::new(),
             sender_keys: BTreeMap::new(),
+            sender_key_holders: BTreeMap::new(),
             identities: BTreeMap::new(),
             seen_messages: VecDeque::new(),
         };
@@ -268,6 +272,21 @@ impl DeviceState {
 
     pub fn sender_key_count(&self) -> usize {
         self.sender_keys.len()
+    }
+
+    /// Whether some device that can read `group` with our current sender key is
+    /// no longer in `members`: that key must not seal another message.
+    pub(crate) fn sender_key_outlived(&self, group: &str, members: &BTreeSet<String>) -> bool {
+        self.sender_key_holders.get(group).is_some_and(|holders| !holders.is_subset(members))
+    }
+
+    /// Notes who holds our sender key; `fresh` when it was just replaced.
+    pub(crate) fn note_sender_key_holders(&mut self, group: &str, given: impl IntoIterator<Item = String>, fresh: bool) {
+        let holders = self.sender_key_holders.entry(group.to_owned()).or_default();
+        if fresh {
+            holders.clear();
+        }
+        holders.extend(given);
     }
 
     /// Signs `message` with the identity key.

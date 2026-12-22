@@ -155,13 +155,14 @@ Steps, in order:
    save fails nothing is sent and the client closes (`storage`).
 6. **Stanza.** `<message id=OTID to=<peer> type=text><participants><to jid><enc v=3 type=msg|pkmsg/>..`
    `</participants><franking><franking_tag/></franking><trace><request_id/></trace></message>`. No `phash`
-   attribute is sent; the participant hash is computed only to compare with the ack's.
+   attribute is sent to one person; the participant hash is computed only to compare with the ack's. It covers
+   the sorted full addresses (`user.agent:device@server`, zeros included).
 7. **Ack.** The call waits for the `<ack class=message>` with that id until the timeout. An ack with
    `error` is `Rejected(code)`. A `phash` that differs from ours only forgets the cached device list for
    next time (`devices_stale`); it never causes a resend.
 
 **Outcomes.** `Confirmed` (ack), `Rejected(code)` (server error ack), `Unconfirmed(ConnectionClosed |
-TimedOut)` (the stanza was queued, no ack arrived), `NotSent(reason)` (nothing was transmitted; 14 reasons).
+TimedOut)` (the stanza was queued, no ack arrived), `NotSent(reason)` (nothing was transmitted; 17 reasons).
 `Diagnostics` counts them (`sends_*`) without identifiers.
 
 **At most once, enforced where.**
@@ -182,7 +183,32 @@ Tests that pin this (`send_tests.rs`, `e2ee_connector.rs`, `NativeSendFlowTest`)
 closed-then-reconnected all leave exactly one `message` stanza on the wire; every `NotSent` reason leaves
 none; identity change for a peer and for an own device send nothing and keep the stored key.
 
-### Other one-to-one operations
+### Groups
+
+`Client::send_*` takes `<thread id>@g.us` for a group and the same outcomes apply. What differs:
+
+1. **Members.** `<iq xmlns=w:g2 type=get to=<group>><query request=interactive/></iq>`. The server's list
+   decides who gets the message, never the saved inbox. An answer about another group, an empty or
+   oversized one, or one naming someone we cannot address is `group_lookup_failed`. A list without this
+   account is `not_in_group`. The list is kept until the group sends a notification or an ack's `phash` differs.
+2. **Devices.** An account the server cannot answer for, or a device without usable keys, is passed over so
+   one dead device does not silence a group. The status details count passed-over devices. If nobody else is
+   left, nothing is sent. A changed identity still stops the whole send.
+3. **Sender key.** Every device gets our sender key in its pairwise `<enc>`, with each message. The message
+   itself is sealed once in a trailing `<enc type=skmsg>`, which also carries the media type. The stanza has
+   a `phash` attribute. The key is replaced before the next message when a device that holds it is no longer
+   in the group; the state records who holds it.
+4. **Targets.** A reaction to, or a quote of, someone else's message names its author.
+
+`group_send_tests.rs` opens each stanza as every synthetic member. Nothing has been sent to a real group.
+
+### Stanza labels
+
+An edit is `type=text edit=1`, an unsend is `type=text edit=7` and a reaction is `type=reaction`. All three
+ask recipients to hide a decryption failure. Voice notes are labelled `ptt`. These values follow the public
+whatsmeow client and replace earlier guesses. None has been checked against a live Messenger recipient.
+
+### Other operations
 
 The Android client checks both the encrypted thread type and its participants.
 A reply also checks the original message and its author. A reaction, edit or
@@ -206,7 +232,7 @@ expires in memory. Presence events do not include draft text.
 
 ### Remaining gaps
 
-Group sending, secure history restoration, independent recipient checks,
+Typing and read receipts in groups, secure history restoration, independent recipient checks,
 device-list and prekey notification handling, and scheduled CAT refresh remain open.
 
 ## In the Android app
@@ -277,7 +303,7 @@ The web-session thread starts the client on its own thread once the bootstrap pa
   or an older edit or reaction is not counted. The status text shows `other` and `missing_target` once
   `WebSessionStatusActivity` passes the latter to `NativeE2eeText.summary`.
 - **Inbox.** Encrypted conversations can open even without local messages.
-  Group chats and unresolved routes remain read-only.
+  Unresolved routes, and groups the account is not in, remain read-only.
 - **Sign-out.** `signOutE2eeNative` sends the device removal when registered and online, stops the
   client and erases the state file; Java then discards the key and clears the web session. The result
   (0 none, 1 removed, 2 not connected, 3 refused, 4 no answer, +16 local erase failed) is shown plainly
@@ -286,9 +312,9 @@ The web-session thread starts the client on its own thread once the bootstrap pa
   `message_notifications` as `allow_send.<account>`, removed at sign-out). `MessengerSyncService` passes
   the saved value to `startNative(.., allowSend, ..)`, and `setAllowSendNative` changes it live. With it
   on, `sendE2eeTextNative(handle, threadId, text)` queues one text and returns a request number, or 0 when
-  refused (switch off, not online, thread not an encrypted chat of the account and exactly one other
-  person, invalid or oversized text, four already pending). `sendKindNative(inbox, account, threadId)` tells Java which
-  path a thread uses: 0 read-only, 1 plain, 2 encrypted one-to-one. The connector sends the text through `Client::send_text` with a 20 s ack wait. Only a
+  refused (switch off, not online, thread not an encrypted chat with one other person or a group
+  the account is in, invalid or oversized text, four already pending). `sendKindNative(inbox, account, threadId)` tells Java which
+  path a thread uses: 0 read-only, 1 plain, 2 encrypted. The connector sends the text through `Client::send_text` with a 20 s ack wait. Only a
   `Confirmed` send is written to the inbox (id = the OTID, sender = the account), so a message whose
   delivery is unknown never appears as sent.
   - *Status.* `e2ee.sends` is a list (at most 32, oldest dropped) of `{request, state, reason, code}`
@@ -298,9 +324,9 @@ The web-session thread starts the client on its own thread once the bootstrap pa
     through `sendTextNative` with the thread's numeric key and the existing LightSpeed path. Their state
     is the top-level `sends` list (`queued`, `sent`, `confirmed`, `failed` with reason `rejected` or
     `not_sent`); Java reads it as sending, sent, not delivered, and not confirmed (a failed socket write
-    cannot prove nothing left the phone, so the text is not offered back). Encrypted groups, and any thread
-    not in the inbox, stay read-only.
-  - *Reader.* In a sendable chat (plain, or encrypted one-to-one; history screen only) a text box and Send appear. One press
+    cannot prove nothing left the phone, so the text is not offered back). Any thread not in the
+    inbox stays read-only.
+  - *Reader.* In a sendable chat (history screen only) a text box and Send appear. One press
     is one request. The button stays disabled until the status shows a final state; the line reads
     "Sending…", "Sent", "Not delivered (reason)" or "Not confirmed — check your phone". There is no retry
     button. The text is cleared on a press and returned to the box only when it provably never left
@@ -334,7 +360,8 @@ redacted. `Diagnostics` and `ErrorCode` hold no identifiers at all.
    the pinned WhatsApp root (§2.2).
 4. **Group payloads:** that an `skmsg` plaintext is a `MessageTransport`
    (like the pairwise ones) and that an skdm's `groupID` equals the group
-   JID string.
+   JID string. For sending, also that `w:g2` answers with a member list and
+   that the stanza, `phash` included, is accepted.
 5. **Receipts:** the `inactive` type while passive, `sender` for own
    devices, and `487` as the nack code. A wrong choice only affects what
    senders see as "delivered".

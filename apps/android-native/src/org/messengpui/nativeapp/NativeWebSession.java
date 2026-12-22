@@ -88,9 +88,9 @@ final class NativeWebSession {
     static native long sendTextNative(long handle, long threadKey, String text);
 
     /**
-     * Queues one text for an encrypted one-to-one chat and returns its request number; 0 means refused and
-     * nothing was queued (sending is off, the session is not connected, the thread is not an encrypted chat of
-     * two, or the text is invalid or the queue is full). The request is sent at most once. Its outcome shows
+     * Queues one text for an encrypted chat and returns its request number; 0 means refused and
+     * nothing was queued (sending is off, the session is not connected, the thread is not an encrypted chat
+     * we can write in, or the text is invalid or the queue is full). The request is sent at most once. Its outcome shows
      * up in the status JSON under {@code e2ee.sends}; see {@link NativeE2eeText#sendState}. There is no
      * way to ask for a repeat, and none must be built.
      */
@@ -121,12 +121,12 @@ final class NativeWebSession {
     static native boolean typingNative(long handle, String thread);
     static native void composingNative(long handle, String thread, int route, boolean active);
 
-    /** The thread cannot be sent into: encrypted groups, unknown threads, anything unreadable. */
+    /** The thread cannot be sent into: groups we left, unknown threads, anything unreadable. */
     static final int SEND_READ_ONLY = 0;
     /** A plain thread, one-to-one or group: send with {@link #sendTextNative} and its numeric key. */
     static final int SEND_PLAIN = 1;
-    /** An encrypted chat with exactly one other person: send with {@link #sendE2eeTextNative}. */
-    static final int SEND_E2EE_ONE_TO_ONE = 2;
+    /** An encrypted chat, with one other person or a group we are in: send with {@link #sendE2eeTextNative}. */
+    static final int SEND_ENCRYPTED = 2;
 
     /** Memory-only session watch. Negative when unavailable. */
     static native long routeRevisionNative(long handle, String thread);
