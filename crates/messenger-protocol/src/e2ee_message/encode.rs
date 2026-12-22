@@ -512,6 +512,63 @@ mod tests {
         );
     }
 
+    /// The bytes below were printed by the encoder as it was before it could state a setting.
+    /// `{K}` stands for the 32 bytes of the franking key.
+    const TEXT: &str = "0a1422120800120e0a0a0a080a060a040a026869100112244220{K}4800";
+
+    fn hex(bytes: Vec<u8>) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>().replace(&"03".repeat(FRANKING_KEY_LEN), "{K}")
+    }
+
+    /// A text, reply, mention, photo, sticker and voice message, in that order.
+    fn every_content(timer: Option<&EphemeralSetting>) -> [Vec<u8>; 6] {
+        use crate::e2ee_message::{MediaKind, MediaStub, common::MessageText};
+        let key = [3; FRANKING_KEY_LEN];
+        let media = |kind, caption: Option<&str>, voice_note| MediaStub { kind: Some(kind), transport_payload: vec![9, 8],
+            caption: caption.map(MessageText::plain), voice_note, ..MediaStub::default() };
+        let span = Mention { offset: 0, length: 2, everyone: false, id: 7 };
+        [
+            encode_text_application("hi", &key, timer),
+            encode_reply_application("hi", "m1", "7", &key, timer),
+            encode_mention_application("@A", &[span], None, &key, timer),
+            encode_media_application(&media(MediaKind::Image, Some("c"), None), &key, timer),
+            encode_media_application(&media(MediaKind::Sticker, None, None), &key, timer),
+            encode_media_application(&media(MediaKind::Audio, None, Some(true)), &key, timer),
+        ].map(Result::unwrap)
+    }
+
+    #[test]
+    fn without_a_timer_the_bytes_are_what_they_were_before_timers() {
+        assert_eq!(every_content(None).map(hex), [
+            TEXT,
+            "0a1422120800120e0a0a0a080a060a040a026869100112324220{K}4800520c0a026d311a0637406d736772",
+            "0a2c222a080012260a220a200a1e0a1c0a024041120637406d736772220e0800120637406d73677218002002100112244220{K}4800",
+            "0a1d221b080012170a130a110a0f120d0a060a020908100112030a0163100112244220{K}4800",
+            "0a182216080012120a0e0a0c0a0a62080a060a0209081001100112244220{K}4800",
+            "0a1a2218080012140a100a0e0a0c420a0a060a02090810011001100112244220{K}4800",
+        ]);
+    }
+
+    #[test]
+    fn a_timer_is_stated_first_in_the_metadata_of_every_content() {
+        let timer = EphemeralSetting { expiration_secs: 86_400, setting_timestamp: Some(1_700_000_000), reset: Some(true), kind: 3 };
+        // chatEphemeralSetting { expiration = 2, its time = 3, kind = 5 }; the reset flag is left out.
+        let stated = "0a0c1080a3051880e2cfaa062803";
+        assert_eq!(hex(every_content(Some(&timer))[0].clone()),
+            TEXT.replace("122442", &format!("1232{stated}42")));
+        for (bytes, plain) in every_content(Some(&timer)).into_iter().zip(every_content(None)) {
+            assert_eq!(bytes.len(), plain.len() + stated.len() / 2);
+            assert!(hex(bytes.clone()).contains(&format!("{stated}4220")));
+            let decoded = decode_message(&encode_transport(&bytes, 4, None).unwrap()).unwrap();
+            assert_eq!(decoded.application.ephemeral, Some(EphemeralSetting { reset: None, ..timer }));
+        }
+        // No believable time of its own: none is stated. An unknown kind is stated as 0.
+        for setting_timestamp in [None, Some(0), Some(-1)] {
+            let timer = EphemeralSetting { expiration_secs: 60, setting_timestamp, reset: None, kind: 0 };
+            assert!(hex(every_content(Some(&timer))[0].clone()).contains("0a04103c28004220"), "{setting_timestamp:?}");
+        }
+    }
+
     #[test]
     fn a_mention_must_fit_the_text_and_name_one_person() {
         let key = [3; FRANKING_KEY_LEN];

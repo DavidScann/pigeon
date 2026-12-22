@@ -373,19 +373,6 @@ mod tests {
         assert_eq!(decode(&[]).unwrap().meta.ephemeral, None);
     }
 
-    /// The setting is read, never sent: what we encode is what it was before.
-    #[test]
-    fn nothing_we_encode_states_a_setting() {
-        use crate::e2ee_message::{encode_reply_application, encode_text_application};
-        let key = [1; 32];
-        for bytes in [
-            encode_text_application("synthetic", &key, None).unwrap(),
-            encode_reply_application("synthetic", "3EB0SYNTHETIC", "100000000000002", &key, None).unwrap(),
-        ] {
-            assert_eq!(decode(&bytes).unwrap().meta.ephemeral, None);
-        }
-    }
-
     #[test]
     fn malformed_metadata_is_an_error() {
         let mut meta = Writer::new();
