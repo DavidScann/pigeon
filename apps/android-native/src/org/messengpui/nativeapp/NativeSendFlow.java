@@ -35,7 +35,20 @@ final class NativeSendFlow {
         }
     }
 
-    enum Kind { READ_ONLY, PLAIN, ENCRYPTED }
+    enum Kind {
+        READ_ONLY, PLAIN, ENCRYPTED,
+        /** Held by its folder: nothing is sent, and the composer says why. */
+        REQUEST("Accept this request to reply"),
+        SPAM("This chat is in Spam, so you can\u2019t reply here"),
+        HIDDEN("This chat is hidden, so you can\u2019t reply here");
+
+        final String held;
+        Kind() { this(null); }
+        Kind(String held) { this.held = held; }
+
+        /** Whether this is a route something can be sent over. */
+        boolean sends() { return this == PLAIN || this == ENCRYPTED; }
+    }
 
     /** What the session behind the bar can do. Every call is made on the main thread. */
     interface Sender {
@@ -139,7 +152,10 @@ final class NativeSendFlow {
     }
 
     /** Whether the bar is shown: an allowed, checked, sendable conversation is open. */
-    boolean visible() { return threadId != null && kind != Kind.READ_ONLY; }
+    boolean visible() { return threadId != null && kind.sends(); }
+
+    /** Why the open conversation cannot be written in, when its folder is the reason. Null otherwise. */
+    String held() { return threadId == null ? null : kind.held; }
 
     Kind kind() { return kind; }
 

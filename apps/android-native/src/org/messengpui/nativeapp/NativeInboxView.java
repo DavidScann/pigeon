@@ -26,6 +26,7 @@ import org.messengpui.nativeapp.NativeInboxCompose.Reply;
 import org.messengpui.nativeapp.NativeInboxCompose.Error;
 import static org.messengpui.nativeapp.NativeInboxController.Screen;
 import static org.messengpui.nativeapp.NativeInboxController.State;
+import static org.messengpui.nativeapp.NativeInboxController.ThreadList;
 
 /** One view and one controller per explicit local account selection. */
 final class NativeInboxView {
@@ -35,6 +36,10 @@ final class NativeInboxView {
         default boolean canCompose() { return false; }
         /** Shows the "New message" search and hands back the chat to open. */
         default void compose(java.util.function.Consumer<String> open) {}
+        /** Whether the chat list offers its folder menu. */
+        default boolean hasFolders() { return false; }
+        /** Shows the folder menu and hands back the list picked. */
+        default void folders(java.util.function.Consumer<NativeInboxController.ThreadList> open) {}
         void avatar(TextView view, String thread);
         /** Puts the conversation picture next to {@code title}; a null thread removes it. */
         default void headerAvatar(TextView title, String thread) {}
@@ -90,7 +95,7 @@ final class NativeInboxView {
     /** Null unless the source supports sending. */
     private final NativeSendBar sendBar;
     private String baseBanner = "", sendThread, readOnlyLabel = NativeWebInbox.READ_ONLY_NOTICE;
-    private TextView chatMenu, chatCall, chatVideo, compose;
+    private TextView chatMenu, chatCall, chatVideo, compose, folders;
     private NativeInbox.Message choosing;
     private long optionGeneration, optionRoute, headingGeneration;
     private String attemptedHead;
@@ -175,6 +180,18 @@ final class NativeInboxView {
             compose.setContentDescription("New message");
             compose.setVisibility(View.GONE);
             header.addView(compose, new LinearLayout.LayoutParams(-2, -2));
+        }
+        if (readOnly && features != null && features.hasFolders()) {
+            folders = action("\u22ee", () -> {
+                if (!sameRoute(controller.state()) || displayed.screen != Screen.THREADS
+                        || displayed.list != ThreadList.CHATS) return;
+                hideKeyboard();
+                saveViewport();
+                features.folders(list -> { if (!disposed) controller.showList(list); });
+            });
+            folders.setContentDescription("Message requests, spam and archived chats");
+            folders.setVisibility(View.GONE);
+            header.addView(folders, new LinearLayout.LayoutParams(-2, -2));
         }
         root.addView(header);
         banner = label("", 13, palette.banner, false);
@@ -298,6 +315,7 @@ final class NativeInboxView {
     private boolean sameRoute(State state) {
         return !disposed && !state.closed && displayed != null && displayed.binding == state.binding
                 && displayed.screen == state.screen
+                && displayed.list == state.list
                 && displayed.viewingReply == state.viewingReply
                 && Objects.equals(displayed.searchThreadId, state.searchThreadId)
                 && Objects.equals(displayed.selectedThreadId, state.selectedThreadId)
@@ -306,7 +324,7 @@ final class NativeInboxView {
 
     private static String query(State state) {
         return state.screen == Screen.SEARCH ? state.messageQuery
-                : state.screen == Screen.THREADS ? state.query : "";
+                : state.screen == Screen.THREADS && state.list == ThreadList.CHATS ? state.query : "";
     }
 
     private void render(State state) {
@@ -349,9 +367,12 @@ final class NativeInboxView {
                 && pane.loaded && !pane.rows.isEmpty());
         if (routeChanged) {
             boolean scoped = searching && state.searchThreadId != null;
+            // The thread screen is showing Message requests, Spam or Archived.
+            boolean folder = state.screen == Screen.THREADS && state.list != ThreadList.CHATS;
+            boolean chats = state.screen == Screen.THREADS && !folder;
             rows.setStackFromBottom(history);
-            editor.setVisibility(history ? View.GONE : View.VISIBLE);
-            search.setVisibility(history ? View.GONE : View.VISIBLE);
+            editor.setVisibility(history || folder ? View.GONE : View.VISIBLE);
+            search.setVisibility(history || folder ? View.GONE : View.VISIBLE);
             if (chatMenu != null) {
                 chatMenu.setVisibility(history ? View.VISIBLE : View.GONE);
                 chatCall.setVisibility(history ? View.VISIBLE : View.GONE);
@@ -363,19 +384,22 @@ final class NativeInboxView {
             readOnlyLabel = thread != null && thread.encrypted ? "End-to-end encrypted · Read-only"
                     : NativeWebInbox.READ_ONLY_NOTICE;
             heading.setText(scoped ? state.searchThreadId : searching ? "Messages"
-                    : history ? chatTitle : readOnly ? "Chats" : "Local inbox");
+                    : history ? chatTitle : folder ? state.list.title : readOnly ? "Chats" : "Local inbox");
             if (features != null) features.headerAvatar(heading, history && !scoped ? state.selectedThreadId : null);
             ++headingGeneration;
             if (readOnly && history) refreshHeading();
-            showAction(messages, state.screen == Screen.THREADS);
-            if (compose != null) showAction(compose, state.screen == Screen.THREADS);
+            showAction(messages, chats);
+            if (compose != null) showAction(compose, chats);
+            if (folders != null) showAction(folders, chats);
             showAction(latest, state.selectedMessageId != null && !state.viewingReply);
             match.setText(state.viewingReply ? "Show original" : "Return to match");
             back.setText(scoped || state.viewingReply ? "‹ Chat" : state.returnToSearch ? "‹ Results"
-                    : history || searching ? "‹ Inbox" : readOnly ? "‹ Status" : "‹ Chats");
+                    : history || searching ? "‹ Inbox" : folder ? "‹ Chats" : readOnly ? "‹ Status" : "‹ Chats");
             back.setContentDescription(scoped || state.viewingReply ? "Back to conversation"
                     : state.returnToSearch ? "Back to message results"
-                    : history || searching ? "Back to inbox threads" : readOnly ? "Back to connection status" : "Back to local chats");
+                    : history && state.list != ThreadList.CHATS ? "Back to " + state.list.title
+                    : history || searching ? "Back to inbox threads" : folder ? "Back to Chats"
+                    : readOnly ? "Back to connection status" : "Back to local chats");
             if (features != null) applyTheme(history ? state.selectedThreadId : null);
             search.setHint(scoped ? "Find in conversation" : searching ? "Search all messages" : readOnly ? "Search chats" : "Filter loaded threads");
             search.setContentDescription(scoped ? "Find received messages in this conversation"
@@ -383,7 +407,8 @@ final class NativeInboxView {
                     : readOnly ? "Search saved chats by name, participant or preview"
                     : "Filter inbox threads starting with the first page");
             rows.setContentDescription(history ? "Local conversation history"
-                    : scoped ? "Conversation search results" : searching ? "Local message results" : "Local inbox threads");
+                    : scoped ? "Conversation search results" : searching ? "Local message results"
+                    : folder ? state.list.title : "Local inbox threads");
             more.setText(searching ? "More results" : "Load older");
         }
         if (changed && !history && !search.getText().toString().equals(query(state))) {
@@ -1002,6 +1027,9 @@ final class NativeInboxView {
             if (pane.nextCursor != null) return count + " matches shown · More available";
             return count == 1 ? "1 matching message" : count + " matching messages";
         }
+        if (state.screen == Screen.THREADS && state.list != ThreadList.CHATS) {
+            return pane.loaded && pane.rows.isEmpty() ? state.list.empty : "";
+        }
         boolean filtering = state.screen == Screen.THREADS && NativeInboxController.hasQueryText(state.query);
         if (readOnly && filtering && pane.loaded) {
             if (pane.rows.isEmpty()) return "No matching chats on this device.";
@@ -1258,7 +1286,8 @@ final class NativeInboxView {
             if (composer.cancelRemoval()) return;
             if (waitForDraft(NativeInboxEditor.Destination.BACK)) return;
         }
-        if (controller.state().screen == Screen.THREADS) onExit.run();
+        State state = controller.state();
+        if (state.screen == Screen.THREADS && state.list == ThreadList.CHATS) onExit.run();
         else {
             saveViewport();
             controller.back();
@@ -1287,6 +1316,7 @@ final class NativeInboxView {
         chatMenu.setTextColor(text);
         chatCall.setTextColor(text);
         chatVideo.setTextColor(text);
+        if (folders != null) folders.setTextColor(text);
         features.styleHeader(back, find, chatCall, chatVideo, chatMenu);
     }
 

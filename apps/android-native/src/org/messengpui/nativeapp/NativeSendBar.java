@@ -38,6 +38,9 @@ final class NativeSendBar {
     private final LinearLayout root;
     private final EditText input;
     private final TextView send, line;
+    private final LinearLayout parent;
+    /** Stands where the composer would, for a chat whose folder forbids replies. Made when first needed. */
+    private TextView held;
     private TextView attach, emojis, mic, micCancel;
     /** True while a voice note is being recorded; the host drives this through {@link #voiceState}. */
     private boolean recording, replacing, choosing;
@@ -68,6 +71,7 @@ final class NativeSendBar {
             NativeInboxView.Features features) {
         this.context = context;
         this.features = features;
+        this.parent = parent;
         this.drafts = features == null ? new ChatDrafts.Memory() : features.drafts();
         this.palette = features == null ? Palette.LIGHT : features.palette();
         this.accent = palette.link;
@@ -376,6 +380,25 @@ final class NativeSendBar {
             flushDraft();
         }
         root.setVisibility(flow.visible() && !choosing ? View.VISIBLE : View.GONE);
+        showHeld();
+    }
+
+    private void showHeld() {
+        String reason = flow.held();
+        // The result of a send made before the chat moved stays readable.
+        if (reason != null && !flow.line().isEmpty()) reason += "\n" + flow.line();
+        if (held == null) {
+            if (reason == null) return;
+            held = new TextView(context);
+            held.setTextSize(14);
+            held.setTextColor(palette.muted);
+            held.setGravity(Gravity.CENTER);
+            held.setPadding(dp(16), dp(14), dp(16), dp(16));
+            held.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            parent.addView(held, new LinearLayout.LayoutParams(-1, -2));
+        }
+        if (reason != null && !reason.contentEquals(held.getText())) held.setText(reason);
+        held.setVisibility(reason != null && !choosing ? View.VISIBLE : View.GONE);
     }
 
     String notice() {
@@ -584,6 +607,7 @@ final class NativeSendBar {
             releaseDraft();
         }
         root.setVisibility(visible && !choosing ? View.VISIBLE : View.GONE);
+        showHeld();
         if (visible && slot == null) bindDraft();
         String restored = loaded ? flow.takeRestore() : null;
         String replyId = loaded ? flow.takeRestoredReply() : null;

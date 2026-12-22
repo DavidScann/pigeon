@@ -390,6 +390,17 @@ final class NativeInbox {
         return submit(() -> readThreadMetasNative(path, account, cursor, limit));
     }
 
+    /**
+     * Like {@link #readThreadMetas} for one folder list: 1 message requests, 2 spam, 3 archived.
+     * The Chats list holds none of them.
+     */
+    static Future<Page> readThreadList(String path, String account, int list, String cursor, int limit) {
+        if (!validCommon(path, account, cursor, limit) || list < 1 || list > 3) {
+            return completed(Page.failure(Error.INVALID_REQUEST));
+        }
+        return submit(() -> readThreadListNative(path, account, list, cursor, limit));
+    }
+
     /** Search all chat headers, participant names and visible saved excerpts in one checked read. */
     static Future<Page> searchChats(String path, String account, String query, String cursor, int limit) {
         if (!validCommon(path, account, cursor, limit) || query == null || query.length() > MAX_QUERY_CHARS
@@ -526,6 +537,7 @@ final class NativeInbox {
     private static native Page readThreadsNative(String path, String account, String cursor, int limit);
 
     private static native Page readThreadMetasNative(String path, String account, String cursor, int limit);
+    private static native Page readThreadListNative(String path, String account, int list, String cursor, int limit);
     private static native Page searchChatsNative(String path, String account, String query, String cursor, int limit);
 
     private static native Page readHistoryNative(

@@ -144,6 +144,18 @@ final class WebChatTools implements NativeInboxView.Features {
         composer = NewMessage.show(activity, account, thread -> { if (!disposed) open.accept(thread); });
     }
 
+    @Override public boolean hasFolders() { return true; }
+
+    @Override public void folders(java.util.function.Consumer<NativeInboxController.ThreadList> open) {
+        NativeInboxController.ThreadList[] lists = {NativeInboxController.ThreadList.REQUESTS,
+                NativeInboxController.ThreadList.SPAM, NativeInboxController.ThreadList.ARCHIVED};
+        String[] titles = new String[lists.length];
+        for (int i = 0; i < lists.length; i++) titles[i] = lists[i].title;
+        show(new AlertDialog.Builder(activity).setItems(titles, (d, index) -> {
+            if (!disposed && !MessengerSyncState.signingOut) open.accept(lists[index]);
+        }).create());
+    }
+
     @Override public ChatDrafts drafts() { return drafts; }
 
     /**

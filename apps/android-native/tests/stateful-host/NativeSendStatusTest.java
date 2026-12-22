@@ -18,6 +18,18 @@ public final class NativeSendStatusTest {
     }
 
     public static void main(String[] args) {
+        // The native route codes, and which of them leave the composer closed with a reason.
+        NativeSendFlow.Kind[] routes = {NativeSendFlow.Kind.READ_ONLY, NativeSendFlow.Kind.PLAIN,
+                NativeSendFlow.Kind.ENCRYPTED, NativeSendFlow.Kind.REQUEST, NativeSendFlow.Kind.SPAM,
+                NativeSendFlow.Kind.HIDDEN};
+        for (int code = 0; code < routes.length; code++) {
+            check(NativeSessionSender.kind(code) == routes[code], "route " + code);
+            check(routes[code].sends() == (code == 1 || code == 2), "sendable " + code);
+            check((routes[code].held != null) == (code >= 3), "reason " + code);
+        }
+        check(NativeSessionSender.kind(routes.length) == NativeSendFlow.Kind.READ_ONLY, "an unknown route is read-only");
+        check("Accept this request to reply".equals(NativeSendFlow.Kind.REQUEST.held), "request wording");
+
         expect(plain("queued", null), 7, "queued");
         expect(plain("sent", null), 7, "sending");
         check(!NativeE2eeText.sendIsFinal("sending"), "on the wire is not final");

@@ -127,6 +127,10 @@ final class NativeWebSession {
     static final int SEND_PLAIN = 1;
     /** An encrypted chat, with one other person or a group we are in: send with {@link #sendE2eeTextNative}. */
     static final int SEND_ENCRYPTED = 2;
+    /** Nothing can be sent while the chat is in message requests, spam or a hidden folder. */
+    static final int SEND_HELD_REQUEST = 3;
+    static final int SEND_HELD_SPAM = 4;
+    static final int SEND_HELD_HIDDEN = 5;
 
     /** Memory-only session watch. Negative when unavailable. */
     static native long routeRevisionNative(long handle, String thread);

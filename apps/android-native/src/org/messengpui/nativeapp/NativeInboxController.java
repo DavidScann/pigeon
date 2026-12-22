@@ -28,6 +28,26 @@ final class NativeInboxController implements AutoCloseable {
 
     enum Screen { THREADS, SEARCH, HISTORY }
 
+    /**
+     * Which saved chats the thread screen lists. The folders hold what Chats leaves out, apart from
+     * hidden chats. The code is the one the native reader accepts.
+     */
+    enum ThreadList {
+        CHATS(0, "Chats", ""),
+        REQUESTS(1, "Message requests", "No message requests."),
+        SPAM(2, "Spam", "No chats in Spam."),
+        ARCHIVED(3, "Archived", "No archived chats.");
+
+        final int code;
+        final String title, empty;
+
+        ThreadList(int code, String title, String empty) {
+            this.code = code;
+            this.title = title;
+            this.empty = empty;
+        }
+    }
+
     interface Reader {
         /** True when this source offers no local composition, reactions or read markers. */
         default boolean readOnly() { return false; }
@@ -44,6 +64,12 @@ final class NativeInboxController implements AutoCloseable {
         default NativeSendFlow.Sender sender() { return null; }
 
         Future<NativeInbox.Page> readThreads(String path, String account, String cursor, int limit);
+
+        /** A folder list, newest activity first. Only a read-only source is asked for one. */
+        default Future<NativeInbox.Page> readList(
+                String path, String account, ThreadList list, String cursor, int limit) {
+            throw new UnsupportedOperationException();
+        }
 
         /** A source with full chat search returns already-filtered pages. */
         default boolean searchesChats() { return false; }
@@ -220,6 +246,7 @@ final class NativeInboxController implements AutoCloseable {
         final long revision;
         final Object binding;
         final Screen screen;
+        final ThreadList list;
         final String query, messageQuery;
         final boolean submitted, returnToSearch;
         final String selectedThreadId, selectedMessageId, searchThreadId;
@@ -234,6 +261,7 @@ final class NativeInboxController implements AutoCloseable {
             revision = ++owner.revision;
             binding = owner.binding;
             screen = owner.screen;
+            list = owner.list;
             query = owner.query;
             messageQuery = owner.messageQuery;
             submitted = owner.submitted;
@@ -297,7 +325,7 @@ final class NativeInboxController implements AutoCloseable {
         private final HistoryPosition position;
         private final Write write;
         private final SearchOrigin origin;
-        private final Pane replyOrigin;
+        private final Pane replyOrigin, chats;
         private final boolean matchWasVisible;
 
         private SavedState(NativeInboxController owner, boolean matchWasVisible) {
@@ -313,6 +341,7 @@ final class NativeInboxController implements AutoCloseable {
             write = owner.write;
             origin = owner.origin;
             replyOrigin = owner.replyOrigin;
+            chats = owner.chats;
         }
     }
 
@@ -360,6 +389,9 @@ final class NativeInboxController implements AutoCloseable {
     private NativeInboxEditor editor;
     private HistoryPosition position;
     private Pane threads = Pane.EMPTY, results = Pane.EMPTY, history = Pane.EMPTY;
+    // `threads` is the list on show. While it is a folder, Chats waits here with its place.
+    private ThreadList list = ThreadList.CHATS;
+    private Pane chats = Pane.EMPTY;
     private long revision;
     private boolean closed;
     // Only the visible screen reads. Identity retires even a queued completion for
@@ -617,7 +649,8 @@ final class NativeInboxController implements AutoCloseable {
             historyThreadId = historyMessageId = null;
             origin = null;
             replyOrigin = null;
-            threads = results = history = Pane.EMPTY;
+            list = ThreadList.CHATS;
+            threads = results = history = chats = Pane.EMPTY;
             return Change.READ;
         });
     }
@@ -626,7 +659,8 @@ final class NativeInboxController implements AutoCloseable {
     void setQuery(String value) {
         String next = value == null ? "" : value;
         change(() -> {
-            if (query.equals(next)) return Change.IGNORE;
+            // The filter belongs to Chats. A folder list has no search box.
+            if (list != ThreadList.CHATS || query.equals(next)) return Change.IGNORE;
             query = next;
             threads = Pane.EMPTY;
             boolean resume = screen == Screen.HISTORY && request != null;
@@ -641,9 +675,22 @@ final class NativeInboxController implements AutoCloseable {
         });
     }
 
+    /** Open a folder from Chats. Chats keeps its rows and scroll position for Back. */
+    void showList(ThreadList next) {
+        change(() -> {
+            if (next == null || next == ThreadList.CHATS || list != ThreadList.CHATS
+                    || screen != Screen.THREADS || !reader.readOnly()) return Change.IGNORE;
+            cancelLocked();
+            chats = threads;
+            threads = Pane.EMPTY;
+            list = next;
+            return navigateLocked(Screen.THREADS);
+        });
+    }
+
     void showSearch() {
         change(() -> {
-            if (screen != Screen.THREADS) return Change.IGNORE;
+            if (screen != Screen.THREADS || list != ThreadList.CHATS) return Change.IGNORE;
             return navigateLocked(Screen.SEARCH);
         });
     }
@@ -805,7 +852,14 @@ final class NativeInboxController implements AutoCloseable {
 
     void back() {
         change(() -> {
-            if (screen == Screen.THREADS) return Change.IGNORE;
+            if (screen == Screen.THREADS) {
+                if (list == ThreadList.CHATS) return Change.IGNORE;
+                cancelLocked();
+                threads = chats;
+                chats = Pane.EMPTY;
+                list = ThreadList.CHATS;
+                return navigateLocked(Screen.THREADS);
+            }
             if (replyOrigin != null) {
                 restoreReplyLocked();
                 return navigateLocked(Screen.HISTORY);
@@ -933,6 +987,8 @@ final class NativeInboxController implements AutoCloseable {
             threads = previous.threads;
             results = previous.results;
             history = previous.history;
+            list = previous.list;
+            chats = saved.chats;
             editor = saved.editor;
             position = saved.position;
             origin = saved.origin;
@@ -1001,6 +1057,9 @@ final class NativeInboxController implements AutoCloseable {
         String cursor = newer ? pane.newerCursor : pane.nextCursor;
         switch (screen) {
             case THREADS:
+                ThreadList shown = list;
+                if (shown != ThreadList.CHATS)
+                    return () -> reader.readList(file, owner, shown, cursor, pageSize);
                 String filter = query;
                 if (reader.searchesChats() && hasQueryText(filter))
                     return () -> reader.searchChats(file, owner, filter, cursor, pageSize);
@@ -1094,7 +1153,8 @@ final class NativeInboxController implements AutoCloseable {
                         }
                     }
                 }
-                Pane result = page.isSuccess() ? source.merge(page, screen == Screen.THREADS && !reader.searchesChats() ? query : "",
+                Pane result = page.isSuccess() ? source.merge(page, screen == Screen.THREADS && list == ThreadList.CHATS
+                        && !reader.searchesChats() ? query : "",
                         pending.newer, pending.generation)
                         : activeLocked().withError(page.error, pending.newer, pending.refresh);
                 setPaneLocked(screen, result);

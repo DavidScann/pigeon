@@ -145,6 +145,12 @@ public final class NativeInboxViewTest {
         @Override public NativeSendFlow.Sender sender() { return sender; }
         @Override public boolean readOnly() { return sender != null; }
         @Override public boolean searchesChats() { return sender != null; }
+        NativeInboxController.ThreadList requestedList;
+        @Override public Future<NativeInbox.Page> readList(String path, String account,
+                NativeInboxController.ThreadList list, String cursor, int limit) {
+            requestedList = list;
+            return respond(null, cursor);
+        }
         @Override public Future<NativeInbox.Page> searchChats(String path, String account, String query, String cursor, int limit) {
             requestedQuery = query;
             return respond(null, cursor);
@@ -2315,6 +2321,158 @@ public final class NativeInboxViewTest {
         } finally { featuresForNext = null; }
     }
 
+    private static NativeInboxView.Features folderFeatures(
+            ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked) {
+        return new NativeInboxView.Features() {
+            public void avatar(TextView view, String thread) {}
+            public void openMedia(NativeInbox.Message row) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public int accent(String thread) { return Palette.LIGHT.outgoing; }
+            public void options(String thread, Runnable refresh) {}
+            public void dispose() {}
+            public boolean canCompose() { return true; }
+            public boolean hasFolders() { return true; }
+            public void folders(java.util.function.Consumer<NativeInboxController.ThreadList> open) { asked.add(open); }
+        };
+    }
+
+    private static TextView headerAction(Inbox h, String description) {
+        LinearLayout header = (LinearLayout) h.rootView.getChildAt(0);
+        for (int i = 0; i < header.getChildCount(); i++) {
+            TextView child = (TextView) header.getChildAt(i);
+            if (child.getContentDescription() != null && description.contentEquals(child.getContentDescription())) return child;
+        }
+        return null;
+    }
+
+    private static final String FOLDERS = "Message requests, spam and archived chats";
+
+    private static void folderListsFromTheChatsMenu() {
+        ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked = new ArrayDeque<>();
+        ScriptedSender session = new ScriptedSender();
+        senderForNext = session;
+        featuresForNext = folderFeatures(asked);
+        NativeInboxController.SavedState saved;
+        NativeInbox.Message[] chats = {SECOND, FIRST, OLDER, OLDEST};
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page("more-chats", chats));
+            h.rows.setSelectionFromTop(1, -12);
+            h.drain();
+            TextView menu = headerAction(h, FOLDERS);
+            TextView compose = headerAction(h, "New message");
+            action(menu, true);
+
+            // Each list has its own heading and empty text, and Back keeps the place in Chats.
+            for (NativeInboxController.ThreadList list : new NativeInboxController.ThreadList[]{
+                    NativeInboxController.ThreadList.REQUESTS, NativeInboxController.ThreadList.SPAM,
+                    NativeInboxController.ThreadList.ARCHIVED}) {
+                menu.performClick();
+                check(asked.size() == 1, "the menu asks which list to open");
+                asked.remove().accept(list);
+                h.drain();
+                check(list.title.contentEquals(h.title.getText()), "heading " + list.title);
+                check(h.search.getVisibility() == View.GONE && h.submit.getVisibility() == View.GONE,
+                        "no search box in " + list.title);
+                action(compose, false);
+                action(menu, false);
+                action(h.messages, false);
+                check("Back to Chats".contentEquals(h.back.getContentDescription()), "Back names where it goes");
+                check(list.title.contentEquals(h.rows.getContentDescription()), "the list is named");
+                // Neither search reaches a folder list.
+                h.controller.setQuery("hidden filter");
+                h.controller.showSearch();
+                h.drain();
+                h.complete(null, null, page(null));
+                check(h.requestedList == list, "read the list picked");
+                h.notice(list.empty);
+                if (list == NativeInboxController.ThreadList.REQUESTS) h.view.back();
+                else h.back.performClick();
+                h.drain();
+                check(h.exits == 0 && h.worker.isEmpty(), "Back returns to the cached Chats list");
+                check("Chats".contentEquals(h.title.getText()) && h.search.getVisibility() == View.VISIBLE
+                        && h.search.getText().length() == 0, "Chats is back as it was");
+                check(h.adapter.getCount() == 4, "with its rows");
+                h.anchor(1, -12);
+                action(compose, true);
+                action(menu, true);
+            }
+            check("Message requests".equals(NativeInboxController.ThreadList.REQUESTS.title)
+                    && "Spam".equals(NativeInboxController.ThreadList.SPAM.title)
+                    && "Archived".equals(NativeInboxController.ThreadList.ARCHIVED.title), "menu wording");
+
+            // A conversation opened from a list returns to that list.
+            menu.performClick();
+            asked.remove().accept(NativeInboxController.ThreadList.REQUESTS);
+            h.drain();
+            h.complete(null, null, page("more-requests", FIRST, SECOND, OLDER, OLDEST));
+            h.rows.setSelectionFromTop(1, -7);
+            h.drain();
+            h.row(1, null).performClick();
+            h.drain();
+            check("Back to Message requests".contentEquals(h.back.getContentDescription()), "Back names the list");
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            LinearLayout bar = (LinearLayout) h.rootView.getChildAt(8);
+            session.checks.remove(0).accept(Kind.REQUEST);
+            TextView held = (TextView) h.rootView.getChildAt(h.rootView.getChildCount() - 1);
+            check(bar.getVisibility() == View.GONE && held.getVisibility() == View.VISIBLE
+                    && "Accept this request to reply".contentEquals(held.getText()), "a reason instead of the composer");
+            // Accepting it elsewhere changes its route and the composer returns.
+            session.routeChanges.put(SECOND.threadId, 1L);
+            h.view.refreshSend();
+            session.checks.remove(0).accept(Kind.PLAIN);
+            check(bar.getVisibility() == View.VISIBLE && held.getVisibility() == View.GONE, "sendable without a restart");
+            session.routeChanges.put(SECOND.threadId, 2L);
+            h.view.refreshSend();
+            session.checks.remove(0).accept(Kind.SPAM);
+            check(bar.getVisibility() == View.GONE && held.getVisibility() == View.VISIBLE
+                    && held.getText().toString().contains("Spam"), "spam has its own wording");
+            h.view.back();
+            h.drain();
+            check(held.getVisibility() == View.GONE, "the reason leaves with the conversation");
+            check(h.exits == 0 && "Message requests".contentEquals(h.title.getText()), "Back to the list, not Chats");
+            h.anchor(1, -7);
+
+            // New rows refresh the list on show and keep it there.
+            h.rows.setSelectionFromTop(0, 0);
+            h.view.back();
+            h.drain();
+            menu.performClick();
+            asked.remove().accept(NativeInboxController.ThreadList.ARCHIVED);
+            h.drain();
+            h.complete(null, null, page(null, FIRST));
+            NativeInbox.Changes.publish("/fixture/inbox.sqlite", "local-owner");
+            h.drain();
+            h.complete(null, null, page(null, SECOND, FIRST));
+            check(h.requestedList == NativeInboxController.ThreadList.ARCHIVED
+                    && "Archived".contentEquals(h.title.getText()) && h.adapter.getCount() == 2, "refreshed in place");
+            saved = h.view.saveState();
+        }
+        senderForNext = session;
+        featuresForNext = folderFeatures(asked);
+        try (Inbox h = new Inbox(saved)) {
+            check("Archived".contentEquals(h.title.getText()) && h.adapter.getCount() == 2 && h.worker.isEmpty(),
+                    "a recreated view shows the same list");
+            h.view.back();
+            h.drain();
+            // Chats was saved too. It reads again only because rows arrived meanwhile.
+            check("Chats".contentEquals(h.title.getText()) && h.exits == 0 && h.adapter.getCount() == 4,
+                    "Chats kept its rows across recreation");
+            if (!h.worker.isEmpty()) h.complete(null, null, page(null, SECOND));
+            h.view.back();
+            check(h.exits == 1, "only Chats leaves the inbox");
+        } finally { senderForNext = null; featuresForNext = null; }
+
+        // A purely local inbox has no menu, whatever its hooks say.
+        featuresForNext = folderFeatures(asked);
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, FIRST));
+            check(headerAction(h, FOLDERS) == null, "no folder menu without a signed-in source");
+            h.controller.showList(NativeInboxController.ThreadList.SPAM);
+            h.drain();
+            check("Local inbox".contentEquals(h.title.getText()) && h.worker.isEmpty(), "and no folder list");
+        } finally { featuresForNext = null; }
+    }
+
     private static void savedReplyNavigation() {
         ScriptedSender session = new ScriptedSender();
         senderForNext = session;
@@ -3126,6 +3284,7 @@ public final class NativeInboxViewTest {
         savedReplyNavigation();
         signedInReadActivity();
         newMessageButton();
+        folderListsFromTheChatsMenu();
         signedInChatSearch();
         signedInSwipesAndPicker();
         editUnsendOwnMessage();

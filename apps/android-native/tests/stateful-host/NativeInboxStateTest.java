@@ -39,6 +39,28 @@ public final class NativeInboxStateTest {
                 "attachment preview and author survive JNI");
         check(!await(NativeInbox.readThreadMetas(database, "99", null, 1)).isSuccess(), "no cross-account preview");
 
+        // Nothing in this fixture left the inbox, so each folder list reads empty.
+        for (int list = 1; list <= 3; list++) {
+            NativeInbox.Page folder = await(NativeInbox.readThreadList(database, account, list, null, 20));
+            check(folder.isSuccess() && folder.messages.isEmpty() && folder.nextCursor == null, "empty folder list");
+            check(!await(NativeInbox.readThreadList(database, account, list, chats.nextCursor, 1)).isSuccess(),
+                    "a chat list cursor cannot be used in a folder list");
+        }
+        check(!await(NativeInbox.readThreadList(database, "99", 1, null, 20)).isSuccess(), "no cross-account folder");
+        // Past the Java facade, the native side checks the folder itself.
+        java.lang.reflect.Method raw = NativeInbox.class.getDeclaredMethod("readThreadListNative",
+                String.class, String.class, int.class, String.class, int.class);
+        raw.setAccessible(true);
+        for (int list : new int[]{Integer.MIN_VALUE, -1, 0, 4, Integer.MAX_VALUE}) {
+            check(await(NativeInbox.readThreadList(database, account, list, null, 1)).error
+                    == NativeInbox.Error.INVALID_REQUEST, "unknown folder refused in Java");
+            NativeInbox.Page refused = (NativeInbox.Page) raw.invoke(null, database, account, list, null, 1);
+            check(refused.error == NativeInbox.Error.INVALID_REQUEST && refused.messages.isEmpty(),
+                    "unknown folder refused by the native reader");
+        }
+        check(((NativeInbox.Page) raw.invoke(null, database, account, 1, null, 0)).error
+                == NativeInbox.Error.INVALID_REQUEST, "page size checked for a folder list");
+
         NativeInbox.Page lake = await(NativeInbox.searchChats(database, account, " LAKE ", null, 1));
         check(lake.isSuccess() && lake.messages.size()==1 && "other".equals(lake.messages.get(0).threadId)
                 && lake.nextCursor==null, "one matching chat beyond the first unfiltered page");
