@@ -22,6 +22,20 @@ public final class ChatFixtureActivity extends Activity {
     private boolean resumed;
     /** The media viewer as it was before a turn. */
     private ViewerKept kept;
+    /** The open chat and its details screen before a rotation. */
+    private NativeInboxController.SavedState keptInbox;
+    private String keptDetails;
+
+    private static final class Turned {
+        final ViewerKept viewer;
+        final NativeInboxController.SavedState inbox;
+        final String details;
+        Turned(ViewerKept viewer, NativeInboxController.SavedState inbox, String details) {
+            this.viewer = viewer;
+            this.inbox = inbox;
+            this.details = details;
+        }
+    }
     /** Tells the open screens that the saved file changed. The test moves rows with sqlite3 first:
      * {@code adb shell am broadcast -a org.messengpui.chatfixture.CHANGED -p org.messengpui.chatfixture} */
     private final android.content.BroadcastReceiver changed = new android.content.BroadcastReceiver() {
@@ -63,7 +77,12 @@ public final class ChatFixtureActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        kept = (ViewerKept) getLastNonConfigurationInstance();
+        Turned turned = (Turned) getLastNonConfigurationInstance();
+        if (turned != null) {
+            kept = turned.viewer;
+            keptInbox = turned.inbox;
+            keptDetails = turned.details;
+        }
         android.content.IntentFilter filter = new android.content.IntentFilter("org.messengpui.chatfixture.CHANGED");
         if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(changed, filter, RECEIVER_EXPORTED);
         else registerReceiver(changed, filter);
@@ -468,10 +487,16 @@ public final class ChatFixtureActivity extends Activity {
         features = new WebChatTools(this, "7", new SampleFiles(), () -> new Pretend(stub));
         root.setBackgroundColor(features.palette().background);
         setContentView(root);
-        controller.start();
+        boolean restored = keptInbox != null && controller.restoreState(keptInbox);
+        keptInbox = null;
+        if (!restored) controller.start();
         view = new NativeInboxView(this, root, controller, getResources().getDisplayMetrics().density, this::finish, searching(features));
         MessageExpiry.watch(this, path, "7");
         view.setExpiry(MessageExpiry.VIEW);
+        if (restored) NativeInbox.Changes.publish(path, "7");
+        String details = keptDetails;
+        keptDetails = null;
+        if (details != null && restored) view.openDetails(details);
         ViewerKept viewer = kept;
         kept = null;
         if (viewer != null) {
@@ -493,9 +518,10 @@ public final class ChatFixtureActivity extends Activity {
     /** As the signed-in screen does. */
     @Override public Object onRetainNonConfigurationInstance() {
         ViewerKept open = features == null ? null : features.keepViewer();
-        return open == null ? kept : open;
+        return new Turned(open == null ? kept : open, view == null ? keptInbox : view.saveState(),
+                features == null ? keptDetails : features.detailsThread());
     }
-    @Override protected void onResume() { super.onResume(); resumed = true; MessageExpiry.resumed(); }
+    @Override protected void onResume() { super.onResume(); resumed = true; MessageExpiry.resumed(); if (view != null) view.refreshTimes(); }
     @Override protected void onPause() {
         if (view != null) view.pauseTyping();
         if (features != null) features.pause();

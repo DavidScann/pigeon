@@ -22,7 +22,6 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
-import java.util.Locale;
 import java.util.function.Consumer;
 
 /**
@@ -221,7 +220,7 @@ final class ChatDetailsScreen {
         ChatHeaderIcon.apply(back, ChatHeaderIcon.Icon.BACK, dp(48));
         content.removeAllViews();
 
-        picture = text(title.substring(0, title.offsetByCodePoints(0, 1)).toUpperCase(Locale.getDefault()), 38, Color.WHITE);
+        picture = text(NativeInboxAdapter.initial(title), 38, Color.WHITE);
         picture.setGravity(Gravity.CENTER);
         picture.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         GradientDrawable oval = new GradientDrawable();
