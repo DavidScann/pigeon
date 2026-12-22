@@ -96,4 +96,15 @@ impl InboxReader {
         }
         self.read_checked(path, account, |tx| suggested(tx, account, group_members, limit))
     }
+
+    /// The account holder's own saved name, or `None`. A number is never returned as a name.
+    pub fn account_name(&mut self, path: &Path, account: &str) -> Result<Option<String>, StorageError> {
+        self.read_checked(path, account, |tx| {
+            if !directory::available(tx)? {
+                return Ok(None);
+            }
+            Ok(directory::name_of(tx, account)?
+                .filter(|name| usable(name, account) && !name.trim().bytes().all(|byte| byte.is_ascii_digit())))
+        })
+    }
 }

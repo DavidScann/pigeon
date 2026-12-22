@@ -14,7 +14,7 @@ public class LinearLayout extends ViewGroup {
     public int getGravity() { return gravity; }
     public static class LayoutParams extends ViewGroup.LayoutParams {
         public final float weight;
-        public int topMargin, bottomMargin;
+        public int topMargin, bottomMargin, gravity;
         private int marginStart, marginEnd;
         public LayoutParams(int width, int height) { this(width, height, 0); }
         public LayoutParams(int width, int height, float weight) {

@@ -91,6 +91,8 @@ final class WebChatTools implements NativeInboxView.Features {
     /** The chat whose details are open or being read, or null. */
     private String detailsThread;
     private MediaViewer viewer;
+    /** Opens Settings; null where there is none, as on the share screen. */
+    Runnable settings;
     private java.util.function.Consumer<NativeInbox.Message> showInChat;
 
     WebChatTools(Activity activity, String account, java.util.function.Supplier<NativeSendFlow.Sender> senders) {
@@ -179,21 +181,14 @@ final class WebChatTools implements NativeInboxView.Features {
         composer = NewMessage.show(activity, account, opened, () -> manager.newGroup(opened), media::savedAvatar);
     }
 
-    @Override public boolean hasFolders() { return true; }
+    @Override public boolean hasSettings() { return settings != null; }
 
-    @Override public void folders(java.util.function.Consumer<NativeInboxController.ThreadList> open,
-            Runnable connection) {
-        NativeInboxController.ThreadList[] lists = {NativeInboxController.ThreadList.REQUESTS,
-                NativeInboxController.ThreadList.SPAM, NativeInboxController.ThreadList.ARCHIVED};
-        String[] titles = new String[lists.length + 1];
-        for (int i = 0; i < lists.length; i++) titles[i] = lists[i].title;
-        titles[lists.length] = "Connection status";
-        show(new AlertDialog.Builder(activity).setItems(titles, (d, index) -> {
-            if (disposed || MessengerSyncState.signingOut) return;
-            if (index < lists.length) open.accept(lists[index]);
-            else connection.run();
-        }).create());
+    @Override public void openSettings() {
+        if (settings != null && !disposed && !MessengerSyncState.signingOut) settings.run();
     }
+
+    /** The account's own picture, if this device holds it. Never asks the server. */
+    void ownAvatar(TextView view) { media.savedAvatar(view, NativeInboxAdapter.PERSON + account); }
 
     @Override public boolean removed(String thread) { return manager.deleted(thread); }
 
@@ -788,9 +783,9 @@ final class WebChatTools implements NativeInboxView.Features {
         }
     }
 
-    @Override public void styleListHeader(TextView compose, TextView menu) {
+    @Override public void styleListHeader(TextView compose, TextView settings) {
         if (compose != null) ChatHeaderIcon.apply(compose, ChatHeaderIcon.Icon.COMPOSE, dp(48));
-        if (menu != null) ChatHeaderIcon.apply(menu, ChatHeaderIcon.Icon.MENU, dp(48));
+        if (settings != null) ChatHeaderIcon.apply(settings, ChatHeaderIcon.Icon.SETTINGS, dp(48));
     }
 
     @Override public void styleHeader(TextView back, TextView find, TextView call, TextView video, TextView menu) {

@@ -3,6 +3,7 @@ package org.messengpui.nativeapp;
 import android.app.Activity;
 import android.app.Notification;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -25,12 +26,21 @@ public final class ChatFixtureActivity extends Activity {
     /** The open chat and its details screen before a rotation. */
     private NativeInboxController.SavedState keptInbox;
     private String keptDetails;
+    /** Settings, and what its made-up switches are set to. */
+    private SettingsScreen settings;
+    private boolean keptSettings, sending, sharing, previews = true;
 
     private static final class Turned {
         final ViewerKept viewer;
         final NativeInboxController.SavedState inbox;
         final String details;
-        Turned(ViewerKept viewer, NativeInboxController.SavedState inbox, String details) {
+        final boolean settings, sending, sharing, previews;
+        Turned(ViewerKept viewer, NativeInboxController.SavedState inbox, String details, boolean settings,
+                boolean sending, boolean sharing, boolean previews) {
+            this.settings = settings;
+            this.sending = sending;
+            this.sharing = sharing;
+            this.previews = previews;
             this.viewer = viewer;
             this.inbox = inbox;
             this.details = details;
@@ -75,6 +85,11 @@ public final class ChatFixtureActivity extends Activity {
         }
     }
 
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        DarkMode.attach(this, base);
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         Turned turned = (Turned) getLastNonConfigurationInstance();
@@ -82,6 +97,10 @@ public final class ChatFixtureActivity extends Activity {
             kept = turned.viewer;
             keptInbox = turned.inbox;
             keptDetails = turned.details;
+            keptSettings = turned.settings;
+            sending = turned.sending;
+            sharing = turned.sharing;
+            previews = turned.previews;
         }
         android.content.IntentFilter filter = new android.content.IntentFilter("org.messengpui.chatfixture.CHANGED");
         if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(changed, filter, RECEIVER_EXPORTED);
@@ -486,6 +505,7 @@ public final class ChatFixtureActivity extends Activity {
         root.setFitsSystemWindows(true);
         features = new WebChatTools(this, "7", new SampleFiles(), () -> new Pretend(stub));
         root.setBackgroundColor(features.palette().background);
+        features.settings = this::openSettings;
         setContentView(root);
         boolean restored = keptInbox != null && controller.restoreState(keptInbox);
         keptInbox = null;
@@ -503,6 +523,8 @@ public final class ChatFixtureActivity extends Activity {
             if (resumed) features.restoreViewer(viewer);
             else viewer.release();
         }
+        if (keptSettings) openSettings();
+        keptSettings = false;
         // Stands in for ShareActivity, which needs a live session.
         java.util.List<android.net.Uri> files = ShareActivity.files(getIntent());
         CharSequence words = getIntent().getCharSequenceExtra(android.content.Intent.EXTRA_TEXT);
@@ -514,12 +536,55 @@ public final class ChatFixtureActivity extends Activity {
         }
     }
 
+    private void openSettings() {
+        if (settings != null || isFinishing() || isDestroyed()) return;
+        settings = new SettingsScreen(this, features.palette(), new SampleSettings(), () -> settings = null);
+        settings.show();
+    }
+
+    /** Stands in for the signed-in screen. Everything here is made up and stays in this process, except
+     * the Dark mode choice, which this package saves as the app does. */
+    private final class SampleSettings implements SettingsScreen.Host {
+        @Override public SettingsRows.Facts facts() {
+            SettingsRows.Facts facts = new SettingsRows.Facts();
+            facts.connection = SettingsRows.Connection.LIVE;
+            facts.lists = facts.switches = facts.notifications = true;
+            facts.sending = sending;
+            facts.sharing = sharing;
+            facts.previews = previews;
+            facts.dark = DarkMode.choice(DarkMode.of(ChatFixtureActivity.this));
+            return facts;
+        }
+        @Override public String account() { return "7"; }
+        @Override public void name(Consumer<String> done) { done.accept("Sample Person"); }
+        @Override public void avatar(TextView picture) { features.ownAvatar(picture); }
+        @Override public void press(SettingsRows.Id id) {
+            NativeInboxController.ThreadList list = id == SettingsRows.Id.REQUESTS ? NativeInboxController.ThreadList.REQUESTS
+                    : id == SettingsRows.Id.SPAM ? NativeInboxController.ThreadList.SPAM
+                    : id == SettingsRows.Id.ARCHIVED ? NativeInboxController.ThreadList.ARCHIVED : null;
+            if (list != null) {
+                settings.dismiss();
+                view.showList(list);
+            } else if (id == SettingsRows.Id.LOG_OUT) {
+                LogOutQuestion.show(ChatFixtureActivity.this,
+                        () -> android.util.Log.i("OfflineChatCheck", "Log out confirmed. Nothing is removed here."));
+            } else android.util.Log.i("OfflineChatCheck", "Settings row pressed: " + id);
+        }
+        @Override public void set(SettingsRows.Id id, boolean on) {
+            if (id == SettingsRows.Id.SENDING) sending = on;
+            else if (id == SettingsRows.Id.ACTIVITY) sharing = on;
+            else if (id == SettingsRows.Id.PREVIEWS) previews = on;
+        }
+        @Override public void dark(DarkMode.Choice choice) { DarkMode.apply(ChatFixtureActivity.this, choice); }
+    }
+
     @Override public void onBackPressed() { if (view != null) view.back(); else finish(); }
     /** As the signed-in screen does. */
     @Override public Object onRetainNonConfigurationInstance() {
         ViewerKept open = features == null ? null : features.keepViewer();
         return new Turned(open == null ? kept : open, view == null ? keptInbox : view.saveState(),
-                features == null ? keptDetails : features.detailsThread());
+                features == null ? keptDetails : features.detailsThread(), settings != null || keptSettings,
+                sending, sharing, previews);
     }
     @Override protected void onResume() { super.onResume(); resumed = true; MessageExpiry.resumed(); if (view != null) view.refreshTimes(); }
     @Override protected void onPause() {
@@ -528,5 +593,10 @@ public final class ChatFixtureActivity extends Activity {
         resumed = false;
         super.onPause();
     }
-    @Override protected void onDestroy() { unregisterReceiver(changed); if (view != null) view.dispose(); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        unregisterReceiver(changed);
+        if (settings != null) settings.dismiss();
+        if (view != null) view.dispose();
+        super.onDestroy();
+    }
 }

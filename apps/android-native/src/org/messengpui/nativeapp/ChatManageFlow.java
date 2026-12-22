@@ -30,7 +30,7 @@ final class ChatManageFlow {
     static final long MUTE_UNTIL_OFF = -1, MUTE_OFF = 0;
     static final int MAX_NAME = 100;
 
-    static final String SENDING_OFF = "Nothing was sent. Turn on Allow sending on the Status screen first.";
+    static final String SENDING_OFF = "Nothing was sent. Turn on Allow sending in Settings first.";
     static final String OFFLINE = "Nothing was sent. You are offline.";
     static final String REFUSED = "Nothing was sent. This change cannot be made right now.";
     static final String BUSY = "Still waiting for the last change.";

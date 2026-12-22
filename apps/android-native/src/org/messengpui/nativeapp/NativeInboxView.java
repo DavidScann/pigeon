@@ -63,14 +63,9 @@ final class NativeInboxView {
         default boolean canCompose() { return false; }
         /** Shows the "New message" search and hands back the chat to open. */
         default void compose(java.util.function.Consumer<String> open) {}
-        /** Whether the chat list offers its folder menu. */
-        default boolean hasFolders() { return false; }
-        /**
-         * Shows the list's menu: hands back the list picked, or runs {@code connection} for the
-         * connection status screen.
-         */
-        default void folders(java.util.function.Consumer<NativeInboxController.ThreadList> open,
-                Runnable connection) {}
+        /** Whether the chat list offers Settings, which lead to its folder lists and the connection. */
+        default boolean hasSettings() { return false; }
+        default void openSettings() {}
         /** Whether this chat has been deleted from the account since it was opened. */
         default boolean removed(String thread) { return false; }
         /**
@@ -96,7 +91,7 @@ final class NativeInboxView {
         default ComposerPanel.Host panelHost() { return null; }
         default void styleHeader(TextView back, TextView find, TextView call, TextView video, TextView menu) {}
         /** Draws the chat list's own buttons; either may be null. */
-        default void styleListHeader(TextView compose, TextView menu) {}
+        default void styleListHeader(TextView compose, TextView settings) {}
         /**
          * Fills {@code view} with an inline preview of the attachment and returns true, or returns false
          * and leaves it hidden when the row has none. {@code maxWidthPx} is the widest box wanted.
@@ -207,7 +202,7 @@ final class NativeInboxView {
     /** Null unless the source supports sending. */
     private final NativeSendBar sendBar;
     private String baseBanner = "", sendThread, readOnlyLabel = NativeWebInbox.READ_ONLY_NOTICE;
-    private TextView chatMenu, chatCall, chatVideo, compose, folders;
+    private TextView chatMenu, chatCall, chatVideo, compose, settings;
     private NativeInbox.Message choosing;
     private long optionGeneration, optionRoute, headingGeneration;
     private final Runnable searchPause = this::searchPaused, searchPoll = this::pollServer;
@@ -316,19 +311,17 @@ final class NativeInboxView {
             compose.setVisibility(View.GONE);
             header.addView(compose, new LinearLayout.LayoutParams(-2, -2));
         }
-        if (readOnly && features != null && features.hasFolders()) {
-            folders = action("\u22ee", () -> {
+        if (readOnly && features != null && features.hasSettings()) {
+            settings = action("\u2699", () -> {
                 if (!sameRoute(controller.state()) || displayed.screen != Screen.THREADS
                         || displayed.list != ThreadList.CHATS) return;
                 hideKeyboard();
                 saveViewport();
-                // The status screen is where Back from the list leads.
-                features.folders(list -> { if (!disposed) controller.showList(list); },
-                        () -> { if (sameRoute(controller.state()) && displayed.screen == Screen.THREADS) back(); });
+                features.openSettings();
             });
-            folders.setContentDescription("More options");
-            folders.setVisibility(View.GONE);
-            header.addView(folders, new LinearLayout.LayoutParams(-2, -2));
+            settings.setContentDescription("Settings");
+            settings.setVisibility(View.GONE);
+            header.addView(settings, new LinearLayout.LayoutParams(-2, -2));
         }
         LinearLayout bar = new LinearLayout(context);
         bar.setOrientation(LinearLayout.VERTICAL);
@@ -773,11 +766,11 @@ final class NativeInboxView {
             showHeaderPicture(history && !scoped ? state.selectedThreadId : null);
             ++headingGeneration;
             if (readOnly && (history || scoped)) refreshHeading();
-            // The signed-in list searches messages from its search box, and its menu leads to the status.
+            // The signed-in list searches messages from its search box; Settings lead to the status.
             showAction(messages, chats && !readOnly);
             if (compose != null) showAction(compose, chats);
-            if (folders != null) showAction(folders, chats);
-            boolean root = folders != null && chats;
+            if (settings != null) showAction(settings, chats);
+            boolean root = settings != null && chats;
             back.setVisibility(root ? View.GONE : View.VISIBLE);
             titles.setPadding(root ? dp(16) : 0, 0, dp(10), 0);
             boolean opens = features != null && history && !scoped;
@@ -1984,6 +1977,13 @@ final class NativeInboxView {
         return true;
     }
 
+    /** Opens a folder list over the chat list, from Settings. Ignored on any other screen. */
+    void showList(ThreadList list) {
+        if (disposed) return;
+        saveViewport();
+        controller.showList(list);
+    }
+
     void back() {
         if (disposed) return;
         hideKeyboard();
@@ -2023,10 +2023,10 @@ final class NativeInboxView {
         chatMenu.setTextColor(text);
         chatCall.setTextColor(text);
         chatVideo.setTextColor(text);
-        if (folders != null) folders.setTextColor(text);
+        if (settings != null) settings.setTextColor(text);
         if (compose != null) compose.setTextColor(text);
         features.styleHeader(back, find, chatCall, chatVideo, chatMenu);
-        features.styleListHeader(compose, folders);
+        features.styleListHeader(compose, settings);
     }
 
     /** Refresh presentation on the existing pane. Keep its editor and scroll anchor. */

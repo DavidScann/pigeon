@@ -1,0 +1,91 @@
+package org.messengpui.nativeapp;
+
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Outline;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewOutlineProvider;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+/** The parts the full screens of a chat's details and of Settings are drawn from. */
+final class ScreenParts {
+    private ScreenParts() {}
+
+    static int dp(Context context, int n) {
+        return Math.round(context.getResources().getDisplayMetrics().density * n);
+    }
+
+    static TextView text(Context context, CharSequence value, int size, int color) {
+        TextView view = new TextView(context);
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        return view;
+    }
+
+    static void heading(TextView view) {
+        if (Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true);
+    }
+
+    /** The header's back button. The caller draws its arrow once it is in the header. */
+    static TextView backButton(Context context, Runnable back) {
+        TextView view = new TextView(context) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+        };
+        view.setContentDescription("Back");
+        view.setFocusable(true);
+        view.setOnClickListener(v -> back.run());
+        return view;
+    }
+
+    static void touchable(View view) {
+        TypedValue touch = new TypedValue();
+        if (view.getContext().getTheme().resolveAttribute(android.R.attr.selectableItemBackground, touch, true))
+            view.setBackgroundResource(touch.resourceId);
+    }
+
+    /** The bold line over a group of rows. */
+    static TextView sectionHeading(Context context, String value, int color) {
+        TextView view = text(context, value, 14, color);
+        view.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        view.setPadding(dp(context, 16), dp(context, 20), dp(context, 16), dp(context, 4));
+        heading(view);
+        return view;
+    }
+
+    /** A centered line, {@code top} dp under what is before it. */
+    static void centered(LinearLayout content, TextView view, int top) {
+        Context context = content.getContext();
+        view.setGravity(Gravity.CENTER);
+        view.setPadding(dp(context, 24), dp(context, top), dp(context, 24), 0);
+        content.addView(view, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    /** The large round picture over a name. It holds the initial until a picture is painted on it. */
+    static TextView picture(LinearLayout content, String initial, int color) {
+        Context context = content.getContext();
+        TextView picture = text(context, initial, 38, Color.WHITE);
+        picture.setGravity(Gravity.CENTER);
+        picture.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        GradientDrawable oval = new GradientDrawable();
+        oval.setShape(GradientDrawable.OVAL);
+        oval.setColor(color);
+        picture.setBackground(oval);
+        picture.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) {
+                outline.setOval(0, 0, view.getWidth(), view.getHeight());
+            }
+        });
+        picture.setClipToOutline(true);
+        LinearLayout.LayoutParams round = new LinearLayout.LayoutParams(dp(context, 96), dp(context, 96));
+        round.gravity = Gravity.CENTER_HORIZONTAL;
+        content.addView(picture, round);
+        return picture;
+    }
+}

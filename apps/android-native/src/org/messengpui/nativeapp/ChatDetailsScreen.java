@@ -3,23 +3,16 @@ package org.messengpui.nativeapp;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
-import android.graphics.Color;
-import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewOutlineProvider;
-import android.view.Window;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
 import java.util.function.Consumer;
@@ -79,18 +72,10 @@ final class ChatDetailsScreen {
         this.path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
     }
 
-    private int dp(int n) { return Math.round(activity.getResources().getDisplayMetrics().density * n); }
+    private int dp(int n) { return ScreenParts.dp(activity, n); }
 
     private TextView text(CharSequence value, int size, int color) {
-        TextView view = new TextView(context);
-        view.setText(value);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        return view;
-    }
-
-    private static void heading(TextView view) {
-        if (Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true);
+        return ScreenParts.text(context, value, size, color);
     }
 
     /** A column that TalkBack reads and presses as one button. */
@@ -101,52 +86,23 @@ final class ChatDetailsScreen {
         view.setOrientation(LinearLayout.VERTICAL);
         view.setFocusable(true);
         view.setOnClickListener(v -> { if (!done && !MessengerSyncState.signingOut) run.run(); });
-        TypedValue touch = new TypedValue();
-        if (context.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, touch, true))
-            view.setBackgroundResource(touch.resourceId);
+        ScreenParts.touchable(view);
         return view;
     }
 
     /** Shows the screen with what was already read, then keeps it current. */
     void show(ChatManageFlow.Chat first, String title) {
-        dialog = new Dialog(activity, palette.dark ? android.R.style.Theme_Material_NoActionBar
-                : android.R.style.Theme_Material_Light_NoActionBar);
+        dialog = FullScreen.dialog(activity, palette);
         context = dialog.getContext();
         chat = first;
         known = first != null;
         name = title == null ? "" : title;
 
-        LinearLayout column = new LinearLayout(context);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setBackgroundColor(palette.background);
-        column.setFitsSystemWindows(true);
-
-        LinearLayout header = new LinearLayout(context);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(4), dp(4), dp(4), 0);
-        back = new TextView(context) {
-            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
-        };
-        back.setContentDescription("Back");
-        back.setFocusable(true);
-        back.setOnClickListener(v -> dismiss());
-        header.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        column.addView(header);
-
-        ScrollView scroll = new ScrollView(context);
-        content = new LinearLayout(context);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(0, 0, 0, dp(24));
-        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
-        column.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-
-        dialog.setContentView(column);
+        back = ScreenParts.backButton(context, this::dismiss);
+        content = FullScreen.column(context, dialog, palette, back, null);
         dialog.setOnDismissListener(d -> finished());
-        Window window = dialog.getWindow();
-        if (window != null) FullScreen.apply(window, palette);
         render();
-        dialog.show();
-        if (window != null) window.setLayout(-1, -1);
+        FullScreen.show(dialog);
         changes = NativeInbox.Changes.observe(path, account, changed);
     }
 
@@ -220,30 +176,15 @@ final class ChatDetailsScreen {
         ChatHeaderIcon.apply(back, ChatHeaderIcon.Icon.BACK, dp(48));
         content.removeAllViews();
 
-        picture = text(NativeInboxAdapter.initial(title), 38, Color.WHITE);
-        picture.setGravity(Gravity.CENTER);
-        picture.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        GradientDrawable oval = new GradientDrawable();
-        oval.setShape(GradientDrawable.OVAL);
-        oval.setColor(host.pictureColor());
-        picture.setBackground(oval);
-        picture.setOutlineProvider(new ViewOutlineProvider() {
-            @Override public void getOutline(View view, Outline outline) {
-                outline.setOval(0, 0, view.getWidth(), view.getHeight());
-            }
-        });
-        picture.setClipToOutline(true);
-        LinearLayout.LayoutParams round = new LinearLayout.LayoutParams(dp(96), dp(96));
-        round.gravity = Gravity.CENTER_HORIZONTAL;
-        content.addView(picture, round);
+        picture = ScreenParts.picture(content, NativeInboxAdapter.initial(title), host.pictureColor());
         host.avatar(picture);
 
         TextView heading = text(title, 22, palette.ink);
         heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        heading(heading);
-        centered(heading, 12);
-        if (!details.line.isEmpty()) centered(text(details.line, 14, palette.muted), 4);
-        if (!details.muted.isEmpty()) centered(text(details.muted, 14, palette.muted), 4);
+        ScreenParts.heading(heading);
+        ScreenParts.centered(content, heading, 12);
+        if (!details.line.isEmpty()) ScreenParts.centered(content, text(details.line, 14, palette.muted), 4);
+        if (!details.muted.isEmpty()) ScreenParts.centered(content, text(details.muted, 14, palette.muted), 4);
 
         LinearLayout buttons = new LinearLayout(context);
         buttons.setBaselineAligned(false);
@@ -253,19 +194,10 @@ final class ChatDetailsScreen {
         content.addView(buttons, new LinearLayout.LayoutParams(-1, -2));
 
         for (ChatDetails.Section section : details.sections) {
-            TextView title2 = text(section.heading, 14, palette.muted);
-            title2.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-            title2.setPadding(dp(16), dp(20), dp(16), dp(4));
-            heading(title2);
-            content.addView(title2, new LinearLayout.LayoutParams(-1, -2));
+            content.addView(ScreenParts.sectionHeading(context, section.heading, palette.muted),
+                    new LinearLayout.LayoutParams(-1, -2));
             for (ChatDetails.Item item : section.rows) content.addView(row(item), new LinearLayout.LayoutParams(-1, -2));
         }
-    }
-
-    private void centered(TextView view, int top) {
-        view.setGravity(Gravity.CENTER);
-        view.setPadding(dp(24), dp(top), dp(24), 0);
-        content.addView(view, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private View button(ChatDetails.Item item, ChatDetails details, int accent) {
