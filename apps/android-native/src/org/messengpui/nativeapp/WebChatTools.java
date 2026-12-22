@@ -22,6 +22,7 @@ import java.io.*;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.*;
 
 /** Account-scoped UI for one inbox. No storage permission or persistent plaintext media cache. */
@@ -214,55 +215,137 @@ final class WebChatTools implements NativeInboxView.Features {
     /** Text goes straight to the chat list. A file is opened first, and chosen when the message has several. */
     @Override public void forward(NativeInbox.Message row) {
         if (!canForward(row)) { note("This message can\u2019t be forwarded now"); return; }
-        if (row.kind == NativeInbox.KIND_TEXT) showForward("Forward", row.body, null, row.body, null, () -> {}, () -> {});
+        if (row.kind == NativeInbox.KIND_TEXT) showForward("Forward", row.body, null, row.body, null, 1, () -> {}, () -> {});
         else openPart(source.session(), row, null, true);
     }
 
     /**
      * Offers what another app shared. Returns why it cannot be offered, or null.
      *
-     * @param closed told null when the person leaves the list, or why a file could not be opened
+     * @param closed told null when the person leaves the list, or why no file could be opened
      * @param released runs once after {@code closed} was told null and every pressed chat has ended
      */
-    String share(CharSequence words, Uri file, String type, java.util.function.Consumer<String> closed, Runnable released) {
+    String share(CharSequence words, List<Uri> shared, String type, java.util.function.Consumer<String> closed,
+            Runnable released) {
         if (disposed || MessengerSyncState.signingOut || !senders.get().allowed()) return "Sending is off.";
-        if (file == null) {
+        if (shared.isEmpty()) {
             String text = ShareInput.text(words);
             if (text == null) return words == null ? "There is nothing to share." : "This text is empty or too long to send.";
-            showForward("Send to", text, null, text, null, () -> closed.accept(null), released);
+            showForward("Send to", text, null, text, null, 1, () -> closed.accept(null), released);
             return null;
         }
+        if (shared.size() > ShareInput.MAX_FILES) return "Share up to " + ShareInput.MAX_FILES + " files at a time.";
+        for (Uri file : shared) if (!readable(file)) return shared.size() == 1 ? "This file can\u2019t be shared here."
+                : "One of these files can\u2019t be shared here.";
+        files.execute(() -> {
+            if (shared.size() > 1) shareSeveral(shared, type, closed, released);
+            else shareOne(shared.get(0), type, closed, released);
+        });
+        return null;
+    }
+
+    private boolean readable(Uri file) {
+        if (file == null) return false;
         String authority = ShareInput.authority(file.getAuthority());
         android.content.pm.ProviderInfo provider = null;
         try { if (authority != null) provider = activity.getPackageManager().resolveContentProvider(authority, 0); }
         catch (RuntimeException unavailable) { /* Refused below. */ }
         // A provider this app may not see is another app's; reading it still needs that app's permission.
         String owner = provider == null ? "" : provider.packageName;
-        if (!ShareInput.readable(file.getScheme(), authority, owner, activity.getPackageName()))
-            return "This file can\u2019t be shared here.";
-        files.execute(() -> {
-            Opened opened = null;
-            try { opened = open(file, type); }
-            catch (Exception | OutOfMemoryError unreadable) { /* Told below. */ }
-            Opened read = opened;
-            activity.runOnUiThread(() -> {
-                if (read == null) { closed.accept("Choose a readable file up to 8 MiB"); return; }
-                if (disposed || activity.isFinishing() || activity.isDestroyed()) {
-                    Arrays.fill(read.raw, (byte)0);
-                    return;
+        return ShareInput.readable(file.getScheme(), authority, owner, activity.getPackageName());
+    }
+
+    private void shareOne(Uri file, String type, java.util.function.Consumer<String> closed, Runnable released) {
+        Opened opened = null;
+        try { opened = open(file, type); }
+        catch (Exception | OutOfMemoryError unreadable) { /* Told below. */ }
+        Opened read = opened;
+        activity.runOnUiThread(() -> {
+            if (read == null) { closed.accept("Choose a readable file up to 8 MiB"); return; }
+            if (disposed || activity.isFinishing() || activity.isDestroyed()) {
+                Arrays.fill(read.raw, (byte)0);
+                return;
+            }
+            offerFile("Send to", ShareInput.kind(read.mime), AttachmentExport.of(read.title, read.mime), read.raw,
+                    false, () -> closed.accept(null), released);
+        });
+    }
+
+    /** Copies every file while the other app's permission lasts, then keeps one at a time in memory. */
+    private void shareSeveral(List<Uri> shared, String type, java.util.function.Consumer<String> closed,
+            Runnable released) {
+        List<AttachmentExport> names = new ArrayList<>(shared.size());
+        ShareSpool opened = null;
+        Bitmap first = null;
+        try {
+            opened = new ShareSpool(new File(activity.getCacheDir(), "shared"));
+            for (Uri file : shared) {
+                if (disposed) break;
+                byte[] raw = null;
+                try {
+                    Opened read = open(file, type);
+                    raw = read.raw;
+                    AttachmentExport as = AttachmentExport.of(read.title, read.mime);
+                    opened.add(raw);
+                    names.add(as);
+                    if (first == null && as.mime.startsWith("image/")) first = sample(raw, 160);
+                } catch (Exception | OutOfMemoryError unreadable) {
+                    // Left out, and the list says so.
+                } finally {
+                    if (raw != null) Arrays.fill(raw, (byte)0);
                 }
-                offerFile("Send to", ShareInput.kind(read.mime), AttachmentExport.of(read.title, read.mime), read.raw,
-                        false, () -> closed.accept(null), released);
+            }
+        } catch (IOException full) { /* Told below. */ }
+        ShareSpool spool = opened;
+        Bitmap picture = first;
+        activity.runOnUiThread(() -> {
+            boolean gone = disposed || activity.isFinishing() || activity.isDestroyed();
+            if (gone || names.isEmpty()) {
+                if (spool != null) later(spool::close);
+                if (!gone) closed.accept("None of these files could be opened. Each can be up to 8 MiB.");
+                return;
+            }
+            NativeSendFlow.File[] last = new NativeSendFlow.File[1]; // files thread
+            showForward("Send to", ShareInput.label(names.size(), shared.size()), picture, null, (index, route, done) -> {
+                try {
+                    files.execute(() -> {
+                        wipe(last[0]);
+                        last[0] = null;
+                        byte[] raw = null;
+                        try {
+                            raw = spool.read(index);
+                            AttachmentExport as = names.get(index);
+                            last[0] = forwardForm(ShareInput.kind(as.mime), as, raw, false,
+                                    route == NativeSendFlow.Kind.ENCRYPTED);
+                        } catch (Exception | LinkageError | OutOfMemoryError failed) { /* Reported as no file. */ }
+                        NativeSendFlow.File made = last[0];
+                        if (raw != null && (made == null || made.bytes != raw)) Arrays.fill(raw, (byte)0);
+                        activity.runOnUiThread(() -> done.accept(made));
+                    });
+                } catch (RejectedExecutionException closing) { done.accept(null); }
+            }, names.size(), () -> closed.accept(null), () -> {
+                later(() -> { wipe(last[0]); spool.close(); });
+                released.run();
             });
         });
-        return null;
+    }
+
+    /** After any preparation still running, which reads the same bytes. */
+    private void later(Runnable cleanup) {
+        try { files.execute(cleanup); } catch (RejectedExecutionException closing) { cleanup.run(); }
+    }
+
+    private static void wipe(NativeSendFlow.File file) {
+        if (file == null) return;
+        Arrays.fill(file.bytes, (byte)0);
+        Arrays.fill(file.thumbnail, (byte)0);
     }
 
     private void showForward(String title, String label, Bitmap picture, String text, ForwardFlow.Files made,
-            Runnable closed, Runnable release) {
+            int count, Runnable closed, Runnable release) {
         if (forwarding != null) forwarding.dismiss();
         forwarding = new ForwardSheet(activity, account, palette, media::avatar, senders.get(), title, label,
-                picture, text, made, closed, release);
+                picture, text, made, count, closed, release);
         forwarding.show();
     }
 
@@ -278,16 +361,13 @@ final class WebChatTools implements NativeInboxView.Features {
         NativeSendFlow.File[] made = new NativeSendFlow.File[2];
         Runnable wipe = () -> {
             Arrays.fill(raw, (byte)0);
-            for (NativeSendFlow.File file : made) if (file != null) {
-                Arrays.fill(file.bytes, (byte)0);
-                Arrays.fill(file.thumbnail, (byte)0);
-            }
+            for (NativeSendFlow.File file : made) wipe(file);
         };
         Bitmap picture = null;
         if (as.mime.startsWith("image/")) {
             try { picture = sample(raw, 160); } catch (OutOfMemoryError exhausted) { /* The label is enough. */ }
         }
-        showForward(title, as.name, picture, null, (route, done) -> {
+        showForward(title, as.name, picture, null, (index, route, done) -> {
             int slot = route == NativeSendFlow.Kind.ENCRYPTED ? 1 : 0;
             try {
                 files.execute(() -> {
@@ -296,9 +376,8 @@ final class WebChatTools implements NativeInboxView.Features {
                     activity.runOnUiThread(() -> done.accept(made[slot]));
                 });
             } catch (RejectedExecutionException closing) { done.accept(null); }
-        }, closed, () -> {
-            // After any preparation still running, which reads these bytes.
-            try { files.execute(wipe); } catch (RejectedExecutionException closing) { wipe.run(); }
+        }, 1, closed, () -> {
+            later(wipe);
             released.run();
         });
     }

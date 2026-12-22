@@ -22,6 +22,9 @@ public final class ForwardFlowTest {
         final Map<Long, NativeSendFlow.Outcome> outcomes = new HashMap<>();
         boolean online = true, live = true, accept = true;
         long next = 1;
+        long connection = 1, revision;
+        public long connection() { return connection; }
+        public long routeRevision(String thread) { return revision; }
         public boolean allowed() { return true; }
         public boolean online(Kind kind) { return online; }
         public void checkThread(String thread, Consumer<Kind> done) { checks.add(done); }
@@ -44,6 +47,8 @@ public final class ForwardFlowTest {
         oneAtATime();
         failuresAndUnknowns();
         files();
+        several();
+        routeChanges();
         closing();
         sounds();
         System.out.println("ForwardFlowTest: " + assertions + " assertions passed");
@@ -51,7 +56,7 @@ public final class ForwardFlowTest {
 
     private static void oneAtATime() {
         Session session = new Session();
-        ForwardFlow flow = new ForwardFlow(session, "hello", null, () -> {});
+        ForwardFlow flow = new ForwardFlow(session, "hello", null, 1, () -> {});
         check(flow.state("a") == State.READY && flow.line("a").isEmpty() && !flow.busy(), "nothing before a press");
         check(flow.press("a") && flow.press("b") && !flow.press("a") && !flow.press("b"), "a press counts once");
         check(session.checks.size() == 1 && session.sent.isEmpty(), "the route is checked first, one chat at a time");
@@ -73,7 +78,7 @@ public final class ForwardFlowTest {
 
     private static void failuresAndUnknowns() {
         Session session = new Session();
-        ForwardFlow flow = new ForwardFlow(session, "hello", null, () -> {});
+        ForwardFlow flow = new ForwardFlow(session, "hello", null, 1, () -> {});
         flow.press("held");
         session.answer(Kind.REQUEST);
         check(flow.state("held") == State.REFUSED && flow.line("held").equals(Kind.REQUEST.held) && !flow.press("held"), "held");
@@ -115,7 +120,7 @@ public final class ForwardFlowTest {
         Session session = new Session();
         List<Kind> kinds = new ArrayList<>();
         List<Consumer<NativeSendFlow.File>> made = new ArrayList<>();
-        ForwardFlow flow = new ForwardFlow(session, null, (kind, done) -> { kinds.add(kind); made.add(done); }, () -> {});
+        ForwardFlow flow = new ForwardFlow(session, null, (index, kind, done) -> { kinds.add(kind); made.add(done); }, 1, () -> {});
         flow.press("a");
         session.answer(Kind.ENCRYPTED);
         check(kinds.size() == 1 && kinds.get(0) == Kind.ENCRYPTED && session.sent.isEmpty(), "made for the route");
@@ -128,8 +133,94 @@ public final class ForwardFlowTest {
         made.get(1).accept(file);
         check(session.sent.equals(java.util.Collections.singletonList("a|PLAIN|file Photo.jpg")), "one file, once");
         boolean refused = false;
-        try { new ForwardFlow(session, null, null, () -> {}); } catch (IllegalArgumentException expected) { refused = true; }
+        try { new ForwardFlow(session, null, null, 1, () -> {}); } catch (IllegalArgumentException expected) { refused = true; }
         check(refused, "something to send is required");
+    }
+
+    private static void several() {
+        Session session = new Session();
+        List<Integer> asked = new ArrayList<>();
+        boolean[] broken = {false};
+        ForwardFlow flow = new ForwardFlow(session, null, (index, kind, done) -> {
+            asked.add(index);
+            done.accept(broken[0] ? null
+                    : new NativeSendFlow.File("" + index, "image/jpeg", new byte[1], false, 1, 1, new byte[0]));
+        }, 3, () -> {});
+        flow.press("a");
+        flow.press("b");
+        session.answer(Kind.PLAIN);
+        check(session.sent.equals(java.util.Collections.singletonList("a|PLAIN|file 0"))
+                && flow.line("a").equals("Sending 1 of 3…"), "the first file alone");
+        flow.refresh();
+        check(session.checks.isEmpty() && session.sent.size() == 1, "the next waits for an answer");
+        session.end(1, "confirmed");
+        flow.refresh();
+        check(flow.state("a") == State.WAITING && flow.busy() && flow.state("b") == State.WAITING, "a is not done");
+        broken[0] = true;
+        session.answer(Kind.PLAIN);
+        check(flow.state("a") == State.FAILED && flow.line("a").equals("1 of 3 sent. Couldn\u2019t open the file."),
+                "says how far it came: " + flow.line("a"));
+        broken[0] = false;
+        check(flow.press("a"), "the rest can be tried");
+        session.answer(Kind.READ_ONLY);
+        check(flow.state("b") == State.REFUSED && flow.line("b").equals("You can\u2019t send to this chat"), "b had its turn");
+        session.answer(Kind.PLAIN);
+        check(session.sent.size() == 2 && session.sent.get(1).equals("a|PLAIN|file 1"), "and starts after what arrived");
+        session.end(2, "confirmed");
+        flow.refresh();
+        session.answer(Kind.PLAIN);
+        session.end(3, "confirmed");
+        flow.refresh();
+        check(flow.state("a") == State.SENT && flow.line("a").equals("Sent") && !flow.busy(), "all three");
+        check(session.sent.size() == 3 && asked.equals(java.util.Arrays.asList(0, 1, 1, 2)), "each arrived once");
+
+        flow.press("c");
+        session.answer(Kind.ENCRYPTED);
+        session.end(4, "confirmed");
+        flow.refresh();
+        session.answer(Kind.ENCRYPTED);
+        session.end(5, "unconfirmed");
+        flow.refresh();
+        check(flow.state("c") == State.UNKNOWN && flow.line("c").startsWith("1 of 3 sent. ") && !flow.press("c")
+                && session.sent.size() == 5, "an unknown one stops the rest");
+        flow.press("d");
+        session.answer(Kind.PLAIN);
+        check(flow.close() == 1, "a chat that misses the rest is reported");
+        session.end(6, "confirmed");
+        flow.refresh();
+        check(session.sent.size() == 6 && session.checks.isEmpty(), "nothing more after closing");
+        boolean refused = false;
+        try { new ForwardFlow(session, "text", null, 2, () -> {}); } catch (IllegalArgumentException expected) { refused = true; }
+        check(refused, "text is one message");
+    }
+
+    private static void routeChanges() {
+        Session session = new Session();
+        List<Consumer<NativeSendFlow.File>> made = new ArrayList<>();
+        ForwardFlow flow = new ForwardFlow(session, null, (i, k, done) -> made.add(done), 2, () -> {});
+        NativeSendFlow.File file = new NativeSendFlow.File("a", "image/png", new byte[1], false, 1, 1, new byte[0]);
+        flow.press("a");
+        session.answer(Kind.ENCRYPTED);
+        session.revision++;
+        made.get(0).accept(file);
+        check(session.sent.isEmpty() && flow.state("a") == State.REFUSED, "no handoff to a changed chat");
+        flow.press("b");
+        session.connection++;
+        session.answer(Kind.PLAIN);
+        check(made.size() == 1 && flow.state("b") == State.FAILED, "route answer from an old session");
+        flow.press("b");
+        session.answer(Kind.PLAIN);
+        made.get(1).accept(file);
+        session.end(1, "confirmed");
+        session.connection++;
+        flow.refresh();
+        check(session.sent.size() == 1 && flow.state("b") == State.FAILED && flow.line("b").startsWith("1 of 2 sent.")
+                && session.checks.isEmpty(), "reconnect between files needs a fresh press");
+        flow.press("c");
+        session.answer(Kind.PLAIN);
+        flow.close();
+        made.get(2).accept(file);
+        check(session.sent.size() == 1, "cancel while preparing sends nothing");
     }
 
     private static void sounds() {
@@ -145,13 +236,13 @@ public final class ForwardFlowTest {
 
     private static void closing() {
         Session session = new Session();
-        ForwardFlow flow = new ForwardFlow(session, "hello", null, () -> {});
+        ForwardFlow flow = new ForwardFlow(session, "hello", null, 1, () -> {});
         flow.press("a");
         flow.press("b");
         check(flow.close() == 2 && flow.close() == 0, "both are reported as dropped, once");
         session.answer(Kind.PLAIN);
         check(session.sent.isEmpty() && !flow.press("c"), "nothing leaves after closing");
-        ForwardFlow second = new ForwardFlow(session, "hello", null, () -> {});
+        ForwardFlow second = new ForwardFlow(session, "hello", null, 1, () -> {});
         second.press("a");
         second.press("b");
         session.answer(Kind.PLAIN);

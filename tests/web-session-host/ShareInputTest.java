@@ -22,6 +22,8 @@ public final class ShareInputTest {
         check(ShareInput.readable("content", "photos", "org.example.photos", self), "another app's file");
         check(ShareInput.readable("content", "photos", "", self), "a provider this app cannot see");
         check(!ShareInput.readable("content", "capture", self, self), "never this app's own storage");
+        check(!ShareInput.readable("content", ShareInput.authority("0@" + self + ".capture"), "", self)
+                && !ShareInput.readable("content", "", "", self), "reject own and missing authorities even without a lookup");
         check(!ShareInput.readable("file", "", "", self) && !ShareInput.readable(null, "photos", "", self)
                 && !ShareInput.readable("content", null, "", self), "only a provider's address");
         check("capture".equals(ShareInput.authority("0@capture")) && "capture".equals(ShareInput.authority("a@b@capture"))

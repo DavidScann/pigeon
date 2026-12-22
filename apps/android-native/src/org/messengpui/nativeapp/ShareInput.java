@@ -6,6 +6,8 @@ import java.nio.charset.StandardCharsets;
 final class ShareInput {
     /** The composer's limit, in UTF-8 bytes. */
     static final int MAX_TEXT = 20_000;
+    /** Files in one share. Implementation choice. */
+    static final int MAX_FILES = 30;
 
     private ShareInput() {}
 
@@ -25,13 +27,20 @@ final class ShareInput {
      * @param provider the package that serves the authority, or null when nothing does
      */
     static boolean readable(String scheme, String authority, String provider, String self) {
-        if (!"content".equals(scheme) || authority == null || provider == null) return false;
-        return !provider.equals(self);
+        if (!"content".equals(scheme) || authority == null || authority.isEmpty() || provider == null) return false;
+        return !provider.equals(self) && !authority.equalsIgnoreCase(self + ".capture");
     }
 
     /** The authority without the user part Android puts before it for another profile. */
     static String authority(String written) {
         return written == null ? null : written.substring(written.lastIndexOf('@') + 1);
+    }
+
+    /** What the list says it will send, and how much of the share is missing from that. */
+    static String label(int opened, int shared) {
+        String files = opened == 1 ? "1 file" : opened + " files";
+        int missing = shared - opened;
+        return missing == 0 ? files : files + " selected. Skipped " + missing + " (unreadable or over 8 MiB).";
     }
 
     /** The stored kind a file of this type is sent as. */

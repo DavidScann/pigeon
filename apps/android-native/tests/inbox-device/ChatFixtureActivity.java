@@ -2,6 +2,9 @@ package org.messengpui.nativeapp;
 
 import android.app.Activity;
 import android.app.Notification;
+import android.content.ClipData;
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -68,6 +71,8 @@ public final class ChatFixtureActivity extends Activity {
                 runOnUiThread(() -> ready(path));
                 stage = "draft";
                 checkDraft();
+                stage = "shares";
+                checkShare();
                 stage = "notifications";
                 checkNotifications(path);
                 stage = "GIF 128";
@@ -89,6 +94,35 @@ public final class ChatFixtureActivity extends Activity {
                 });
             }
         }, "fixture-loader").start();
+    }
+
+    /** Exercise Android's parcel and ClipData implementations without a session or another app. */
+    private void checkShare() throws Exception {
+        Uri one = Uri.parse("content://photos/first"), two = Uri.parse("content://photos/second");
+        java.util.ArrayList<Uri> pair = new java.util.ArrayList<>(java.util.Arrays.asList(one, two));
+        Intent intent = new Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, pair);
+        ClipData clip = ClipData.newRawUri("one", one);
+        clip.addItem(new ClipData.Item(two));
+        intent.setClipData(clip);
+        if (!pair.equals(ShareActivity.files(intent))) throw new IllegalStateException();
+        intent.removeExtra(Intent.EXTRA_STREAM);
+        if (!pair.equals(ShareActivity.files(intent))) throw new IllegalStateException();
+        intent.setAction(Intent.ACTION_SEND);
+        if (ShareActivity.files(intent) != null) throw new IllegalStateException();
+        intent.setClipData(null);
+        intent.putExtra(Intent.EXTRA_STREAM, one);
+        if (!java.util.Collections.singletonList(one).equals(ShareActivity.files(intent))) throw new IllegalStateException();
+        intent.putExtra(Intent.EXTRA_STREAM, "wrong type");
+        if (ShareActivity.files(intent) != null) throw new IllegalStateException();
+        intent.removeExtra(Intent.EXTRA_STREAM);
+        if (!ShareActivity.files(intent).isEmpty() || ShareActivity.files(new Intent(Intent.ACTION_VIEW)) != null)
+            throw new IllegalStateException();
+        try (ShareSpool spool = new ShareSpool(new java.io.File(getCacheDir(), "test-batch"))) {
+            for (int i = 0; i < ShareInput.MAX_FILES; ++i) spool.add(new byte[]{(byte) i, 2, 3});
+            for (int i = spool.count() - 1; i >= 0; --i)
+                if (spool.read(i)[0] != i) throw new IllegalStateException();
+        }
+        android.util.Log.i("OfflineChatCheck", "PASS share streams, ClipData and 30 cached files");
     }
 
     private void checkDraft() throws Exception {
@@ -342,10 +376,10 @@ public final class ChatFixtureActivity extends Activity {
         controller.start();
         view = new NativeInboxView(this, root, controller, getResources().getDisplayMetrics().density, this::finish, features);
         // Stands in for ShareActivity, which needs a live session.
-        android.net.Uri file = getIntent().getParcelableExtra(android.content.Intent.EXTRA_STREAM);
+        java.util.List<android.net.Uri> files = ShareActivity.files(getIntent());
         CharSequence words = getIntent().getCharSequenceExtra(android.content.Intent.EXTRA_TEXT);
-        if (file != null || words != null) {
-            String refused = features.share(words, file, getIntent().getType(),
+        if (files != null && (!files.isEmpty() || words != null)) {
+            String refused = features.share(words, files, getIntent().getType(),
                     left -> android.util.Log.i("OfflineChatCheck", "Share list " + (left == null ? "closed" : "refused the file")),
                     () -> android.util.Log.i("OfflineChatCheck", "Share released"));
             android.util.Log.i("OfflineChatCheck", refused == null ? "Share offered" : "Share refused");

@@ -11,6 +11,8 @@ import android.view.Gravity;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -19,13 +21,15 @@ import java.util.concurrent.Executors;
  * Nothing is sent until the person presses Send for a chat, whatever the other app asks for.
  */
 public final class ShareActivity extends Activity {
-    private static final long POLL_MS = 300, START_GRACE_MS = 5_000;
+    private static final long POLL_MS = 300, START_GRACE_MS = 5_000, START_TIMEOUT_MS = 30_000;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Runnable poll = this::poll;
     private TextView line;
     private WebChatTools tools;
+    private List<Uri> shared;
+    private CharSequence words;
     private long started;
     /** The list was closed, but what was pressed in it may still be on its way. */
     private boolean leaving;
@@ -46,6 +50,26 @@ public final class ShareActivity extends Activity {
         line.setPadding(pad, pad, pad, pad);
         root.addView(line);
         setContentView(root);
+        Intent intent = getIntent();
+        try {
+            shared = files(intent);
+            if (shared != null && shared.isEmpty()) words = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        } catch (RuntimeException malformed) { shared = null; }
+        if (shared == null || shared.isEmpty() && ShareInput.text(words) == null) {
+            line.setText("Choose text or files to share.");
+            return;
+        }
+        if (shared.size() > ShareInput.MAX_FILES) {
+            line.setText("Share up to " + ShareInput.MAX_FILES + " files at a time.");
+            return;
+        }
+        if (MessengerSyncState.signingOut) { finish(); return; }
+        if (MessengerSyncState.get().phase == MessengerSyncState.Phase.RUNNING) { poll(); return; }
+        // An exported activity must respect Disconnect, even when a session is still saved.
+        if (!SyncRestartReceiver.wanted(this)) {
+            line.setText("Open Messenger and connect, then share again.");
+            return;
+        }
         line.setText("Connecting to Messenger…");
         started = SystemClock.elapsedRealtime();
         try { MessengerSyncService.start(getApplicationContext()); }
@@ -72,10 +96,48 @@ public final class ShareActivity extends Activity {
                 break;
             default: break;
         }
+        if (SystemClock.elapsedRealtime() - started >= START_TIMEOUT_MS) {
+            line.setText("Messenger could not connect. Try again.");
+            return;
+        }
         main.postDelayed(poll, POLL_MS);
     }
 
+    /** Null means invalid. Never turn a malformed file share into a text send. */
     @SuppressWarnings("deprecation")
+    static List<Uri> files(Intent intent) {
+        List<Uri> files = new ArrayList<>();
+        try {
+            boolean multiple = Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction());
+            if (!multiple && !Intent.ACTION_SEND.equals(intent.getAction())) return null;
+            if (intent.hasExtra(Intent.EXTRA_STREAM)) {
+                if (multiple) {
+                    List<?> several = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                    if (several == null || several.isEmpty()) return null;
+                    for (Object file : several) {
+                        if (!(file instanceof Uri)) return null;
+                        files.add((Uri) file);
+                        if (files.size() > ShareInput.MAX_FILES) break;
+                    }
+                } else {
+                    Uri file = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                    if (file == null) return null;
+                    files.add(file);
+                }
+            } else if (intent.getClipData() != null) {
+                android.content.ClipData clip = intent.getClipData();
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri uri = clip.getItemAt(i).getUri();
+                    if (uri == null && multiple) return null;
+                    if (uri != null) files.add(uri);
+                    if (files.size() > ShareInput.MAX_FILES) break;
+                }
+            }
+            if (multiple && files.isEmpty() || !multiple && files.size() > 1) return null;
+        } catch (RuntimeException malformed) { return null; }
+        return files;
+    }
+
     private void open(String account) {
         NativeSendSetting.Store settings = NativeSendSetting.of(
                 getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE));
@@ -86,12 +148,8 @@ public final class ShareActivity extends Activity {
         File inbox = new File(getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite");
         tools = new WebChatTools(this, account, () -> new NativeSessionSender(settings, account, inbox, worker,
                 task -> main.post(task), new NativeSendFlow.Tracking()));
-        line.setText("");
-        Intent intent = getIntent();
-        Uri file = null;
-        try { file = intent.getParcelableExtra(Intent.EXTRA_STREAM); }
-        catch (RuntimeException malformed) { /* Treated as no file. */ }
-        String problem = tools.share(intent.getCharSequenceExtra(Intent.EXTRA_TEXT), file, intent.getType(),
+        line.setText(shared.size() > 1 ? "Opening files…" : "");
+        String problem = tools.share(words, shared, getIntent().getType(),
                 failure -> { if (failure == null) { leaving = true; finish(); } else line.setText(failure); },
                 this::release);
         if (problem != null) line.setText(problem);

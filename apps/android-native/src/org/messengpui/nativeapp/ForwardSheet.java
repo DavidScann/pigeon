@@ -59,6 +59,7 @@ final class ForwardSheet {
     private final CharSequence label;
     private final Bitmap picture;
     private final Runnable closed, release;
+    private final int count;
     private final ForwardFlow flow;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -74,12 +75,13 @@ final class ForwardSheet {
     private boolean loading, hidden, released, ticking;
 
     /**
-     * {@code text} or {@code files} is what to send. {@code closed} runs when the person leaves the list;
+     * {@code text} or {@code count} {@code files} are what to send. {@code closed} runs when the person leaves the list;
      * {@code release} runs once, when what was pressed has ended too.
      */
     ForwardSheet(Activity activity, String account, Palette palette, BiConsumer<TextView, String> avatar,
             NativeSendFlow.Sender sender, String title, CharSequence label, Bitmap picture, String text,
-            ForwardFlow.Files files, Runnable closed, Runnable release) {
+            ForwardFlow.Files files, int count, Runnable closed, Runnable release) {
+        this.count = count;
         this.title = title;
         this.closed = closed;
         this.activity = activity;
@@ -90,7 +92,7 @@ final class ForwardSheet {
         this.picture = picture;
         this.release = release;
         this.path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
-        this.flow = new ForwardFlow(sender, text, files, this::changed);
+        this.flow = new ForwardFlow(sender, text, files, count, this::changed);
     }
 
     private int dp(int n) { return Math.round(activity.getResources().getDisplayMetrics().density * n); }
@@ -243,8 +245,8 @@ final class ForwardSheet {
         LinearLayout words = (LinearLayout) row.getChildAt(1);
         ((TextView) words.getChildAt(0)).setText(name);
         TextView under = (TextView) words.getChildAt(1);
-        // The button already says these two.
-        boolean plainly = state == ForwardFlow.State.SENT || state == ForwardFlow.State.SENDING;
+        // The button already says these two, except which of several files is on its way.
+        boolean plainly = state == ForwardFlow.State.SENT || state == ForwardFlow.State.SENDING && count == 1;
         String detail = !line.isEmpty() && !plainly ? line : chat.encrypted ? "" : "Not end-to-end encrypted";
         under.setText(detail);
         under.setVisibility(detail.isEmpty() ? View.GONE : View.VISIBLE);
@@ -367,7 +369,9 @@ final class ForwardSheet {
         else if (unknown > 0) say("Not confirmed in every chat. Check your phone.");
     }
 
-    private void sayMissed(int chats) { say(chats == 1 ? "Not sent to one chat" : "Not sent to " + chats + " chats"); }
+    private void sayMissed(int chats) {
+        say((count == 1 ? "Not sent to " : "Not everything was sent to ") + (chats == 1 ? "one chat" : chats + " chats"));
+    }
 
     private void say(String line) { Toast.makeText(activity.getApplicationContext(), line, Toast.LENGTH_LONG).show(); }
 
