@@ -4,20 +4,25 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.RemoteInput;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
 import android.service.notification.StatusBarNotification;
+import java.util.Collections;
 import java.util.HashSet;
-import java.util.Set;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.messengpui.nativeapp.NotificationPlanner.Notice;
 
 /**
- * Builds and posts the notifications: the quiet ongoing one for the sync service and one per
- * conversation for messages. Message text goes straight into the notification and is kept only as
- * the last few lines of each open conversation, in memory.
+ * Builds and posts the notifications: the quiet ongoing one for the sync service and, for messages,
+ * one per conversation under a silent group summary. Message text goes straight into the notification
+ * and is kept only as the last few lines of each open conversation, in memory.
  */
 final class MessageNotifier {
     static final String CHANNEL_SYNC = "sync", CHANNEL_MESSAGES = "messages";
@@ -25,9 +30,15 @@ final class MessageNotifier {
     /** A new id: a channel's sound and importance cannot change once created. The old "calls" channel is removed. */
     static final String CHANNEL_RINGING = "ringing", CHANNEL_MISSED = "missed-calls";
     static final int CALL_ID = 3, MISSED_ID = 4;
-    private static final int THREAD_ID = 2;
+    private static final int THREAD_ID = 2, SUMMARY_ID = 5;
     private static final String TAG_PREFIX = "thread:", GROUP = "org.messengpui.nativeapp.MESSAGES";
     private static final ActiveNotices RECENT = new ActiveNotices();
+    /** Extras of a notification that carries a reply's progress, so it outlives the process. */
+    private static final String REPLY_ACCOUNT = "reply_account", REPLY_STATE = "reply_state",
+            REPLY_TEXT = "reply_text", REPLY_TITLE = "reply_title";
+    /** Set on a reply notice outside the group, which a cold start leaves alone. */
+    private static final String REPLY_ALONE = "reply_alone";
+    private static boolean summaryShown;
 
     private MessageNotifier() {}
 
@@ -209,17 +220,36 @@ final class MessageNotifier {
 
     /** Called once per new account or service start. Untracked private alerts
      * cannot be safely reconstructed after process death. Retire those without
-     * persisting senders, bodies or extra message IDs in preferences. */
+     * persisting senders, bodies or extra message IDs in preferences. A reply
+     * that the process died while sending is reported as not confirmed, in a
+     * notice that holds only the reply and the chat's title. */
     static void bind(Context context, String account) {
+        ReplyLedger ledger = NotificationReplies.ledger(context);
+        Map<String,String> unfinished = ledger.unfinished(NotificationReplies.running());
         synchronized (RECENT) {
             RECENT.switchOwner(account);
             NotificationManager manager = context.getSystemService(NotificationManager.class);
             if (manager == null) return;
             Set<String> current = posted(manager);
             if (current == null) return;
-            for (String thread : current) if (!RECENT.tracks(thread)) manager.cancel(TAG_PREFIX+thread, THREAD_ID);
+            Set<String> kept = new HashSet<>();
+            for (String thread : unfinished.values()) {
+                Bundle extras = extras(manager, thread);
+                if (RECENT.tracks(thread) || extras == null || !account.equals(extras.getString(REPLY_ACCOUNT))) continue;
+                alone(context, manager, account, thread, new ActiveNotices.Reply(ReplyOutbox.Result.UNKNOWN,
+                        extras.getString(REPLY_TEXT), extras.getString(REPLY_TITLE), System.currentTimeMillis()));
+                kept.add(thread);
+            }
+            for (String thread : current) {
+                if (RECENT.tracks(thread) || kept.contains(thread)) continue;
+                Bundle extras = extras(manager, thread);
+                if (extras == null || !extras.getBoolean(REPLY_ALONE)
+                        || !account.equals(extras.getString(REPLY_ACCOUNT))) manager.cancel(TAG_PREFIX+thread, THREAD_ID);
+            }
             RECENT.snapshot(current);
+            syncSummary(manager, current);
         }
+        for (String token : unfinished.keySet()) ledger.done(token);
     }
 
     static ActiveNotices.Snapshot snapshot(Context context) {
@@ -251,13 +281,97 @@ final class MessageNotifier {
                 String thread = change.thread;
                 if (!current.contains(thread)) { RECENT.remove(thread); continue; }
                 if (!RECENT.apply(change)) continue;
-                if (change.next.isEmpty() || thread.equals(MessengerSyncState.openThread) || alerts.muted(thread)
+                if (!RECENT.tracks(thread) || thread.equals(MessengerSyncState.openThread) || alerts.muted(thread)
                         || silenced.contains(thread)) {
                     RECENT.remove(thread);
                     manager.cancel(TAG_PREFIX+thread, THREAD_ID);
-                } else publish(context, manager, change.next, true, previews);
+                } else publish(context, manager, thread, true, previews);
             }
+            syncSummary(manager, Collections.<String>emptySet());
         }
+    }
+
+    /** Chats with a notification this process can rebuild. */
+    static Set<String> tracked() {
+        synchronized (RECENT) { return RECENT.threads(); }
+    }
+
+    /** Adds or takes away Reply, quietly, when a chat stops or starts being writable. */
+    static void regate(Context context, String account, ChatAlerts alerts, Set<String> replyable) {
+        synchronized (RECENT) {
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            if (manager == null || MessengerSyncState.signingOut || !RECENT.belongsTo(account)) return;
+            Set<String> current = posted(manager);
+            if (current == null) return;
+            for (String thread : RECENT.threads())
+                if (current.contains(thread) && RECENT.offer(thread, replyable.contains(thread)))
+                    publish(context, manager, thread, true, alerts.previews());
+        }
+    }
+
+    static void replyUsed(String thread, String token) {
+        synchronized (RECENT) { RECENT.used(thread, token); }
+    }
+
+    /** A Reply action arrived twice: post the chat again, which also ends the sending spinner. */
+    static void restate(Context context, String account, String thread) {
+        synchronized (RECENT) {
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            if (manager != null && RECENT.belongsTo(account) && RECENT.tracks(thread))
+                publish(context, manager, thread, true, new ChatAlerts(context, account).previews());
+        }
+    }
+
+    /** Puts a reply's progress on its chat. A confirmed reply becomes one of the chat's lines. One that
+     * failed or is unknown is shown even if the chat's notification was cleared meanwhile. After a
+     * process restart there is no chat to rebuild, so the reply replaces what is still posted. */
+    static void reply(Context context, String account, String thread, String token, ReplyOutbox.Result result,
+            String text) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        ChatAlerts alerts = new ChatAlerts(context, account);
+        boolean previews = alerts.previews();
+        String shownText = previews ? text : null;
+        long now = System.currentTimeMillis();
+        // Asked again: the reply may have failed because the chat can no longer be written to.
+        boolean replyable = NotificationReplies.offered(context, account, alerts, thread);
+        synchronized (RECENT) {
+            if (MessengerSyncState.signingOut || RECENT.bound() && !RECENT.belongsTo(account)) return;
+            Set<String> current = posted(manager);
+            boolean visible = current != null && current.contains(thread);
+            if (!RECENT.bound()) {
+                if (!visible) return;
+                Bundle extras = extras(manager, thread);
+                CharSequence title = extras == null ? null : extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE);
+                alone(context, manager, account, thread, new ActiveNotices.Reply(result, shownText,
+                        !previews || title == null ? null : title.toString(), now));
+                syncSummary(manager, Collections.singleton(thread));
+                return;
+            }
+            boolean tracked = RECENT.tracks(thread);
+            if (result == ReplyOutbox.Result.SENT) {
+                if (!tracked) return;
+                RECENT.sent(thread, "reply:" + token, shownText, now);
+            } else {
+                // Swiped away or opened while the send was starting: nothing to report yet.
+                if (!tracked && result == ReplyOutbox.Result.SENDING && !visible) return;
+                String oldest = RECENT.oldestToEvict(thread);
+                if (oldest != null) manager.cancel(TAG_PREFIX+oldest, THREAD_ID);
+                RECENT.reply(thread, result, shownText, now);
+            }
+            RECENT.offer(thread, replyable);
+            publish(context, manager, thread, true, previews);
+        }
+    }
+
+    private static void alone(Context context, NotificationManager manager, String account, String thread,
+            ActiveNotices.Reply reply) {
+        boolean previews = new ChatAlerts(context, account).previews();
+        NoticeContent content = NoticeContent.of(Collections.<Notice>emptyList(), reply, account, previews);
+        Notification.Builder builder = builder(context, thread, content, true);
+        Bundle extras = replyExtras(account, previews ? reply : new ActiveNotices.Reply(reply.result, null, null, reply.atMs));
+        extras.putBoolean(REPLY_ALONE, true);
+        manager.notify(TAG_PREFIX+thread, THREAD_ID, builder.addExtras(extras).build());
     }
 
     /** A system swipe can arrive after a quiet update already went out. */
@@ -266,12 +380,17 @@ final class MessageNotifier {
             String thread = RECENT.dismiss(token);
             if (thread == null) return;
             NotificationManager manager = context.getSystemService(NotificationManager.class);
-            if (manager != null) manager.cancel(TAG_PREFIX + thread, THREAD_ID);
+            if (manager == null) return;
+            manager.cancel(TAG_PREFIX + thread, THREAD_ID);
+            syncSummary(manager, Collections.singleton(thread));
         }
     }
 
-    /** A dismissed notification starts its conversation over. */
-    static void post(Context context, String account, ChatAlerts alerts, List<Notice> conversation) {
+    /** A dismissed notification starts its conversation over.
+     *
+     * @param replyable whether the chat can be written to now, see {@link NotificationReplies#offered} */
+    static void post(Context context, String account, ChatAlerts alerts, List<Notice> conversation,
+            boolean replyable) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null || conversation.isEmpty()) return;
         String thread = conversation.get(0).threadId;
@@ -281,33 +400,84 @@ final class MessageNotifier {
                     || alerts.muted(thread)) return;
             String oldest = RECENT.oldestToEvict(thread);
             if (oldest != null) manager.cancel(TAG_PREFIX+oldest, THREAD_ID);
-            Set<String> current = RECENT.tracks(thread) ? posted(manager) : null;
+            boolean tracked = RECENT.tracks(thread);
+            Set<String> current = tracked ? posted(manager) : null;
+            // A reply notice kept across a restart carries over, so a new message does not hide it.
+            Bundle kept = tracked ? null : extras(manager, thread);
             boolean previews = alerts.previews();
             List<Notice> lines = RECENT.append(thread,previews ? conversation : ActiveNotices.privateLines(conversation),
                     current!=null && current.contains(thread));
-            if (!lines.isEmpty()) publish(context,manager,lines,false,previews);
+            if (lines.isEmpty()) return;
+            if (kept != null && kept.getBoolean(REPLY_ALONE) && account.equals(kept.getString(REPLY_ACCOUNT)))
+                RECENT.reply(thread, ReplyOutbox.Result.values()[kept.getInt(REPLY_STATE)],
+                        previews ? kept.getString(REPLY_TEXT) : null, conversation.get(0).timestampMs);
+            RECENT.offer(thread, replyable);
+            publish(context,manager,thread,false,previews);
         }
     }
 
-    @SuppressWarnings("deprecation")
-    private static void publish(Context context, NotificationManager manager, List<Notice> lines, boolean quiet, boolean previews) {
-        Notice notice = lines.get(lines.size()-1);
-        String token = RECENT.token(notice.threadId);
-        if (token == null) return;
-        manager.notify(TAG_PREFIX + notice.threadId, THREAD_ID, message(context, lines, quiet, previews, token));
+    /** Holds the lock. Posts the chat as it stands. */
+    private static void publish(Context context, NotificationManager manager, String thread, boolean quiet,
+            boolean previews) {
+        List<Notice> lines = RECENT.lines(thread);
+        ActiveNotices.Reply reply = RECENT.reply(thread);
+        String token = RECENT.token(thread);
+        if (token == null || lines.isEmpty() && reply == null) return;
+        NoticeContent content = NoticeContent.of(lines, reply, RECENT.owner(), previews);
+        String replyToken = previews ? RECENT.replyToken(thread) : null;
+        manager.notify(TAG_PREFIX + thread, THREAD_ID, message(context, RECENT.owner(), thread, content, reply,
+                quiet, token, replyToken, RECENT.newestReceived(thread)));
+        // A quiet update of one chat leaves the summary alone, unless the group has none yet.
+        if (!quiet || !summaryShown) {
+            manager.notify(SUMMARY_ID, summary(context));
+            summaryShown = true;
+        }
     }
 
-    @SuppressWarnings("deprecation")
-    static Notification message(Context context, List<Notice> lines, boolean quiet, boolean previews, String token) {
-        Notice notice = lines.get(lines.size()-1);
-        Intent dismiss = new Intent(context, MessageDismissReceiver.class)
-                .setData(Uri.fromParts("messengpui", "dismiss-message/" + token, null))
-                .putExtra(MessageDismissReceiver.TOKEN, token);
-        PendingIntent dismissPending = PendingIntent.getBroadcast(context, 7, dismiss,
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
+    /** Holds the lock. Takes the summary down with the last chat; taking it down earlier would
+     * take the remaining chats with it. */
+    private static void syncSummary(NotificationManager manager, Set<String> gone) {
+        if (RECENT.bound()) {
+            if (!RECENT.empty()) return;
+        } else {
+            try {
+                for (StatusBarNotification n : manager.getActiveNotifications()) {
+                    String tag = n.getTag();
+                    if (n.getId() == THREAD_ID && tag != null && tag.startsWith(TAG_PREFIX)
+                            && !gone.contains(tag.substring(TAG_PREFIX.length()))
+                            && !n.getNotification().extras.getBoolean(REPLY_ALONE)) return;
+                }
+            } catch (RuntimeException unavailable) { return; }
+        }
+        manager.cancel(SUMMARY_ID);
+        summaryShown = false;
+    }
+
+    /** The group's silent parent. It never carries a name or text. */
+    static Notification summary(Context context) {
         Intent open = new Intent(context, WebSessionStatusActivity.class)
-                .setData(Uri.fromParts("messengpui", "thread/" + notice.threadId, null))
-                .putExtra(WebSessionStatusActivity.EXTRA_THREAD, notice.threadId)
+                .putExtra(WebSessionStatusActivity.EXTRA_CHATS, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return new Notification.Builder(context, CHANNEL_MESSAGES)
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setContentTitle("Messenger").setContentText("New messages")
+                .setCategory(Notification.CATEGORY_MESSAGE)
+                .setGroup(GROUP).setGroupSummary(true)
+                .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setContentIntent(PendingIntent.getActivity(context, 9, open,
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
+                .build();
+    }
+
+    /** What every message notification shares: how it looks, what the lock screen hides and where a tap goes. */
+    @SuppressWarnings("deprecation")
+    private static Notification.Builder builder(Context context, String thread, NoticeContent content, boolean quiet) {
+        Intent open = new Intent(context, WebSessionStatusActivity.class)
+                .setData(Uri.fromParts("messengpui", "thread/" + thread, null))
+                .putExtra(WebSessionStatusActivity.EXTRA_THREAD, thread)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent tap = PendingIntent.getActivity(context, 2, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         // The lock screen shows no names or text; the full notification needs an unlocked phone.
@@ -317,25 +487,98 @@ final class MessageNotifier {
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setOnlyAlertOnce(quiet)
                 .setCategory(Notification.CATEGORY_MESSAGE)
-                .setGroup(GROUP)
-                .setWhen(notice.timestampMs)
+                .setWhen(content.atMs)
                 .setShowWhen(true)
                 .setAutoCancel(true)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setPublicVersion(hidden)
-                .setDeleteIntent(dismissPending)
-                .setContentIntent(tap);
-        if (previews) {
-            String title = firstNonBlank(notice.title, notice.senderName, "Messenger");
-            String latest = NotificationPlanner.preview(notice.body);
-            String sender = firstNonBlank(notice.senderName,notice.title,"Someone");
-            Notification.MessagingStyle style = new Notification.MessagingStyle("You").setConversationTitle(title);
-            for (Notice line : lines) style.addMessage(NotificationPlanner.preview(line.body), line.timestampMs,
-                    firstNonBlank(line.senderName,line.title,"Someone"));
-            builder.setContentTitle(title)
-                    .setContentText(sender.equals(title) ? latest : sender + ": " + latest).setStyle(style);
-        } else builder.setContentTitle("Messenger").setContentText("New message");
+                .setContentIntent(tap)
+                .setContentTitle(content.title)
+                .setContentText(content.text);
+        if (!content.hidden) {
+            Notification.MessagingStyle style = new Notification.MessagingStyle("You").setConversationTitle(content.title);
+            for (NoticeContent.Line line : content.lines) style.addMessage(line.text, line.atMs, line.sender);
+            builder.setStyle(style);
+        }
+        return builder;
+    }
+
+    /**
+     * One chat's notification, grouped under the summary.
+     *
+     * @param reply the reply in flight or not arrived, kept in the extras as well, or null
+     * @param replyToken the Reply action's one-use identity; null leaves the action out
+     * @param readMessage the newest received message shown, where Mark as read stops; may be null
+     */
+    static Notification message(Context context, String account, String thread, NoticeContent content,
+            ActiveNotices.Reply reply, boolean quiet, String token, String replyToken, String readMessage) {
+        Intent dismiss = new Intent(context, MessageDismissReceiver.class)
+                .setData(Uri.fromParts("messengpui", "dismiss-message/" + token, null))
+                .putExtra(MessageDismissReceiver.TOKEN, token);
+        PendingIntent dismissPending = PendingIntent.getBroadcast(context, 7, dismiss,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
+        Notification.Builder builder = builder(context, thread, content, quiet)
+                .setGroup(GROUP)
+                .setDeleteIntent(dismissPending);
+        if (reply != null) builder.addExtras(replyExtras(account, reply));
+        if (replyToken != null && !content.hidden) builder.addAction(replyAction(context, account, thread, replyToken));
+        builder.addAction(readAction(context, account, thread, readMessage));
         return builder.build();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Notification.Action replyAction(Context context, String account, String thread, String token) {
+        Intent reply = actionIntent(context, MessageActionReceiver.REPLY, "reply/" + token, account, thread)
+                .putExtra(MessageActionReceiver.TOKEN, token);
+        // The system writes the typed text into the intent, so from Android 12 it has to be mutable.
+        // It is explicit, its receiver is private and it can be sent once.
+        int flags = PendingIntent.FLAG_ONE_SHOT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+        Notification.Action.Builder action = new Notification.Action.Builder(
+                Icon.createWithResource(context, android.R.drawable.ic_menu_send), "Reply",
+                PendingIntent.getBroadcast(context, 8, reply, flags))
+                .addRemoteInput(new RemoteInput.Builder(MessageActionReceiver.TEXT).setLabel("Reply").build())
+                .setAllowGeneratedReplies(false);
+        if (Build.VERSION.SDK_INT >= 28) action.setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY);
+        if (Build.VERSION.SDK_INT >= 31) action.setAuthenticationRequired(true);
+        return action.build();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Notification.Action readAction(Context context, String account, String thread, String message) {
+        Intent read = actionIntent(context, MessageActionReceiver.MARK_READ, "read/" + thread + "/" + message,
+                account, thread).putExtra(MessageActionReceiver.MESSAGE, message);
+        Notification.Action.Builder action = new Notification.Action.Builder(
+                Icon.createWithResource(context, android.R.drawable.ic_menu_view), "Mark as read",
+                PendingIntent.getBroadcast(context, 10, read,
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+        if (Build.VERSION.SDK_INT >= 28) action.setSemanticAction(Notification.Action.SEMANTIC_ACTION_MARK_AS_READ);
+        return action.build();
+    }
+
+    private static Intent actionIntent(Context context, String action, String path, String account, String thread) {
+        return new Intent(context, MessageActionReceiver.class).setAction(action)
+                .setData(Uri.fromParts("messengpui", path, null))
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                .putExtra(MessageActionReceiver.ACCOUNT, account)
+                .putExtra(MessageActionReceiver.THREAD, thread);
+    }
+
+    private static Bundle replyExtras(String account, ActiveNotices.Reply reply) {
+        Bundle extras = new Bundle();
+        extras.putString(REPLY_ACCOUNT, account);
+        extras.putInt(REPLY_STATE, reply.result.ordinal());
+        extras.putString(REPLY_TEXT, reply.text);
+        extras.putString(REPLY_TITLE, reply.title);
+        return extras;
+    }
+
+    /** The extras of a chat's posted notification, or null. */
+    private static Bundle extras(NotificationManager manager, String thread) {
+        try {
+            for (StatusBarNotification n : manager.getActiveNotifications())
+                if (n.getId() == THREAD_ID && (TAG_PREFIX+thread).equals(n.getTag())) return n.getNotification().extras;
+        } catch (RuntimeException unavailable) { /* Treated as not posted. */ }
+        return null;
     }
 
     private static Set<String> posted(NotificationManager manager) {
@@ -360,6 +603,8 @@ final class MessageNotifier {
             Set<String> posted = posted(manager);
             if (posted != null) active.addAll(posted);
             for (String thread : active) cancelMessages(context, thread);
+            manager.cancel(SUMMARY_ID);
+            summaryShown = false;
         }
     }
 
@@ -367,7 +612,9 @@ final class MessageNotifier {
         synchronized (RECENT) {
             RECENT.remove(thread);
             NotificationManager manager = context.getSystemService(NotificationManager.class);
-            if (manager != null) manager.cancel(TAG_PREFIX+thread, THREAD_ID);
+            if (manager == null) return;
+            manager.cancel(TAG_PREFIX+thread, THREAD_ID);
+            syncSummary(manager, Collections.singleton(thread));
         }
     }
 
@@ -383,9 +630,14 @@ final class MessageNotifier {
     static void cancelAllMessages(Context context) {
         cancelCall(context);
         cancelMissed(context);
+        NotificationReplies.signedOut(context);
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        synchronized (RECENT) { RECENT.clear(); }
+        synchronized (RECENT) {
+            RECENT.clear();
+            summaryShown = false;
+        }
         if (manager == null) return;
+        manager.cancel(SUMMARY_ID);
         try {
             for (StatusBarNotification posted : manager.getActiveNotifications())
                 if (posted.getId() == THREAD_ID && posted.getTag() != null && posted.getTag().startsWith(TAG_PREFIX))
@@ -393,8 +645,4 @@ final class MessageNotifier {
         } catch (RuntimeException ignored) { }
     }
 
-    private static String firstNonBlank(String... options) {
-        for (String option : options) if (option != null && !option.trim().isEmpty()) return option.trim();
-        return "";
-    }
 }

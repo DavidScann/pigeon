@@ -46,7 +46,7 @@ public final class MessengerSyncService extends Service {
     private volatile long handle;
 
     // Worker-thread state.
-    private String account, inboxPath, lastText = "", lastSignature = "";
+    private String account, inboxPath, lastText = "", lastSignature = "", lastReplyGate = "";
     /** Whether notifications were allowed at the last refresh: a post made before the person
      *  allowed them was dropped, so the first refresh after they do posts again. */
     private boolean notificationsAllowed;
@@ -140,6 +140,7 @@ public final class MessengerSyncService extends Service {
             }
         }
         if (worker != null) worker.removeCallbacksAndMessages(null);
+        NotificationReplies.abandon(this, MessengerSyncState.get().account);
         long session = handle;
         handle = 0;
         if (session != 0) NativeWebSession.stopNative(session);
@@ -232,7 +233,14 @@ public final class MessengerSyncService extends Service {
                 MessengerSyncState.Phase.RUNNING, handle, account, status, keyUnavailable);
         MessengerSyncState.set(snapshot);
         refreshNotification(status);
+        NotificationReplies.tick();
         long now = SystemClock.elapsedRealtime();
+        // A change in whether replies can be sent is shown on the notifications without waiting.
+        String replyGate = NotificationReplies.gate(this, account);
+        if (!replyGate.equals(lastReplyGate)) {
+            lastReplyGate = replyGate;
+            lastQuery = now - SAFETY_POLL_MS;
+        }
         String signature = snapshot.inboxSignature;
         // New messages move the saved counts; the periodic read also covers anything the counts miss.
         if (!signature.equals(lastSignature) || now - lastQuery >= SAFETY_POLL_MS) {
@@ -345,6 +353,7 @@ public final class MessengerSyncService extends Service {
         retryAt = 0;
         backoff = Math.min(backoff * 2, RETRY_MAX_MS);
         if (old != 0) NativeWebSession.stopNative(old);
+        MessageNotifier.regate(this, account, alerts, java.util.Collections.<String>emptySet());
         MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.STARTING, 0, account, null, keyUnavailable));
         lastSignature = "";
         worker.postDelayed(() -> { if (!MessengerSyncState.signingOut && startSession()) tick(); }, STOP_GRACE_MS);
@@ -368,12 +377,18 @@ public final class MessengerSyncService extends Service {
         } catch (Exception malformed) { return false; }
         if (stopped || MessengerSyncState.signingOut || previews != alerts.previews()) return false;
         if (snapshot != null) MessageNotifier.refresh(this, account, alerts, snapshot, kept);
+        if (stopped || MessengerSyncState.signingOut) return false;
+        java.util.Set<String> tracked = MessageNotifier.tracked();
+        if (!tracked.isEmpty()) MessageNotifier.regate(this, account, alerts,
+                NotificationReplies.offered(this, account, alerts, tracked));
         NotificationPlanner.Plan plan = planner.plan(found);
         if (!plan.notices.isEmpty() && MessageNotifier.allowed(this)) {
             for (List<NotificationPlanner.Notice> conversation : plan.conversations()) {
                 if (stopped || MessengerSyncState.signingOut) return false;
-                if (!conversation.get(0).threadId.equals(MessengerSyncState.openThread))
-                    MessageNotifier.post(this, account, alerts, conversation);
+                String thread = conversation.get(0).threadId;
+                if (!thread.equals(MessengerSyncState.openThread))
+                    MessageNotifier.post(this, account, alerts, conversation,
+                            NotificationReplies.offered(this, account, alerts, thread));
             }
         }
         if (plan.persist != null && !stopped && !MessengerSyncState.signingOut) saveCursor(account, plan.persist);

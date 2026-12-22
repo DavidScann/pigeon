@@ -135,8 +135,10 @@ public final class ChatFixtureActivity extends Activity {
                 || hidden.contains("kind")) throw new IllegalStateException();
         java.util.List<NotificationPlanner.Notice> sample = java.util.Collections.singletonList(
                 new NotificationPlanner.Notice("m1","state-thread","8","fixture",10,"Team","Ada"));
-        Notification message = MessageNotifier.message(this,sample,true,true,"alert-1");
-        Notification generic = MessageNotifier.message(this,sample,false,false,"alert-2");
+        Notification message = MessageNotifier.message(this,"7","state-thread",
+                NoticeContent.of(sample,null,"7",true),null,true,"alert-1","reply-1","m1");
+        Notification generic = MessageNotifier.message(this,"7","state-thread",
+                NoticeContent.of(sample,null,"7",false),null,false,"alert-2",null,"m1");
         if (message.deleteIntent == null || message.contentIntent == null || message.publicVersion == null
                 || message.deleteIntent.equals(generic.deleteIntent)
                 || message.visibility != Notification.VISIBILITY_PRIVATE
@@ -146,6 +148,17 @@ public final class ChatFixtureActivity extends Activity {
                 || generic.extras.containsKey(Notification.EXTRA_MESSAGES)
                 || !"New message".contentEquals(message.publicVersion.extras.getCharSequence(Notification.EXTRA_TEXT))
                 || !"New message".contentEquals(generic.extras.getCharSequence(Notification.EXTRA_TEXT)))
+            throw new IllegalStateException();
+        // Reply takes typed text and, from Android 12, an unlocked device. A hidden preview has none.
+        if (message.actions.length != 2 || generic.actions.length != 1 || generic.actions[0].getRemoteInputs() != null
+                || message.actions[0].getRemoteInputs() == null || message.actions[0].getRemoteInputs().length != 1
+                || android.os.Build.VERSION.SDK_INT >= 31 && !message.actions[0].isAuthenticationRequired()
+                || message.publicVersion.actions != null && message.publicVersion.actions.length != 0)
+            throw new IllegalStateException();
+        Notification summary = MessageNotifier.summary(this);
+        if ((summary.flags & Notification.FLAG_GROUP_SUMMARY) == 0 || !summary.getGroup().equals(message.getGroup())
+                || summary.getGroupAlertBehavior() != Notification.GROUP_ALERT_CHILDREN
+                || !"New messages".contentEquals(summary.extras.getCharSequence(Notification.EXTRA_TEXT)))
             throw new IllegalStateException();
         CallPlanner.Ring sampleCall = new CallPlanner.Ring("sample-call", 0, true, "state-thread");
         Notification ring = MessageNotifier.incomingCall(this,sampleCall,"Team","8",55000,true);
