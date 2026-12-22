@@ -148,7 +148,7 @@ public final class WebSessionStatusActivity extends Activity {
         root.setFitsSystemWindows(true);
         root.setPadding(pad, pad, pad, pad);
         TextView title = new TextView(this);
-        title.setText("Facebook connection");
+        title.setText("Connection");
         title.setTextColor(palette.ink);
         title.setTextSize(22);
         status = new TextView(this);
