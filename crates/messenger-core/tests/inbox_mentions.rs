@@ -3,7 +3,7 @@
 
 use messenger_core::sqlite::inbox::{
     AfterMessage, ContactName, ConversationPage, InboxBatch, InboxMessage, InboxReader, InboxStore,
-    MentionSpan, MessageMentions, PageRequest, ParticipantChange, PlainEdit, PlainRemoval, ThreadMeta,
+    MentionSpan, MessageMentions, PageRequest, ParticipantChange, PlainEdit, PlainRemoval, ReplyLink, ThreadMeta,
 };
 use rusqlite::Connection;
 use std::{
@@ -174,6 +174,39 @@ fn stored_identifiers_in_an_encrypted_message_show_as_names() {
     assert_eq!(notice(&db), "👋 @Sam Sample and @Sam Sample!");
     // The saved text is untouched.
     assert_eq!(store.message("mid.1").unwrap().unwrap().body, "👋 @8@msgr and @8!");
+}
+
+#[test]
+fn list_previews_and_quotes_show_names_too() {
+    let db = Database::new();
+    let mut store = seeded(&db, 16, "hi @8@msgr!");
+    save(&mut store, vec![span(3, 7, SAM)]);
+    let mut reader = InboxReader::default();
+    let head = |reader: &mut InboxReader| {
+        reader.thread_summaries_page(&db.path(), ME, None, 5).unwrap().rows.remove(0).latest.unwrap().excerpt
+    };
+    assert_eq!(head(&mut reader), "hi @Sam Sample!");
+    assert_eq!(reader.reply_excerpt(&db.path(), ME, CHAT, "mid.1").unwrap().as_deref(), Some("hi @Sam Sample!"));
+    store
+        .apply_batch(&InboxBatch {
+            account: ME.into(),
+            expected_checkpoint: Some("one".into()),
+            next_checkpoint: "two".into(),
+            messages: vec![InboxMessage {
+                id: "mid.2".into(),
+                thread_id: CHAT.into(),
+                sender_id: ME.into(),
+                body: "mail a@8.example".into(),
+                timestamp_ms: 11,
+            }],
+        })
+        .unwrap();
+    store
+        .link_replies(ME, &[ReplyLink { message_id: "mid.2".into(), thread_id: CHAT.into(), target_id: "mid.1".into() }])
+        .unwrap();
+    let page = page(&db);
+    assert_eq!(page.details["mid.2"].reply.as_ref().unwrap().excerpt, "hi @Sam Sample!");
+    assert_eq!(head(&mut reader), "mail a@8.example", "text without a mention is left alone");
 }
 
 #[test]

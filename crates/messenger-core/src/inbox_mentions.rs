@@ -193,6 +193,22 @@ pub(super) fn present(
     Ok(Some(shown))
 }
 
+/// The text of one message for a preview or a quote, with stored identifiers shown as names.
+/// Most text has no `@` and is returned without a query.
+pub(super) fn named(
+    connection: &Connection,
+    account: &str,
+    thread_id: &str,
+    message_id: &str,
+    body: String,
+) -> Result<String, StorageError> {
+    if !body.contains('@') {
+        return Ok(body);
+    }
+    let shown = present(connection, account, thread_id, message_id, &body)?;
+    Ok(shown.and_then(|shown| shown.body).unwrap_or(body))
+}
+
 impl InboxStore {
     /// Save the mentions of messages already stored in their chat. A message's spans are
     /// replaced as a whole. Returns how many messages changed.

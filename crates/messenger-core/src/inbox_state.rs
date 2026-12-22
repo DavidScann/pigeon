@@ -628,7 +628,7 @@ fn details_for(connection: &Connection, account: &str, ids: &[String]) -> Result
     if exact(connection, "inbox_replies", REPLIES_TABLE)? {
         let placeholders = std::iter::repeat_n("?", ids.len()).collect::<Vec<_>>().join(",");
         let mut query = connection.prepare(&format!(
-            "SELECT l.message_id, t.id, t.sender_id, substr(t.body,1,161), coalesce(s.kind,0) FROM inbox_replies l
+            "SELECT l.message_id, t.id, t.sender_id, substr(t.body,1,161), coalesce(s.kind,0), t.thread_id FROM inbox_replies l
               JOIN inbox_messages m ON m.id=l.message_id
               JOIN inbox_messages t ON t.id=l.target_id AND t.thread_id=m.thread_id
               LEFT JOIN inbox_message_state s ON s.message_id=t.id
@@ -643,7 +643,9 @@ fn details_for(connection: &Connection, account: &str, ids: &[String]) -> Result
             valid_id(&message_id)?;
             valid_id(&sender_id)?;
             let kind = MessageKind::from_code(row.get(4)?).unwrap_or_default();
-            let excerpt = kind.reply_text(&row.get::<_,String>(3)?);
+            let thread_id: String = row.get(5)?;
+            let body = super::mentions::named(connection, account, &thread_id, &message_id, row.get(3)?)?;
+            let excerpt = kind.reply_text(&body);
             detail.reply = Some(super::ReplyTarget {message_id,sender_id,excerpt});
         }
     }

@@ -333,7 +333,7 @@ impl InboxReader {
             ("NULL", "")
         };
         let mut head = tx.prepare(&format!(
-            "SELECT m.sender_id,substr(m.body,1,161),{fields},{name} FROM inbox_messages m {join} {contacts}
+            "SELECT m.sender_id,substr(m.body,1,161),{fields},{name},m.id FROM inbox_messages m {join} {contacts}
              WHERE m.thread_id=?1 ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT 1"
         ))?;
         let mut members = if directory && filter.is_some() {
@@ -352,14 +352,10 @@ impl InboxReader {
         let mut rows = Vec::with_capacity(limit.min(100));
         let next_cursor = InboxStore::visit_thread_metas(tx, account, list, cursor, limit, true, filter, |thread| {
             let latest = if thread.has_messages {
-                head.query_row([&thread.thread_id], |row| {
+                let latest = head.query_row([&thread.thread_id], |row| {
                     let unsent = row.get(4)?;
-                    let mut excerpt: String = if unsent { String::new() } else { row.get(1)? };
-                    if let Some((end, _)) = excerpt.char_indices().nth(160) {
-                        excerpt.truncate(end);
-                        excerpt.push('…');
-                    }
-                    Ok(ThreadPreview {
+                    let excerpt = if unsent { String::new() } else { row.get(1)? };
+                    Ok((row.get::<_, String>(6)?, ThreadPreview {
                         sender_id: row.get(0)?,
                         sender_name: row.get::<_, Option<String>>(5)?
                             .filter(|s| !s.is_empty() && s.len() <= super::MAX_NAME_BYTES),
@@ -367,8 +363,16 @@ impl InboxReader {
                         kind: MessageKind::from_code(row.get(2)?).unwrap_or_default(),
                         edited: row.get(3)?,
                         unsent,
-                    })
-                }).optional()?
+                    }))
+                }).optional()?;
+                match latest {
+                    Some((id, mut latest)) => {
+                        latest.excerpt = super::compose::excerpt(&super::mentions::named(
+                            tx, account, &thread.thread_id, &id, latest.excerpt)?);
+                        Some(latest)
+                    }
+                    None => None,
+                }
             } else {
                 None
             };
@@ -444,7 +448,9 @@ impl InboxReader {
                  WHERE m.id=?1 AND m.thread_id=?2 AND coalesce(s.unsent,0)=0",
                 [id, thread], |row| Ok((row.get(0)?, row.get(1)?)),
             ).optional()?;
-            Ok(text.map(|(body,kind)|MessageKind::from_code(kind).unwrap_or_default().reply_text(&body))
+            let Some((body, kind)) = text else { return Ok(None) };
+            let body = super::mentions::named(tx, account, thread, id, body)?;
+            Ok(Some(MessageKind::from_code(kind).unwrap_or_default().reply_text(&body))
                 .filter(|excerpt|!excerpt.is_empty()))
         })
     }
