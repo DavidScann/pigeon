@@ -46,7 +46,7 @@ final class PinnedList {
             words.setOrientation(LinearLayout.VERTICAL);
             words.setGravity(Gravity.CENTER_VERTICAL);
             words.setMinimumHeight(ScreenParts.dp(context, 56));
-            words.setFocusable(true);
+            words.setFocusable(saved);
             String spoken;
             if (saved) {
                 String who = pin.senderId.equals(owner) ? "You" : pin.sender();
@@ -65,8 +65,8 @@ final class PinnedList {
                 ScreenParts.touchable(words);
                 spoken = "Unpin message from " + who + ": " + said;
             } else {
-                words.addView(line(context, UNAVAILABLE, 15, palette.muted));
-                words.setContentDescription(UNAVAILABLE);
+                // Read as the plain text it is: a description on its holder would say it twice.
+                words.addView(ScreenParts.text(context, UNAVAILABLE, 15, palette.muted));
                 spoken = "Unpin unavailable message";
             }
             row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
