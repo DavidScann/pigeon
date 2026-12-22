@@ -110,7 +110,7 @@ final class WebChatTools implements NativeInboxView.Features {
         });
         media = new ChatMedia(activity, account, source);
         drafts = new NativeChatDrafts(activity, account);
-        manager = new ChatManager(activity, account, palette, media::avatar);
+        manager = new ChatManager(activity, account, palette, media::avatar, media::savedAvatar);
         polls = new PollActions(activity, account, palette);
     }
 
@@ -170,7 +170,7 @@ final class WebChatTools implements NativeInboxView.Features {
         if (disposed || activity.isFinishing() || activity.isDestroyed() || MessengerSyncState.signingOut
                 || composer != null && composer.isShowing()) return;
         java.util.function.Consumer<String> opened = thread -> { if (!disposed) open.accept(thread); };
-        composer = NewMessage.show(activity, account, opened, () -> manager.newGroup(opened));
+        composer = NewMessage.show(activity, account, opened, () -> manager.newGroup(opened), media::savedAvatar);
     }
 
     @Override public boolean hasFolders() { return true; }

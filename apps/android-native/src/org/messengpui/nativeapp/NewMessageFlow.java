@@ -21,6 +21,8 @@ final class NewMessageFlow {
     static final long DEBOUNCE_MS = 300, RESULT_POLL_MS = 200, SEARCH_TIMEOUT_MS = 10_000;
     static final long APPEAR_POLL_MS = 500, APPEAR_TIMEOUT_MS = 15_000;
     static final int MAX_CHOSEN = 50;
+    /** Most people offered before anything is typed. */
+    static final int SUGGESTED = 30;
     static final String PICK_OFFLINE = "Offline. People can only be picked while connected.";
     static final String TOO_MANY = "No more people can be picked.";
 
@@ -37,22 +39,50 @@ final class NewMessageFlow {
     static final String NOT_APPEARED =
             "The chat has not appeared yet. It may still show up in Chats. Nothing will be sent again.";
 
-    /** A saved chat ({@code userId} null) or a person from the server ({@code thread} null without a chat). */
+    /**
+     * A saved chat ({@code userId} null), a person from the server ({@code thread} null without a chat) or one
+     * suggested from this device. {@code picture} names a picture saved on this device; server people have none.
+     */
     static final class Person {
-        final String userId, name, context, thread;
+        final String userId, name, context, thread, picture;
 
         Person(String userId, String name, String context, String thread) {
+            this(userId, name, context, thread, null);
+        }
+
+        Person(String userId, String name, String context, String thread, String picture) {
             this.userId = userId;
             this.name = name;
             this.context = context;
             this.thread = thread;
+            this.picture = picture;
         }
+    }
+
+    /**
+     * The people read from this device, as three strings each: ID, name and one-to-one chat (empty when only
+     * known from a group). Their order is kept. Anything else is nobody.
+     */
+    static List<Person> suggestions(String[] read) {
+        List<Person> people = new ArrayList<>();
+        if (read == null || read.length % 3 != 0) return people;
+        for (int i = 0; i < read.length; i += 3) {
+            String id = read[i], thread = read[i + 2].isEmpty() ? null : read[i + 2];
+            people.add(new Person(id, read[i + 1], "", thread,
+                    thread == null ? NativeInboxAdapter.PERSON + id : thread));
+        }
+        return people;
     }
 
     interface Port {
         boolean online();
         boolean sendingAllowed();
         void savedChats(String query, Consumer<List<Person>> done);
+        /**
+         * People from the chats saved on this device, never from a request: one-to-one chats newest first, then,
+         * with {@code groupMembers}, people from recent groups.
+         */
+        void suggested(boolean groupMembers, Consumer<List<Person>> done);
         /** A search number, or 0 when the session refused. */
         long search(String query);
         /** Null while pending, else the state followed by four strings for each person. */
@@ -70,7 +100,8 @@ final class NewMessageFlow {
     }
 
     interface Screen {
-        void show(List<Person> saved, List<Person> more, String status, boolean busy);
+        /** {@code suggested} is shown only while nothing is typed; the other two lists are empty then. */
+        void show(List<Person> saved, List<Person> more, List<Person> suggested, String status, boolean busy);
         /** Ask before creating a chat; exactly one of the two runs. */
         void confirm(Person person, Runnable yes, Runnable no);
         void open(String thread);
@@ -87,6 +118,7 @@ final class NewMessageFlow {
     private final Map<String, Person> chosen = new LinkedHashMap<>();
     private Runnable poll, appear;
     private List<Person> saved = Collections.emptyList(), found = Collections.emptyList();
+    private List<Person> suggested = Collections.emptyList();
     private Server server = Server.NONE;
     private String term = "", notice;
     private boolean savedDone, busy, closed;
@@ -105,6 +137,12 @@ final class NewMessageFlow {
 
     void start() {
         render();
+        // Read once from this device. It says nothing to the server, so typing is still what starts a search.
+        port.suggested(picking(), people -> {
+            if (closed) return;
+            suggested = people;
+            render();
+        });
     }
 
     boolean picking() { return excluded != null; }
@@ -186,18 +224,27 @@ final class NewMessageFlow {
         return out;
     }
 
+    /** The suggestions, without anyone who cannot be picked or already is. Only while nothing is typed. */
+    private List<Person> offered() {
+        List<Person> out = new ArrayList<>();
+        if (!term.isEmpty()) return out;
+        for (Person person : suggested)
+            if (!picking() || !excluded.contains(person.userId) && !chosen.containsKey(person.userId)) out.add(person);
+        return out;
+    }
+
     private void render() {
         if (closed) return;
-        List<Person> more = more();
+        List<Person> more = more(), offered = offered();
         List<Person> first = picking() ? chosen() : saved;
         String status;
         if (notice != null) status = notice;
-        else if (term.isEmpty()) status = HINT;
+        else if (term.isEmpty()) status = offered.isEmpty() ? HINT : "";
         else if (server == Server.OFFLINE) status = picking() ? PICK_OFFLINE : OFFLINE;
         else if (server == Server.FAILED) status = FAILED;
         else if (server != Server.DONE || !savedDone) status = SEARCHING;
         else status = saved.isEmpty() && more.isEmpty() ? NONE : "";
-        screen.show(first, more, status, busy);
+        screen.show(first, more, offered, status, busy);
     }
 
     private void settle(String message) {
