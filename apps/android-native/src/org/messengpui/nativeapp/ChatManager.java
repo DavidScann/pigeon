@@ -147,6 +147,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         switch (option) {
             case MEMBERS: return "Members";
             case RENAME: return "Rename group";
+            case NICKNAMES: return "Nicknames";
             case MUTE: return chat.mutedAt(System.currentTimeMillis())
                     ? "Muted on your account (all devices) · change"
                     : "Mute on your account (all devices)";
@@ -168,6 +169,9 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                 break;
             case RENAME:
                 rename(thread, chat.name);
+                break;
+            case NICKNAMES:
+                nicknames(thread, chat);
                 break;
             case MUTE:
                 mute(thread, chat);
@@ -239,6 +243,46 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         });
     }
 
+    /** A one-to-one has two people to name. */
+    private void nicknames(String thread, ChatManageFlow.Chat chat) {
+        ChatManageFlow.Member other = chat.member(chat.peer), own = chat.member(account);
+        String[] people = { entry(other.name.isEmpty() ? "The other person" : other.name, other),
+                entry("You", own) };
+        ask(new AlertDialog.Builder(activity).setTitle("Nicknames")
+                .setItems(people, (d, index) -> {
+                    if (usable()) nickname(thread, index == 0 ? other : own);
+                })
+                .setNegativeButton("Cancel", null).create());
+    }
+
+    private static String entry(String who, ChatManageFlow.Member member) {
+        return member.nickname.isEmpty() ? who : who + " · " + member.nickname;
+    }
+
+    private String called(ChatManageFlow.Member member) {
+        return member.id.equals(account) ? "you" : member.name.isEmpty() ? "this person" : member.name;
+    }
+
+    private void nickname(String thread, ChatManageFlow.Member member) {
+        EditText name = new EditText(activity);
+        name.setSingleLine(true);
+        name.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        name.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(ChatManageFlow.MAX_NICKNAME) });
+        name.setContentDescription("Nickname, empty to clear");
+        name.setHint(member.name);
+        name.setSaveEnabled(false);
+        name.setText(member.nickname);
+        AlertDialog input = new AlertDialog.Builder(activity).setTitle("Nickname for " + called(member))
+                .setView(name)
+                .setPositiveButton("Next", (d, which) -> {
+                    String next = name.getText().toString().trim();
+                    if (usable() && !next.equals(member.nickname)) flow.start(
+                            ChatManageFlow.Command.nickname(thread, member.id, next, called(member)), null);
+                })
+                .setNegativeButton("Cancel", null).create();
+        ask(input);
+    }
+
     private void mute(String thread, ChatManageFlow.Chat chat) {
         List<String> labels = new ArrayList<>();
         List<Long> durations = new ArrayList<>();
@@ -290,6 +334,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     }
 
     private String shown(ChatManageFlow.Member member) {
+        if (!member.nickname.isEmpty()) return member.nickname;
         return member.id.equals(account) ? "You" : member.name.isEmpty() ? "Name not saved yet" : member.name;
     }
 
@@ -353,11 +398,17 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             });
             circle.setClipToOutline(true);
             row.addView(circle, new LinearLayout.LayoutParams(dp(40), dp(40)));
-            TextView name = text("", 16, palette.ink);
-            name.setSingleLine(true);
-            name.setEllipsize(TextUtils.TruncateAt.END);
-            name.setPadding(dp(12), 0, 0, 0);
-            row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+            LinearLayout names = new LinearLayout(activity);
+            names.setOrientation(LinearLayout.VERTICAL);
+            names.setPadding(dp(12), 0, 0, 0);
+            for (int size : new int[]{ 16, 13 }) {
+                TextView line = text("", size, size == 16 ? palette.ink : palette.muted);
+                line.setSingleLine(true);
+                line.setEllipsize(TextUtils.TruncateAt.END);
+                names.addView(line, new LinearLayout.LayoutParams(-1, -2));
+            }
+            row.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+            row.addView(action("Nickname", "Nickname", palette.link, () -> {}));
             row.addView(action("Remove", "Remove", palette.danger, () -> {}));
         }
         TextView circle = (TextView) row.getChildAt(0);
@@ -365,16 +416,25 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         oval.setShape(GradientDrawable.OVAL);
         oval.setColor(palette.surface);
         circle.setBackground(oval);
-        circle.setText(NewMessageFlow.initials(member.name));
+        circle.setText(NewMessageFlow.initials(member.shown()));
         avatar.accept(circle, member.id);
-        ((TextView) row.getChildAt(1)).setText(shown(member));
-        View remove = row.getChildAt(2);
+        LinearLayout names = (LinearLayout) row.getChildAt(1);
+        ((TextView) names.getChildAt(0)).setText(shown(member));
+        // The real name stays readable under a nickname.
+        TextView real = (TextView) names.getChildAt(1);
+        real.setText(member.id.equals(account) ? "You" : member.name);
+        real.setVisibility(member.nickname.isEmpty() ? View.GONE : View.VISIBLE);
+        View nickname = row.getChildAt(2);
+        nickname.setContentDescription("Nickname for " + shown(member));
+        String chat = memberThread;
+        nickname.setOnClickListener(v -> { if (usable()) nickname(chat, member); });
+        View remove = row.getChildAt(3);
         remove.setVisibility(member.id.equals(account) ? View.GONE : View.VISIBLE);
         remove.setContentDescription("Remove " + shown(member));
         String thread = memberThread;
         remove.setOnClickListener(v -> {
             if (usable()) flow.start(ChatManageFlow.Command.remove(thread, member.id,
-                    member.name.isEmpty() ? "this person" : member.name), null);
+                    member.shown().isEmpty() ? "this person" : member.shown()), null);
         });
         return row;
     }

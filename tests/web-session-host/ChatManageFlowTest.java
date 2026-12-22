@@ -87,13 +87,13 @@ public final class ChatManageFlowTest {
 
     private static String[] chat(String encrypted, String kind, String member, String listed) {
         return new String[]{ encrypted, kind, member, listed, "Synthetic", "0", "0", "", "0",
-                "7", "", "8", "Sam Sample" };
+                "7", "", "", "8", "Sam Sample", "" };
     }
 
     /** A one-to-one with person 8, in the given folder. */
     private static ChatManageFlow.Chat direct(String encrypted, String kind, String folder, String blocked) {
         return ChatManageFlow.Chat.parse(new String[]{ encrypted, kind, "1", "1", "Synthetic", "0", folder, "8",
-                blocked, "7", "", "8", "Sam Sample" });
+                blocked, "7", "", "", "8", "Sam Sample", "" });
     }
 
     private static List<ChatManageFlow.Option> options(String encrypted, String kind, String member, String listed) {
@@ -118,7 +118,7 @@ public final class ChatManageFlowTest {
                 ChatManageFlow.Option.DELETE)), "a group has no one to block");
         check(options("0", "2", "0", "1").equals(Arrays.asList(ChatManageFlow.Option.DELETE)), "a left group");
         check(options("0", "1", "1", "1").equals(
-                Arrays.asList(ChatManageFlow.Option.MUTE, ChatManageFlow.Option.DELETE)), "one-to-one");
+                Arrays.asList(ChatManageFlow.Option.MUTE, ChatManageFlow.Option.DELETE)), "one-to-one without a peer");
         check(options("0", "1", "0", "0").contains(ChatManageFlow.Option.MUTE), "no saved member list");
         ChatManageFlow.Chat parsed = ChatManageFlow.Chat.parse(chat("0", "2", "1", "1"));
         check(parsed.members.size() == 2 && "Sam Sample".equals(parsed.members.get(1).name), "members");
@@ -131,7 +131,8 @@ public final class ChatManageFlowTest {
     private static void heldChatsOfferOnlyAcceptDeleteAndBlock() {
         ChatManageFlow.Option accept = ChatManageFlow.Option.ACCEPT, delete = ChatManageFlow.Option.DELETE,
                 block = ChatManageFlow.Option.BLOCK, unblock = ChatManageFlow.Option.UNBLOCK,
-                mute = ChatManageFlow.Option.MUTE;
+                mute = ChatManageFlow.Option.MUTE,
+                nicknames = ChatManageFlow.Option.NICKNAMES;
         for (String folder : new String[]{ "1", "2" }) {
             check(ChatManageFlow.options(direct("0", "1", folder, "0"))
                     .equals(Arrays.asList(accept, delete, block)), "a request");
@@ -147,9 +148,9 @@ public final class ChatManageFlowTest {
                 "a hidden chat is not a request");
         for (String folder : new String[]{ "0", "3" }) {
             check(ChatManageFlow.options(direct("0", "1", folder, "0"))
-                    .equals(Arrays.asList(mute, block, delete)), "chats and archived");
+                    .equals(Arrays.asList(nicknames, mute, block, delete)), "chats and archived");
             check(ChatManageFlow.options(direct("0", "1", folder, "1"))
-                    .equals(Arrays.asList(mute, unblock, delete)), "blocked in chats");
+                    .equals(Arrays.asList(nicknames, mute, unblock, delete)), "blocked in chats");
             check(ChatManageFlow.options(direct("1", "15", folder, "0")).equals(Arrays.asList(block)),
                     "encrypted one-to-one");
         }
@@ -367,7 +368,42 @@ public final class ChatManageFlowTest {
             check(ChatManageFlow.removalState(new NativeSendFlow.Outcome(pair[0], null, 0)).equals(pair[1]), pair[0]);
     }
 
+    private static void nicknames() {
+        ChatManageFlow.Chat chat = ChatManageFlow.Chat.parse(new String[]{ "0", "1", "1", "1", "", "0", "0", "8",
+                "0", "7", "Me", "", "8", "Sam Sample", "Sammy" });
+        check("Sammy".equals(chat.who()) && "Sam Sample".equals(chat.member("8").name)
+                && "Sammy".equals(chat.member("8").shown()) && "Me".equals(chat.member("7").shown()),
+                "a nickname names the person and keeps the real name");
+        check(!options("1", "15", "1", "1").contains(ChatManageFlow.Option.NICKNAMES)
+                && !ChatManageFlow.options(direct("1", "15", "0", "0")).contains(ChatManageFlow.Option.NICKNAMES),
+                "no nicknames in an encrypted chat");
+        ChatManageFlow.Command set = ChatManageFlow.Command.nickname("42", "8", "Sammy", "Sam Sample");
+        ChatManageFlow.Command clear = ChatManageFlow.Command.nickname("42", "8", "", "Sam Sample");
+        check(ChatManageFlow.NICKNAME == 13 && set.action == 13 && set.thread.equals("42")
+                && set.ids.length == 1 && set.ids[0].equals("8") && set.name.equals("Sammy"), "the native fields");
+        check(set.message.contains("Everyone") && set.button.equals("Set")
+                && clear.name.isEmpty() && clear.button.equals("Clear"), "says what others see");
+        for (ChatManageFlow.Command command : Arrays.asList(set, clear)) {
+            Harness off = new Harness();
+            off.sending = false;
+            off.start(command);
+            check(off.questions == 0 && off.sent.isEmpty()
+                    && ChatManageFlow.SENDING_OFF.equals(off.last()), "sending off");
+            Harness h = new Harness();
+            h.start(command);
+            check(h.questions == 1 && h.sent.isEmpty(), "asks first");
+            h.accept();
+            h.yes.run();
+            h.start(command);
+            h.state = "unknown";
+            h.advance(70_000);
+            check(h.sent.size() == 1 && h.outcomes.equals(Arrays.asList(ChatManageFlow.Outcome.UNKNOWN)),
+                    "sent once, an unknown result stays unknown");
+        }
+    }
+
     public static void main(String[] args) {
+        nicknames();
         messageRemoval();
         whatIsOffered();
         heldChatsOfferOnlyAcceptDeleteAndBlock();

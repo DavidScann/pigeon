@@ -19,6 +19,9 @@ final class ChatManageFlow {
             ACCEPT = 8, BLOCK = 9, UNBLOCK = 10;
     /** These two actions use the message APIs, never the native chat-management command numbers. */
     static final int REMOVE_MESSAGE = 11, REMOVE_LOCAL = 12;
+    /** Also a number in {@code web_connector/manage.rs}. */
+    static final int NICKNAME = 13;
+    static final int MAX_NICKNAME = 50;
     static final long POLL_MS = 300, TIMEOUT_MS = 60_000, SAVED_TIMEOUT_MS = 15_000;
     static final long MUTE_UNTIL_OFF = -1, MUTE_OFF = 0;
     static final int MAX_NAME = 100;
@@ -36,12 +39,17 @@ final class ChatManageFlow {
     enum Outcome { DONE, FAILED, UNKNOWN }
 
     static final class Member {
-        final String id, name;
+        /** The saved name and what this chat calls the person; either can be empty. */
+        final String id, name, nickname;
 
-        Member(String id, String name) {
+        Member(String id, String name, String nickname) {
             this.id = id;
             this.name = name;
+            this.nickname = nickname;
         }
+
+        /** The nickname when there is one, else the name. */
+        String shown() { return nickname.isEmpty() ? name : nickname; }
     }
 
     /** One saved chat, as {@code NativeChatManager.infoNative} lays it out. */
@@ -70,10 +78,10 @@ final class ChatManageFlow {
         }
 
         static Chat parse(String[] v) {
-            if (v == null || v.length < 9 || v.length % 2 == 0) return null;
+            if (v == null || v.length < 9 || v.length % 3 != 0) return null;
             try {
                 List<Member> members = new ArrayList<>();
-                for (int i = 9; i < v.length; i += 2) members.add(new Member(v[i], v[i + 1]));
+                for (int i = 9; i < v.length; i += 3) members.add(new Member(v[i], v[i + 1], v[i + 2]));
                 return new Chat(v, Integer.parseInt(v[1]), Long.parseLong(v[5]),
                         Collections.unmodifiableList(members));
             } catch (NumberFormatException malformed) {
@@ -98,10 +106,16 @@ final class ChatManageFlow {
         /** A one-to-one or group, with or without encryption. */
         boolean known() { return plain() || encrypted && (kind == 15 || kind == 16); }
 
-        /** The chat's name or the other person's, or empty. */
+        /** The chat's name or the other person's, or empty. A nickname comes first. */
         String shownName() {
-            for (Member one : members) if (one.id.equals(peer) && !one.name.isEmpty()) return one.name;
+            for (Member one : members) if (one.id.equals(peer) && !one.shown().isEmpty()) return one.shown();
             return name;
+        }
+
+        /** The member with this ID, or one with no names saved. */
+        Member member(String id) {
+            for (Member one : members) if (one.id.equals(id)) return one;
+            return new Member(id, "", "");
         }
 
         /** The other person's name, or a plain stand-in while none is saved. */
@@ -111,7 +125,7 @@ final class ChatManageFlow {
         }
     }
 
-    enum Option { MEMBERS, RENAME, MUTE, LEAVE, DELETE, ACCEPT, BLOCK, UNBLOCK }
+    enum Option { MEMBERS, RENAME, NICKNAMES, MUTE, LEAVE, DELETE, ACCEPT, BLOCK, UNBLOCK }
 
     /** What to offer in place of the composer. A blocked person's chat elsewhere needs only the way back. */
     static List<Option> heldOptions(Chat chat) {
@@ -139,6 +153,8 @@ final class ChatManageFlow {
             out.add(Option.MEMBERS);
             out.add(Option.RENAME);
         }
+        // A group sets nicknames from its member list.
+        if (chat.kind == 1 && !chat.peer.isEmpty() && (chat.member || !chat.listed)) out.add(Option.NICKNAMES);
         // A one-to-one may be saved without its member list.
         if (chat.member || chat.kind == 1 && !chat.listed) out.add(Option.MUTE);
         if (chat.inGroup()) out.add(Option.LEAVE);
@@ -177,6 +193,16 @@ final class ChatManageFlow {
         static Command rename(String thread, String name) {
             return of(RENAME, thread, name, new String[0], 0).asking("Rename group?",
                     "Everyone in the group will see the new name “" + name + "”.", "Rename");
+        }
+
+        /** An empty {@code name} clears the nickname. {@code who} names the person in the question. */
+        static Command nickname(String thread, String id, String name, String who) {
+            boolean clear = name.isEmpty();
+            return of(NICKNAME, thread, name, new String[]{ id }, 0).asking(
+                    clear ? "Clear nickname?" : "Set nickname?",
+                    clear ? "Everyone in this chat will see " + who + " under their own name again."
+                            : "Everyone in this chat will see “" + name + "” as the name for " + who + ".",
+                    clear ? "Clear" : "Set");
         }
 
         static Command add(String thread, List<String> ids) {
