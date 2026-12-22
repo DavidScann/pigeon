@@ -6,7 +6,7 @@
 //! server left unnamed and to show who sent a message. Names are personal
 //! data: nothing here logs, formats or returns one outside a result value.
 
-use super::{InboxReader, InboxStore, MAX_NAME_BYTES, StorageError, ThreadFolder, error, folders, read_progress, valid_id};
+use super::{InboxReader, InboxStore, MAX_NAME_BYTES, StorageError, ThreadFolder, blocks, error, folders, read_progress, valid_id};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::HashMap;
 
@@ -64,6 +64,8 @@ pub struct ThreadRoute {
     pub peer: ThreadPeer,
     /// Set when the thread's folder forbids sending and sharing activity, whatever its peer.
     pub held: Option<ThreadFolder>,
+    /// A one-to-one chat with a person the account blocked. Nothing may be sent into it.
+    pub blocked: bool,
 }
 
 fn route_in_transaction(tx: &Transaction<'_>, account: &str, id: &str) -> Result<ThreadRoute, StorageError> {
@@ -72,7 +74,7 @@ fn route_in_transaction(tx: &Transaction<'_>, account: &str, id: &str) -> Result
     // Known without the thread row, so it must not depend on one.
     let folder = folders::read(tx, id)?;
     let held = (!folder.reachable()).then_some(folder);
-    let unknown = ThreadRoute { kind: 0, peer: ThreadPeer::Unknown, held };
+    let unknown = ThreadRoute { kind: 0, peer: ThreadPeer::Unknown, held, blocked: false };
     if super::threads_schema(tx)?.is_none() || !available(tx)? { return Ok(unknown); }
     let Some(meta) = super::read_thread(tx, id)? else { return Ok(unknown) };
     let peer = match (meta.encrypted, meta.kind) {
@@ -99,7 +101,8 @@ fn route_in_transaction(tx: &Transaction<'_>, account: &str, id: &str) -> Result
         }
         _ => ThreadPeer::NotOneToOne,
     };
-    Ok(ThreadRoute { kind: meta.kind, peer, held })
+    let blocked = blocks::other_person(tx, account, id, meta.kind, meta.encrypted)?.is_some_and(|(_, blocked)| blocked);
+    Ok(ThreadRoute { kind: meta.kind, peer, held, blocked })
 }
 
 impl InboxReader {

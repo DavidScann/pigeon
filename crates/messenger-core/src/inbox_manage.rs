@@ -6,8 +6,8 @@
 //! or formats one outside a result value.
 
 use super::{
-    InboxReader, InboxStore, StorageError, directory, error, read_progress, read_thread, state,
-    threads_schema, valid_id,
+    InboxReader, InboxStore, StorageError, ThreadFolder, blocks, directory, error, folders,
+    read_progress, read_thread, state, threads_schema, valid_id,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{fmt, path::Path};
@@ -41,6 +41,11 @@ pub struct ChatInfo {
     pub members: Vec<ChatMember>,
     /// The account-wide mute: -1 until turned off, 0 none, else a Unix time in ms.
     pub mute_until_ms: i64,
+    pub folder: ThreadFolder,
+    /// The other person of a one-to-one chat, when known.
+    pub peer: Option<String>,
+    /// The account blocked [`Self::peer`].
+    pub blocked: bool,
 }
 
 impl fmt::Debug for ChatInfo {
@@ -50,6 +55,8 @@ impl fmt::Debug for ChatInfo {
             .field("encrypted", &self.encrypted)
             .field("member", &self.member)
             .field("members", &self.members.len())
+            .field("folder", &self.folder)
+            .field("blocked", &self.blocked)
             .finish_non_exhaustive()
     }
 }
@@ -111,7 +118,11 @@ fn info_in_transaction(
             })?
             .collect::<Result<Vec<_>, _>>()?
     };
+    let other = blocks::other_person(tx, account, thread, meta.kind, meta.encrypted)?;
     Ok(Some(ChatInfo {
+        folder: folders::read(tx, thread)?,
+        blocked: other.as_ref().is_some_and(|(_, blocked)| *blocked),
+        peer: other.map(|(contact, _)| contact),
         kind: meta.kind,
         encrypted: meta.encrypted,
         member: ours > 0,
