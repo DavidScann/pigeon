@@ -25,6 +25,13 @@ final class EmojiText {
 
     private EmojiText() { }
 
+    /** Require a single complete symbol, with no adjacent text or spaces.
+     * The value is both the empty composer label and an explicit tap's payload. */
+    static boolean shortcut(String value) {
+        return value != null && !value.isEmpty() && value.length()<=64 && cluster(value,0)==value.length()
+                && value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=64;
+    }
+
     /** Whether {@code text} is one to three emoji and nothing else (spaces between them are allowed). */
     static boolean isBig(String text) {
         int count = count(text);

@@ -34,7 +34,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private final Activity activity;
     private final String account;
-    private final SharedPreferences themes;
+    private final SharedPreferences themes, shortcuts;
     private final ChatAlerts alerts;
     private final Palette palette;
     private final ExecutorService files = Executors.newSingleThreadExecutor();
@@ -80,6 +80,7 @@ final class WebChatTools implements NativeInboxView.Features {
         this.account = account;
         alerts = new ChatAlerts(activity, account);
         themes = activity.getSharedPreferences("chat-colors-" + account, Context.MODE_PRIVATE);
+        shortcuts = activity.getSharedPreferences("quick-emoji-" + account, Context.MODE_PRIVATE);
         palette = Palette.forUiMode(activity.getResources().getConfiguration().uiMode);
         String stickerFile = StickerRecents.preferencesName(account);
         final SharedPreferences stickerPrefs = stickerFile == null ? null : activity.getSharedPreferences(stickerFile, Context.MODE_PRIVATE);
@@ -171,7 +172,7 @@ final class WebChatTools implements NativeInboxView.Features {
         show(new AlertDialog.Builder(activity).setTitle("Chat options")
                 .setItems(new String[]{"Chat color (this device only)",
                         muted ? "Unmute messages on this device" : "Mute messages on this device",
-                        "Open Meta’s Messenger for calls"}, (d,index) -> {
+                        "Quick emoji · " + quickEmoji(thread), "Open Meta’s Messenger for calls"}, (d,index) -> {
                     if (disposed || MessengerSyncState.signingOut) return;
                     if (index == 0) chooseColor(thread,refresh);
                     else if (index == 1) {
@@ -180,13 +181,46 @@ final class WebChatTools implements NativeInboxView.Features {
                             note("Message notifications are on");
                             refresh.run();
                         } else chooseMute(thread,refresh);
-                    } else {
+                    } else if (index == 2) chooseQuickEmoji(thread,refresh);
+                    else {
                         Intent intent = MessageNotifier.official(activity);
                         if (intent == null) note("Use Messenger on another device for calls");
                         else try { activity.startActivity(intent); }
                         catch (RuntimeException unavailable) { note("Could not open Messenger"); }
                     }
                 }).setNegativeButton("Cancel",null).create());
+    }
+
+    @Override public String quickEmoji(String thread) {
+        if (thread == null) return NativeSendBar.LIKE;
+        String local = shortcuts.getString(ChatMedia.avatarKey(thread), null);
+        if (EmojiText.shortcut(local)) return local;
+        long s = handle();
+        if (s != 0) {
+            try {
+                String symbol = NativeWebSession.quickEmojiNative(s,thread);
+                if (EmojiText.shortcut(symbol)) return symbol;
+            } catch (RuntimeException | LinkageError unavailable) { }
+        }
+        return NativeSendBar.LIKE;
+    }
+
+    private void chooseQuickEmoji(String thread, Runnable refresh) {
+        String key = ChatMedia.avatarKey(thread);
+        show(new AlertDialog.Builder(activity).setTitle("Quick emoji on this device")
+                .setMessage("Tap " + quickEmoji(thread) + " with an empty message box to send it as text. "
+                        + "Your choice here changes this chat on this device only.")
+                .setPositiveButton("Choose emoji", (d,i) -> pickEmoji(symbol -> {
+                    if (disposed || MessengerSyncState.signingOut || !EmojiText.shortcut(symbol)) return;
+                    shortcuts.edit().putString(key,symbol).apply();
+                    refresh.run();
+                }))
+                .setNeutralButton("Use chat default", (d,i) -> {
+                    if (disposed || MessengerSyncState.signingOut) return;
+                    shortcuts.edit().remove(key).apply();
+                    refresh.run();
+                })
+                .setNegativeButton("Cancel",null).create());
     }
 
     @Override public boolean muted(String thread) { return alerts.muted(thread); }

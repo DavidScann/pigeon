@@ -43,6 +43,7 @@ final class NativeSendBar {
     private boolean recording, replacing, choosing;
     private final Palette palette;
     private int accent;
+    private String quickEmoji = LIKE;
     private final Runnable changed;
     private final ChatDrafts drafts;
     private ChatDrafts.Slot slot;
@@ -339,14 +340,22 @@ final class NativeSendBar {
         updateMode();
     }
 
-    /** The button reads "Save edit" while editing, like when the box is empty, send otherwise. */
+    void setQuickEmoji(String value) {
+        String next = EmojiText.shortcut(value) ? value : LIKE;
+        if (quickEmoji.equals(next)) return;
+        quickEmoji = next;
+        sendLabel();
+    }
+
+    /** An empty editor offers the chat emoji. An empty edit can never send one. */
     private void sendLabel() {
         boolean editing = editTarget != null;
         boolean like = !editing && input.getText().length() == 0;
-        String label = editing ? "Save edit" : like ? LIKE : "Send";
+        String label = editing ? "Save edit" : like ? quickEmoji : "Send";
         if (!label.contentEquals(send.getText())) send.setText(label);
+        send.setTextSize(like ? 23 : 16);
         send.setContentDescription(editing ? "Save the edited message"
-                : flow.sending() ? "Sending, wait for the result" : like ? "Send a like" : "Send");
+                : flow.sending() ? "Sending, wait for the result" : like ? "Send " + quickEmoji : "Send");
         refreshMic();
         styleComposer();
     }
@@ -523,7 +532,10 @@ final class NativeSendBar {
         if (!text.isEmpty() && text.trim().isEmpty()) return;
         input.removeCallbacks(saveLater);
         Draft value = draft();
-        if (!mayHaveSaved) { submitDraft(value); return; }
+        // Pin the symbol on the button at the moment of the tap. A chat
+        // update arriving while storage is busy cannot change that choice.
+        String tapped = value.text.isEmpty() ? quickEmoji : value.text;
+        if (!mayHaveSaved) { submitDraft(tapped); return; }
         // Order the durable erase after every older save. Never offer a previously
         // submitted message after a crash, even if no send result came back.
         clearing = true;
@@ -539,7 +551,7 @@ final class NativeSendBar {
                 draftNotice = "Couldn’t clear the saved draft. Nothing was sent.";
             } else {
                 mayHaveSaved = false;
-                if (connection == flow.connection() && value.same(draft())) submitDraft(value);
+                if (connection == flow.connection() && value.same(draft())) submitDraft(tapped);
                 else {
                     changedDraft();
                     draftNotice = "Nothing was sent. Check the draft before sending.";
@@ -549,8 +561,7 @@ final class NativeSendBar {
         });
     }
 
-    private void submitDraft(Draft value) {
-        String text = value.text.isEmpty() ? LIKE : value.text;
+    private void submitDraft(String text) {
         if (quote == null ? flow.submit(text) : flow.submitReply(thread, quote.id, text)) {
             dirty = false;
             draftNotice = "";

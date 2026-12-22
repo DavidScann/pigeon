@@ -251,6 +251,8 @@ pub struct Thread {
     /// The color the chat's participants chose for outgoing bubbles, as the server sends it. Absent when
     /// the column is missing, null or not an integer.
     pub outgoing_bubble_color: Option<i64>,
+    /// Missing or unrecognized, explicitly cleared, or supplied in a thread row.
+    pub custom_emoji: Option<Option<String>>,
 }
 
 impl Thread {
@@ -993,6 +995,14 @@ fn thread(
         unread_count: match unread_count_at {
             Some(index) => a.opt_i64(index)?,
             None => None,
+        },
+        // Optional CustomEmoji from the public messagix table definitions.
+        // A missing field on a partial row does not clear the saved choice.
+        custom_emoji: match a.get(if source == ThreadSource::DeleteThenInsert {31} else {35}) {
+            Value::Null => Some(None),
+            Value::String(s) if s.is_empty() => Some(None),
+            Value::String(s) if s.len()<=64 && !s.chars().any(char::is_control) => Some(Some(s.clone())),
+            _ => None,
         },
         outgoing_bubble_color: a
             .opt_i64(match source {

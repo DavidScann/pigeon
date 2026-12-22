@@ -59,6 +59,7 @@ final class NativeInboxView {
         default boolean typing(String thread) { return false; }
         /** Opens the emoji picker and hands back the one chosen. Nothing happens if the screen goes away first. */
         default void pickEmoji(java.util.function.Consumer<String> done) { }
+        default String quickEmoji(String thread) { return null; }
         int accent(String thread);
         void options(String thread, Runnable refresh);
         /** Opens Meta's Messenger on this chat for a call. This app never places one. */
@@ -1245,7 +1246,10 @@ final class NativeInboxView {
         adapter.accent = accent;
         adapter.notifyDataSetChanged();
         int text = palette.legible(accent);
-        if (sendBar != null) sendBar.setAccent(text);
+        if (sendBar != null) {
+            sendBar.setAccent(text);
+            sendBar.setQuickEmoji(thread == null ? null : features.quickEmoji(thread));
+        }
         back.setTextColor(text);
         find.setTextColor(text);
         chatMenu.setTextColor(text);

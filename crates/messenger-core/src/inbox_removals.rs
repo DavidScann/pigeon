@@ -90,6 +90,7 @@ impl InboxStore {
             || !state::exact(&tx, "inbox_edit_versions", state::EDITS_TABLE)?
             || !state::exact(&tx, "inbox_pictures", pictures::PICTURES_TABLE)?
             || !state::exact(&tx, "inbox_themes", themes::THEMES_TABLE)?
+            || !state::exact(&tx, "inbox_quick_emoji", super::quick_emoji::DDL)?
             || !directory::available(&tx)?
             || !receipts::available(&tx)?
         {
@@ -188,6 +189,7 @@ impl InboxStore {
                     "DELETE FROM inbox_read_state WHERE thread_id=?1",
                     "DELETE FROM inbox_pictures WHERE kind=0 AND id=?1",
                     "DELETE FROM inbox_themes WHERE thread_id=?1",
+                    "DELETE FROM inbox_quick_emoji WHERE thread_id=?1",
                     "DELETE FROM inbox_threads WHERE thread_id=?1",
                 ] {
                     tx.execute(sql, [thread])?;

@@ -104,6 +104,8 @@ pub(super) fn apply(
             for id in threads.iter().filter_map(|s| plain::key(s)) {
                 themes.bubbles.remove(&id);
                 themes.pending.remove(&id);
+                themes.emoji.remove(&id);
+                themes.pending_emoji.remove(&id);
             }
         }
         lock(&shared.status).appearance += 1;

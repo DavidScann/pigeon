@@ -61,6 +61,10 @@ pub use pictures::{MAX_PICTURE_ROWS, MAX_PICTURE_UPDATES, MAX_PICTURE_URL_BYTES,
 mod receipts;
 pub use receipts::{Receipt, VisibleHead};
 
+#[path = "inbox_quick_emoji.rs"]
+mod quick_emoji;
+pub use quick_emoji::valid_quick_emoji;
+
 #[path = "inbox_themes.rs"]
 mod themes;
 pub use themes::{MAX_THEME_ROWS, MAX_THEME_UPDATES, ThemeUpdate};
@@ -296,6 +300,7 @@ impl InboxStore {
             directory::migrate(&tx)?;
             pictures::migrate(&tx)?;
             themes::migrate(&tx)?;
+            quick_emoji::migrate(&tx)?;
             state::migrate(&tx)?;
             withdrawals::migrate(&tx)?;
             removals::migrate(&tx)?;
@@ -365,6 +370,7 @@ impl InboxStore {
         directory::migrate(&tx)?;
         pictures::migrate(&tx)?;
         themes::migrate(&tx)?;
+        quick_emoji::migrate(&tx)?;
         state::migrate(&tx)?;
         withdrawals::migrate(&tx)?;
         removals::migrate(&tx)?;

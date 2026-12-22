@@ -244,18 +244,25 @@ fn save_pictures(shared: &Shared, store: &mut InboxStore, account: &str) {
 
 /// Best effort: a failed color write never ends the sync. Colors lost that way come back with the next thread row.
 fn save_themes(shared: &Shared, store: &mut InboxStore, account: &str) {
-    let learned = lock(&shared.themes).take_pending();
-    if learned.is_empty() { return; }
+    let (learned, emojis) = {
+        let mut themes = lock(&shared.themes);
+        (themes.take_pending(), std::mem::take(&mut themes.pending_emoji).into_iter()
+            .map(|(id,value)| (id.to_string(),value)).collect::<Vec<_>>())
+    };
+    if learned.is_empty() && emojis.is_empty() { return; }
     let _writer = inbox_write_lock();
     for chunk in learned.chunks(MAX_THEME_UPDATES) { let _ = store.apply_themes(account, chunk); }
+    for chunk in emojis.chunks(MAX_THEME_UPDATES) { let _ = store.apply_quick_emoji(account, chunk); }
 }
 
 /// The chat colors participants chose, newest wins. Changes queue in `pending` and go to the inbox store
 /// (`save_themes`), and the stored colors load at session start, so a resumed sync that does not resend a
-/// thread row still has its color. Display-only; nothing here is ever sent.
+/// thread row still has its color. Reading a chat setting never sends a change.
 #[derive(Default)]
 struct Themes {
     bubbles: HashMap<i64, i32>,
+    emoji: HashMap<i64, String>,
+    pending_emoji: HashMap<i64, Option<String>>,
     /// Latest change per thread since the last save: `None` clears the stored color.
     pending: HashMap<i64, Option<i32>>,
 }
@@ -275,6 +282,20 @@ impl Themes {
     fn update(&mut self, records: &[Record]) {
         for record in records {
             let Record::Thread(thread) = record else { continue };
+            let id = thread.thread_key;
+            if id <= 0 { continue; }
+            if let Some(choice) = &thread.custom_emoji {
+                match choice {
+                    Some(symbol) if messenger_core::sqlite::inbox::valid_quick_emoji(symbol)
+                        && (self.emoji.len()<Self::LIMIT || self.emoji.contains_key(&id))
+                        && self.emoji.get(&id)!=Some(symbol) => {
+                        self.emoji.insert(id,symbol.clone());
+                        self.pending_emoji.insert(id,Some(symbol.clone()));
+                    }
+                    None if self.emoji.remove(&id).is_some() => { self.pending_emoji.insert(id,None); }
+                    _ => {}
+                }
+            }
             match thread.outgoing_bubble_color.and_then(Self::bubble_color) {
                 Some(color) if thread.thread_key > 0 => {
                     if (self.bubbles.len() < Self::LIMIT || self.bubbles.contains_key(&thread.thread_key))
@@ -369,7 +390,7 @@ impl Shared {
         {
             let mut themes = lock(&self.themes);
             themes.update(records);
-            changed |= !themes.pending.is_empty();
+            changed |= !themes.pending.is_empty() || !themes.pending_emoji.is_empty();
         }
         if changed { lock(&self.status).appearance += 1; }
         save_pictures(self, store, account);
@@ -594,6 +615,12 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
     shared.set_phase(Phase::Syncing);
     if let Ok(stored) = store.stored_pictures(&account) { lock(&shared.pictures).load(stored); }
     if let Ok(stored) = store.stored_themes(&account) { lock(&shared.themes).load(stored); }
+    if let Ok(stored) = store.stored_quick_emoji(&account) {
+        let mut themes = lock(&shared.themes);
+        for (id,value) in stored {
+            if let Some(key)=plain::key(&id) { themes.emoji.insert(key,value); }
+        }
+    }
     // A reconnect can start displaying saved messages before these maps load.
     lock(&shared.status).appearance += 1;
     // A thread can appear in several batches; status counts distinct threads.
@@ -911,7 +938,18 @@ mod jni_boundary {
         env.new_string(json).map(|value| value.into_raw()).unwrap_or(std::ptr::null_mut())
     }
 
-    /// Returns a request ID, or 0 when the send was refused.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_quickEmojiNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>,
+    ) -> jstring {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::session(handle as u64)?;
+            let key = super::plain::key(&crate::inbox_jni::identifier(&mut env,&thread).ok()?)?;
+            let value = super::lock(&shared.themes).emoji.get(&key)?.clone();
+            Some(env.new_string(value).ok()?.into_raw())
+        })).ok().flatten().unwrap_or(std::ptr::null_mut())
+    }
+
     /// The color participants chose for this chat, as an opaque ARGB `int`, or 0 for none. Read only.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_themeNative(
@@ -1144,7 +1182,7 @@ mod tests {
         Record::Thread(Thread { source: ThreadSource::DeleteThenInsert, thread_key: key, thread_type: Some(ThreadType(kind)),
             name: Some(name.into()), picture_url: None, snippet: Some("synthetic snippet".into()),
             last_activity_ms: Some(1_700_000_000_000), last_read_watermark_ms: None, folder: Some("inbox".into()),
-            unread_count: Some(2), outgoing_bubble_color: None })
+            unread_count: Some(2), outgoing_bubble_color: None, custom_emoji: None })
     }
 
     pub(super) fn message(id: &str, thread: i64, text: Option<&str>) -> Message {
@@ -1430,6 +1468,44 @@ mod tests {
         assert!(stranger.bubbles.is_empty());
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn quick_emoji_updates_are_optional_scoped_durable_and_never_trigger_sending() {
+        let root = std::env::temp_dir().join(format!("chat-emoji-{}",rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let db=root.join("db");
+        let mut store=InboxStore::open(&db,"7").unwrap();
+        let shared=Shared::new(true);
+        let mut pages=attachments::Incoming::default();
+        let mut sequence=0;
+        let mut apply=|store:&mut InboxStore,choice:Option<Option<String>>| {
+            let Record::Thread(mut data)=thread(42,1,"chat") else {unreachable!()};
+            data.custom_emoji=choice;
+            let records=[Record::Thread(data)];
+            let (threads,messages)=map_records(&records);
+            pages.apply_page(&shared,store,"7",&records,&threads,messages,&mut sequence).unwrap();
+        };
+        apply(&mut store,Some(Some("🌻".into())));
+        let first=lock(&shared.status).appearance;
+        apply(&mut store,None);
+        apply(&mut store,Some(Some("unsupported".into())));
+        apply(&mut store,Some(Some("🌻".into())));
+        assert_eq!(lock(&shared.status).appearance,first);
+        assert!(lock(&shared.outgoing).is_empty());
+        assert!(!shared.status_json().contains("🌻"));
+        drop(store);
+        let mut store=InboxStore::open(&db,"7").unwrap();
+        assert_eq!(store.stored_quick_emoji("7").unwrap(),vec![("42".into(),"🌻".into())]);
+        assert!(store.stored_quick_emoji("8").is_err());
+        assert!(store.apply_quick_emoji("8",&[("42".into(),None)]).is_err());
+        assert!(store.apply_quick_emoji("7",&[("42".into(),Some("🌻".repeat(20)))]).is_err());
+        apply(&mut store,Some(None));
+        assert!(lock(&shared.status).appearance>first);
+        assert!(store.stored_quick_emoji("7").unwrap().is_empty());
+        assert!(lock(&shared.outgoing).is_empty());
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -29,6 +29,7 @@ public final class EmojiTextTest {
         // One cluster each, whatever its length in chars.
         for (String one : new String[] { thumbs, heart, smile, thumbsDark, flag, family, woman, keycap, rainbow, scotland }) {
             check(EmojiText.count(one) == 1, "one emoji: " + one.length() + " chars");
+            check(EmojiText.shortcut(one), "one complete symbol can be a shortcut");
             check(EmojiText.isBig(one), "a single emoji is big");
         }
         check(EmojiText.count(thumbs + thumbs + thumbs) == 3 && EmojiText.isBig(thumbs + thumbs + thumbs), "three is still big");
@@ -42,6 +43,9 @@ public final class EmojiTextTest {
                 cp(0x200D), thumbs + cp(0x200D), cp(0x1F3FF), "x" }) {
             check(!EmojiText.isBig(no), "not big: " + no.length() + " chars");
         }
+        for (String invalid : new String[]{null,"", "\n"+thumbs,thumbs+" ",thumbs+heart, "text","\ud800", "ab",
+                "👍\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f\ufe0f"})
+            check(!EmojiText.shortcut(invalid),"never use a non-symbol or oversize sequence as a shortcut");
         check(EmojiText.count(null) == -1 && !EmojiText.isBig(null), "null is not text");
         check(EmojiText.count("\u00A9\uFE0F") == 1 && EmojiText.count("\u2122\uFE0F") == 1, "a text symbol counts with the picture selector");
         check(EmojiText.count(keycap + keycap) == 2 && EmojiText.count("7\uFE0F") == -1, "a keycap needs its closing mark");

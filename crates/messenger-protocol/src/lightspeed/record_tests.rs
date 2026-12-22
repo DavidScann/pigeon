@@ -114,6 +114,24 @@ fn color_of(name: &str, args: Vec<Json>) -> Option<i64> {
 }
 
 #[test]
+fn optional_chat_emoji_distinguishes_absent_clear_and_custom_choice() {
+    for (name,index) in [("deleteThenInsertThread",31),("updateOrInsertThread",35)] {
+        for (value,expected) in [
+            (json!([9]),None),(Json::Null,Some(None)),(json!(""),Some(None)),
+            (json!("👍🏽"),Some(Some("👍🏽".to_owned()))),
+            (json!("👩‍💻"),Some(Some("👩‍💻".to_owned()))),
+            (int(123),None),(json!("💬".repeat(20)),None),(json!("🌱\n"),None)
+        ] {
+            let mut args=thread_row(90,None);
+            args[index]=value;
+            let Record::Thread(t)=one(name,args).unwrap() else {panic!()};
+            assert_eq!(t.custom_emoji,expected);
+            assert!(!format!("{t:?}").contains("👍"));
+        }
+    }
+}
+
+#[test]
 fn thread_outgoing_bubble_color_is_read_at_each_procedures_own_position() {
     let mut delete = thread_row(90, Some(89));
     delete[33] = int(BUBBLE);

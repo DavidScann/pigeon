@@ -2625,6 +2625,35 @@ public final class NativeInboxViewTest {
         check(callbacks.isEmpty(),"message search never asks for a private draft");
     }
 
+    private static void signedInQuickEmoji() {
+        for (Kind route : new Kind[]{Kind.PLAIN,Kind.ENCRYPTED}) {
+            DraftQueue disk = new DraftQueue();
+            ChatEditor chat = new ChatEditor(disk);
+            chat.open(route);
+            disk.drain();
+            chat.bar.setQuickEmoji("not emoji");
+            check(NativeSendBar.LIKE.contentEquals(chat.send.getText()), "invalid metadata falls back to a like");
+            chat.bar.setQuickEmoji("🦋");
+            check("🦋".contentEquals(chat.send.getText()) && "Send 🦋".contentEquals(chat.send.getContentDescription())
+                    && chat.sender.sent.isEmpty(), "the selected symbol is visible and has no automatic action");
+            chat.input.setText("test");
+            chat.bar.setQuickEmoji("👍🏽");
+            check("Send".contentEquals(chat.send.getText()) && "test".contentEquals(chat.input.getText()),
+                    "updating the shortcut preserves an active draft");
+            chat.input.setText("");
+            chat.bar.startReply(OLDER);
+            chat.bar.pauseTyping();
+            disk.drain();
+            check("👍🏽".contentEquals(chat.send.getText()) && chat.send.performClick() && chat.sender.sent.isEmpty(),
+                    "a quoted shortcut waits for durable erase");
+            chat.bar.setQuickEmoji("🍋");
+            disk.drain();
+            check(chat.sender.sent.size()==1 && chat.sender.sent.get(0).equals(OLDER.threadId+"|reply|"+route+"|"+OLDER.id+"|👍🏽"),
+                    "only the symbol visible at the tap is sent");
+            chat.bar.dispose();
+        }
+    }
+
     private static void signedInDraftPersistence() {
         for (Kind route : new Kind[]{Kind.PLAIN, Kind.ENCRYPTED}) {
             DraftQueue disk = new DraftQueue();
@@ -3017,6 +3046,7 @@ public final class NativeInboxViewTest {
         signedInRows();
         draftsStayInTheirChat();
         signedInDraftPersistence();
+        signedInQuickEmoji();
         signedInReconnection();
         signedInSendRecreation();
         signedInDraftRows();

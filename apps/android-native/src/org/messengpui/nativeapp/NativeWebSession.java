@@ -78,6 +78,8 @@ final class NativeWebSession {
      * server sent none. Read only; a theme change is never sent. Cheap, a lookup in memory.
      */
     static native int themeNative(long handle, String thread);
+    /** Read-only, in-memory chat emoji from the current account's metadata. */
+    static native String quickEmojiNative(long handle, String thread);
 
     /** Queues one text for a thread; 0 means refused (read-only session, invalid input or full queue). */
     static native long sendTextNative(long handle, long threadKey, String text);
