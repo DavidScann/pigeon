@@ -3,12 +3,17 @@
 //! pending queue can be opened, downloaded or reused as a catalog sticker.
 
 use super::*;
-use messenger_core::sqlite::inbox::{MAX_CHANGES, MediaOutcome, PlainMedia};
-use messenger_protocol::lightspeed::{AttachmentKind, AttachmentRef, Message};
+use crate::web_connector::cards;
+use messenger_core::sqlite::inbox::{
+    MAX_CARDS_PER_MESSAGE, MAX_CHANGES, MediaOutcome, MessageCard, PlainCard, PlainMedia,
+};
+use messenger_protocol::lightspeed::{AttachmentCta, AttachmentKind, AttachmentRef, Message};
 
 const MAX_WAITING: usize = 128;
 const MAX_WAITING_PARTS: usize = 256;
 const MAX_WAITING_TEXT: usize = 512 * 1024;
+/// Most card buttons kept for one message: three of each card.
+const MAX_BUTTONS: usize = 3 * MAX_CARDS_PER_MESSAGE as usize;
 
 #[derive(Default)]
 struct Group {
@@ -17,11 +22,47 @@ struct Group {
     reply: Option<String>,
     parts: Vec<Link>,
     placeholder: bool,
+    cards: Vec<cards::Row>,
+    buttons: Vec<AttachmentCta>,
+    /// Has an attachment that is not a card.
+    media: bool,
+}
+
+/// A card to save once its message's text is saved.
+struct Shown {
+    key: Key,
+    group: Group,
+    card: MessageCard,
+    /// The message has nothing but its card to store.
+    only: bool,
 }
 
 impl Group {
     fn text_bytes(&self) -> usize {
+        let size = |text: &Option<String>| text.as_ref().map_or(0, String::len);
         self.original.as_ref().map_or(0, |m| m.body.len())
+            + self.cards.iter().map(|row| {
+                let c = &row.card;
+                [&c.title, &c.header_title, &c.subtitle, &c.description, &c.header_subtitle, &c.action_url]
+                    .into_iter().map(size).sum::<usize>()
+                    + c.pictures.iter().map(String::len).sum::<usize>()
+            }).sum::<usize>()
+            + self.buttons.iter().map(|b| size(&b.action_url) + size(&b.native_url)).sum::<usize>()
+    }
+
+    /// What this entry counts for against the waiting limit.
+    fn weight(&self) -> usize {
+        self.parts.len() + self.cards.len() + self.buttons.len()
+    }
+
+    /// A repeated row or button replaces the one it repeats.
+    fn button(&mut self, button: &AttachmentCta) {
+        let same = self.buttons.iter().position(|b| b.attachment_id == button.attachment_id && b.kind == button.kind);
+        match same {
+            Some(at) => self.buttons[at] = button.clone(),
+            None if self.buttons.len() < MAX_BUTTONS => self.buttons.push(button.clone()),
+            None => {}
+        }
     }
 
     fn parent(&mut self, m: &Message, sender: i64) {
@@ -35,14 +76,24 @@ impl Group {
         self.reply = m.reply_to_message_id.clone().filter(|s| valid_id(s));
         self.sticker = m.sticker_id.filter(|id| *id > 0);
         self.placeholder |= self.sticker.is_some();
+        self.media |= self.sticker.is_some();
     }
 
     fn add(&mut self, a: &AttachmentRef) {
         self.placeholder = true;
         // External cards and pasted links cannot authorize a download.
         if a.kind == AttachmentKind::Xma {
+            let Some(card) = &a.card else { return };
+            let row = cards::Row { attachment_id: a.attachment_id.clone(), index: a.index, card: card.clone() };
+            let same = self.cards.iter().position(|r| r.attachment_id == row.attachment_id && r.index == row.index);
+            match same {
+                Some(at) => self.cards[at] = row,
+                None if self.cards.len() < MAX_CARDS_PER_MESSAGE as usize => self.cards.push(row),
+                None => {}
+            }
             return;
         }
+        self.media = true;
         let Some(url) = &a.url else {
             return;
         };
@@ -101,7 +152,7 @@ pub(in crate::web_connector) struct Incoming {
 impl Incoming {
     fn take(&mut self, key: &Key) -> Option<Group> {
         let group = self.pending.remove(key)?;
-        self.parts -= group.parts.len();
+        self.parts -= group.weight();
         self.text_bytes -= group.text_bytes();
         self.order.retain(|k| k != key);
         Some(group)
@@ -111,18 +162,18 @@ impl Incoming {
         // Delay the whole caption until the route is known. Writing it alone
         // under an unrecognized key could cause encrypted peer adoption.
         while self.pending.len() >= MAX_WAITING
-            || self.parts + group.parts.len() > MAX_WAITING_PARTS
+            || self.parts + group.weight() > MAX_WAITING_PARTS
             || self.text_bytes + group.text_bytes() > MAX_WAITING_TEXT
         {
             let Some(old) = self.order.pop_front() else {
                 break;
             };
             if let Some(entry) = self.pending.remove(&old) {
-                self.parts -= entry.parts.len();
+                self.parts -= entry.weight();
                 self.text_bytes -= entry.text_bytes();
             }
         }
-        self.parts += group.parts.len();
+        self.parts += group.weight();
         self.text_bytes += group.text_bytes();
         self.order.push_back(key.clone());
         self.pending.insert(key, group);
@@ -149,11 +200,13 @@ impl Incoming {
             .filter_plain_messages(account, &mut messages)
             .map_err(|e| ("filter", e.code()))?;
         changes += plain::edits(store, account, records, false)?;
-        let (media, refreshed) = self.save(shared, store, account, records, &mut messages)?;
+        let (media, refreshed, shown) = self.save(shared, store, account, records, &mut messages)?;
         let text = persist(store, account, &[], &messages, sequence)?;
+        // After the text, so a card finds its message; before edits and reactions, so they find it.
+        let (cards, updated) = self.show(store, account, shown)?;
         changes += plain::edits(store, account, records, true)?;
         changes += plain::incoming(store, account, records)?;
-        Ok((media + text, changes + refreshed))
+        Ok((media + text + cards, changes + refreshed + updated))
     }
 
     fn save(
@@ -163,7 +216,7 @@ impl Incoming {
         account: &str,
         records: &[Record],
         messages: &mut Vec<InboxMessage>,
-    ) -> Result<(usize, usize), (&'static str, &'static str)> {
+    ) -> Result<(usize, usize, Vec<Shown>), (&'static str, &'static str)> {
         let mut touched = HashSet::new();
         let mut banned = HashSet::new();
         let mut closed = HashSet::new();
@@ -249,6 +302,21 @@ impl Incoming {
                 .add(a);
         }
         for record in records {
+            let Record::AttachmentCta(button) = record else {
+                continue;
+            };
+            let key = (button.thread_key.to_string(), button.message_id.clone());
+            if !batch.contains_key(&key) {
+                // A button alone says nothing about a message that is not waiting.
+                let Some(group) = self.take(&key) else { continue };
+                order.push(key.clone());
+                batch.insert(key.clone(), group);
+            }
+            if let Some(group) = batch.get_mut(&key) {
+                group.button(button);
+            }
+        }
+        for record in records {
             let Record::Message(m) = record else { continue };
             let Some(sender) = m.sender_id.filter(|s| *s > 0) else {
                 continue;
@@ -286,6 +354,7 @@ impl Incoming {
             group.parent(m, sender);
         }
         let mut ready = Vec::new();
+        let mut shown = Vec::new();
         for key in order {
             let mut group = batch.remove(&key).unwrap();
             if !group.placeholder {
@@ -296,15 +365,25 @@ impl Incoming {
                 }
                 continue;
             }
-            if group.parts.is_empty() && group.original.as_ref().is_some_and(|m| !m.body.is_empty())
+            let text = group.original.as_ref().is_some_and(|m| !m.body.is_empty());
+            let card = cards::plain(&group.cards, &group.buttons);
+            if let Some(card) = &card
+                && group.parts.is_empty()
+                && (text || !group.media)
+                && lock(&shared.pictures).attachments.parts(&key.0, &key.1).is_empty()
             {
+                let only = !group.media;
+                shown.push(Shown { key, card: card.clone(), group, only });
+                continue;
+            }
+            if group.parts.is_empty() && text {
                 continue; // A shared URL with text remains normal text.
             }
             group.combine(lock(&shared.pictures).attachments.parts(&key.0, &key.1));
-            ready.push((key, group));
+            ready.push((key, group, card));
         }
         if ready.is_empty() {
-            return Ok((0, 0));
+            return Ok((0, 0, shown));
         }
         let mut inserted = 0;
         let mut changed = 0;
@@ -318,7 +397,7 @@ impl Incoming {
             }
             let updates: Vec<_> = chunk
                 .iter()
-                .map(|((thread, id), group)| PlainMedia {
+                .map(|((thread, id), group, _)| PlainMedia {
                     thread,
                     id,
                     original: group.original.as_ref(),
@@ -333,7 +412,7 @@ impl Incoming {
                     .apply_plain_media(account, &updates)
                     .map_err(|e| ("attachments", e.code()))?
             };
-            for ((key, group), outcome) in chunk.into_iter().zip(outcomes) {
+            for ((key, group, card), outcome) in chunk.into_iter().zip(outcomes) {
                 handled.insert(key.clone());
                 if outcome == MediaOutcome::Pending {
                     self.keep(key, group);
@@ -341,6 +420,10 @@ impl Incoming {
                 }
                 if outcome == MediaOutcome::Refused {
                     continue;
+                }
+                if let Some(card) = card {
+                    // The media stored the message; the card only joins it.
+                    shown.push(Shown { key: key.clone(), group: Group::default(), card, only: false });
                 }
                 if group.parts.is_empty() && group.sticker.is_some() {
                     let sticker = group.sticker;
@@ -369,6 +452,59 @@ impl Incoming {
         }
         messages.retain(|m| !handled.contains(&(m.thread_id.clone(), m.id.clone())));
         changed += save_links(store, account, &replies)?;
+        Ok((inserted, changed, shown))
+    }
+
+    /// Save cards, each with its message when only the card stored it. One whose message or chat
+    /// is not known yet waits like any other attachment.
+    fn show(
+        &mut self,
+        store: &mut InboxStore,
+        account: &str,
+        shown: Vec<Shown>,
+    ) -> Result<(usize, usize), (&'static str, &'static str)> {
+        let mut inserted = 0;
+        let mut changed = 0;
+        let mut replies = Vec::new();
+        let mut remaining = shown.into_iter();
+        loop {
+            let chunk: Vec<_> = remaining.by_ref().take(MAX_CHANGES).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            let updates: Vec<_> = chunk
+                .iter()
+                .map(|s| PlainCard {
+                    thread: &s.key.0,
+                    id: &s.key.1,
+                    original: s.group.original.as_ref(),
+                    card: &s.card,
+                    card_only: s.only,
+                })
+                .collect();
+            let outcomes = {
+                let _writer = inbox_write_lock();
+                store
+                    .apply_plain_cards(account, &updates)
+                    .map_err(|e| ("cards", e.code()))?
+            };
+            for (item, outcome) in chunk.into_iter().zip(outcomes) {
+                match outcome {
+                    MediaOutcome::Pending => {
+                        self.keep(item.key, item.group);
+                        continue;
+                    }
+                    MediaOutcome::Refused => continue,
+                    MediaOutcome::Inserted => inserted += 1,
+                    MediaOutcome::Updated => changed += 1,
+                    MediaOutcome::Unchanged => {}
+                }
+                if let Some(target_id) = item.group.reply {
+                    replies.push(ReplyLink { thread_id: item.key.0, message_id: item.key.1, target_id });
+                }
+            }
+        }
+        changed += save_links(store, account, &replies)?;
         Ok((inserted, changed))
     }
 }
@@ -377,7 +513,7 @@ impl Incoming {
 mod tests {
     use super::*;
     use crate::web_connector::tests::{message, thread};
-    use messenger_protocol::lightspeed::{MessageEdit, UnsentMessage};
+    use messenger_protocol::lightspeed::{MessageEdit, UnsentMessage, XmaCard};
 
     struct Fixture {
         root: PathBuf,
@@ -458,6 +594,134 @@ mod tests {
             message_id: id.into(),
             unsent_at_ms: Some(2),
         })
+    }
+
+    const CDN: &str = "https://scontent.fbcdn.net/synthetic-picture";
+
+    fn xma(id: &str, thread: i64, item: &str, card: XmaCard) -> Record {
+        let Record::Attachment(mut row) = part(id, thread, 0, "image/jpeg") else { panic!() };
+        (row.kind, row.attachment_id, row.url, row.preview_url) = (AttachmentKind::Xma, Some(item.into()), None, None);
+        row.card = Some(Box::new(card));
+        Record::Attachment(row)
+    }
+
+    fn titled(title: &str, picture: &str) -> XmaCard {
+        XmaCard { title: Some(title.into()), pictures: vec![picture.into()], ..XmaCard::default() }
+    }
+
+    fn button(id: &str, thread: i64, item: &str, url: &str) -> Record {
+        Record::AttachmentCta(AttachmentCta { thread_key: thread, message_id: id.into(), attachment_id: Some(item.into()),
+            kind: Some("xma_web_url".into()), action_url: Some(url.into()), native_url: Some("fb://synthetic".into()) })
+    }
+
+    fn sent(id: &str, thread: i64, text: &str) -> Record {
+        let mut row = message(id, thread, Some(text));
+        row.has_attachments = true;
+        Record::Message(row)
+    }
+
+    impl Fixture {
+        fn card(&self, id: &str) -> Option<MessageCard> {
+            self.db.message_card("7", "42", id).unwrap()
+        }
+        /// The picture of a card, and the addresses asked for to get it.
+        fn picture(&self, id: &str) -> (Option<Vec<u8>>, Vec<String>) {
+            let mut requests = Vec::new();
+            let bytes = self.shared.card_picture("42", id, |url| {
+                requests.push(url.to_owned());
+                Some(vec![1, 2])
+            }, || panic!("a plain chat has no sealed preview"));
+            (bytes.map(|b| b.to_vec()), requests)
+        }
+    }
+
+    #[test]
+    fn a_shared_link_shows_its_card_with_or_without_text() {
+        let mut f = Fixture::new();
+        let wrapped = "https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.org%2Fstory&h=synthetic";
+        let page = [sent("a", 42, ""), xma("a", 42, "one", titled("Story", CDN)), button("a", 42, "one", wrapped),
+            sent("b", 42, "see example.org/b"), xma("b", 42, "two", titled("Page", CDN)),
+            button("b", 42, "two", "https://example.org/b"), button("b", 42, "other", "https://example.org/wrong")];
+        assert_eq!(f.apply(&page), (2, 1));
+        assert_eq!(f.db.message("a").unwrap().unwrap().body, "");
+        assert_eq!(f.db.message("b").unwrap().unwrap().body, "see example.org/b");
+        assert_eq!(f.db.message_detail("a").unwrap().kind, MessageKind::Text);
+        let card = f.card("a").unwrap();
+        assert_eq!((card.url.as_str(), card.host.as_str(), card.shared, card.count), ("https://example.org/story", "example.org", false, 1));
+        assert_eq!(f.card("b").unwrap().url, "https://example.org/b");
+        assert!(f.pages.pending.is_empty());
+        // Neither card is a download.
+        assert!(f.shared.parts("42", "a").is_none() && f.parts("a").is_empty());
+        assert_eq!(f.apply(&page), (0, 0));
+    }
+
+    #[test]
+    fn a_card_that_arrives_first_waits_and_a_later_one_updates_it() {
+        let mut f = Fixture::new();
+        assert_eq!(f.apply(&[xma("a", 42, "one", titled("First", CDN))]), (0, 0));
+        assert!(f.db.message("a").unwrap().is_none());
+        // Its button can follow on a later page while it waits.
+        assert_eq!(f.apply(&[button("a", 42, "one", "https://example.org/")]), (0, 0));
+        assert_eq!(f.apply(&[sent("a", 42, "")]), (1, 0));
+        assert_eq!(f.card("a").unwrap().url, "https://example.org/");
+        assert_eq!(f.apply(&[xma("a", 42, "one", titled("First", CDN))]), (0, 0));
+        assert_eq!(f.apply(&[xma("a", 42, "one", titled("Renamed", CDN))]), (0, 1));
+        assert_eq!(f.card("a").unwrap().title, "Renamed");
+        assert_eq!(f.card("a").unwrap().url, "https://example.org/");
+        // A button alone is for no message.
+        assert_eq!(f.apply(&[button("zz", 42, "one", "https://example.org/")]), (0, 0));
+        assert!(f.pages.pending.is_empty() && f.pages.parts == 0 && f.pages.text_bytes == 0);
+    }
+
+    #[test]
+    fn several_cards_show_the_first_and_a_photo_keeps_its_place() {
+        let mut f = Fixture::new();
+        f.apply(&[sent("a", 42, ""), xma("a", 42, "one", titled("One", CDN)), xma("a", 42, "two", titled("Two", CDN)),
+            xma("a", 42, "empty", XmaCard::default()), sent("p", 42, ""), part("p", 42, 0, "image/png"),
+            xma("p", 42, "three", titled("Beside", CDN))]);
+        let card = f.card("a").unwrap();
+        assert_eq!((card.title.as_str(), card.count), ("One", 2));
+        assert_eq!(f.db.message_detail("p").unwrap().kind, MessageKind::Image);
+        assert_eq!(f.card("p").unwrap().title, "Beside");
+        // The card's picture never joins the photo's downloads.
+        assert_eq!(f.parts("p").len(), 1);
+        // A card with nothing to show keeps the placeholder.
+        f.apply(&[sent("n", 42, ""), xma("n", 42, "one", XmaCard::default())]);
+        assert_eq!(f.db.message_detail("n").unwrap().kind, MessageKind::Other);
+        assert!(f.card("n").is_none());
+    }
+
+    #[test]
+    fn a_card_picture_is_only_ever_asked_of_the_cdn() {
+        let mut f = Fixture::new();
+        let outside = XmaCard { title: Some("Outside".into()), pictures: vec![
+            "https://example.org/p.jpg".into(), "https://scontent.fbcdn.net.example.org/p.jpg".into(),
+            "http://scontent.fbcdn.net/p.jpg".into(), "https://user@scontent.fbcdn.net/p.jpg".into()], ..XmaCard::default() };
+        let mut mixed = outside.clone();
+        mixed.pictures.push(CDN.into());
+        f.apply(&[sent("a", 42, ""), xma("a", 42, "one", outside), sent("b", 42, ""), xma("b", 42, "one", mixed)]);
+        assert_eq!(f.card("a").unwrap().picture, "");
+        assert_eq!(f.picture("a"), (None, vec![]));
+        assert_eq!(f.picture("b"), (Some(vec![1, 2]), vec![CDN.to_owned()]));
+        // The address is checked again before any request, whatever was saved.
+        let forged = MessageCard { picture: "https://example.org/p.jpg".into(), ..f.card("b").unwrap() };
+        let item = PlainCard { thread: "42", id: "b", original: None, card: &forged, card_only: true };
+        assert_eq!(f.db.apply_plain_cards("7", &[item]).unwrap(), [MediaOutcome::Updated]);
+        assert_eq!(f.picture("b"), (None, vec![]));
+    }
+
+    #[test]
+    fn unsent_and_closed_messages_get_no_card() {
+        let mut f = Fixture::new();
+        f.apply(&[sent("a", 42, ""), xma("a", 42, "one", titled("One", CDN))]);
+        f.apply(&[unsend("a", 42)]);
+        assert!(f.card("a").is_none());
+        assert_eq!(f.apply(&[sent("a", 42, ""), xma("a", 42, "one", titled("One", CDN))]).0, 0);
+        assert!(f.card("a").is_none());
+        assert_eq!(f.picture("a"), (None, vec![]));
+        // An encrypted chat takes no gateway card.
+        assert_eq!(f.apply(&[sent("s", 44, ""), xma("s", 44, "one", titled("One", CDN))]), (0, 0));
+        assert!(f.db.message("s").unwrap().is_none() && f.pages.pending.is_empty());
     }
 
     #[test]

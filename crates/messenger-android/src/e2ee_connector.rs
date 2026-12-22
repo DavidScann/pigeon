@@ -1084,8 +1084,13 @@ pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
     // A time the sender stated, in milliseconds; the stanza's own time stands in for a missing one.
     let stated = |value: Option<i64>| value.and_then(|ms| u64::try_from(ms).ok()).unwrap_or(stanza_ms);
     match &message.content {
-        Content::Text(_) | Content::ExtendedText(_) => {
-            let Some(text) = message.content.plain_text().filter(|text| usable_text(text)) else { return Mapped::Other };
+        Content::Text(_) | Content::ExtendedText(_) | Content::Share(_) => {
+            let text = match &message.content {
+                Content::Share(share) => share.message_text.as_deref(),
+                content => content.plain_text(),
+            }.filter(|text| usable_text(text));
+            // A card stands for a message that has no text of its own.
+            let Some(text) = text.or_else(|| web_connector::cards::sealed(&message.content).map(|_| "")) else { return Mapped::Other };
             if !usable_id(&message.message_id) { return Mapped::Other; }
             Mapped::Save(InboxMessage { id: message.message_id.clone(), thread_id: thread.to_owned(), sender_id: sender.to_owned(),
                 body: text.to_owned(), timestamp_ms: stanza_ms })
@@ -1123,6 +1128,7 @@ pub(crate) struct Incoming {
     pub(crate) messages: Vec<InboxMessage>,
     replies: Vec<ReplyLink>,
     mentions: Vec<MessageMentions>,
+    cards: Vec<web_connector::cards::Received>,
     pub(crate) changes: Vec<InboxChange>,
     /// Deadlines of the messages above, and each chat's newly stated setting.
     timers: Vec<MessageTimer>,
@@ -1188,6 +1194,9 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
                 if !spans.is_empty() {
                     out.mentions.push(MessageMentions { thread_id: row.thread_id.clone(), message_id: row.id.clone(), spans });
                 }
+            }
+            if let Mapped::Save(row) = &mapped && let Some((card, _)) = web_connector::cards::sealed(&message.content) {
+                out.cards.push(web_connector::cards::Received { thread: row.thread_id.clone(), id: row.id.clone(), card });
             }
             match mapped {
                 Mapped::Save(saved) => out.messages.push(saved),
@@ -1301,6 +1310,8 @@ pub(crate) struct Saved {
     pub(crate) outcomes: Vec<ChangeOutcome>,
     /// A chat's disappearing setting changed.
     pub(crate) retimed: bool,
+    /// Messages whose card preview descriptor is to be kept.
+    pub(crate) pictured: Vec<String>,
 }
 
 /// Writes one pump's messages, then its changes in arrival order, so an edit or reaction that
@@ -1311,6 +1322,8 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
     let changes = changes_without_moved(dedupe_changes(incoming.changes), |id| stored_in(store, id));
     let expiry = (incoming.timers.as_slice(), now_ms());
     let inserted = web_connector::persist_expiring(store, account, &[], &fresh, expiry, sequence, "e2ee")?;
+    // Before the changes, so an edit or unsend in the same batch also applies to the card.
+    let pictured = web_connector::cards::save(store, account, &incoming.cards);
     let outcomes = persist_changes_expiring(store, account, &changes, expiry)?;
     web_connector::save_links(store,account,&incoming.replies)?;
     // A mention only decorates a saved message, so a failure never ends the connection.
@@ -1322,7 +1335,7 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
             retimed |= store.set_chat_timer(account, thread, *timer).map_err(|e| ("timer", e.code()))?;
         }
     }
-    Ok(Saved { inserted, changes, outcomes, retimed })
+    Ok(Saved { inserted, changes, outcomes, retimed, pictured })
 }
 
 /// Applies changes under the write lock, in arrival order, and reports each outcome. A step and a
@@ -1594,6 +1607,8 @@ fn resolve_media(shared: &Shared, store: &InboxStore, thread: &str, id: &str) ->
         MessageKind::Image => MediaKind::Image, MessageKind::Video => MediaKind::Video,
         MessageKind::Voice | MessageKind::Audio => MediaKind::Audio,
         MessageKind::Document => MediaKind::Document, MessageKind::Sticker => MediaKind::Sticker,
+        // A card's preview picture.
+        MessageKind::Text if detail.card.is_some_and(|card| card.sealed) => MediaKind::Image,
         _ => return None,
     };
     Some((kind, shared.descriptor(id)?.read().ok()??))
@@ -1660,7 +1675,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                     ClientEvent::ChatActivity(activity) => activities.push(activity),
                     other => {
                         if let ClientEvent::Message(msg) = &other {
-                            if !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_)) {
+                            if !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_) | Content::Share(_)) {
                                 activities.push(ChatActivity::Typing {
                                     chat: if msg.is_group { msg.chat.to_string() } else { msg.sender.user.clone() },
                                     member: msg.is_group.then(|| msg.sender.user.clone()), active:false});
@@ -1670,6 +1685,9 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                                         && media.transport_payload.len() <= media::MAX_DESCRIPTOR {
                                     descriptors.insert(msg.message_id.clone(), Zeroizing::new(media.transport_payload.clone()));
                                 }
+                            }
+                            if usable_id(&msg.message_id) && let Some((_, Some(preview))) = web_connector::cards::sealed(&msg.content) {
+                                descriptors.insert(msg.message_id.clone(), Zeroizing::new(preview.to_vec()));
                             }
                         }
                         absorb(&mut status.e2ee, other, now_ms(), &mut incoming);
@@ -1687,6 +1705,15 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                 None => Err(("open", "unavailable")),
             };
             if let Ok(saved) = &result {
+                if let Some(store) = sink.store.as_ref() {
+                    for id in &saved.pictured {
+                        // An edit or unsend that followed in this batch has already taken the card.
+                        if let Some(data) = descriptors.get(id) && store.message_detail(id).is_ok_and(|d| d.card.is_some())
+                            && shared.save_descriptor(store,id,data).is_err() {
+                            lock(&shared.status).e2ee.note_detail("storage: attachment unavailable");
+                        }
+                    }
+                }
                 for (change,outcome) in saved.changes.iter().zip(&saved.outcomes) {
                     if *outcome != ChangeOutcome::Applied { continue; }
                     match change {
@@ -1815,6 +1842,71 @@ mod tests {
         let saved = save_incoming(&mut store, &owner, &mut 0, again).unwrap();
         assert_eq!(saved.outcomes, [ChangeOutcome::Unchanged]);
         assert!(store.message("m").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A link preview with a picture, and a shared post with the text typed beside it.
+    fn preview(text: &str) -> Content {
+        Content::ExtendedText(ExtendedText {
+            text: MessageText { text: text.into(), ..Default::default() },
+            canonical_url: Some("https://example.org/page".into()), title: Some("Synthetic title".into()),
+            thumbnail: Some(b"synthetic preview".to_vec()), ..Default::default() })
+    }
+
+    fn share(message_text: Option<&str>, title: Option<&str>) -> Content {
+        Content::Share(messenger_protocol::e2ee_message::Share { target_type: 1000, title: title.map(Into::into),
+            message_text: message_text.map(Into::into), ..Default::default() })
+    }
+
+    #[test]
+    fn a_card_or_a_share_is_saved_with_or_without_text() {
+        for (content, body) in [(preview("look"), Some("look")), (preview(""), Some("")),
+            (share(Some("see this"), Some("A post")), Some("see this")), (share(None, Some("A post")), Some("")),
+            (share(Some("only words"), None), Some("only words")), (share(None, None), None),
+            // A link alone, without a title or a picture, has no card.
+            (Content::ExtendedText(ExtendedText { canonical_url: Some("https://example.org/".into()), ..Default::default() }), None)] {
+            match (map_message(&incoming(Some("200"), content), 0), body) {
+                (Mapped::Save(message), Some(body)) => assert_eq!(message.body, body),
+                (Mapped::Other, None) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_received_card_keeps_its_preview_descriptor_until_it_goes() {
+        let dir = scratch("cards");
+        let owner = ACCOUNT.to_string();
+        let keys = EncryptedFileStore::new(&dir, &owner, &[7; 32]).unwrap();
+        let shared = Shared::new(false);
+        *lock(&shared.e2ee.store) = Some(keys);
+        let path = dir.join("inbox.sqlite");
+        shared.inbox.set((path.clone(), owner.clone())).unwrap();
+        let mut store = InboxStore::open(&path, &owner).unwrap();
+        let sealed = messenger_core::sqlite::inbox::ThreadMeta { thread_id: "200".into(), name: None, kind: 15, encrypted: true,
+            last_activity_ms: 1, unread_count: None, has_messages: false };
+        store.upsert_threads(&owner, &[sealed]).unwrap();
+        let mut status = E2eeStatus::new();
+        let mut batch = Incoming::default();
+        absorb(&mut status, ClientEvent::Message(Box::new(incoming(Some("200"), preview("")))), 0, &mut batch);
+        let saved = save_incoming(&mut store, &owner, &mut 0, batch).unwrap();
+        assert_eq!((saved.inserted, saved.pictured.as_slice()), (1, &["3EB0SYNTHETIC".to_owned()][..]));
+        let card = store.message_card(&owner, "200", "3EB0SYNTHETIC").unwrap().unwrap();
+        assert_eq!((card.title.as_str(), card.host.as_str(), card.sealed), ("Synthetic title", "example.org", true));
+        assert!(card.picture.is_empty());
+
+        // The preview is read through the encrypted channel, never by address.
+        shared.save_descriptor(&store, "3EB0SYNTHETIC", b"synthetic preview").unwrap();
+        assert!(matches!(resolve_media(&shared, &store, "200", "3EB0SYNTHETIC"), Some((MediaKind::Image, _))));
+        let picture = shared.card_picture("200", "3EB0SYNTHETIC",
+            |_| panic!("an encrypted chat requests no address"), || Some(Zeroizing::new(vec![5])));
+        assert_eq!(&picture.unwrap()[..], [5]);
+
+        confirmed_change(&shared, &mut store, &owner,
+            InboxChange::Unsend { message_id: "3EB0SYNTHETIC".into(), sender_id: "100000000000002".into() });
+        assert!(store.message_card(&owner, "200", "3EB0SYNTHETIC").unwrap().is_none());
+        assert!(resolve_media(&shared, &store, "200", "3EB0SYNTHETIC").is_none());
+        assert!(shared.card_picture("200", "3EB0SYNTHETIC", |_| None, || Some(Zeroizing::new(vec![5]))).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

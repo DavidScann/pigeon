@@ -14,6 +14,7 @@ mod routes;
 pub(crate) mod removals;
 pub(crate) mod expiry;
 mod people;
+pub(crate) mod cards;
 mod history;
 mod manage;
 mod polls;

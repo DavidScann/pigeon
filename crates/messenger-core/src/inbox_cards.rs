@@ -8,8 +8,8 @@
 //! Titles, addresses and picture addresses are personal data: nothing here logs or formats one.
 
 use super::{
-    InboxMessage, InboxStore, MAX_CHANGES, MediaOutcome, StorageError, error, insert_message,
-    read_progress, state, valid_id, validate_message,
+    InboxMessage, InboxReader, InboxStore, MAX_CHANGES, MediaOutcome, StorageError, error,
+    insert_message, read_progress, state, threads_schema, valid_id, validate_message,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
@@ -177,6 +177,8 @@ fn put(tx: &Transaction<'_>, message_id: &str, card: &MessageCard) -> Result<Opt
     let mut new = card.clone();
     if let Some(old) = &old {
         if new.url.is_empty() {
+            // Without an address the record cannot tell a link from a post.
+            new.shared = old.shared;
             new.url.clone_from(&old.url);
             new.host.clone_from(&old.host);
         }
@@ -327,6 +329,26 @@ impl InboxStore {
         }
         tx.commit()?;
         Ok(results)
+    }
+}
+
+impl InboxReader {
+    /// The card of a live message of this chat, and whether the chat is encrypted.
+    pub fn message_card(&mut self, path: &std::path::Path, account: &str, thread_id: &str, message_id: &str)
+        -> Result<Option<(MessageCard, bool)>, StorageError> {
+        valid_id(thread_id)?;
+        valid_id(message_id)?;
+        self.read_checked(path, account, |tx| {
+            read_progress(tx, account)?;
+            if !state::available(tx)? || !available(tx)? || threads_schema(tx)?.is_none() || !live(tx, thread_id, message_id)? {
+                return Ok(None);
+            }
+            // A chat without a route is treated as encrypted: nothing is fetched by address.
+            let encrypted: bool = tx
+                .prepare_cached("SELECT coalesce((SELECT encrypted FROM inbox_threads WHERE thread_id=?1),1)")?
+                .query_row([thread_id], |r| r.get(0))?;
+            Ok(stored(tx, message_id)?.map(|card| (card, encrypted)))
+        })
     }
 }
 
