@@ -20,9 +20,13 @@ final class ChatManageFlow {
     /** These two actions use the message APIs, never the native chat-management command numbers. */
     static final int REMOVE_MESSAGE = 11, REMOVE_LOCAL = 12;
     /** Also a number in {@code web_connector/manage.rs}. */
-    static final int NICKNAME = 13;
+    static final int NICKNAME = 13, QUICK_EMOJI = 14, THEME = 16;
+    /** A group photo is queued by its own native call, with its bytes. */
+    static final int PHOTO = 15;
     static final int MAX_NICKNAME = 50;
     static final long POLL_MS = 300, TIMEOUT_MS = 60_000, SAVED_TIMEOUT_MS = 15_000;
+    /** Longer than the upload and the task together, so a late task is never reported early. */
+    static final long PHOTO_TIMEOUT_MS = 120_000;
     static final long MUTE_UNTIL_OFF = -1, MUTE_OFF = 0;
     static final int MAX_NAME = 100;
 
@@ -125,7 +129,7 @@ final class ChatManageFlow {
         }
     }
 
-    enum Option { MEMBERS, RENAME, NICKNAMES, MUTE, LEAVE, DELETE, ACCEPT, BLOCK, UNBLOCK }
+    enum Option { MEMBERS, RENAME, PHOTO, NICKNAMES, QUICK_EMOJI, THEME, MUTE, LEAVE, DELETE, ACCEPT, BLOCK, UNBLOCK }
 
     /** What to offer in place of the composer. A blocked person's chat elsewhere needs only the way back. */
     static List<Option> heldOptions(Chat chat) {
@@ -152,11 +156,18 @@ final class ChatManageFlow {
         if (chat.inGroup()) {
             out.add(Option.MEMBERS);
             out.add(Option.RENAME);
+            out.add(Option.PHOTO);
         }
         // A group sets nicknames from its member list.
         if (chat.kind == 1 && !chat.peer.isEmpty() && (chat.member || !chat.listed)) out.add(Option.NICKNAMES);
         // A one-to-one may be saved without its member list.
-        if (chat.member || chat.kind == 1 && !chat.listed) out.add(Option.MUTE);
+        boolean inside = chat.member || chat.kind == 1 && !chat.listed;
+        // Changes everyone sees are not offered toward a blocked person.
+        if (inside && !chat.blocked) {
+            out.add(Option.QUICK_EMOJI);
+            out.add(Option.THEME);
+        }
+        if (inside) out.add(Option.MUTE);
         if (chat.inGroup()) out.add(Option.LEAVE);
         if (block != null) out.add(block);
         out.add(Option.DELETE);
@@ -169,9 +180,12 @@ final class ChatManageFlow {
         final String thread, name, title, message, button;
         final String[] ids;
         final long muteUntil;
+        /** A group photo's JPEG, or null. */
+        final byte[] photo;
 
-        private Command(int action, String thread, String name, String[] ids, long muteUntil, String title,
-                String message, String button) {
+        private Command(int action, String thread, String name, String[] ids, long muteUntil, byte[] photo,
+                String title, String message, String button) {
+            this.photo = photo;
             this.action = action;
             this.thread = thread;
             this.name = name;
@@ -183,11 +197,29 @@ final class ChatManageFlow {
         }
 
         private static Command of(int action, String thread, String name, String[] ids, long muteUntil) {
-            return new Command(action, thread, name, ids, muteUntil, null, null, null);
+            return new Command(action, thread, name, ids, muteUntil, null, null, null, null);
         }
 
         private Command asking(String title, String message, String button) {
-            return new Command(action, thread, name, ids, muteUntil, title, message, button);
+            return new Command(action, thread, name, ids, muteUntil, photo, title, message, button);
+        }
+
+        static Command quickEmoji(String thread, String emoji) {
+            return of(QUICK_EMOJI, thread, emoji, new String[0], 0).asking("Change it for everyone?",
+                    "Everyone in this chat will see " + emoji + " as its quick emoji. Once Messenger confirms it, "
+                            + "your own choice for this chat on this device is removed.", "Change");
+        }
+
+        static Command theme(String thread, String theme) {
+            return of(THEME, thread, "", new String[]{ theme }, 0).asking("Change the theme for everyone?",
+                    "Everyone in this chat will see the new theme. A chat color set on this device still shows "
+                            + "here.", "Change");
+        }
+
+        static Command photo(String thread, byte[] jpeg) {
+            return new Command(PHOTO, thread, "", new String[0], 0, jpeg, "Change the group photo?",
+                    "Everyone in this group will see this picture. It is uploaded without end-to-end encryption.",
+                    "Change photo");
         }
 
         static Command rename(String thread, String name) {
@@ -307,6 +339,16 @@ final class ChatManageFlow {
         return refusal == null;
     }
 
+    /** Whether a choice can be offered now; says why when it cannot. */
+    boolean offer() {
+        if (closed) return false;
+        if (busy) {
+            screen.status(BUSY);
+            return false;
+        }
+        return ready();
+    }
+
     /** {@code queued} runs once the command has been accepted, for a screen that should then close. */
     void start(Command command, Runnable queued) {
         if (closed) return;
@@ -353,7 +395,7 @@ final class ChatManageFlow {
             }
             if (queued != null) queued.run();
             screen.status(SENDING);
-            await(command, request, timer.now() + TIMEOUT_MS);
+            await(command, request, timer.now() + (command.action == PHOTO ? PHOTO_TIMEOUT_MS : TIMEOUT_MS));
         });
     }
 

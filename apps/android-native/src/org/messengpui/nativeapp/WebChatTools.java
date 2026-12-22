@@ -542,7 +542,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 refresh.run();
             } else chooseMute(thread,refresh);
         });
-        labels.add("Quick emoji · " + quickEmoji(thread));
+        labels.add("Quick emoji on this device · " + quickEmoji(thread));
         actions.add(() -> chooseQuickEmoji(thread,refresh));
         labels.add("Open Meta’s Messenger for calls");
         actions.add(() -> {
@@ -1047,6 +1047,10 @@ final class WebChatTools implements NativeInboxView.Features {
                 try { prepare(capture, bar, thread, opened, encrypted, false); }
                 finally { CaptureProvider.discard(activity, capture); }
             });
+            return true;
+        }
+        if (request == ChatManager.PICK_PHOTO) {
+            manager.photoPicked(code, intent);
             return true;
         }
         if (request != PICK && request != EXPORT) return false;

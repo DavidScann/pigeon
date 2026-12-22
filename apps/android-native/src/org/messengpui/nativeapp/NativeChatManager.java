@@ -23,6 +23,15 @@ final class NativeChatManager {
     static native long requestNative(long handle, int action, String thread, String name, String[] ids,
             long muteUntil);
 
+    /** Upload a JPEG as a group's photo. Like {@code requestNative}: off the main thread. */
+    static native long photoNative(long handle, String thread, byte[] jpeg);
+
+    /**
+     * The themes a chooser may offer, as pairs of theme ID and ARGB color, the default first; or null.
+     * Reads the inbox: call off the main thread.
+     */
+    static native String[] themesNative(String inboxPath, String account);
+
     /** "queued", "sent", "done", "failed", "unknown" or "absent". */
     static native String stateNative(long handle, long request);
 

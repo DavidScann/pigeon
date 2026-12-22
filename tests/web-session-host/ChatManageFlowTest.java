@@ -114,11 +114,13 @@ public final class ChatManageFlowTest {
             check(options("1", kind, "1", "1").isEmpty(), "an encrypted chat with no one to block offers nothing");
         check(options("0", "3", "1", "1").isEmpty() && ChatManageFlow.options(null).isEmpty(), "unknown kinds");
         check(options("0", "2", "1", "1").equals(Arrays.asList(ChatManageFlow.Option.MEMBERS,
-                ChatManageFlow.Option.RENAME, ChatManageFlow.Option.MUTE, ChatManageFlow.Option.LEAVE,
+                ChatManageFlow.Option.RENAME, ChatManageFlow.Option.PHOTO, ChatManageFlow.Option.QUICK_EMOJI,
+                ChatManageFlow.Option.THEME, ChatManageFlow.Option.MUTE, ChatManageFlow.Option.LEAVE,
                 ChatManageFlow.Option.DELETE)), "a group has no one to block");
         check(options("0", "2", "0", "1").equals(Arrays.asList(ChatManageFlow.Option.DELETE)), "a left group");
-        check(options("0", "1", "1", "1").equals(
-                Arrays.asList(ChatManageFlow.Option.MUTE, ChatManageFlow.Option.DELETE)), "one-to-one without a peer");
+        check(options("0", "1", "1", "1").equals(Arrays.asList(ChatManageFlow.Option.QUICK_EMOJI,
+                ChatManageFlow.Option.THEME, ChatManageFlow.Option.MUTE, ChatManageFlow.Option.DELETE)),
+                "one-to-one without a peer, and no photo of its own");
         check(options("0", "1", "0", "0").contains(ChatManageFlow.Option.MUTE), "no saved member list");
         ChatManageFlow.Chat parsed = ChatManageFlow.Chat.parse(chat("0", "2", "1", "1"));
         check(parsed.members.size() == 2 && "Sam Sample".equals(parsed.members.get(1).name), "members");
@@ -132,7 +134,9 @@ public final class ChatManageFlowTest {
         ChatManageFlow.Option accept = ChatManageFlow.Option.ACCEPT, delete = ChatManageFlow.Option.DELETE,
                 block = ChatManageFlow.Option.BLOCK, unblock = ChatManageFlow.Option.UNBLOCK,
                 mute = ChatManageFlow.Option.MUTE,
-                nicknames = ChatManageFlow.Option.NICKNAMES;
+                nicknames = ChatManageFlow.Option.NICKNAMES,
+                emoji = ChatManageFlow.Option.QUICK_EMOJI,
+                theme = ChatManageFlow.Option.THEME;
         for (String folder : new String[]{ "1", "2" }) {
             check(ChatManageFlow.options(direct("0", "1", folder, "0"))
                     .equals(Arrays.asList(accept, delete, block)), "a request");
@@ -148,7 +152,7 @@ public final class ChatManageFlowTest {
                 "a hidden chat is not a request");
         for (String folder : new String[]{ "0", "3" }) {
             check(ChatManageFlow.options(direct("0", "1", folder, "0"))
-                    .equals(Arrays.asList(nicknames, mute, block, delete)), "chats and archived");
+                    .equals(Arrays.asList(nicknames, emoji, theme, mute, block, delete)), "chats and archived");
             check(ChatManageFlow.options(direct("0", "1", folder, "1"))
                     .equals(Arrays.asList(nicknames, mute, unblock, delete)), "blocked in chats");
             check(ChatManageFlow.options(direct("1", "15", folder, "0")).equals(Arrays.asList(block)),
@@ -402,7 +406,72 @@ public final class ChatManageFlowTest {
         }
     }
 
+    private static void changesForEveryone() {
+        ChatManageFlow.Command emoji = ChatManageFlow.Command.quickEmoji("42", "🌻");
+        ChatManageFlow.Command theme = ChatManageFlow.Command.theme("42", "900000000000001");
+        ChatManageFlow.Command photo = ChatManageFlow.Command.photo("42", new byte[]{ 1, 2, 3 });
+        check(ChatManageFlow.QUICK_EMOJI == 14 && ChatManageFlow.PHOTO == 15 && ChatManageFlow.THEME == 16
+                && emoji.action == 14 && emoji.name.equals("🌻") && theme.action == 16
+                && theme.ids.length == 1 && theme.ids[0].equals("900000000000001")
+                && photo.action == 15 && photo.photo.length == 3 && emoji.photo == null, "the native fields");
+        check(emoji.message.contains("Everyone") && theme.message.contains("Everyone")
+                && photo.message.contains("Everyone") && photo.message.contains("without end-to-end"),
+                "each says who sees it");
+        for (ChatManageFlow.Command command : Arrays.asList(emoji, theme, photo)) {
+            Harness off = new Harness();
+            off.sending = false;
+            check(!off.flow.offer() && ChatManageFlow.SENDING_OFF.equals(off.last()), "no picker when off");
+            off.start(command);
+            check(off.questions == 0 && off.sent.isEmpty(), "sending off");
+
+            Harness flipped = new Harness();
+            check(flipped.flow.offer(), "a picker when on");
+            flipped.start(command);
+            flipped.sending = false;
+            flipped.yes.run();
+            check(flipped.sent.isEmpty() && ChatManageFlow.SENDING_OFF.equals(flipped.last()), "off while asking");
+
+            Harness h = new Harness();
+            h.start(command);
+            check(h.questions == 1 && h.sent.isEmpty(), "asks before anything is sent or uploaded");
+            h.accept();
+            h.yes.run();
+            h.start(command);
+            check(!h.flow.offer() && h.sent.size() == 1, "one at a time");
+            h.state = "queued";
+            h.advance(130_000);
+            check(h.sent.size() == 1 && h.outcomes.equals(Arrays.asList(ChatManageFlow.Outcome.UNKNOWN)),
+                    "sent once, unanswered is unknown");
+        }
+        // A photo is given time for the upload before the task.
+        Harness h = new Harness();
+        h.start(photo);
+        h.accept();
+        h.state = "queued";
+        h.advance(90_000);
+        check(h.outcomes.isEmpty(), "still uploading");
+        h.state = "failed";
+        h.advance(ChatManageFlow.POLL_MS);
+        check(h.outcomes.equals(Arrays.asList(ChatManageFlow.Outcome.FAILED)), "a refused task is a failure");
+    }
+
+    private static void photoShapes() {
+        check(GroupPhoto.sampleSize(800, 600) == 1 && GroupPhoto.sampleSize(4000, 3000) == 2
+                && GroupPhoto.sampleSize(8000, 6000) == 4, "decoded near the size needed");
+        for (int[] size : new int[][]{ { 32768, 32768 }, { 32768, 1000 }, { 500, 32768 }, { 12000, 12000 } }) {
+            int sample = GroupPhoto.sampleSize(size[0], size[1]);
+            check(sample > 0 && (long) (size[0] / sample) * (size[1] / sample) <= GroupPhoto.MAX_PIXELS,
+                    "bounded decode");
+        }
+        for (int[] bad : new int[][]{ { 0, 10 }, { 10, -1 }, { 32769, 10 } })
+            check(GroupPhoto.sampleSize(bad[0], bad[1]) == 0, "refused unread");
+        check(Arrays.equals(GroupPhoto.square(400, 300), new int[]{ 50, 0, 300 })
+                && Arrays.equals(GroupPhoto.square(300, 401), new int[]{ 0, 50, 300 }), "the centre square");
+    }
+
     public static void main(String[] args) {
+        changesForEveryone();
+        photoShapes();
         nicknames();
         messageRemoval();
         whatIsOffered();

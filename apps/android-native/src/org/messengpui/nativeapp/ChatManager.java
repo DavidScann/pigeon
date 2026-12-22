@@ -4,6 +4,10 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
 import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -14,8 +18,11 @@ import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -24,12 +31,15 @@ import android.view.Window;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
+import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -47,6 +57,8 @@ import java.util.function.IntConsumer;
  * held chat, and the members screen. One instance per inbox screen. Names are never logged or saved here.
  */
 final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
+    /** The activity result of the group photo picker. */
+    static final int PICK_PHOTO = 75;
     private final Activity activity;
     private final String account, path;
     private final Palette palette;
@@ -66,6 +78,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private long requestedOn;
     private boolean requestedRemoval;
     private boolean disposed;
+    /** The group whose photo is being picked. */
+    private String photoThread;
 
     ChatManager(Activity activity, String account, Palette palette, BiConsumer<TextView, String> avatar) {
         this.activity = activity;
@@ -147,6 +161,9 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         switch (option) {
             case MEMBERS: return "Members";
             case RENAME: return "Rename group";
+            case PHOTO: return "Group photo";
+            case QUICK_EMOJI: return "Quick emoji for everyone in the chat";
+            case THEME: return "Theme for everyone in the chat";
             case NICKNAMES: return "Nicknames";
             case MUTE: return chat.mutedAt(System.currentTimeMillis())
                     ? "Muted on your account (all devices) · change"
@@ -172,6 +189,15 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                 break;
             case NICKNAMES:
                 nicknames(thread, chat);
+                break;
+            case PHOTO:
+                pickPhoto(thread);
+                break;
+            case QUICK_EMOJI:
+                quickEmoji(thread);
+                break;
+            case THEME:
+                theme(thread);
                 break;
             case MUTE:
                 mute(thread, chat);
@@ -281,6 +307,80 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                 })
                 .setNegativeButton("Cancel", null).create();
         ask(input);
+    }
+
+    private void quickEmoji(String thread) {
+        if (!flow.offer()) return;
+        ask(EmojiPicker.build(activity,
+                activity.getSharedPreferences(EmojiPicker.storeName(account), Context.MODE_PRIVATE), symbol -> {
+                    if (usable() && EmojiText.shortcut(symbol))
+                        flow.start(ChatManageFlow.Command.quickEmoji(thread, symbol), null);
+                }));
+    }
+
+    /** Only themes already seen in saved chats, and the default, each shown by its color. */
+    private void theme(String thread) {
+        if (!flow.offer()) return;
+        background(() -> NativeChatManager.themesNative(path, account), null, themes -> {
+            if (themes == null || themes.length < 2) {
+                status("Themes cannot be read right now.");
+                return;
+            }
+            CharSequence[] entries = new CharSequence[themes.length / 2];
+            for (int i = 0; i < entries.length; i++) {
+                int color = Integer.parseInt(themes[i * 2 + 1]);
+                String label = "●  " + (i == 0 ? "Default blue" : String.format("Color #%06X", color & 0xFFFFFF));
+                SpannableString entry = new SpannableString(label);
+                entry.setSpan(new ForegroundColorSpan(color), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                entries[i] = entry;
+            }
+            ask(new AlertDialog.Builder(activity).setTitle("Theme for everyone (seen in your chats)")
+                    .setItems(entries, (d, index) -> {
+                        if (usable()) flow.start(ChatManageFlow.Command.theme(thread, themes[index * 2]), null);
+                    })
+                    .setNegativeButton("Cancel", null).create());
+        });
+    }
+
+    private void pickPhoto(String thread) {
+        if (!flow.offer()) return;
+        photoThread = thread;
+        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
+        try {
+            activity.startActivityForResult(pick, PICK_PHOTO);
+        } catch (RuntimeException unavailable) {
+            photoThread = null;
+            status("No file picker available");
+        }
+    }
+
+    /** The picker's answer. The picture is cropped here and uploaded only after the question is answered. */
+    void photoPicked(int result, Intent data) {
+        String thread = photoThread;
+        photoThread = null;
+        Uri picked = result == Activity.RESULT_OK && data != null ? data.getData() : null;
+        if (thread == null || picked == null || !"content".equals(picked.getScheme()) || !usable()) return;
+        background(() -> {
+            byte[] raw = null;
+            try (InputStream in = activity.getContentResolver().openInputStream(picked)) {
+                if (in == null) return null;
+                raw = AttachmentInput.read(in, -1);
+                return GroupPhoto.prepare(raw);
+            } catch (OutOfMemoryError exhausted) {
+                return null;
+            } finally {
+                if (raw != null) Arrays.fill(raw, (byte) 0);
+            }
+        }, null, jpeg -> {
+            if (jpeg == null) status("Choose a readable picture up to 8 MiB");
+            else flow.start(ChatManageFlow.Command.photo(thread, jpeg), null);
+        });
+    }
+
+    /** A confirmed change for everyone must show, so this device's own choice for the chat is dropped. */
+    private void dropOwnQuickEmoji(String thread) {
+        activity.getSharedPreferences("quick-emoji-" + account, Context.MODE_PRIVATE)
+                .edit().remove(ChatMedia.avatarKey(thread)).apply();
     }
 
     private void mute(String thread, ChatManageFlow.Chat chat) {
@@ -476,12 +576,26 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             no.run();
             return;
         }
-        AlertDialog next = new AlertDialog.Builder(activity)
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity)
                 .setTitle(command.title)
                 .setMessage(command.message)
                 .setPositiveButton(command.button, (d, which) -> yes.run())
-                .setNegativeButton("Cancel", null)
-                .create();
+                .setNegativeButton("Cancel", null);
+        if (command.photo != null) {
+            Bitmap picture = BitmapFactory.decodeByteArray(command.photo, 0, command.photo.length);
+            if (picture == null) {
+                no.run();
+                status("Couldn’t show this picture");
+                return;
+            }
+            ImageView preview = new ImageView(activity);
+            preview.setImageBitmap(picture);
+            preview.setContentDescription("The new group photo");
+            preview.setAdjustViewBounds(true);
+            preview.setMaxHeight(dp(240));
+            builder.setView(preview);
+        }
+        AlertDialog next = builder.create();
         next.setOnDismissListener(d -> no.run());
         ask(next);
     }
@@ -515,6 +629,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             else status("The group will appear in Chats.");
             return;
         }
+        if (done && command.action == ChatManageFlow.QUICK_EMOJI) dropOwnQuickEmoji(command.thread);
         if (done && command.action == ChatManageFlow.MUTE && command.muteUntil != ChatManageFlow.MUTE_OFF)
             MessageNotifier.cancelMessages(activity, command.thread);
         if (done && command.action == ChatManageFlow.DELETE) {
@@ -567,8 +682,17 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                     ? NativeWebSession.removeNative(session, command.thread, command.ids[0]) : 0L, 0L, done::accept);
             return;
         }
-        background(() -> NativeChatManager.requestNative(session, command.action, command.thread, command.name,
-                command.ids, command.muteUntil), 0L, done::accept);
+        background(() -> {
+            if (command.photo == null) return NativeChatManager.requestNative(session, command.action,
+                    command.thread, command.name, command.ids, command.muteUntil);
+            // Another account or a sign-out since the question uploads nothing.
+            try {
+                return handle() == session && sendingAllowed()
+                        ? NativeChatManager.photoNative(session, command.thread, command.photo) : 0L;
+            } finally {
+                Arrays.fill(command.photo, (byte) 0);
+            }
+        }, 0L, done::accept);
     }
 
     @Override public void removeLocal(String thread, String id, Consumer<Boolean> done) {
