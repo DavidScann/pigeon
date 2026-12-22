@@ -30,6 +30,9 @@ impl ManageGateway for Fake {
     fn rename(&mut self, key: i64, name: &str) -> Option<i64> {
         self.task(format!("rename {key} {name}"))
     }
+    fn nickname(&mut self, key: i64, contact: i64, name: &str) -> Option<i64> {
+        self.task(format!("nickname {key} {contact} {name}"))
+    }
     fn add(&mut self, key: i64, ids: &[i64]) -> Option<i64> {
         self.task(format!("add {key} {ids:?}"))
     }
@@ -178,7 +181,15 @@ fn every_action() -> Vec<Action> {
         Action::Leave,
         Action::Delete,
         Action::Mute(-1),
+        nick(8, "Sammy"),
     ]
+}
+
+fn nick(contact: i64, value: &str) -> Action {
+    Action::Nickname {
+        contact,
+        name: Zeroizing::new(value.into()),
+    }
 }
 
 #[test]
@@ -698,4 +709,57 @@ fn a_block_is_done_only_on_a_successful_row_and_is_never_resent() {
     f.dispatch(1);
     f.dispatch(100);
     assert_eq!(f.gateway.sent.len(), 3);
+}
+
+#[test]
+fn a_nickname_is_for_a_person_in_a_plain_chat_and_leaves_once_behind_the_switch() {
+    let mut f = Fixture::new();
+    // Not someone outside the chat, not a blank or over-long name.
+    for action in [nick(11, "x"), nick(0, "x"), nick(8, "  "), nick(8, &"n".repeat(51))] {
+        assert_eq!(f.queue(GROUP, action), None);
+    }
+    assert_eq!(f.queue(SECRET, nick(8, "x")), None);
+    f.shared.set_sending_allowed(false);
+    assert_eq!(f.queue(GROUP, nick(8, "x")), None);
+    f.shared.set_sending_allowed(true);
+    for (chat, contact, value, wire) in [
+        (GROUP, 8, "Sammy", "nickname 42 8 Sammy"),
+        (GROUP, 7, "Me", "nickname 42 7 Me"),
+        (DIRECT, 8, "", "nickname 8 8 "),
+    ] {
+        f.gateway.sent.clear();
+        let request = f.sent(chat, nick(contact, value));
+        f.dispatch(1);
+        assert_eq!(f.gateway.sent, [wire]);
+        // Unanswered is unknown, never sent again.
+        f.answer(ChatOutcome::Unanswered);
+        f.dispatch(100);
+        assert_eq!((f.state(request), f.gateway.sent.len()), ("unknown", 1));
+    }
+    // Switched off between the question and the send.
+    f.gateway.sent.clear();
+    let held = f.queue(GROUP, nick(8, "x")).unwrap();
+    f.shared.set_sending_allowed(false);
+    f.dispatch(200);
+    assert_eq!((f.state(held), f.gateway.sent.len()), ("failed", 0));
+}
+
+#[test]
+fn only_a_full_row_with_that_name_confirms_a_nickname() {
+    let mut f = Fixture::new();
+    let row = |contact_id, nickname: Option<&str>| {
+        Record::ParticipantAdded(ThreadParticipant {
+            thread_key: GROUP,
+            contact_id,
+            nickname: nickname.map(Into::into),
+            is_admin: false,
+        })
+    };
+    for (value, shown) in [("Sammy", Some("Sammy")), ("", Some(""))] {
+        let request = f.sent(GROUP, nick(8, value));
+        f.observe(&[row(9, shown), row(8, None), row(8, Some("Other"))]);
+        assert_eq!(f.state(request), "sent");
+        f.observe(&[row(8, shown)]);
+        assert_eq!(f.state(request), "done");
+    }
 }

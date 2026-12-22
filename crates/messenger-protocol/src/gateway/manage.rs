@@ -1,4 +1,4 @@
-//! Tasks that manage a chat: rename, members, delete, mute and new groups for
+//! Tasks that manage a chat: rename, nicknames, members, delete, mute and new groups for
 //! unencrypted chats, removing one message for the account, accepting a message
 //! request, and blocking a person.
 //!
@@ -9,6 +9,7 @@
 //! | Label | Queue | Purpose |
 //! | --- | --- | --- |
 //! | `32` | the thread key | rename a group |
+//! | `44` | `thread_participant_nickname` | set or clear one person's nickname |
 //! | `23` | the thread key | add members |
 //! | `140` | `remove_participant_v2` | remove a member, or leave |
 //! | `146` | the thread key | delete the chat from this account |
@@ -27,6 +28,7 @@ use std::fmt;
 
 pub const LABEL_ADD_PARTICIPANTS: &str = "23";
 pub const LABEL_RENAME_THREAD: &str = "32";
+pub const LABEL_SET_NICKNAME: &str = "44";
 pub const LABEL_CREATE_GROUP: &str = "130";
 pub const LABEL_REMOVE_PARTICIPANT: &str = "140";
 pub const LABEL_MUTE_THREAD: &str = "144";
@@ -35,6 +37,7 @@ pub const LABEL_ACCEPT_REQUEST: &str = "66";
 pub const LABEL_BLOCK_USER: &str = "334";
 pub const LABEL_REMOVE_MESSAGE: &str = "155";
 const ACCEPT_QUEUE: &str = "message_request";
+const NICKNAME_QUEUE: &str = "thread_participant_nickname";
 const BLOCK_QUEUE: &str = "native_sync_block";
 /// The sync group an end-to-end encrypted thread is accepted in.
 const ENCRYPTED_SYNC_GROUP: i64 = 95;
@@ -44,6 +47,7 @@ const GROUP_SEND_TYPE: i64 = 8;
 
 /// Local caps, not protocol limits.
 pub const MAX_GROUP_NAME_CHARS: usize = 100;
+pub const MAX_NICKNAME_CHARS: usize = 50;
 pub const MAX_ADDED_MEMBERS: usize = 50;
 /// A group needs this many people besides the account.
 pub const MIN_GROUP_OTHERS: usize = 2;
@@ -57,6 +61,14 @@ pub fn valid_group_name(name: &str) -> bool {
     !name.trim().is_empty()
         && name.chars().count() <= MAX_GROUP_NAME_CHARS
         && !name.chars().any(char::is_control)
+}
+
+/// Empty, which clears it, or a short name free of control characters that is not blank.
+pub fn valid_nickname(name: &str) -> bool {
+    name.is_empty()
+        || !name.trim().is_empty()
+            && name.chars().count() <= MAX_NICKNAME_CHARS
+            && !name.chars().any(char::is_control)
 }
 
 /// `-1`, `0`, or a positive Unix time in milliseconds.
@@ -100,6 +112,15 @@ macro_rules! redacted {
 pub struct RenameThread<'a> {
     pub thread_key: i64,
     pub name: &'a str,
+}
+
+/// Set what one person is called in a chat (label 44). An empty name clears it.
+/// The label, queue and fields are those two independent public clients send;
+/// both write the IDs as strings.
+pub struct SetNickname<'a> {
+    pub thread_key: i64,
+    pub contact_id: i64,
+    pub nickname: &'a str,
 }
 
 /// Add people to a group (label 23).
@@ -162,6 +183,7 @@ redacted!(
     AcceptMessageRequest => "AcceptMessageRequest",
     SetUserBlock<'_> => "SetUserBlock",
     RenameThread<'_> => "RenameThread",
+    SetNickname<'_> => "SetNickname",
     AddParticipants<'_> => "AddParticipants",
     RemoveParticipant => "RemoveParticipant",
     DeleteThread => "DeleteThread",
@@ -189,6 +211,32 @@ impl Task for RenameThread<'_> {
         Ok(JsonObject::new()
             .int("thread_key", self.thread_key)
             .raw("thread_name", &name)
+            .int("sync_group", 1)
+            .finish())
+    }
+}
+
+impl Task for SetNickname<'_> {
+    fn label(&self) -> &'static str {
+        LABEL_SET_NICKNAME
+    }
+
+    fn queue_name(&self) -> String {
+        NICKNAME_QUEUE.to_owned()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread(self.thread_key)?;
+        if self.contact_id <= 0 {
+            return Err(RequestError::InvalidField("contact_id"));
+        }
+        if !valid_nickname(self.nickname) {
+            return Err(RequestError::InvalidField("nickname"));
+        }
+        Ok(JsonObject::new()
+            .string("thread_key", &self.thread_key.to_string())
+            .string("contact_id", &self.contact_id.to_string())
+            .string("nickname", self.nickname)
             .int("sync_group", 1)
             .finish())
     }
@@ -472,6 +520,33 @@ mod tests {
                 .into()
             )
         );
+    }
+
+    #[test]
+    fn gateway_nickname_exact_json_and_bounds() {
+        let task = |thread_key, contact_id, nickname| SetNickname {
+            thread_key,
+            contact_id,
+            nickname,
+        };
+        for (name, wire) in [("Sam \"B\"", r#""Sam \"B\"""#), ("", r#""""#)] {
+            assert_eq!(
+                parts(&task(THREAD, A, name)),
+                (
+                    "44",
+                    "thread_participant_nickname".into(),
+                    format!(
+                        r#"{{"thread_key":"800000000000001","contact_id":"900000000000007","nickname":{wire},"sync_group":1}}"#
+                    )
+                )
+            );
+        }
+        let long = "é".repeat(MAX_NICKNAME_CHARS + 1);
+        for bad in [task(0, A, "a"), task(THREAD, 0, "a"), task(THREAD, A, " "), task(THREAD, A, "a\nb"), task(THREAD, A, &long)] {
+            assert!(bad.payload().is_err());
+        }
+        let shown = format!("{:?}", task(THREAD, A, "Secret"));
+        assert!(!shown.contains("8000000") && !shown.contains("Secret"), "{shown}");
     }
 
     #[test]

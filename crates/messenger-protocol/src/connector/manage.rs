@@ -14,7 +14,7 @@ use crate::{
         ids::new_uuid_v4,
         manage::{
             AcceptMessageRequest, AddParticipants, CreateGroup, DeleteThread, MuteThread,
-            RemoveMessage, RemoveParticipant, RenameThread, SetUserBlock,
+            RemoveMessage, RemoveParticipant, RenameThread, SetNickname, SetUserBlock,
         },
     },
     lightspeed::{Record, TaskSignal, Value},
@@ -32,6 +32,22 @@ impl Connector {
             &RenameThread { thread_key, name },
             PendingKind::Manage { thread_key },
         )
+    }
+
+    /// Set or clear (empty) one person's nickname in a chat. Has a server effect.
+    pub fn set_nickname(
+        &mut self,
+        thread_key: i64,
+        contact_id: i64,
+        nickname: &str,
+    ) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        let task = SetNickname {
+            thread_key,
+            contact_id,
+            nickname,
+        };
+        self.open_task(&task, PendingKind::Manage { thread_key })
     }
 
     pub fn add_participants(

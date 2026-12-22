@@ -1,4 +1,4 @@
-//! Chat management on the running session: rename, members, leave, delete,
+//! Chat management on the running session: rename, nicknames, members, leave, delete,
 //! account-wide mute and new groups for unencrypted chats; accepting a message
 //! request and blocking a person for either kind.
 //!
@@ -21,7 +21,7 @@ use super::*;
 use messenger_core::sqlite::inbox::{ChatInfo, InboxReader, MAX_MUTE_UPDATES, ThreadFolder};
 use messenger_protocol::{
     connector::{ChatOutcome, replaced_thread},
-    gateway::manage::{MIN_GROUP_OTHERS, valid_group_name, valid_members, valid_mute},
+    gateway::manage::{MIN_GROUP_OTHERS, valid_group_name, valid_members, valid_mute, valid_nickname},
 };
 
 const MAX_WAIT: Duration = Duration::from_secs(45);
@@ -35,6 +35,11 @@ const MAX_UNRESOLVED: usize = 64;
 #[derive(Clone)]
 pub(crate) enum Action {
     Rename(Zeroizing<String>),
+    /// What one person is called in this chat; empty clears it.
+    Nickname {
+        contact: i64,
+        name: Zeroizing<String>,
+    },
     Add(Vec<i64>),
     Remove(i64),
     Leave,
@@ -113,6 +118,7 @@ impl Requests {
 
 trait ManageGateway {
     fn rename(&mut self, key: i64, name: &str) -> Option<i64>;
+    fn nickname(&mut self, key: i64, contact: i64, name: &str) -> Option<i64>;
     fn add(&mut self, key: i64, ids: &[i64]) -> Option<i64>;
     fn remove(&mut self, key: i64, contact: i64) -> Option<i64>;
     fn delete(&mut self, key: i64) -> Option<i64>;
@@ -126,6 +132,9 @@ trait ManageGateway {
 impl ManageGateway for Connector {
     fn rename(&mut self, key: i64, name: &str) -> Option<i64> {
         self.rename_thread(key, name).ok()
+    }
+    fn nickname(&mut self, key: i64, contact: i64, name: &str) -> Option<i64> {
+        self.set_nickname(key, contact, name).ok()
     }
     fn add(&mut self, key: i64, ids: &[i64]) -> Option<i64> {
         self.add_participants(key, ids).ok()
@@ -193,6 +202,13 @@ fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
                     .iter()
                     .any(|member| member.contact_id == id.to_string())
         }
+        // Anyone in the chat, the account included.
+        Action::Nickname { contact, .. } => {
+            inside
+                && (!other(*contact)
+                    || info.peer.as_deref().and_then(plain::key) == Some(*contact)
+                    || info.members.iter().any(|member| member.contact_id == contact.to_string()))
+        }
         Action::Delete => true,
         Action::Mute(_) => inside,
         // Decided above.
@@ -203,6 +219,7 @@ fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
 fn valid_input(action: &Action) -> bool {
     match action {
         Action::Rename(name) => valid_group_name(name),
+        Action::Nickname { contact, name } => *contact > 0 && valid_nickname(name),
         Action::Add(ids) => valid_members(ids, 1),
         Action::Remove(id) => *id > 0,
         Action::Mute(expire) => valid_mute(*expire),
@@ -240,6 +257,12 @@ fn confirmed_by(command: &mut Command, account: i64, records: &[Record]) -> bool
             }) => *thread_key == key && saved.as_str() == name.as_str(),
             Record::Thread(t) => t.thread_key == key && t.name.as_deref() == Some(name.as_str()),
             _ => false,
+        }),
+        // A full participant row carries the name, empty once cleared.
+        Action::Nickname { contact, name } => records.iter().any(|r| {
+            matches!(r, Record::ParticipantAdded(added)
+                if added.thread_key == key && added.contact_id == *contact
+                    && added.nickname.as_deref() == Some(name.as_str()))
         }),
         Action::Add(_) => {
             for record in records {
@@ -484,6 +507,7 @@ impl Shared {
                     // Everything below is for a chat the connection knows as unencrypted.
                     _ if !allows_plain(gateway, key) => None,
                     Action::Rename(name) => gateway.rename(key, name),
+                    Action::Nickname { contact, name } => gateway.nickname(key, *contact, name),
                     Action::Add(ids) => gateway.add(key, ids),
                     Action::Remove(contact) => gateway.remove(key, *contact),
                     Action::Leave => plain::key(account).and_then(|own| gateway.remove(key, own)),
@@ -625,6 +649,8 @@ mod jni_boundary {
     const ACCEPT: jint = 8;
     const BLOCK: jint = 9;
     const UNBLOCK: jint = 10;
+    /// 11 and 12 are Java's message removals, which never come here.
+    const NICKNAME: jint = 13;
     /// Longest ID list accepted from Java.
     const MAX_IDS: i32 = 64;
 
@@ -675,8 +701,8 @@ mod jni_boundary {
     }
 
     /// The saved chat: encrypted, kind, member, listed, name, mute, folder, the
-    /// other person of a one-to-one (or empty), blocked, then an ID and a name
-    /// for each member. Null when unknown or unreadable. Reads the inbox; call
+    /// other person of a one-to-one (or empty), blocked, then an ID, a name and
+    /// a nickname (or empty) for each member. Null when unknown or unreadable. Reads the inbox; call
     /// off the main thread.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_infoNative(
@@ -711,6 +737,7 @@ mod jni_boundary {
             for member in info.members {
                 values.push(member.contact_id);
                 values.push(member.name.unwrap_or_default());
+                values.push(member.nickname.unwrap_or_default());
             }
             strings(&mut env, &values)
         }))
@@ -765,6 +792,13 @@ mod jni_boundary {
             let thread = identifier(&mut env, &thread).ok()?;
             let action = match action {
                 RENAME => Action::Rename(Zeroizing::new(read_text(&mut env, &name, 512).ok()?)),
+                NICKNAME => match ids.as_slice() {
+                    [contact] => Action::Nickname {
+                        contact: *contact,
+                        name: Zeroizing::new(read_text(&mut env, &name, 512).ok()?),
+                    },
+                    _ => return None,
+                },
                 ADD => Action::Add(ids),
                 REMOVE => match ids.as_slice() {
                     [id] => Action::Remove(*id),
