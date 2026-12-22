@@ -58,6 +58,15 @@ final class NativeInboxView {
         default long mediaStamp(NativeInbox.Message row) { return 0; }
         void openMedia(NativeInbox.Message row);
         default void showReactions(NativeInbox.Message row) {}
+        /** The text with its web and mail addresses marked. */
+        default CharSequence links(String text) { return text; }
+        /** Opens the address at this point of a message, if there is one. */
+        default boolean openLink(TextView message, float x, float y) { return false; }
+        /** Puts message text on the clipboard. */
+        default void copy(String text) {}
+        /** Whether a copy of this message can go to another chat. */
+        default boolean canForward(NativeInbox.Message row) { return false; }
+        default void forward(NativeInbox.Message row) {}
         void pick(String thread, NativeSendBar bar);
         /** The mic was tapped: start or stop a voice note. The bar shows the recording state. */
         default void voice(String thread, NativeSendBar bar) {}
@@ -106,6 +115,7 @@ final class NativeInboxView {
     private TextView chatMenu, chatCall, chatVideo, compose, folders;
     private NativeInbox.Message choosing;
     private long optionGeneration, optionRoute, headingGeneration;
+    private boolean optionSend;
     private String attemptedHead;
     private String lastActionNotice = "";
     private Composer composer;
@@ -697,7 +707,9 @@ final class NativeInboxView {
     }
 
     private void showOptions(NativeInbox.Message message) {
-        if (readOnly && !canReactTo(message)) return;
+        if (readOnly && (message.unsent || displayed == null || displayed.screen != Screen.HISTORY)) return;
+        if (readOnly && !canReactTo(message) && (features == null
+                || !NativeInboxController.hasQueryText(message.body) && !features.canForward(message))) return;
         if (!current() || displayed.loading || displayed.savingActivity || displayed.screen == Screen.SEARCH
                 || !displayed.active().rows.contains(message)) return;
         dismissOptions();
@@ -705,6 +717,7 @@ final class NativeInboxView {
         if (composer != null) composer.cancelRemoval();
         choosing = message;
         optionRoute = sendBar == null ? -1 : sendBar.generation();
+        optionSend = canReactTo(message);
         long generation = ++optionGeneration;
         boolean history = displayed.screen == Screen.HISTORY;
         LinearLayout top = new LinearLayout(context);
@@ -776,18 +789,35 @@ final class NativeInboxView {
     }
 
     /**
-     * Edit and unsend for the person's own messages in a supported chat. Both act through the
-     * send bar, so they show only where {@code sendBar.canModify} allows. Edit needs a text message and
+     * Copy and forward for any message, then edit and unsend for the person's own messages in a supported
+     * chat. The last two act through the send bar, so they show only where {@code sendBar.canModify} allows. Edit needs a text message and
      * pre-fills the box labelled "Save edit"; unsend covers any of their own and confirms with a second
      * tap, because this view has no dialog to confirm in. The session re-checks that the target is
      * really the person's own message before anything goes out.
      */
     private void addModifyRow(NativeInbox.Message message, long generation, boolean history) {
-        if (sendBar == null || !sendBar.visible() || !history || message.unsent
-                || !controller.fromOwner(message) || !sendBar.canModify(message.threadId)) return;
+        if (!history || message.unsent) return;
         LinearLayout row = new LinearLayout(context);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(14), 0, 0, 0);
+        if (readOnly && features != null) {
+            if (NativeInboxController.hasQueryText(message.body)) row.addView(action("Copy", () -> {
+                if (generation != optionGeneration || choosing != message || !current()) return;
+                dismissOptions();
+                features.copy(message.body);
+            }));
+            if (features.canForward(message)) row.addView(action("Forward", () -> {
+                if (generation != optionGeneration || choosing != message || !current()) return;
+                dismissOptions();
+                features.forward(message);
+            }));
+        }
+        addOwnActions(row, message, generation);
+        if (row.getChildCount() > 0) options.addView(row);
+    }
+
+    private void addOwnActions(LinearLayout row, NativeInbox.Message message, long generation) {
+        if (sendBar == null || !sendBar.visible() || !controller.fromOwner(message)
+                || !sendBar.canModify(message.threadId)) return;
         if (message.kind == NativeInbox.KIND_TEXT) {
             row.addView(action("Edit", () -> {
                 if (generation != optionGeneration || choosing != message || !current() || sendBar == null) return;
@@ -801,6 +831,10 @@ final class NativeInboxView {
             if (generation != optionGeneration || choosing != message || !current() || sendBar == null) return;
             if (!armed[0]) {
                 armed[0] = true;
+                // Room for the longer label, and nothing else to hit by mistake.
+                for (int i = 0; i < row.getChildCount(); i++) {
+                    if (row.getChildAt(i) != unsend[0]) showAction((TextView) row.getChildAt(i), false);
+                }
                 unsend[0].setText("Confirm unsend");
                 unsend[0].setContentDescription("Tap again to unsend this message for everyone");
                 return;
@@ -808,7 +842,6 @@ final class NativeInboxView {
             if (sendBar.unsend(message.threadId, message.id)) dismissOptions();
         });
         row.addView(unsend[0]);
-        options.addView(row);
     }
 
     /** Defaults for a reaction sent to the other person. An implementation choice, not Messenger's own order. */
@@ -1508,7 +1541,7 @@ final class NativeInboxView {
         if (disposed) return;
         if (sendBar != null) {
             sendBar.refresh();
-            if (choosing != null && (optionRoute != sendBar.generation() || !canReactTo(choosing)))
+            if (choosing != null && (optionRoute != sendBar.generation() || optionSend != canReactTo(choosing)))
                 dismissOptions();
         }
         if (sendThread != null) showBanner();

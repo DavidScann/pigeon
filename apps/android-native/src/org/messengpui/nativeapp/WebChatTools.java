@@ -182,6 +182,20 @@ final class WebChatTools implements NativeInboxView.Features {
         catch (UnsatisfiedLinkError | RuntimeException unavailable) { return 0; }
     }
 
+    @Override public CharSequence links(String text) { return ChatLinks.mark(text); }
+
+    @Override public boolean openLink(TextView message, float x, float y) { return ChatLinks.openAt(message, x, y); }
+
+    @Override public void copy(String text) {
+        android.content.ClipboardManager board =
+                (android.content.ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (board == null) return;
+        try { board.setPrimaryClip(android.content.ClipData.newPlainText("Message", text)); }
+        catch (RuntimeException refused) { note("Could not copy"); return; }
+        // Android 13 and later show their own confirmation.
+        if (Build.VERSION.SDK_INT < 33) note("Copied");
+    }
+
     @Override public void call(String thread, boolean video) { CallHandoff.confirm(activity, account, thread, video); }
 
     @Override public void viewed(String thread, String messageId) {

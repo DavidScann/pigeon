@@ -51,6 +51,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     private List<Pending> pending = Collections.emptyList();
     private Screen screen;
     private String anchor;
+    /** The message that shows when it was sent, by ID. */
+    private String detail;
     private boolean quoted;
     private Predicate<NativeInbox.Message> fromOwner;
     private ChatDrafts drafts;
@@ -337,10 +339,16 @@ final class NativeInboxAdapter extends BaseAdapter {
                 return true;
             }
         }
+        private float downX, downY;
         final TextView date = new TextView(context);
         final TextView identity = new TextView(context);
         final TextView body = new TextView(context) {
             @Override public boolean onTouchEvent(MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    downX = event.getX();
+                    downY = event.getY();
+                }
+                if (fromOwner != null) return super.onTouchEvent(event);
                 // Selectable text normally consumes the first click to acquire touch focus.
                 // Take focus on release so scrolling and selection still belong to Android.
                 if (event.getActionMasked() == MotionEvent.ACTION_UP && !hasFocus() && !hasSelection()) {
@@ -379,7 +387,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setPadding(dp(14), dp(9), dp(14), dp(9));
             body.setTextSize(16);
             body.setTextColor(palette.ink);
-            body.setTextIsSelectable(true);
+            // The signed-in chat opens its actions on a long press, and they hold Copy.
+            body.setTextIsSelectable(fromOwner == null);
             body.setMaxWidth(dp(340));
             container.addView(body, new LinearLayout.LayoutParams(-2, -2));
             reaction.setTextSize(17);
@@ -407,7 +416,8 @@ final class NativeInboxAdapter extends BaseAdapter {
         void bind(NativeInbox.Message message, NativeInbox.Message previous, boolean selected) {
             container.bindTo(message);
             long gap = previous == null ? Long.MAX_VALUE : message.timestampMs - previous.timestampMs;
-            boolean stamp = gap >= TIME_GAP_MS;
+            boolean detailed = message.id.equals(detail);
+            boolean stamp = detailed || gap >= TIME_GAP_MS;
             boolean start = selected || gap >= GROUP_GAP_MS || previous == null
                     || !previous.senderId.equals(message.senderId);
             date.setVisibility(stamp ? View.VISIBLE : View.GONE);
@@ -457,7 +467,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean big = message.kind == NativeInbox.KIND_TEXT && !message.unsent && EmojiText.isBig(message.display());
             if (big) bubble.setColor(0); // transparent
             body.setTextSize(big ? 16 * EmojiText.BIG_SCALE : 16);
-            body.setText(shown);
+            body.setText(features == null || message.unsent ? shown : features.links(shown));
             // An unsent message is a notice, not text: quieter than the rest.
             body.setTextColor(blue ? palette.inkOn(accent) : message.unsent ? palette.subtle : palette.ink);
             body.setContentDescription(showName ? null : author + ". " + shown);
@@ -495,7 +505,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             });
             reactions.setClickable(inspect);
             reactions.setFocusable(inspect);
-            String seenLine = !own || message.unsent ? null : message.seenBy != null ? message.seenBy : message.seen ? "Seen" : null;
+            String seenLine = !own || message.unsent ? null : message.seenBy != null ? message.seenBy : message.seen ? "Seen"
+                    : detailed ? "Sent" : null;
             seen.setVisibility(seenLine != null ? View.VISIBLE : View.GONE);
             seen.setText(seenLine == null ? "" : seenLine);
             int emoji = message.activity.reaction;
@@ -504,13 +515,19 @@ final class NativeInboxAdapter extends BaseAdapter {
             reaction.setContentDescription(emoji == 0 ? null : "Your local reaction, "
                     + NativeInboxActivity.label(emoji) + ". Change reaction");
             long bound = generation;
-            // Keep Android's own long press for text selection. A tap opens reactions.
+            // The local inbox keeps Android's own long press for text selection, and a tap opens reactions.
+            // In the signed-in chat a tap opens a link or shows when the message was sent.
             body.setOnClickListener(view -> {
                 if (bound != generation || body.hasSelection()) return;
+                if (features != null && features.openLink(body, downX, downY)) return;
                 if (available) features.openMedia(message);
-                else actions.accept(message);
+                else if (fromOwner == null) actions.accept(message);
+                else {
+                    detail = message.id.equals(detail) ? null : message.id;
+                    notifyDataSetChanged();
+                }
             });
-            body.setOnLongClickListener(!attachment ? null : view -> {
+            body.setOnLongClickListener(!attachment && fromOwner == null ? null : view -> {
                 if (bound != generation || body.hasSelection()) return false;
                 actions.accept(message);
                 return true;

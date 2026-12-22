@@ -2037,10 +2037,10 @@ public final class NativeInboxViewTest {
             h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
             LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);
             TextView body = (TextView) h.row(0, null).getChildAt(3);
-            body.performClick();
+            body.performLongClick();
             check(options.getVisibility() == View.GONE, "no reaction row before the thread is known to be sendable");
             reacting.checks.remove(0).accept(Kind.ENCRYPTED);
-            body.performClick();
+            body.performLongClick();
             check(options.getVisibility() == View.VISIBLE, "options shown");
             check(options.getChildCount() == 3, "target line, reaction header and one row of reactions, got " + options.getChildCount());
             LinearLayout hiddenBar = (LinearLayout)h.rootView.getChildAt(8);
@@ -2057,11 +2057,11 @@ public final class NativeInboxViewTest {
             check(hiddenBar.getVisibility() == View.VISIBLE, "dismissing the panel restores the editor");
             check(reacting.sent.size() == 1 && reacting.sent.get(0).startsWith(SECOND.threadId + "|react|")
                     && reacting.sent.get(0).endsWith("|\uD83D\uDC4D") && options.getVisibility() == View.GONE, "one reaction request, panel closed");
-            body.performClick();
+            body.performLongClick();
             check(options.getVisibility() == View.GONE, "nothing more while it is in flight");
             reacting.outcomes.put(1L, new NativeSendFlow.Outcome("confirmed", null, 0));
             h.view.refreshSend();
-            body.performClick();
+            body.performLongClick();
             check(options.getVisibility() == View.VISIBLE, "options open again once the first request ended");
             ((TextView) ((LinearLayout) options.getChildAt(1)).getChildAt(1)).performClick();
             check(reacting.sent.size() == 2 && reacting.sent.get(1).startsWith(SECOND.threadId + "|react|") && reacting.sent.get(1).endsWith("|"),
@@ -2078,7 +2078,7 @@ public final class NativeInboxViewTest {
             h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
             plainChat.checks.remove(0).accept(Kind.PLAIN);
             LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);
-            ((TextView) h.row(0, null).getChildAt(3)).performClick();
+            ((TextView) h.row(0, null).getChildAt(3)).performLongClick();
             check(options.getVisibility() == View.VISIBLE && plainChat.sent.isEmpty(), "plain reaction row needs a deliberate press");
             ((LinearLayout) options.getChildAt(2)).getChildAt(0).performClick();
             check(plainChat.sent.size()==1 && options.getVisibility()==View.GONE, "plain reaction queued once");
@@ -2094,7 +2094,7 @@ public final class NativeInboxViewTest {
                     null, null, null, false, -1, null, false, NativeInbox.KIND_TEXT, false, false, "😂 1", null, false, "😂");
             h.complete(SECOND.threadId, null, page(null,selected));
             removeMine.checks.remove(0).accept(Kind.PLAIN);
-            ((TextView)h.row(0,null).getChildAt(3)).performClick();
+            ((TextView)h.row(0,null).getChildAt(3)).performLongClick();
             LinearLayout options = (LinearLayout)h.rootView.getChildAt(9);
             TextView chosen = (TextView)((LinearLayout)options.getChildAt(2)).getChildAt(2);
             check(chosen.getContentDescription().toString().equals("Remove your reaction 😂")
@@ -2199,7 +2199,7 @@ public final class NativeInboxViewTest {
                 check("a🚲e".contentEquals(input.getText()) && input.getSelectionStart()==3,"emoji replaces selection once");
                 h.view.back();
                 entry.getChildAt(1).performClick();
-                body.performClick();
+                body.performLongClick();
                 LinearLayout options=(LinearLayout)h.rootView.getChildAt(9);
                 ((LinearLayout)options.getChildAt(2)).getChildAt(6).performClick();
                 touch(row,MotionEvent.ACTION_DOWN,0,0,0);
@@ -2344,6 +2344,88 @@ public final class NativeInboxViewTest {
         try { return new Inbox(); } finally { senderForNext = null; featuresForNext = null; }
     }
 
+    private static void messageActions() {
+        ScriptedSender session = new ScriptedSender();
+        ArrayDeque<String> copied = new ArrayDeque<>(), forwarded = new ArrayDeque<>();
+        boolean[] link = {false};
+        senderForNext = session;
+        featuresForNext = new NativeInboxView.Features() {
+            public void avatar(TextView view, String thread) {}
+            public void openMedia(NativeInbox.Message row) { copied.add("opened"); }
+            public void pick(String thread, NativeSendBar bar) {}
+            public int accent(String thread) { return Palette.LIGHT.outgoing; }
+            public void options(String thread, Runnable refresh) {}
+            public void dispose() {}
+            public CharSequence links(String text) { return "~" + text; }
+            public boolean openLink(TextView message, float x, float y) { return link[0]; }
+            public void copy(String text) { copied.add(text); }
+            public boolean canForward(NativeInbox.Message row) { return !"fixed".equals(row.id); }
+            public void forward(NativeInbox.Message row) { forwarded.add(row.id); }
+        };
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            featuresForNext = null;
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            NativeInbox.Message mine = new NativeInbox.Message("own-mid", SECOND.threadId, "local-owner", "my text", 5);
+            NativeInbox.Message gone = new NativeInbox.Message("gone", SECOND.threadId, "peer", "", 4, null,
+                    NativeInbox.Activity.EMPTY, null, false, -1, null, false, NativeInbox.KIND_TEXT, false, true, null, null);
+            NativeInbox.Message voice = new NativeInbox.Message("fixed", SECOND.threadId, "peer", "", 3, null,
+                    NativeInbox.Activity.EMPTY, null, false, -1, null, false, NativeInbox.KIND_VOICE, false, false, null, null);
+            h.complete(SECOND.threadId, null, page(null, mine, gone, voice));
+            LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);
+
+            // A tap opens a link, or shows when the message was sent.
+            LinearLayout row = h.row(2, null);
+            TextView body = (TextView) row.getChildAt(3);
+            check("~my text".contentEquals(body.getText()), "addresses are marked");
+            link[0] = true;
+            body.performClick();
+            h.row(2, row);
+            check(row.getChildAt(0).getVisibility() == View.GONE, "a link does not toggle the time");
+            link[0] = false;
+            body.performClick();
+            h.row(2, row);
+            check(row.getChildAt(0).getVisibility() == View.VISIBLE && row.getChildAt(7).getVisibility() == View.VISIBLE
+                    && "Sent".contentEquals(((TextView) row.getChildAt(7)).getText()), "time and state");
+            check(options.getVisibility() == View.GONE, "a tap opens no actions");
+            body.performClick();
+            h.row(2, row);
+            check(row.getChildAt(0).getVisibility() == View.GONE, "a second tap hides them");
+
+            // Copying and forwarding need no sendable chat. An unsent message has no actions.
+            ((TextView) h.row(1, null).getChildAt(3)).performLongClick();
+            check(options.getVisibility() == View.GONE, "nothing to do with an unsent message");
+            ((TextView) h.row(0, null).getChildAt(3)).performLongClick();
+            check(options.getVisibility() == View.GONE, "no empty panel for a voice note without a copy");
+            body.performLongClick();
+            check(options.getVisibility() == View.VISIBLE && options.getChildCount() == 2, "actions before the route is known");
+            LinearLayout actions = (LinearLayout) options.getChildAt(1);
+            check(actions.getChildCount() == 2, "copy and forward only");
+            ((TextView) actions.getChildAt(0)).performClick();
+            check(options.getVisibility() == View.GONE && "my text".equals(copied.poll()) && copied.isEmpty(), "copied once");
+            ((TextView) actions.getChildAt(0)).performClick();
+            check(copied.isEmpty(), "a closed panel does nothing");
+            body.performLongClick();
+            ((TextView) ((LinearLayout) options.getChildAt(1)).getChildAt(1)).performClick();
+            check("own-mid".equals(forwarded.poll()) && options.getVisibility() == View.GONE, "forwarded");
+
+            // The panel closes when the chat becomes sendable, because its actions change.
+            body.performLongClick();
+            session.checks.remove(0).accept(Kind.ENCRYPTED);
+            h.view.refreshSend();
+            check(options.getVisibility() == View.GONE, "stale actions go away");
+            body.performLongClick();
+            actions = (LinearLayout) options.getChildAt(3);
+            check(actions.getChildCount() == 4, "copy, forward, edit and unsend");
+            TextView unsend = (TextView) actions.getChildAt(3);
+            unsend.performClick();
+            check("Confirm unsend".contentEquals(unsend.getText()) && actions.getChildAt(0).getVisibility() == View.GONE
+                    && actions.getChildAt(2).getVisibility() == View.GONE && session.sent.isEmpty(), "only the question is left");
+        }
+    }
+
     private static void olderMessagesLoadWhileScrolling() {
         OlderFeatures server = new OlderFeatures();
         String chat = SECOND.threadId;
@@ -2462,7 +2544,7 @@ public final class NativeInboxViewTest {
             // The options of a message hold the list still. Closing them catches up.
             ((ScriptedSender) h.sender).checks.remove(0).accept(Kind.ENCRYPTED);
             View options = h.rootView.getChildAt(9);
-            ((TextView) h.row(50, null).getChildAt(3)).performClick();
+            ((TextView) h.row(50, null).getChildAt(3)).performLongClick();
             check(options.getVisibility() == View.VISIBLE, "options open");
             insert();
             h.drain();
@@ -2795,7 +2877,7 @@ public final class NativeInboxViewTest {
                 TextView send = (TextView) entry.getChildAt(1);
                 input.setText("draft");
                 for (int i = 0; i < 3; i++) {
-                    h.row(0, null).getChildAt(3).performClick();
+                    h.row(0, null).getChildAt(3).performLongClick();
                     LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);
                     TextView reply = (TextView) ((LinearLayout) options.getChildAt(0)).getChildAt(1);
                     check("Reply".contentEquals(reply.getText()) && reply.performClick(), "reply action on a checked message");
@@ -2875,7 +2957,7 @@ public final class NativeInboxViewTest {
             NativeInbox.Message own = new NativeInbox.Message("mine",SECOND.threadId,"local-owner","own text",20);
             h.complete(SECOND.threadId,null,page(HISTORY,own,OLDER));
             sender.checks.remove(0).accept(Kind.PLAIN);
-            h.row(1,null).getChildAt(3).performClick();
+            h.row(1, null).getChildAt(3).performLongClick();
             LinearLayout options=(LinearLayout)h.rootView.getChildAt(9);
             TextView unsend=(TextView)((LinearLayout)options.getChildAt(3)).getChildAt(1);
             check(unsend.performClick() && sender.sent.isEmpty() && "Confirm unsend".contentEquals(unsend.getText()),
@@ -2883,7 +2965,7 @@ public final class NativeInboxViewTest {
             h.view.back();
             unsend.performClick();
             check(sender.sent.isEmpty(),"stale confirmation cannot delete");
-            h.row(1,null).getChildAt(3).performClick();
+            h.row(1, null).getChildAt(3).performLongClick();
             unsend=(TextView)((LinearLayout)options.getChildAt(3)).getChildAt(1);
             unsend.performClick();
             unsend.performClick();
@@ -2904,10 +2986,10 @@ public final class NativeInboxViewTest {
             h.complete(SECOND.threadId, null, page(HISTORY, OLDER, mine));
             LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);
             TextView body = (TextView) h.row(0, null).getChildAt(3);
-            body.performClick();
+            body.performLongClick();
             check(options.getVisibility() == View.GONE, "no options before the thread is sendable");
             session.checks.remove(0).accept(Kind.ENCRYPTED);
-            body.performClick();
+            body.performLongClick();
             check(options.getVisibility() == View.VISIBLE, "options shown");
             // Target line, reaction header, reaction row, and the new edit/unsend row for an own message.
             check(options.getChildCount() == 4, "edit/unsend joins the target, reaction header and row, got " + options.getChildCount());
@@ -3558,6 +3640,7 @@ public final class NativeInboxViewTest {
         quotedSend();
         savedReplyNavigation();
         signedInReadActivity();
+        messageActions();
         olderMessagesLoadWhileScrolling();
         holesFillBeforeTheyAreReached();
         newMessagesKeepTheReadersPlace();
