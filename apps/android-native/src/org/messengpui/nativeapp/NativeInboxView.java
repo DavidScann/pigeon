@@ -910,6 +910,8 @@ final class NativeInboxView {
                 && adapter.find(state.selectedMessageId) >= 0) {
             litWindow = state.selectedMessageId;
             highlight(litWindow);
+            // Opened at the bottom edge for want of later rows. They move it up unless a finger comes first.
+            if (pane.newerCount == 0 && pane.newerCursor != null) jumping = litWindow;
             focusMessage(litWindow);
         }
         placeButton();

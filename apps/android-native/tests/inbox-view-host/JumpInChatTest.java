@@ -262,6 +262,9 @@ public final class JumpInChatTest {
     private static void aWindowLooksLikeTheChat() {
         try (Chat chat = window(NativeSendFlow.Kind.PLAIN)) {
             check(chat.lit("far") && !chat.lit("near"), "the message is lit");
+            check(chat.h.rows.getFirstVisiblePosition() == chat.at("far")
+                    && chat.h.rows.getChildAt(0).getTop() == chat.h.rows.getHeight() / 4 + chat.h.rows.getListPaddingTop(),
+                    "and a quarter down the screen once later rows are there: " + chat.h.rows.getChildAt(0).getTop());
             check("peer".contentEquals(chat.identity("far").getText()), "its sender line is the usual one");
             check(chat.h.latest.getVisibility() == View.GONE && chat.h.match.getVisibility() == View.GONE
                     && chat.h.find.getVisibility() == View.GONE, "no search words or buttons");
