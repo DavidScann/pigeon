@@ -1,6 +1,6 @@
 //! Synthetic, offline fixture for the Java/JNI test of edited, unsent, attachment and reacted messages.
 
-use messenger_core::sqlite::inbox::{ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MessageKind, ParticipantChange, Receipt, ReplyLink, ThreadMeta};
+use messenger_core::sqlite::inbox::{ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MessageKind, ParticipantChange, Receipt, ReplyLink, ThreadFolder, ThreadMeta};
 use std::error::Error;
 
 const ACCOUNT: &str = "7";
@@ -68,6 +68,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             store.insert_attachment(ACCOUNT,&source,MessageKind::Sticker)?;
         }
         store.apply_unsend(ACCOUNT,"sample-sticker-5",ACCOUNT)?;
+        add_scrolling(&mut store)?;
     }
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
         thread_id: "group".into(), name: Some("Group".into()), kind: 16, encrypted: true,
@@ -78,5 +79,43 @@ fn main() -> Result<(), Box<dyn Error>> {
     let read = |id:&str,at| GroupRead {thread:"group".into(),contact:id.into(),through_ms:at};
     store.note_group_reads(ACCOUNT,&[read("9",100),read("10",101)])?;
     store.note_seen(ACCOUNT,Receipt::Plain {thread:"other",contact:"8",through_ms:4000})?;
+    Ok(())
+}
+
+/// A chat of many pages, more chats than one page holds, and one chat for each folder.
+fn add_scrolling(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
+    let meta = |id: &str, name: &str, at: u64| ThreadMeta {
+        thread_id: id.into(), name: Some(name.into()), kind: 1, encrypted: false,
+        last_activity_ms: at, unread_count: Some(0), has_messages: false,
+    };
+    let mut threads = vec![meta("long", "Long", 3500), meta("asks", "Asks", 90), meta("junk", "Junk", 80), meta("kept", "Kept", 70)];
+    let mut checkpoint = "state-1".to_owned();
+    for page in 0..12u64 {
+        let next = format!("long-{page}");
+        let mut messages: Vec<_> = (page * 100..page * 100 + 100)
+            .map(|n| InboxMessage {
+                id: format!("long-{n}"), thread_id: "long".into(),
+                sender_id: if n % 3 == 0 { ACCOUNT } else { "8" }.into(),
+                body: format!("synthetic line {n}{}", " and more".repeat((n % 5) as usize * 3)),
+                timestamp_ms: 1000 + n,
+            })
+            .collect();
+        if page == 0 {
+            for id in ["asks", "junk", "kept"] {
+                messages.push(InboxMessage { id: format!("{id}-1"), thread_id: id.into(), sender_id: "9".into(), body: "synthetic hello".into(), timestamp_ms: 60 });
+            }
+            for n in 0..120 {
+                let id = format!("chat-{n}");
+                threads.push(meta(&id, &format!("Chat {n}"), 50));
+                messages.push(InboxMessage { id: format!("{id}-1"), thread_id: id, sender_id: "10".into(), body: "synthetic".into(), timestamp_ms: 50 });
+            }
+        }
+        store.apply_batch(&InboxBatch { account: ACCOUNT.into(), expected_checkpoint: Some(checkpoint), next_checkpoint: next.clone(), messages })?;
+        checkpoint = next;
+    }
+    store.upsert_threads(ACCOUNT, &threads)?;
+    store.set_thread_folders(ACCOUNT, &[
+        ("asks".into(), ThreadFolder::Requests), ("junk".into(), ThreadFolder::Spam), ("kept".into(), ThreadFolder::Archived),
+    ])?;
     Ok(())
 }

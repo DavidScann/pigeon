@@ -285,7 +285,9 @@ public final class ChatFixtureActivity extends Activity {
         NativeSendFlow.Sender stub = new NativeSendFlow.Sender() {
             @Override public boolean allowed() { return true; }
             @Override public void checkThread(String thread, Consumer<NativeSendFlow.Kind> done) {
-                done.accept("state-thread".equals(thread) || "group".equals(thread) ? NativeSendFlow.Kind.ENCRYPTED : NativeSendFlow.Kind.PLAIN);
+                done.accept("state-thread".equals(thread) || "group".equals(thread) ? NativeSendFlow.Kind.ENCRYPTED
+                        : "asks".equals(thread) ? NativeSendFlow.Kind.REQUEST : "junk".equals(thread) ? NativeSendFlow.Kind.SPAM
+                        : NativeSendFlow.Kind.PLAIN);
             }
             @Override public long send(String thread, NativeSendFlow.Kind kind, String text) { return 0; }
             @Override public NativeSendFlow.Outcome outcome(long request) { return null; }
