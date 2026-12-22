@@ -123,29 +123,29 @@ final class NativeE2eeText {
         switch (error == null ? "" : error) {
             case "state_wrong_key":
                 return "The saved encrypted-chat data can't be opened with this phone's key. It was left as it is. "
-                        + "Signing out removes it.";
+                        + "Logging out removes it.";
             case "state_corrupt": case "state_invalid": case "state_unsupported_version":
                 return "The saved encrypted-chat data is damaged or from a newer version. It was left as it is. "
-                        + "Signing out removes it.";
+                        + "Logging out removes it.";
             case "state_wrong_account": return "The saved encrypted-chat data belongs to another account.";
             case "state_io": case "state_bad_input": return "The encrypted-chat data could not be read or written on this phone.";
             case "previous_attempt_incomplete":
                 return "An earlier attempt to add this phone did not finish and may have created a device on your account. "
-                        + "It will not be retried automatically. Check your Messenger devices, then sign out here to start clean.";
+                        + "It will not be retried automatically. Check your Messenger devices, then log out here to start clean.";
             case "registration_uncertain":
                 return "It is not known whether Messenger added this phone. It will not be retried automatically. "
-                        + "Check your Messenger devices, then sign out here to start clean.";
+                        + "Check your Messenger devices, then log out here to start clean.";
             case "registration_rejected": return "Messenger refused to add this phone. Nothing was changed.";
             case "registration_failed": return "Adding this phone failed before anything was created. You can try again.";
             case "account_mismatch": return "Messenger returned a different account than the saved session.";
             case "registration_not_persisted":
-                return "This phone was added, but its keys could not be saved. Sign out here, then remove the extra device in Messenger.";
+                return "This phone was added, but its keys could not be saved. Log out here, then remove the extra device in Messenger.";
             case "token_refresh": case "no_token": return "Messenger did not give this session an encrypted-chat token.";
             case "connect_failed": return "The encrypted-chat connection could not be opened.";
             case "storage": return "Encrypted messages could not be saved on this phone.";
             case "connection_lost": return "The encrypted-chat connection closed. Open this screen again to reconnect.";
             case "token_expired": return "The encrypted-chat token expired. Open this screen again to reconnect.";
-            case "device_removed": return "Messenger no longer knows this phone as a device. Sign out here to clear it.";
+            case "device_removed": return "Messenger no longer knows this phone as a device. Log out here to clear it.";
             case "logged_out": return "Messenger ended the encrypted-chat session.";
             case "closed": return "The encrypted-chat connection was closed.";
             case "http": case "thread": return "Encrypted chats could not start on this phone.";

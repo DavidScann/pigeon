@@ -13,5 +13,6 @@
         <item name="android:windowSoftInputMode">stateAlwaysHidden|adjustResize</item>
         <!-- Landscape: draw the app's background beside the camera cutout. The window's insets keep controls clear. -->
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:windowDisablePreview">true</item>
     </style>
 </resources>

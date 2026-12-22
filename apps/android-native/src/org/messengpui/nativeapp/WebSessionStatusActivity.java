@@ -2,6 +2,7 @@ package org.messengpui.nativeapp;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -14,24 +15,26 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.CompoundButton;
 import android.widget.LinearLayout;
-import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.io.File;
 import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import org.json.JSONObject;
 
 /**
- * Shows the saved Facebook web session, which {@link MessengerSyncService} owns and keeps running, and lets the person act on it.
+ * The signed-in screen: the saved Facebook web session, which {@link MessengerSyncService} owns and keeps
+ * running, the inbox over it, and Settings ({@link SettingsScreen}). Without the inbox it shows the
+ * connection: its state, the ways to repair it and the way to Settings.
  *
  * <p>Opening this screen starts the service if it is not running; leaving it does not stop the
  * session. The screen reads the service's content-free status from {@link MessengerSyncState}. If no
- * session is saved, this opens {@link WebSessionLoginActivity} first. The screen shows only counts and
- * states. Threads and plain-text messages go into a per-account inbox database. The per-account
- * "Allow sending (beta)" enables outgoing messages, reactions and plain read marks.
+ * session is saved, this opens {@link WebSessionLoginActivity} first. The connection page shows only
+ * counts and states. Threads and plain-text messages go into a per-account inbox database. The per-account
+ * "Allow sending (beta)" in Settings enables outgoing messages, reactions and plain read marks.
  * See {@link NativeSendBar}. A tap on a message notification opens
  * this screen on that conversation.
  */
@@ -48,14 +51,28 @@ public final class WebSessionStatusActivity extends Activity {
     private static final String ASKED_NOTIFICATIONS = "asked_post_notifications";
     /** How long sign-out waits for Messenger to answer the request to remove this phone. */
     private static final long E2EE_REMOVAL_MS = 15_000;
+    private static final long SIGN_OUT_CHECK_MS = 200;
+    private static final String STATE_SETTINGS = "settings", STATE_BACK_TO_SETTINGS = "back_to_settings",
+            STATE_SIGNED_OUT = "signed_out";
+    // How the last sign-out of this process ended, for a screen recreated meanwhile. Null while it runs.
+    private static volatile Boolean signOutCleared;
+    private static volatile String signOutRemoval = "";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     /** Light or dark to match the system, resolved when the screen is created; a change recreates it. */
     private Palette palette = Palette.LIGHT;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private TextView status, detail, openInbox, enableE2ee, connect, notificationSettings, sendNote;
-    private Switch allowSend, shareActivity, showPreviews;
-    private boolean allowSendBound;
+    private TextView status, detail, openInbox, enableE2ee, connect, notificationSettings, logOut;
+    /** This account's switches are offered in Settings. See {@link #showSwitch}. */
+    private boolean switchesShown;
+    private SettingsScreen settings;
+    private AlertDialog logOutQuestion;
+    /** Settings led to the connection page, so Back there returns to them. */
+    private boolean backToSettings;
+    /** The inbox was open before the screen was recreated, so it comes back before the session is live. */
+    private boolean reopenInbox;
+    /** A sign-out from this screen removed the account from the phone. */
+    private boolean loggedOut;
     private android.widget.ScrollView statusRoot;
     private String accountId;
     private boolean signInAttempted, e2eeKeyUnavailable, signedOut;
@@ -82,8 +99,10 @@ public final class WebSessionStatusActivity extends Activity {
         final NativeSendFlow.Tracking sends;
         final ViewerKept viewer;
         final String details;
+        final boolean open;
         Retained(String account, NativeInboxController.SavedState inbox, NativeSendFlow.Tracking sends,
-                ViewerKept viewer, String details) {
+                ViewerKept viewer, String details, boolean open) {
+            this.open = open;
             this.account = account;
             this.inbox = inbox;
             this.sends = sends;
@@ -101,6 +120,11 @@ public final class WebSessionStatusActivity extends Activity {
         }
     };
 
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        DarkMode.attach(this, base);
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         Object retained = getLastNonConfigurationInstance();
@@ -111,6 +135,7 @@ public final class WebSessionStatusActivity extends Activity {
             sends = previous.sends;
             retainedViewer = previous.viewer;
             retainedDetails = previous.details;
+            reopenInbox = previous.open;
         } else if (retained instanceof Retained && ((Retained) retained).viewer != null) {
             ((Retained) retained).viewer.release();
         }
@@ -151,54 +176,13 @@ public final class WebSessionStatusActivity extends Activity {
         notificationSettings = action("Notification settings", this::openNotificationSettings);
         notificationSettings.setVisibility(View.GONE);
         actions.addView(notificationSettings);
-        actions.addView(action("Sign out", this::signOut));
+        actions.addView(action("Settings", this::openSettings));
+        logOut = action("Log out", this::askLogOut);
+        actions.addView(logOut);
         actions.addView(action("Close", this::finish));
         root.addView(title);
         root.addView(status);
         root.addView(detail);
-        // Off by default for each account.
-        allowSend = new Switch(this);
-        allowSend.setText("Allow sending (beta)");
-        allowSend.setTextColor(palette.ink);
-        allowSend.setTextSize(16);
-        allowSend.setPadding(0, pad / 2, 0, 0);
-        allowSend.setVisibility(View.GONE);
-        allowSend.setOnCheckedChangeListener((button, checked) -> { if (allowSendBound) setSending(checked); });
-        sendNote = new TextView(this);
-        sendNote.setTextColor(palette.muted);
-        sendNote.setTextSize(13);
-        sendNote.setText("Send messages, attachments up to 8 MiB and reactions in supported chats. "
-                + "Opening a chat without end-to-end encryption also marks it read for others. "
-                + "If Messenger doesn't confirm a send, check your phone. The app never retries automatically.");
-        sendNote.setVisibility(View.GONE);
-        root.addView(allowSend);
-        root.addView(sendNote);
-        shareActivity = new Switch(this);
-        shareActivity.setText("Share typing and encrypted read receipts");
-        shareActivity.setTextColor(palette.ink);
-        shareActivity.setPadding(0, pad / 2, 0, pad / 2);
-        shareActivity.setVisibility(View.GONE);
-        shareActivity.setOnCheckedChangeListener((button, checked) -> {
-            if (!allowSendBound || signedOut || accountId == null) return;
-            NativeSendSetting.shareActivity(NativeSendSetting.of(getSharedPreferences(
-                    MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId, checked);
-            MessengerSyncState.Snapshot current = MessengerSyncState.get();
-            if (accountId.equals(current.account) && current.handle != 0)
-                NativeWebSession.setActivityNative(current.handle, checked);
-        });
-        root.addView(shareActivity);
-        showPreviews = new Switch(this);
-        showPreviews.setText("Show names and text in message notifications");
-        showPreviews.setTextColor(palette.ink);
-        showPreviews.setPadding(0,pad / 2,0,pad / 2);
-        showPreviews.setVisibility(View.GONE);
-        showPreviews.setOnCheckedChangeListener((button,checked) -> {
-            if (!allowSendBound || signedOut || accountId == null || MessengerSyncState.signingOut) return;
-            ChatAlerts alerts = new ChatAlerts(this, accountId);
-            alerts.previews(checked);
-            if (!checked) MessageNotifier.hidePreviews(this);
-        });
-        root.addView(showPreviews);
         root.addView(actions);
         statusRoot = new android.widget.ScrollView(this);
         statusRoot.setBackgroundColor(palette.background);
@@ -207,17 +191,30 @@ public final class WebSessionStatusActivity extends Activity {
         statusRoot.addView(root);
         setContentView(statusRoot);
         status.setText("Loading the saved session…");
+        ScreenParts.heading(title);
+        backToSettings = state != null && state.getBoolean(STATE_BACK_TO_SETTINGS);
+        // A redraw after Log out, as from Dark mode, must not sign in again.
+        signedOut = state != null && state.getBoolean(STATE_SIGNED_OUT)
+                && (MessengerSyncState.signingOut || signOutCleared != null);
         pendingThread = state == null ? getIntent().getStringExtra(EXTRA_THREAD) : null;
         pendingAccount = state == null ? getIntent().getStringExtra(EXTRA_ACCOUNT) : null;
         openChatsWhenLive = state == null ? getIntent().getBooleanExtra(EXTRA_CHATS, false)
                 : state.getBoolean(EXTRA_CHATS, false);
-        startService();
-        main.post(poll);
+        if (signedOut) {
+            signOutWatch.run();
+        } else {
+            startService();
+            main.post(poll);
+        }
+        if (state != null && state.getBoolean(STATE_SETTINGS)) openSettings();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean(EXTRA_CHATS, !signedOut && (openChatsWhenLive || inboxView != null));
+        state.putBoolean(STATE_SETTINGS, settings != null);
+        state.putBoolean(STATE_BACK_TO_SETTINGS, backToSettings);
+        state.putBoolean(STATE_SIGNED_OUT, signedOut);
     }
 
     /** Keep the pane, scroll anchor and request tracking only through in-process recreation. */
@@ -226,7 +223,7 @@ public final class WebSessionStatusActivity extends Activity {
         ViewerKept open = chatTools == null ? null : chatTools.keepViewer();
         String details = chatTools == null ? retainedDetails : chatTools.detailsThread();
         return new Retained(accountId, inboxView == null ? retainedInbox : inboxView.saveState(), sends,
-                open == null ? retainedViewer : open, details);
+                open == null ? retainedViewer : open, details, inboxView != null || reopenInbox);
     }
 
     /** A tap on a message notification while this screen is already open. */
@@ -234,6 +231,8 @@ public final class WebSessionStatusActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         openChatsWhenLive = intent.getBooleanExtra(EXTRA_CHATS, false);
+        closeSettings();
+        backToSettings = false;
         String thread = intent.getStringExtra(EXTRA_THREAD);
         if (thread != null) { pendingThread = thread; pendingAccount = intent.getStringExtra(EXTRA_ACCOUNT); apply(MessengerSyncState.get()); }
         else if (openChatsWhenLive) {
@@ -250,6 +249,9 @@ public final class WebSessionStatusActivity extends Activity {
         view.setTextColor(palette.link);
         view.setTextSize(16);
         view.setPadding(pad, pad, pad, pad);
+        view.setMinHeight(ScreenParts.dp(this, 48));
+        view.setGravity(Gravity.CENTER_VERTICAL);
+        view.setFocusable(true);
         view.setOnClickListener(v -> click.run());
         return view;
     }
@@ -294,7 +296,7 @@ public final class WebSessionStatusActivity extends Activity {
         try {
             startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
         } catch (RuntimeException e) {
-            status.setText("Notification settings could not be opened.");
+            Toast.makeText(this, "Notification settings could not be opened.", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -310,7 +312,10 @@ public final class WebSessionStatusActivity extends Activity {
             retainedDetails = null;
             sends = new NativeSendFlow.Tracking();
             accountId = null;
-            allowSendBound = false;
+            reopenInbox = false;
+            backToSettings = false;
+            closeSettings();
+            if (logOutQuestion != null) logOutQuestion.dismiss();
             showSwitch(false);
             detail.setText("");
         }
@@ -336,22 +341,24 @@ public final class WebSessionStatusActivity extends Activity {
                 requestSignIn();
                 break;
             case BROKEN:
-                status.setText("The saved session could not be read. Sign out, then sign in again.");
+                status.setText("The saved session could not be read. Log out, then log in again.");
                 break;
             case RUNNING:
                 accountId = snapshot.account;
                 e2eeKeyUnavailable = snapshot.e2eeKeyUnavailable;
                 connect.setVisibility(View.GONE);
                 if (snapshot.status != null) {
-                    if (inboxView == null) render(snapshot.status);
-                    else publishIfChanged(snapshot);
+                    // Settings over the inbox need the switches' rule kept current too.
+                    if (inboxView == null || settings != null) render(snapshot.status);
+                    if (inboxView != null) publishIfChanged(snapshot);
                 }
                 openPendingThread();
-                // An open viewer comes back at once, also while the session is still catching up.
-                if (retainedViewer != null || retainedDetails != null) showInbox();
+                // An open viewer or inbox comes back at once, also while the session is still catching up.
+                if (retainedViewer != null || retainedDetails != null || reopenInbox) showInbox();
                 break;
         }
         if (snapshot.phase != MessengerSyncState.Phase.RUNNING) dropRetainedViewer();
+        if (settings != null) settings.refresh();
     }
 
     private void dropRetainedViewer() {
@@ -365,7 +372,6 @@ public final class WebSessionStatusActivity extends Activity {
         NativeSendSetting.set(NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId, on);
         MessengerSyncState.Snapshot current = MessengerSyncState.get();
         if (accountId.equals(current.account) && current.handle != 0) NativeWebSession.setAllowSendNative(current.handle, on);
-        shareActivity.setEnabled(on);
         if (!on && inboxView != null) inboxView.refreshSend();
     }
 
@@ -373,19 +379,122 @@ public final class WebSessionStatusActivity extends Activity {
         return NativeSendSetting.allowed(NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId);
     }
 
-    private void showSwitch(boolean visible) {
-        allowSend.setVisibility(visible ? View.VISIBLE : View.GONE);
-        sendNote.setVisibility(visible ? View.VISIBLE : View.GONE);
-        shareActivity.setVisibility(visible ? View.VISIBLE : View.GONE);
-        showPreviews.setVisibility(visible ? View.VISIBLE : View.GONE);
-        if (visible && !allowSendBound) {
-            showPreviews.setChecked(new ChatAlerts(this,accountId).previews());
-            allowSend.setChecked(sendingOn());
-            shareActivity.setEnabled(sendingOn());
-            shareActivity.setChecked(NativeSendSetting.sharesActivity(NativeSendSetting.of(
-                    getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId));
-            allowSendBound = true;
+    private void showSwitch(boolean visible) { switchesShown = visible; }
+
+    private void setShareActivity(boolean on) {
+        if (!sendingOn()) return;
+        NativeSendSetting.shareActivity(NativeSendSetting.of(getSharedPreferences(
+                MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId, on);
+        MessengerSyncState.Snapshot current = MessengerSyncState.get();
+        if (accountId.equals(current.account) && current.handle != 0)
+            NativeWebSession.setActivityNative(current.handle, on);
+    }
+
+    private void openSettings() {
+        if (settings != null || isFinishing() || isDestroyed()) return;
+        settings = new SettingsScreen(this, palette, new SettingsHost(), () -> settings = null);
+        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
+        // The status may not have been rendered since the inbox opened.
+        if (!signedOut && snapshot.phase == MessengerSyncState.Phase.RUNNING && snapshot.status != null
+                && accountId != null && accountId.equals(snapshot.account)) render(snapshot.status);
+        settings.show();
+    }
+
+    private void closeSettings() {
+        if (settings != null) settings.dismiss();
+    }
+
+    private SettingsRows.Facts facts() {
+        SettingsRows.Facts facts = new SettingsRows.Facts();
+        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
+        JSONObject s = null;
+        try { if (snapshot.status != null) s = new JSONObject(snapshot.status); }
+        catch (Exception unreadable) { /* As if none had arrived. */ }
+        facts.connection = SettingsRows.connection(MessengerSyncState.signingOut, loggedOut, snapshot.phase,
+                !signedOut && SystemClock.elapsedRealtime() - requestedAt < START_GRACE_MS,
+                s == null ? null : s.optString("phase"), s == null ? "" : s.optString("error"),
+                s != null && s.optBoolean("permanent"));
+        boolean account = accountId != null && !signedOut;
+        facts.lists = account && (inboxView != null || snapshot.phase == MessengerSyncState.Phase.RUNNING
+                && accountId.equals(snapshot.account));
+        facts.switches = account && switchesShown;
+        if (facts.switches) {
+            facts.previews = new ChatAlerts(this, accountId).previews();
+            facts.sending = sendingOn();
+            facts.sharing = NativeSendSetting.sharesActivity(NativeSendSetting.of(
+                    getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId);
         }
+        facts.notifications = MessageNotifier.allowed(this);
+        facts.loggedOut = loggedOut;
+        facts.dark = DarkMode.choice(DarkMode.of(this));
+        return facts;
+    }
+
+    private final class SettingsHost implements SettingsScreen.Host {
+        @Override public SettingsRows.Facts facts() { return WebSessionStatusActivity.this.facts(); }
+        @Override public String account() { return accountId; }
+
+        @Override public void name(Consumer<String> done) {
+            final String account = accountId;
+            final String inbox = new File(getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getAbsolutePath();
+            if (signedOut || account == null) return;
+            worker.execute(() -> {
+                String saved = null;
+                try { saved = NativePeople.ownNameNative(inbox, account); }
+                catch (RuntimeException | LinkageError unreadable) { /* No name is shown. */ }
+                String name = SettingsRows.accountName(saved, account);
+                main.post(() -> { if (!isDestroyed() && !signedOut) done.accept(name); });
+            });
+        }
+
+        @Override public void avatar(TextView picture) {
+            if (chatTools != null) chatTools.ownAvatar(picture);
+        }
+
+        @Override public void press(SettingsRows.Id id) {
+            switch (id) {
+                case REQUESTS: openList(NativeInboxController.ThreadList.REQUESTS); break;
+                case SPAM: openList(NativeInboxController.ThreadList.SPAM); break;
+                case ARCHIVED: openList(NativeInboxController.ThreadList.ARCHIVED); break;
+                case SOUNDS: openNotificationSettings(); break;
+                case CONNECTION: showConnection(); break;
+                case LOG_OUT: askLogOut(); break;
+                default: break;
+            }
+        }
+
+        @Override public void set(SettingsRows.Id id, boolean on) {
+            if (!switchesShown || signedOut || accountId == null || MessengerSyncState.signingOut) return;
+            if (id == SettingsRows.Id.SENDING) setSending(on);
+            else if (id == SettingsRows.Id.ACTIVITY) setShareActivity(on);
+            else if (id == SettingsRows.Id.PREVIEWS) {
+                new ChatAlerts(WebSessionStatusActivity.this, accountId).previews(on);
+                if (!on) MessageNotifier.hidePreviews(WebSessionStatusActivity.this);
+            }
+        }
+
+        @Override public void dark(DarkMode.Choice choice) { DarkMode.apply(WebSessionStatusActivity.this, choice); }
+    }
+
+    private void openList(NativeInboxController.ThreadList list) {
+        closeSettings();
+        showInbox();
+        if (inboxView != null) inboxView.showList(list);
+    }
+
+    /** The page under the inbox: state, diagnostics and the ways to repair the connection. */
+    private void showConnection() {
+        closeSettings();
+        if (inboxView == null) return;
+        retainedInbox = inboxView.saveState();
+        backToSettings = true;
+        closeInbox();
+    }
+
+    private void askLogOut() {
+        if (MessengerSyncState.signingOut || isFinishing() || isDestroyed()
+                || logOutQuestion != null && logOutQuestion.isShowing()) return;
+        logOutQuestion = LogOutQuestion.show(this, this::signOut);
     }
 
     private void enableEncryptedChats() {
@@ -406,29 +515,38 @@ public final class WebSessionStatusActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (chatTools != null && chatTools.result(request, result, data)) return;
         if (request != SIGN_IN_REQUEST) return;
-        if (result == RESULT_OK) { status.setText("Signed in. Starting…"); startService(); }
+        if (result == RESULT_OK) { status.setText("Logged in. Starting…"); startService(); }
         else if (result == WebSessionLoginActivity.RESULT_STORAGE_FAILED)
-            status.setText("The session could not be saved on this device. If another account is saved, sign out first.");
+            status.setText("The session could not be saved on this device. If another account is saved, log out first.");
         else finish();
     }
 
     private void signOut() {
+        closeSettings();
         // Take the session over from the poll loop and keep the service from reconnecting under it.
         main.removeCallbacks(poll);
         signedOut = true;
+        loggedOut = false;
+        signOutCleared = null;
+        signOutRemoval = "";
         retainedInbox = null;
         dropRetainedViewer();
         retainedDetails = null;
         sends = new NativeSendFlow.Tracking();
         MessengerSyncState.signingOut = true;
         NativeChatDrafts.signingOut();
+        // Log out in Settings has the inbox open underneath. No draft can be written back now.
+        detachInbox();
+        pendingThread = null;
+        reopenInbox = false;
+        backToSettings = false;
         final long session = MessengerSyncState.get().handle;
         final Context app = getApplicationContext();
         enableE2ee.setVisibility(View.GONE);
         connect.setVisibility(View.GONE);
         openInbox.setVisibility(View.GONE);
         showSwitch(false);
-        status.setText("Signing out…");
+        detail.setText("");
         final String account = accountId;
         final File dir = getNoBackupFilesDir();
         final NativeSessionStore store = NativeSessionStore.forWebSession(getApplicationContext());
@@ -475,16 +593,30 @@ public final class WebSessionStatusActivity extends Activity {
                 }
                 cleared = true;
             } catch (NativeSessionStore.StoreException ignored) { }
-            final boolean ok = cleared;
-            final String removed = NativeE2eeText.removal(removal);
+            signOutRemoval = NativeE2eeText.removal(removal);
+            signOutCleared = cleared;
             MessengerSyncState.signingOut = false;
-            main.post(() -> {
-                if (isDestroyed()) return;
-                status.setText(ok ? "Signed out on this device." : "Sign-out could not finish. Try again.");
-                detail.setText(removed);
-            });
         });
+        signOutWatch.run();
     }
+
+    /** Says how the sign-out stands, until it has ended. Also for a screen recreated during it. */
+    private final Runnable signOutWatch = new Runnable() {
+        @Override public void run() {
+            if (isDestroyed()) return;
+            Boolean cleared = signOutCleared;
+            if (MessengerSyncState.signingOut || cleared == null) {
+                status.setText("Logging out…");
+                main.postDelayed(this, SIGN_OUT_CHECK_MS);
+            } else {
+                loggedOut = cleared;
+                status.setText(cleared ? "Logged out on this device." : "Log-out could not finish. Try again.");
+                detail.setText(signOutRemoval);
+                logOut.setVisibility(cleared ? View.GONE : View.VISIBLE);
+            }
+            if (settings != null) settings.refresh();
+        }
+    };
 
     /** Show the saved conversations. The session keeps syncing underneath while this is open. */
     private void showInbox() {
@@ -493,6 +625,8 @@ public final class WebSessionStatusActivity extends Activity {
                 || !accountId.equals(snapshot.account)
                 || signedOut || isDestroyed()) return;
         openChatsWhenLive = false;
+        reopenInbox = false;
+        backToSettings = false;
         float density = getResources().getDisplayMetrics().density;
         inboxPath = new File(getNoBackupFilesDir(), "web-inbox-" + accountId + ".sqlite").getAbsolutePath();
         LinearLayout root = new LinearLayout(this);
@@ -520,6 +654,7 @@ public final class WebSessionStatusActivity extends Activity {
         chatTools = new WebChatTools(this, accountId, () -> new NativeSessionSender(
                 NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), owner,
                 new File(saved), worker, task -> main.post(task), new NativeSendFlow.Tracking()));
+        chatTools.settings = this::openSettings;
         inboxView = new NativeInboxView(this, root, controller, density, this::closeInbox, chatTools);
         MessageExpiry.watch(this, inboxPath, accountId);
         inboxView.setExpiry(MessageExpiry.VIEW);
@@ -550,6 +685,7 @@ public final class WebSessionStatusActivity extends Activity {
             showInbox();
             return;
         }
+        closeSettings();
         chatTools.closeDetails();
         inboxController.openThread(thread);
         MessageNotifier.cancelThread(getApplicationContext(), thread);
@@ -585,7 +721,11 @@ public final class WebSessionStatusActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (inboxView != null) inboxView.back();
-        else super.onBackPressed();
+        else if (backToSettings) {
+            backToSettings = false;
+            showInbox();
+            openSettings();
+        } else super.onBackPressed();
     }
 
     // The sync writes without going through Java, so tell the open inbox when its counts moved.
@@ -623,6 +763,8 @@ public final class WebSessionStatusActivity extends Activity {
         if (inboxView != null && inboxPath != null) NativeInbox.Changes.publish(inboxPath, accountId);
         // The day can have turned while the screen was away.
         if (inboxView != null) inboxView.refreshTimes();
+        // Notifications may have been switched in Android's settings meanwhile.
+        if (settings != null) settings.refresh();
         trackOpenThread();
     }
 
@@ -640,6 +782,10 @@ public final class WebSessionStatusActivity extends Activity {
 
     @Override protected void onDestroy() {
         main.removeCallbacks(poll);
+        main.removeCallbacks(signOutWatch);
+        if (logOutQuestion != null) logOutQuestion.dismiss();
+        // Taken down with the window; the saved state already says whether it comes back.
+        closeSettings();
         if (!isChangingConfigurations()) dropRetainedViewer();
         if (inboxView != null) { inboxView.dispose(); inboxView = null; inboxController = null; }
         MessengerSyncState.watched = false;
@@ -662,7 +808,7 @@ public final class WebSessionStatusActivity extends Activity {
             case "live": status.setText("Connected."); break;
             case "stopped": status.setText("Stopped."); break;
             case "disconnected": status.setText(s.optBoolean("permanent")
-                    ? "Facebook ended this session. Sign out, then sign in again." : "The connection closed."); break;
+                    ? "Facebook ended this session. Log out, then log in again." : "The connection closed."); break;
             case "failed": status.setText(explain(s.optString("error"))); break;
             default: status.setText("Not running.");
         }
@@ -716,10 +862,10 @@ public final class WebSessionStatusActivity extends Activity {
 
     private static String explain(String error) {
         switch (error) {
-            case "logged_out": return "Facebook says this session is signed out. Sign out here, then sign in again.";
+            case "logged_out": return "Facebook says this session is signed out. Log out here, then log in again.";
             case "checkpoint": return "Facebook wants you to confirm this sign-in. Complete the check on facebook.com, then sign in again.";
             case "account_mismatch": return "Facebook returned a different account than the saved session.";
-            case "invalid_session": return "The saved session is incomplete. Sign out, then sign in again.";
+            case "invalid_session": return "The saved session is incomplete. Log out, then log in again.";
             case "bootstrap_parse": return "Facebook's page changed in a way this version cannot read yet.";
             case "unexpected_page": return "Facebook returned an unexpected page.";
             case "connect": return "The Messenger connection could not be opened.";

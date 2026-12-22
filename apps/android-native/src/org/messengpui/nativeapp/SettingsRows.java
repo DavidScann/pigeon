@@ -1,0 +1,167 @@
+package org.messengpui.nativeapp;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * Which rows Settings has, in what order, under which labels and with which present value. No Android
+ * types, so a host test can drive it. {@link WebSessionStatusActivity} supplies the facts and does
+ * what a row asks for; {@link SettingsList} draws it.
+ *
+ * <p>Implementation choice: the grouping and order are not taken from a capture of Messenger. Labels
+ * are the reference app's own where one fits. There is no Active status row, because this app neither
+ * shows nor sets it.
+ */
+final class SettingsRows {
+    enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, PREVIEWS, ACTIVITY, SENDING, CONNECTION, LOG_OUT }
+
+    /** The connection in one line. */
+    enum Connection {
+        LIVE("Connected"), CONNECTING("Connecting\u2026"), DISCONNECTED("Disconnected"), EXPIRED("Session expired"),
+        FAILED("Connection failed"), SIGNED_OUT("Signed out"), SIGNING_OUT("Logging out\u2026");
+
+        final String line;
+
+        Connection(String line) { this.line = line; }
+    }
+
+    static final String CHATS = "Chats", PREFERENCES = "Preferences", PRIVACY = "Privacy & safety",
+            ACCOUNT = "Account";
+    static final String SENDING_NOTE = "Send messages, attachments up to 8 MiB and reactions in supported chats. "
+            + "Opening a chat without end-to-end encryption also marks it read for others. "
+            + "If Messenger doesn't confirm a send, check your phone. The app never retries automatically.";
+    static final String PREVIEWS_NOTE = "Show names and text in message notifications";
+    static final String ACTIVITY_NOTE = "Share typing and encrypted read receipts";
+
+    /** What the signed-in screen knows right now. */
+    static final class Facts {
+        Connection connection = Connection.CONNECTING;
+        /** The chat lists can be opened. */
+        boolean lists;
+        /** This account's switches are shown, by the status screen's own rule. */
+        boolean switches;
+        boolean previews, sending, sharing;
+        /** Android lets the app post notifications. */
+        boolean notifications;
+        /** A sign-out has already removed the account from this phone. */
+        boolean loggedOut;
+        DarkMode.Choice dark = DarkMode.Choice.SYSTEM;
+    }
+
+    static final class Row {
+        final Id id;
+        final String title;
+        /** The quiet second line, or empty. */
+        final String note;
+        final boolean toggle, checked, enabled;
+        /** Shown in the danger color. */
+        final boolean danger;
+
+        private Row(Id id, String title, String note, boolean toggle, boolean checked, boolean enabled,
+                boolean danger) {
+            this.id = id;
+            this.title = title;
+            this.note = note;
+            this.toggle = toggle;
+            this.checked = checked;
+            this.enabled = enabled;
+            this.danger = danger;
+        }
+    }
+
+    static final class Section {
+        final String heading;
+        final List<Row> rows;
+
+        private Section(String heading, List<Row> rows) {
+            this.heading = heading;
+            this.rows = Collections.unmodifiableList(rows);
+        }
+    }
+
+    private SettingsRows() {}
+
+    static List<Section> of(Facts facts) {
+        boolean open = facts.connection != Connection.SIGNING_OUT;
+        List<Section> sections = new ArrayList<>();
+        if (facts.lists && open) {
+            List<Row> chats = new ArrayList<>();
+            chats.add(row(Id.REQUESTS, "Message requests", "", true));
+            chats.add(row(Id.SPAM, "Spam", "", true));
+            chats.add(row(Id.ARCHIVED, "Archived chats", "", true));
+            sections.add(new Section(CHATS, chats));
+        }
+        boolean switches = facts.switches && open;
+        List<Row> preferences = new ArrayList<>();
+        preferences.add(row(Id.DARK_MODE, "Dark mode", facts.dark.label, open));
+        preferences.add(row(Id.SOUNDS, "Notifications & sounds",
+                facts.notifications ? "On" : "Off in Android settings", open));
+        if (switches)
+            preferences.add(toggle(Id.PREVIEWS, "Notification previews", PREVIEWS_NOTE, facts.previews, true));
+        sections.add(new Section(PREFERENCES, preferences));
+        if (switches) {
+            List<Row> privacy = new ArrayList<>();
+            // As the status screen had it: the choice is kept, and can change only while sending is on.
+            privacy.add(toggle(Id.ACTIVITY, "Typing and read receipts",
+                    facts.sending ? ACTIVITY_NOTE : ACTIVITY_NOTE + ". Needs Allow sending.",
+                    facts.sharing, facts.sending));
+            privacy.add(toggle(Id.SENDING, "Allow sending (beta)", SENDING_NOTE, facts.sending, true));
+            sections.add(new Section(PRIVACY, privacy));
+        }
+        List<Row> account = new ArrayList<>();
+        account.add(row(Id.CONNECTION, "Connection", facts.connection.line, open));
+        if (!facts.loggedOut)
+            account.add(new Row(Id.LOG_OUT, "Log out", "", false, false, open, true));
+        sections.add(new Section(ACCOUNT, account));
+        return Collections.unmodifiableList(sections);
+    }
+
+    private static Row row(Id id, String title, String note, boolean enabled) {
+        return new Row(id, title, note, false, false, enabled, false);
+    }
+
+    private static Row toggle(Id id, String title, String note, boolean checked, boolean enabled) {
+        return new Row(id, title, note, true, checked, enabled, false);
+    }
+
+    /**
+     * @param starting the service was asked to start a moment ago and may not have reported yet
+     * @param status the session's phase while it runs, or null before it reported
+     * @param error the reason of a failed session, or empty
+     * @param permanent Facebook ended the session, so reconnecting cannot help
+     */
+    static Connection connection(boolean signingOut, boolean signedOut, MessengerSyncState.Phase phase,
+            boolean starting, String status, String error, boolean permanent) {
+        if (signingOut) return Connection.SIGNING_OUT;
+        if (signedOut) return Connection.SIGNED_OUT;
+        switch (phase) {
+            case STARTING: return Connection.CONNECTING;
+            case IDLE: return starting ? Connection.CONNECTING : Connection.DISCONNECTED;
+            case NO_SESSION: return Connection.SIGNED_OUT;
+            case BROKEN: return Connection.FAILED;
+            default: break;
+        }
+        if (status == null) return Connection.CONNECTING;
+        switch (status) {
+            case "live": return Connection.LIVE;
+            case "starting": case "bootstrapping": case "connecting": case "syncing": return Connection.CONNECTING;
+            case "disconnected": return permanent ? Connection.EXPIRED : Connection.DISCONNECTED;
+            case "failed":
+                return "logged_out".equals(error) || "invalid_session".equals(error) ? Connection.EXPIRED
+                        : Connection.FAILED;
+            default: return Connection.DISCONNECTED;
+        }
+    }
+
+    /** A saved name fit to show, or empty: never an account number. */
+    static String accountName(String saved, String account) {
+        String name = saved == null ? "" : saved.trim();
+        if (name.equals(account)) return "";
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c < '0' || c > '9') return name;
+        }
+        return "";
+    }
+}

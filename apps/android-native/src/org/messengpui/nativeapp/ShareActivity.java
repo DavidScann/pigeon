@@ -34,6 +34,11 @@ public final class ShareActivity extends Activity {
     /** The list was closed, but what was pressed in it may still be on its way. */
     private boolean leaving;
 
+    @Override protected void attachBaseContext(android.content.Context base) {
+        super.attachBaseContext(base);
+        DarkMode.attach(this, base);
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         Palette palette = Palette.forUiMode(getResources().getConfiguration().uiMode);
@@ -142,7 +147,7 @@ public final class ShareActivity extends Activity {
         NativeSendSetting.Store settings = NativeSendSetting.of(
                 getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE));
         if (!NativeSendSetting.allowed(settings, account)) {
-            line.setText("Sending is off. Open Messenger, tap ←, turn on Allow sending, then share again.");
+            line.setText("Sending is off. Open Messenger, tap Settings, turn on Allow sending, then share again.");
             return;
         }
         File inbox = new File(getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite");
