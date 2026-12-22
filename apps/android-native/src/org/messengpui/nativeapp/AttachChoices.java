@@ -1,0 +1,70 @@
+package org.messengpui.nativeapp;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * What the attachment sheet of a chat offers, and what each choice asks the system picker for. No Android types.
+ *
+ * <p>Labels are the reference app's own, except "Sticker file", which it has no words for. Each limit is said under
+ * the choice it applies to; the limits themselves are enforced where a picked file is read, not here.
+ */
+final class AttachChoices {
+    enum Kind { CAMERA, PHOTOS, FILES, STICKERS, STICKER_FILE, TAKE_PHOTO, RECORD_VIDEO }
+
+    static final class Choice {
+        final Kind kind;
+        final String label, note;
+
+        Choice(Kind kind, String label, String note) {
+            this.kind = kind;
+            this.label = label;
+            this.note = note;
+        }
+    }
+
+    private static final String LIMIT = "Up to " + (AttachmentInput.LIMIT >> 20) + " MiB";
+
+    private AttachChoices() {}
+
+    static String heading(boolean encrypted) {
+        return encrypted ? "Attach to encrypted chat" : "Attach without end-to-end encryption";
+    }
+
+    /** The sheet for one chat. The camera row is there only when some app can take a photo or a video. */
+    static List<Choice> of(boolean encrypted, boolean photoCamera, boolean videoCamera) {
+        List<Choice> choices = new ArrayList<>();
+        if (photoCamera || videoCamera) choices.add(new Choice(Kind.CAMERA, "Camera", LIMIT));
+        choices.add(new Choice(Kind.PHOTOS, "Photos & videos",
+                (encrypted ? "A GIF is sent as a short video. " : "") + "Videos must be MP4. " + LIMIT));
+        choices.add(new Choice(Kind.FILES, "Files", LIMIT));
+        // A chat without end-to-end encryption is never offered a sticker from an encrypted chat.
+        choices.add(new Choice(Kind.STICKERS, "Stickers", encrypted ? "Recent and favorites"
+                : "Recent and favorites from chats without end-to-end encryption"));
+        choices.add(new Choice(Kind.STICKER_FILE, "Sticker file", "WebP images only. " + LIMIT));
+        return choices;
+    }
+
+    /** The two things a camera row can mean. */
+    static List<Choice> camera(boolean photoCamera, boolean videoCamera) {
+        List<Choice> choices = new ArrayList<>();
+        if (photoCamera) choices.add(new Choice(Kind.TAKE_PHOTO, "Take photo", LIMIT));
+        if (videoCamera) choices.add(new Choice(Kind.RECORD_VIDEO, "Record video", "MP4. " + LIMIT));
+        return choices;
+    }
+
+    /** The type the system file picker is asked for, or null for a choice that opens no file picker. */
+    static String pickerType(Kind kind) {
+        switch (kind) {
+            case PHOTOS:
+            case FILES: return "*/*";
+            case STICKER_FILE: return "image/webp";
+            default: return null;
+        }
+    }
+
+    /** Narrows {@code *}{@code /*} to photos and MP4 videos in one picker, or null. */
+    static String[] pickerTypes(Kind kind) {
+        return kind == Kind.PHOTOS ? new String[]{"image/*", "video/mp4"} : null;
+    }
+}
