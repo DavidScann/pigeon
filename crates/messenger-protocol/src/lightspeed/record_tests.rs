@@ -1384,6 +1384,45 @@ fn thread_mute_setting_is_typed_only_when_its_columns_check_out() {
 }
 
 #[test]
+fn block_status_is_typed_only_when_its_first_three_columns_check_out() {
+    let name = "resetUserBlockStatus";
+    let record = one(name, vec![int(PEER), int(1), json!(true), int(2), int(T0)]).unwrap();
+    assert_eq!(
+        record,
+        Record::UserBlockStatus(UserBlockStatus {
+            contact_id: PEER,
+            action: 1,
+            success: true,
+            blocked_by_viewer_status: Some(2),
+            unblocked_since_ms: Some(T0),
+        })
+    );
+    assert!(!format!("{record:?}").contains(&PEER.to_string()));
+    assert_eq!(
+        one(name, vec![int(PEER), int(0), json!(false), json!("odd")]).unwrap(),
+        Record::UserBlockStatus(UserBlockStatus {
+            contact_id: PEER,
+            action: 0,
+            success: false,
+            blocked_by_viewer_status: None,
+            unblocked_since_ms: None,
+        })
+    );
+    for args in [
+        vec![],
+        vec![int(PEER), int(1)],
+        vec![int(0), int(1), json!(true)],
+        vec![json!("1"), int(1), json!(true)],
+        vec![int(PEER), int(1), json!([9])],
+    ] {
+        assert!(
+            matches!(one(name, args), Ok(Record::Unhandled { .. })),
+            "a different shape must not stop a sync"
+        );
+    }
+}
+
+#[test]
 fn thread_rows_read_the_mute_column_and_ignore_a_wrong_one() {
     let mute = |name: &str, len: usize, value: Option<Json>| {
         let mut args = thread_row(len, None);

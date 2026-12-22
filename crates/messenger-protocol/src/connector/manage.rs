@@ -1,5 +1,5 @@
-//! Chat management on an open connection: rename, members, delete, mute and
-//! new groups.
+//! Chat management on an open connection: rename, members, delete, mute, new
+//! groups, accepting a message request and blocking a person.
 //!
 //! **Unverified on a live account.** Each request is one task on its own
 //! one-off stream, sent at most once and never retried. The queues and labels
@@ -10,8 +10,12 @@ use super::{
     people::{ChatOutcome, failed},
 };
 use crate::{
-    gateway::manage::{
-        AddParticipants, CreateGroup, DeleteThread, MuteThread, RemoveParticipant, RenameThread,
+    gateway::{
+        ids::new_uuid_v4,
+        manage::{
+            AcceptMessageRequest, AddParticipants, CreateGroup, DeleteThread, MuteThread,
+            RemoveParticipant, RenameThread, SetUserBlock,
+        },
     },
     lightspeed::{Record, TaskSignal, Value},
 };
@@ -80,6 +84,32 @@ impl Connector {
         self.open_task(&task, PendingKind::Manage { thread_key })
     }
 
+    /// Accept a message request. Has a server effect. The caller checks that the
+    /// thread is held as a request. A thread this connection knows to be
+    /// encrypted is accepted as one, whatever the caller says.
+    pub fn accept_request(
+        &mut self,
+        thread_key: i64,
+        encrypted: bool,
+    ) -> Result<i64, ConnectorError> {
+        let task = AcceptMessageRequest {
+            thread_key,
+            encrypted: encrypted || !self.allows_plain(thread_key),
+        };
+        self.open_task(&task, PendingKind::Manage { thread_key })
+    }
+
+    /// Block or unblock a person on the account. Has a server effect.
+    pub fn set_user_block(&mut self, contact_id: i64, block: bool) -> Result<i64, ConnectorError> {
+        let request_id = new_uuid_v4(&mut rand::thread_rng());
+        let task = SetUserBlock {
+            contact_id,
+            block,
+            request_id: &request_id,
+        };
+        self.open_task(&task, PendingKind::Block { contact_id, block })
+    }
+
     /// Create a group with these people. Returns the task ID and the temporary
     /// thread key the server is asked to replace.
     pub fn create_group(&mut self, participants: &[i64]) -> Result<(i64, i64), ConnectorError> {
@@ -115,6 +145,40 @@ pub fn replaced_thread(records: &[Record], temporary: i64) -> Option<i64> {
         }
         _ => None,
     })
+}
+
+/// Only a successful status row for this contact and action confirms. A task
+/// signal alone does not.
+pub(super) fn block_answered(
+    task_id: i64,
+    contact_id: i64,
+    block: bool,
+    records: Option<&[Record]>,
+) -> ConnectorEvent {
+    let outcome = match records {
+        None => ChatOutcome::Unanswered,
+        Some(records) if failed(task_id, records) => ChatOutcome::Rejected,
+        Some(records) => records
+            .iter()
+            .find_map(|record| match record {
+                Record::UserBlockStatus(row)
+                    if row.contact_id == contact_id && row.action == i64::from(block) =>
+                {
+                    Some(if row.success {
+                        ChatOutcome::Confirmed
+                    } else {
+                        ChatOutcome::Rejected
+                    })
+                }
+                _ => None,
+            })
+            .unwrap_or(ChatOutcome::Answered),
+    };
+    ConnectorEvent::ManageResult {
+        task_id,
+        outcome,
+        created: None,
+    }
 }
 
 pub(super) fn answered(

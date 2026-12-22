@@ -55,7 +55,7 @@ pub use records::{
     SyncFailure, SyncTransactionEnd, SyncTransactionStart, TaskError, TaskFailure, TaskSignal,
     Thread, ThreadEncryption, ThreadIdentity, ThreadMute, ThreadParticipant, ThreadRead, ThreadSnippet,
     ThreadSource, ThreadType, ThreadUpdate,
-    ThreadsRange, ThreadsRangeQuery, UnsentMessage, procedure, records,
+    ThreadsRange, ThreadsRangeQuery, UnsentMessage, UserBlockStatus, procedure, records,
 };
 pub use people::{MAX_PEOPLE, Person, is_search_row, people};
 pub use value::{Value, ValueKind};

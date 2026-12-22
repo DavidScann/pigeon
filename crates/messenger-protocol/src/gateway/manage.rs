@@ -1,5 +1,5 @@
-//! Tasks that manage an unencrypted chat: rename, members, delete, mute and
-//! new groups.
+//! Tasks that manage a chat: rename, members, delete, mute and new groups for
+//! unencrypted chats, accepting a message request, and blocking a person.
 //!
 //! **Unverified on a live account.** Labels, queue names and payload keys are
 //! wire facts read from public protocol sources. None has crossed the wire
@@ -13,6 +13,8 @@
 //! | `146` | the thread key | delete the chat from this account |
 //! | `144` | the thread key | mute on the account |
 //! | `130` | the new thread ID | create a group |
+//! | `66` | `message_request` | accept a message request |
+//! | `334` | `native_sync_block` | block or unblock a person |
 
 use super::{
     json::{JsonObject, push_string},
@@ -27,6 +29,12 @@ pub const LABEL_CREATE_GROUP: &str = "130";
 pub const LABEL_REMOVE_PARTICIPANT: &str = "140";
 pub const LABEL_MUTE_THREAD: &str = "144";
 pub const LABEL_DELETE_THREAD: &str = "146";
+pub const LABEL_ACCEPT_REQUEST: &str = "66";
+pub const LABEL_BLOCK_USER: &str = "334";
+const ACCEPT_QUEUE: &str = "message_request";
+const BLOCK_QUEUE: &str = "native_sync_block";
+/// The sync group an end-to-end encrypted thread is accepted in.
+const ENCRYPTED_SYNC_GROUP: i64 = 95;
 const REMOVE_PARTICIPANT_QUEUE: &str = "remove_participant_v2";
 /// The group's first "message" type in the create task.
 const GROUP_SEND_TYPE: i64 = 8;
@@ -125,7 +133,24 @@ pub struct CreateGroup<'a> {
     pub otid: i64,
 }
 
+/// Accept a message request (label 66).
+pub struct AcceptMessageRequest {
+    /// The thread's LightSpeed key, also for an encrypted thread.
+    pub thread_key: i64,
+    pub encrypted: bool,
+}
+
+/// Block or unblock a person on the account (label 334).
+pub struct SetUserBlock<'a> {
+    pub contact_id: i64,
+    pub block: bool,
+    /// A fresh random UUID for this request.
+    pub request_id: &'a str,
+}
+
 redacted!(
+    AcceptMessageRequest => "AcceptMessageRequest",
+    SetUserBlock<'_> => "SetUserBlock",
     RenameThread<'_> => "RenameThread",
     AddParticipants<'_> => "AddParticipants",
     RemoveParticipant => "RemoveParticipant",
@@ -239,6 +264,55 @@ impl Task for MuteThread {
             .int("mailbox_type", 0)
             .int("mute_expire_time_ms", self.expire_time_ms)
             .int("sync_group", 1)
+            .finish())
+    }
+}
+
+impl Task for AcceptMessageRequest {
+    fn label(&self) -> &'static str {
+        LABEL_ACCEPT_REQUEST
+    }
+
+    fn queue_name(&self) -> String {
+        ACCEPT_QUEUE.to_owned()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread(self.thread_key)?;
+        let group = if self.encrypted {
+            ENCRYPTED_SYNC_GROUP
+        } else {
+            1
+        };
+        Ok(JsonObject::new()
+            .int("thread_key", self.thread_key)
+            .int("sync_group", group)
+            .null("ig_folder")
+            .finish())
+    }
+}
+
+impl Task for SetUserBlock<'_> {
+    fn label(&self) -> &'static str {
+        LABEL_BLOCK_USER
+    }
+
+    fn queue_name(&self) -> String {
+        BLOCK_QUEUE.to_owned()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        if self.contact_id <= 0 {
+            return Err(RequestError::InvalidField("blockee_id"));
+        }
+        if self.request_id.is_empty() {
+            return Err(RequestError::InvalidField("request_id"));
+        }
+        Ok(JsonObject::new()
+            .int("blockee_id", self.contact_id)
+            .string("request_id", self.request_id)
+            .raw("is_messenger_note_block", "false")
+            .int("user_block_action", i64::from(self.block))
             .finish())
     }
 }
@@ -368,6 +442,70 @@ mod tests {
                 .into()
             )
         );
+    }
+
+    #[test]
+    fn gateway_accept_and_block_exact_json() {
+        for (encrypted, group) in [(false, 1), (true, 95)] {
+            assert_eq!(
+                parts(&AcceptMessageRequest {
+                    thread_key: THREAD,
+                    encrypted
+                }),
+                (
+                    "66",
+                    "message_request".into(),
+                    format!(
+                        r#"{{"thread_key":800000000000001,"sync_group":{group},"ig_folder":null}}"#
+                    )
+                )
+            );
+        }
+        for (block, action) in [(true, 1), (false, 0)] {
+            assert_eq!(
+                parts(&SetUserBlock {
+                    contact_id: A,
+                    block,
+                    request_id: "synthetic-request"
+                }),
+                (
+                    "334",
+                    "native_sync_block".into(),
+                    format!(
+                        r#"{{"blockee_id":900000000000007,"request_id":"synthetic-request","is_messenger_note_block":false,"user_block_action":{action}}}"#
+                    )
+                )
+            );
+        }
+        assert!(
+            AcceptMessageRequest {
+                thread_key: 0,
+                encrypted: false
+            }
+            .payload()
+            .is_err()
+        );
+        for (contact_id, request_id) in [(0, "r"), (-1, "r"), (1, "")] {
+            let task = SetUserBlock {
+                contact_id,
+                block: true,
+                request_id,
+            };
+            assert!(task.payload().is_err());
+        }
+        let shown = format!(
+            "{:?} {:?}",
+            AcceptMessageRequest {
+                thread_key: THREAD,
+                encrypted: true
+            },
+            SetUserBlock {
+                contact_id: A,
+                block: true,
+                request_id: "synthetic-request"
+            }
+        );
+        assert!(!shown.contains("8000000") && !shown.contains("9000000"));
     }
 
     #[test]

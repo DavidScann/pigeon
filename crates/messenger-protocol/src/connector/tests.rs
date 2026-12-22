@@ -1732,3 +1732,130 @@ fn connector_create_group_reports_the_real_thread_key() {
     );
     assert!(!format!("{events:?}").contains("555"));
 }
+
+fn block_row(contact: i64, action: i64, success: bool) -> Value {
+    call(
+        "resetUserBlockStatus",
+        vec![int(contact), int(action), json!(success)],
+    )
+}
+
+fn manage_result(events: &[ConnectorEvent], task_id: i64, outcome: ChatOutcome) -> bool {
+    events.contains(&ConnectorEvent::ManageResult {
+        task_id,
+        outcome,
+        created: None,
+    })
+}
+
+#[test]
+fn connector_accept_uses_the_encrypted_sync_group_for_encrypted_threads() {
+    const GROUP: i64 = 300_000_000_000_001;
+    for (caller, group) in [(false, 1), (true, 95)] {
+        let mut h = harness();
+        let task_id = h.connector.accept_request(GROUP, caller).unwrap();
+        let task = sent_task(&h);
+        assert_eq!(task["label"], "66");
+        assert_eq!(task["queue_name"], "message_request");
+        let payload = payload_of(&task);
+        assert_eq!(payload["thread_key"], GROUP);
+        assert_eq!(payload["sync_group"], group);
+        assert!(payload["ig_folder"].is_null());
+        let events = task_answer(
+            &mut h,
+            0,
+            1,
+            vec![call(
+                "mailboxTaskCompletionApiOnTaskCompletion",
+                vec![int(0), json!(true)],
+            )],
+        );
+        assert!(manage_result(&events, task_id, ChatOutcome::Confirmed));
+    }
+    // A thread this connection saw as encrypted is accepted as one.
+    let mut h = harness();
+    h.connector.create_thread(PERSON).unwrap();
+    task_answer(
+        &mut h,
+        0,
+        1,
+        vec![thread_call(GROUP, 16, "Synthetic encrypted")],
+    );
+    h.wire.take_sent();
+    h.connector.accept_request(GROUP, false).unwrap();
+    assert_eq!(payload_of(&sent_task(&h))["sync_group"], 95);
+}
+
+#[test]
+fn connector_block_is_confirmed_only_by_a_successful_row_for_that_contact() {
+    let completion = call(
+        "mailboxTaskCompletionApiOnTaskCompletion",
+        vec![int(0), json!(true)],
+    );
+    for (block, action) in [(true, 1), (false, 0)] {
+        for (calls, outcome) in [
+            (
+                vec![block_row(PERSON, action, true)],
+                ChatOutcome::Confirmed,
+            ),
+            (
+                vec![block_row(PERSON, action, false)],
+                ChatOutcome::Rejected,
+            ),
+            (vec![completion.clone()], ChatOutcome::Answered),
+            (
+                vec![block_row(PERSON + 1, action, true)],
+                ChatOutcome::Answered,
+            ),
+            (
+                vec![block_row(PERSON, 1 - action, true)],
+                ChatOutcome::Answered,
+            ),
+            (
+                vec![call(
+                    "mailboxTaskCompletionApiOnTaskCompletion",
+                    vec![int(0), json!(false)],
+                )],
+                ChatOutcome::Rejected,
+            ),
+        ] {
+            let mut h = harness();
+            let task_id = h.connector.set_user_block(PERSON, block).unwrap();
+            let task = sent_task(&h);
+            assert_eq!(task["label"], "334");
+            assert_eq!(task["queue_name"], "native_sync_block");
+            let payload = payload_of(&task);
+            assert_eq!(payload["blockee_id"], PERSON);
+            assert_eq!(payload["user_block_action"], action);
+            assert_eq!(payload["is_messenger_note_block"], false);
+            assert_eq!(payload["request_id"].as_str().unwrap().len(), 36);
+            let events = task_answer(&mut h, 0, 1, calls);
+            assert!(manage_result(&events, task_id, outcome), "{events:?}");
+        }
+    }
+}
+
+#[test]
+fn connector_block_and_accept_are_unanswered_after_a_disconnect_and_never_resent() {
+    for block in [true, false] {
+        let mut h = harness();
+        let task_id = if block {
+            h.connector.set_user_block(PERSON, true).unwrap()
+        } else {
+            h.connector.accept_request(PERSON, false).unwrap()
+        };
+        h.wire.take_sent();
+        // An answer for another request says nothing about this one.
+        let events = task_answer(&mut h, 0, 9, vec![block_row(PERSON, 1, true)]);
+        assert!(manage_result(&events, task_id, ChatOutcome::Unanswered));
+        h.wire.close_with(None);
+        h.poll(1);
+        h.poll(600);
+        assert!(
+            h.wire
+                .take_sent()
+                .iter()
+                .all(|f| !matches!(f, Frame::Data(_)))
+        );
+    }
+}

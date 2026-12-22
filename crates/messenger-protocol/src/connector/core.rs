@@ -241,6 +241,11 @@ pub(super) enum PendingKind {
     Manage {
         thread_key: i64,
     },
+    /// Its answer counts only through the status row for this contact.
+    Block {
+        contact_id: i64,
+        block: bool,
+    },
     Other,
 }
 
@@ -854,7 +859,7 @@ impl Connector {
                         accepted: false,
                     }),
                     Some(Pending {
-                        kind: PendingKind::Manage { .. },
+                        kind: PendingKind::Manage { .. } | PendingKind::Block { .. },
                         task_id,
                         ..
                     }) => out.push(ConnectorEvent::ManageResult {
@@ -905,6 +910,7 @@ impl Connector {
                             | PendingKind::Modification
                             | PendingKind::Chat { .. }
                             | PendingKind::Manage { .. }
+                            | PendingKind::Block { .. }
                     ))
                 && !envelope.answers(p.request_id)
             {
@@ -962,6 +968,9 @@ impl Connector {
             PendingKind::Manage { thread_key } => {
                 Some(super::manage::answered(p.task_id, thread_key, answered))
             }
+            PendingKind::Block { contact_id, block } => Some(super::manage::block_answered(
+                p.task_id, contact_id, block, answered,
+            )),
             _ => None,
         });
         match decoded {
