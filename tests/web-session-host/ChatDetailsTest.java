@@ -1,0 +1,281 @@
+package org.messengpui.nativeapp;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.LongConsumer;
+
+/**
+ * What a chat's details screen and list menu offer, in which order and under which labels, for every
+ * kind of chat; and that nothing offered can leave the device while sending is off.
+ */
+public final class ChatDetailsTest {
+    private static int checks;
+
+    private static void check(boolean condition, String label) {
+        if (!condition) throw new AssertionError(label);
+        checks++;
+    }
+
+    private static final long NOW = 1_000_000;
+    private static final String THUMB = "\uD83D\uDC4D";
+
+    private static ChatManageFlow.Chat chat(String encrypted, String kind, String member, String listed,
+            String folder, String peer, String blocked, String muteUntil) {
+        return ChatManageFlow.Chat.parse(new String[] {encrypted, kind, member, listed, "Synthetic", muteUntil,
+                folder, peer, blocked, "7", "", "", "8", "Sam Sample", ""});
+    }
+
+    private static ChatManageFlow.Chat direct() { return chat("0", "1", "1", "1", "0", "8", "0", "0"); }
+
+    private static ChatManageFlow.Chat group() { return chat("0", "2", "1", "1", "0", "", "0", "0"); }
+
+    private static ChatDetails of(ChatManageFlow.Chat chat) { return ChatDetails.of(chat, false, THUMB, NOW); }
+
+    private static List<String> labels(List<ChatDetails.Item> items) {
+        List<String> found = new ArrayList<>();
+        for (ChatDetails.Item item : items) found.add(item.label);
+        return found;
+    }
+
+    private static String layout(ChatDetails details) {
+        StringBuilder out = new StringBuilder(String.join(" | ", labels(details.buttons)));
+        for (ChatDetails.Section section : details.sections)
+            out.append('\n').append(section.heading).append(": ").append(String.join(" | ", labels(section.rows)));
+        return out.toString();
+    }
+
+    private static final String BUTTONS = "Audio call | Video call | Mute | Search in conversation";
+    private static final String LOOK = "\nCustomization: Theme | Quick reaction";
+    private static final String MEDIA = "View media, files & links";
+    private static final String CALLS = "Open Meta\u2019s Messenger for calls";
+
+    private static void expect(ChatManageFlow.Chat chat, String expected, String label) {
+        String actual = layout(of(chat));
+        check(expected.equals(actual), label + ": " + actual);
+    }
+
+    private static void eachKindInOrder() {
+        expect(direct(), BUTTONS + LOOK + " | Nicknames\nChat info: " + MEDIA
+                + "\nPrivacy & support: " + CALLS + " | Block | Delete chat", "one to one");
+        expect(group(), BUTTONS + LOOK
+                + "\nChat info: Members | Edit group name | Change group photo | Create poll | " + MEDIA
+                + "\nPrivacy & support: " + CALLS + " | Delete chat | Leave group", "group");
+        expect(chat("0", "2", "0", "1", "0", "", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
+                + "\nPrivacy & support: " + CALLS + " | Delete chat", "a left group");
+        for (String kind : new String[] {"15", "16"}) {
+            String peer = kind.equals("15") ? "8" : "";
+            expect(chat("1", kind, "1", "1", "0", peer, "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
+                    + "\nPrivacy & support: " + CALLS + (peer.isEmpty() ? "" : " | Block"), "encrypted " + kind);
+        }
+        expect(chat("0", "1", "1", "1", "1", "8", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
+                + "\nPrivacy & support: Accept request | " + CALLS + " | Block | Delete chat", "a request");
+        expect(chat("0", "1", "1", "1", "2", "8", "1", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
+                + "\nPrivacy & support: Accept request | " + CALLS + " | Unblock | Delete chat", "blocked spam");
+        expect(chat("0", "1", "1", "1", "4", "8", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
+                + "\nPrivacy & support: " + CALLS + " | Block | Delete chat", "a hidden chat");
+        expect(chat("1", "15", "1", "1", "1", "8", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
+                + "\nPrivacy & support: Accept request | " + CALLS + " | Block", "an encrypted request");
+        expect(chat("0", "1", "1", "1", "0", "8", "1", "0"), BUTTONS + LOOK + " | Nicknames\nChat info: " + MEDIA
+                + "\nPrivacy & support: " + CALLS + " | Unblock | Delete chat", "a blocked person");
+        expect(null, BUTTONS + LOOK + "\nChat info: " + MEDIA + "\nPrivacy & support: " + CALLS, "unreadable");
+        expect(chat("0", "3", "1", "1", "0", "", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
+                + "\nPrivacy & support: " + CALLS, "an unknown kind");
+    }
+
+    /** Everything a list of rows can do, with the choices of a two-version row in place of the row. */
+    private static List<ChatDetails.Item> leaves(List<ChatDetails.Item> items) {
+        List<ChatDetails.Item> found = new ArrayList<>();
+        for (ChatDetails.Item item : items) {
+            if (item.action == null) {
+                check(item.choices.size() == 2 && item.option == null, "two versions to choose from");
+                found.addAll(item.choices);
+            } else {
+                check(item.choices.isEmpty(), "a single version acts at once");
+                found.add(item);
+            }
+        }
+        return found;
+    }
+
+    private static List<ChatDetails.Item> all(ChatDetails details) {
+        List<ChatDetails.Item> rows = new ArrayList<>(details.buttons);
+        for (ChatDetails.Section section : details.sections) rows.addAll(section.rows);
+        return leaves(rows);
+    }
+
+    private static final class Port implements ChatManageFlow.Port, ChatManageFlow.Screen, NewMessageFlow.Timer {
+        boolean sending;
+        int sent;
+        public boolean online() { return true; }
+        public boolean sendingAllowed() { return sending; }
+        public void request(ChatManageFlow.Command command, LongConsumer done) { sent++; }
+        public void removeLocal(String thread, String id, Consumer<Boolean> done) {}
+        public String state(long request) { return "sent"; }
+        public String created(long request) { return null; }
+        public void saved(String thread, Consumer<Boolean> done) {}
+        public void confirm(ChatManageFlow.Command command, Runnable yes, Runnable no) { yes.run(); }
+        public void status(String text) {}
+        public void finished(ChatManageFlow.Command command, ChatManageFlow.Outcome outcome, String opened) {}
+        public long now() { return 0; }
+        public void post(Runnable task, long delay) {}
+        public void cancel(Runnable task) {}
+    }
+
+    private static ChatManageFlow.Command command(ChatManageFlow.Option option) {
+        switch (option) {
+            case MEMBERS: return ChatManageFlow.Command.remove("42", "8", "Sam");
+            case RENAME: return ChatManageFlow.Command.rename("42", "Trip");
+            case PHOTO: return ChatManageFlow.Command.photo("42", new byte[] {1});
+            case NICKNAMES: return ChatManageFlow.Command.nickname("42", "8", "S", "Sam");
+            case QUICK_EMOJI: return ChatManageFlow.Command.quickEmoji("42", THUMB);
+            case THEME: return ChatManageFlow.Command.theme("42", "1");
+            case MUTE: return ChatManageFlow.Command.mute("42", 0);
+            case LEAVE: return ChatManageFlow.Command.leave("42");
+            case DELETE: return ChatManageFlow.Command.delete("42", false, true);
+            case ACCEPT: return ChatManageFlow.Command.accept("42");
+            case BLOCK: return ChatManageFlow.Command.block("42", "Sam");
+            default: return ChatManageFlow.Command.unblock("42");
+        }
+    }
+
+    private static List<ChatManageFlow.Option> sorted(List<ChatManageFlow.Option> options) {
+        List<ChatManageFlow.Option> out = new ArrayList<>(options);
+        java.util.Collections.sort(out);
+        return out;
+    }
+
+    /** Every saved shape of a chat: nothing is lost, nothing is added, and the limits are stated. */
+    private static void everyChatKeepsItsOptions() {
+        int shapes = 0;
+        for (String encrypted : new String[] {"0", "1"})
+        for (String kind : new String[] {"1", "2", "3", "15", "16"})
+        for (String member : new String[] {"0", "1"})
+        for (String listed : new String[] {"0", "1"})
+        for (String folder : new String[] {"0", "1", "2", "3", "4"})
+        for (String peer : new String[] {"", "8"})
+        for (String blocked : new String[] {"0", "1"}) {
+            ChatManageFlow.Chat chat = chat(encrypted, kind, member, listed, folder, peer, blocked, "0");
+            String shape = Arrays.asList(encrypted, kind, member, listed, folder, peer, blocked).toString();
+            shapes++;
+            List<ChatManageFlow.Option> today = ChatManageFlow.options(chat), offered = new ArrayList<>();
+            EnumMap<ChatDetails.Action, Integer> local = new EnumMap<>(ChatDetails.Action.class);
+            ChatDetails details = of(chat);
+            for (ChatDetails.Item item : all(details)) {
+                check((item.action == ChatDetails.Action.MANAGE) == (item.option != null), "only one kind sends");
+                if (item.option != null) offered.add(item.option);
+                else local.merge(item.action, 1, Integer::sum);
+                boolean harmful = item.option == ChatManageFlow.Option.BLOCK
+                        || item.option == ChatManageFlow.Option.DELETE || item.option == ChatManageFlow.Option.LEAVE;
+                check(item.danger == harmful, "danger color for " + item.label);
+            }
+            check(sorted(offered).equals(sorted(today)), "the same account choices as the old menu " + shape);
+            EnumMap<ChatDetails.Action, Integer> expected = new EnumMap<>(ChatDetails.Action.class);
+            for (ChatDetails.Action action : new ChatDetails.Action[] {ChatDetails.Action.AUDIO_CALL,
+                    ChatDetails.Action.VIDEO_CALL, ChatDetails.Action.SEARCH, ChatDetails.Action.MEDIA,
+                    ChatDetails.Action.MESSENGER, ChatDetails.Action.DEVICE_MUTE,
+                    ChatDetails.Action.DEVICE_COLOR, ChatDetails.Action.DEVICE_EMOJI}) expected.put(action, 1);
+            if (chat.inGroup() && !chat.held()) expected.put(ChatDetails.Action.POLL, 1);
+            check(expected.equals(local), "the same device choices as the old menu " + shape);
+            for (ChatDetails.Section section : details.sections) check(!section.rows.isEmpty(), "no empty heading");
+            for (ChatDetails.Section section : details.sections)
+                for (ChatDetails.Item row : section.rows) {
+                    if (row.id != ChatDetails.Id.THEME && row.id != ChatDetails.Id.QUICK_REACTION) continue;
+                    check(row.note.endsWith(row.action == null ? ChatDetails.EITHER : ChatDetails.THIS_DEVICE),
+                            "the row says whom it affects " + shape);
+                }
+
+            List<ChatDetails.Item> menu = ChatDetails.menu(chat, false, NOW);
+            check(menu.get(menu.size() - 1).action == ChatDetails.Action.DETAILS
+                    && "Chat info".equals(menu.get(menu.size() - 1).label), "the menu leads to the details");
+            List<ChatManageFlow.Option> listed1 = new ArrayList<>(), wanted = new ArrayList<>(today);
+            for (ChatDetails.Item item : leaves(menu)) if (item.option != null) listed1.add(item.option);
+            wanted.retainAll(Arrays.asList(ChatManageFlow.Option.MUTE, ChatManageFlow.Option.ACCEPT,
+                    ChatManageFlow.Option.BLOCK, ChatManageFlow.Option.UNBLOCK, ChatManageFlow.Option.DELETE,
+                    ChatManageFlow.Option.LEAVE));
+            check(sorted(listed1).equals(sorted(wanted)), "the menu holds only list actions " + shape);
+
+            // The rows do not depend on the switch; what a tap would send does.
+            for (boolean sending : new boolean[] {false, true}) {
+                for (ChatDetails.Item item : all(details)) {
+                    if (item.option == null) continue;
+                    Port port = new Port();
+                    port.sending = sending;
+                    new ChatManageFlow(port, port, port).start(command(item.option), null);
+                    check(port.sent == (sending ? 1 : 0), "sending " + sending + " for " + item.label);
+                }
+            }
+        }
+        check(shapes == 800, "every shape");
+    }
+
+    private static ChatDetails.Item row(ChatDetails details, ChatDetails.Id id) {
+        for (ChatDetails.Item item : details.buttons) if (item.id == id) return item;
+        for (ChatDetails.Section section : details.sections)
+            for (ChatDetails.Item item : section.rows) if (item.id == id) return item;
+        return null;
+    }
+
+    private static void twoVersionsSayWhomTheyAffect() {
+        ChatDetails open = of(direct());
+        check(labels(row(open, ChatDetails.Id.THEME).choices).equals(Arrays.asList(
+                "Chat color on this device only", "Theme for everyone in the chat")), "theme choices");
+        check(labels(row(open, ChatDetails.Id.QUICK_REACTION).choices).equals(Arrays.asList(
+                "Quick reaction on this device only", "Quick reaction for everyone in the chat")), "emoji choices");
+        check((THUMB + " · " + ChatDetails.EITHER).equals(row(open, ChatDetails.Id.QUICK_REACTION).note),
+                "the current emoji is shown");
+        check(labels(row(open, ChatDetails.Id.MUTE).choices).equals(Arrays.asList(
+                "Mute messages on this device only", "Mute on your account (all devices)")), "mute choices");
+        ChatDetails held = of(chat("1", "15", "1", "1", "0", "8", "0", "0"));
+        check(row(held, ChatDetails.Id.THEME).action == ChatDetails.Action.DEVICE_COLOR
+                && row(held, ChatDetails.Id.MUTE).action == ChatDetails.Action.DEVICE_MUTE,
+                "an encrypted chat has only this device's versions");
+    }
+
+    private static void muteSaysWhereItIsOn() {
+        ChatDetails.Item mute = row(of(direct()), ChatDetails.Id.MUTE);
+        check("Mute".equals(mute.label) && of(direct()).muted.isEmpty(), "not muted");
+
+        ChatDetails here = ChatDetails.of(direct(), true, THUMB, NOW);
+        check("Unmute".equals(row(here, ChatDetails.Id.MUTE).label)
+                && "Muted on this device".equals(here.muted)
+                && "Unmute messages on this device only".equals(row(here, ChatDetails.Id.MUTE).choices.get(0).label),
+                "muted on this device");
+
+        for (String until : new String[] {"-1", "2000000"}) {
+            ChatDetails account = ChatDetails.of(chat("0", "1", "1", "1", "0", "8", "0", until), false, THUMB, NOW);
+            check("Unmute".equals(row(account, ChatDetails.Id.MUTE).label)
+                    && "Muted on your account (all devices)".equals(account.muted)
+                    && "Muted on your account (all devices) · change"
+                            .equals(row(account, ChatDetails.Id.MUTE).choices.get(1).label), "muted on the account");
+        }
+        ChatManageFlow.Chat lapsed = chat("0", "1", "1", "1", "0", "8", "0", "999");
+        check(of(lapsed).muted.isEmpty() && "Mute".equals(row(of(lapsed), ChatDetails.Id.MUTE).label), "lapsed");
+        ChatDetails both = ChatDetails.of(chat("0", "1", "1", "1", "0", "8", "0", "-1"), true, THUMB, NOW);
+        check("Muted on this device and on your account".equals(both.muted), "both");
+        // A request cannot be muted on the account, so the button speaks for this device alone.
+        ChatDetails held = ChatDetails.of(chat("0", "1", "1", "1", "1", "8", "0", "-1"), false, THUMB, NOW);
+        check("Mute".equals(row(held, ChatDetails.Id.MUTE).label), "no unmute it cannot do");
+        check("Unmute".equals(ChatDetails.menu(direct(), true, NOW).get(0).label), "the menu agrees");
+    }
+
+    private static void theLineUnderTheName() {
+        check("Not end-to-end encrypted".equals(of(direct()).line), "one to one");
+        check("2 members · Not end-to-end encrypted".equals(of(group()).line), "group");
+        check("Not end-to-end encrypted".equals(of(chat("0", "2", "1", "0", "0", "", "0", "0")).line),
+                "no saved member list, no count");
+        check("End-to-end encrypted".equals(of(chat("1", "16", "1", "1", "0", "", "0", "0")).line), "encrypted");
+        check(of(null).line.isEmpty() && of(chat("0", "3", "1", "1", "0", "", "0", "0")).line.isEmpty(), "unknown");
+    }
+
+    public static void main(String[] args) {
+        eachKindInOrder();
+        everyChatKeepsItsOptions();
+        twoVersionsSayWhomTheyAffect();
+        muteSaysWhereItIsOn();
+        theLineUnderTheName();
+        System.out.println("ChatDetailsTest: " + checks + " checks passed");
+    }
+}

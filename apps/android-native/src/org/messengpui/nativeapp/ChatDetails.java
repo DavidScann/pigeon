@@ -1,0 +1,227 @@
+package org.messengpui.nativeapp;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * Which buttons and rows one chat's details screen and short list menu have, in what order and under
+ * which labels. No Android types, so a host test can drive it. What a chat may be offered comes from
+ * {@link ChatManageFlow#options}; this only places it, beside the choices kept on this device.
+ *
+ * <p>Implementation choice: the grouping and order are not taken from a capture of Messenger. Labels
+ * are the reference app's own where one fits.
+ */
+final class ChatDetails {
+    /** Where a button or row sits. A choice shown after a tap keeps its row's ID. */
+    enum Id {
+        AUDIO_CALL, VIDEO_CALL, MUTE, SEARCH, THEME, QUICK_REACTION, NICKNAMES, MEMBERS, NAME, PHOTO, POLL,
+        MEDIA, ACCEPT, MESSENGER, BLOCK, DELETE, LEAVE, DETAILS
+    }
+
+    /** What a tap does. Only {@link #MANAGE} is sent to Messenger; every other choice stays on the device. */
+    enum Action {
+        AUDIO_CALL, VIDEO_CALL, SEARCH, MEDIA, POLL, MESSENGER, DETAILS,
+        DEVICE_MUTE, DEVICE_COLOR, DEVICE_EMOJI, MANAGE
+    }
+
+    static final String CUSTOMIZATION = "Customization", CHAT_INFO = "Chat info", SUPPORT = "Privacy & support";
+    static final String THIS_DEVICE = "This device only";
+    static final String EITHER = "This device only, or everyone in the chat";
+
+    static final class Item {
+        final Id id;
+        final String label;
+        /** A second line saying whom a row affects, or empty. */
+        final String note;
+        /** Shown in the danger color. */
+        final boolean danger;
+        /** Null when the tap offers {@link #choices} first. */
+        final Action action;
+        /** The account-wide option of {@link Action#MANAGE}, else null. */
+        final ChatManageFlow.Option option;
+        final List<Item> choices;
+
+        private Item(Id id, String label, String note, boolean danger, Action action,
+                ChatManageFlow.Option option, List<Item> choices) {
+            this.id = id;
+            this.label = label;
+            this.note = note;
+            this.danger = danger;
+            this.action = action;
+            this.option = option;
+            this.choices = choices;
+        }
+
+        private static Item of(Id id, String label, Action action) {
+            return new Item(id, label, "", false, action, null, Collections.<Item>emptyList());
+        }
+
+        private static Item manage(Id id, String label, ChatManageFlow.Option option, boolean danger) {
+            return new Item(id, label, "", danger, Action.MANAGE, option, Collections.<Item>emptyList());
+        }
+
+        /** One row for a setting. With one version it acts at once; with two it offers both after the tap. */
+        private static Item setting(Id id, String label, String note, List<Item> versions) {
+            if (versions.size() == 1) {
+                Item only = versions.get(0);
+                return new Item(id, label, note, false, only.action, only.option, Collections.<Item>emptyList());
+            }
+            return new Item(id, label, note, false, null, null, Collections.unmodifiableList(versions));
+        }
+    }
+
+    static final class Section {
+        final String heading;
+        final List<Item> rows;
+
+        private Section(String heading, List<Item> rows) {
+            this.heading = heading;
+            this.rows = rows;
+        }
+    }
+
+    /** The encryption or member line under the name; empty when the chat cannot be read. */
+    final String line;
+    /** Says what is muted and where, or empty. */
+    final String muted;
+    final List<Item> buttons;
+    final List<Section> sections;
+
+    private ChatDetails(String line, String muted, List<Item> buttons, List<Section> sections) {
+        this.line = line;
+        this.muted = muted;
+        this.buttons = buttons;
+        this.sections = sections;
+    }
+
+    /**
+     * @param chat the saved chat, or null when it cannot be read, which leaves only this device's choices
+     * @param deviceMuted whether message notifications are muted on this device
+     * @param emoji this chat's quick reaction as shown now
+     */
+    static ChatDetails of(ChatManageFlow.Chat chat, boolean deviceMuted, String emoji, long now) {
+        List<ChatManageFlow.Option> options = ChatManageFlow.options(chat);
+        boolean accountMute = options.contains(ChatManageFlow.Option.MUTE) && chat.mutedAt(now);
+
+        List<Item> buttons = new ArrayList<>();
+        buttons.add(Item.of(Id.AUDIO_CALL, "Audio call", Action.AUDIO_CALL));
+        buttons.add(Item.of(Id.VIDEO_CALL, "Video call", Action.VIDEO_CALL));
+        buttons.add(mute(chat, options, deviceMuted, accountMute));
+        buttons.add(Item.of(Id.SEARCH, "Search in conversation", Action.SEARCH));
+
+        List<Item> customization = new ArrayList<>();
+        customization.add(versions(Id.THEME, "Theme", "",
+                Item.of(Id.THEME, "Chat color on this device only", Action.DEVICE_COLOR),
+                options.contains(ChatManageFlow.Option.THEME) ? Item.manage(Id.THEME,
+                        "Theme for everyone in the chat", ChatManageFlow.Option.THEME, false) : null));
+        customization.add(versions(Id.QUICK_REACTION, "Quick reaction", emoji + " · ",
+                Item.of(Id.QUICK_REACTION, "Quick reaction on this device only", Action.DEVICE_EMOJI),
+                options.contains(ChatManageFlow.Option.QUICK_EMOJI) ? Item.manage(Id.QUICK_REACTION,
+                        "Quick reaction for everyone in the chat", ChatManageFlow.Option.QUICK_EMOJI, false) : null));
+        if (options.contains(ChatManageFlow.Option.NICKNAMES))
+            customization.add(Item.manage(Id.NICKNAMES, "Nicknames", ChatManageFlow.Option.NICKNAMES, false));
+
+        List<Item> info = new ArrayList<>();
+        if (options.contains(ChatManageFlow.Option.MEMBERS))
+            info.add(Item.manage(Id.MEMBERS, "Members", ChatManageFlow.Option.MEMBERS, false));
+        if (options.contains(ChatManageFlow.Option.RENAME))
+            info.add(Item.manage(Id.NAME, "Edit group name", ChatManageFlow.Option.RENAME, false));
+        if (options.contains(ChatManageFlow.Option.PHOTO))
+            info.add(Item.manage(Id.PHOTO, "Change group photo", ChatManageFlow.Option.PHOTO, false));
+        if (chat != null && chat.inGroup() && !chat.held()) info.add(Item.of(Id.POLL, "Create poll", Action.POLL));
+        info.add(Item.of(Id.MEDIA, "View media, files & links", Action.MEDIA));
+
+        List<Item> support = new ArrayList<>();
+        if (options.contains(ChatManageFlow.Option.ACCEPT))
+            support.add(manage(ChatManageFlow.Option.ACCEPT));
+        support.add(Item.of(Id.MESSENGER, "Open Meta\u2019s Messenger for calls", Action.MESSENGER));
+        for (ChatManageFlow.Option option : new ChatManageFlow.Option[] {ChatManageFlow.Option.BLOCK,
+                ChatManageFlow.Option.UNBLOCK, ChatManageFlow.Option.DELETE, ChatManageFlow.Option.LEAVE}) {
+            if (options.contains(option)) support.add(manage(option));
+        }
+
+        List<Section> sections = new ArrayList<>();
+        sections.add(new Section(CUSTOMIZATION, Collections.unmodifiableList(customization)));
+        sections.add(new Section(CHAT_INFO, Collections.unmodifiableList(info)));
+        sections.add(new Section(SUPPORT, Collections.unmodifiableList(support)));
+        return new ChatDetails(line(chat), mutedLine(deviceMuted, chat != null && chat.mutedAt(now)),
+                Collections.unmodifiableList(buttons), Collections.unmodifiableList(sections));
+    }
+
+    /**
+     * The short menu a long press on a chat in the list opens: actions on the chat as a whole, then
+     * the way to the details screen.
+     */
+    static List<Item> menu(ChatManageFlow.Chat chat, boolean deviceMuted, long now) {
+        List<ChatManageFlow.Option> options = ChatManageFlow.options(chat);
+        List<Item> items = new ArrayList<>();
+        items.add(mute(chat, options, deviceMuted,
+                options.contains(ChatManageFlow.Option.MUTE) && chat.mutedAt(now)));
+        for (ChatManageFlow.Option option : new ChatManageFlow.Option[] {ChatManageFlow.Option.ACCEPT,
+                ChatManageFlow.Option.BLOCK, ChatManageFlow.Option.UNBLOCK, ChatManageFlow.Option.DELETE,
+                ChatManageFlow.Option.LEAVE}) {
+            if (options.contains(option)) items.add(manage(option));
+        }
+        items.add(Item.of(Id.DETAILS, "Chat info", Action.DETAILS));
+        return Collections.unmodifiableList(items);
+    }
+
+    /** Accept, block, unblock, delete and leave, under the same labels wherever they appear. */
+    private static Item manage(ChatManageFlow.Option option) {
+        switch (option) {
+            case ACCEPT: return Item.manage(Id.ACCEPT, label(option), option, false);
+            case BLOCK: return Item.manage(Id.BLOCK, label(option), option, true);
+            case UNBLOCK: return Item.manage(Id.BLOCK, label(option), option, false);
+            case LEAVE: return Item.manage(Id.LEAVE, label(option), option, true);
+            case DELETE: return Item.manage(Id.DELETE, label(option), option, true);
+            default: throw new IllegalArgumentException("Not a chat action: " + option);
+        }
+    }
+
+    static String label(ChatManageFlow.Option option) {
+        switch (option) {
+            case ACCEPT: return "Accept request";
+            case BLOCK: return "Block";
+            case UNBLOCK: return "Unblock";
+            case LEAVE: return "Leave group";
+            case DELETE: return "Delete chat";
+            default: throw new IllegalArgumentException("Not a chat action: " + option);
+        }
+    }
+
+    private static Item mute(ChatManageFlow.Chat chat, List<ChatManageFlow.Option> options,
+            boolean deviceMuted, boolean accountMuted) {
+        String label = deviceMuted || accountMuted ? "Unmute" : "Mute";
+        return versions(Id.MUTE, label, "",
+                Item.of(Id.MUTE, (deviceMuted ? "Unmute" : "Mute") + " messages on this device only",
+                        Action.DEVICE_MUTE),
+                options.contains(ChatManageFlow.Option.MUTE) ? Item.manage(Id.MUTE, accountMuted
+                        ? "Muted on your account (all devices) · change" : "Mute on your account (all devices)",
+                        ChatManageFlow.Option.MUTE, false) : null);
+    }
+
+    /** {@code everyone} is null where only this device's version applies. */
+    private static Item versions(Id id, String label, String value, Item device, Item everyone) {
+        List<Item> found = new ArrayList<>();
+        found.add(device);
+        if (everyone != null) found.add(everyone);
+        String note = id == Id.MUTE ? "" : value + (everyone == null ? THIS_DEVICE : EITHER);
+        return Item.setting(id, label, note, found);
+    }
+
+    private static String mutedLine(boolean device, boolean account) {
+        if (device && account) return "Muted on this device and on your account";
+        if (device) return "Muted on this device";
+        return account ? "Muted on your account (all devices)" : "";
+    }
+
+    static String line(ChatManageFlow.Chat chat) {
+        if (chat == null || !chat.known()) return "";
+        if (chat.encrypted) return "End-to-end encrypted";
+        String plain = "Not end-to-end encrypted";
+        if (chat.kind != 2 || !chat.listed || chat.members.isEmpty()) return plain;
+        int count = chat.members.size();
+        return count + (count == 1 ? " member · " : " members · ") + plain;
+    }
+}
