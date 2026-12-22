@@ -111,6 +111,7 @@ public final class SettingsTest {
         for (Phase phase : Phase.values()) {
             check(of(true, false, phase, "live") == Connection.SIGNING_OUT, "logging out comes first " + phase);
             check(of(false, true, phase, "live") == Connection.SIGNED_OUT, "then logged out " + phase);
+            check(of(true, true, phase, "live") == Connection.SIGNING_OUT, "also over logged out " + phase);
         }
         check(of(false, false, Phase.STARTING, null) == Connection.CONNECTING, "starting");
         check(SettingsRows.connection(false, false, Phase.IDLE, true, null, "", false) == Connection.CONNECTING,
