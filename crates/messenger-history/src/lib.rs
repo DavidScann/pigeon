@@ -19,9 +19,13 @@
 use core::fmt;
 
 mod code;
+mod device;
 mod envelope;
+mod epoch;
 
 pub use code::RecoveryKey;
+pub use device::{EncryptedSecrets, VirtualDevice};
+pub use epoch::{Epochs, MAX_EPOCHS, NewerEpoch, OlderEpoch};
 
 /// Why something could not be read. No variant carries any input, key or identifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
