@@ -2,6 +2,7 @@ package android.view;
 
 import android.content.Context;
 import android.graphics.drawable.Drawable;
+import android.view.accessibility.AccessibilityNodeInfo;
 
 public class View {
     public static final int LAYOUT_DIRECTION_RTL = 1;
@@ -39,7 +40,29 @@ public class View {
     private Drawable background;
     private int backgroundColor;
 
-    public View(Context context) {}
+    private final Context context;
+    private int minimumHeight, measuredWidthSpec;
+
+    public View(Context context) { this.context = context; }
+    public Context getContext() { return context; }
+    public android.content.res.Resources getResources() { return context.getResources(); }
+    public void setMinimumHeight(int value) { minimumHeight = value; }
+    public int getMinimumHeight() { return minimumHeight; }
+    public void setStateListAnimator(android.animation.StateListAnimator value) {}
+
+    /** The same packing of a size and a mode as Android's. */
+    public static class MeasureSpec {
+        public static final int UNSPECIFIED = 0, EXACTLY = 1 << 30, AT_MOST = 2 << 30;
+        public static int makeMeasureSpec(int size, int mode) { return size | mode; }
+        public static int getSize(int spec) { return spec & 0x3fffffff; }
+        public static int getMode(int spec) { return spec & 0xc0000000; }
+    }
+    protected void onMeasure(int width, int height) { measuredWidthSpec = width; }
+    /** Runs a measure pass and reports the width the view's own class was given. */
+    public int measureForTest(int width, int height) {
+        onMeasure(width, height);
+        return measuredWidthSpec;
+    }
 
     private Runnable later;
     public boolean postDelayed(Runnable task, long delay) {
@@ -62,7 +85,20 @@ public class View {
     public Object getTag() { return tag; }
     public void setLayoutParams(ViewGroup.LayoutParams value) { layout = value; }
     public ViewGroup.LayoutParams getLayoutParams() { return layout; }
-    public void setPadding(int left, int top, int right, int bottom) {}
+    public static final int IMPORTANT_FOR_ACCESSIBILITY_AUTO = 0, IMPORTANT_FOR_ACCESSIBILITY_NO = 2;
+    private int paddingStart, paddingTop, paddingEnd, paddingBottom, accessibility;
+    public void setPadding(int left, int top, int right, int bottom) { setPaddingRelative(left, top, right, bottom); }
+    public void setPaddingRelative(int start, int top, int end, int bottom) {
+        paddingStart = start;
+        paddingTop = top;
+        paddingEnd = end;
+        paddingBottom = bottom;
+    }
+    public int getPaddingStart() { return paddingStart; }
+    public int getPaddingEnd() { return paddingEnd; }
+    public void setImportantForAccessibility(int value) { accessibility = value; }
+    public int getImportantForAccessibility() { return accessibility; }
+    public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {}
     public void setBackground(Drawable value) { background = value; }
     public Drawable getBackground() { return background; }
     public void setBackgroundColor(int color) { backgroundColor = color; }

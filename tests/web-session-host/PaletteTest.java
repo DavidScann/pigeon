@@ -32,6 +32,8 @@ public final class PaletteTest {
         atLeast(BODY, name + " muted/background", p.muted, p.background);
         atLeast(BODY, name + " muted/surface (hint)", p.muted, p.surface);
         atLeast(BODY, name + " muted/selection", p.muted, p.selection);
+        atLeast(BODY, name + " muted/quoted original", p.muted, p.quote);
+        check(p.quote != p.background, name + " quoted original differs from background");
         atLeast(BODY, name + " banner/background", p.banner, p.background);
         atLeast(BODY, name + " subtle/background", p.subtle, p.background);
         atLeast(BODY, name + " subtle/selection", p.subtle, p.selection);

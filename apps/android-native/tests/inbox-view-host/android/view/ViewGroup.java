@@ -13,6 +13,9 @@ public class ViewGroup extends View {
 
     private final List<View> children = new ArrayList<View>();
 
+    private boolean clipToPadding = true;
+    public void setClipToPadding(boolean value) { clipToPadding = value; }
+    public boolean getClipToPadding() { return clipToPadding; }
     public ViewGroup(Context context) { super(context); }
     public void addView(View view) { children.add(view); }
     public void addView(View view, LayoutParams layout) { view.setLayoutParams(layout); children.add(view); }
