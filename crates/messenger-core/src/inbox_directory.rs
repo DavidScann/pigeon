@@ -432,7 +432,7 @@ impl InboxStore {
     }
 }
 
-fn name_of(connection: &Connection, contact_id: &str) -> Result<Option<String>, StorageError> {
+pub(super) fn name_of(connection: &Connection, contact_id: &str) -> Result<Option<String>, StorageError> {
     let name: Option<Option<String>> = connection.prepare_cached("SELECT name FROM inbox_contacts WHERE contact_id=?1")?
         .query_row([contact_id], |r| r.get(0)).optional()?;
     Ok(name.flatten().filter(|name| !name.is_empty() && name.len() <= MAX_NAME_BYTES))

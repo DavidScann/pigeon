@@ -25,4 +25,11 @@ final class NativePeople {
 
     /** The saved one-to-one chat with a person, or null. Reads the inbox: call off the main thread. */
     static native String findChatNative(String inboxPath, String account, String userId);
+
+    /**
+     * People from the chats saved on this device, at most {@code limit} (1 to 30): three strings each, the ID, name
+     * and one-to-one chat (empty for a person only known from a group). Null when the inbox cannot be read.
+     * Never asks the server. Reads the inbox: call off the main thread.
+     */
+    static native String[] suggestedNative(String inboxPath, String account, boolean groupMembers, int limit);
 }

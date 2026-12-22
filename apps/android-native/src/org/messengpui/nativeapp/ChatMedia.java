@@ -189,6 +189,8 @@ final class ChatMedia {
     private final WeakHashMap<TextView, String> titles = new WeakHashMap<>();
     private final Set<String> loadingPreviews = new HashSet<>();
     private final Set<String> loadingAvatars = new HashSet<>();
+    /** Pictures being read for {@link #savedAvatar}; kept apart so a fetch is never held back by a read. */
+    private final Set<String> readingSaved = new HashSet<>();
     private final RecentFailures failedAt = new RecentFailures();
     /** Keys on screen now, read by the loader threads so they skip rows already scrolled away. */
     private final Set<String> visible = ConcurrentHashMap.newKeySet();
@@ -554,6 +556,43 @@ final class ChatMedia {
         Avatar saved = avatars.get(thread);
         if (saved != null && saved.appearance == appearance) paintBackground(view, saved.bitmap);
         want(thread, saved);
+    }
+
+    /**
+     * As {@link #avatar}, but only what this device already holds, however old: nothing is ever fetched. For a
+     * screen that must not send a request.
+     */
+    void savedAvatar(TextView view, String thread) {
+        if (thread == null) {
+            pictures.remove(view);
+            return;
+        }
+        pictures.put(view, thread);
+        Avatar held = avatars.get(thread);
+        if (held != null) {
+            paintBackground(view, held.bitmap);
+            return;
+        }
+        long handle = source.session();
+        if (disposed || !disk.current() || handle == 0 || !readingSaved.add(thread)) return;
+        long revision = appearance;
+        try {
+            loader.execute(() -> {
+                try {
+                    if (currentAvatar(handle, revision)) {
+                        // The version is the session's own record of the picture; reading it asks nothing of the server.
+                        AvatarDisk.Entry saved = disk.read(thread, source.avatarVersion(handle, thread));
+                        Bitmap bitmap = saved == null ? null : WebChatTools.sample(saved.jpeg, AVATAR_EDGE);
+                        if (saved != null) Arrays.fill(saved.jpeg, (byte)0);
+                        if (bitmap != null) {
+                            try { deliver(thread, round(bitmap), source.avatarVersion(handle, thread), saved.saved, handle, revision); }
+                            finally { bitmap.recycle(); }
+                        }
+                    }
+                } catch (RuntimeException | LinkageError | OutOfMemoryError ignored) { }
+                activity.runOnUiThread(() -> readingSaved.remove(thread));
+            });
+        } catch (RejectedExecutionException full) { readingSaved.remove(thread); }
     }
 
     void headerAvatar(TextView title, String thread) {

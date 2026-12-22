@@ -63,6 +63,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private final String account, path;
     private final Palette palette;
     private final BiConsumer<TextView, String> avatar;
+    /** For the people picker, which must not fetch a picture. */
+    private final BiConsumer<TextView, String> savedAvatar;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ChatManageFlow flow;
@@ -81,7 +83,9 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     /** The group whose photo is being picked. */
     private String photoThread;
 
-    ChatManager(Activity activity, String account, Palette palette, BiConsumer<TextView, String> avatar) {
+    ChatManager(Activity activity, String account, Palette palette, BiConsumer<TextView, String> avatar,
+            BiConsumer<TextView, String> savedAvatar) {
+        this.savedAvatar = savedAvatar;
         this.activity = activity;
         this.account = account;
         this.palette = palette;
@@ -529,7 +533,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                     List<String> ids = new ArrayList<>();
                     for (NewMessageFlow.Person person : people) ids.add(person.userId);
                     flow.start(ChatManageFlow.Command.add(thread, ids), close);
-                }));
+                }), savedAvatar);
     }
 
     void newGroup(Consumer<String> open) {
@@ -546,7 +550,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                         names.add(person.name);
                     }
                     flow.start(ChatManageFlow.Command.create(ids, names), close);
-                }));
+                }), savedAvatar);
     }
 
     // ChatManageFlow.Screen

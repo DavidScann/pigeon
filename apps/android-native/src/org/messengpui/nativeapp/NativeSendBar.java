@@ -7,6 +7,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
@@ -35,6 +36,7 @@ final class NativeSendBar {
     /** The record dot. A text glyph, not an emoji, so it stays visible in dark mode. */
     static final String RECORD = "\u25CF";
     static final String DISCARD = "\u00D7";
+    private static final String ATTACH = "Attach a photo, sticker, GIF, video or file";
 
     private final Context context;
     private final float density;
@@ -55,6 +57,9 @@ final class NativeSendBar {
     private String heldChoicesFor;
     private Consumer<String> heldChanged;
     private TextView attach, emojis, mic, micCancel;
+    /** The emoji and sticker panel in the keyboard's place; null where the host offers none. */
+    private final ComposerPanel panel;
+    private final ComposerFold fold = new ComposerFold();
     /** True while a voice note is being recorded; the host drives this through {@link #voiceState}. */
     private boolean recording, replacing, choosing;
     private final Palette palette;
@@ -177,6 +182,7 @@ final class NativeSendBar {
                     restyle();
                     if (!inserting) suggest();
                 }
+                fold.typed();
                 sendLabel();
                 keepHintOnOneLine();
                 if (!replacing && !editing() && loaded) {
@@ -186,23 +192,11 @@ final class NativeSendBar {
             }
         });
         if (features != null) {
-            attach = tool("＋", "Attach a photo, sticker, GIF, video or file");
-            attach.setOnClickListener(v -> { if (acceptsFile(thread, generation())) features.pick(thread, this); });
+            attach = tool("＋", ATTACH);
+            attach.setOnClickListener(v -> attachPressed());
             bar.addView(attach, touch(attach, 44));
             emojis = tool("☺", "Insert emoji");
-            emojis.setOnClickListener(v -> {
-                if (!ready()) return;
-                long opened = generation();
-                String editing = editTarget;
-                features.pickEmoji(emoji -> {
-                    if (!ready() || opened != generation() || !java.util.Objects.equals(editing, editTarget)
-                            || emoji == null || EmojiText.count(emoji) != 1) return;
-                    int a = input.getSelectionStart(), b = input.getSelectionEnd();
-                    if (a < 0 || b < 0) a = b = input.getText().length();
-                    input.getText().replace(Math.min(a,b), Math.max(a,b), emoji);
-                    input.setSelection(Math.min(a,b) + emoji.length());
-                });
-            });
+            emojis.setOnClickListener(v -> emojiPressed());
             bar.addView(emojis, touch(emojis, 44));
         }
         bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
@@ -231,8 +225,116 @@ final class NativeSendBar {
         send.setOnClickListener(view -> press());
         bar.addView(send, new LinearLayout.LayoutParams(-2, -2));
         root.addView(bar);
+        ComposerPanel.Host host = features == null ? null : features.panelHost();
+        panel = host == null ? null : new ComposerPanel(context, host, palette, density, panelKeys());
+        if (panel != null) {
+            root.addView(panel, new LinearLayout.LayoutParams(-1, -2));
+            host.watch(root, panel::keyboardMoved);
+            input.setOnClickListener(v -> { if (panel.open()) panel.toKeyboard(); });
+        }
         parent.addView(root, new LinearLayout.LayoutParams(-1, -2));
         keepHintOnOneLine();
+    }
+
+    private ComposerPanel.Keys panelKeys() {
+        return new ComposerPanel.Keys() {
+            @Override public void insert(String emoji) { if (ready()) put(emoji); }
+            @Override public void delete() {
+                if (!ready()) return;
+                input.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL));
+                input.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL));
+            }
+            @Override public void search() { pickEmoji(); }
+            @Override public void changed() {
+                arrange();
+                styleComposer();
+                refreshPanel();
+            }
+        };
+    }
+
+    /** While the buttons are folded away, the attach button is the arrow that brings them back. */
+    private void attachPressed() {
+        if (folded()) {
+            fold.reopen();
+            arrange();
+            styleComposer();
+        } else if (acceptsFile(thread, generation())) {
+            closePanel();
+            // Gone before the sheet is up, so that it cannot arrive under a panel the sheet then opens.
+            hideSoftInput();
+            features.pick(thread, this);
+        }
+    }
+
+    private void emojiPressed() {
+        if (!ready()) return;
+        if (panel == null) pickEmoji();
+        else keyboard(panel.key());
+    }
+
+    /** The searchable pop-up. A late answer is dropped unless the same box is still being written. */
+    private void pickEmoji() {
+        if (!ready()) return;
+        long opened = generation();
+        String editing = editTarget;
+        features.pickEmoji(emoji -> {
+            if (!ready() || opened != generation() || !Objects.equals(editing, editTarget)) return;
+            put(emoji);
+        });
+    }
+
+    /** One emoji over the selection, or at the cursor. */
+    private void put(String emoji) {
+        if (emoji == null || EmojiText.count(emoji) != 1) return;
+        int a = input.getSelectionStart(), b = input.getSelectionEnd();
+        if (a < 0 || b < 0) a = b = input.getText().length();
+        input.getText().replace(Math.min(a, b), Math.max(a, b), emoji);
+        input.setSelection(Math.min(a, b) + emoji.length());
+    }
+
+    private boolean panelOpen() { return panel != null && panel.open(); }
+
+    private boolean folded() {
+        return attach != null && fold.folded(input.getText().length() > 0, recording, panelOpen());
+    }
+
+    /** Which of the buttons left of the box are on show, and what they are called. */
+    private void arrange() {
+        if (attach == null) return;
+        boolean folded = folded(), mode = editing() || quote != null;
+        attach.setVisibility(flow.visible() && (folded || !mode) ? View.VISIBLE : View.GONE);
+        emojis.setVisibility(folded ? View.GONE : View.VISIBLE);
+        attach.setContentDescription(folded ? "More options" : ATTACH);
+        boolean enabled = folded || ready() && flow.canSend();
+        attach.setEnabled(enabled);
+        attach.setTextColor(enabled ? accent : palette.muted);
+        emojis.setContentDescription(panelOpen() ? "Show keyboard" : "Insert emoji");
+    }
+
+    /** Keeps the sticker tab on the chat and composer generation that is open now. */
+    private void refreshPanel() {
+        if (panel == null || !panel.open()) return;
+        String refusal = editing() || quote != null || recording
+                ? "Stickers can’t be sent while replying, editing or recording."
+                : offersStickers(thread, generation()) ? null : "Stickers can’t be sent right now.";
+        panel.stickers(thread, this, generation(), refusal);
+    }
+
+    /** Back closes the panel before it leaves the chat. Returns whether there was one. */
+    boolean closePanel() { return panel != null && panel.close(); }
+
+    /** The attachment sheet's Stickers: the panel, on its second tab. */
+    void showStickers() {
+        if (panel != null && acceptsFile(thread, generation())) keyboard(panel.show(ComposerPanelState.Tab.STICKERS));
+    }
+
+    private void keyboard(ComposerPanelState.Keys wanted) {
+        if (wanted == ComposerPanelState.Keys.HIDE) {
+            hideSoftInput();
+            // The cursor stays in the box, where the emoji will go.
+            input.requestFocus();
+        } else if (wanted == ComposerPanelState.Keys.SHOW) showKeyboard();
     }
 
     /** A multi-line box wraps its hint too, so it does not wrap while the box is empty. */
@@ -291,7 +393,9 @@ final class NativeSendBar {
             mic.setContentDescription("Record voice message");
         }
         refreshMic();
+        arrange();
         styleComposer();
+        refreshPanel();
     }
 
     /** The mic shows while the box is empty or a recording is in flight. */
@@ -310,6 +414,14 @@ final class NativeSendBar {
 
     boolean acceptsFile(String target, long opened) {
         return ready() && generation() == opened && !editing() && quote == null && !recording && flow.canReact(target);
+    }
+
+    /**
+     * Whether the sticker tray belongs under this chat and composer generation. Unlike {@link #acceptsFile} it
+     * stays true while a send is in flight, so that the tray is not dropped and read again after each one.
+     */
+    boolean offersStickers(String target, long opened) {
+        return ready() && generation() == opened && !editing() && quote == null && !recording && flow.reaches(target);
     }
 
     boolean sendSticker(String target, long opened, String source, String id, long expected) {
@@ -363,8 +475,8 @@ final class NativeSendBar {
         contextText.setText(editing() ? "Editing message" : quote == null ? "" : "Replying to\n" + quote.excerpt);
         cancelContext.setContentDescription(editing() ? "Cancel edit message" : "Cancel reply");
         contextRow.setVisibility(active ? View.VISIBLE : View.GONE);
-        if (attach != null) attach.setVisibility(active || !flow.visible() ? View.GONE : View.VISIBLE);
         sendLabel();
+        refreshPanel();
     }
 
     private void replaceInput(String value) {
@@ -458,6 +570,17 @@ final class NativeSendBar {
     }
 
     private void focusInput() {
+        if (panelOpen()) panel.toKeyboard();
+        showKeyboard();
+    }
+
+    /** Hides the keyboard and leaves the cursor where it is. */
+    private void hideSoftInput() {
+        InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (keyboard != null) keyboard.hideSoftInputFromWindow(input.getWindowToken(), 0);
+    }
+
+    private void showKeyboard() {
         if (input.requestFocus()) {
             InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (keyboard != null) keyboard.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
@@ -514,12 +637,17 @@ final class NativeSendBar {
         send.setContentDescription(editing ? "Save the edited message"
                 : flow.sending() ? "Sending, wait for the result" : like ? "Send " + quickEmoji : "Send");
         refreshMic();
+        arrange();
         styleComposer();
     }
 
     private void styleComposer() {
-        if (features != null && send != null && send.getLayoutParams() != null)
-            features.styleComposer(attach, emojis, mic, send, recording, input.getText().length() > 0, editing());
+        if (features == null || send == null || send.getLayoutParams() == null) return;
+        boolean folded = folded(), open = panelOpen();
+        features.styleComposer(folded ? null : attach, open ? null : emojis, mic, send, recording,
+                input.getText().length() > 0, editing());
+        if (folded) features.styleFold(attach);
+        if (open) features.styleKeyboardKey(emojis);
     }
 
     /** True while the bar is shown. */
@@ -529,6 +657,8 @@ final class NativeSendBar {
     void choosing(boolean active) {
         choosing = active;
         if (active) {
+            // The panel hides with the composer and keeps its height, so the list does not move under a held message.
+            if (panel != null) panel.hold();
             flow.pauseTyping();
             flushDraft();
         }
@@ -676,6 +806,7 @@ final class NativeSendBar {
         if (recording && features != null) features.voiceDiscard();
         // A pending erase cannot authorize a later send from a closed or replaced screen.
         cancelClear();
+        closePanel();
         releaseDraft();
         thread = null;
     }
@@ -840,14 +971,11 @@ final class NativeSendBar {
         boolean enabled = ready() && flow.canSend();
         input.setEnabled(ready());
         if (emojis != null) emojis.setEnabled(ready());
+        if (!visible) closePanel();
         send.setEnabled(enabled);
         send.setTextColor(enabled ? accent : palette.muted);
-        if (attach != null) {
-            attach.setVisibility(visible && !editing() && quote == null ? View.VISIBLE : View.GONE);
-            attach.setEnabled(enabled);
-            attach.setTextColor(enabled ? accent : palette.muted);
-        }
         sendLabel();
+        refreshPanel();
         changed.run();
     }
 

@@ -526,6 +526,34 @@ mod android {
         })).ok().flatten().unwrap_or(ptr::null_mut())
     }
 
+    /// Three strings for each person: ID, name and one-to-one chat (empty when only known from a
+    /// group). Null when the inbox cannot be read. Reads only what is saved on this device.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativePeople_suggestedNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>,
+        group_members: jni::sys::jboolean, limit: jint,
+    ) -> jni::sys::jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let people = READER.with_borrow_mut(|reader| {
+                reader.suggested_people(Path::new(&path), &account, group_members != 0, usize::try_from(limit).ok()?).ok()
+            })?;
+            let array = env.new_object_array(people.len() as i32 * 3, "java/lang/String", JObject::null()).ok()?;
+            for (row, person) in people.iter().enumerate() {
+                let chat = person.thread.as_deref().unwrap_or("");
+                for (part, value) in [person.user_id.as_str(), person.name.as_str(), chat]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let text = env.auto_local(env.new_string(value).ok()?);
+                    env.set_object_array_element(&array, (row * 3 + part) as i32, &text).ok()?;
+                }
+            }
+            Some(array.into_raw())
+        })).ok().flatten().unwrap_or(ptr::null_mut())
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_chatHeadingNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>, thread: JString<'_>,

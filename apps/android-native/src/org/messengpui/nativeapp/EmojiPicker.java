@@ -25,7 +25,7 @@ import java.util.concurrent.Executors;
 final class EmojiPicker {
     interface Listener { void chosen(String emoji); }
     static String storeName(String account) { return "emoji-recent-" + account; }
-    private static final String KEY = "recent";
+    static final String KEY = "recent";
     private final Activity activity;
     private final SharedPreferences store;
     private final Listener listener;
@@ -53,6 +53,15 @@ final class EmojiPicker {
 
     static AlertDialog build(Activity activity, SharedPreferences store, Listener listener) {
         return new EmojiPicker(activity, store, listener).create();
+    }
+
+    /** The skin tones of one emoji, for this pop-up and the panel under the composer. Not yet shown. */
+    static AlertDialog tones(Activity activity, String[] choices, Listener listener) {
+        String[] labels = new String[choices.length];
+        for (int i=0; i<labels.length; ++i) labels[i] = choices[i] + "  " + EmojiSearch.TONES[i];
+        return new AlertDialog.Builder(activity).setTitle("Skin tone")
+                .setItems(labels, (d, which) -> listener.chosen(choices[which]))
+                .setNegativeButton("Cancel", null).create();
     }
 
     private AlertDialog create() {
@@ -138,11 +147,8 @@ final class EmojiPicker {
             if (!current(view, index)) return true;
             String[] choices = EmojiSearch.variants(shown[index]);
             if (choices == null) return false;
-            String[] labels = new String[choices.length];
-            for (int i=0; i<labels.length; ++i) labels[i] = choices[i] + "  " + EmojiSearch.TONES[i];
-            tones = new AlertDialog.Builder(activity).setTitle("Skin tone")
-                    .setItems(labels, (d, which) -> choose(choices[which]))
-                    .setNegativeButton("Cancel", null).show();
+            tones = tones(activity, choices, this::choose);
+            tones.show();
             return true;
         });
         return dialog;

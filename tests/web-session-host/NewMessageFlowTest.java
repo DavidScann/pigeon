@@ -28,7 +28,10 @@ public final class NewMessageFlowTest {
         final List<Consumer<List<NewMessageFlow.Person>>> localReads = new ArrayList<>();
         final List<String[]> results = new ArrayList<>();
         String chat, state = "sent";
-        List<NewMessageFlow.Person> saved, more;
+        List<NewMessageFlow.Person> saved, more, suggested;
+        /** Reads of suggested people: what was asked, and the way to answer. */
+        final List<Boolean> suggestedAsked = new ArrayList<>();
+        final List<Consumer<List<NewMessageFlow.Person>>> suggestedReads = new ArrayList<>();
         String status;
         boolean busy;
         int questions;
@@ -60,6 +63,10 @@ public final class NewMessageFlowTest {
         public boolean online() { return online; }
         public boolean sendingAllowed() { return sending; }
         public void savedChats(String query, Consumer<List<NewMessageFlow.Person>> done) { localReads.add(done); }
+        public void suggested(boolean groupMembers, Consumer<List<NewMessageFlow.Person>> done) {
+            suggestedAsked.add(groupMembers);
+            suggestedReads.add(done);
+        }
         public long search(String query) {
             searches.add(query);
             results.add(null);
@@ -73,10 +80,11 @@ public final class NewMessageFlowTest {
         }
         public String createState(long create) { return state; }
 
-        public void show(List<NewMessageFlow.Person> saved, List<NewMessageFlow.Person> more, String status,
-                boolean busy) {
+        public void show(List<NewMessageFlow.Person> saved, List<NewMessageFlow.Person> more,
+                List<NewMessageFlow.Person> suggested, String status, boolean busy) {
             this.saved = saved;
             this.more = more;
+            this.suggested = suggested;
             this.status = status;
             this.busy = busy;
         }
@@ -254,7 +262,59 @@ public final class NewMessageFlowTest {
         check(offline.searches.isEmpty() && NewMessageFlow.PICK_OFFLINE.equals(offline.status), "offline");
     }
 
+    private static String names(List<NewMessageFlow.Person> people) {
+        StringBuilder out = new StringBuilder();
+        for (NewMessageFlow.Person person : people) out.append(person.name).append(' ');
+        return out.toString().trim();
+    }
+
+    /** People saved on this device are offered before anything is typed, without a request. */
+    private static void suggestedBeforeTyping() {
+        List<NewMessageFlow.Person> read = NewMessageFlow.suggestions(
+                new String[]{"202", "Bo", "e", "201", "Ada", "201", "203", "Cy", ""});
+        check("Bo Ada Cy".equals(names(read)), "the order read is the order shown");
+        check("e".equals(read.get(0).thread) && "e".equals(read.get(0).picture), "a chat and its picture");
+        check(read.get(2).thread == null && "c:203".equals(read.get(2).picture), "a person only in a group");
+        check(NewMessageFlow.suggestions(null).isEmpty()
+                && NewMessageFlow.suggestions(new String[]{"202", "Bo"}).isEmpty(), "a failed read offers nobody");
+
+        Harness h = new Harness();
+        h.flow.start();
+        check(h.suggestedAsked.equals(Arrays.asList(false)), "a new message asks for no group people");
+        check(NewMessageFlow.HINT.equals(h.status) && h.suggested.isEmpty(), "the hint until they are read");
+        h.suggestedReads.get(0).accept(read.subList(0, 2));
+        check("Bo Ada".equals(names(h.suggested)) && h.status.isEmpty(), "offered right away");
+        h.advance(60_000);
+        check(h.searches.isEmpty() && h.localReads.isEmpty() && h.tasks.isEmpty(), "and nothing is asked of the server");
+        h.flow.query("z");
+        check(h.suggested.isEmpty(), "typing replaces them");
+        h.flow.query("");
+        check("Bo Ada".equals(names(h.suggested)) && h.suggestedAsked.size() == 1, "and clearing brings them back");
+        h.flow.pick(h.suggested.get(1));
+        check(h.opened.equals(Arrays.asList("201")) && h.creates.isEmpty() && h.questions == 0, "a tap opens the chat");
+
+        Harness closed = new Harness();
+        closed.flow.start();
+        closed.flow.close();
+        closed.status = null;
+        closed.suggestedReads.get(0).accept(read);
+        check(closed.status == null, "a late read draws nothing");
+
+        Harness picking = new Harness("7", "202");
+        picking.flow.start();
+        check(picking.suggestedAsked.equals(Arrays.asList(true)), "picking also offers group people");
+        picking.suggestedReads.get(0).accept(read);
+        check("Ada Cy".equals(names(picking.suggested)), "members are left out");
+        NewMessageFlow.Person cy = picking.suggested.get(1);
+        picking.flow.pick(cy);
+        check("Cy".equals(names(picking.saved)) && "Ada".equals(names(picking.suggested)), "a pick moves to Selected");
+        check(picking.opened.isEmpty() && picking.searches.isEmpty(), "picking asks nothing");
+        picking.flow.pick(cy);
+        check(picking.saved.isEmpty() && "Ada Cy".equals(names(picking.suggested)), "and moves back");
+    }
+
     public static void main(String[] args) {
+        suggestedBeforeTyping();
         pickingSeveral();
         debounceAndStaleAnswers();
         dedupeAndFailures();

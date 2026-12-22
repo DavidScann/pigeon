@@ -1,0 +1,394 @@
+package org.messengpui.nativeapp;
+
+import android.content.Context;
+import android.graphics.drawable.GradientDrawable;
+import android.view.View;
+import android.widget.EditText;
+import android.widget.GridView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+import org.messengpui.nativeapp.NativeSendFlow.Kind;
+
+/** The composer's emoji and sticker panel, the folding buttons and the attachment sheet, on host doubles. */
+public final class ComposerTest {
+    private static int assertions;
+
+    private static void check(boolean condition, String message) {
+        assertions++;
+        if (!condition) throw new AssertionError(message);
+    }
+
+    public static void main(String[] args) {
+        panelAndKeyboard();
+        emojiPage();
+        stickerPage();
+        leaving();
+        foldingButtons();
+        attachSheet();
+        withoutAPanel();
+        System.out.println("ComposerTest: " + assertions + " assertions passed");
+    }
+
+    private static final class Sender implements NativeSendFlow.Sender {
+        final List<Consumer<Kind>> checks = new ArrayList<>();
+        final List<String> sent = new ArrayList<>();
+        boolean online = true, answered;
+        @Override public boolean allowed() { return true; }
+        @Override public boolean online(Kind kind) { return online; }
+        @Override public void checkThread(String id, Consumer<Kind> done) { checks.add(done); }
+        @Override public long send(String thread, Kind kind, String text) { sent.add(text); return sent.size(); }
+        @Override public NativeSendFlow.Outcome outcome(long request) {
+            return answered ? new NativeSendFlow.Outcome("confirmed", null, 0) : null;
+        }
+        @Override public boolean live() { return true; }
+    }
+
+    static final class Screen implements ComposerPanel.Host {
+        int keyboard;
+        Runnable moved;
+        boolean landscape, hardware;
+        final int[] sizes = new int[2];
+        final List<String> recents = new ArrayList<>();
+        String[] tones;
+        Consumer<String> tone;
+        final List<String> stickers = new ArrayList<>();
+        int stickersClosed;
+        @Override public int keyboard(View anchor) { return keyboard; }
+        @Override public void watch(View anchor, Runnable changed) { moved = changed; }
+        @Override public int screenHeight() { return 2000; }
+        @Override public boolean landscape() { return landscape; }
+        @Override public boolean hardwareKeyboard() { return hardware; }
+        @Override public int remembered(boolean wide) { return sizes[wide ? 1 : 0]; }
+        @Override public void remember(boolean wide, int px) { sizes[wide ? 1 : 0] = px; }
+        @Override public List<String> recents() { return new ArrayList<>(recents); }
+        @Override public void used(String emoji) { recents.remove(emoji); recents.add(0, emoji); }
+        @Override public void tones(String[] choices, Consumer<String> chosen) { tones = choices; tone = chosen; }
+        @Override public Runnable stickers(String thread, NativeSendBar bar, long generation, LinearLayout into) {
+            stickers.add(thread + " " + generation);
+            into.addView(new View(into.getContext()));
+            return () -> stickersClosed++;
+        }
+    }
+
+    /** A composer on an encrypted chat, with the screen it stands on. */
+    private static final class Composer implements NativeInboxView.Features {
+        final Screen screen;
+        final Sender sender = new Sender();
+        final List<String> picks = new ArrayList<>();
+        final List<Consumer<String>> popups = new ArrayList<>();
+        final NativeSendBar bar;
+        final LinearLayout root, entry;
+        final TextView attach, emojis;
+        final EditText input;
+
+        Composer() { this(new Screen()); }
+
+        Composer(Screen screen) {
+            this.screen = screen;
+            Context context = new Context();
+            LinearLayout parent = new LinearLayout(context);
+            bar = new NativeSendBar(context, parent, 1f, sender, () -> {}, this);
+            root = (LinearLayout) parent.getChildAt(0);
+            entry = (LinearLayout) root.getChildAt(1);
+            attach = (TextView) entry.getChildAt(0);
+            emojis = (TextView) entry.getChildAt(1);
+            input = (EditText) entry.getChildAt(2);
+            chat("100");
+        }
+
+        void chat(String thread) {
+            bar.open(thread);
+            sender.checks.remove(0).accept(Kind.ENCRYPTED);
+        }
+
+        @Override public ComposerPanel.Host panelHost() { return screen; }
+        @Override public void avatar(TextView view, String key) {}
+        @Override public void openMedia(NativeInbox.Message row) {}
+        @Override public void pick(String thread, NativeSendBar from) { picks.add(thread); }
+        @Override public void pickEmoji(Consumer<String> chosen) { popups.add(chosen); }
+        @Override public void dispose() {}
+        @Override public int accent(String thread) { return 0; }
+        @Override public void details(String thread, Runnable refresh, Runnable search) {}
+
+        ComposerPanel panel() { return (ComposerPanel) root.getChildAt(2); }
+        boolean panelShows() { return panel().getVisibility() == View.VISIBLE; }
+        TextView key(int at) { return (TextView) ((LinearLayout) panel().getChildAt(0)).getChildAt(at); }
+        LinearLayout emojiPage() { return (LinearLayout) panel().getChildAt(1); }
+        LinearLayout stickerPage() { return (LinearLayout) panel().getChildAt(2); }
+        GridView grid() { return (GridView) emojiPage().getChildAt(2); }
+        TextView cell(int at) { return (TextView) grid().cellForTest(at); }
+        TextView category(int at) {
+            return (TextView) ((LinearLayout) ((LinearLayout) ((android.view.ViewGroup) emojiPage().getChildAt(0))
+                    .getChildAt(0))).getChildAt(at);
+        }
+        String text() { return input.getText().toString(); }
+    }
+
+    private static void panelAndKeyboard() {
+        Composer c = new Composer();
+        check(!c.panelShows() && "Insert emoji".contentEquals(c.emojis.getContentDescription()), "no panel at first");
+
+        // Nothing is known about this keyboard yet: the panel takes a guess, and the box gets the cursor.
+        c.emojis.performClick();
+        check(c.panelShows() && c.panel().heightForTest() == 320, "a guessed height, got " + c.panel().heightForTest());
+        check(c.input.hasFocus() && c.popups.isEmpty(), "the cursor stays in the box and no pop-up opens");
+        check("Show keyboard".contentEquals(c.emojis.getContentDescription()), "the emoji key now means the keyboard");
+
+        // The keyboard is asked back: the panel holds the space until it is there.
+        c.emojis.performClick();
+        check(c.panelShows() && c.panel().heightForTest() == 320, "nothing moves before the keyboard arrives");
+        c.screen.keyboard = 180;
+        check(c.panel().heightForTest() == 0, "the keyboard takes the panel's place in the same pass");
+        View.runPostedForTest();
+        check(!c.panelShows() && "Insert emoji".contentEquals(c.emojis.getContentDescription()), "and the panel is gone");
+        check(c.screen.sizes[0] == 180, "the keyboard's height is remembered, got " + c.screen.sizes[0]);
+
+        // Under a keyboard the panel has no height, and it grows as the keyboard leaves.
+        c.screen.keyboard = 260;
+        c.screen.moved.run();
+        c.emojis.performClick();
+        check(c.panelShows() && c.panel().heightForTest() == 0, "no space beside the keyboard");
+        c.screen.moved.run();
+        check(c.panelShows(), "the keyboard that was already up does not close the panel");
+        c.screen.keyboard = 0;
+        c.screen.moved.run();
+        check(c.panel().heightForTest() == 260, "the keyboard's own height, got " + c.panel().heightForTest());
+
+        // A keyboard that never comes gives its space back.
+        c.emojis.performClick();
+        check(c.panel().runDelayed() && !c.panelShows(), "given up on");
+
+        // Tapping the box asks for the keyboard too.
+        c.emojis.performClick();
+        c.input.performClick();
+        c.screen.keyboard = 260;
+        c.screen.moved.run();
+        check(!c.panelShows(), "the tapped box brings the keyboard back");
+        c.screen.keyboard = 0;
+        c.screen.moved.run();
+
+        // With a hardware keyboard nothing will arrive, so the panel closes at once.
+        c.screen.hardware = true;
+        c.emojis.performClick();
+        c.emojis.performClick();
+        check(!c.panelShows(), "closed without waiting");
+
+        // Turned sideways there is no remembered height, and the panel is shorter.
+        c.screen.landscape = true;
+        c.emojis.performClick();
+        check(c.panel().heightForTest() == 320 && c.screen.sizes[1] == 0, "landscape guess is bounded by the screen");
+    }
+
+    private static void emojiPage() {
+        Composer c = new Composer();
+        c.input.setText("ab");
+        c.input.setSelection(1);
+        c.attach.performClick();
+        c.emojis.performClick();
+        check(c.grid().countForTest() == EmojiCatalog.category(0).length, "smileys first with no recents");
+        String first = c.cell(0).getText().toString();
+        c.cell(0).performClick();
+        check(c.text().equals("a" + first + "b") && c.panelShows(), "inserted at the cursor, and the panel stays");
+        c.cell(1).performClick();
+        check(c.text().equals("a" + first + c.cell(1).getText() + "b"), "several in a row");
+        check(c.screen.recents.size() == 2 && c.screen.recents.get(1).equals(first), "both are remembered");
+
+        c.key(3).performClick();
+        check(c.text().equals("a" + first + "b"), "delete takes the one before the cursor, got " + c.text());
+
+        c.category(0).performClick();
+        check(c.grid().countForTest() == 2 && c.cell(1).getText().toString().equals(first), "recently used, newest first");
+        c.cell(1).performClick();
+        check(c.cell(1).getText().toString().equals(first), "the cells stay put while they are used");
+
+        c.panel().close();
+        c.emojis.performClick();
+        check(c.grid().countForTest() == 2 && c.cell(0).getText().toString().equals(first),
+                "a reopened panel starts on the recents");
+
+        // Skin tones come only where the catalogue's emoji has them.
+        c.category(1).performClick();
+        int plain = -1, toned = -1;
+        for (int category = 1; category <= EmojiCatalog.NAMES.length && (plain < 0 || toned < 0); category++) {
+            c.category(category).performClick();
+            plain = toned = -1;
+            for (int i = 0; i < c.grid().countForTest(); i++) {
+                if (EmojiSearch.hasVariants(c.cell(i).getText().toString())) toned = i;
+                else plain = i;
+            }
+        }
+        TextView hand = c.cell(toned);
+        check(hand.getContentDescription().toString().endsWith("Hold for skin tones") && hand.performLongClick(),
+                "a long press offers tones");
+        check(c.screen.tones.length == EmojiSearch.TONES.length, "all of them");
+        String before = c.text();
+        c.input.setSelection(before.length());
+        c.screen.tone.accept(c.screen.tones[3]);
+        check(c.text().equals(before + c.screen.tones[3]), "the chosen tone goes in");
+        check(!c.cell(plain).performLongClick(), "no tones, no long press");
+
+        // The search key opens the pop-up, and what it picks goes into the same box.
+        c.key(0).performClick();
+        check(c.popups.size() == 1, "search pop-up");
+        c.popups.get(0).accept("\uD83D\uDE00");
+        check(c.text().endsWith("\uD83D\uDE00"), "searched emoji inserted");
+        c.popups.clear();
+        c.key(0).performClick();
+        String open = c.text();
+        c.chat("200");
+        c.popups.get(0).accept("\uD83D\uDE00");
+        check(c.text().isEmpty() && !open.isEmpty(), "a late answer does not go into another chat");
+    }
+
+    private static void stickerPage() {
+        Composer c = new Composer();
+        c.emojis.performClick();
+        check(c.screen.stickers.isEmpty(), "no sticker is read until its tab is opened");
+        c.key(2).performClick();
+        long generation = c.bar.generation();
+        check(c.screen.stickers.size() == 1 && c.screen.stickers.get(0).equals("100 " + generation), "read once");
+        check(c.emojiPage().getVisibility() == View.GONE && c.stickerPage().getVisibility() == View.VISIBLE
+                && c.key(2).isSelected() && c.key(3).getVisibility() == View.GONE, "sticker tab, with no delete key");
+        c.bar.refresh();
+        c.input.setText("typing");
+        check(c.screen.stickers.size() == 1 && c.screen.stickersClosed == 0, "not read again for the same chat");
+        ((TextView) c.entry.getChildAt(5)).performClick();
+        check(c.sender.sent.size() == 1 && c.screen.stickers.size() == 1 && c.screen.stickersClosed == 0
+                && c.panelShows(), "a send in flight keeps the tray up");
+        check(!c.bar.acceptsFile("100", generation) && c.bar.offersStickers("100", generation),
+                "though nothing more goes out until it is answered");
+        c.sender.answered = true;
+        c.bar.refresh();
+        check(c.bar.acceptsFile("100", generation) && c.screen.stickers.size() == 1, "answered, with the same tray");
+
+        c.bar.startReply(new NativeInbox.Message("m1", "100", "1", "hello", 1L));
+        check(c.screen.stickersClosed == 1 && c.stickerPage().getChildCount() == 1
+                && ((TextView) c.stickerPage().getChildAt(0)).getText().toString().startsWith("Stickers can’t be sent while"),
+                "a reply takes no sticker");
+        c.bar.cancelMode();
+        check(c.screen.stickers.size() == 2, "offered again once the reply is dropped");
+
+        c.key(1).performClick();
+        check(c.screen.stickersClosed == 2 && c.stickerPage().getChildCount() == 0, "leaving the tab lets go");
+        c.key(2).performClick();
+        c.bar.closePanel();
+        check(c.screen.stickersClosed == 3, "closing the panel lets go");
+
+        c.bar.showStickers();
+        check(c.panelShows() && c.screen.stickers.size() == 4, "the attachment sheet's choice opens the tab");
+        c.bar.closePanel();
+        c.bar.startReply(new NativeInbox.Message("m1", "100", "1", "hello", 1L));
+        c.bar.showStickers();
+        check(!c.panelShows(), "and does nothing where a sticker could not be sent");
+    }
+
+    private static void leaving() {
+        Composer c = new Composer();
+        c.emojis.performClick();
+        check(c.bar.closePanel() && !c.panelShows() && !c.bar.closePanel(), "back closes it once");
+        c.emojis.performClick();
+        c.emojis.performClick();
+        c.bar.choosing(true);
+        check(c.root.getVisibility() == View.GONE, "hidden with the composer");
+        check(!c.panel().runDelayed() && c.panelShows() && c.panel().heightForTest() == 320,
+                "and as tall as before: no keyboard is waited for under message actions");
+        c.bar.choosing(false);
+        check(c.root.getVisibility() == View.VISIBLE && c.panelShows(), "back with it");
+        c.key(2).performClick();
+        c.chat("200");
+        check(!c.panelShows() && c.screen.stickersClosed == 1, "another chat starts without it");
+        c.emojis.performClick();
+        c.bar.dispose();
+        check(!c.panelShows(), "sign-out closes it");
+
+        Composer offline = new Composer();
+        offline.emojis.performClick();
+        offline.sender.online = false;
+        offline.bar.refresh();
+        offline.key(2).performClick();
+        check(offline.screen.stickers.isEmpty(), "nothing is read while sending is unavailable");
+    }
+
+    private static void foldingButtons() {
+        Composer c = new Composer();
+        check(c.attach.getVisibility() == View.VISIBLE && c.emojis.getVisibility() == View.VISIBLE, "an empty box has both");
+        c.input.setText("h");
+        check(c.attach.getVisibility() == View.VISIBLE && c.emojis.getVisibility() == View.GONE
+                && "More options".contentEquals(c.attach.getContentDescription()), "text folds them behind one arrow");
+        c.attach.performClick();
+        check(c.picks.isEmpty() && c.emojis.getVisibility() == View.VISIBLE
+                && !"More options".contentEquals(c.attach.getContentDescription()), "the arrow brings them back");
+        c.attach.performClick();
+        check(c.picks.size() == 1 && c.picks.get(0).equals("100"), "and then the button attaches");
+        c.input.setText("hi");
+        check(c.emojis.getVisibility() == View.GONE, "typing folds them again");
+        c.input.setText("");
+        check(c.emojis.getVisibility() == View.VISIBLE && !"More options".contentEquals(c.attach.getContentDescription()),
+                "an empty box has them back");
+
+        // The panel's own key never folds away under an open panel.
+        c.emojis.performClick();
+        c.cell(0).performClick();
+        check(c.emojis.getVisibility() == View.VISIBLE, "shown while the panel is open");
+        c.bar.closePanel();
+        check(c.emojis.getVisibility() == View.GONE, "folded once it closes");
+
+        // Attach with the panel open closes the panel first.
+        c.input.setText("");
+        c.emojis.performClick();
+        c.attach.performClick();
+        check(!c.panelShows() && c.picks.size() == 2, "the panel gives way to the attachment choices");
+
+        // While editing there is nothing to attach, but the arrow still brings the emoji key back.
+        c.bar.startEdit("m1", "old words");
+        check(c.attach.getVisibility() == View.VISIBLE && "More options".contentEquals(c.attach.getContentDescription()),
+                "arrow while editing");
+        c.attach.performClick();
+        check(c.attach.getVisibility() == View.GONE && c.emojis.getVisibility() == View.VISIBLE && c.picks.size() == 2,
+                "expanded without an attach button");
+        c.bar.cancelMode();
+        check(c.attach.getVisibility() == View.VISIBLE, "attach returns after the edit");
+    }
+
+    private static void attachSheet() {
+        List<AttachChoices.Kind> chosen = new ArrayList<>();
+        List<AttachChoices.Kind> drawn = new ArrayList<>();
+        LinearLayout sheet = AttachSheet.content(new Context(), Palette.LIGHT, 1f, AttachChoices.heading(false),
+                AttachChoices.of(false, true, false), kind -> {
+                    drawn.add(kind);
+                    return new GradientDrawable();
+                }, chosen::add);
+        check(((TextView) sheet.getChildAt(0)).getText().toString().equals("Attach without end-to-end encryption"), "says so");
+        check(sheet.getChildCount() == 6 && drawn.size() == 5, "a row and an icon each, got " + sheet.getChildCount());
+        LinearLayout photos = (LinearLayout) sheet.getChildAt(2);
+        LinearLayout words = (LinearLayout) photos.getChildAt(1);
+        check(((TextView) words.getChildAt(0)).getText().toString().equals("Photos & videos")
+                && ((TextView) words.getChildAt(1)).getText().toString().contains("8 MiB"), "the limit is under its choice");
+        check(photos.getContentDescription().toString().startsWith("Photos & videos. "), "read as one row");
+        check(photos.performClick() && chosen.size() == 1 && chosen.get(0) == AttachChoices.Kind.PHOTOS, "its own choice");
+    }
+
+    private static void withoutAPanel() {
+        Sender sender = new Sender();
+        List<Consumer<String>> popups = new ArrayList<>();
+        Context context = new Context();
+        LinearLayout parent = new LinearLayout(context);
+        NativeSendBar bar = new NativeSendBar(context, parent, 1f, sender, () -> {}, new NativeInboxView.Features() {
+            @Override public void avatar(TextView view, String key) {}
+            @Override public void openMedia(NativeInbox.Message row) {}
+            @Override public void pick(String thread, NativeSendBar from) {}
+            @Override public void pickEmoji(Consumer<String> chosen) { popups.add(chosen); }
+            @Override public void dispose() {}
+            @Override public int accent(String thread) { return 0; }
+            @Override public void details(String thread, Runnable refresh, Runnable search) {}
+        });
+        bar.open("100");
+        sender.checks.remove(0).accept(Kind.PLAIN);
+        LinearLayout root = (LinearLayout) parent.getChildAt(0);
+        ((LinearLayout) root.getChildAt(1)).getChildAt(1).performClick();
+        check(root.getChildCount() == 2 && popups.size() == 1 && !bar.closePanel(), "a host with no panel keeps the pop-up");
+    }
+}

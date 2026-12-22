@@ -144,6 +144,11 @@ public class View {
     public java.util.List<Integer> performedForTest() { return performed; }
     private boolean clipToOutline;
     public boolean getClipToOutline() { return clipToOutline; }
+    /** Runs a measure pass and reports the height the view's own class settled on. */
+    public int heightForTest() {
+        measure(MeasureSpec.makeMeasureSpec(411, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+        return getMeasuredHeight();
+    }
     /** Runs a measure pass and reports the width the view's own class was given. */
     public int measureForTest(int width, int height) {
         onMeasure(width, height);
@@ -166,6 +171,10 @@ public class View {
         if (task != null) task.run();
         return task != null;
     }
+
+    private boolean selected;
+    public void setSelected(boolean value) { selected = value; }
+    public boolean isSelected() { return selected; }
 
     public void setTag(Object value) { tag = value; }
     public Object getTag() { return tag; }

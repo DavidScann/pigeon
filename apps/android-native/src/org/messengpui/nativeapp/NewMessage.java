@@ -42,17 +42,22 @@ import java.util.function.Consumer;
 
 /**
  * The full-screen "New message" search. Server people are shown with initials only: their pictures are never
- * requested. Names and queries are never logged or saved by this screen.
+ * requested. People suggested before anything is typed, and saved chats, come from this device and show the
+ * pictures saved on it. Names and queries are never logged or saved by this screen.
  *
  * <p>The same search also picks several people, for a new group or for adding to one.
  */
 final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
     private static final String MORE = "More people";
+    /** The reference app's own heading. */
+    private static final String SUGGESTED = "Suggested";
 
     private final Activity activity;
     private final String account, path;
     private final Palette palette;
     private final Consumer<String> open;
+    /** Paints a picture saved on this device; it never fetches one. */
+    private final BiConsumer<TextView, String> pictures;
     /** Null unless a single chat is being started and a group can be started instead. */
     private final Runnable newGroup;
     /** Null unless several people are being picked. */
@@ -87,7 +92,9 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         }
     }
 
-    private NewMessage(Activity activity, String account, Consumer<String> open, Runnable newGroup, Pick pick) {
+    private NewMessage(Activity activity, String account, Consumer<String> open, Runnable newGroup, Pick pick,
+            BiConsumer<TextView, String> pictures) {
+        this.pictures = pictures;
         this.newGroup = newGroup;
         this.pick = pick;
         this.activity = activity;
@@ -102,14 +109,15 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         }, this, pick == null ? null : pick.excluded);
     }
 
-    static Dialog show(Activity activity, String account, Consumer<String> open, Runnable newGroup) {
-        NewMessage screen = new NewMessage(activity, account, open, newGroup, null);
+    static Dialog show(Activity activity, String account, Consumer<String> open, Runnable newGroup,
+            BiConsumer<TextView, String> pictures) {
+        NewMessage screen = new NewMessage(activity, account, open, newGroup, null, pictures);
         screen.create();
         return screen.dialog;
     }
 
-    static Dialog pick(Activity activity, String account, Pick pick) {
-        NewMessage screen = new NewMessage(activity, account, null, null, pick);
+    static Dialog pick(Activity activity, String account, Pick pick, BiConsumer<TextView, String> pictures) {
+        NewMessage screen = new NewMessage(activity, account, null, null, pick, pictures);
         screen.create();
         return screen.dialog;
     }
@@ -265,10 +273,6 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
             row.setMinimumHeight(dp(56));
             TextView circle = text("", 15, palette.ink);
             circle.setGravity(Gravity.CENTER);
-            GradientDrawable oval = new GradientDrawable();
-            oval.setShape(GradientDrawable.OVAL);
-            oval.setColor(palette.surface);
-            circle.setBackground(oval);
             circle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             row.addView(circle, new LinearLayout.LayoutParams(dp(40), dp(40)));
             LinearLayout words = new LinearLayout(activity);
@@ -285,7 +289,11 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
             mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             row.addView(mark);
         }
-        ((TextView) row.getChildAt(0)).setText(NewMessageFlow.initials(person.name));
+        TextView circle = (TextView) row.getChildAt(0);
+        // A recycled row may still carry someone else's picture.
+        circle.setBackground(oval());
+        circle.setText(NewMessageFlow.initials(person.name));
+        pictures.accept(circle, person.picture);
         LinearLayout words = (LinearLayout) row.getChildAt(1);
         ((TextView) words.getChildAt(0)).setText(person.name);
         TextView context = (TextView) words.getChildAt(1);
@@ -301,13 +309,24 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         return row;
     }
 
+    private GradientDrawable oval() {
+        GradientDrawable oval = new GradientDrawable();
+        oval.setShape(GradientDrawable.OVAL);
+        oval.setColor(palette.surface);
+        return oval;
+    }
+
     // NewMessageFlow.Screen
 
     @Override public void show(List<NewMessageFlow.Person> saved, List<NewMessageFlow.Person> more,
-            String message, boolean busy) {
+            List<NewMessageFlow.Person> suggested, String message, boolean busy) {
         rows.clear();
         if (pick != null && !saved.isEmpty()) rows.add("Selected");
         rows.addAll(saved);
+        if (!suggested.isEmpty()) {
+            rows.add(SUGGESTED);
+            rows.addAll(suggested);
+        }
         if (!more.isEmpty()) {
             rows.add(pick == null ? MORE : "People");
             rows.addAll(more);
@@ -386,9 +405,16 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
             NativeInbox.Page page = read.get();
             List<NewMessageFlow.Person> people = new ArrayList<>();
             for (NativeInbox.Message chat : page.messages)
-                people.add(new NewMessageFlow.Person(null, NativeWebInbox.title(chat), "", chat.threadId));
+                people.add(new NewMessageFlow.Person(null, NativeWebInbox.title(chat), "", chat.threadId, chat.threadId));
             return people;
         }, Collections.<NewMessageFlow.Person>emptyList(), done);
+    }
+
+    @Override public void suggested(boolean groupMembers, Consumer<List<NewMessageFlow.Person>> done) {
+        background(() -> NewMessageFlow.suggestions(NativeInbox.locked(
+                        () -> NativePeople.suggestedNative(path, account, groupMembers, NewMessageFlow.SUGGESTED),
+                        null, null)),
+                Collections.<NewMessageFlow.Person>emptyList(), done);
     }
 
     @Override public long search(String text) {
