@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Where the media viewer is among one chat's photos and videos, newest first. It holds rows and part names,
@@ -13,6 +14,8 @@ import java.util.Set;
 final class MediaAlbum {
     /** A page of the gallery reader. */
     static final int PAGE = 100;
+    /** Most pages one look for newer messages reads. */
+    static final int NEWEST_PAGES = 50;
     /** Older pages are asked for when this few entries are left. */
     static final int AHEAD = 3;
 
@@ -138,6 +141,69 @@ final class MediaAlbum {
 
     private void append(NativeInbox.Message row) {
         if (listed.add(row.id)) items.add(new Item(row));
+    }
+
+    /** Gallery order, newest first: by time, ties by descending ID. */
+    private static boolean before(NativeInbox.Message row, NativeInbox.Message other) {
+        return row.timestampMs != other.timestampMs ? row.timestampMs > other.timestampMs
+                : row.id.compareTo(other.id) > 0;
+    }
+
+    /** The newest message listed, or waiting to be; null when nothing is. */
+    NativeInbox.Message newest() {
+        if (items.isEmpty()) return null;
+        return located || newer.isEmpty() ? items.get(0).row : newer.get(0);
+    }
+
+    /**
+     * The rows from the newest end of the gallery down to {@code mark}. {@code read} takes a cursor, null for
+     * the newest end. Null when a page can't be read or {@code mark} is too far down: a part of the way would
+     * leave a hole that the older pages never fill. Worker only.
+     */
+    static NativeInbox.Message[] head(Function<String, NativeGallery.Page> read, NativeInbox.Message mark) {
+        List<NativeInbox.Message> found = new ArrayList<>();
+        String next = null;
+        for (int pages = 0; pages < NEWEST_PAGES; pages++) {
+            NativeGallery.Page page = read.apply(next);
+            if (page == null) return null;
+            boolean reached = false;
+            for (NativeInbox.Message row : page.rows) {
+                found.add(row);
+                if (!before(row, mark)) reached = true;
+            }
+            next = page.next;
+            if (reached || next == null) return found.toArray(new NativeInbox.Message[0]);
+        }
+        return null;
+    }
+
+    /**
+     * Lists what the newest end of the gallery now holds and this did not, each at its place in time. The
+     * entry on screen stays the same entry. Rows below the oldest one listed are left to the older pages.
+     * Returns how many messages were added.
+     */
+    int arrived(NativeInbox.Message[] rows) {
+        if (items.isEmpty()) return 0;
+        int added = 0;
+        for (NativeInbox.Message row : rows) {
+            if (listed.contains(row.id)) continue;
+            if (!located) {
+                // Waits with the other newer rows until the opened message is reached.
+                if (!before(row, items.get(0).row) || newer.stream().anyMatch(old -> old.id.equals(row.id))) continue;
+                int at = 0;
+                while (at < newer.size() && !before(row, newer.get(at))) at++;
+                newer.add(at, row);
+            } else {
+                int at = 0;
+                while (at < items.size() && !before(row, items.get(at).row)) at++;
+                if (at == items.size() && !complete) continue;
+                items.add(at, new Item(row));
+                listed.add(row.id);
+                if (at <= index) index++;
+            }
+            added++;
+        }
+        return added;
     }
 
     /**

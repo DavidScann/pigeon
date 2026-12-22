@@ -240,6 +240,106 @@ public final class MediaViewerTest {
                 && large.checks().get(2).ids.length == 1, "read again in bounded groups");
     }
 
+    // ---- what reaches the chat meanwhile -----------------------------------------------------------
+
+    private static void arrivals() {
+        MediaAlbum album = opened(photo("m3", 3));
+        album.loaded(photos(photo("m3", 3), photo("m2", 2)), "a");
+        MediaAlbum.Item shown = album.current();
+        check("m3".equals(album.newest().id), "the newest listed");
+        check(album.arrived(photos(photo("m5", 5), photo("m4", 4), photo("m3", 3), photo("m2", 2))) == 2,
+                "two are new");
+        check(all(album).equals("m5 m4 m3/0 m2") && album.current() == shown && album.index() == 2,
+                "newer ones join, the same entry stays on screen");
+        check(album.arrived(photos(photo("m5", 5), photo("m4", 4), photo("m3", 3))) == 0 && album.size() == 4,
+                "listed once");
+        check("m5".equals(album.newest().id), "and is the newest now");
+
+        // On a newer one: it stays on it, by identity and not by place.
+        album.step(ViewerMath.NEWER);
+        shown = album.current();
+        album.arrived(photos(photo("m6", 6), photo("m5", 5)));
+        check(album.current() == shown && at(album).equals("m4") && album.peek(ViewerMath.NEWER).row.id.equals("m5"),
+                "still the same one");
+
+        // Several in one message keep together.
+        MediaAlbum several = new MediaAlbum(photo("m5", 5),
+                parts(part(1, NativeInbox.KIND_IMAGE), part(2, NativeInbox.KIND_VIDEO)), 1, 0);
+        several.loaded(photos(photo("m5", 5)), null);
+        several.arrived(photos(photo("m6", 6), photo("m5", 5), photo("m4", 4)));
+        check(all(several).equals("m6 m5/2 m5/1 m4") && at(several).equals("m5/1"), "around the parts");
+
+        // Ties go by ID, as the gallery orders them.
+        MediaAlbum tied = opened(photo("b", 5));
+        tied.loaded(photos(photo("b", 5)), null);
+        tied.arrived(photos(photo("c", 5), photo("b", 5), photo("a", 5)));
+        check(all(tied).equals("c b/0 a"), "newest first, ties by descending ID");
+
+        // Below the oldest listed, the older pages bring it.
+        MediaAlbum partial = opened(photo("m3", 3));
+        partial.loaded(photos(photo("m3", 3), photo("m2", 2)), "a");
+        check(partial.arrived(photos(photo("m3", 3), photo("m1", 1))) == 0 && partial.size() == 2, "left to paging");
+        partial.loaded(photos(photo("m1", 1)), null);
+        check(all(partial).equals("m3/0 m2 m1"), "which lists it once");
+
+        // Before the gallery reaches the opened message, they wait with the other newer ones.
+        MediaAlbum early = opened(photo("m3", 3));
+        check("m3".equals(early.newest().id), "nothing read yet");
+        early.loaded(photos(photo("m8", 8), photo("m7", 7)), "a");
+        check("m8".equals(early.newest().id), "the newest waiting");
+        check(early.arrived(photos(photo("m9", 9), photo("m8", 8), photo("m2", 2))) == 1 && early.size() == 1,
+                "one more waits");
+        early.loaded(photos(photo("m3", 3)), null);
+        check(all(early).equals("m9 m8 m7 m3/0") && at(early).equals("m3/0"), "all in order");
+
+        // Arrived, then the one on screen is withdrawn: step on as before.
+        MediaAlbum withdrawn = opened(photo("m3", 3));
+        withdrawn.loaded(photos(photo("m3", 3)), null);
+        MediaAlbum.Check asked = withdrawn.checks().get(0);
+        withdrawn.arrived(photos(photo("m4", 4), photo("m3", 3)));
+        check(withdrawn.keep(asked, present()) == MediaAlbum.Outcome.MOVED && at(withdrawn).equals("m4"),
+                "on to the one that arrived, which the older question did not judge");
+        // And one that arrived can be withdrawn too.
+        check(withdrawn.keep(withdrawn.checks().get(0), present()) == MediaAlbum.Outcome.EMPTY
+                && withdrawn.arrived(photos(photo("m5", 5))) == 0, "nothing left, nothing to add to");
+    }
+
+    private static NativeGallery.Page page(String next, NativeInbox.Message... rows) {
+        return new NativeGallery.Page(rows, next, false);
+    }
+
+    private static String ids(NativeInbox.Message[] rows) {
+        StringBuilder out = new StringBuilder();
+        for (NativeInbox.Message row : rows) out.append(row.id).append(' ');
+        return out.toString().trim();
+    }
+
+    private static void newestEnd() {
+        List<String> asked = new ArrayList<>();
+        NativeInbox.Message mark = photo("m3", 3);
+        check(ids(MediaAlbum.head(cursor -> {
+            asked.add(String.valueOf(cursor));
+            return page("a", photo("m4", 4), photo("m3", 3), photo("m2", 2));
+        }, mark)).equals("m4 m3 m2") && asked.equals(Arrays.asList("null")), "one page reaches it");
+        asked.clear();
+        NativeInbox.Message[] read = MediaAlbum.head(cursor -> {
+            asked.add(String.valueOf(cursor));
+            if (cursor == null) return page("a", photo("m9", 9), photo("m8", 8));
+            if ("a".equals(cursor)) return page("b");
+            return page("c", photo("m2", 2));
+        }, mark);
+        check(ids(read).equals("m9 m8 m2") && asked.equals(Arrays.asList("null", "a", "b")),
+                "reads on, through empty pages, until it has no gap");
+        check(ids(MediaAlbum.head(cursor -> page(null, photo("m9", 9)), mark)).equals("m9"), "or the end");
+        check(MediaAlbum.head(cursor -> cursor == null ? page("a", photo("m9", 9)) : null, mark) == null,
+                "a part of the way is nothing");
+        int[] reads = {0};
+        check(MediaAlbum.head(cursor -> {
+            ++reads[0];
+            return page("a", photo("n" + reads[0], 1000 - reads[0]));
+        }, mark) == null && reads[0] == MediaAlbum.NEWEST_PAGES, "and it gives up");
+    }
+
     // ---- the one full file -----------------------------------------------------------------------
 
     private static final class Queue implements Executor {
@@ -404,6 +504,8 @@ public final class MediaViewerTest {
         paging();
         severalInOne();
         withdrawals();
+        arrivals();
+        newestEnd();
         oneAtATime();
         staleResults();
         releasedOnClose();

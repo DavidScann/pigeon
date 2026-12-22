@@ -102,6 +102,9 @@ final class MediaStage extends FrameLayout {
 
     void zoomable(boolean value) { zoomable = value; }
 
+    /** A sideways drag is showing the neighbours. */
+    boolean dragging() { return axis == ViewerMath.SIDEWAYS; }
+
     private boolean rtl() { return getLayoutDirection() == LAYOUT_DIRECTION_RTL; }
 
     @Override public boolean onInterceptTouchEvent(MotionEvent event) { return true; }

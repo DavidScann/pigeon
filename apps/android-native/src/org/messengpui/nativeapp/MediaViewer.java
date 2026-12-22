@@ -614,7 +614,10 @@ final class MediaViewer {
     /** Re-reads what is listed, so an unsent or removed message is skipped, or closes the viewer. */
     private void verify() {
         if (done) return;
-        for (MediaAlbum.Check asked : album.checks()) {
+        List<MediaAlbum.Check> checks = album.checks();
+        // First, so that an entry that is gone can step on to one that just arrived.
+        readNewer();
+        for (MediaAlbum.Check asked : checks) {
             try {
                 reads.execute(() -> {
                     NativeGallery.Page read = null;
@@ -641,5 +644,31 @@ final class MediaViewer {
                 });
             } catch (RejectedExecutionException closing) { return; }
         }
+    }
+
+    /** Lists what reached the chat since, without moving the entry on screen. */
+    private void readNewer() {
+        NativeInbox.Message mark = album.newest();
+        if (mark == null) return;
+        long revision = changes.revision();
+        try {
+            reads.execute(() -> {
+                NativeInbox.Message[] read = null;
+                try {
+                    read = MediaAlbum.head(cursor -> NativeGallery.pageNative(path, account, thread, SharedMedia.MEDIA,
+                            cursor, MediaAlbum.PAGE), mark);
+                } catch (RuntimeException | LinkageError | OutOfMemoryError failed) { /* The next change asks. */ }
+                NativeInbox.Message[] rows = read;
+                main.post(() -> {
+                    if (done || rows == null || album.arrived(rows) == 0) return;
+                    if (stage.dragging()) {
+                        neighbour(olderThumbnail, ViewerMath.OLDER);
+                        neighbour(newerThumbnail, ViewerMath.NEWER);
+                    }
+                    // A change during the read may have withdrawn one of the rows it returned.
+                    if (changes.revision() != revision) later();
+                });
+            });
+        } catch (RejectedExecutionException closing) { /* Nothing to add to. */ }
     }
 }
