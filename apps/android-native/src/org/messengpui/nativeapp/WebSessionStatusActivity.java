@@ -65,7 +65,8 @@ public final class WebSessionStatusActivity extends Activity {
     private NativeInboxController inboxController;
     private String inboxPath, lastSignature = "", pendingThread, announcedThread;
     private NativeInboxController.SavedState retainedInbox;
-    private long lastAppearance, lastInboxHandle, lastDirectory;
+    private long lastAppearance, lastInboxHandle, lastDirectory, lastHistory;
+    private boolean lastOnline;
     private NativeSendFlow.Tracking sends = new NativeSendFlow.Tracking();
 
     private static final class Retained {
@@ -476,6 +477,8 @@ public final class WebSessionStatusActivity extends Activity {
         lastAppearance = snapshot.appearance;
         lastDirectory = snapshot.directory;
         lastInboxHandle = snapshot.handle;
+        lastHistory = snapshot.history;
+        lastOnline = false;
         boolean resumed = pendingThread == null && retainedInbox != null && controller.restoreState(retainedInbox);
         retainedInbox = null;
         if (!resumed) controller.start();
@@ -545,9 +548,16 @@ public final class WebSessionStatusActivity extends Activity {
             lastInboxHandle = snapshot.handle;
             inboxView.refreshAppearance();
         }
-        if (!reconnect && snapshot.inboxSignature.equals(lastSignature)) return;
-        lastSignature = snapshot.inboxSignature;
-        NativeInbox.Changes.publish(inboxPath, accountId);
+        if (reconnect || !snapshot.inboxSignature.equals(lastSignature)) {
+            lastSignature = snapshot.inboxSignature;
+            NativeInbox.Changes.publish(inboxPath, accountId);
+        }
+        // After publishing, so that one read covers both the new rows and the longer list.
+        boolean online = snapshot.canSend(NativeSendFlow.Kind.PLAIN);
+        boolean again = reconnect || online && !lastOnline;
+        if (again || lastHistory != snapshot.history) inboxView.refreshOlder(again);
+        lastHistory = snapshot.history;
+        lastOnline = online;
     }
 
     @Override protected void onResume() {

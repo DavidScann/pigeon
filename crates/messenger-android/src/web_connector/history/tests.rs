@@ -16,7 +16,8 @@ impl Mock {
 
 impl HistoryGateway for Mock {
     fn messages(&mut self, thread: i64, before_ms: i64, before_id: &str) -> Option<i64> {
-        self.messages.push((thread, before_ms, before_id.to_owned()));
+        self.messages
+            .push((thread, before_ms, before_id.to_owned()));
         self.task()
     }
     fn threads(&mut self, group: i64, parent: i64, thread: i64, before_ms: i64) -> Option<i64> {
@@ -47,25 +48,36 @@ impl Fixture {
             unread_count: None,
             has_messages: false,
         };
-        db.upsert_threads("7", &[meta("42", 1), meta("43", 15)]).unwrap();
+        db.upsert_threads("7", &[meta("42", 1), meta("43", 15)])
+            .unwrap();
         let shared = Shared::new(false);
         shared.set_phase(Phase::Live);
-        Self { root, db, shared, gateway: Mock::default(), now: Instant::now() }
+        Self {
+            root,
+            db,
+            shared,
+            gateway: Mock::default(),
+            now: Instant::now(),
+        }
     }
     fn drain(&mut self) {
-        self.shared.dispatch_history(&mut self.gateway, &mut self.db, "7", self.now);
+        self.shared
+            .dispatch_history(&mut self.gateway, &mut self.db, "7", self.now);
     }
     fn ask(&mut self, shown: i64) -> Older {
-        self.shared.ask_older("42", shown, self.now)
+        self.shared.ask_older("42", shown, self.now).0
     }
     fn receive(&mut self, records: &[Record]) {
         self.shared.observe_history(&mut self.db, "7", records);
     }
     fn state(&self) -> Older {
-        self.shared.older_state("42")
+        self.shared.older_state("42").0
     }
     fn changes(&self) -> u64 {
         lock(&self.shared.status).history
+    }
+    fn floor(&self) -> i64 {
+        self.shared.older_state("42").1
     }
 }
 
@@ -107,7 +119,17 @@ fn scrolling_loads_page_after_page_down_to_the_first_message() {
     // Rows above the bottom of the newest range are already stored.
     assert_eq!(f.ask(550), Older::Loading);
     f.drain();
-    assert_eq!((f.state(), f.gateway.messages.len()), (Older::Loaded, 0));
+    assert_eq!(
+        (f.state(), f.floor(), f.gateway.messages.len()),
+        (Older::Stored, 500, 0)
+    );
+    // Only looking asks for nothing either.
+    f.ask(i64::MAX);
+    f.drain();
+    assert_eq!(
+        (f.state(), f.floor(), f.gateway.messages.len()),
+        (Older::Stored, 500, 0)
+    );
 
     f.ask(500);
     f.drain();
@@ -119,7 +141,7 @@ fn scrolling_loads_page_after_page_down_to_the_first_message() {
     // The page ends just before the reference, which must not look like a hole.
     f.receive(&[page(300, 480, true)]);
     f.shared.history_answered(1, true);
-    assert_eq!(f.state(), Older::Loaded);
+    assert_eq!((f.state(), f.floor()), (Older::Loaded, 300));
 
     f.ask(0);
     f.drain();
@@ -128,7 +150,10 @@ fn scrolling_loads_page_after_page_down_to_the_first_message() {
     assert_eq!(f.state(), Older::Loaded);
     f.ask(0);
     f.drain();
-    assert_eq!((f.state(), f.gateway.messages.len()), (Older::Complete, 2));
+    assert_eq!(
+        (f.state(), f.floor(), f.gateway.messages.len()),
+        (Older::Complete, 0, 2)
+    );
 }
 
 #[test]
@@ -140,7 +165,11 @@ fn every_form_of_an_empty_answer_completes_the_chat() {
     });
     let mut empty = page(1, 1, false);
     if let Record::MessageRange(range) = &mut empty {
-        (range.min_message_id, range.min_timestamp_ms, range.max_timestamp_ms) = (None, None, None);
+        (
+            range.min_message_id,
+            range.min_timestamp_ms,
+            range.max_timestamp_ms,
+        ) = (None, None, None);
     }
     for answer in [limit, empty, page(500, 500, false)] {
         let mut f = Fixture::new();
@@ -156,7 +185,10 @@ fn every_form_of_an_empty_answer_completes_the_chat() {
             f.drain();
         }
         assert_eq!(f.state(), Older::Complete);
-        assert_eq!(f.db.older_history("7", "42", 0).unwrap(), OlderHistory::Complete);
+        assert_eq!(
+            f.db.older_history("7", "42", 0).unwrap(),
+            OlderHistory::Complete
+        );
     }
 }
 
@@ -185,7 +217,7 @@ fn a_failed_request_ends_and_waits_before_the_next() {
     f.shared.history_answered(9, false);
     assert_eq!(f.state(), Older::Loading);
     f.shared.history_answered(1, false);
-    assert_eq!(f.state(), Older::Failed);
+    assert_eq!((f.state(), f.floor()), (Older::Failed, 500));
     assert_eq!(f.ask(0), Older::Failed);
     f.now = Instant::now() + COOL_DOWN;
     assert_eq!(f.ask(0), Older::Loading);
@@ -209,16 +241,19 @@ fn a_failed_request_ends_and_waits_before_the_next() {
 #[test]
 fn only_plain_chats_in_a_live_session_ask() {
     let mut f = Fixture::new();
-    assert_eq!(f.shared.ask_older("group@g.us", 0, f.now), Older::Unavailable);
+    assert_eq!(
+        f.shared.ask_older("group@g.us", 0, f.now).0,
+        Older::Unavailable
+    );
     f.shared.ask_older("43", 0, f.now);
     f.drain();
-    assert_eq!(f.shared.older_state("43"), Older::Unavailable);
+    assert_eq!(f.shared.older_state("43").0, Older::Unavailable);
     f.receive(&[page(500, 600, true)]);
     f.ask(0);
     f.shared.set_phase(Phase::Disconnected);
     f.drain();
     assert_eq!((f.state(), f.gateway.messages.len()), (Older::Failed, 0));
-    assert_eq!(f.shared.ask_older("44", 0, f.now), Older::Unavailable);
+    assert_eq!(f.shared.ask_older("44", 0, f.now).0, Older::Unavailable);
     assert_eq!(f.shared.ask_older_chats(0, f.now), Older::Unavailable);
 }
 
@@ -231,7 +266,10 @@ fn the_end_of_the_session_retires_open_requests() {
     f.drain();
     let before = f.changes();
     f.shared.finish_history();
-    assert_eq!((f.state(), f.shared.older_chats_state()), (Older::Failed, Older::Failed));
+    assert_eq!(
+        (f.state(), f.shared.older_chats_state()),
+        (Older::Failed, Older::Failed)
+    );
     assert!(f.changes() > before);
 }
 
@@ -239,12 +277,15 @@ fn the_end_of_the_session_retires_open_requests() {
 fn finished_chats_make_room_and_open_ones_do_not() {
     let f = Fixture::new();
     for n in 1..=MAX_CHATS {
-        assert_eq!(f.shared.ask_older(&n.to_string(), 0, f.now), Older::Loading);
+        assert_eq!(
+            f.shared.ask_older(&n.to_string(), 0, f.now).0,
+            Older::Loading
+        );
     }
-    assert_eq!(f.shared.ask_older("99", 0, f.now), Older::Failed);
-    lock(&f.shared.history).chats[3].stage = Stage::Done(Older::Loaded, f.now);
-    assert_eq!(f.shared.ask_older("99", 0, f.now), Older::Loading);
-    assert_eq!(f.shared.older_state("4"), Older::Unavailable);
+    assert_eq!(f.shared.ask_older("99", 0, f.now).0, Older::Failed);
+    lock(&f.shared.history).chats[3].stage = Stage::Done(Older::Loaded, f.now, 0);
+    assert_eq!(f.shared.ask_older("99", 0, f.now).0, Older::Loading);
+    assert_eq!(f.shared.older_state("4").0, Older::Unavailable);
 }
 
 #[test]
@@ -254,7 +295,11 @@ fn the_chat_list_continues_in_every_folder_until_each_ends() {
     f.drain();
     assert_eq!(f.shared.older_chats_state(), Older::Unavailable);
 
-    f.receive(&[folder(1, 0, 50, true), folder(95, -1, 70, true), folder(95, 0, 5, false)]);
+    f.receive(&[
+        folder(1, 0, 50, true),
+        folder(95, -1, 70, true),
+        folder(95, 0, 5, false),
+    ]);
     // The first folder already reaches below the last chat shown.
     f.shared.ask_older_chats(60, f.now);
     f.drain();
@@ -275,7 +320,10 @@ fn the_chat_list_continues_in_every_folder_until_each_ends() {
     assert_eq!(f.shared.older_chats_state(), Older::Complete);
     f.shared.ask_older_chats(0, f.now);
     f.drain();
-    assert_eq!((f.shared.older_chats_state(), f.gateway.threads.len()), (Older::Complete, 3));
+    assert_eq!(
+        (f.shared.older_chats_state(), f.gateway.threads.len()),
+        (Older::Complete, 3)
+    );
 }
 
 #[test]

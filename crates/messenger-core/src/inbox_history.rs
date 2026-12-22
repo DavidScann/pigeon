@@ -31,11 +31,17 @@ pub struct HistorySpan {
 pub enum OlderHistory {
     /// Not a plain chat, or nothing to continue from.
     Unavailable,
-    /// The rows down to the given time are already stored.
-    Stored,
+    /// The screen has not reached the end of the newest stretch, which is at
+    /// `floor_ms`. Rows below that may be missing.
+    Stored {
+        floor_ms: i64,
+    },
     /// The first message of the chat is stored.
     Complete,
-    Before { timestamp_ms: i64, id: String },
+    Before {
+        timestamp_ms: i64,
+        id: String,
+    },
 }
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
@@ -147,7 +153,9 @@ impl InboxStore {
             return Ok(if !newest.more {
                 OlderHistory::Complete
             } else if shown_ms > newest.min_ms {
-                OlderHistory::Stored
+                OlderHistory::Stored {
+                    floor_ms: newest.min_ms,
+                }
             } else {
                 OlderHistory::Before {
                     timestamp_ms: newest.min_ms,
@@ -163,9 +171,16 @@ impl InboxStore {
                 AND substr(id,1,4)='mid.' ORDER BY timestamp_ms DESC,id DESC LIMIT 1",
                 [thread],
                 |r| {
-                    Ok(OlderHistory::Before {
-                        timestamp_ms: r.get(0)?,
-                        id: r.get(1)?,
+                    let timestamp_ms = r.get(0)?;
+                    Ok(if shown_ms > timestamp_ms {
+                        OlderHistory::Stored {
+                            floor_ms: timestamp_ms,
+                        }
+                    } else {
+                        OlderHistory::Before {
+                            timestamp_ms,
+                            id: r.get(1)?,
+                        }
                     })
                 },
             )
@@ -190,21 +205,28 @@ mod tests {
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir(&root).unwrap();
             let mut db = InboxStore::open(&root.join("db"), "7").unwrap();
-            db.upsert_threads("7", &[meta("42", 1), meta("43", 15)]).unwrap();
+            db.upsert_threads("7", &[meta("42", 1), meta("43", 15)])
+                .unwrap();
             Self(root, Some(db))
         }
         fn db(&mut self) -> &mut InboxStore {
             self.1.as_mut().unwrap()
         }
         fn save(&mut self, min: i64, max: i64, more: bool) {
-            self.db().save_history("7", &[span("42", min, max, more)]).unwrap();
+            self.db()
+                .save_history("7", &[span("42", min, max, more)])
+                .unwrap();
         }
         fn older(&mut self, shown: i64) -> OlderHistory {
             self.db().older_history("7", "42", shown).unwrap()
         }
         fn all(&mut self) -> Vec<(i64, i64, bool)> {
             let tx = self.db().history_tx("7").unwrap();
-            spans(&tx, "42").unwrap().into_iter().map(|s| (s.min_ms, s.max_ms, s.more)).collect()
+            spans(&tx, "42")
+                .unwrap()
+                .into_iter()
+                .map(|s| (s.min_ms, s.max_ms, s.more))
+                .collect()
         }
     }
     impl Drop for Fixture {
@@ -247,7 +269,7 @@ mod tests {
         f.save(100, 200, true);
         f.save(500, 600, true); // After time offline.
         assert_eq!(f.all(), [(500, 600, true), (100, 200, true)]);
-        assert_eq!(f.older(550), OlderHistory::Stored);
+        assert_eq!(f.older(550), OlderHistory::Stored { floor_ms: 500 });
         assert_eq!(f.older(100), before(500));
         f.save(300, 500, true);
         assert_eq!(f.older(100), before(300));
@@ -296,6 +318,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(f.older(10), before(20));
+        assert_eq!(f.older(i64::MAX), OlderHistory::Stored { floor_ms: 20 });
     }
 
     #[test]
@@ -305,7 +328,10 @@ mod tests {
             .save_history("7", &[span("43", 1, 2, true), span("44", 1, 2, true)])
             .unwrap();
         for id in ["43", "44"] {
-            assert_eq!(f.db().older_history("7", id, 1).unwrap(), OlderHistory::Unavailable);
+            assert_eq!(
+                f.db().older_history("7", id, 1).unwrap(),
+                OlderHistory::Unavailable
+            );
         }
         assert!(f.db().save_history("7", &[span("42", 5, 4, true)]).is_err());
         assert!(f.db().save_history("7", &[span("42", 0, 4, true)]).is_err());

@@ -85,7 +85,7 @@ public final class NativeInboxViewTest {
         private NativeInbox.Page reply;
         private String requestedThread, requestedCursor;
         private String requestedQuery, requestedMessage;
-        private int reads, newerReads;
+        private int reads, newerReads, requestedLimit;
 
         Inbox() { this(null); }
 
@@ -186,6 +186,7 @@ public final class NativeInboxViewTest {
         @Override public Future<NativeInbox.Page> readHistory(
                 String path, String account, String thread, String cursor, int limit) {
             requestedMessage = null;
+            requestedLimit = limit;
             return respond(thread, cursor);
         }
 
@@ -217,7 +218,18 @@ public final class NativeInboxViewTest {
             reads++;
             requestedThread = thread;
             requestedCursor = cursor;
-            return CompletableFuture.completedFuture(reply);
+            return CompletableFuture.completedFuture(replies.isEmpty() ? reply : replies.remove());
+        }
+
+        final ArrayDeque<NativeInbox.Page> replies = new ArrayDeque<>();
+
+        /** One pending read that takes several pages. */
+        void pages(String thread, NativeInbox.Page... each) {
+            check(worker.size() == 1, "exactly one pending read");
+            replies.addAll(Arrays.asList(each));
+            worker.remove().run();
+            check(replies.isEmpty() && Objects.equals(thread, requestedThread), "read every page");
+            drain();
         }
 
         void drain() {
@@ -1688,7 +1700,7 @@ public final class NativeInboxViewTest {
                     "message " + i, times[i]);
         }
         try (Inbox h = new Inbox()) {
-            h.adapter.submit(NativeInboxController.Screen.HISTORY, java.util.Arrays.asList(messages),
+            h.adapter.submit(NativeInboxController.Screen.HISTORY, Arrays.asList(messages),
                     null, java.util.Collections.emptyList());
             LinearLayout row = null;
             for (int i : new int[]{0, 1, 2, 3, 4, 1}) {
@@ -1707,7 +1719,7 @@ public final class NativeInboxViewTest {
                         && body.isTextSelectable() && (i == 1 ? "Arun. message 1".contentEquals(body.getContentDescription())
                         : body.getContentDescription() == null), "recycling keeps selected text and sender context");
             }
-            h.adapter.submit(NativeInboxController.Screen.HISTORY, java.util.Arrays.asList(messages),
+            h.adapter.submit(NativeInboxController.Screen.HISTORY, Arrays.asList(messages),
                     "i1", java.util.Collections.emptyList());
             check("Match · Arun".contentEquals(((TextView) h.row(1, row).getChildAt(1)).getText()),
                     "exact hit within a group still identifies the sender");
@@ -1734,7 +1746,7 @@ public final class NativeInboxViewTest {
             detailed("v", "", NativeInbox.KIND_VOICE, false, false, ""),
         };
         try (Inbox h = new Inbox()) {
-            h.adapter.submit(NativeInboxController.Screen.HISTORY, java.util.Arrays.asList(messages), null,
+            h.adapter.submit(NativeInboxController.Screen.HISTORY, Arrays.asList(messages), null,
                     java.util.Collections.emptyList());
             LinearLayout row = null;
             // History lists the last message first, so position n shows messages[4 - n].
@@ -2212,8 +2224,9 @@ public final class NativeInboxViewTest {
             h.complete(null,null,page("filtered",FIRST));
             check("  member ".equals(h.requestedQuery) && h.adapter.getItem(0)==FIRST,
                     "keep a matching member outside the displayed heading and excerpt");
-            h.notice("More matching chats available.");
-            h.more.performClick();
+            action(h.more, false);
+            h.rows.runPosted();
+            h.drain();
             h.complete(null,"filtered",page(null,SECOND));
             check(h.adapter.getCount()==2 && h.adapter.getItem(1)==SECOND,"append filtered results");
             h.search.setText("missing");
@@ -2287,6 +2300,268 @@ public final class NativeInboxViewTest {
             check("Seen by Ada and Sam".equals(group.apply(false).with(null,null).seenBy), "readers survive local projections");
             check(group.apply(true).seenBy == null, "an unsent message shows no readers");
         } finally { senderForNext=null; featuresForNext=null; }
+    }
+
+    /** Server history behind a signed-in list: records what was asked and answers what the test sets. */
+    private static final class OlderFeatures implements NativeInboxView.Features {
+        final ArrayDeque<String> asked = new ArrayDeque<>();
+        long answer = NativeHistory.LOADING;
+        public void avatar(TextView view, String thread) {}
+        public void openMedia(NativeInbox.Message row) {}
+        public void pick(String thread, NativeSendBar bar) {}
+        public int accent(String thread) { return Palette.LIGHT.outgoing; }
+        public void options(String thread, Runnable refresh) {}
+        public void dispose() {}
+        public long askOlder(String thread, long shownMs) {
+            asked.add(thread + "|" + (shownMs == Long.MAX_VALUE ? "look" : "" + shownMs));
+            return answer;
+        }
+        public long olderState(String thread) { return answer; }
+        void expect(String... calls) {
+            check(Arrays.asList(calls).equals(new java.util.ArrayList<>(asked)), "asked " + asked);
+            asked.clear();
+        }
+    }
+
+    private static NativeInbox.Message[] sequence(String thread, int newest, int count) {
+        NativeInbox.Message[] rows = new NativeInbox.Message[count];
+        for (int i = 0; i < count; i++) {
+            rows[i] = new NativeInbox.Message("m" + (newest - i), thread, "peer", "sample", newest - i);
+        }
+        return rows;
+    }
+
+    private static void scroll(Inbox h, int position, int top) {
+        h.rows.setSelectionFromTop(position, top);
+        h.drain();
+        h.rows.runPosted();
+        h.drain();
+    }
+
+    private static Inbox signedIn(OlderFeatures server) {
+        senderForNext = new ScriptedSender();
+        featuresForNext = server;
+        try { return new Inbox(); } finally { senderForNext = null; featuresForNext = null; }
+    }
+
+    private static void olderMessagesLoadWhileScrolling() {
+        OlderFeatures server = new OlderFeatures();
+        String chat = SECOND.threadId;
+        try (Inbox h = signedIn(server)) {
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(chat, null, page(HISTORY, sequence(chat, 100, 40)));
+            // At the newest message only the position of a hole is looked up.
+            scroll(h, 39, 0);
+            server.expect(chat + "|look");
+            check(h.worker.isEmpty() && h.status.getVisibility() == View.GONE, "nothing loads far from the end");
+            server.answer = 20 << 3 | NativeHistory.STORED;
+            h.view.refreshOlder(false);
+            scroll(h, 13, -5);
+            check(h.worker.isEmpty(), "still far enough from the end");
+            scroll(h, 12, -5);
+            action(h.more, false);
+            check(h.status.getVisibility() == View.GONE, "a page from the device loads silently");
+            h.complete(chat, HISTORY, page(null, sequence(chat, 60, 30)));
+            h.anchor(42, -5);
+            check("m73".equals(((NativeInbox.Message) h.adapter.getItem(42)).id), "the same message stays put");
+            server.expect();
+
+            // The stored stretch continues to 31. Its end is near only within a dozen rows.
+            server.answer = 31 << 3 | NativeHistory.LOADING;
+            scroll(h, 0, 0);
+            server.expect(chat + "|0");
+            h.notice("Loading older messages…");
+            scroll(h, 1, 0);
+            server.expect();
+            check(h.worker.isEmpty(), "one request at a time");
+
+            // The answer is read down to more rows than are shown, in as few reads as possible.
+            server.answer = 11 << 3 | NativeHistory.LOADED;
+            h.view.refreshOlder(false);
+            h.rows.runPosted();
+            h.drain();
+            check(h.worker.size() == 1, "the answer is read once");
+            h.drain();
+            h.pages(chat, page("deep", sequence(chat, 101, 71)), page(null, sequence(chat, 30, 20)));
+            check(h.adapter.getCount() == 91 && h.requestedLimit == 100, "both pages replace the list");
+            check("m32".equals(((NativeInbox.Message) h.adapter.getItem(h.rows.getFirstVisiblePosition())).id),
+                    "a message that arrived meanwhile does not move the reader");
+            server.expect();
+
+            // Nothing older: the list ends without a word and asks no more.
+            server.answer = NativeHistory.COMPLETE;
+            scroll(h, 0, 0);
+            server.expect(chat + "|0");
+            scroll(h, 1, 0);
+            scroll(h, 0, 0);
+            server.expect();
+            check(h.status.getVisibility() == View.GONE && h.worker.isEmpty(), "the first message is reached");
+            action(h.retry, false);
+            h.view.refreshOlder(true);
+            scroll(h, 0, 0);
+            server.expect(chat + "|0");
+        }
+    }
+
+    private static void holesFillBeforeTheyAreReached() {
+        OlderFeatures server = new OlderFeatures();
+        String chat = SECOND.threadId;
+        try (Inbox h = signedIn(server)) {
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(chat, null, page(HISTORY, sequence(chat, 100, 60)));
+            server.answer = 80L << 3 | NativeHistory.STORED;
+            scroll(h, 59, 0);
+            server.expect(chat + "|look");
+            // Rows are oldest first from 41, so 81 is row 40 and a dozen rows ahead is row 52.
+            scroll(h, 52, 0);
+            server.expect();
+            server.answer = 80L << 3 | NativeHistory.FAILED;
+            scroll(h, 51, 0);
+            server.expect(chat + "|0");
+            check("Couldn’t load older messages · Retry".contentEquals(h.retry.getText()), "a refusal is shown");
+            action(h.retry, true);
+            scroll(h, 51, 0);
+            server.expect();
+            h.retry.performClick();
+            server.expect(chat + "|0");
+            // Away from the hole the refusal is forgotten, and coming back asks again.
+            scroll(h, 59, 0);
+            action(h.retry, false);
+            server.answer = 80L << 3 | NativeHistory.LOADING;
+            scroll(h, 51, 0);
+            server.expect(chat + "|0");
+            action(h.retry, false);
+            check(h.status.getVisibility() == View.GONE, "a hole ahead loads silently");
+        }
+    }
+
+    private static void newMessagesKeepTheReadersPlace() {
+        OlderFeatures server = new OlderFeatures();
+        server.answer = NativeHistory.COMPLETE;
+        String chat = SECOND.threadId;
+        try (Inbox h = signedIn(server)) {
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(chat, null, page(HISTORY, sequence(chat, 100, 50)));
+            scroll(h, 5, 0);
+            h.complete(chat, HISTORY, page(null, sequence(chat, 50, 50)));
+            scroll(h, 50, -9);
+            insert();
+            h.drain();
+            action(h.retry, false);
+            check(h.status.getVisibility() == View.GONE, "an automatic read says nothing");
+            h.complete(chat, null, page(null, sequence(chat, 101, 101)));
+            check(h.requestedLimit == 100 && h.adapter.getCount() == 101, "as deep as before");
+            h.anchor(50, -9);
+
+            // The options of a message hold the list still. Closing them catches up.
+            ((ScriptedSender) h.sender).checks.remove(0).accept(Kind.ENCRYPTED);
+            View options = h.rootView.getChildAt(9);
+            ((TextView) h.row(50, null).getChildAt(3)).performClick();
+            check(options.getVisibility() == View.VISIBLE, "options open");
+            insert();
+            h.drain();
+            check(h.worker.isEmpty() && options.getVisibility() == View.VISIBLE, "nothing moves under them");
+            h.view.back();
+            h.rows.runPosted();
+            h.drain();
+            check(h.worker.size() == 1, "closing them reads the change");
+
+            // A read that ends after the reader left the newest message keeps their place too.
+            h.complete(chat, null, page(null, sequence(chat, 102, 102)));
+            h.rows.setSelectionFromTop(101, 0);
+            h.drain();
+            insert();
+            h.drain();
+            h.queueResult(chat, null, page("newest", sequence(chat, 103, 50)));
+            h.rows.setSelectionFromTop(60, -3);
+            h.drain();
+            h.complete(chat, null, page(null, sequence(chat, 103, 103)));
+            h.anchor(60, -3);
+
+            // At the newest message the list follows, and drops the pages above the screen.
+            h.rows.setSelectionFromTop(102, 0);
+            h.drain();
+            insert();
+            h.drain();
+            h.complete(chat, null, page("newest", sequence(chat, 104, 50)));
+            check(h.adapter.getCount() == 50 && h.rows.getFirstVisiblePosition() == 49, "the newest message shows");
+
+            // A failed read leaves the rows and offers one way on.
+            scroll(h, 30, 0);
+            insert();
+            h.drain();
+            h.complete(chat, null, NativeInbox.Page.failure(NativeInbox.Error.BUSY));
+            check(h.adapter.getCount() == 50 && "Retry".contentEquals(h.retry.getText()), "the rows stay");
+            action(h.retry, true);
+        }
+    }
+
+    private static void olderChatsLoadWhileScrolling() {
+        OlderFeatures server = new OlderFeatures();
+        NativeInbox.Message[] chats = new NativeInbox.Message[30];
+        for (int i = 0; i < chats.length; i++) {
+            chats[i] = new NativeInbox.Message("head" + i, "chat" + i, "peer", "sample", 100 - i);
+        }
+        try (Inbox h = signedIn(server)) {
+            h.complete(null, null, page(THREADS, Arrays.copyOf(chats, 20)));
+            scroll(h, 6, 0);
+            check(h.worker.isEmpty(), "the end is not near");
+            scroll(h, 7, 0);
+            h.complete(null, THREADS, page(null, Arrays.copyOfRange(chats, 20, 30)));
+            h.anchor(7, 0);
+            scroll(h, 16, 0);
+            server.expect();
+            scroll(h, 17, -4);
+            server.expect("null|0");
+            check(h.status.getVisibility() == View.GONE, "no notice before the end is on screen");
+            scroll(h, 29, 0);
+            h.notice("Loading older chats…");
+            scroll(h, 17, -4);
+
+            // A chat that moves to the top moves the others down by one, not the reader.
+            NativeInbox.Message[] next = new NativeInbox.Message[31];
+            next[0] = new NativeInbox.Message("fresh", "chat25", "peer", "sample", 200);
+            for (int i = 0, at = 1; i < 30; i++) if (i != 25) next[at++] = chats[i];
+            next[30] = new NativeInbox.Message("older", "chat30", "peer", "sample", 1);
+            server.answer = NativeHistory.LOADED;
+            h.view.refreshOlder(false);
+            h.rows.runPosted();
+            h.drain();
+            h.complete(null, null, page(null, next));
+            h.anchor(18, -4);
+            check("chat17".equals(((NativeInbox.Message) h.adapter.getItem(18)).threadId), "the same chat stays put");
+            server.expect();
+
+            server.answer = NativeHistory.FAILED;
+            scroll(h, 30, 0);
+            server.expect("null|0");
+            check("Couldn’t load older chats · Retry".contentEquals(h.retry.getText()), "the list says so too");
+            action(h.retry, true);
+            // A search covers this device only.
+            h.search.setText("ch");
+            h.complete(null, null, page(null, chats[1]));
+            action(h.retry, false);
+            scroll(h, 0, 0);
+            server.expect();
+        }
+        // An encrypted chat has no older messages on the server.
+        try (Inbox h = signedIn(server)) {
+            NativeInbox.Message sealed = new NativeInbox.Message("s", "77", "peer", "sample", 5, null,
+                    NativeInbox.Activity.EMPTY, "Name", true, -1);
+            h.complete(null, null, page(null, sealed));
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete("77", null, page(null, sequence("77", 9, 3)));
+            scroll(h, 0, 0);
+            server.expect();
+            check(h.status.getVisibility() == View.GONE, "and says nothing about it");
+        }
     }
 
     private static void newMessageButton() {
@@ -2792,7 +3067,7 @@ public final class NativeInboxViewTest {
         NativeInboxAdapter adapter = new NativeInboxAdapter(new Context(),1f,m -> {},p -> {},m -> {},r -> {});
         adapter.showWebThreads(m -> false);
         adapter.showDrafts(previews, () -> allowed[0]);
-        adapter.submit(NativeInboxController.Screen.THREADS,java.util.Arrays.asList(FIRST, SECOND),null,java.util.Collections.emptyList());
+        adapter.submit(NativeInboxController.Screen.THREADS,Arrays.asList(FIRST, SECOND),null,java.util.Collections.emptyList());
         LinearLayout row = (LinearLayout) adapter.getView(0, null, null);
         adapter.getView(1, row, null);
         callbacks.remove().accept("wrong chat");
@@ -3283,6 +3558,10 @@ public final class NativeInboxViewTest {
         quotedSend();
         savedReplyNavigation();
         signedInReadActivity();
+        olderMessagesLoadWhileScrolling();
+        holesFillBeforeTheyAreReached();
+        newMessagesKeepTheReadersPlace();
+        olderChatsLoadWhileScrolling();
         newMessageButton();
         folderListsFromTheChatsMenu();
         signedInChatSearch();

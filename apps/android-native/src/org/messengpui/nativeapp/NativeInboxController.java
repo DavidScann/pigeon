@@ -17,6 +17,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.messengpui.nativeapp.NativeInboxActivity.Write;
@@ -25,6 +26,8 @@ import org.messengpui.nativeapp.NativeInboxCompose.Reply;
 /** Lifecycle and paging state for the separate, local-only inbox reader. */
 final class NativeInboxController implements AutoCloseable {
     static final int DEFAULT_PAGE_SIZE = 50;
+    /** The most rows the native reader returns at once. */
+    private static final int DEEP_PAGE_SIZE = 100;
 
     enum Screen { THREADS, SEARCH, HISTORY }
 
@@ -346,17 +349,23 @@ final class NativeInboxController implements AutoCloseable {
     }
 
     private static final class Request {
-        final Supplier<Future<NativeInbox.Page>> read;
+        /** Reads the page at a cursor, or the first page at null. */
+        final Function<String, Future<NativeInbox.Page>> read;
+        final String cursor;
         final boolean newer, refresh;
+        /** A refresh reads on until it has this many rows, so the reader keeps their place. */
+        final int depth;
         final long generation;
         final BooleanSupplier stillAtTop;
         FutureTask<Void> waiter;
         Future<?> delayed;
         Future<NativeInbox.Page> pageFuture;
 
-        Request(Supplier<Future<NativeInbox.Page>> read, Change type, long generation,
-                BooleanSupplier stillAtTop) {
+        Request(Function<String, Future<NativeInbox.Page>> read, String cursor, Change type, long generation,
+                BooleanSupplier stillAtTop, int depth) {
             this.read = read;
+            this.cursor = cursor;
+            this.depth = depth;
             newer = type == Change.READ_NEWER;
             refresh = type == Change.REFRESH;
             this.generation = generation;
@@ -929,6 +938,14 @@ final class NativeInboxController implements AutoCloseable {
                 ? Change.REFRESH : Change.IGNORE, stillAtTop);
     }
 
+    /** Read the visible list again down to {@code depth} rows, for a view that follows its rows by ID. */
+    void refreshInPlace(State visible, int depth) {
+        change(() -> visible == state && request == null && activeLocked().loaded
+                && activeLocked().error == NativeInbox.Error.NONE
+                && (screen != Screen.HISTORY || historyMessageId == null)
+                ? Change.REFRESH : Change.IGNORE, null, false, depth);
+    }
+
     void refreshThreads() { refresh(Screen.THREADS); }
     void refreshHistory() { refresh(Screen.HISTORY); }
 
@@ -1021,14 +1038,14 @@ final class NativeInboxController implements AutoCloseable {
 
     /** Commit navigation, the exact read arguments and the new snapshot together. */
     private boolean change(Supplier<Change> transition) {
-        return change(transition, null, false);
+        return change(transition, null, false, 0);
     }
 
     private boolean change(Supplier<Change> transition, BooleanSupplier stillAtTop) {
-        return change(transition, stillAtTop, false);
+        return change(transition, stillAtTop, false, 0);
     }
 
-    private boolean change(Supplier<Change> transition, BooleanSupplier stillAtTop, boolean renderNow) {
+    private boolean change(Supplier<Change> transition, BooleanSupplier stillAtTop, boolean renderNow, int depth) {
         Request pending = null;
         boolean filter = false;
         State changed;
@@ -1041,8 +1058,9 @@ final class NativeInboxController implements AutoCloseable {
                 Pane pane = activeLocked().withError(NativeInbox.Error.NONE, false, false);
                 setPaneLocked(screen, pane);
                 Pane source = result == Change.REFRESH ? Pane.EMPTY : pane;
-                pending = request = new Request(readLocked(source, result == Change.READ_NEWER),
-                        result, changes.revision(), stillAtTop);
+                boolean newer = result == Change.READ_NEWER;
+                pending = request = new Request(readLocked(newer, depth), newer ? source.newerCursor
+                        : source.nextCursor, result, changes.revision(), stillAtTop, depth);
             }
             state = changed = new State(this);
         }
@@ -1051,29 +1069,29 @@ final class NativeInboxController implements AutoCloseable {
         return true;
     }
 
-    private Supplier<Future<NativeInbox.Page>> readLocked(Pane pane, boolean newer) {
+    private Function<String, Future<NativeInbox.Page>> readLocked(boolean newer, int depth) {
         String file = path, owner = account, thread = historyThreadId;
         String anchor = historyMessageId, search = messageQuery;
-        String cursor = newer ? pane.newerCursor : pane.nextCursor;
+        // Fewer, larger pages when many rows are read again.
+        int size = Math.max(pageSize, Math.min(DEEP_PAGE_SIZE, depth));
         switch (screen) {
             case THREADS:
                 ThreadList shown = list;
                 if (shown != ThreadList.CHATS)
-                    return () -> reader.readList(file, owner, shown, cursor, pageSize);
+                    return cursor -> reader.readList(file, owner, shown, cursor, size);
                 String filter = query;
                 if (reader.searchesChats() && hasQueryText(filter))
-                    return () -> reader.searchChats(file, owner, filter, cursor, pageSize);
-                return () -> reader.readThreads(file, owner, cursor, pageSize);
+                    return cursor -> reader.searchChats(file, owner, filter, cursor, size);
+                return cursor -> reader.readThreads(file, owner, cursor, size);
             case SEARCH:
-                if (origin == null) return () -> reader.searchMessages(file, owner, search, cursor, pageSize);
+                if (origin == null) return cursor -> reader.searchMessages(file, owner, search, cursor, size);
                 String scope = origin.thread;
-                return () -> reader.searchThread(file, owner, scope, search, cursor, pageSize);
+                return cursor -> reader.searchThread(file, owner, scope, search, cursor, size);
             case HISTORY:
-                if (newer) return () -> reader.readNewerHistory(file, owner, thread, cursor, pageSize);
-                if (anchor != null && cursor == null) {
-                    return () -> reader.readFromMessage(file, owner, thread, anchor, pageSize);
-                }
-                return () -> reader.readHistory(file, owner, thread, cursor, pageSize);
+                if (newer) return cursor -> reader.readNewerHistory(file, owner, thread, cursor, size);
+                return cursor -> anchor != null && cursor == null
+                        ? reader.readFromMessage(file, owner, thread, anchor, size)
+                        : reader.readHistory(file, owner, thread, cursor, size);
             default: throw new AssertionError(screen);
         }
     }
@@ -1083,10 +1101,15 @@ final class NativeInboxController implements AutoCloseable {
             synchronized (lock) {
                 if (pending != request) return null;
             }
+            List<NativeInbox.Page> pages = new ArrayList<>();
             NativeInbox.Page page = null;
             try {
-                Future<NativeInbox.Page> future = pending.read.get();
-                if (future != null) {
+                String cursor = pending.cursor;
+                int read = 0;
+                do {
+                    page = null;
+                    Future<NativeInbox.Page> future = pending.read.apply(cursor);
+                    if (future == null) break;
                     synchronized (lock) {
                         if (pending != request) {
                             future.cancel(true);
@@ -1095,14 +1118,21 @@ final class NativeInboxController implements AutoCloseable {
                         pending.pageFuture = future;
                     }
                     page = future.get();
-                }
+                    if (page == null || !page.isSuccess()) break;
+                    pages.add(page);
+                    read += page.messages.size();
+                    cursor = page.nextCursor;
+                } while (cursor != null && !page.messages.isEmpty() && read < pending.depth);
             } catch (InterruptedException ignored) {
+                page = null;
                 Thread.currentThread().interrupt();
             } catch (Throwable ignored) {
+                page = null;
                 // Keep storage exceptions and local identifiers out of the UI and logs.
             }
-            finishLater(pending, page == null
-                    ? NativeInbox.Page.failure(NativeInbox.Error.READ_FAILED) : page);
+            // Rows without the rest of their list would move the reader, so all pages count or none.
+            if (page == null) page = NativeInbox.Page.failure(NativeInbox.Error.READ_FAILED);
+            finishLater(pending, page.isSuccess() ? pages : Collections.singletonList(page));
             return null;
         });
         synchronized (lock) {
@@ -1120,11 +1150,12 @@ final class NativeInboxController implements AutoCloseable {
                 }
             } else worker.execute(task);
         } catch (RejectedExecutionException ignored) {
-            finishLater(pending, NativeInbox.Page.failure(NativeInbox.Error.BUSY));
+            finishLater(pending, Collections.singletonList(NativeInbox.Page.failure(NativeInbox.Error.BUSY)));
         }
     }
 
-    private void finishLater(Request pending, NativeInbox.Page page) {
+    private void finishLater(Request pending, List<NativeInbox.Page> pages) {
+        NativeInbox.Page page = pages.get(0);
         try {
             mainExecutor.execute(() -> change(() -> {
                 if (pending != request) return Change.IGNORE;
@@ -1153,13 +1184,15 @@ final class NativeInboxController implements AutoCloseable {
                         }
                     }
                 }
-                Pane result = page.isSuccess() ? source.merge(page, screen == Screen.THREADS && list == ThreadList.CHATS
-                        && !reader.searchesChats() ? query : "",
-                        pending.newer, pending.generation)
-                        : activeLocked().withError(page.error, pending.newer, pending.refresh);
+                String filter = screen == Screen.THREADS && list == ThreadList.CHATS
+                        && !reader.searchesChats() ? query : "";
+                Pane result = source;
+                if (page.isSuccess()) {
+                    for (NativeInbox.Page each : pages) result = result.merge(each, filter, pending.newer, pending.generation);
+                } else result = activeLocked().withError(page.error, pending.newer, pending.refresh);
                 setPaneLocked(screen, result);
                 return Change.RENDER;
-            }, null, pending.stillAtTop != null));
+            }, null, pending.stillAtTop != null, 0));
         } catch (RejectedExecutionException ignored) {
             // The owning lifecycle may already have stopped its UI executor.
         }

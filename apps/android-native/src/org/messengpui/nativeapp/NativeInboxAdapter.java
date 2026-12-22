@@ -124,6 +124,24 @@ final class NativeInboxAdapter extends BaseAdapter {
         return screen == Screen.HISTORY ? messages.size() - 1 - index : index;
     }
 
+    /** What names a received row across reads. A thread row names its chat, not the message it previews. */
+    String key(int position) {
+        if (position < 0 || position >= messages.size()) return null;
+        NativeInbox.Message message = messages.get(receivedIndex(position));
+        return screen == Screen.THREADS ? message.threadId : message.id;
+    }
+
+    int find(String key) {
+        if (key == null) return -1;
+        for (int i = 0; i < messages.size(); i++) if (key.equals(key(i))) return i;
+        return -1;
+    }
+
+    /** When the row was sent, or 0 past the received rows. */
+    long time(int position) {
+        return position < 0 || position >= messages.size() ? 0 : messages.get(receivedIndex(position)).timestampMs;
+    }
+
     HistoryPosition capture(int index, int top) {
         if (index < 0 || index >= getCount()) return null;
         int received = receivedIndex(index);

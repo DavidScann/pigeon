@@ -65,6 +65,12 @@ final class NativeInboxView {
         default void voiceDiscard() {}
         /** Report just the visible head. The session checks the account, route and sharing switches. */
         default void viewed(String thread, String messageId) {}
+        /**
+         * Asks the server for messages before {@code shownMs}, or for older chats when {@code thread} is null.
+         * See {@link NativeHistory} for the arguments and the answer.
+         */
+        default long askOlder(String thread, long shownMs) { return NativeHistory.UNAVAILABLE; }
+        default long olderState(String thread) { return NativeHistory.UNAVAILABLE; }
         default boolean muted(String thread) { return false; }
         default boolean typing(String thread) { return false; }
         /** Opens the emoji picker and hands back the one chosen. Nothing happens if the screen goes away first. */
@@ -105,6 +111,12 @@ final class NativeInboxView {
     private Composer composer;
     private State displayed;
     private boolean disposed, updatingSearch;
+    /** How many rows ahead of the screen the signed-in inbox loads more. */
+    private static final int AHEAD = 12;
+    /** The last answer about older rows on the server, for the list on show. See {@link NativeHistory}. */
+    private long older;
+    /** Whether this list has asked, and whether an answer still has to be read from the device. */
+    private boolean olderAsked, growing;
 
     NativeInboxView(Context context, LinearLayout root, NativeInboxController controller,
             float density, Runnable onExit) {
@@ -293,6 +305,7 @@ final class NativeInboxView {
         options.setOrientation(LinearLayout.VERTICAL);
         options.setVisibility(View.GONE);
         root.addView(options, new LinearLayout.LayoutParams(-1, -2));
+        if (readOnly) rows.watchEdges(this::loadAhead);
         controller.setListener(this::render);
         render(controller.state());
     }
@@ -359,17 +372,30 @@ final class NativeInboxView {
                 default: lastActionNotice = "Couldn’t save this choice on this device. Try again.";
             }
         }
-        boolean reset = !changed && pane.generation != displayed.active().generation
+        // The signed-in inbox follows its rows by ID through every read. A reader at the
+        // newest row stays there, anyone else keeps the row they are looking at.
+        boolean follow = readOnly && !changed && displayed.active().loaded && pane.loaded
+                && displayed.active().rows != pane.rows && adapter.getCount() > 0;
+        boolean newest = follow && !searching && state.selectedMessageId == null && atNewest();
+        int heldPosition = rows.visiblePosition(), heldTop = rows.visibleTop();
+        String held = follow ? adapter.key(heldPosition) : null;
+        boolean reset = !follow && !changed && pane.generation != displayed.active().generation
                 && (history || !atNewest());
         // Older pages insert before the visible history. Newer context appends below
         // the match. Both keep the row the reader is looking at when the read ends.
-        if (!changed && !reset && history && displayed.history.loaded
+        if (!follow && !changed && !reset && history && displayed.history.loaded
                 && pane.rows.size() > displayed.history.rows.size()) {
             int older = pane.rows.size() - displayed.history.rows.size()
                     - (pane.newerCount - displayed.history.newerCount);
             rows.restorePosition(rows.visiblePosition() + older, rows.visibleTop());
         }
         displayed = state;
+        if (changed) {
+            olderAsked = growing = false;
+            older = NativeHistory.UNAVAILABLE;
+        } else if (follow && (older & 7) == NativeHistory.UNAVAILABLE) {
+            olderAsked = false; // The first rows can be what the server continues from.
+        }
         showAction(find, history && state.searchThreadId == null && state.selectedMessageId == null
                 && pane.loaded && !pane.rows.isEmpty());
         if (routeChanged) {
@@ -440,20 +466,15 @@ final class NativeInboxView {
         boolean invalid = (searching || readOnly && state.screen == Screen.THREADS)
                 && pane.error == NativeInbox.Error.INVALID_REQUEST;
         boolean hasMore = pane.nextCursor != null;
-        String notice = notice(state, pane, invalid);
-        if (!failed && !state.loading && !lastActionNotice.isEmpty()) notice = lastActionNotice;
-        status.setText(notice);
-        status.setVisibility(notice.isEmpty() ? View.GONE : View.VISIBLE);
         submit.setVisibility(searching ? View.VISIBLE : View.GONE);
         boolean enabled = searching && !state.loading && NativeInboxController.hasQueryText(state.messageQuery);
         submit.setEnabled(enabled);
         submit.setTextColor(enabled ? palette.link : palette.muted);
-        retry.setText(failed ? "Retry" : "Inbox updated · Refresh");
-        showAction(retry, (failed || state.updatesAvailable) && !state.loading && !invalid);
-        showAction(newer, state.selectedMessageId != null && pane.newerCursor != null
+        showAction(newer, !readOnly && state.selectedMessageId != null && pane.newerCursor != null
                 && !state.loading && !failed);
         showAction(match, state.selectedMessageId != null && !pane.rows.isEmpty());
-        showAction(more, hasMore && !state.loading && !failed);
+        // The signed-in inbox loads both ways on its own.
+        showAction(more, !readOnly && hasMore && !state.loading && !failed);
         boolean firstPage = adapter.getCount() == 0;
         NativeInboxEditor selected = controller.editorFor(state);
         if (composer != null && composer.model != selected) detachComposer();
@@ -465,19 +486,136 @@ final class NativeInboxView {
             if (history && state.selectedMessageId == null) restoreHistory(controller.historyPosition(state));
             else rows.restorePosition(adapter.receivedPosition(pane.firstVisible), pane.topOffsetPx);
             if (controller.takeVisibleMatch(state)) rows.keepMatch(adapter.receivedPosition(pane.newerCount));
+        } else if (follow && adapter.getCount() > 0) {
+            int at = adapter.find(held);
+            if (newest && history) rows.followEnd();
+            else rows.restorePosition(newest ? 0 : at >= 0 ? at : Math.min(heldPosition, adapter.getCount() - 1),
+                    newest ? 0 : heldTop);
         }
+        showNotice();
         if (attach) composer.attach();
         if (state != controller.state()) return;
-        rows.watchHead((!readOnly || features != null) && history && state.selectedMessageId == null && state.searchThreadId == null && !state.loading && !state.savingActivity
+        rows.watchHead((!readOnly || features != null) && history && state.selectedMessageId == null && state.searchThreadId == null && (readOnly || !state.loading) && !state.savingActivity
                 && !state.updatesAvailable && !failed && !pane.rows.isEmpty()
                 && (readOnly || pane.rows.get(0).activity.read != NativeInbox.Activity.READ)
                 && !pane.rows.get(0).id.equals(attemptedHead) ? this::markVisibleHead : null);
         // Preserve a paged snapshot, a search (including its exact match), and any scroll
         // position. Refresh those only on explicit request, with fresh cursors in both directions.
-        if (state.updatesAvailable && !state.loading && !failed && !pane.paged && !searching
+        if (readOnly) catchUp();
+        else if (state.updatesAvailable && !state.loading && !failed && !pane.paged && !searching
                 && state.selectedMessageId == null && atNewest()) {
             controller.refreshUpdates(state, this::atNewest);
         }
+    }
+
+    /** Whether the list on show takes in new rows by itself. A search or a found message holds still. */
+    private boolean live() {
+        return displayed.screen != Screen.SEARCH && displayed.selectedMessageId == null;
+    }
+
+    /** Read the signed-in list again after a change, without moving the reader. Returns whether a read is due. */
+    private boolean catchUp() {
+        if (!current() || !live() || choosing != null || displayed.loading || !displayed.active().loaded
+                || displayed.active().error != NativeInbox.Error.NONE
+                || !growing && !displayed.updatesAvailable) return false;
+        int depth = displayed.active().rows.size();
+        if (growing) controller.refreshInPlace(displayed, depth + NativeInboxController.DEFAULT_PAGE_SIZE);
+        else if (atNewest()) controller.refreshUpdates(displayed, this::atNewest);
+        else controller.refreshInPlace(displayed, depth);
+        growing = false;
+        return true;
+    }
+
+    /** Whether the server can have more for the list on show. A search covers this device only. */
+    private boolean serverHasOlder() {
+        if (features == null || !live()) return false;
+        if (displayed.screen == Screen.THREADS) return !NativeInboxController.hasQueryText(query(displayed));
+        NativeInbox.Message thread = threadRow(displayed);
+        return thread == null || !thread.encrypted;
+    }
+
+    private String olderThread() {
+        return displayed.screen == Screen.HISTORY ? displayed.selectedThreadId : null;
+    }
+
+    private boolean oldestWithin(int ahead) {
+        return displayed.screen == Screen.HISTORY ? rows.visiblePosition() <= ahead
+                : rows.getLastVisiblePosition() >= adapter.getCount() - 1 - ahead;
+    }
+
+    /** Whether the reader is close to where saved rows end or a hole can start. */
+    private boolean nearGap() {
+        if (displayed.active().nextCursor == null && oldestWithin(AHEAD)) return true;
+        long floor = older >> 3;
+        if (displayed.screen != Screen.HISTORY || floor <= 0) return false;
+        long time = adapter.time(Math.max(0, rows.visiblePosition() - AHEAD));
+        return time > 0 && time <= floor;
+    }
+
+    /** After each layout or scroll of the signed-in inbox: load before the reader gets to the end. */
+    private void loadAhead() {
+        if (!current() || choosing != null) return;
+        NativeInboxController.Pane pane = displayed.active();
+        if (!pane.loaded || displayed.loading || pane.error != NativeInbox.Error.NONE || catchUp()) return;
+        if (pane.nextCursor != null && oldestWithin(AHEAD)) {
+            controller.loadMore(displayed.screen);
+            return;
+        }
+        if (displayed.selectedMessageId != null && pane.newerCursor != null
+                && rows.getLastVisiblePosition() >= adapter.getCount() - 1 - AHEAD) {
+            controller.loadNewerHistory();
+            return;
+        }
+        if (!serverHasOlder()) return;
+        int state = (int) (older & 7);
+        boolean gap = nearGap();
+        if (!olderAsked && (gap || displayed.screen == Screen.HISTORY)
+                || gap && (state == NativeHistory.STORED || state == NativeHistory.LOADED)) {
+            olderAsked = true;
+            older = features.askOlder(olderThread(), gap ? 0 : Long.MAX_VALUE);
+        } else if (!gap && state == NativeHistory.FAILED) {
+            olderAsked = false; // Coming back asks again.
+        }
+        showNotice();
+    }
+
+    /** A request for older rows ended. {@code again} forgets earlier answers: the session is a new one. */
+    void refreshOlder(boolean again) {
+        if (disposed || !readOnly || displayed == null) return;
+        if (again) olderAsked = false;
+        else if (olderAsked && serverHasOlder()) {
+            boolean waiting = (older & 7) == NativeHistory.LOADING;
+            older = features.olderState(olderThread());
+            growing |= waiting && (older & 7) == NativeHistory.LOADED;
+        }
+        showNotice();
+        rows.checkAfterLayout();
+    }
+
+    private void showNotice() {
+        State state = displayed;
+        NativeInboxController.Pane pane = state.active();
+        boolean failed = pane.error != NativeInbox.Error.NONE;
+        boolean invalid = pane.error == NativeInbox.Error.INVALID_REQUEST
+                && (state.screen == Screen.SEARCH || readOnly && state.screen == Screen.THREADS);
+        String notice = notice(state, pane, invalid);
+        if (!failed && !state.loading && !lastActionNotice.isEmpty()) notice = lastActionNotice;
+        boolean server = readOnly && !failed && pane.loaded && olderAsked && serverHasOlder();
+        if (server && (older & 7) == NativeHistory.LOADING && pane.nextCursor == null && oldestWithin(0)) {
+            notice = state.screen == Screen.HISTORY ? "Loading older messages…" : "Loading older chats…";
+        }
+        if (!notice.contentEquals(status.getText())) status.setText(notice);
+        status.setVisibility(notice.isEmpty() ? View.GONE : View.VISIBLE);
+        boolean refused = server && olderRefused();
+        String action = failed ? "Retry" : !refused ? "Inbox updated · Refresh"
+                : state.screen == Screen.HISTORY ? "Couldn’t load older messages · Retry" : "Couldn’t load older chats · Retry";
+        if (!action.contentEquals(retry.getText())) retry.setText(action);
+        showAction(retry, !state.loading && !invalid
+                && (failed || refused || state.updatesAvailable && !(readOnly && live())));
+    }
+
+    private boolean olderRefused() {
+        return readOnly && olderAsked && (older & 7) == NativeHistory.FAILED && serverHasOlder() && nearGap();
     }
 
     // The name comes from the thread row already loaded for the list, if any.
@@ -512,7 +650,7 @@ final class NativeInboxView {
     private void markVisibleHead() {
         if (!current() || choosing != null || displayed.screen != Screen.HISTORY
                 || displayed.selectedMessageId != null || displayed.history.rows.isEmpty()
-                || displayed.loading || displayed.savingActivity || displayed.updatesAvailable) return;
+                || displayed.loading && !readOnly || displayed.savingActivity || displayed.updatesAvailable) return;
         NativeInbox.Message head = displayed.history.rows.get(0);
         if (head.id.equals(attemptedHead) || !readOnly && head.activity.read == NativeInbox.Activity.READ) return;
         // The newest received row can be offscreen behind a long pending queue.
@@ -741,6 +879,7 @@ final class NativeInboxView {
         options.removeAllViews();
         if (sendBar != null) sendBar.choosing(false);
         if (composer != null) composition.setVisibility(View.VISIBLE);
+        rows.checkAfterLayout();
         return true;
     }
 
@@ -1022,7 +1161,7 @@ final class NativeInboxView {
 
     private String notice(State state, NativeInboxController.Pane pane, boolean invalid) {
         boolean searching = state.screen == Screen.SEARCH;
-        if (state.loading) return searching ? "Searching local messages…" : "Loading local messages…";
+        if (state.loading && !(readOnly && pane.loaded)) return searching ? "Searching local messages…" : "Loading local messages…";
         if (invalid) return "Try a shorter search or change the text.";
         if (pane.error != NativeInbox.Error.NONE) return "The local inbox could not be read.";
         if (searching) {
@@ -1040,7 +1179,7 @@ final class NativeInboxView {
         boolean filtering = state.screen == Screen.THREADS && NativeInboxController.hasQueryText(state.query);
         if (readOnly && filtering && pane.loaded) {
             if (pane.rows.isEmpty()) return "No matching chats on this device.";
-            return pane.nextCursor == null ? "" : "More matching chats available.";
+            return "";
         }
         if (pane.loaded && pane.rows.isEmpty()) {
             if (readOnly && state.screen == Screen.HISTORY) return NativeWebInbox.EMPTY + ".";
@@ -1060,10 +1199,13 @@ final class NativeInboxView {
         private boolean pendingEnd;
         private int pendingMatch = -1;
         private Runnable onVisible;
+        private Runnable onEdge;
         private boolean posted;
         private final Runnable check = () -> {
             posted = false;
-            if (onVisible != null && hasWindowFocus() && isShown()) onVisible.run();
+            if (!hasWindowFocus() || !isShown()) return;
+            if (onVisible != null) onVisible.run();
+            if (onEdge != null) onEdge.run();
         };
 
         InboxList(Context context) { super(context); }
@@ -1073,8 +1215,10 @@ final class NativeInboxView {
             if (observer != null) checkAfterLayout();
         }
 
+        void watchEdges(Runnable observer) { onEdge = observer; }
+
         private void checkAfterLayout() {
-            if (onVisible != null && !posted) posted = post(check);
+            if ((onVisible != null || onEdge != null) && !posted) posted = post(check);
         }
 
         boolean visibleEndOf(int index) {
@@ -1212,6 +1356,10 @@ final class NativeInboxView {
     private void retryOrRefresh() {
         if (!current() || !retry.isEnabled()) return;
         if (displayed.active().error != NativeInbox.Error.NONE) controller.retry();
+        else if (olderRefused()) {
+            older = features.askOlder(olderThread(), 0);
+            showNotice();
+        }
         else controller.refreshUpdates(displayed, null);
     }
 
@@ -1375,6 +1523,7 @@ final class NativeInboxView {
         if (features != null) features.dispose();
         if (sendBar != null) sendBar.dispose();
         rows.watchHead(null);
+        rows.watchEdges(null);
         dismissOptions();
         disposed = true;
         detachComposer();

@@ -32,7 +32,14 @@ pub(crate) enum Older {
     /// Nothing older exists.
     Complete = 3,
     Failed = 4,
+    /// The screen has not reached the end of the stored stretch yet.
+    Stored = 5,
 }
+
+/// The state, and the time of the oldest message that follows on from the
+/// newest without a hole, or 0. Rows below that time may have a hole above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Progress(pub(crate) Older, pub(crate) i64);
 
 enum Stage {
     Queued,
@@ -42,21 +49,26 @@ enum Stage {
         before_ms: i64,
         before_id: String,
     },
-    Done(Older, Instant),
+    Done(Older, Instant, i64),
 }
 
 impl Stage {
     fn older(&self) -> Older {
+        self.progress().0
+    }
+
+    fn progress(&self) -> Progress {
         match self {
-            Self::Queued | Self::Waiting { .. } => Older::Loading,
-            Self::Done(older, _) => *older,
+            Self::Queued => Progress(Older::Loading, 0),
+            Self::Waiting { before_ms, .. } => Progress(Older::Loading, *before_ms),
+            Self::Done(older, _, floor_ms) => Progress(*older, *floor_ms),
         }
     }
 
     fn accepts(&self, now: Instant) -> bool {
         match self {
             Self::Queued | Self::Waiting { .. } => false,
-            Self::Done(older, at) => *older != Older::Failed || now >= *at + COOL_DOWN,
+            Self::Done(older, at, _) => *older != Older::Failed || now >= *at + COOL_DOWN,
         }
     }
 }
@@ -108,7 +120,8 @@ impl HistoryGateway for Connector {
         self.fetch_older_messages(thread, before_ms, before_id).ok()
     }
     fn threads(&mut self, group: i64, parent: i64, thread: i64, before_ms: i64) -> Option<i64> {
-        self.fetch_older_threads(group, parent, thread, before_ms).ok()
+        self.fetch_older_threads(group, parent, thread, before_ms)
+            .ok()
     }
 }
 
@@ -175,22 +188,25 @@ impl Shared {
     }
 
     /// Ask for messages before `shown_ms`, the oldest one on screen, or 0 when
-    /// every stored one is shown.
-    pub(crate) fn ask_older(&self, thread: &str, shown_ms: i64, now: Instant) -> Older {
+    /// every stored one is shown. `i64::MAX` only looks where the hole is.
+    pub(crate) fn ask_older(&self, thread: &str, shown_ms: i64, now: Instant) -> Progress {
         let Some(thread) = plain::key(thread).filter(|_| self.live()) else {
-            return Older::Unavailable;
+            return Progress(Older::Unavailable, 0);
         };
         let mut history = lock(&self.history);
         let chats = &mut history.chats;
         if let Some(index) = chats.iter().position(|c| c.thread == thread) {
             if !chats[index].stage.accepts(now) {
-                return chats[index].stage.older();
+                return chats[index].stage.progress();
             }
             chats.remove(index);
         } else if chats.len() >= MAX_CHATS {
             // Forget the oldest finished one.
-            let Some(index) = chats.iter().position(|c| matches!(c.stage, Stage::Done(..))) else {
-                return Older::Failed;
+            let Some(index) = chats
+                .iter()
+                .position(|c| matches!(c.stage, Stage::Done(..)))
+            else {
+                return Progress(Older::Failed, 0);
             };
             chats.remove(index);
         }
@@ -199,18 +215,18 @@ impl Shared {
             shown_ms: shown_ms.max(0),
             stage: Stage::Queued,
         });
-        Older::Loading
+        Progress(Older::Loading, 0)
     }
 
-    pub(crate) fn older_state(&self, thread: &str) -> Older {
+    pub(crate) fn older_state(&self, thread: &str) -> Progress {
         let Some(thread) = plain::key(thread) else {
-            return Older::Unavailable;
+            return Progress(Older::Unavailable, 0);
         };
         lock(&self.history)
             .chats
             .iter()
             .find(|c| c.thread == thread)
-            .map_or(Older::Unavailable, |c| c.stage.older())
+            .map_or(Progress(Older::Unavailable, 0), |c| c.stage.progress())
     }
 
     /// Ask for chats last active before `shown_ms`, that of the last one on
@@ -220,7 +236,8 @@ impl Shared {
             return Older::Unavailable;
         }
         let list = &mut lock(&self.history).list;
-        let cooling = |(older, at): (Older, Instant)| older == Older::Failed && now < at + COOL_DOWN;
+        let cooling =
+            |(older, at): (Older, Instant)| older == Older::Failed && now < at + COOL_DOWN;
         if list.state() != Older::Loading && !list.done.is_some_and(cooling) {
             list.wanted = Some(shown_ms.max(0));
         }
@@ -231,7 +248,12 @@ impl Shared {
         lock(&self.history).list.state()
     }
 
-    pub(super) fn drain_history(&self, connector: &mut Connector, store: &mut InboxStore, account: &str) {
+    pub(super) fn drain_history(
+        &self,
+        connector: &mut Connector,
+        store: &mut InboxStore,
+        account: &str,
+    ) {
         self.dispatch_history(connector, store, account, Instant::now());
     }
 
@@ -248,7 +270,7 @@ impl Shared {
             match &chat.stage {
                 Stage::Queued => queued.push((chat.thread, chat.shown_ms)),
                 Stage::Waiting { until, .. } if now >= *until => {
-                    chat.stage = Stage::Done(Older::Failed, now);
+                    chat.stage = Stage::Done(Older::Failed, now, chat.stage.progress().1);
                     changed = true;
                 }
                 _ => {}
@@ -260,7 +282,7 @@ impl Shared {
                 let _writer = inbox_write_lock();
                 store.older_history(account, &thread.to_string(), shown_ms)
             };
-            let done = |older| Stage::Done(older, now);
+            let done = |older, floor| Stage::Done(older, now, floor);
             let stage = match from {
                 Ok(OlderHistory::Before { timestamp_ms, id }) if self.live() => {
                     match gateway.messages(thread, timestamp_ms, &id) {
@@ -270,16 +292,16 @@ impl Shared {
                             before_ms: timestamp_ms,
                             before_id: id,
                         },
-                        None => done(Older::Failed),
+                        None => done(Older::Failed, timestamp_ms),
                     }
                 }
-                Ok(OlderHistory::Before { .. }) => done(Older::Failed),
-                Ok(OlderHistory::Stored) => done(Older::Loaded),
-                Ok(OlderHistory::Complete) => done(Older::Complete),
-                Ok(OlderHistory::Unavailable) => done(Older::Unavailable),
+                Ok(OlderHistory::Before { timestamp_ms, .. }) => done(Older::Failed, timestamp_ms),
+                Ok(OlderHistory::Stored { floor_ms }) => done(Older::Stored, floor_ms),
+                Ok(OlderHistory::Complete) => done(Older::Complete, 0),
+                Ok(OlderHistory::Unavailable) => done(Older::Unavailable, 0),
                 Err(error) => {
                     lock(&self.status).note_error(&format!("storage: history {}", error.code()));
-                    done(Older::Failed)
+                    done(Older::Failed, 0)
                 }
             };
             changed |= matches!(stage, Stage::Done(..));
@@ -323,7 +345,11 @@ impl Shared {
                 }
                 match gateway.threads(group, parent, folder.min_thread, folder.min_ms) {
                     Some(task) => {
-                        folder.waiting = Some(Fetch { task, until: now + MAX_WAIT, accepted: false });
+                        folder.waiting = Some(Fetch {
+                            task,
+                            until: now + MAX_WAIT,
+                            accepted: false,
+                        });
                     }
                     None => list.failed = true,
                 }
@@ -334,10 +360,15 @@ impl Shared {
     }
 
     /// Record the ranges of one batch after its rows are stored.
-    pub(super) fn observe_history(&self, store: &mut InboxStore, account: &str, records: &[Record]) {
+    pub(super) fn observe_history(
+        &self,
+        store: &mut InboxStore,
+        account: &str,
+        records: &[Record],
+    ) {
         let now = Instant::now();
         let mut spans = Vec::new();
-        let mut finished = Vec::new();
+        let mut finished: Vec<(i64, Older, i64)> = Vec::new();
         let mut list_ended = false;
         {
             let mut history = lock(&self.history);
@@ -345,9 +376,12 @@ impl Shared {
                 match record {
                     Record::MessageRange(range) if range.thread_key > 0 => {
                         let waiting = history.chats.iter().find_map(|c| match &c.stage {
-                            Stage::Waiting { before_ms, before_id, .. }
-                                if c.thread == range.thread_key
-                                    && !finished.iter().any(|(thread, _)| *thread == c.thread) =>
+                            Stage::Waiting {
+                                before_ms,
+                                before_id,
+                                ..
+                            } if c.thread == range.thread_key
+                                && !finished.iter().any(|(thread, ..)| *thread == c.thread) =>
                             {
                                 Some((*before_ms, before_id.clone()))
                             }
@@ -355,17 +389,24 @@ impl Shared {
                         });
                         let (span, older) = read_range(range, waiting);
                         spans.extend(span);
-                        finished.extend(older.map(|older| (range.thread_key, older)));
+                        finished.extend(older.map(|older| {
+                            let floor = range.min_timestamp_ms.filter(|_| older != Older::Complete);
+                            (range.thread_key, older, floor.unwrap_or(0))
+                        }));
                     }
                     Record::MessageRangeLimit(limit) => {
                         for chat in &history.chats {
-                            if let Stage::Waiting { before_ms, before_id, .. } = &chat.stage
+                            if let Stage::Waiting {
+                                before_ms,
+                                before_id,
+                                ..
+                            } = &chat.stage
                                 && chat.thread == limit.thread_key
                                 && *before_ms == limit.timestamp_ms
-                                && !finished.iter().any(|(thread, _)| *thread == chat.thread)
+                                && !finished.iter().any(|(thread, ..)| *thread == chat.thread)
                             {
                                 spans.push(end_at(chat.thread, *before_ms, before_id));
-                                finished.push((chat.thread, Older::Complete));
+                                finished.push((chat.thread, Older::Complete, 0));
                             }
                         }
                     }
@@ -395,9 +436,14 @@ impl Shared {
         }
         {
             let mut history = lock(&self.history);
-            for (thread, older) in finished {
+            for (thread, older, floor) in finished {
                 if let Some(chat) = history.chats.iter_mut().find(|c| c.thread == thread) {
-                    chat.stage = Stage::Done(if failed { Older::Failed } else { older }, now);
+                    let (older, floor) = if failed {
+                        (Older::Failed, chat.stage.progress().1)
+                    } else {
+                        (older, floor)
+                    };
+                    chat.stage = Stage::Done(older, now, floor);
                 }
             }
         }
@@ -413,8 +459,9 @@ impl Shared {
             let Requests { chats, list } = &mut *history;
             let mut changed = false;
             for chat in chats {
-                if !accepted && matches!(chat.stage, Stage::Waiting { task: id, .. } if id == task) {
-                    chat.stage = Stage::Done(Older::Failed, now);
+                if !accepted && matches!(chat.stage, Stage::Waiting { task: id, .. } if id == task)
+                {
+                    chat.stage = Stage::Done(Older::Failed, now, chat.stage.progress().1);
                     changed = true;
                 }
             }
@@ -443,11 +490,14 @@ impl Shared {
         let mut history = lock(&self.history);
         for chat in &mut history.chats {
             if chat.stage.older() == Older::Loading {
-                chat.stage = Stage::Done(Older::Failed, now);
+                chat.stage = Stage::Done(Older::Failed, now, chat.stage.progress().1);
             }
         }
         if history.list.state() == Older::Loading {
-            history.list = List { done: Some((Older::Failed, now)), ..List::default() };
+            history.list = List {
+                done: Some((Older::Failed, now)),
+                ..List::default()
+            };
         }
         drop(history);
         self.history_changed();
@@ -455,7 +505,13 @@ impl Shared {
 }
 
 fn end_at(thread: i64, ms: i64, id: &str) -> HistorySpan {
-    HistorySpan { thread: thread.to_string(), min_ms: ms, min_id: id.to_owned(), max_ms: ms, more: false }
+    HistorySpan {
+        thread: thread.to_string(),
+        min_ms: ms,
+        min_id: id.to_owned(),
+        max_ms: ms,
+        more: false,
+    }
 }
 
 /// The stretch to store, and the result when the range answers the open
@@ -471,8 +527,13 @@ fn read_range(
     let Some((min_ms, min_id)) = bottom else {
         // An empty page. With nothing before it, the chat starts at the reference.
         return match waiting {
-            Some((ms, id)) if !range.has_more_before && range.min_timestamp_ms.unwrap_or(0) <= 0 => {
-                (Some(end_at(range.thread_key, ms, &id)), Some(Older::Complete))
+            Some((ms, id))
+                if !range.has_more_before && range.min_timestamp_ms.unwrap_or(0) <= 0 =>
+            {
+                (
+                    Some(end_at(range.thread_key, ms, &id)),
+                    Some(Older::Complete),
+                )
             }
             _ => (None, None),
         };
@@ -501,7 +562,7 @@ fn read_range(
 
 #[cfg(any(target_os = "android", feature = "host-jni"))]
 mod jni_boundary {
-    use super::Older;
+    use super::{Older, Progress};
     use jni::{
         JNIEnv,
         objects::{JClass, JString},
@@ -513,15 +574,32 @@ mod jni_boundary {
     };
 
     fn guarded(read: impl FnOnce() -> Option<Older>) -> jint {
-        catch_unwind(AssertUnwindSafe(read)).ok().flatten().unwrap_or(Older::Unavailable) as jint
+        catch_unwind(AssertUnwindSafe(read))
+            .ok()
+            .flatten()
+            .unwrap_or(Older::Unavailable) as jint
+    }
+
+    /// The state in the low three bits, and the time where a hole may start above.
+    fn packed(read: impl FnOnce() -> Option<Progress>) -> jlong {
+        catch_unwind(AssertUnwindSafe(read))
+            .ok()
+            .flatten()
+            .map_or(0, |Progress(older, floor_ms)| {
+                floor_ms.clamp(0, i64::MAX >> 3) << 3 | older as jlong
+            })
     }
 
     /// Queue a request unless one is open, and return the state.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeHistory_askNative(
-        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, shown_ms: jlong,
-    ) -> jint {
-        guarded(|| {
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        thread: JString<'_>,
+        shown_ms: jlong,
+    ) -> jlong {
+        packed(|| {
             let shared = super::super::session(handle as u64)?;
             let thread = crate::inbox_jni::read_text(&mut env, &thread, 512).ok()?;
             Some(shared.ask_older(&thread, shown_ms, Instant::now()))
@@ -530,9 +608,12 @@ mod jni_boundary {
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeHistory_stateNative(
-        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>,
-    ) -> jint {
-        guarded(|| {
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        thread: JString<'_>,
+    ) -> jlong {
+        packed(|| {
             let shared = super::super::session(handle as u64)?;
             let thread = crate::inbox_jni::read_text(&mut env, &thread, 512).ok()?;
             Some(shared.older_state(&thread))
@@ -541,14 +622,21 @@ mod jni_boundary {
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeHistory_askChatsNative(
-        _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, shown_ms: jlong,
+        _env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        shown_ms: jlong,
     ) -> jint {
-        guarded(|| Some(super::super::session(handle as u64)?.ask_older_chats(shown_ms, Instant::now())))
+        guarded(|| {
+            Some(super::super::session(handle as u64)?.ask_older_chats(shown_ms, Instant::now()))
+        })
     }
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeHistory_chatsStateNative(
-        _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
+        _env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
     ) -> jint {
         guarded(|| Some(super::super::session(handle as u64)?.older_chats_state()))
     }
