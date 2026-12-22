@@ -2728,25 +2728,25 @@ public final class NativeInboxViewTest {
             session.checks.remove(0).accept(Kind.PLAIN);
             check(slot.getChildCount() == 0 && offers.size() == 2, "no choices beside a composer");
 
-            // A blocked chat in Chats says why, with no request choices.
+            // A blocked chat in Chats says why, and has its own slot for the way back.
             session.routeChanges.put(SECOND.threadId, 2L);
             h.view.refreshSend();
             session.checks.remove(0).accept(Kind.BLOCKED);
             TextView reason = (TextView) h.rootView.getChildAt(h.rootView.getChildCount() - 2);
-            check(offers.size() == 2 && slot.getChildCount() == 0 && reason.getVisibility() == View.VISIBLE
+            check(offers.size() == 3 && slot.getChildCount() == 1 && reason.getVisibility() == View.VISIBLE
                     && "You blocked this person. Unblock to reply.".contentEquals(reason.getText()), "blocked");
 
             session.routeChanges.put(SECOND.threadId, 3L);
             h.view.refreshSend();
             session.checks.remove(0).accept(Kind.SPAM);
-            check(offers.size() == 3, "spam gets its choices");
+            check(offers.size() == 4 && slot.getChildCount() == 1, "spam gets its choices");
 
             // Deleted: the chat is left for the list it came from.
             removed.add(SECOND.threadId);
-            offers.get(2).refresh.run();
+            offers.get(3).refresh.run();
             h.drain();
             check("Message requests".contentEquals(h.title.getText()), "a deleted chat closes");
-            check(reason.getVisibility() == View.GONE && slot.getChildCount() == 0 && offers.size() == 3,
+            check(reason.getVisibility() == View.GONE && slot.getChildCount() == 0 && offers.size() == 4,
                     "with its choices");
         }
     }

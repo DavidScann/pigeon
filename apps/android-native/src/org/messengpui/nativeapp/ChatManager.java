@@ -181,9 +181,9 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     /** Fills {@code column}, under the line saying why a held chat cannot be replied to, with what it allows. */
     void heldActions(String thread, LinearLayout column, Runnable refresh) {
         load(thread, chat -> {
-            if (chat == null || !chat.held()) return;
+            if (chat == null) return;
             LinearLayout row = new LinearLayout(activity);
-            for (ChatManageFlow.Option option : ChatManageFlow.options(chat)) {
+            for (ChatManageFlow.Option option : ChatManageFlow.heldOptions(chat)) {
                 String label = label(option, chat);
                 boolean harmful = option == ChatManageFlow.Option.DELETE || option == ChatManageFlow.Option.BLOCK;
                 String spoken = option == ChatManageFlow.Option.BLOCK || option == ChatManageFlow.Option.UNBLOCK
@@ -192,7 +192,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                         () -> choose(option, thread, chat, refresh)), new LinearLayout.LayoutParams(0, -2, 1));
             }
             column.addView(row, new LinearLayout.LayoutParams(-1, -2));
-            if (chat.encrypted) {
+            if (chat.encrypted && chat.held()) {
                 TextView note = text("Delete encrypted chats in Meta's Messenger.", 14, palette.muted);
                 note.setGravity(Gravity.CENTER);
                 note.setPadding(dp(16), 0, dp(16), dp(12));

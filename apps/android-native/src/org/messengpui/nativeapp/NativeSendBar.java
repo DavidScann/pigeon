@@ -43,7 +43,7 @@ final class NativeSendBar {
     private final LinearLayout parent;
     /** Stands where the composer would, for a chat whose folder forbids replies. Made when first needed. */
     private TextView held;
-    /** Holds the choices under the held line for a request or spam chat, and names what they were built for. */
+    /** Holds the choices under the held line for a request, spam or blocked chat, and names what they were built for. */
     private LinearLayout heldChoices;
     private String heldChoicesFor;
     private Consumer<String> heldChanged;
@@ -414,7 +414,8 @@ final class NativeSendBar {
     private void showHeldChoices() {
         NativeSendFlow.Kind kind = flow.kind();
         boolean offered = features != null && !choosing && flow.held() != null
-                && (kind == NativeSendFlow.Kind.REQUEST || kind == NativeSendFlow.Kind.SPAM);
+                && (kind == NativeSendFlow.Kind.REQUEST || kind == NativeSendFlow.Kind.SPAM
+                || kind == NativeSendFlow.Kind.BLOCKED);
         // Keep what is shown until the check in progress says whether the chat is still held.
         if (offered && flow.checking()) return;
         String wanted = offered ? thread + " " + kind + " " + flow.generation() : null;

@@ -105,6 +105,13 @@ final class ChatManageFlow {
 
     enum Option { MEMBERS, RENAME, MUTE, LEAVE, DELETE, ACCEPT, BLOCK, UNBLOCK }
 
+    /** What to offer in place of the composer. A blocked person's chat elsewhere needs only the way back. */
+    static List<Option> heldOptions(Chat chat) {
+        if (chat != null && chat.held()) return options(chat);
+        return chat != null && chat.known() && chat.blocked && !chat.peer.isEmpty()
+                ? Collections.singletonList(Option.UNBLOCK) : Collections.<Option>emptyList();
+    }
+
     static List<Option> options(Chat chat) {
         List<Option> out = new ArrayList<>();
         if (chat == null || !chat.known()) return out;

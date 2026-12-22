@@ -148,6 +148,11 @@ public final class ChatManageFlowTest {
             check(ChatManageFlow.options(direct("1", "15", folder, "0")).equals(Arrays.asList(block)),
                     "encrypted one-to-one");
         }
+        check(ChatManageFlow.heldOptions(direct("0", "1", "1", "0")).equals(Arrays.asList(accept, delete, block))
+                && ChatManageFlow.heldOptions(direct("0", "1", "0", "1")).equals(Arrays.asList(unblock))
+                && ChatManageFlow.heldOptions(direct("1", "15", "0", "1")).equals(Arrays.asList(unblock))
+                && ChatManageFlow.heldOptions(direct("0", "1", "0", "0")).isEmpty()
+                && ChatManageFlow.heldOptions(null).isEmpty(), "in place of the composer");
         check("Sam Sample".equals(direct("0", "1", "1", "0").who()), "the other person is named");
         ChatManageFlow.Chat unnamed = ChatManageFlow.Chat.parse(new String[]{ "0", "1", "1", "0", "", "0", "1",
                 "8", "0" });
