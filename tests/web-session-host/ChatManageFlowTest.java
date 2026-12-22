@@ -110,8 +110,18 @@ public final class ChatManageFlowTest {
     }
 
     private static void whatIsOffered() {
-        for (String kind : new String[]{ "1", "2", "15", "16" })
+        for (String kind : new String[]{ "1", "2", "15" })
             check(options("1", kind, "1", "1").isEmpty(), "an encrypted chat with no one to block offers nothing");
+        check(options("1", "16", "1", "1").equals(Arrays.asList(ChatManageFlow.Option.MEMBERS,
+                ChatManageFlow.Option.RENAME, ChatManageFlow.Option.PHOTO, ChatManageFlow.Option.LEAVE)),
+                "an encrypted group offers its name, photo and members");
+        check(options("1", "16", "0", "1").isEmpty(), "a left encrypted group");
+        for (String folder : new String[]{ "1", "2", "4" }) {
+            List<ChatManageFlow.Option> held = ChatManageFlow.options(ChatManageFlow.Chat.parse(new String[]{
+                    "1", "16", "1", "1", "Synthetic", "0", folder, "", "0" }));
+            check(held.equals("4".equals(folder) ? Arrays.<ChatManageFlow.Option>asList()
+                    : Arrays.asList(ChatManageFlow.Option.ACCEPT)), "a held encrypted group");
+        }
         check(options("0", "3", "1", "1").isEmpty() && ChatManageFlow.options(null).isEmpty(), "unknown kinds");
         check(options("0", "2", "1", "1").equals(Arrays.asList(ChatManageFlow.Option.MEMBERS,
                 ChatManageFlow.Option.RENAME, ChatManageFlow.Option.PHOTO, ChatManageFlow.Option.QUICK_EMOJI,
@@ -276,6 +286,19 @@ public final class ChatManageFlowTest {
                 "nothing queued");
         refused.start(command);
         check(refused.questions == 2, "free again after a refusal");
+    }
+
+    private static void someNotAdded() {
+        Harness h = new Harness();
+        h.start(ChatManageFlow.Command.add("42", Arrays.asList("8", "9")));
+        h.accept();
+        h.state = "partial";
+        h.advance(ChatManageFlow.POLL_MS);
+        check(h.outcomes.equals(Arrays.asList(ChatManageFlow.Outcome.PARTIAL)) && h.sent.size() == 1,
+                "not success, and not sent again");
+        check(ChatManageFlow.text(ChatManageFlow.Outcome.PARTIAL).equals(ChatManageFlow.PARTIAL)
+                && !ChatManageFlow.PARTIAL.equals(ChatManageFlow.DONE)
+                && ChatManageFlow.PARTIAL_TITLE.equals("Couldn't add everyone to group"), "said as partial");
     }
 
     private static ChatManageFlow.Outcome outcomeOf(String state, long wait) {
@@ -487,6 +510,7 @@ public final class ChatManageFlowTest {
         sendingOffOrOfflineSendsNothing();
         doubleTapsSendOnce();
         outcomes();
+        someNotAdded();
         newGroupOpensOnceSaved();
         System.out.println("ChatManageFlowTest ok (" + checks + " checks)");
     }

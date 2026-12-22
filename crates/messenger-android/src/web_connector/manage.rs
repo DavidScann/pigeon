@@ -1,18 +1,22 @@
 //! Chat management on the running session: rename, nicknames, quick emoji, group photo,
 //! theme, members, leave, delete, account-wide mute, pinned messages and new groups for unencrypted
-//! chats; accepting a message request and blocking a person for either kind.
+//! chats; rename, group photo, members and leave for encrypted groups; accepting a message
+//! request and blocking a person for either kind.
 //!
-//! **Unverified on a live account.** Java queues one command here; only the
-//! socket thread sends it. Names and IDs stay out of the status JSON, logs and
-//! `Debug`.
+//! **Unverified on a live account.** Java queues one command here. The socket thread sends
+//! it, except a change to who is in an encrypted group, which only the encrypted client
+//! sends. Names and IDs stay out of the status JSON, logs and `Debug`.
 //!
 //! - Every command has a server effect. It needs "Allow sending" when it is
 //!   queued and again before it leaves, and the saved inbox must still show a
-//!   chat that allows it. A chat held in requests, spam or a hidden folder
-//!   allows only accept (requests and spam), delete and block or unblock.
+//!   chat that allows it, saved as encrypted or not exactly as when it was queued.
+//!   A chat held in requests, spam or a hidden folder allows only accept (requests
+//!   and spam), delete and block or unblock.
 //! - One command is in flight at a time. It leaves at most once and is never
-//!   retried. It ends `done`, `failed` or `unknown`; `unknown` means it may
-//!   have happened.
+//!   retried. It ends `done`, `partial` (some of the people were not added),
+//!   `failed` or `unknown`; `unknown` means it may have happened.
+//! - A change to who is in an encrypted group needs the encrypted client online and
+//!   is dropped when that connection is lost.
 //! - Nothing is changed locally on the strength of a request. The inbox moves
 //!   when the server's own rows arrive, with two exceptions: a confirmed accept
 //!   moves the chat to Chats unless a later folder row says otherwise, and a
@@ -26,8 +30,9 @@
 
 use super::*;
 use messenger_core::sqlite::inbox::{
-    ChatInfo, InboxReader, MAX_MUTE_UPDATES, PinUpdate, ThreadFolder,
+    ChatInfo, InboxReader, MAX_MUTE_UPDATES, PinUpdate, ThreadFolder, ThreadPeer,
 };
+use messenger_e2ee::group::{GroupChange, GroupChanged};
 use messenger_protocol::{
     connector::{ChatOutcome, replaced_thread},
     gateway::manage::{MIN_GROUP_OTHERS, valid_group_name, valid_members, valid_mute, valid_nickname},
@@ -93,6 +98,8 @@ enum Stage {
     Uploading(Instant),
     Sent(Instant),
     Done,
+    /// Some of the people were added and some were not.
+    Partial,
     Failed,
     Unknown,
 }
@@ -108,6 +115,7 @@ impl Stage {
             Self::Queued | Self::Uploading(_) => "queued",
             Self::Sent(_) => "sent",
             Self::Done => "done",
+            Self::Partial => "partial",
             Self::Failed => "failed",
             Self::Unknown => "unknown",
         }
@@ -127,6 +135,8 @@ enum Target {
 struct Command {
     id: u64,
     target: Target,
+    /// The saved chat was encrypted when this was queued.
+    sealed: bool,
     stage: Stage,
     task: Option<i64>,
     /// The new group's temporary key.
@@ -158,14 +168,28 @@ impl Requests {
     fn busy(&self) -> bool {
         self.command.as_ref().is_some_and(|c| c.stage.active())
     }
+
+    /// The change to an encrypted group that has not left yet.
+    fn waiting_group_change(&mut self) -> Option<&mut Command> {
+        self.command.as_mut().filter(|c| {
+            c.stage == Stage::Queued
+                && c.sealed
+                && matches!(&c.target, Target::Chat { action, .. } if membership(action))
+        })
+    }
+}
+
+/// Who is in the chat. In an encrypted group the encrypted client changes this.
+fn membership(action: &Action) -> bool {
+    matches!(action, Action::Add(_) | Action::Remove(_) | Action::Leave)
 }
 
 trait ManageGateway {
-    fn rename(&mut self, key: i64, name: &str) -> Option<i64>;
+    fn rename(&mut self, key: i64, name: &str, sealed: bool) -> Option<i64>;
     fn nickname(&mut self, key: i64, contact: i64, name: &str) -> Option<i64>;
     fn quick_emoji(&mut self, key: i64, emoji: &str) -> Option<i64>;
     fn theme(&mut self, key: i64, theme: i64) -> Option<i64>;
-    fn photo(&mut self, key: i64, image: i64) -> Option<i64>;
+    fn photo(&mut self, key: i64, image: i64, sealed: bool) -> Option<i64>;
     fn add(&mut self, key: i64, ids: &[i64]) -> Option<i64>;
     fn remove(&mut self, key: i64, contact: i64) -> Option<i64>;
     fn delete(&mut self, key: i64) -> Option<i64>;
@@ -178,8 +202,8 @@ trait ManageGateway {
 }
 
 impl ManageGateway for Connector {
-    fn rename(&mut self, key: i64, name: &str) -> Option<i64> {
-        self.rename_thread(key, name).ok()
+    fn rename(&mut self, key: i64, name: &str, sealed: bool) -> Option<i64> {
+        self.rename_thread(key, name, sealed).ok()
     }
     fn nickname(&mut self, key: i64, contact: i64, name: &str) -> Option<i64> {
         self.set_nickname(key, contact, name).ok()
@@ -190,8 +214,8 @@ impl ManageGateway for Connector {
     fn theme(&mut self, key: i64, theme: i64) -> Option<i64> {
         self.set_thread_theme(key, theme).ok()
     }
-    fn photo(&mut self, key: i64, image: i64) -> Option<i64> {
-        self.set_thread_image(key, image).ok()
+    fn photo(&mut self, key: i64, image: i64, sealed: bool) -> Option<i64> {
+        self.set_thread_image(key, image, sealed).ok()
     }
     fn add(&mut self, key: i64, ids: &[i64]) -> Option<i64> {
         self.add_participants(key, ids).ok()
@@ -221,7 +245,8 @@ impl ManageGateway for Connector {
 
 /// Whether the saved chat allows this action. A held chat (requests, spam or
 /// hidden) allows only accept (requests and spam), delete and block or unblock.
-/// Accept and block also apply to an encrypted chat; nothing else does.
+/// Accept and block also apply to an encrypted chat, and an encrypted group the
+/// account is in also allows [`sealed_permitted`]; nothing else does.
 /// Deleting does not require membership, so a group can be deleted after it
 /// was left.
 fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
@@ -240,7 +265,10 @@ fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
         }
         _ => {}
     }
-    if info.encrypted || !matches!(info.kind, 1 | 2) {
+    if info.encrypted {
+        return info.kind == 16 && sealed_permitted(info, account, action);
+    }
+    if !matches!(info.kind, 1 | 2) {
         return false;
     }
     if !info.folder.reachable() && !matches!(action, Action::Delete) {
@@ -277,6 +305,29 @@ fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
         // Decided above.
         Action::Accept | Action::Block { .. } => false,
     }
+}
+
+/// The name, photo and members of an encrypted group the account is in.
+fn sealed_permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
+    let other = |id: i64| id.to_string() != account;
+    info.member
+        && info.folder.reachable()
+        && !info.blocked
+        && match action {
+            Action::Rename(_) | Action::Photo | Action::Leave => true,
+            Action::Add(ids) => ids.iter().all(|id| other(*id)),
+            Action::Remove(id) => {
+                other(*id) && info.members.iter().any(|m| m.contact_id == id.to_string())
+            }
+            _ => false,
+        }
+}
+
+/// The route of an encrypted group that may be changed, as saved now.
+fn open_sealed_group(store: &InboxStore, account: &str, thread: &str) -> bool {
+    store.thread_route(account, thread).is_ok_and(|route| {
+        route.peer == ThreadPeer::Group && route.held.is_none() && !route.blocked
+    })
 }
 
 fn valid_input(action: &Action) -> bool {
@@ -612,7 +663,22 @@ impl Shared {
             Action::Add(ids) => ids.clone(),
             _ => Vec::new(),
         };
-        self.queue(Target::Chat { key, action }, awaiting, Stage::Queued, photo)
+        let sealed = info.encrypted;
+        // Losing the encrypted connection retires a waiting change under this lock, so
+        // holding it while queueing leaves none behind for the next connection.
+        let _online = if sealed && membership(&action) {
+            let status = lock(&self.status);
+            if status.e2ee.phase != E2eePhase::Online
+                || self.e2ee.finished.load(Ordering::Acquire)
+            {
+                return None;
+            }
+            Some(status)
+        } else {
+            None
+        };
+        let target = Target::Chat { key, action };
+        self.queue(target, sealed, awaiting, Stage::Queued, photo)
     }
 
     /// Queue a new group with these people. A set whose earlier request has an
@@ -636,12 +702,13 @@ impl Shared {
                 Stage::Queued
             }
         };
-        self.queue(Target::Group(others), Vec::new(), stage, None)
+        self.queue(Target::Group(others), false, Vec::new(), stage, None)
     }
 
     fn queue(
         &self,
         target: Target,
+        sealed: bool,
         awaiting: Vec<i64>,
         stage: Stage,
         photo: Option<Zeroizing<Vec<u8>>>,
@@ -654,6 +721,7 @@ impl Shared {
         requests.command = Some(Command {
             id,
             target,
+            sealed,
             stage,
             task: None,
             temporary: None,
@@ -718,8 +786,12 @@ impl Shared {
         now: Instant,
     ) {
         // Take the work, then check and send without holding the lock Java reads through.
-        let (id, target, photo, image) = {
+        let (id, target, sealed, photo, image) = {
             let mut requests = lock(&self.manage);
+            // The encrypted client takes that one.
+            if requests.waiting_group_change().is_some() {
+                return;
+            }
             let Some(command) = requests.command.as_mut() else {
                 return;
             };
@@ -735,6 +807,7 @@ impl Shared {
                 Stage::Queued => (
                     command.id,
                     command.target.clone(),
+                    command.sealed,
                     command.photo.take(),
                     None,
                 ),
@@ -750,7 +823,8 @@ impl Shared {
                         }
                     };
                     command.upload = None;
-                    (command.id, command.target.clone(), None, Some(image))
+                    let target = command.target.clone();
+                    (command.id, target, command.sealed, None, Some(image))
                 }
                 _ => return,
             }
@@ -766,28 +840,36 @@ impl Shared {
                     .chat_info(account, &key.to_string())
                     .ok()
                     .flatten()
-                    .filter(|info| permitted(info, account, action));
+                    .filter(|info| info.encrypted == sealed && permitted(info, account, action));
                 match action {
                     _ if info.is_none() => None,
                     Action::Accept => gateway.accept(key, info.is_some_and(|info| info.encrypted)),
                     Action::Block { block, contact } => gateway.block(*contact, *block),
-                    // Everything below is for a chat the connection knows as unencrypted.
-                    _ if !allows_plain(gateway, key) => None,
-                    Action::Rename(name) => gateway.rename(key, name),
+                    // Everything below is for a chat the connection knows as unencrypted,
+                    // except the name and photo of a chat saved as an encrypted group.
+                    _ if !sealed && !allows_plain(gateway, key) => None,
+                    Action::Rename(name) => gateway.rename(key, name, sealed),
+                    // The same route check as a plain photo, before and after the upload.
+                    Action::Photo => {
+                        let thread = key.to_string();
+                        let open = if sealed {
+                            open_sealed_group(store, account, &thread)
+                        } else {
+                            plain::open_plain_thread(store, account, &thread)
+                        };
+                        match image {
+                            _ if !open => None,
+                            Some(image) => gateway.photo(key, image, sealed),
+                            None => {
+                                upload = photo.and_then(|bytes| start_upload(key, bytes));
+                                None
+                            }
+                        }
+                    }
+                    _ if sealed => None,
                     Action::Nickname { contact, name } => gateway.nickname(key, *contact, name),
                     Action::QuickEmoji(emoji) => gateway.quick_emoji(key, emoji),
                     Action::Theme(theme) => gateway.theme(key, *theme),
-                    // The same route check as a plain photo, before and after the upload.
-                    Action::Photo if !plain::open_plain_thread(store, account, &key.to_string()) => {
-                        None
-                    }
-                    Action::Photo => match image {
-                        Some(image) => gateway.photo(key, image),
-                        None => {
-                            upload = photo.and_then(|bytes| start_upload(key, bytes));
-                            None
-                        }
-                    },
                     Action::Add(ids) => gateway.add(key, ids),
                     Action::Remove(contact) => gateway.remove(key, *contact),
                     Action::Leave => plain::key(account).and_then(|own| gateway.remove(key, own)),
@@ -819,6 +901,73 @@ impl Shared {
                 (None, None) => Stage::Failed,
             };
             command.upload = upload;
+        }
+    }
+
+    /// A change to an encrypted group is waiting for the encrypted client.
+    pub(crate) fn group_change_waiting(&self) -> bool {
+        lock(&self.manage).waiting_group_change().is_some()
+    }
+
+    /// The waiting change to an encrypted group, checked again and handed to `change`
+    /// at most once. Only the encrypted client's thread calls this.
+    pub(crate) fn drain_group_change(
+        &self,
+        store: &InboxStore,
+        account: &str,
+        change: impl FnOnce(&str, &GroupChange) -> GroupChanged,
+    ) {
+        let (id, key, action) = {
+            let mut requests = lock(&self.manage);
+            let Some(command) = requests.waiting_group_change() else {
+                return;
+            };
+            let Target::Chat { key, action } = command.target.clone() else {
+                return;
+            };
+            // From here it may have left.
+            command.stage = Stage::Sent(Instant::now() + MAX_WAIT);
+            (command.id, key, action)
+        };
+        let thread = key.to_string();
+        let wanted = match &action {
+            Action::Add(ids) => GroupChange::Add(ids.iter().map(i64::to_string).collect()),
+            Action::Remove(contact) => GroupChange::Remove(contact.to_string()),
+            _ => GroupChange::Leave,
+        };
+        let allowed = self.sending_allowed() && self.live() && {
+            let _writer = inbox_write_lock();
+            store
+                .chat_info(account, &thread)
+                .ok()
+                .flatten()
+                .is_some_and(|info| info.encrypted && permitted(&info, account, &action))
+                && open_sealed_group(store, account, &thread)
+        };
+        let outcome = if allowed {
+            change(&messenger_e2ee::group::address(&thread), &wanted)
+        } else {
+            GroupChanged::NotSent
+        };
+        let stage = match outcome {
+            GroupChanged::Done => Stage::Done,
+            GroupChanged::Partial => Stage::Partial,
+            GroupChanged::Refused | GroupChanged::NotSent => Stage::Failed,
+            GroupChanged::Unconfirmed => Stage::Unknown,
+        };
+        let mut requests = lock(&self.manage);
+        if let Some(command) = requests.command.as_mut()
+            && command.id == id
+            && matches!(command.stage, Stage::Sent(_))
+        {
+            command.stage = stage;
+        }
+    }
+
+    /// The encrypted connection is gone: a change still waiting for it never left.
+    pub(crate) fn retire_group_change(&self) {
+        if let Some(command) = lock(&self.manage).waiting_group_change() {
+            command.stage = Stage::Failed;
         }
     }
 

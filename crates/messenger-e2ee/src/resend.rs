@@ -7,7 +7,9 @@
 //!
 //! The second is not a second send. It keeps the id, so a device that already
 //! has the message drops the copy, and it happens only on a request from a
-//! device the message was addressed to. The server relays these requests and
+//! device the message was addressed to. In a group it also needs a member list
+//! that has not changed since our last message there, and the device in every
+//! message from that one on. The server relays these requests and
 //! could forge one, so the device must be one we sealed for, and its keys must
 //! match the identity we already know.
 //!
@@ -137,9 +139,12 @@ pub(crate) fn retry_receipt<R: RngCore + CryptoRng>(
 pub(crate) struct SentMessage {
     id: String,
     chat: String,
-    /// Who it was sealed for, one to one. A group's sender-key holders are
-    /// already recorded, so this stays empty there.
+    /// Who it was sealed for, one to one. For a group the device state keeps that,
+    /// by the number below, so this stays empty there.
     devices: Vec<String>,
+    /// A group message's number; see `DeviceState::may_resend_group`.
+    #[serde(default)]
+    group_message: u64,
     kind: String,
     media: Option<String>,
     edit: Option<String>,
@@ -173,7 +178,13 @@ impl SentMessage {
             application: STANDARD.encode(application),
             franking_tag: STANDARD.encode(franking_tag),
             expires_ms: None,
+            group_message: 0,
         }
+    }
+
+    pub(crate) fn numbered(mut self, group_message: u64) -> Self {
+        self.group_message = group_message;
+        self
     }
 
     pub(crate) fn expiring(mut self, at_ms: Option<u64>) -> Self {
@@ -283,7 +294,7 @@ impl<T: Transport> Client<T> {
             return None;
         }
         let addressed = if in_group {
-            self.device.holds_sender_key(&chat, &name)
+            self.device.may_resend_group(&chat, &name, sent.group_message)
         } else {
             sent.devices.contains(&name)
         };

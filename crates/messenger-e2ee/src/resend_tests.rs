@@ -202,7 +202,7 @@ fn handed_out_prekeys_are_bounded() {
 // --- what others could not read -------------------------------------------------
 
 /// A retry receipt from `peer` about message `id`, with its keys when `keys`.
-fn request(peer: &PeerDevice, id: &str, count: u32, keys: bool) -> Node {
+pub(crate) fn request(peer: &PeerDevice, id: &str, count: u32, keys: bool) -> Node {
     let bundle = peer.bundle_node(true, false);
     let (registration, rest): (Vec<_>, Vec<_>) =
         bundle.children().iter().cloned().partition(|c| c.tag == "registration");
@@ -225,7 +225,7 @@ fn request(peer: &PeerDevice, id: &str, count: u32, keys: bool) -> Node {
 }
 
 /// Pushes `request` and waits for its acknowledgement; returns the copy, if one was sent.
-fn ask(h: &mut Harness, request: &Node) -> Option<Node> {
+pub(crate) fn ask(h: &mut Harness, request: &Node) -> Option<Node> {
     let (sent, acks) = (sent_messages(h).len(), h.server().received_tagged("ack").len());
     h.server().push_node(request);
     h.pump_until(100, |h| h.server().received_tagged("ack").len() == acks + 1);
@@ -238,12 +238,12 @@ fn peer(h: &Harness, jid: &Jid) -> usize {
     h.server().peers.iter().position(|p| p.jid() == *jid).unwrap()
 }
 
-fn request_from(h: &Harness, jid: &Jid, id: &str, count: u32, keys: bool) -> Node {
+pub(crate) fn request_from(h: &Harness, jid: &Jid, id: &str, count: u32, keys: bool) -> Node {
     let at = peer(h, jid);
     request(&h.server().peers[at], id, count, keys)
 }
 
-fn open(h: &Harness, jid: &Jid, copy: &Node) -> (Vec<u8>, DecodedMessage) {
+pub(crate) fn open(h: &Harness, jid: &Jid, copy: &Node) -> (Vec<u8>, DecodedMessage) {
     let at = peer(h, jid);
     let plaintext = h.server().peers[at].open(&us(), copy.child("enc").unwrap());
     let decoded = decode_message(&plaintext).unwrap();

@@ -681,8 +681,8 @@ impl<T: Transport> Client<T> {
                 if let Some(event) = receive::call_signal(&node, self.device.account_id()) {
                     self.emit(event);
                 }
-                if node.tag == "notification" {
-                    self.forget_recipients(&node);
+                if node.tag == "notification" && !self.forget_recipients(&node) {
+                    return;
                 }
                 if node.tag == "receipt"
                     && node.attr_string("type").as_deref() == Some("retry")
@@ -700,14 +700,18 @@ impl<T: Transport> Client<T> {
     }
 
     /// A notice from a group or about someone's devices makes what we cached
-    /// about them old. The next send asks again.
-    fn forget_recipients(&mut self, node: &Node) {
-        let Some(from) = node.attr_jid("from") else { return };
+    /// about them old. The next send asks again. A group notice may be a removal,
+    /// whatever it says, so it also costs our sender key there. False when that
+    /// could not be stored: the notice then stays unanswered.
+    fn forget_recipients(&mut self, node: &Node) -> bool {
+        let Some(from) = node.attr_jid("from") else { return true };
         if from.server == GROUP_SERVER {
-            self.group_cache.remove(&from.to_non_device().to_string());
-        } else if matches!(node.attr_string("type").as_deref(), Some("devices" | "fbid:devices" | "account_sync")) {
+            return self.group_changed(&from.to_non_device().to_string());
+        }
+        if matches!(node.attr_string("type").as_deref(), Some("devices" | "fbid:devices" | "account_sync")) {
             self.device_cache.remove(&from.user);
         }
+        true
     }
 
     /// `<ib>` brackets the backlog queued while we were offline.

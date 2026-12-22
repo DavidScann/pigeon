@@ -184,9 +184,9 @@ TimedOut)` (the stanza was queued, no ack arrived), `NotSent(reason)` (nothing w
   is no loop around it, and no timeout, error or reconnect sends a message again.
 - One case gives out another copy (`resend.rs`): a recipient device reports with `<receipt type="retry">`
   that it could not decrypt the message. Only that device gets it, under the same id, at most four times,
-  and only while "allow sending" is on. It must be a device the message was sealed for (in a group, a
-  current holder of our sender key) and present the identity we know, because the server could forge the
-  request. The last 64 messages are kept for this, up to 64 KiB encoded, inside the encrypted device state.
+  and only while "allow sending" is on. It must be a device the message was sealed for and present the
+  identity we know, because the server could forge the request. In a group it must also have been sent
+  that message and every later one, and no change to the group may be waiting for our next send. The last 64 messages are kept for this, up to 64 KiB encoded, inside the encrypted device state.
   A message that was unsent or refused by the server is dropped from it. A device that asks without keys
   and has no session with us gets nothing.
 - From the moment the stanza is queued the outcome can no longer be `NotSent`: a transport error while
@@ -210,20 +210,35 @@ none; identity change for a peer and for an own device send nothing and keep the
 1. **Members.** `<iq xmlns=w:g2 type=get to=<group>><query request=interactive/></iq>`. The server's list
    decides who gets the message, never the saved inbox. An answer about another group, an empty or
    oversized one, or one naming someone we cannot address is `group_lookup_failed`. A list without this
-   account is `not_in_group`. The list is kept until the group sends a notification or an ack's `phash` differs.
+   account is `not_in_group`. The list is kept for one connection at most, and dropped sooner (see 6).
 2. **Devices.** An account the server cannot answer for, or a device without usable keys, is passed over so
    one dead device does not silence a group. The status details count passed-over devices. If nobody else is
    left, nothing is sent. A changed identity still stops the whole send.
 3. **Sender key.** Every device gets our sender key in its pairwise `<enc>`, with each message. The message
    itself is sealed once in a trailing `<enc type=skmsg>`, which also carries the media type. The stanza has
-   a `phash` attribute. The key is replaced before the next message when a device that holds it is no longer
-   in the group; the state records who holds it.
+   a `phash` attribute. The state records who holds the key and when it is owed a new one (see 6).
 4. **Targets.** A reaction to, or a quote of, someone else's message names its author.
 5. **Typing and read marks.** With sharing on, typing goes to the group's address and a read mark also names
    who wrote the message. Received typing is shown only for a listed member of a group we are in. A
    member's read mark on our messages feeds the "Seen by" line under our newest one.
 
-`group_send_tests.rs` opens each stanza as every synthetic member. Nothing has been sent to a real group.
+6. **Changes and keys.** The next message reads the member list again and takes a **new sender key**, given only
+   to those then listed, after any of: our own add, remove or leave (stored before the request leaves, whatever
+   the answer); any notification from the group; a member-removed row from the web session; an ack that refuses a
+   message or whose `phash` differs; a freshly read list that no longer names a key holder; a holding device that
+   is gone. A member-added or list-cleared row only drops the cached list. A change reported while a send is still
+   looking devices up fails that send as `group_lookup_failed`. So nobody is given the key for a message sealed
+   after we learned they were out. A message sealed before we learned of it was already addressed to them.
+   Resends follow the same line: none while a new key is due, and none of an old message to someone who was out of
+   the group for any message after it, even once added back.
+7. **Changing members.** `Client::change_group` sends one `<iq xmlns=w:g2 type=set>` holding `add` or `remove`
+   with `participant` children, or `leave` with the group's id, and never repeats it. Success is an answer naming
+   each asked person without an `error`. Some with an error is partial; all, or an error answer, is refused; a
+   lost connection, no answer or an answer naming nobody is unconfirmed. The shapes are those the public
+   whatsmeow client uses. No promotion or demotion.
+
+`group_send_tests.rs` opens each stanza as every synthetic member, and `group_change_tests.rs` covers 6 and 7.
+Nothing has been sent to a real group.
 
 ### Stanza labels
 

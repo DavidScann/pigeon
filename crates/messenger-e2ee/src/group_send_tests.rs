@@ -33,15 +33,15 @@ use messenger_signal::{
 use rand::rngs::OsRng;
 use std::time::Duration;
 
-const THREAD: &str = "900000000000009";
-const OTHER: &str = "300000000000003";
+pub(crate) const THREAD: &str = "900000000000009";
+pub(crate) const OTHER: &str = "300000000000003";
 
-fn group() -> String {
+pub(crate) fn group() -> String {
     address(THREAD)
 }
 
 /// Us, `PEER` with two devices, `OTHER` with one, and another device of ours.
-fn group_server() -> FakeServer {
+pub(crate) fn group_server() -> FakeServer {
     let mut server = FakeServer::new();
     server.prekey_count = 99;
     for (user, devices) in [(PEER.to_owned(), vec![0, 3]), (OTHER.to_owned(), vec![1]), (own(), vec![2])] {
@@ -58,7 +58,7 @@ fn group_server() -> FakeServer {
     server
 }
 
-fn everyone() -> Vec<Jid> {
+pub(crate) fn everyone() -> Vec<Jid> {
     vec![
         Jid::messenger(PEER, 0),
         Jid::messenger(PEER, 3),
@@ -69,7 +69,7 @@ fn everyone() -> Vec<Jid> {
 }
 
 /// Reads one member's distribution, then the shared message.
-fn open_as(h: &Harness, stanza: &Node, device: &Jid) -> Result<DecodedMessage, SignalError> {
+pub(crate) fn open_as(h: &Harness, stanza: &Node, device: &Jid) -> Result<DecodedMessage, SignalError> {
     let mut server = h.server();
     let peer = server.peers.iter_mut().find(|p| p.jid() == *device).unwrap();
     let session = GroupSession::new(group(), us());
@@ -109,7 +109,7 @@ fn distribution_layer(plaintext: &[u8]) -> (bool, Vec<u8>) {
     (destination.is_some(), key.distribution_message)
 }
 
-fn addressed(stanza: &Node) -> Vec<String> {
+pub(crate) fn addressed(stanza: &Node) -> Vec<String> {
     let mut names: Vec<_> = stanza
         .child("participants")
         .unwrap()

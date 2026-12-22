@@ -6,7 +6,7 @@ use crate::{
     client::Client,
     device::address_of,
     diagnostics::{ErrorCode, ErrorKind, Phase},
-    group,
+    group::{self, GroupChange, GroupChanged},
     jid::{GROUP_SERVER, Jid, MESSENGER_SERVER},
     node::Node,
     prekeys::{self, IqOutcome},
@@ -345,7 +345,7 @@ impl<T: Transport> Client<T> {
             self.device_cache.remove(user);
         }
         if let Some(group) = &prepared.group {
-            self.group_cache.remove(group);
+            self.group_changed(group);
         }
     }
 
@@ -432,8 +432,54 @@ impl<T: Transport> Client<T> {
         }
         let members = group::parse_members(&reply, group)
             .ok_or(NotSentReason::GroupLookupFailed { code: None })?;
+        // Someone who holds our key is gone, whether or not anything told us.
+        if self.device.sender_key_holder_gone(&name, &members)
+            && self.device.mark_group_changed(&name)
+            && self.persist().is_err()
+        {
+            self.storage_failed();
+            return Err(NotSentReason::Storage);
+        }
         self.group_cache.insert(name, members.clone());
         Ok(members)
+    }
+
+    /// The group's members may have changed, someone possibly gone: the next message reads the
+    /// list again and takes a new sender key. False when that could not be stored, which
+    /// closes the client.
+    pub fn group_changed(&mut self, group: &str) -> bool {
+        self.group_cache.remove(group);
+        if self.device.mark_group_changed(group) && self.persist().is_err() {
+            self.storage_failed();
+            return false;
+        }
+        true
+    }
+
+    /// Someone may have joined: the next message reads the member list again.
+    pub fn forget_group(&mut self, group: &str) {
+        self.group_cache.remove(group);
+    }
+
+    /// Adds or removes people, or leaves. One request, never repeated: a lost connection or a
+    /// missing answer is [`GroupChanged::Unconfirmed`]. Whatever the answer, the next message
+    /// reads the members again and takes a new sender key.
+    pub fn change_group(&mut self, group: &str, change: &GroupChange, timeout: Duration) -> GroupChanged {
+        let own_user = self.device.account_id().to_string();
+        let chat = group::chat(group).filter(|chat| chat.server == GROUP_SERVER);
+        let Some(chat) = chat.filter(|_| self.is_online() && change.valid(&own_user)) else {
+            return GroupChanged::NotSent;
+        };
+        // Stored before the request can leave: it may take effect and never be answered.
+        if !self.group_changed(&chat.to_string()) {
+            return GroupChanged::NotSent;
+        }
+        let id = self.next_id();
+        match self.request(&group::change_request(&id, &chat, change), timeout) {
+            Ok(reply) => group::read_change_answer(&reply, change),
+            Err(WaitError::Send) => GroupChanged::NotSent,
+            Err(WaitError::Closed | WaitError::TimedOut) => GroupChanged::Unconfirmed,
+        }
     }
 
     /// Every device that gets a copy: the other people's, and our own others.
@@ -496,7 +542,8 @@ impl<T: Transport> Client<T> {
     /// Seals a group message once with our sender key, and that key for every
     /// device in a pairwise session. The key is handed out with each message, as
     /// the public client does, so a device that missed one is not left behind.
-    /// It is replaced first when a device that holds it has left the group.
+    /// It is replaced first when the members may have changed or a device that holds it is no
+    /// longer listed. Also returns the message's number.
     fn seal_group(
         &mut self,
         id: &str,
@@ -505,12 +552,16 @@ impl<T: Transport> Client<T> {
         audience: &Audience,
         own_user: &str,
         own_device: u16,
-    ) -> Result<(Vec<DeviceCiphertext>, Vec<u8>), NotSentReason> {
+    ) -> Result<(Vec<DeviceCiphertext>, Vec<u8>, u64), NotSentReason> {
         let failed = |_| NotSentReason::EncryptFailed;
         let group = chat.to_string();
         let session = GroupSession::new(group.clone(), address_of(&Jid::messenger(own_user, own_device)));
         let present: BTreeSet<String> = audience.everyone.iter().map(ToString::to_string).collect();
-        let fresh = self.device.sender_key_outlived(&group, &present);
+        if self.device.sender_key_outlived(&group, &present) {
+            // Kept even if sealing fails below: the new key must not go to an old holder.
+            self.device.mark_group_changed(&group);
+        }
+        let fresh = self.device.is_group_changed(&group);
         let distribution = {
             let mut stores = self.device.stores();
             if fresh {
@@ -529,8 +580,9 @@ impl<T: Transport> Client<T> {
         let sealed = session
             .encrypt(&mut self.device.stores().sender_keys, &plaintext, &mut OsRng)
             .map_err(failed)?;
-        self.device.note_sender_key_holders(&group, audience.targets.iter().map(ToString::to_string), fresh);
-        Ok((ciphertexts, sealed.serialized().to_vec()))
+        let devices: Vec<String> = audience.targets.iter().map(ToString::to_string).collect();
+        let number = self.device.note_group_message(&group, &devices, fresh);
+        Ok((ciphertexts, sealed.serialized().to_vec(), number))
     }
 
     /// Everything up to the stanza: validation, devices, sessions, ciphertexts.
@@ -606,8 +658,15 @@ impl<T: Transport> Client<T> {
             }
         }
 
+        // A change can be reported while the lookups above wait. The list just used is then old.
+        if in_group && !self.group_cache.contains_key(&chat.to_string()) {
+            return Err(NotSentReason::GroupLookupFailed { code: None });
+        }
+
+        let mut group_message = 0;
         let (ciphertexts, shared) = if in_group {
-            let (ciphertexts, bytes) = self.seal_group(id, &chat, &application, &audience, &own_user, own_device)?;
+            let (ciphertexts, bytes, number) = self.seal_group(id, &chat, &application, &audience, &own_user, own_device)?;
+            group_message = number;
             (ciphertexts, Some(GroupCiphertext { phash: phash.clone(), bytes }))
         } else {
             let destination = chat.to_string();
@@ -625,6 +684,7 @@ impl<T: Transport> Client<T> {
             group: in_group.then(|| chat.to_string()),
             phash,
             kept: SentMessage::new(id, &chat, &audience.targets, operation.attrs(), &application, &tag)
+                .numbered(group_message)
                 .expiring(timer.map(|timer| unix_millis().saturating_add(timer.keep_ms))),
             keep_ms: timer.map(|timer| timer.keep_ms),
             revokes: match operation {

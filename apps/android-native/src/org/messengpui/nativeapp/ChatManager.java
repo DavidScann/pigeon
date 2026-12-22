@@ -74,6 +74,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private Dialog memberScreen, picker;
     private BaseAdapter memberAdapter;
     private String memberThread;
+    /** Nicknames are offered only in a chat without encryption. */
+    private boolean memberNicknames;
     private Consumer<String> openGroup;
     private Runnable changed;
     private long requestedOn;
@@ -428,6 +430,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private void showMembers(String thread, ChatManageFlow.Chat chat) {
         dismiss(memberScreen);
         memberThread = thread;
+        memberNicknames = chat.plain();
         members.clear();
         members.addAll(chat.members);
         Dialog screen = new Dialog(activity, palette.dark ? android.R.style.Theme_Material_NoActionBar
@@ -508,6 +511,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         real.setText(member.id.equals(account) ? "You" : member.name);
         real.setVisibility(member.nickname.isEmpty() ? View.GONE : View.VISIBLE);
         View nickname = row.getChildAt(2);
+        nickname.setVisibility(memberNicknames ? View.VISIBLE : View.GONE);
         nickname.setContentDescription("Nickname for " + shown(member));
         String chat = memberThread;
         nickname.setOnClickListener(v -> { if (usable()) nickname(chat, member); });
@@ -604,7 +608,9 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         } else {
             String failed = command.action == ChatManageFlow.PIN ? "Can’t pin message" : "Not changed";
             ask(new AlertDialog.Builder(activity)
-                    .setTitle(outcome == ChatManageFlow.Outcome.FAILED ? failed : "Not confirmed")
+                    .setTitle(outcome == ChatManageFlow.Outcome.FAILED ? failed
+                            : outcome == ChatManageFlow.Outcome.PARTIAL ? ChatManageFlow.PARTIAL_TITLE
+                            : "Not confirmed")
                     .setMessage(ChatManageFlow.text(outcome))
                     .setPositiveButton("OK", null).create());
         }
@@ -625,7 +631,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         if (memberScreen != null && memberScreen.isShowing() && command.thread.equals(memberThread)) {
             String thread = memberThread;
             load(thread, chat -> {
-                if (chat == null || !chat.inGroup()) {
+                if (chat == null || !chat.inGroup() && !chat.sealedGroup()) {
                     dismiss(memberScreen);
                     return;
                 }
