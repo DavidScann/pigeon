@@ -1461,6 +1461,8 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
         let mut activities = Vec::new();
         let mut closed = None;
         {
+            // A device that could not read a message gets it again only while sending is on.
+            client.set_resending(shared.sending_allowed());
             let events = client.pump(POLL);
             let mut status = lock(&shared.status);
             for event in events {

@@ -8,10 +8,12 @@
 //! # At most once
 //!
 //! One call of [`Client::send_text`] is one request: it takes one id and puts
-//! the `<message>` stanza on the wire at most once. There is no retry in this
-//! crate: not after a timeout, not after an error ack, not after the socket
+//! the `<message>` stanza on the wire at most once. Nothing here repeats it on
+//! its own: not after a timeout, not after an error ack, not after the socket
 //! closed (a closed client is dead; the next connection is a new client that
-//! knows nothing of the old request). The outcome says what is known:
+//! knows nothing of the old request). Only a recipient device that reports it
+//! could not decrypt the message is given its own copy again, under the same id
+//! (`resend`). The outcome says what is known:
 //!
 //! - [`SendOutcome::NotSent`]: failed before the stanza was queued. Nothing
 //!   was transmitted (lookups are separate `<iq>`s, never the message).
@@ -285,7 +287,7 @@ fn id3(bytes: &[u8]) -> u32 {
     u32::from_be_bytes([0, bytes[0], bytes[1], bytes[2]])
 }
 
-fn parse_bundle(entry: &Node, device: u16) -> Result<PreKeyBundle, BundleError> {
+pub(crate) fn parse_bundle(entry: &Node, device: u16) -> Result<PreKeyBundle, BundleError> {
     if entry.child("error").is_some() {
         return Err(BundleError::Server(error_code(entry)));
     }
@@ -442,10 +444,10 @@ pub struct DeviceCiphertext {
 /// `edit`. `hide` asks a recipient who cannot decrypt it to show nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ContentAttrs {
-    kind: &'static str,
-    media: Option<&'static str>,
-    edit: Option<&'static str>,
-    hide: bool,
+    pub(crate) kind: &'static str,
+    pub(crate) media: Option<&'static str>,
+    pub(crate) edit: Option<&'static str>,
+    pub(crate) hide: bool,
 }
 
 impl ContentAttrs {

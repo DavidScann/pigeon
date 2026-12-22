@@ -31,7 +31,7 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::jid::Jid;
+use crate::{jid::Jid, resend::{SentMessage, SentMessages}};
 
 /// Bumped when the serialised layout changes incompatibly.
 pub const STATE_VERSION: u32 = 1;
@@ -45,6 +45,8 @@ pub const TOP_UP_PREKEYS: u32 = 50;
 pub const MAX_PREKEY_ID: u32 = 0x00FF_FFFF;
 /// Processed message ids remembered for de-duplication.
 pub const SEEN_MESSAGES_LIMIT: usize = 4096;
+/// Unused prekeys kept that were handed out in retry receipts.
+const RETRY_PREKEYS_LIMIT: usize = 100;
 
 /// Where registration stands. The `Attempted` marker is written to storage
 /// *before* the register request leaves the device.
@@ -121,6 +123,12 @@ pub struct DeviceState {
     sender_key_holders: BTreeMap<String, BTreeSet<String>>,
     identities: BTreeMap<String, PublicKey>,
     seen_messages: VecDeque<String>,
+    /// One-time prekeys given to single devices in retry receipts, oldest first.
+    /// They must never be uploaded as well.
+    #[serde(default)]
+    retry_prekeys: VecDeque<u32>,
+    #[serde(default)]
+    sent_messages: SentMessages,
 }
 
 impl fmt::Debug for DeviceState {
@@ -200,6 +208,8 @@ impl DeviceState {
             sender_key_holders: BTreeMap::new(),
             identities: BTreeMap::new(),
             seen_messages: VecDeque::new(),
+            retry_prekeys: VecDeque::new(),
+            sent_messages: SentMessages::default(),
         };
         state.generate_prekeys(INITIAL_PREKEYS, rng);
         state
@@ -280,6 +290,10 @@ impl DeviceState {
         self.sender_key_holders.get(group).is_some_and(|holders| !holders.is_subset(members))
     }
 
+    pub(crate) fn holds_sender_key(&self, group: &str, device: &str) -> bool {
+        self.sender_key_holders.get(group).is_some_and(|holders| holders.contains(device))
+    }
+
     /// Notes who holds our sender key; `fresh` when it was just replaced.
     pub(crate) fn note_sender_key_holders(&mut self, group: &str, given: impl IntoIterator<Item = String>, fresh: bool) {
         let holders = self.sender_key_holders.entry(group.to_owned()).or_default();
@@ -332,9 +346,40 @@ impl DeviceState {
     pub fn pending_prekeys(&self, limit: usize) -> Vec<(u32, &KeyPair)> {
         self.one_time_prekeys
             .range(self.uploaded_up_to.saturating_add(1)..)
+            .filter(|(id, _)| !self.retry_prekeys.contains(id))
             .take(limit)
             .map(|(id, key)| (*id, key))
             .collect()
+    }
+
+    /// A new prekey for one device that has to start over with us. The oldest
+    /// of these is dropped once too many wait, so failures cannot pile keys up.
+    pub(crate) fn retry_prekey<R: RngCore + CryptoRng>(&mut self, rng: &mut R) -> Option<(u32, PublicKey)> {
+        let id = self.next_prekey_id;
+        if self.generate_prekeys(1, rng) == 0 {
+            return None;
+        }
+        self.retry_prekeys.push_back(id);
+        if self.retry_prekeys.len() > RETRY_PREKEYS_LIMIT
+            && let Some(old) = self.retry_prekeys.pop_front()
+        {
+            self.one_time_prekeys.remove(&old);
+        }
+        self.one_time_prekeys.get(&id).map(|key| (id, *key.public()))
+    }
+
+    // --- sent messages -----------------------------------------------------
+
+    pub(crate) fn sent_messages(&self) -> &SentMessages {
+        &self.sent_messages
+    }
+
+    pub(crate) fn keep_sent(&mut self, message: SentMessage) {
+        self.sent_messages.keep(message);
+    }
+
+    pub(crate) fn forget_sent(&mut self, chat: &str, id: &str) {
+        self.sent_messages.forget(chat, id);
     }
 
     pub fn mark_prekeys_uploaded(&mut self, up_to: u32) {

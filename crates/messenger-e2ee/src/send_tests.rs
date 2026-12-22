@@ -38,7 +38,7 @@ pub(crate) fn own() -> String {
 
 /// A server that knows `peer_devices` of the contact and `own_extra` other
 /// devices of our account, and holds enough prekeys that we upload nothing.
-fn server_with(peer_devices: &[u16], own_extra: &[u16]) -> FakeServer {
+pub(crate) fn server_with(peer_devices: &[u16], own_extra: &[u16]) -> FakeServer {
     let mut server = FakeServer::new();
     server.prekey_count = 99;
     for device in peer_devices {

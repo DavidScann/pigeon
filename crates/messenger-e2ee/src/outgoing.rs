@@ -10,6 +10,7 @@ use crate::{
     jid::{GROUP_SERVER, Jid, MESSENGER_SERVER},
     node::Node,
     prekeys::{self, IqOutcome},
+    resend::SentMessage,
     send::{
         Confirmation, ContentAttrs, DEVICE_QUERY_BATCH, DeviceCiphertext, GroupCiphertext, NotSentReason,
         OTID_COUNTER_MASK, REQUEST_ID_LEN, SendOutcome, SendReport, UnconfirmedReason, content_stanza,
@@ -106,6 +107,11 @@ struct Prepared {
     /// The group whose member list it relied on.
     group: Option<String>,
     phash: String,
+    chat: String,
+    /// For a device that reports it could not decrypt its copy.
+    kept: SentMessage,
+    /// The earlier message this one takes back.
+    revokes: Option<String>,
 }
 
 /// Who gets a copy.
@@ -230,6 +236,11 @@ impl<T: Transport> Client<T> {
             }
         };
 
+        // What was taken back must not be handed out again.
+        if let Some(target) = &prepared.revokes {
+            self.device.forget_sent(&prepared.chat, target);
+        }
+        self.device.keep_sent(prepared.kept.clone());
         // Durable before the stanza can leave: a crash after this point may
         // lose an ack, never a ratchet step.
         if self.persist().is_err() {
@@ -242,6 +253,7 @@ impl<T: Transport> Client<T> {
         self.reply_wait = Some(ReplyWait::new("ack", id));
         if self.send(&prepared.stanza).is_err() {
             self.reply_wait = None;
+            self.device.forget_sent(&prepared.chat, id);
             return SendOutcome::NotSent(NotSentReason::TransmitFailed);
         }
         self.diag.sends_transmitted += 1;
@@ -250,7 +262,11 @@ impl<T: Transport> Client<T> {
         let deadline = Instant::now() + timeout;
         let outcome = loop {
             if let Some(ack) = self.reply_wait.as_mut().and_then(|w| w.reply.take()) {
-                break self.ack_outcome(&ack, &prepared);
+                let outcome = self.ack_outcome(&ack, &prepared);
+                if matches!(outcome, SendOutcome::Rejected { .. }) {
+                    self.device.forget_sent(&prepared.chat, id);
+                }
+                break outcome;
             }
             if self.diag.phase() == Phase::Closed {
                 break SendOutcome::Unconfirmed(UnconfirmedReason::ConnectionClosed);
@@ -562,6 +578,12 @@ impl<T: Transport> Client<T> {
             users: audience.users,
             group: in_group.then(|| chat.to_string()),
             phash,
+            kept: SentMessage::new(id, &chat, &audience.targets, operation.attrs(), &application, &tag),
+            revokes: match operation {
+                Outgoing::Revoke(revoke) => revoke.key.id.clone(),
+                _ => None,
+            },
+            chat: chat.to_string(),
         })
     }
 

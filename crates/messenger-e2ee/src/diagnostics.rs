@@ -163,6 +163,10 @@ pub struct Diagnostics {
     pub sends_rejected: u32,
     pub sends_unconfirmed: u32,
     pub sends_not_sent: u32,
+    /// Unreadable messages we asked the sender for again.
+    pub retries_asked: u32,
+    /// Copies given to a device that could not read ours.
+    pub resends: u32,
     pub last_error: Option<ErrorCode>,
 }
 

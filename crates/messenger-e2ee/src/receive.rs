@@ -15,8 +15,9 @@
 //!
 //! Replies (notes §3.2, §7): a `<receipt>` after a successful decrypt (type
 //! `sender` for our own devices' messages, `inactive` while passive, none
-//! when active); an `<ack class="message" error=…>` when nothing could be
-//! read. Nothing here logs, and no error carries message bytes.
+//! when active). When nothing could be read and a newly sealed copy may help,
+//! a retry receipt and a plain `<ack class="message">`; otherwise the ack
+//! carries `error=…`. Nothing here logs, and no error carries message bytes.
 
 use crate::{
     device::{DeviceState, address_of},
@@ -24,6 +25,7 @@ use crate::{
     jid::{DEFAULT_USER_SERVER, GROUP_SERVER, Jid, MESSENGER_SERVER},
     node::Node,
     prekeys::Activity,
+    resend::{Attempts, retry_receipt},
 };
 use messenger_protocol::e2ee_message::{
     DecodedMessage, decode_message,
@@ -289,7 +291,8 @@ pub(crate) fn stanza_ack(node: &Node) -> Option<Node> {
     Some(reply)
 }
 
-fn nack(node: &Node, id: &str) -> Node {
+/// Accepts delivery without having read the message.
+fn ack(node: &Node, id: &str) -> Node {
     let mut reply = Node::new("ack")
         .with_attr("id", id)
         .with_attr("class", "message");
@@ -299,7 +302,24 @@ fn nack(node: &Node, id: &str) -> Node {
     if let Some(participant) = node.attr("participant") {
         reply = reply.with_attr("participant", participant.clone());
     }
-    reply.with_attr("error", NACK_ERROR)
+    reply
+}
+
+fn nack(node: &Node, id: &str) -> Node {
+    ack(node, id).with_attr("error", NACK_ERROR)
+}
+
+/// Whether the sender sealing the message again could make it readable. An
+/// identity we do not trust stays untrusted, and content we cannot decode
+/// would be the same content.
+fn repairable(kind: DecryptFailureKind) -> bool {
+    use DecryptFailureKind as K;
+    match kind {
+        K::MalformedCiphertext | K::NoSession | K::NoSenderKey | K::MissingPreKey
+        | K::BadAuthentication | K::TooFarAhead | K::Other => true,
+        K::MalformedStanza | K::Unavailable | K::UnsupportedEnc | K::UntrustedIdentity
+        | K::Duplicate | K::UndecodablePlaintext => false,
+    }
 }
 
 fn failed(
@@ -315,10 +335,11 @@ fn failed(
 }
 
 /// Processes one `<message>` stanza.
-pub fn process_message<R: RngCore + CryptoRng>(
+pub(crate) fn process_message<R: RngCore + CryptoRng>(
     device: &mut DeviceState,
     node: &Node,
     activity: Activity,
+    asked: &mut Attempts,
     rng: &mut R,
 ) -> Processed {
     use DecryptFailureKind as K;
@@ -339,26 +360,32 @@ pub fn process_message<R: RngCore + CryptoRng>(
 
     let mut encs: Vec<&Node> = node.children().iter().filter(|c| c.tag == "enc").collect();
     if encs.is_empty() {
-        let kind = if node.child("unavailable").is_some() {
-            K::Unavailable
+        // The server saying it has no copy is not an error of ours.
+        let (kind, reply) = if node.child("unavailable").is_some() {
+            (K::Unavailable, ack(node, id))
         } else {
-            K::MalformedStanza
+            (K::MalformedStanza, nack(node, id))
         };
         out.events.push(failed(kind, Some(id), Some(&route.chat)));
-        out.replies.push(nack(node, id));
+        out.replies.push(reply);
         return out;
     }
     // Pairwise first: a distribution may ride in the same stanza.
     encs.sort_by_key(|enc| enc.attr_string("type").as_deref() == Some("skmsg"));
 
-    let mut readable = false;
+    let carried = match encs[..] {
+        [enc] => enc.attr_string("count").and_then(|c| c.parse().ok()).unwrap_or(0),
+        _ => 0,
+    };
+    let pairwise = encs.iter().any(|enc| enc.attr_string("type").as_deref() != Some("skmsg"));
+    let mut shown = false;
     let mut first_failure = None;
     for enc in encs {
         let outcome = decrypt_enc(device, enc, &route, rng);
         out.dirty |= outcome.state_changed;
         match outcome.result {
             Ok(Decrypted::Message(decoded)) => {
-                readable = true;
+                shown = true;
                 out.events.push(ClientEvent::Message(Box::new(IncomingMessage {
                     thread_key: thread_key(&route.chat),
                     chat: route.chat.clone(),
@@ -371,19 +398,34 @@ pub fn process_message<R: RngCore + CryptoRng>(
                     content: decoded.content,
                 })));
             }
-            Ok(Decrypted::Silent) => readable = true,
-            Err(kind) => first_failure = first_failure.or(Some(kind)),
+            Ok(Decrypted::Silent) => {}
+            // An old copy says nothing about the rest of the stanza.
+            Err(K::Duplicate) if first_failure.is_some() => {}
+            Err(kind) => first_failure = first_failure.filter(|f| *f != K::Duplicate).or(Some(kind)),
         }
     }
     if let Some(kind) = first_failure {
         out.events.push(failed(kind, Some(id), Some(&route.chat)));
     }
-    if readable {
-        device.remember_message(id);
-        out.dirty = true;
-        out.replies.push(receipt(node, id, &route, activity));
-    } else {
-        out.replies.push(nack(node, id));
+    // A distribution that opened next to a message that did not is no reason to
+    // call the message read.
+    match first_failure.filter(|kind| !shown && *kind != K::Duplicate) {
+        None => {
+            device.remember_message(id);
+            out.dirty = true;
+            out.replies.push(receipt(node, id, &route, activity));
+        }
+        Some(kind) if repairable(kind) => {
+            if let Some(count) = asked.next(&route.sender, id, carried) {
+                // The first request goes without keys unless there is plainly
+                // nothing to seal with: often only our group key is behind.
+                let keys = count > 1 || kind == K::NoSession || (kind == K::NoSenderKey && !pairwise);
+                out.replies.push(retry_receipt(device, node, id, count, keys, rng));
+                out.dirty |= keys;
+            }
+            out.replies.push(ack(node, id));
+        }
+        Some(_) => out.replies.push(nack(node, id)),
     }
     out
 }

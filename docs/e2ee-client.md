@@ -108,10 +108,23 @@ thread_key, sender, message_id, timestamp, from_me, is_group, content }`.
 mapping if needed.
 
 Replies: a `<receipt>` after a readable message (`type="sender"` for our own
-devices, `inactive` while passive, none when active); an `<ack class="message"
-error="487">` when nothing could be read, together with
-`ClientEvent::DecryptFailed { kind }`. A redelivered id gets the receipt
-again and no event.
+devices, `inactive` while passive, none when active). A redelivered id, or a
+ciphertext that was already used, gets the receipt again. When nothing could be
+read, `ClientEvent::DecryptFailed { kind }` is emitted and the answer depends on
+the cause:
+
+- A newly sealed copy could help (missing session, sender key or prekey, damaged
+  or unauthentic ciphertext, counter too far ahead): a `<receipt type="retry">`
+  and a plain `<ack class="message">`. At most four per message and device. From
+  the second on, or at once without a session, it carries a fresh one-time prekey
+  so the sender can start over. That prekey is stored first, never uploaded, and
+  at most 100 unused ones are kept.
+- It could not (untrusted identity, unknown `<enc>`, undecodable content):
+  `<ack class="message" error="487">`.
+- `<unavailable>`: a plain ack.
+
+A group stanza counts as read only when its message opened, not when just the
+sender-key distribution beside it did.
 
 Every `<receipt>`, `<notification>` and `<call>` the server delivers gets an
 `<ack id class=<tag> to=<from> [participant] [type]>` as it arrives, whatever
@@ -168,7 +181,14 @@ TimedOut)` (the stanza was queued, no ack arrived), `NotSent(reason)` (nothing w
 **At most once, enforced where.**
 
 - `Client::send_text` takes one OTID per call and queues the stanza with a single `self.send` call. There
-  is no loop around it and no retry path for a message anywhere in the crate.
+  is no loop around it, and no timeout, error or reconnect sends a message again.
+- One case gives out another copy (`resend.rs`): a recipient device reports with `<receipt type="retry">`
+  that it could not decrypt the message. Only that device gets it, under the same id, at most four times,
+  and only while "allow sending" is on. It must be a device the message was sealed for (in a group, a
+  current holder of our sender key) and present the identity we know, because the server could forge the
+  request. The last 64 messages are kept for this, up to 64 KiB encoded, inside the encrypted device state.
+  A message that was unsent or refused by the server is dropped from it. A device that asks without keys
+  and has no session with us gets nothing.
 - From the moment the stanza is queued the outcome can no longer be `NotSent`: a transport error while
   queuing is reported `Unconfirmed`, because a byte may have left.
 - A closed client is dead. A reconnect builds a new `Client` that has no memory of the old request, so
@@ -367,7 +387,8 @@ redacted. `Diagnostics` and `ErrorCode` hold no identifiers at all.
    that the stanza, `phash` included, is accepted.
 5. **Receipts:** the `inactive` type while passive, `sender` for own
    devices, and `487` as the nack code. A wrong choice only affects what
-   senders see as "delivered".
+   senders see as "delivered". The retry receipt, its keys and the copy sent
+   in answer to one follow the public client and are untested live.
 6. **Prekeys:** the count reply shape (`<count value=N>`), upload shape and
    thresholds (5 / 812 / 50).
 7. **Sign-out:** that `<identity>` takes the raw 32-byte key.

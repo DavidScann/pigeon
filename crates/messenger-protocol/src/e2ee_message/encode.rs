@@ -268,6 +268,23 @@ pub fn encode_distribution_transport(
     padding_len: usize,
     dsm_destination: Option<&str>,
 ) -> Result<Vec<u8>, EncodeError> {
+    let ancillary = distribution_ancillary(group_id, distribution)?;
+    transport(None, padding_len, dsm_destination, Some(&ancillary))
+}
+
+/// A group message for the one device that could not read the shared copy, with
+/// our sender key beside it. Pairwise sessions only, for the same reason.
+pub fn encode_group_copy_transport(
+    group_id: &str,
+    distribution: &[u8],
+    application: &[u8],
+    padding_len: usize,
+) -> Result<Vec<u8>, EncodeError> {
+    let ancillary = distribution_ancillary(group_id, distribution)?;
+    transport(Some(application), padding_len, None, Some(&ancillary))
+}
+
+fn distribution_ancillary(group_id: &str, distribution: &[u8]) -> Result<Writer, EncodeError> {
     if group_id.is_empty() || distribution.is_empty() {
         return Err(EncodeError::EmptyDestination);
     }
@@ -275,7 +292,7 @@ pub fn encode_distribution_transport(
     skdm.string(1, group_id).bytes(2, distribution);
     let mut ancillary = Writer::new();
     ancillary.message(2, &skdm);
-    transport(None, padding_len, dsm_destination, Some(&ancillary))
+    Ok(ancillary)
 }
 
 fn transport(

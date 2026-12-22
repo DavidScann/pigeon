@@ -45,6 +45,7 @@ pub mod payload;
 pub mod proto;
 pub mod receive;
 pub mod registration;
+mod resend;
 pub mod outgoing;
 pub mod send;
 pub mod tokens;
@@ -55,6 +56,8 @@ pub mod websocket;
 mod fake_server;
 #[cfg(test)]
 mod group_send_tests;
+#[cfg(test)]
+mod resend_tests;
 #[cfg(test)]
 mod send_tests;
 #[cfg(test)]

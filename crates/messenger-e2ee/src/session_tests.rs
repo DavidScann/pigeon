@@ -443,7 +443,7 @@ fn diagnostics_and_debug_carry_no_secrets() {
 
 // --- receiving ------------------------------------------------------------
 
-mod receiving {
+pub(crate) mod receiving {
     use super::*;
     use crate::{
         diagnostics::ErrorKind,
@@ -697,7 +697,7 @@ mod receiving {
     }
 
     #[test]
-    fn a_replayed_ciphertext_under_a_new_id_is_a_typed_failure_with_a_nack() {
+    fn a_replayed_ciphertext_under_a_new_id_is_a_typed_failure_and_not_asked_for_again() {
         let (mut h, upload) = online();
         let mut bob = contact(CONTACT, 3);
         bob.start_session(&upload, 0);
@@ -707,11 +707,11 @@ mod receiving {
         assert_eq!(messages(&h).len(), 1);
         assert_eq!(failures(&h), [DecryptFailureKind::Duplicate]);
         let server = h.server();
-        let acks = server.received_tagged("ack");
-        assert_eq!(acks.len(), 1);
-        assert_eq!(acks[0].attr_string("class").as_deref(), Some("message"));
-        assert_eq!(acks[0].attr_string("id").as_deref(), Some("M2"));
-        assert_eq!(acks[0].attr_string("error").as_deref(), Some("487"));
+        assert!(server.received_tagged("ack").is_empty());
+        let receipts = server.received_tagged("receipt");
+        assert_eq!(receipts.len(), 2);
+        assert_eq!(receipts[1].attr_string("id").as_deref(), Some("M2"));
+        assert_eq!(receipts[1].attr_string("type").as_deref(), Some("inactive"));
     }
 
     #[test]
@@ -796,7 +796,14 @@ mod receiving {
             ]
         );
         assert_eq!(h.server().received_tagged("ack").len(), 7);
-        assert_eq!(h.server().received_tagged("receipt").len(), 0);
+        // Only what a new copy could repair is asked for: E5, E6 and E7.
+        let field = |node: &Node, key: &str| node.attr_string(key);
+        let retried: Vec<_> = h.server().received_tagged("receipt").iter()
+            .map(|r| (field(r, "id").unwrap(), field(r, "type").unwrap())).collect();
+        assert_eq!(retried, ["E5", "E6", "E7"].map(|id| (id.to_owned(), "retry".to_owned())));
+        let errors: Vec<_> = h.server().received_tagged("ack").iter().map(|a| field(a, "error")).collect();
+        let nack = Some("487".to_owned());
+        assert_eq!(errors, [nack.clone(), None, nack.clone(), nack, None, None, None]);
         assert!(h.client.is_online(), "bad input never closes the connection");
         assert_eq!(h.client.diagnostics().decrypt_failures, 8);
         let last = h.client.diagnostics().last_error.unwrap();

@@ -11,7 +11,7 @@ use messenger_signal::KeyPair;
 /// Upload more prekeys when the server holds fewer than this.
 pub const MIN_SERVER_PREKEYS: u32 = 5;
 /// The Djb key-type byte.
-const KEY_TYPE_DJB: u8 = 0x05;
+pub(crate) const KEY_TYPE_DJB: u8 = 0x05;
 
 pub(crate) fn iq(id: &str, xmlns: &str, kind: &str) -> Node {
     Node::new("iq")
@@ -56,7 +56,7 @@ pub fn iq_outcome(node: &Node) -> Option<IqOutcome> {
 }
 
 /// Prekey ids and the signed-prekey id are three bytes on the wire.
-fn id_bytes(id: u32) -> Vec<u8> {
+pub(crate) fn id_bytes(id: u32) -> Vec<u8> {
     id.to_be_bytes()[1..].to_vec()
 }
 

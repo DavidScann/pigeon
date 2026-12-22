@@ -34,6 +34,7 @@ use crate::{
     prekeys::{self, Activity, IqOutcome, MIN_SERVER_PREKEYS},
     receive,
     outgoing::ReplyWait,
+    resend::Attempts,
     verifier::XeddsaCertVerifier,
     websocket::{E2EE_WEBSOCKET_URL, E2eeWebSocket},
 };
@@ -144,6 +145,11 @@ pub struct Client<T: Transport> {
     pub(crate) otid_counter: u32,
     /// Content-free outline of why the last send stopped at the key fetch; empty otherwise.
     pub(crate) last_send_detail: Vec<String>,
+    /// Unreadable messages we asked for again.
+    asked: Attempts,
+    /// Requests for our own messages we answered.
+    pub(crate) answered: Attempts,
+    pub(crate) resending: bool,
 }
 
 /// A device-removal request in flight.
@@ -272,6 +278,9 @@ impl<T: Transport> Client<T> {
             group_cache: BTreeMap::new(),
             otid_counter: OsRng.next_u32() & 0x3ff,
             last_send_detail: Vec::new(),
+            asked: Attempts::default(),
+            answered: Attempts::default(),
+            resending: false,
         };
         client.settle();
         client
@@ -668,6 +677,12 @@ impl<T: Transport> Client<T> {
                 if node.tag == "notification" {
                     self.forget_recipients(&node);
                 }
+                if node.tag == "receipt"
+                    && node.attr_string("type").as_deref() == Some("retry")
+                    && !self.on_retry_request(&node)
+                {
+                    return;
+                }
                 if let Some(ack) = receive::stanza_ack(&node) {
                     let _ = self.send(&ack);
                 }
@@ -707,7 +722,7 @@ impl<T: Transport> Client<T> {
     fn on_message(&mut self, node: &Node) {
         self.diag.stanzas_received += 1;
         let processed =
-            receive::process_message(&mut self.device, node, self.config.activity, &mut OsRng);
+            receive::process_message(&mut self.device, node, self.config.activity, &mut self.asked, &mut OsRng);
         // Durable before the server is told it was received.
         if processed.dirty && self.persist().is_err() {
             self.storage_failed();
@@ -730,9 +745,12 @@ impl<T: Transport> Client<T> {
         }
         for reply in processed.replies {
             let is_ack = reply.tag == "ack";
+            let is_retry = reply.attr_string("type").as_deref() == Some("retry");
             if self.send(&reply).is_ok() {
                 if is_ack {
                     self.diag.acks_sent += 1;
+                } else if is_retry {
+                    self.diag.retries_asked += 1;
                 } else {
                     self.diag.receipts_sent += 1;
                 }
