@@ -1,6 +1,8 @@
 package org.messengpui.nativeapp;
 
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.drawable.GradientDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -17,6 +19,7 @@ final class LatestButton extends TextView {
     /** The reference app's words. */
     static final String LABEL = "Scroll to latest message";
     static final int SIZE_DP = 48;
+    private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     LatestButton(Context context, Palette palette) {
         super(context);
@@ -28,9 +31,14 @@ final class LatestButton extends TextView {
         setBackground(circle);
         setElevation(3 * density);
         setTextColor(palette.ink);
+        setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        line.setColor(palette.ink);
+        line.setStrokeWidth(2.25f * density);
+        line.setStrokeCap(Paint.Cap.ROUND);
         setGravity(Gravity.CENTER);
         setIncludeFontPadding(false);
-        setSingleLine(true);
+        // Not a single line: that scrolls the text sideways, and the drawn arrow with it.
+        setMaxLines(1);
         setFocusable(true);
         setVisibility(View.GONE);
         count(0);
@@ -38,12 +46,21 @@ final class LatestButton extends TextView {
 
     /** {@code arrived} is 0 when nothing is known to have arrived. */
     void count(int arrived) {
-        String text = arrived <= 0 ? "↓" : "↓ " + (arrived > 99 ? "99+" : String.valueOf(arrived));
-        if (text.contentEquals(getText())) return;
+        // Without a count the arrow is drawn, larger than its character would be.
+        String text = arrived <= 0 ? "" : "↓ " + (arrived > 99 ? "99+" : String.valueOf(arrived));
+        if (getContentDescription() != null && text.contentEquals(getText())) return;
         setText(text);
-        setTextSize(TypedValue.COMPLEX_UNIT_DIP, arrived <= 0 ? 24 : 14);
         setContentDescription(arrived <= 0 ? LABEL
                 : LABEL + ", " + arrived + (arrived == 1 ? " new message" : " new messages"));
+    }
+
+    @Override protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        if (getText().length() != 0) return;
+        float unit = getWidth() / (float) SIZE_DP, x = getWidth() / 2f, y = getHeight() / 2f, tip = y + 7 * unit;
+        canvas.drawLine(x, y - 7 * unit, x, tip, line);
+        canvas.drawLine(x - 6 * unit, y + unit, x, tip, line);
+        canvas.drawLine(x + 6 * unit, y + unit, x, tip, line);
     }
 
     static boolean inCircle(float x, float y, int width, int height) {

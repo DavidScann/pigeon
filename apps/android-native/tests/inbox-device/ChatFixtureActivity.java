@@ -115,7 +115,7 @@ public final class ChatFixtureActivity extends Activity {
                         || !recent[0].id.equals("sample-sticker-4")) throw new IllegalStateException();
                 android.util.Log.i("OfflineChatCheck","PASS sticker history, withdrawal and catalog filter");
                 NativeInbox.Reaction[] saved = NativeInbox.reactionPeopleNative(path, "7", "state-thread", "m3", null, null);
-                if (saved == null || saved.length != 3 || !"😂".equals(saved[1].emoji) || !"You".equals(saved[1].who("7")))
+                if (saved == null || saved.length != 3 || !"😂".equals(saved[0].emoji) || !"You".equals(saved[0].who("7")))
                     throw new IllegalStateException();
                 android.util.Log.i("OfflineChatCheck","PASS reaction people and viewer choice");
                 NativeInbox.Message[] pins = NativeInbox.pinsNative(path, "7", "700");

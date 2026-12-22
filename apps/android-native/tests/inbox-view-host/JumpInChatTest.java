@@ -407,7 +407,7 @@ public final class JumpInChatTest {
         try (Chat chat = new Chat(NativeSendFlow.Kind.PLAIN, page(null, null, run(30, null)))) {
             check(chat.h.down.getVisibility() == View.GONE, "not at the bottom");
             chat.scrollTo("m3");
-            check(chat.h.down.getVisibility() == View.VISIBLE && "↓".contentEquals(chat.h.down.getText())
+            check(chat.h.down.getVisibility() == View.VISIBLE && "".contentEquals(chat.h.down.getText())
                     && "Scroll to latest message".contentEquals(chat.h.down.getContentDescription()),
                     "up in the chat: " + chat.h.down.getContentDescription());
             NativeInbox.Message[] more = new NativeInbox.Message[32];
@@ -428,7 +428,7 @@ public final class JumpInChatTest {
                     && chat.h.down.getVisibility() == View.GONE && chat.h.reads == reads, "to the end, with no read");
         }
         try (Chat chat = window(NativeSendFlow.Kind.PLAIN)) {
-            check("↓".contentEquals(chat.h.down.getText()), "a window knows no count");
+            check("".contentEquals(chat.h.down.getText()), "a window knows no count");
             chat.h.down.performClick();
             chat.settle();
             check(chat.state().selectedMessageId == null && chat.h.worker.isEmpty()
