@@ -598,6 +598,10 @@ fn a_group_message_names_the_members_who_read_it() {
         // Someone who left no longer counts, and a newer or withdrawn message starts over.
         store.apply_participants(ME, &[ParticipantChange::Remove { thread_id: THREAD.into(), contact_id: "a".into() }, join("f")]).unwrap();
         assert_eq!(line(&store, "new").as_deref(), Some("Seen by Bo, Cy, Di and 1 other"));
+        // One named reader and someone without a saved name.
+        let leave = |id: &str| ParticipantChange::Remove { thread_id: THREAD.into(), contact_id: id.into() };
+        store.apply_participants(ME, &[leave("c"), leave("d")]).unwrap();
+        assert_eq!(line(&store, "new").as_deref(), Some("Seen by Bo, 1 more"));
         store.apply_unsend(ME, "new", ME).unwrap();
         assert_eq!(line(&store, "new"), None);
         assert!(store.note_group_reads("wrong", &[read("b", 9000)]).is_err());

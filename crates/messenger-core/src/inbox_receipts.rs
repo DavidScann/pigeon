@@ -317,6 +317,7 @@ fn readers_line(names: &[String], readers: usize, others: usize) -> String {
     match rest {
         0 => {}
         1 if names.is_empty() => parts.push("1 person".into()),
+        n if names.len() == 1 => return format!("Seen by {}, {n} more", names[0]),
         1 => parts.push("1 other".into()),
         n if names.is_empty() => parts.push(format!("{n} people")),
         n => parts.push(format!("{n} others")),
