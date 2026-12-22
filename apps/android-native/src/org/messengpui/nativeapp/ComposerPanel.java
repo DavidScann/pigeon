@@ -310,8 +310,8 @@ final class ComposerPanel extends LinearLayout {
             TextView tab = (TextView) categories.getChildAt(i);
             tab.setBackgroundColor(Integer.valueOf(category).equals(tab.getTag()) ? palette.surface : 0);
         }
-        ((BaseAdapter) grid.getAdapter()).notifyDataSetChanged();
-        grid.setSelection(0);
+        // Back to the top. After a touch, a changed adapter keeps the old place whatever selection is asked for.
+        grid.setAdapter(grid.getAdapter());
     }
 
     private void mark(TextView tab, boolean selected) {

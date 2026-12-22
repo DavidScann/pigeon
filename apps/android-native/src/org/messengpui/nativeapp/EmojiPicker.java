@@ -208,8 +208,8 @@ final class EmojiPicker {
         shown = values;
         empty.setVisibility(values.length==0 ? View.VISIBLE : View.GONE);
         empty.setText(values.length==0 ? message : "");
-        ((BaseAdapter) grid.getAdapter()).notifyDataSetChanged();
-        grid.setSelection(0);
+        // Back to the top. After a touch, a changed adapter keeps the old place whatever selection is asked for.
+        grid.setAdapter(grid.getAdapter());
         for (int i=0; i<tabs.getChildCount(); ++i) {
             View tab = tabs.getChildAt(i);
             boolean open = category && (Integer)tab.getTag() == selected;
