@@ -32,9 +32,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     ])?;
     store.apply_edit(ACCOUNT, "m1", "8", "synthetic oranges", 6000)?;
     store.apply_unsend(ACCOUNT, "m2", "9")?;
-    for (who, emoji, at) in [("9", "❤️", 7000), ("10", "❤️", 7001), ("11", "😂", 7002)] {
+    for (who, emoji, at) in [("9", "❤️", 7000), ("10", "❤️", 7001), (ACCOUNT, "😂", 7002)] {
         store.apply_reaction(ACCOUNT, "m3", who, emoji, at)?;
     }
+    store.upsert_contacts(ACCOUNT, &[
+        ContactName { contact_id: "9".into(), name: Some("Morgan".into()) },
+        ContactName { contact_id: "10".into(), name: Some("Sam".into()) },
+    ])?;
     // Hidden with the message it belongs to.
     store.apply_reaction(ACCOUNT, "m2", "8", "👍", 7003)?;
     store.upsert_contacts(ACCOUNT, &[ContactName { contact_id: "8".into(), name: Some("Ada".into()) }])?;

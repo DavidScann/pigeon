@@ -32,12 +32,31 @@ public final class ChatFixtureActivity extends Activity {
         return db;
     }
 
+    /** Upgrade the bundled sample once. Keep the old read-only seed, drafts
+     * and Keystore files. Later launches reuse exactly the same database. */
+    private Path interactiveSeed() throws Exception {
+        Path directory = getNoBackupFilesDir().toPath();
+        synchronized (SEED) {
+            Path old = directory.resolve("web-inbox-7.sqlite");
+            Path original = directory.resolve("inbox-before-reaction-people.sqlite");
+            if (Files.notExists(original)) {
+                if (Files.exists(old)) Files.move(old, original);
+                else Files.createFile(original);
+            }
+            return seed(directory);
+        }
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         new Thread(() -> {
             String stage = "fixture";
             try {
-                String path = seed(getNoBackupFilesDir().toPath()).toString();
+                String path = interactiveSeed().toString();
+                NativeInbox.Reaction[] saved = NativeInbox.reactionPeopleNative(path, "7", "state-thread", "m3", null);
+                if (saved == null || saved.length != 3 || !"😂  You".equals(saved[1].label("7")))
+                    throw new IllegalStateException();
+                android.util.Log.i("OfflineChatCheck","PASS reaction people and viewer choice");
                 // Only the synthetic package's own no-backup directory and Keystore.
                 java.util.Arrays.fill(NativeE2eeKey.loadOrCreate(
                         NativeSessionStore.forE2eeDeviceKey(getApplicationContext()), "7"), (byte)0);
@@ -84,6 +103,9 @@ public final class ChatFixtureActivity extends Activity {
                     || !"synthetic oranges".equals(saved[2])) throw new IllegalStateException();
             if (!"fixture".equals(NativeWebSession.draftPreviewNative(dir,"7",key,route,"state-thread"))
                     || NativeWebSession.draftPreviewNative(dir,"7",key,NativeWebSession.SEND_PLAIN,"state-thread") != null)
+                throw new IllegalStateException();
+            if (NativeWebSession.draftNative(dir,"7",key,route,"state-thread","","m4")==null
+                    || !"🎤 Voice message".equals(NativeWebSession.draftNative(dir,"7",key,route,"state-thread",null,null)[2]))
                 throw new IllegalStateException();
             if (NativeWebSession.draftNative(dir,"7",key,route,"state-thread","",null) == null
                     || NativeWebSession.draftPreviewNative(dir,"7",key,route,"state-thread") != null)

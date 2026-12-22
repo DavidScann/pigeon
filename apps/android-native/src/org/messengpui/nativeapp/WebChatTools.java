@@ -21,6 +21,7 @@ import android.widget.*;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.concurrent.*;
 
 /** Account-scoped UI for one inbox. No storage permission or persistent plaintext media cache. */
@@ -218,6 +219,27 @@ final class WebChatTools implements NativeInboxView.Features {
                 .setNegativeButton("Cancel", null).create());
     }
 
+    @Override public void styleComposer(TextView attach, TextView emojis, TextView mic, TextView send,
+            boolean recording, boolean sendingText, boolean editing) {
+        int size = dp(48);
+        ChatHeaderIcon.apply(attach, ChatHeaderIcon.Icon.ATTACH, size);
+        ChatHeaderIcon.apply(emojis, ChatHeaderIcon.Icon.FACE, size);
+        if (recording) ChatHeaderIcon.clear(mic);
+        else ChatHeaderIcon.apply(mic, ChatHeaderIcon.Icon.MIC, size);
+        if (sendingText && !editing) ChatHeaderIcon.apply(send, ChatHeaderIcon.Icon.SEND, size);
+        else {
+            ChatHeaderIcon.clear(send);
+            android.view.ViewGroup.LayoutParams params = send.getLayoutParams();
+            int width = editing ? -2 : size;
+            if (params.width != width || params.height != size) {
+                params.width = width;
+                params.height = size;
+                send.setLayoutParams(params);
+            }
+            send.setPadding(editing ? dp(10) : 0,0,editing ? dp(10) : 0,0);
+        }
+    }
+
     @Override public void styleHeader(TextView back, TextView find, TextView call, TextView video, TextView menu) {
         int size = dp(48);
         ChatHeaderIcon.apply(back, ChatHeaderIcon.Icon.BACK, size);
@@ -230,6 +252,70 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void pickEmoji(java.util.function.Consumer<String> done) {
         show(EmojiPicker.build(activity, activity.getSharedPreferences(EmojiPicker.storeName(account), Context.MODE_PRIVATE),
                 emoji -> { if (!disposed) done.accept(emoji); }));
+    }
+
+    @Override public void showReactions(NativeInbox.Message row) {
+        if (row.unsent || row.reactions == null || disposed || MessengerSyncState.signingOut) return;
+        new ReactionList(row).open(null, 0);
+    }
+
+    /** Keep only the current page and the sender boundaries needed for Back.
+     * This uses the local reader and works with sending disabled or offline. */
+    private final class ReactionList {
+        private final NativeInbox.Message row;
+        private final ArrayList<String> starts = new ArrayList<>();
+        private final String path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
+
+        ReactionList(NativeInbox.Message row) { this.row = row; }
+
+        void open(String after, int page) {
+            if (disposed || MessengerSyncState.signingOut) return;
+            AlertDialog waiting = new AlertDialog.Builder(activity).setMessage("Loading reactions…")
+                    .setNegativeButton("Cancel", null).create();
+            playback = waiting;
+            show(waiting);
+            try {
+                NativeInbox.execute(() -> {
+                    NativeInbox.Reaction[] people = NativeInbox.locked(
+                            () -> NativeInbox.reactionPeopleNative(path,account,row.threadId,row.id,after), null, null);
+                    activity.runOnUiThread(() -> {
+                        if (disposed || MessengerSyncState.signingOut || playback != waiting
+                                || dialog != waiting || !waiting.isShowing()) return;
+                        waiting.dismiss();
+                        if (people == null) { note("Couldn’t load reactions"); return; }
+                        while (starts.size() > page) starts.remove(starts.size()-1);
+                        starts.add(after);
+                        showPage(people, page);
+                    });
+                });
+            } catch (RejectedExecutionException busy) {
+                waiting.dismiss();
+                note("Couldn’t load reactions");
+            }
+        }
+
+        void showPage(NativeInbox.Reaction[] people, int page) {
+            int count = Math.min(people.length, NativeInbox.REACTION_PAGE);
+            AlertDialog.Builder list = new AlertDialog.Builder(activity).setTitle("Reactions")
+                    .setNegativeButton("Close",null);
+            if (count == 0) list.setMessage("No reactions to show");
+            else {
+                String[] names = new String[count];
+                for (int i=0; i<count; ++i) names[i] = people[i].label(account);
+                list.setItems(names, null);
+            }
+            if (people.length > count)
+                list.setPositiveButton("Next", (d,w) -> open(people[count-1].sender, page+1));
+            if (page > 0)
+                list.setNeutralButton("Previous", (d,w) -> open(starts.get(page-1), page-1));
+            AlertDialog visible = list.create();
+            playback = visible;
+            visible.setOnDismissListener(d -> {
+                if (playback == visible) playback = null;
+                if (dialog == visible) dialog = null;
+            });
+            show(visible);
+        }
     }
 
     @Override public void avatar(TextView view, String thread) { media.avatar(view, thread); }

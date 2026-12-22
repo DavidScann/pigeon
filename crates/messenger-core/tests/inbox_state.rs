@@ -255,6 +255,7 @@ fn changes_apply_in_order_in_one_transaction_and_bad_input_rejects_all() {
         edited: true,
         unsent: false,
         reactions: vec![ReactionCount { emoji: "🔥".into(), count: 1 }],
+        my_reaction: None,
         reply: None,
         seen: false,
     });
@@ -447,4 +448,65 @@ fn plain_edits_use_server_counts_and_reject_wrong_author_thread_and_encryption()
     store.upsert_threads(ME,&[thread(true)]).unwrap();
     assert_eq!(apply(&mut store,4,"ignored",None),0);
     assert_eq!(store.message("a").unwrap().unwrap().body,"last");
+}
+
+#[test]
+fn reaction_people_page_by_sender_and_keep_the_viewers_less_common_choice() {
+    use messenger_core::sqlite::inbox::REACTION_PAGE;
+    let db = Database::new();
+    let mut store = db.open();
+    add(&mut store, &[message("a", "alice", "fixture", 1)]);
+    let choices = ["🐤", "🐦", "🦋", "🐌", "🐰", "🦑", "🐕", "🐈", "🐠"];
+    let changes: Vec<_> = (0..105).map(|i|InboxChange::Reaction {
+        message_id:"a".into(),sender_id: format!("r{i:03}"),emoji: choices[i%choices.len()].into(),
+        timestamp_ms: i as u64,
+    }).collect();
+    store.apply_changes(ME,&changes).unwrap();
+    react(&mut store,"a",ME,"🍊",120);
+    let detail = store.message_detail("a").unwrap();
+    assert_eq!(detail.my_reaction.as_deref(),Some("🍊"));
+    assert_eq!(detail.reactions.len(),8);
+    assert!(!detail.reaction_summary().contains("🍊"));
+    let mut reader=InboxReader::default();
+    let first = reader.reaction_people(&db.path(),ME,THREAD,"a",None).unwrap();
+    assert_eq!(first.len(),REACTION_PAGE+1);
+    let boundary=&first[REACTION_PAGE-1].id;
+    react(&mut store,"a",boundary,"",130);
+    let next=reader.reaction_people(&db.path(),ME,THREAD,"a",Some(boundary)).unwrap();
+    assert_eq!(next[0].id,first[REACTION_PAGE].id);
+    let last=reader.reaction_people(&db.path(),ME,THREAD,"a",Some(&next[REACTION_PAGE-1].id)).unwrap();
+    assert_eq!(last.len(),6);
+    assert!(reader.reaction_people(&db.path(),ME,"wrong","a",None).unwrap().is_empty());
+    assert!(reader.reaction_people(&db.path(),"wrong",THREAD,"a",None).is_err());
+    react(&mut store,"a",ME,"",140);
+    assert!(store.message_detail("a").unwrap().my_reaction.is_none());
+    store.apply_unsend(ME,"a","alice").unwrap();
+    assert!(reader.reaction_people(&db.path(),ME,THREAD,"a",None).unwrap().is_empty());
+}
+
+#[test]
+fn quoted_media_uses_the_same_current_label_in_history_and_drafts() {
+    use messenger_core::sqlite::inbox::ReplyLink;
+    let db=Database::new();
+    let mut store=db.open();
+    let mut reader=InboxReader::default();
+    for (n, (kind, label)) in [
+        (MessageKind::Image,"📷 Photo"),(MessageKind::Video,"🎥 Video"),
+        (MessageKind::Voice,"🎤 Voice message"),(MessageKind::Audio,"🎵 Audio"),
+        (MessageKind::Document,"📄 File"),(MessageKind::Sticker,"Sticker"),
+        (MessageKind::Other,"📎 Attachment"),
+    ].into_iter().enumerate() {
+        let id=format!("item-{n}");
+        let reply=format!("reply-{n}");
+        let caption=if n%2==0 {"caption"} else {""};
+        let expected=if caption.is_empty(){label.to_owned()}else{format!("{label}\n{caption}")};
+        store.insert_attachment(ME,&message(&id,"sender",caption,1),kind).unwrap();
+        store.insert_attachment(ME,&message(&reply,"writer","",2),MessageKind::Voice).unwrap();
+        store.link_replies(ME,&[ReplyLink{thread_id:THREAD.into(),message_id:reply.clone(),target_id:id.clone()}]).unwrap();
+        assert_eq!(store.message_detail(&reply).unwrap().reply.unwrap().excerpt,expected);
+        assert_eq!(reader.reply_excerpt(&db.path(),ME,THREAD,&id).unwrap().unwrap(),expected);
+        store.apply_unsend(ME,&id,"sender").unwrap();
+        assert!(reader.reply_excerpt(&db.path(),ME,THREAD,&id).unwrap().is_none());
+        assert!(store.message_detail(&reply).unwrap().reply.is_none());
+    }
 }

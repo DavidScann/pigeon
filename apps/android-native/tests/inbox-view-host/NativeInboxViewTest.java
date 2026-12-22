@@ -2025,11 +2025,18 @@ public final class NativeInboxViewTest {
             body.performClick();
             check(options.getVisibility() == View.VISIBLE, "options shown");
             check(options.getChildCount() == 3, "target line, reaction header and one row of reactions, got " + options.getChildCount());
+            LinearLayout hiddenBar = (LinearLayout)h.rootView.getChildAt(8);
+            check(hiddenBar.getVisibility()==View.GONE, "a reaction panel replaces the active composer");
+            ((LinearLayout)hiddenBar.getChildAt(1)).getChildAt(1).performClick();
+            h.view.refreshSend();
+            check(reacting.sent.isEmpty() && hiddenBar.getVisibility()==View.GONE,
+                    "a stale composer press cannot send under an action panel");
             LinearLayout header = (LinearLayout) options.getChildAt(1);
             check("Send a reaction".contentEquals(((TextView) header.getChildAt(0)).getText()), "labelled as a reaction sent to the other person");
             LinearLayout row = (LinearLayout) options.getChildAt(2);
             check(row.getChildCount() == 7 && "+".contentEquals(((TextView) row.getChildAt(6)).getText()), "six defaults and a plus");
             ((TextView) row.getChildAt(0)).performClick();
+            check(hiddenBar.getVisibility() == View.VISIBLE, "dismissing the panel restores the editor");
             check(reacting.sent.size() == 1 && reacting.sent.get(0).startsWith(SECOND.threadId + "|react|")
                     && reacting.sent.get(0).endsWith("|\uD83D\uDC4D") && options.getVisibility() == View.GONE, "one reaction request, panel closed");
             body.performClick();
@@ -2057,6 +2064,27 @@ public final class NativeInboxViewTest {
             check(options.getVisibility() == View.VISIBLE && plainChat.sent.isEmpty(), "plain reaction row needs a deliberate press");
             ((LinearLayout) options.getChildAt(2)).getChildAt(0).performClick();
             check(plainChat.sent.size()==1 && options.getVisibility()==View.GONE, "plain reaction queued once");
+        }
+        ScriptedSender removeMine = new ScriptedSender();
+        senderForNext = removeMine;
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            NativeInbox.Message selected = new NativeInbox.Message("target", SECOND.threadId, "sender", "Test", 1L,
+                    null, null, null, false, -1, null, false, NativeInbox.KIND_TEXT, false, false, "😂 1", null, false, "😂");
+            h.complete(SECOND.threadId, null, page(null,selected));
+            removeMine.checks.remove(0).accept(Kind.PLAIN);
+            ((TextView)h.row(0,null).getChildAt(3)).performClick();
+            LinearLayout options = (LinearLayout)h.rootView.getChildAt(9);
+            TextView chosen = (TextView)((LinearLayout)options.getChildAt(2)).getChildAt(2);
+            check(chosen.getContentDescription().toString().equals("Remove your reaction 😂")
+                    && chosen.getBackground()!=null, "my saved reaction is marked");
+            chosen.performClick();
+            chosen.performClick();
+            check(removeMine.sent.size()==1 && removeMine.sent.get(0).endsWith("|target|"),
+                    "tap my reaction to remove it once");
         }
         // Encrypted groups are still read-only.
         ScriptedSender group = new ScriptedSender();
@@ -2902,6 +2930,7 @@ public final class NativeInboxViewTest {
             @Override public int accent(String thread) { return 0; }
             @Override public void options(String thread, Runnable refresh) { }
             @Override public void dispose() { }
+            @Override public void showReactions(NativeInbox.Message row) { opened.add("reactions-" + row.id); }
             @Override public long mediaStamp(NativeInbox.Message row) {
                 return "album".equals(row.id) ? (123L << 6) | 3 : 0;
             }
@@ -2930,6 +2959,9 @@ public final class NativeInboxViewTest {
                 && picture.getContentDescription().toString().contains("Tap to open"), "picture is labelled");
         picture.performClick();
         check(opened.equals(java.util.Collections.singletonList("m0")), "tapping the picture opens that attachment");
+        ((NativeInboxAdapter.PreviewImage)picture).unavailable();
+        check(picture.getVisibility()==View.GONE && bubble.getVisibility()==View.VISIBLE
+                && bubble.getText().toString().contains("Photo\nTap to open"),"a failed picture becomes a compact text action");
         LinearLayout captioned = (LinearLayout) adapter.getView(3, bare, null);
         check(captioned == bare && "m1".equals(picture.getTag()) && bubble.getVisibility() == View.VISIBLE
                 && "a caption".contentEquals(bubble.getText()), "a caption stays in the bubble beside the picture");
@@ -2960,6 +2992,17 @@ public final class NativeInboxViewTest {
                 && picture.getVisibility() == View.GONE, "unavailable placeholder clears the previous album");
         bubble.performClick();
         check(opened.size() == 3, "unavailable attachment never tries to load");
+        NativeInbox.Message reacted = new NativeInbox.Message("reacted", "t", "s", "Test", 100L,
+                null, null, null, false, -1, null, false, NativeInbox.KIND_TEXT, false, false, "😂 3", null, false, "😂");
+        adapter.submit(NativeInboxController.Screen.HISTORY, Arrays.asList(reacted, placeholder), null,
+                java.util.Collections.<NativeInboxCompose.Pending>emptyList());
+        adapter.getView(1, bare, null);
+        TextView summary = (TextView)bare.getChildAt(6);
+        check(summary.getContentDescription().toString().contains("You reacted 😂") && summary.performClick()
+                && opened.get(3).equals("reactions-reacted"), "inspect received reactions independently of sending");
+        adapter.getView(0, bare, null);
+        summary.performClick();
+        check(opened.size() == 4 && summary.getContentDescription() == null, "recycled summary drops its old action");
         // Without the hook (no features) attachments keep the text row.
         NativeInboxAdapter plain = new NativeInboxAdapter(new Context(), 1f, m -> { }, p -> { }, m -> { }, r -> { });
         plain.submit(NativeInboxController.Screen.HISTORY, rows, null, java.util.Collections.<NativeInboxCompose.Pending>emptyList());

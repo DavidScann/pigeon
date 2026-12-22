@@ -68,6 +68,17 @@ public final class NativeInboxStateTest {
         check(photo.kind == NativeInbox.KIND_IMAGE && photo.display().equals("📷 Photo\nsynthetic caption"),
                 "a photo shows its caption under the placeholder");
         check("❤️ 2  😂 1".equals(photo.reactions), "reactions are counted and compact");
+        check("😂".equals(photo.myReaction) && "😂".equals(photo.with(null,null).myReaction)
+                && unsent.myReaction==null && plain.myReaction==null, "viewer reaction survives local projections");
+        NativeInbox.Reaction[] people = NativeInbox.reactionPeopleNative(database, account, thread, photo.id, null);
+        check(people.length==3 && people[0].label(account).equals("❤️  Sam")
+                && people[1].label(account).equals("😂  You") && people[2].label(account).equals("❤️  Morgan"),
+                "saved people with display names and viewer identity");
+        check(NativeInbox.reactionPeopleNative(database,account,thread,photo.id,"7").length==1,"exclusive reaction boundary");
+        check(NativeInbox.reactionPeopleNative(database,account,"other",photo.id,null).length==0,"no cross-thread reaction list");
+        check(NativeInbox.reactionPeopleNative(database,account,thread,unsent.id,null).length==0,"unsent reactions stay hidden");
+        check(NativeInbox.reactionPeopleNative(database,"99",thread,photo.id,null)==null,"wrong reaction owner refused");
+        check(NativeInbox.reactionPeopleNative(database,account,thread,photo.id,"") == null,"empty reaction cursor refused");
         check(unsent.unsent && unsent.display().equals("Message unsent") && unsent.body.isEmpty() && unsent.reactions == null,
                 "an unsent message keeps its place, loses its text and shows no reactions");
         check(edited.edited && !edited.unsent && edited.display().equals("synthetic oranges")
@@ -173,6 +184,11 @@ public final class NativeInboxStateTest {
         check(NativeWebSession.draftNative(root, account, key, route, thread, null, null)[0].equals(body), "failed save preserved draft");
         check(NativeWebSession.draftNative(root, account, key, 1, thread, null, null)[0].isEmpty(), "route isolation");
         check(NativeWebSession.draftNative(root, "70", key, route, thread, null, null)[0].isEmpty(), "account isolation");
+        for (NativeInbox.Message media : new NativeInbox.Message[]{photo,voice}) {
+            check(NativeWebSession.draftNative(root,account,key,route,thread,"",media.id)!=null, "quote media");
+            saved = NativeWebSession.draftNative(root,account,key,route,thread,null,null);
+            check(NativeInboxCompose.Reply.from(media).excerpt.equals(saved[2]),"restored attachment quote matches new quote");
+        }
         for (String id : new String[]{"m2", "p1", "missing"}) {
             check(NativeWebSession.draftNative(root, account, key, route, thread, "", id) != null, "quote-only save");
             saved = NativeWebSession.draftNative(root, account, key, route, thread, null, null);

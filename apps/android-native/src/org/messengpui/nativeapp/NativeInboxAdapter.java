@@ -224,6 +224,18 @@ final class NativeInboxAdapter extends BaseAdapter {
         return NativeInboxController.hasQueryText(local.excerpt) ? label + " · " + local.excerpt : label;
     }
 
+    /** The callback belongs to the current binding only. A failed worker
+     * must check the view tag before invoking it. */
+    static final class PreviewImage extends ImageView {
+        private Runnable fallback;
+        PreviewImage(Context context) { super(context); }
+        void unavailable() {
+            Runnable show = fallback;
+            fallback = null;
+            if (show != null) show.run();
+        }
+    }
+
     private final class HistoryRow {
         final ReplyRow container = new ReplyRow();
         /** Let Android handle vertical scrolling, click, text selection and long
@@ -321,7 +333,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         };
         final GradientDrawable bubble = new GradientDrawable();
         /** Inline picture of an attachment. Hidden for text and for kinds without a preview. */
-        final ImageView preview = new ImageView(context);
+        final PreviewImage preview = new PreviewImage(context);
         final TextView edited = new TextView(context);
         final TextView reactions = new TextView(context);
         final TextView seen = new TextView(context);
@@ -413,6 +425,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             int count = (int)(mediaStamp & 63);
             if (attachment && message.kind == NativeInbox.KIND_STICKER) features.seen(message);
             // A non-media rebind must also unregister the old media key.
+            preview.fallback = null;
             boolean previewed = features != null && features.preview(preview, message, dp(260), mediaStamp) && attachment;
             if (!previewed) { preview.setTag(null); preview.setVisibility(View.GONE); }
             String caption = message.body == null ? "" : message.body;
@@ -433,13 +446,38 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setContentDescription(showName ? null : author + ". " + shown);
             preview.setContentDescription(previewed ? (showName ? "" : author + ". ") + kindLabel(message.kind)
                     + (caption.isEmpty() ? "" : ". " + caption) + ". " + action : null);
+            if (previewed) {
+                long binding = generation;
+                preview.fallback = () -> {
+                    if (binding != generation) return;
+                    preview.setVisibility(View.GONE);
+                    preview.setContentDescription(null);
+                    preview.setOnClickListener(null);
+                    preview.setOnLongClickListener(null);
+                    String fallback = message.display() + "\n" + action;
+                    body.setVisibility(View.VISIBLE);
+                    body.setText(fallback);
+                    body.setContentDescription(showName ? null : author + ". " + fallback);
+                };
+            }
             boolean wasEdited = message.edited && !message.unsent;
             edited.setVisibility(wasEdited ? View.VISIBLE : View.GONE);
             // The store already omits them for an unsent message; do not rely on it here.
             String counts = message.unsent ? null : message.reactions;
             reactions.setVisibility(counts == null ? View.GONE : View.VISIBLE);
             reactions.setText(counts == null ? "" : counts);
-            reactions.setContentDescription(counts == null ? null : "Reactions: " + counts);
+            boolean inspect = counts != null && features != null;
+            String viewer = message.myReaction == null ? "" : ". You reacted " + message.myReaction;
+            reactions.setContentDescription(counts == null ? null : "Reactions: " + counts + viewer
+                    + (inspect ? ". Show who reacted" : ""));
+            reactions.setTextColor(inspect && message.myReaction != null ? palette.linkStrong : palette.secondary);
+            reactions.setPadding(dp(14), dp(inspect ? 8 : 2), dp(14), dp(inspect ? 8 : 0));
+            long reactionBinding = generation;
+            reactions.setOnClickListener(!inspect ? null : v -> {
+                if (reactionBinding == generation && features != null) features.showReactions(message);
+            });
+            reactions.setClickable(inspect);
+            reactions.setFocusable(inspect);
             boolean showSeen = own && message.seen && !message.unsent;
             seen.setVisibility(showSeen ? View.VISIBLE : View.GONE);
             seen.setText(showSeen ? "Seen" : "");

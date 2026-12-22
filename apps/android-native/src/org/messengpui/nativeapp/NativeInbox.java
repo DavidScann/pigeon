@@ -194,8 +194,8 @@ final class NativeInbox {
         final boolean edited;
         /** True when the sender unsent the message: the row stays, its text is gone. */
         final boolean unsent;
-        /** Other people's reactions as a compact summary such as "❤️ 2  😂 1", or null for none. */
-        final String reactions;
+        /** Saved reactions as a compact summary such as "❤️ 2  😂 1", or null for none. */
+        final String reactions, myReaction;
         final NativeInboxCompose.Reply reply;
         final boolean seen;
 
@@ -246,6 +246,15 @@ final class NativeInbox {
         Message(String id, String threadId, String senderId, String body, long timestampMs, Preview preview,
                 Activity activity, String title, boolean encrypted, int unread, String senderName, boolean hasMessages,
                 int kind, boolean edited, boolean unsent, String reactions, NativeInboxCompose.Reply reply, boolean seen) {
+            this(id, threadId, senderId, body, timestampMs, preview, activity, title, encrypted, unread, senderName,
+                    hasMessages, kind, edited, unsent, reactions, reply, seen, null);
+        }
+
+        Message(String id, String threadId, String senderId, String body, long timestampMs, Preview preview,
+                Activity activity, String title, boolean encrypted, int unread, String senderName, boolean hasMessages,
+                int kind, boolean edited, boolean unsent, String reactions, NativeInboxCompose.Reply reply, boolean seen,
+                String myReaction) {
+            this.myReaction = unsent || myReaction == null || myReaction.isEmpty() ? null : myReaction;
             this.reply = unsent ? null : reply;
             this.seen = seen && !unsent;
             this.hasMessages = hasMessages;
@@ -303,7 +312,7 @@ final class NativeInbox {
         /** Same row with different local state; thread metadata and the sender name are kept. */
         Message with(Preview newPreview, Activity newActivity) {
             return new Message(id, threadId, senderId, body, timestampMs, newPreview, newActivity,
-                    title, encrypted, unread, senderName, hasMessages, kind, edited, unsent, reactions, reply, seen);
+                    title, encrypted, unread, senderName, hasMessages, kind, edited, unsent, reactions, reply, seen, myReaction);
         }
     }
 
@@ -478,6 +487,23 @@ final class NativeInbox {
         task.run();
         return task;
     }
+
+    static final class Reaction {
+        final String sender, name, emoji;
+        Reaction(String sender, String name, String emoji) {
+            this.sender = sender;
+            this.name = name;
+            this.emoji = emoji;
+        }
+        String label(String owner) {
+            String who = sender.equals(owner) ? "You" : name == null || name.trim().isEmpty() ? sender : name.trim();
+            return emoji + "  " + who;
+        }
+    }
+
+    /** Return 50 people plus one lookahead. The previous page's last sender is the next boundary. */
+    static final int REACTION_PAGE = 50;
+    static native Reaction[] reactionPeopleNative(String path, String account, String thread, String id, String after);
 
     private static native Page readThreadsNative(String path, String account, String cursor, int limit);
 

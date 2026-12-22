@@ -13,7 +13,7 @@ import android.widget.TextView;
 /** Small vector actions keep space for names and photos at narrow widths.
  * The accessible button label and click handling belong to the TextView. */
 final class ChatHeaderIcon extends Drawable {
-    enum Icon { BACK, FIND, PHONE, VIDEO, MORE }
+    enum Icon { BACK, FIND, PHONE, VIDEO, MORE, ATTACH, FACE, MIC, SEND }
     private final Icon icon;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -22,7 +22,7 @@ final class ChatHeaderIcon extends Drawable {
 
     static void apply(TextView button, Icon icon, int size) {
         button.setTooltipText(button.getContentDescription());
-        button.setText("");
+        if (button.getText().length()!=0) button.setText("");
         button.setPadding(0,0,0,0);
         android.view.ViewGroup.LayoutParams params = button.getLayoutParams();
         if (params.width != size || params.height != size) {
@@ -30,8 +30,14 @@ final class ChatHeaderIcon extends Drawable {
             button.setLayoutParams(params);
         }
         Drawable previous = button.getBackground();
-        if (previous instanceof ChatHeaderIcon && ((ChatHeaderIcon)previous).color == button.getCurrentTextColor()) return;
+        if (previous instanceof ChatHeaderIcon && ((ChatHeaderIcon)previous).icon == icon
+                && ((ChatHeaderIcon)previous).color == button.getCurrentTextColor()) return;
         button.setBackground(new ChatHeaderIcon(icon,button.getCurrentTextColor()));
+    }
+
+    static void clear(TextView button) {
+        if (button.getBackground() instanceof ChatHeaderIcon) button.setBackground(null);
+        button.setTooltipText(button.getContentDescription());
     }
 
     private ChatHeaderIcon(Icon icon, int color) {
@@ -44,6 +50,18 @@ final class ChatHeaderIcon extends Drawable {
         if (icon == Icon.BACK) {
             path.moveTo(20,12); path.lineTo(4,12);
             path.moveTo(11,5); path.lineTo(4,12); path.lineTo(11,19);
+            setAutoMirrored(true);
+        } else if (icon == Icon.MIC) {
+            path.addRoundRect(8,1,16,15,4,4, Path.Direction.CW);
+        } else if (icon == Icon.SEND) {
+            path.moveTo(2,3);
+            path.quadTo(1.4f,1.5f,3.2f,2.2f);
+            path.lineTo(22,11);
+            path.quadTo(24,12,22,13);
+            path.lineTo(3.2f,21.8f);
+            path.quadTo(1.4f,22.5f,2,21);
+            path.lineTo(4,13.2f); path.lineTo(15.8f,12); path.lineTo(4,10.8f);
+            path.close();
             setAutoMirrored(true);
         } else if (icon == Icon.PHONE) {
             path.moveTo(7.1f,2.7f);
@@ -87,12 +105,31 @@ final class ChatHeaderIcon extends Drawable {
             canvas.drawCircle(0,0,20,paint);
             paint.setAlpha(alpha);
         }
-        if (icon == Icon.BACK && getLayoutDirection()==View.LAYOUT_DIRECTION_RTL) canvas.scale(-1,1);
+        if ((icon == Icon.BACK || icon == Icon.SEND) && getLayoutDirection()==View.LAYOUT_DIRECTION_RTL) canvas.scale(-1,1);
         canvas.translate(-12,-12);
         if (icon == Icon.FIND) {
             paint.setStyle(Paint.Style.STROKE);
             canvas.drawCircle(10.3f,10.3f,6.9f,paint);
             canvas.drawLine(15.5f,15.5f,21,21,paint);
+        } else if (icon == Icon.MIC) {
+            canvas.drawPath(path,paint);
+            paint.setStyle(Paint.Style.STROKE);
+            canvas.drawArc(4,4,20,19,0,180,false,paint);
+            canvas.drawLine(12,19,12,22,paint);
+        } else if (icon == Icon.ATTACH) {
+            canvas.drawCircle(12,12,10.4f,paint);
+            paint.setColor(Palette.LIGHT.inkOn(color));
+            paint.setStyle(Paint.Style.STROKE);
+            canvas.drawLine(7,12,17,12,paint);
+            canvas.drawLine(12,7,12,17,paint);
+            paint.setColor(color);
+        } else if (icon == Icon.FACE) {
+            paint.setStyle(Paint.Style.STROKE);
+            canvas.drawCircle(12,12,9.4f,paint);
+            canvas.drawArc(7.5f,7.8f,16.5f,16.8f,28,124,false,paint);
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(8.6f,9.5f,1.3f,paint);
+            canvas.drawCircle(15.4f,9.5f,1.3f,paint);
         } else if (icon == Icon.MORE) {
             for (int x=5; x<=19; x+=7) canvas.drawCircle(x,12,2.2f,paint);
         } else {

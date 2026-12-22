@@ -95,6 +95,11 @@ mod android {
                 Some(summary) if !summary.is_empty() => env.new_string(summary)?.into(),
                 _ => JObject::null(),
             };
+            let mine: JObject = match detail.and_then(|d|d.my_reaction.as_ref()) {
+                Some(emoji) => env.new_string(emoji)?.into(),
+                None => JObject::null(),
+            };
+            let mine = env.auto_local(mine);
             let preview = match previews.and_then(|all| all.get(index)) {
                 Some(local) if local.revision > 0 => {
                     let excerpt = env.auto_local(env.new_string(&local.excerpt)?);
@@ -125,7 +130,7 @@ mod android {
             let quote = env.auto_local(quote);
             let item = env.new_object(
                 &message_class,
-                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;Ljava/lang/String;ZILjava/lang/String;ZIZZLjava/lang/String;Lorg/messengpui/nativeapp/NativeInboxCompose$Reply;Z)V",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;Ljava/lang/String;ZILjava/lang/String;ZIZZLjava/lang/String;Lorg/messengpui/nativeapp/NativeInboxCompose$Reply;ZLjava/lang/String;)V",
                 &[
                     JValue::Object(&id),
                     JValue::Object(&thread_id),
@@ -145,6 +150,7 @@ mod android {
                     JValue::Object(&reactions),
                     JValue::Object(&quote),
                     JValue::Bool(detail.is_some_and(|d| d.seen).into()),
+                    JValue::Object(&mine),
                 ],
             )?;
             env.set_object_array_element(&message_array, index as i32, &item)?;
@@ -397,6 +403,39 @@ mod android {
             Ok(Err(error)) => error_page(&mut env, error),
             Err(_) => error_page(&mut env, READ_FAILED),
         }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_reactionPeopleNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>,
+        thread: JString<'_>, id: JString<'_>, after: JString<'_>,
+    ) -> jni::sys::jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let thread = identifier(&mut env, &thread).ok()?;
+            let id = identifier(&mut env, &id).ok()?;
+            let after = if after.is_null() { None } else { Some(identifier(&mut env, &after).ok()?) };
+            let people = READER.with_borrow_mut(|reader| {
+                reader.reaction_people(Path::new(&path), &account, &thread, &id, after.as_deref())
+            }).ok()?;
+            let class = env.find_class("org/messengpui/nativeapp/NativeInbox$Reaction").ok()?;
+            let result = env.new_object_array(people.len() as i32, &class, JObject::null()).ok()?;
+            for (i, person) in people.iter().enumerate() {
+                let sender = env.auto_local(env.new_string(&person.id).ok()?);
+                let name: JObject = match &person.name {
+                    Some(text) => env.new_string(text).ok()?.into(),
+                    None => JObject::null(),
+                };
+                let name = env.auto_local(name);
+                let emoji = env.auto_local(env.new_string(&person.emoji).ok()?);
+                let item = env.new_object(&class,"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                    &[JValue::Object(&sender), JValue::Object(&name), JValue::Object(&emoji)]).ok()?;
+                env.set_object_array_element(&result, i as i32, &item).ok()?;
+                env.delete_local_ref(item).ok()?;
+            }
+            Some(result.into_raw())
+        })).ok().flatten().unwrap_or(ptr::null_mut())
     }
 
     #[unsafe(no_mangle)]

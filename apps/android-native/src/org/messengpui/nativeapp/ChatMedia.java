@@ -317,9 +317,16 @@ final class ChatMedia {
         for (Map.Entry<ImageView, String> entry : shown.entrySet()) {
             ImageView view = entry.getKey();
             if (view != null && key.equals(entry.getValue()) && key.equals(view.getTag())) {
-                view.setContentDescription("Preview unavailable. Tap to open attachment");
-                view.setBackgroundColor(palette.surface);
-                view.setImageDrawable(new PictureMark(palette.muted));
+                // Posting also handles a full work queue during the bind itself.
+                if (view instanceof NativeInboxAdapter.PreviewImage) view.post(() -> {
+                    if (current(handle,key) && key.equals(view.getTag()) && previews.get(key) == null
+                            && thumbnails.get(key) == null) {
+                        ((NativeInboxAdapter.PreviewImage)view).unavailable();
+                        release(view);
+                        shown.remove(view);
+                        if (!shown.containsValue(key)) visible.remove(key);
+                    }
+                });
             }
         }
     }

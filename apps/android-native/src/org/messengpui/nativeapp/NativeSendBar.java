@@ -40,7 +40,7 @@ final class NativeSendBar {
     private final TextView send, line;
     private TextView attach, emojis, mic, micCancel;
     /** True while a voice note is being recorded; the host drives this through {@link #voiceState}. */
-    private boolean recording, replacing;
+    private boolean recording, replacing, choosing;
     private final Palette palette;
     private int accent;
     private final Runnable changed;
@@ -176,7 +176,7 @@ final class NativeSendBar {
         send.setPadding(dp(14), dp(15), dp(14), dp(15));
         send.setFocusable(true);
         send.setOnClickListener(view -> press());
-        bar.addView(send);
+        bar.addView(send, new LinearLayout.LayoutParams(-2, -2));
         root.addView(bar);
         parent.addView(root, new LinearLayout.LayoutParams(-1, -2));
     }
@@ -200,6 +200,7 @@ final class NativeSendBar {
         if (attach != null) { attach.setTextColor(color); emojis.setTextColor(color); }
         if (mic != null) { mic.setTextColor(color); micCancel.setTextColor(color); }
         send.setTextColor(ready() && flow.canSend() ? color : palette.muted);
+        styleComposer();
     }
 
     /**
@@ -221,6 +222,7 @@ final class NativeSendBar {
             mic.setContentDescription("Record a voice note");
         }
         refreshMic();
+        styleComposer();
     }
 
     /** The mic shows while the box is empty or a recording is in flight. */
@@ -346,10 +348,26 @@ final class NativeSendBar {
         send.setContentDescription(editing ? "Save the edited message"
                 : flow.sending() ? "Sending, wait for the result" : like ? "Send a like" : "Send");
         refreshMic();
+        styleComposer();
+    }
+
+    private void styleComposer() {
+        if (features != null && send != null && send.getLayoutParams() != null)
+            features.styleComposer(attach, emojis, mic, send, recording, input.getText().length() > 0, editing());
     }
 
     /** True while the bar is shown. */
     boolean visible() { return flow.visible(); }
+
+    /** Cover the entry controls without detaching the editor or retiring its draft. */
+    void choosing(boolean active) {
+        choosing = active;
+        if (active) {
+            flow.pauseTyping();
+            flushDraft();
+        }
+        root.setVisibility(flow.visible() && !choosing ? View.VISIBLE : View.GONE);
+    }
 
     String notice() {
         if (!flow.online()) return (encrypted() ? "End-to-end encrypted" : "No end-to-end encryption") + " · Sending unavailable";
@@ -490,7 +508,7 @@ final class NativeSendBar {
 
     private void press() {
         long connection = flow.connection();
-        if (!ready() || connection == 0 || recording) return;
+        if (!ready() || connection == 0 || recording || choosing) return;
         String text = input.getText().toString();
         if (editTarget != null) {
             // An edit needs text; an empty box saves nothing. One press, one request, never repeated.
@@ -554,7 +572,7 @@ final class NativeSendBar {
             if (clearing) { clearing = false; dirty = true; }
             releaseDraft();
         }
-        root.setVisibility(visible ? View.VISIBLE : View.GONE);
+        root.setVisibility(visible && !choosing ? View.VISIBLE : View.GONE);
         if (visible && slot == null) bindDraft();
         String restored = loaded ? flow.takeRestore() : null;
         String replyId = loaded ? flow.takeRestoredReply() : null;

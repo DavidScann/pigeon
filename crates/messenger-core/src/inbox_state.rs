@@ -80,6 +80,23 @@ impl MessageKind {
         }
     }
 
+    /// Mirror the visible attachment text used when starting a draft on
+    /// Android. Rebuild it from current message state, never a saved quote.
+    pub(super) fn reply_text(self, body: &str) -> String {
+        let label = match self {
+            Self::Text => return super::compose::excerpt(body),
+            Self::Image => "📷 Photo",
+            Self::Video => "🎥 Video",
+            Self::Voice => "🎤 Voice message",
+            Self::Audio => "🎵 Audio",
+            Self::Document => "📄 File",
+            Self::Sticker => "Sticker",
+            Self::Other => "📎 Attachment",
+        };
+        if body.is_empty() { return label.into(); }
+        super::compose::excerpt(&format!("{label}\n{body}"))
+    }
+
     pub fn from_code(code: i64) -> Option<Self> {
         Some(match code {
             0 => Self::Text,
@@ -110,6 +127,8 @@ pub struct MessageDetail {
     pub unsent: bool,
     /// Most chosen first; never present for an unsent message.
     pub reactions: Vec<ReactionCount>,
+    /// The viewer’s saved choice, even when outside the most common eight.
+    pub my_reaction: Option<String>,
     /// Resolved from the current original in this conversation.
     pub reply: Option<super::ReplyTarget>,
     pub seen: bool,
@@ -531,7 +550,7 @@ impl InboxStore {
     pub fn message_detail(&self, id: &str) -> Result<MessageDetail, StorageError> {
         valid_id(id)?;
         let tx = self.connection.unchecked_transaction()?;
-        let found = details_for(&tx, &[id.to_owned()])?.remove(id).unwrap_or_default();
+        let found = details_for(&tx, &self.account, &[id.to_owned()])?.remove(id).unwrap_or_default();
         tx.commit()?;
         Ok(found)
     }
@@ -550,16 +569,18 @@ impl InboxStore {
             valid_id(id)?;
         }
         read_progress(tx, account)?;
-        details_for(tx, ids)
+        details_for(tx, account, ids)
     }
 }
 
-fn details_for(connection: &Connection, ids: &[String]) -> Result<HashMap<String, MessageDetail>, StorageError> {
+fn details_for(connection: &Connection, account: &str, ids: &[String]) -> Result<HashMap<String, MessageDetail>, StorageError> {
     let mut found = HashMap::new();
     if ids.is_empty() || !available(connection)? {
         return Ok(found);
     }
     let mut state = connection.prepare("SELECT kind,edited_at_ms IS NOT NULL,unsent FROM inbox_message_state WHERE message_id=?1")?;
+    let mut mine = connection.prepare(
+        "SELECT emoji FROM inbox_reactions WHERE message_id=?1 AND sender_id=?2 AND emoji<>''")?;
     let mut tally = connection.prepare(
         "SELECT emoji,count(*) AS n,min(timestamp_ms) AS first FROM inbox_reactions
          WHERE message_id=?1 AND emoji<>'' GROUP BY emoji ORDER BY n DESC,first ASC,emoji ASC LIMIT ?2",
@@ -581,6 +602,9 @@ fn details_for(connection: &Connection, ids: &[String]) -> Result<HashMap<String
                 let count: i64 = row.get(1)?;
                 detail.reactions.push(ReactionCount { emoji: row.get(0)?, count: u32::try_from(count).unwrap_or(u32::MAX) });
             }
+            if !detail.reactions.is_empty() {
+                detail.my_reaction = mine.query_row([id,account], |r| r.get(0)).optional()?;
+            }
         }
         if detail != MessageDetail::default() {
             found.insert(id.clone(), detail);
@@ -590,7 +614,7 @@ fn details_for(connection: &Connection, ids: &[String]) -> Result<HashMap<String
     if exact(connection, "inbox_replies", REPLIES_TABLE)? {
         let placeholders = std::iter::repeat_n("?", ids.len()).collect::<Vec<_>>().join(",");
         let mut query = connection.prepare(&format!(
-            "SELECT l.message_id, t.id, t.sender_id, substr(t.body,1,161) FROM inbox_replies l
+            "SELECT l.message_id, t.id, t.sender_id, substr(t.body,1,161), coalesce(s.kind,0) FROM inbox_replies l
               JOIN inbox_messages m ON m.id=l.message_id
               JOIN inbox_messages t ON t.id=l.target_id AND t.thread_id=m.thread_id
               LEFT JOIN inbox_message_state s ON s.message_id=t.id
@@ -604,7 +628,8 @@ fn details_for(connection: &Connection, ids: &[String]) -> Result<HashMap<String
             let sender_id: String = row.get(2)?;
             valid_id(&message_id)?;
             valid_id(&sender_id)?;
-            let excerpt = super::compose::excerpt(&row.get::<_,String>(3)?);
+            let kind = MessageKind::from_code(row.get(4)?).unwrap_or_default();
+            let excerpt = kind.reply_text(&row.get::<_,String>(3)?);
             detail.reply = Some(super::ReplyTarget {message_id,sender_id,excerpt});
         }
     }

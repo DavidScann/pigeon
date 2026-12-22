@@ -35,6 +35,8 @@ final class NativeInboxView {
         /** Puts the conversation picture next to {@code title}; a null thread removes it. */
         default void headerAvatar(TextView title, String thread) {}
         default void invalidateAvatars() {}
+        default void styleComposer(TextView attach, TextView emojis, TextView mic, TextView send,
+                boolean recording, boolean sendingText, boolean editing) {}
         default void styleHeader(TextView back, TextView find, TextView call, TextView video, TextView menu) {}
         /**
          * Fills {@code view} with an inline preview of the attachment and returns true, or returns false
@@ -43,6 +45,7 @@ final class NativeInboxView {
         default boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx, long stamp) { return false; }
         default long mediaStamp(NativeInbox.Message row) { return 0; }
         void openMedia(NativeInbox.Message row);
+        default void showReactions(NativeInbox.Message row) {}
         /** A row was drawn. Lets the host note stickers for its recents tray; must be cheap. */
         default void seen(NativeInbox.Message row) { }
         void pick(String thread, NativeSendBar bar);
@@ -565,6 +568,7 @@ final class NativeInboxView {
         // last, which leaves the reaction row and the top row's child indices untouched.
         addModifyRow(message, generation, history);
         composition.setVisibility(View.GONE);
+        if (sendBar != null) sendBar.choosing(true);
         options.setVisibility(View.VISIBLE);
     }
 
@@ -613,15 +617,23 @@ final class NativeInboxView {
         LinearLayout header = new LinearLayout(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(14), dp(4), 0, 0);
-        header.addView(label("Send a reaction", 13, palette.muted, false), new LinearLayout.LayoutParams(0, -2, 1));
+        String heading = message.myReaction == null ? "Send a reaction" : "You reacted " + message.myReaction;
+        header.addView(label(heading, 13, palette.muted, false), new LinearLayout.LayoutParams(0, -2, 1));
         TextView remove = action("Remove mine", () -> sendReaction(generation, message, ""));
         remove.setContentDescription("Remove my reaction from this message");
         header.addView(remove);
         options.addView(header);
         LinearLayout row = new LinearLayout(context);
         for (String emoji : QUICK) {
-            TextView button = action(emoji, () -> sendReaction(generation, message, emoji));
-            button.setContentDescription("Send reaction " + emoji);
+            boolean chosen = emoji.equals(message.myReaction);
+            TextView button = action(emoji, () -> sendReaction(generation, message, chosen ? "" : emoji));
+            button.setContentDescription((chosen ? "Remove your reaction " : "Send reaction ") + emoji);
+            if (chosen) {
+                GradientDrawable chip = new GradientDrawable();
+                chip.setColor(palette.chip);
+                chip.setCornerRadius(dp(22));
+                button.setBackground(chip);
+            }
             button.setTextSize(24);
             button.setPadding(0, dp(6), 0, dp(10));
             row.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
@@ -632,8 +644,8 @@ final class NativeInboxView {
             long opened = reactionGeneration(message);
             if (opened < 0) return;
             if (features != null) features.pickEmoji(emoji -> {
-                if (reactionGeneration(message) != opened) return;
-                sendBar.react(message.threadId, message.id, emoji);
+                if (reactionGeneration(message) != opened || emoji == null || EmojiText.count(emoji) != 1) return;
+                sendBar.react(message.threadId, message.id, emoji.equals(message.myReaction) ? "" : emoji);
             });
         });
         more.setContentDescription("Choose another reaction");
@@ -662,6 +674,7 @@ final class NativeInboxView {
         optionGeneration++;
         options.setVisibility(View.GONE);
         options.removeAllViews();
+        if (sendBar != null) sendBar.choosing(false);
         if (composer != null) composition.setVisibility(View.VISIBLE);
         return true;
     }

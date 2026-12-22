@@ -45,6 +45,10 @@ pub use removals::PlainRemoval;
 mod media;
 pub use media::{MediaOutcome, PlainMedia};
 
+#[path = "inbox_reactions.rs"]
+mod reactions;
+pub use reactions::{ReactionPerson, REACTION_PAGE};
+
 #[path = "inbox_directory.rs"]
 mod directory;
 pub use directory::{CallTarget, ContactName, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPDATES, MAX_NAME_LOOKUPS, ParticipantChange, ThreadPeer, ThreadRoute};

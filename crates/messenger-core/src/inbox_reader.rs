@@ -418,13 +418,14 @@ impl InboxReader {
         self.read_checked(path, account, |tx| {
             super::read_progress(tx, account)?;
             if !super::state::available(tx)? { return Ok(None); }
-            let text: Option<String> = tx.query_row(
-                "SELECT substr(m.body,1,161) FROM inbox_messages m
+            let text: Option<(String,i64)> = tx.query_row(
+                "SELECT substr(m.body,1,161),coalesce(s.kind,0) FROM inbox_messages m
                  LEFT JOIN inbox_message_state s ON s.message_id=m.id
                  WHERE m.id=?1 AND m.thread_id=?2 AND coalesce(s.unsent,0)=0",
-                [id, thread], |row| row.get(0),
+                [id, thread], |row| Ok((row.get(0)?, row.get(1)?)),
             ).optional()?;
-            Ok(text.filter(|body| !body.is_empty()).map(|body| super::compose::excerpt(&body)))
+            Ok(text.map(|(body,kind)|MessageKind::from_code(kind).unwrap_or_default().reply_text(&body))
+                .filter(|excerpt|!excerpt.is_empty()))
         })
     }
 
