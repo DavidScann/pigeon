@@ -164,7 +164,7 @@ final class NotificationReplies {
                 && account.equals(session.account) && !MessengerSyncState.signingOut;
     }
 
-    private static boolean leftGroup(String inboxPath, String account, String thread) {
+    static boolean leftGroup(String inboxPath, String account, String thread) {
         ChatManageFlow.Chat chat = ChatManageFlow.Chat.parse(
                 NativeChatManager.infoNative(inboxPath, account, thread));
         return chat != null && chat.plain() && chat.kind == 2 && chat.listed && !chat.member;

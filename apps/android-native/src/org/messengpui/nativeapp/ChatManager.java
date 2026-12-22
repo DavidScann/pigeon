@@ -461,6 +461,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             deleted.add(command.thread);
             MessageNotifier.cancelThread(activity, command.thread);
         }
+        if (done && (command.action == ChatManageFlow.DELETE || command.action == ChatManageFlow.LEAVE
+                || command.action == ChatManageFlow.BLOCK)) ChatShortcuts.drop(activity, account, command.thread);
         if (memberScreen != null && memberScreen.isShowing() && command.thread.equals(memberThread)) {
             String thread = memberThread;
             load(thread, chat -> {

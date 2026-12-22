@@ -4,6 +4,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.Person;
 import android.app.RemoteInput;
 import android.content.Context;
 import android.content.Intent;
@@ -368,7 +369,7 @@ final class MessageNotifier {
             ActiveNotices.Reply reply) {
         boolean previews = new ChatAlerts(context, account).previews();
         NoticeContent content = NoticeContent.of(Collections.<Notice>emptyList(), reply, account, previews);
-        Notification.Builder builder = builder(context, thread, content, true);
+        Notification.Builder builder = builder(context, account, thread, content, true);
         Bundle extras = replyExtras(account, previews ? reply : new ActiveNotices.Reply(reply.result, null, null, reply.atMs));
         extras.putBoolean(REPLY_ALONE, true);
         manager.notify(TAG_PREFIX+thread, THREAD_ID, builder.addExtras(extras).build());
@@ -474,7 +475,8 @@ final class MessageNotifier {
 
     /** What every message notification shares: how it looks, what the lock screen hides and where a tap goes. */
     @SuppressWarnings("deprecation")
-    private static Notification.Builder builder(Context context, String thread, NoticeContent content, boolean quiet) {
+    private static Notification.Builder builder(Context context, String account, String thread,
+            NoticeContent content, boolean quiet) {
         Intent open = new Intent(context, WebSessionStatusActivity.class)
                 .setData(Uri.fromParts("messengpui", "thread/" + thread, null))
                 .putExtra(WebSessionStatusActivity.EXTRA_THREAD, thread)
@@ -496,11 +498,27 @@ final class MessageNotifier {
                 .setContentTitle(content.title)
                 .setContentText(content.text);
         if (!content.hidden) {
-            Notification.MessagingStyle style = new Notification.MessagingStyle("You").setConversationTitle(content.title);
-            for (NoticeContent.Line line : content.lines) style.addMessage(line.text, line.atMs, line.sender);
-            builder.setStyle(style);
+            builder.setStyle(style(content));
+            // Makes it a conversation on Android 11 and later, with the shortcut ChatShortcuts publishes.
+            builder.setShortcutId(ShortcutSync.id(account, thread));
         }
         return builder;
+    }
+
+    /** A null sender is the person. */
+    @SuppressWarnings("deprecation")
+    private static Notification.MessagingStyle style(NoticeContent content) {
+        if (Build.VERSION.SDK_INT < 28) {
+            Notification.MessagingStyle old = new Notification.MessagingStyle("You").setConversationTitle(content.title);
+            for (NoticeContent.Line line : content.lines) old.addMessage(line.text, line.atMs, line.sender);
+            return old;
+        }
+        Notification.MessagingStyle style = new Notification.MessagingStyle(new Person.Builder().setName("You").build())
+                .setConversationTitle(content.title);
+        for (NoticeContent.Line line : content.lines)
+            style.addMessage(new Notification.MessagingStyle.Message(line.text, line.atMs,
+                    line.sender == null ? null : new Person.Builder().setName(line.sender).build()));
+        return style;
     }
 
     /**
@@ -517,7 +535,7 @@ final class MessageNotifier {
                 .putExtra(MessageDismissReceiver.TOKEN, token);
         PendingIntent dismissPending = PendingIntent.getBroadcast(context, 7, dismiss,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
-        Notification.Builder builder = builder(context, thread, content, quiet)
+        Notification.Builder builder = builder(context, account, thread, content, quiet)
                 .setGroup(GROUP)
                 .setDeleteIntent(dismissPending);
         if (reply != null) builder.addExtras(replyExtras(account, reply));
@@ -596,6 +614,7 @@ final class MessageNotifier {
     /** Hide previously visible text immediately when the preference is disabled.
      * Future messages still notify, including for these same threads. */
     static void hidePreviews(Context context) {
+        ChatShortcuts.clearLater(context);
         synchronized (RECENT) {
             NotificationManager manager = context.getSystemService(NotificationManager.class);
             if (manager == null) return;
@@ -628,6 +647,7 @@ final class MessageNotifier {
 
     /** Sign-out: no conversation notification outlives the account. */
     static void cancelAllMessages(Context context) {
+        ChatShortcuts.clear(context);
         cancelCall(context);
         cancelMissed(context);
         NotificationReplies.signedOut(context);

@@ -39,6 +39,8 @@ public final class WebSessionStatusActivity extends Activity {
     /** Extra naming the conversation a message notification opens. */
     static final String EXTRA_THREAD = "thread_id";
     static final String EXTRA_CHATS = "open_chats";
+    /** Set by a conversation shortcut, which can outlive the account that published it. */
+    static final String EXTRA_ACCOUNT = "shortcut_account";
     private static final int SIGN_IN_REQUEST = 1, NOTIFICATION_REQUEST = 2;
     private static final long POLL_MS = 1000;
     /** How long a freshly requested service may take to report in before the screen calls it disconnected. */
@@ -64,6 +66,7 @@ public final class WebSessionStatusActivity extends Activity {
     private WebChatTools chatTools;
     private NativeInboxController inboxController;
     private String inboxPath, lastSignature = "", pendingThread, announcedThread;
+    private String pendingAccount;
     private NativeInboxController.SavedState retainedInbox;
     private long lastAppearance, lastInboxHandle, lastDirectory, lastHistory;
     private boolean lastOnline;
@@ -192,6 +195,7 @@ public final class WebSessionStatusActivity extends Activity {
         setContentView(statusRoot);
         status.setText("Loading the saved session…");
         pendingThread = state == null ? getIntent().getStringExtra(EXTRA_THREAD) : null;
+        pendingAccount = state == null ? getIntent().getStringExtra(EXTRA_ACCOUNT) : null;
         openChatsWhenLive = state == null ? getIntent().getBooleanExtra(EXTRA_CHATS, false)
                 : state.getBoolean(EXTRA_CHATS, false);
         startService();
@@ -216,7 +220,7 @@ public final class WebSessionStatusActivity extends Activity {
         setIntent(intent);
         openChatsWhenLive = intent.getBooleanExtra(EXTRA_CHATS, false);
         String thread = intent.getStringExtra(EXTRA_THREAD);
-        if (thread != null) { pendingThread = thread; apply(MessengerSyncState.get()); }
+        if (thread != null) { pendingThread = thread; pendingAccount = intent.getStringExtra(EXTRA_ACCOUNT); apply(MessengerSyncState.get()); }
         else if (openChatsWhenLive) {
             pendingThread = null;
             if (inboxView == null) apply(MessengerSyncState.get());
@@ -499,6 +503,13 @@ public final class WebSessionStatusActivity extends Activity {
         if (inboxController == null) return;
         String thread = pendingThread;
         pendingThread = null;
+        if (pendingAccount != null && !pendingAccount.equals(accountId)) {
+            // Another account's shortcut: only the chat list.
+            detachInbox();
+            retainedInbox = null;
+            showInbox();
+            return;
+        }
         inboxController.openThread(thread);
         MessageNotifier.cancelThread(getApplicationContext(), thread);
     }

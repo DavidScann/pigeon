@@ -381,6 +381,8 @@ public final class MessengerSyncService extends Service {
         java.util.Set<String> tracked = MessageNotifier.tracked();
         if (!tracked.isEmpty()) MessageNotifier.regate(this, account, alerts,
                 NotificationReplies.offered(this, account, alerts, tracked));
+        // Before posting, so a new chat's notification finds its conversation shortcut.
+        ChatShortcuts.refresh(this, account);
         NotificationPlanner.Plan plan = planner.plan(found);
         if (!plan.notices.isEmpty() && MessageNotifier.allowed(this)) {
             for (List<NotificationPlanner.Notice> conversation : plan.conversations()) {
