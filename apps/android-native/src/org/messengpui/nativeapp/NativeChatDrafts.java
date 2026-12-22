@@ -166,6 +166,38 @@ final class NativeChatDrafts implements ChatDrafts {
         synchronized (FILES) { return NativeE2eeKey.eraseStateFiles(directory, account); }
     }
 
+    /**
+     * Changes a chat's saved draft from exactly {@code from} to {@code to}, for text typed outside the chat.
+     * A chat open on screen keeps its own text, and so does a draft that quotes a message or says anything
+     * else. Any thread; the answer comes on the main thread.
+     */
+    void swap(Kind kind, String thread, String from, String to, Consumer<Boolean> done) {
+        int route = kind == Kind.PLAIN ? NativeWebSession.SEND_PLAIN : NativeWebSession.SEND_ENCRYPTED;
+        main.execute(() -> {
+            if (!kind.sends() || opened != epoch || MessengerSyncState.signingOut
+                    || OWNERS.containsKey(account + ":" + route + ":" + thread)) {
+                done.accept(false);
+                return;
+            }
+            ++revision;
+            // A chat opened from now on reads its draft behind this.
+            worker.execute(() -> {
+                boolean changed = false;
+                synchronized (FILES) {
+                    if (opened == epoch && !MessengerSyncState.signingOut) {
+                        try {
+                            String[] saved = files.update(route, thread, null, null);
+                            changed = saved != null && saved.length == 3 && from.equals(saved[0]) && saved[1] == null
+                                    && files.update(route, thread, to, null) != null;
+                        } catch (RuntimeException | LinkageError failed) { /* Not changed. */ }
+                    }
+                }
+                final boolean answer = changed;
+                main.execute(() -> done.accept(answer));
+            });
+        });
+    }
+
     public Slot open(Kind kind, String thread) {
         int route = kind == Kind.PLAIN ? NativeWebSession.SEND_PLAIN : NativeWebSession.SEND_ENCRYPTED;
         String key = account + ":" + route + ":" + thread;

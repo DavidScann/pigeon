@@ -147,12 +147,14 @@ public final class ActiveNoticesTest {
         check(open.title.equals("Secret title") && open.lines.get(1).sender==null
                 && open.text.equals("You: secret answer"), "own lines are the person's");
         for (ReplyOutbox.Result result : new ReplyOutbox.Result[]{
-                ReplyOutbox.Result.SENDING,ReplyOutbox.Result.FAILED,ReplyOutbox.Result.UNKNOWN}) {
+                ReplyOutbox.Result.SENDING,ReplyOutbox.Result.FAILED,ReplyOutbox.Result.UNKNOWN,
+                ReplyOutbox.Result.KEPT}) {
             NoticeContent shown = NoticeContent.of(Collections.singletonList(received),
                     new ActiveNotices.Reply(result,"typed",null,300),"account",true);
             NoticeContent.Line last = shown.lines.get(shown.lines.size()-1);
             String status = result==ReplyOutbox.Result.SENDING ? "Sending"
-                    : result==ReplyOutbox.Result.FAILED ? "Not sent. Open the chat" : "Not confirmed. Open the chat";
+                    : result==ReplyOutbox.Result.FAILED ? "Not sent. Open the chat"
+                    : result==ReplyOutbox.Result.KEPT ? "Not sent. Saved as a draft" : "Not confirmed. Open the chat";
             check(last.sender==null && last.text.startsWith(status) && last.text.endsWith("\ntyped")
                     && shown.text.equals(last.text), "the reply and what became of it: "+result);
         }

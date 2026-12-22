@@ -245,7 +245,7 @@ final class ActiveNotices {
     String replyToken(String thread) {
         Answer answer = answers.get(thread);
         if (answer == null || !answer.offered
-                || answer.reply != null && answer.reply.result != ReplyOutbox.Result.FAILED) return null;
+                || answer.reply != null && !answer.reply.result.notSent()) return null;
         if (answer.token == null) answer.token = java.util.UUID.randomUUID().toString();
         return answer.token;
     }

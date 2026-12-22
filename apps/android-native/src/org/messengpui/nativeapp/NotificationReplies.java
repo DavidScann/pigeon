@@ -12,8 +12,10 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Binds {@link ReplyOutbox} to the running session and the notifications, on one thread of its own.
@@ -24,6 +26,7 @@ final class NotificationReplies {
             task -> new Thread(task, "messenger-reply"));
     private static final Set<String> RUNNING = ConcurrentHashMap.newKeySet();
     private static final String CLAIMS = "notification_replies";
+    private static final long DRAFT_WAIT_MS = 2_000;
     private static ReplyLedger ledger;
     /** Reply thread only. */
     private static ReplyOutbox outbox;
@@ -191,6 +194,20 @@ final class NotificationReplies {
             }
             @Override public boolean leftGroup(String account, String thread) {
                 return NotificationReplies.leftGroup(inboxPath(app, account), account, thread);
+            }
+            @Override public boolean draft(String account, String thread, String from, String to) {
+                NativeSendFlow.Kind kind = NativeSessionSender.kind(
+                        NativeWebSession.sendKindNative(inboxPath(app, account), account, thread));
+                if (!kind.sends()) return false;
+                boolean[] changed = {false};
+                CountDownLatch answered = new CountDownLatch(1);
+                new NativeChatDrafts(app, account).swap(kind, thread, from, to, result -> {
+                    changed[0] = result;
+                    answered.countDown();
+                });
+                // The main thread never waits for this one. Without an answer the notification claims no draft.
+                try { return answered.await(DRAFT_WAIT_MS, TimeUnit.MILLISECONDS) && changed[0]; }
+                catch (InterruptedException stopped) { Thread.currentThread().interrupt(); return false; }
             }
             @Override public void show(String account, String thread, String token, ReplyOutbox.Result result,
                     String text) {

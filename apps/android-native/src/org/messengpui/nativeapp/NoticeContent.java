@@ -10,6 +10,7 @@ import org.messengpui.nativeapp.NotificationPlanner.Notice;
 final class NoticeContent {
     static final String SENDING = "Sending…",
             FAILED = "Not sent. Open the chat to send it.",
+            KEPT = "Not sent. Saved as a draft in the chat.",
             UNKNOWN = "Not confirmed. Open the chat to check before sending again.";
 
     static final class Line {
@@ -74,6 +75,7 @@ final class NoticeContent {
         switch (result) {
             case SENDING: return SENDING;
             case UNKNOWN: return UNKNOWN;
+            case KEPT: return KEPT;
             default: return FAILED;
         }
     }

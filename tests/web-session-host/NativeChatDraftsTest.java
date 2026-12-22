@@ -78,15 +78,40 @@ public final class NativeChatDraftsTest {
         duplicate.write(new Draft("storage failure",null), ok -> check(!ok,"report failed writes"));
         worker.remove().run();
         main.remove().run();
+        java.util.List<Boolean> swaps = new java.util.ArrayList<>();
+        Runnable settle = () -> { while (!main.isEmpty() || !worker.isEmpty()) (main.isEmpty() ? worker : main).remove().run(); };
+        settle.run();
+        String[] before = disk.get("1:thread");
+        NativeChatDrafts outside = new NativeChatDrafts("7", worker::add, main::add, storage);
+        outside.swap(Kind.PLAIN, "thread", before[0], "outside", swaps::add);
+        settle.run();
+        check(!swaps.remove(0) && disk.get("1:thread") == before, "a chat on screen keeps its text");
+        outside.swap(Kind.PLAIN, "away", "", "typed", swaps::add);
+        settle.run();
+        check(swaps.remove(0) && disk.get("1:away")[0].equals("typed"), "saved for a closed chat");
+        outside.swap(Kind.PLAIN, "away", "", "second", swaps::add);
+        outside.swap(Kind.PLAIN, "away", "typed too", "", swaps::add);
+        settle.run();
+        check(!swaps.remove(0) && !swaps.remove(0) && disk.get("1:away")[0].equals("typed"), "other text stays");
+        outside.swap(Kind.PLAIN, "away", "typed", "", swaps::add);
+        settle.run();
+        check(swaps.remove(0) && disk.remove("1:away")[0].isEmpty(), "the same text is removed");
+        disk.put("2:quoted", new String[]{"", "message", null});
+        outside.swap(Kind.ENCRYPTED, "quoted", "", "typed", swaps::add);
+        outside.swap(Kind.READ_ONLY, "none", "", "typed", swaps::add);
+        outside.swap(Kind.PLAIN, "none", "", "storage failure", swaps::add);
+        settle.run();
+        check(!swaps.remove(0) && !swaps.remove(0) && !swaps.remove(0) && disk.remove("2:quoted")[1] != null,
+                "a quote, a read-only chat and a failed write change nothing");
         duplicate.write(Draft.EMPTY, ok -> check(!ok,"no successful stale erase callback"));
         worker.remove().run();
+        outside.swap(Kind.PLAIN, "late", "", "typed", swaps::add);
         different.write(value, ok -> check(!ok,"old work cannot revive draft"));
         NativeChatDrafts.signingOut();
         check(!different.current() && !duplicate.current() && !original.open(Kind.PLAIN, "thread").current(),
                 "sign-out closes every old handle");
-        worker.remove().run();
-        while (!main.isEmpty()) main.remove().run();
-        check(disk.size() == 1 && disk.get("1:thread")[0].isEmpty(), "old jobs never run after sign-out");
+        settle.run();
+        check(!swaps.remove(0) && disk.size() == 1 && disk.get("1:thread")[0].isEmpty(), "old jobs never run after sign-out");
         check(!new NativeChatDrafts("7", worker::add, main::add, storage).open(Kind.READ_ONLY, "thread").current(),
                 "read-only chats have no draft");
         System.out.println("NativeChatDraftsTest passed " + checks + " checks");

@@ -17,7 +17,12 @@ final class ReplyOutbox {
     /** After this long without an answer, whether the reply arrived is unknown. */
     static final long WAIT_MS = 90_000;
 
-    enum Result { SENDING, SENT, FAILED, UNKNOWN }
+    /** KEPT is FAILED with the text now in the chat as its draft. Saved by position: add at the end. */
+    enum Result {
+        SENDING, SENT, FAILED, UNKNOWN, KEPT;
+        /** Nothing arrived, so the person may write another reply. */
+        boolean notSent() { return this == FAILED || this == KEPT; }
+    }
 
     interface Port {
         /** A sender on the running session of this account, or null without one. Its thread check
@@ -27,6 +32,9 @@ final class ReplyOutbox {
         /** See {@link #protectedReply}. */
         boolean protectedNow();
         boolean leftGroup(String account, String thread);
+        /** Changes the chat's saved draft from exactly one text to another, and nothing else.
+         * False when it held something else, is open on screen, or could not be saved. */
+        boolean draft(String account, String thread, String from, String to);
         /** Puts the reply's progress on the chat's notification. */
         void show(String account, String thread, String token, Result result, String text);
         /** The same action arrived again: show the chat as it stands. */
@@ -99,10 +107,13 @@ final class ReplyOutbox {
         else finish(token, account, thread, Result.FAILED, text);
     }
 
+    private static boolean sendable(String text) {
+        return text != null && !text.trim().isEmpty() && text.getBytes(StandardCharsets.UTF_8).length <= MAX_BYTES;
+    }
+
     /** A flow that can send into the chat now, or null. Nothing has left at this point. */
     private NativeSendFlow ready(String account, String thread, String text) {
-        if (text == null || text.trim().isEmpty() || text.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES)
-            return null;
+        if (!sendable(text)) return null;
         for (Pending other : pending.values())
             if (other.account.equals(account) && other.thread.equals(thread)) return null;
         try {
@@ -143,6 +154,17 @@ final class ReplyOutbox {
     }
 
     private void finish(String token, String account, String thread, Result result, String text) {
+        try {
+            if (result == Result.FAILED && sendable(text) && port.protectedNow()) {
+                // The next thing to do is open the chat, which removes the notification and the text in it.
+                if (port.draft(account, thread, "", text)) result = Result.KEPT;
+            } else if (result == Result.SENT) {
+                // An earlier try may have left these words as a draft. Sent now, they must not be sent again.
+                port.draft(account, thread, text, "");
+            }
+        } catch (RuntimeException | LinkageError unavailable) {
+            // The notification still shows the text.
+        }
         port.show(account, thread, token, result, text);
         ledger.done(token);
         running.remove(token);

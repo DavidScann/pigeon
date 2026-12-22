@@ -69,6 +69,8 @@ public final class ReplyOutboxTest {
         long clock;
         final List<String> shown = new ArrayList<>();
         final Set<String> running = new HashSet<>();
+        /** The chat's saved draft, or null when it cannot be changed. */
+        String draft;
         int repeats;
 
         Phone(Disk disk) {
@@ -80,6 +82,11 @@ public final class ReplyOutboxTest {
         @Override public boolean previews(String account) { return previews; }
         @Override public boolean protectedNow() { return unlocked; }
         @Override public boolean leftGroup(String account, String thread) { return left; }
+        @Override public boolean draft(String account, String thread, String from, String to) {
+            if (!from.equals(draft)) return false;
+            draft = to;
+            return true;
+        }
         @Override public void show(String account, String thread, String token, Result result, String text) {
             shown.add(thread + "|" + result + "|" + text);
         }
@@ -92,6 +99,7 @@ public final class ReplyOutboxTest {
         oneSend();
         outcomes();
         refusals();
+        drafts();
         availability();
         restart();
         ledger();
@@ -202,6 +210,52 @@ public final class ReplyOutboxTest {
         check(phone.session.sent.size() == 1 && phone.session.sent.get(0).startsWith("ENCRYPTED|"),
                 "the limit itself is sent, over the encrypted route");
         check(refused(limit.append('a').toString(), p -> { }), "one byte over the composer's limit");
+    }
+
+    /** What a reply that did not arrive leaves in the chat. */
+    private static void drafts() {
+        Phone phone = new Phone(new Disk());
+        ReplyOutbox outbox = phone.outbox();
+        phone.draft = "";
+        phone.session.online = false;
+        outbox.submit("a", "7", "42", "words");
+        check(phone.last().equals("42|KEPT|words") && phone.draft.equals("words"), "kept as the draft");
+        outbox.submit("b", "7", "42", "other");
+        check(phone.last().equals("42|FAILED|other") && phone.draft.equals("words"), "an existing draft stays");
+        phone.session.online = true;
+        outbox.submit("c", "7", "42", "words");
+        check(phone.draft.equals("words"), "the draft stays until the answer");
+        phone.session.answer(1, "confirmed");
+        outbox.tick();
+        check(phone.last().equals("42|SENT|words") && phone.draft.isEmpty(), "words that arrived are no longer a draft");
+        phone.draft = "unrelated";
+        outbox.submit("d", "7", "42", "more");
+        phone.session.answer(2, "confirmed");
+        outbox.tick();
+        check(phone.draft.equals("unrelated"), "another draft survives a sent reply");
+
+        for (String state : new String[]{"rejected", "not_sent", "unconfirmed", null}) {
+            Phone one = new Phone(new Disk());
+            one.draft = "";
+            ReplyOutbox replies = one.outbox();
+            replies.submit("t", "7", "42", "words");
+            if (state != null) one.session.answer(1, state);
+            one.clock += ReplyOutbox.WAIT_MS;
+            replies.tick();
+            boolean sure = "rejected".equals(state) || "not_sent".equals(state);
+            check(one.draft.equals(sure ? "words" : ""), "a reply that may have arrived is no draft: " + state);
+        }
+        Phone locked = new Phone(new Disk());
+        locked.draft = "";
+        locked.unlocked = false;
+        locked.outbox().submit("t", "7", "42", "words");
+        check(locked.draft.isEmpty(), "nobody writes a draft on a locked phone");
+        locked.unlocked = true;
+        locked.outbox().submit("u", "7", "42", " \n");
+        check(locked.draft.isEmpty(), "blank is no draft");
+        check(!Result.SENDING.notSent() && !Result.SENT.notSent() && !Result.UNKNOWN.notSent()
+                && Result.FAILED.notSent() && Result.KEPT.notSent(), "what allows another Reply");
+        check(Result.KEPT.ordinal() == 4 && Result.UNKNOWN.ordinal() == 3, "saved positions");
     }
 
     private static void availability() {
