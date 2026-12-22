@@ -1,0 +1,19 @@
+[package]
+name = "messenger-history"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.89"
+description = "Offline decryption of an owner's encrypted message history with their own recovery code"
+
+[dependencies]
+messenger-signal = { path = "../messenger-signal" }
+messenger-protocol = { path = "../messenger-protocol" }
+aes-gcm = "=0.10.3"
+base64 = "=0.22.1"
+subtle = "2.6"
+zeroize = "=1.9.2"
+
+[dev-dependencies]
+rand = "=0.8.8"
+sha2 = "=0.11.3"
