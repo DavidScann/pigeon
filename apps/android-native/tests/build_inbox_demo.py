@@ -15,6 +15,8 @@ local inbox → 7 → Open at any time to inspect the result. Search for lightho
 or picnic. Each launcher preserves its own inbox across restarts and updates.
 Use --chat for the signed-in layout with a synthetic database, a sender that
 always refuses and no permissions. It accepts a single-ABI production build.
+The gear in its chat list header opens Settings, with made-up values; Dark mode
+works there, and Log out only asks and writes a log line.
 Use --updates for a separate Update test. Apply the same packet while reading
 the production inbox. The controls are compiled into the test launcher only.
 """

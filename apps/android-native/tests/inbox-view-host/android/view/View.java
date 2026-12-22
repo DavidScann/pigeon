@@ -203,6 +203,9 @@ public class View {
     public void setBackgroundColor(int color) { backgroundColor = color; }
     public int getBackgroundColor() { return backgroundColor; }
     public void setAccessibilityLiveRegion(int value) {}
+    public void setAccessibilityHeading(boolean value) {}
+    public void setBackgroundResource(int resource) {}
+    public void setOutlineProvider(ViewOutlineProvider value) {}
     public CharSequence getAccessibilityClassName() { return "android.view.View"; }
     public boolean hasFocus() { return false; }
     public void clearFocus() {}

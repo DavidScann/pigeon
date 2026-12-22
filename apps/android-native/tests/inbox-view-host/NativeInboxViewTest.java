@@ -2306,14 +2306,13 @@ public final class NativeInboxViewTest {
         }
     }
 
-    private static Inbox signedIn(ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked,
-            ScriptedSender session, NativeInbox.Message... chats) {
+    private static Inbox signedIn(ScriptedSender session, NativeInbox.Message... chats) {
         detailed.clear();
         optioned.clear();
-        connections.clear();
+        settingsOpened = 0;
         searches.clear();
         senderForNext = session;
-        featuresForNext = folderFeatures(asked);
+        featuresForNext = signedInFeatures();
         try {
             Inbox h = new Inbox();
             h.complete(null, null, page(null, chats));
@@ -2322,10 +2321,9 @@ public final class NativeInboxViewTest {
     }
 
     private static void signedInListHeader() {
-        ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked = new ArrayDeque<>();
         NativeInbox.Message today = new NativeInbox.Message("mid:today", "today", "sender:1", "now",
                 System.currentTimeMillis());
-        try (Inbox h = signedIn(asked, new ScriptedSender(), today, SECOND)) {
+        try (Inbox h = signedIn(new ScriptedSender(), today, SECOND)) {
             check(h.back.getVisibility() == View.GONE, "no back arrow over the signed-in chat list");
             action(h.messages, false);
             check(h.banner.getVisibility() == View.GONE && h.banner.getText().length() == 0, "no standing line");
@@ -2345,19 +2343,17 @@ public final class NativeInboxViewTest {
             View header = ((LinearLayout) h.rootView.getChildAt(0)).getChildAt(0);
             check(header.runDelayed() && header.runDelayed(), "waits for the next day");
 
-            headerAction(h, FOLDERS).performClick();
-            check(asked.size() == 1 && connections.size() == 1 && h.exits == 0, "the menu offers the status");
-            connections.get(0).run();
-            check(h.exits == 1, "the status screen is where the list leads back to");
+            headerAction(h, SETTINGS).performClick();
+            check(settingsOpened == 1 && h.exits == 0, "the header opens Settings over the list");
         }
-        try (Inbox h = signedIn(asked, new ScriptedSender(), SECOND)) {
+        try (Inbox h = signedIn(new ScriptedSender(), SECOND)) {
             h.view.back();
             check(h.exits == 1, "system Back leaves the list as before");
         }
     }
 
     private static void messageSearchFromTheSearchBox() {
-        try (Inbox h = signedIn(new ArrayDeque<>(), new ScriptedSender(), SECOND, FIRST)) {
+        try (Inbox h = signedIn(new ScriptedSender(), SECOND, FIRST)) {
             h.search.setText("  ");
             h.drain();
             check(h.searchMessages.getVisibility() == View.GONE, "spaces are not words");
@@ -2392,7 +2388,7 @@ public final class NativeInboxViewTest {
 
     private static void chatDetailsFromTheChat() {
         ScriptedSender session = new ScriptedSender();
-        try (Inbox h = signedIn(new ArrayDeque<>(), session, SECOND, FIRST)) {
+        try (Inbox h = signedIn(session, SECOND, FIRST)) {
             h.row(0, null).performClick();
             h.drain();
             h.complete(SECOND.threadId, null, page(null, SECOND, OLDER));
@@ -2413,7 +2409,7 @@ public final class NativeInboxViewTest {
                     "search from the details is find in conversation");
             check(!h.title.isClickable(), "the search heading opens nothing");
         }
-        try (Inbox h = signedIn(new ArrayDeque<>(), new ScriptedSender(), SECOND, FIRST)) {
+        try (Inbox h = signedIn(new ScriptedSender(), SECOND, FIRST)) {
             check(h.row(0, null).performLongClick() && optioned.size() == 1 && detailed.isEmpty(),
                     "a held chat opens the short menu");
             searches.get(0).run();
@@ -2423,7 +2419,7 @@ public final class NativeInboxViewTest {
             check(h.controller.state().screen == NativeInboxController.Screen.SEARCH
                     && SECOND.threadId.equals(h.controller.state().searchThreadId), "then searches it");
         }
-        try (Inbox h = signedIn(new ArrayDeque<>(), new ScriptedSender(), SECOND)) {
+        try (Inbox h = signedIn(new ScriptedSender(), SECOND)) {
             h.row(0, null).performLongClick();
             searches.get(0).run();
             h.drain();
@@ -2431,7 +2427,7 @@ public final class NativeInboxViewTest {
             check(h.controller.state().screen == NativeInboxController.Screen.HISTORY, "nothing to search");
             h.notice("No messages saved on this device to search.");
         }
-        try (Inbox h = signedIn(new ArrayDeque<>(), new ScriptedSender(), SECOND)) {
+        try (Inbox h = signedIn(new ScriptedSender(), SECOND)) {
             h.row(0, null).performLongClick();
             searches.get(0).run();
             h.drain();
@@ -2444,7 +2440,7 @@ public final class NativeInboxViewTest {
             check(h.controller.state().screen == NativeInboxController.Screen.HISTORY,
                     "a search left behind does not open later");
         }
-        try (Inbox h = signedIn(new ArrayDeque<>(), new ScriptedSender(), SECOND)) {
+        try (Inbox h = signedIn(new ScriptedSender(), SECOND)) {
             h.view.openDetails(SECOND.threadId);
             check(detailed.size() == 1 && SECOND.threadId.equals(detailed.get(0).thread),
                     "the details come back after a rotation");
@@ -3410,16 +3406,14 @@ public final class NativeInboxViewTest {
     }
 
     private static void heldChatOffersItsChoices() {
-        ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked = new ArrayDeque<>();
         ArrayList<HeldAsked> offers = new ArrayList<>();
         java.util.HashSet<String> removed = new java.util.HashSet<>();
         ScriptedSender session = new ScriptedSender();
         senderForNext = session;
-        featuresForNext = folderFeatures(asked, offers, removed);
+        featuresForNext = signedInFeatures(offers, removed);
         try (Inbox h = new Inbox()) {
             h.complete(null, null, page("more-chats", SECOND, FIRST));
-            headerAction(h, FOLDERS).performClick();
-            asked.remove().accept(NativeInboxController.ThreadList.REQUESTS);
+            h.view.showList(NativeInboxController.ThreadList.REQUESTS);
             h.drain();
             h.complete(null, null, page("more-requests", FIRST, SECOND));
             h.row(1, null).performClick();
@@ -3469,21 +3463,19 @@ public final class NativeInboxViewTest {
         }
     }
 
-    private static NativeInboxView.Features folderFeatures(
-            ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked) {
-        return folderFeatures(asked, new ArrayList<>(), new java.util.HashSet<>());
+    private static NativeInboxView.Features signedInFeatures() {
+        return signedInFeatures(new ArrayList<>(), new java.util.HashSet<>());
     }
 
     private static final ArrayList<HeldAsked> optioned = new ArrayList<>(), detailed = new ArrayList<>();
-    private static final ArrayList<Runnable> connections = new ArrayList<>();
+    private static int settingsOpened;
     /** The find-in-conversation hook handed to the details screen and the list menu, newest last. */
     private static final ArrayList<Runnable> searches = new ArrayList<>();
 
     private static void holdingAChatOpensItsOptions() {
-        ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked = new ArrayDeque<>();
         java.util.HashSet<String> removed = new java.util.HashSet<>();
         senderForNext = new ScriptedSender();
-        featuresForNext = folderFeatures(asked, new ArrayList<>(), removed);
+        featuresForNext = signedInFeatures(new ArrayList<>(), removed);
         optioned.clear();
         try (Inbox h = new Inbox()) {
             h.complete(null, null, page(null, SECOND, FIRST));
@@ -3499,8 +3491,7 @@ public final class NativeInboxViewTest {
         }
     }
 
-    private static NativeInboxView.Features folderFeatures(
-            ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked,
+    private static NativeInboxView.Features signedInFeatures(
             ArrayList<HeldAsked> offers, java.util.HashSet<String> removed) {
         return new NativeInboxView.Features() {
             public boolean removed(String thread) { return removed.contains(thread); }
@@ -3521,11 +3512,8 @@ public final class NativeInboxViewTest {
             }
             public void dispose() {}
             public boolean canCompose() { return true; }
-            public boolean hasFolders() { return true; }
-            public void folders(java.util.function.Consumer<NativeInboxController.ThreadList> open, Runnable connection) {
-                asked.add(open);
-                connections.add(connection);
-            }
+            public boolean hasSettings() { return true; }
+            public void openSettings() { settingsOpened++; }
         };
     }
 
@@ -3539,20 +3527,19 @@ public final class NativeInboxViewTest {
         return null;
     }
 
-    private static final String FOLDERS = "More options";
+    private static final String SETTINGS = "Settings";
 
-    private static void folderListsFromTheChatsMenu() {
-        ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked = new ArrayDeque<>();
+    private static void folderListsFromSettings() {
         ScriptedSender session = new ScriptedSender();
         senderForNext = session;
-        featuresForNext = folderFeatures(asked);
+        featuresForNext = signedInFeatures();
         NativeInboxController.SavedState saved;
         NativeInbox.Message[] chats = {SECOND, FIRST, OLDER, OLDEST};
         try (Inbox h = new Inbox()) {
             h.complete(null, null, page("more-chats", chats));
             h.rows.setSelectionFromTop(1, -12);
             h.drain();
-            TextView menu = headerAction(h, FOLDERS);
+            TextView menu = headerAction(h, SETTINGS);
             TextView compose = headerAction(h, "New message");
             action(menu, true);
 
@@ -3560,9 +3547,7 @@ public final class NativeInboxViewTest {
             for (NativeInboxController.ThreadList list : new NativeInboxController.ThreadList[]{
                     NativeInboxController.ThreadList.REQUESTS, NativeInboxController.ThreadList.SPAM,
                     NativeInboxController.ThreadList.ARCHIVED}) {
-                menu.performClick();
-                check(asked.size() == 1, "the menu asks which list to open");
-                asked.remove().accept(list);
+                h.view.showList(list);
                 h.drain();
                 check(list.title.contentEquals(h.title.getText()), "heading " + list.title);
                 check(h.search.getVisibility() == View.GONE && h.submit.getVisibility() == View.GONE,
@@ -3592,11 +3577,10 @@ public final class NativeInboxViewTest {
             }
             check("Message requests".equals(NativeInboxController.ThreadList.REQUESTS.title)
                     && "Spam".equals(NativeInboxController.ThreadList.SPAM.title)
-                    && "Archived".equals(NativeInboxController.ThreadList.ARCHIVED.title), "menu wording");
+                    && "Archived".equals(NativeInboxController.ThreadList.ARCHIVED.title), "list headings");
 
             // A conversation opened from a list returns to that list.
-            menu.performClick();
-            asked.remove().accept(NativeInboxController.ThreadList.REQUESTS);
+            h.view.showList(NativeInboxController.ThreadList.REQUESTS);
             h.drain();
             h.complete(null, null, page("more-requests", FIRST, SECOND, OLDER, OLDEST));
             h.rows.setSelectionFromTop(1, -7);
@@ -3630,8 +3614,7 @@ public final class NativeInboxViewTest {
             h.rows.setSelectionFromTop(0, 0);
             h.view.back();
             h.drain();
-            menu.performClick();
-            asked.remove().accept(NativeInboxController.ThreadList.ARCHIVED);
+            h.view.showList(NativeInboxController.ThreadList.ARCHIVED);
             h.drain();
             h.complete(null, null, page(null, FIRST));
             NativeInbox.Changes.publish("/fixture/inbox.sqlite", "local-owner");
@@ -3642,7 +3625,7 @@ public final class NativeInboxViewTest {
             saved = h.view.saveState();
         }
         senderForNext = session;
-        featuresForNext = folderFeatures(asked);
+        featuresForNext = signedInFeatures();
         try (Inbox h = new Inbox(saved)) {
             check("Archived".contentEquals(h.title.getText()) && h.adapter.getCount() == 2 && h.worker.isEmpty(),
                     "a recreated view shows the same list");
@@ -3656,11 +3639,11 @@ public final class NativeInboxViewTest {
             check(h.exits == 1, "only Chats leaves the inbox");
         } finally { senderForNext = null; featuresForNext = null; }
 
-        // A purely local inbox has no menu, whatever its hooks say.
-        featuresForNext = folderFeatures(asked);
+        // A purely local inbox has no Settings, whatever its hooks say.
+        featuresForNext = signedInFeatures();
         try (Inbox h = new Inbox()) {
             h.complete(null, null, page(null, FIRST));
-            check(headerAction(h, FOLDERS) == null, "no folder menu without a signed-in source");
+            check(headerAction(h, SETTINGS) == null, "no Settings without a signed-in source");
             h.controller.showList(NativeInboxController.ThreadList.SPAM);
             h.drain();
             check("Local inbox".contentEquals(h.title.getText()) && h.worker.isEmpty(), "and no folder list");
@@ -4664,7 +4647,7 @@ public final class NativeInboxViewTest {
         newMessagesKeepTheReadersPlace();
         olderChatsLoadWhileScrolling();
         newMessageButton();
-        folderListsFromTheChatsMenu();
+        folderListsFromSettings();
         heldChatOffersItsChoices();
         holdingAChatOpensItsOptions();
         signedInChatSearch();
