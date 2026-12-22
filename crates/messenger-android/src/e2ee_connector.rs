@@ -320,13 +320,16 @@ pub(crate) struct ActivityJob {
 impl ActivityJob {
     fn resolve(self, store:&InboxStore, account:&str) -> Option<ChatActivity> {
         if self.expires <= std::time::Instant::now() {return None;}
-        let peer = web_connector::activity::encrypted_peer(store,account,&self.thread)?;
+        let chat = Chat::of(store.encrypted_peer(account,&self.thread).ok()?,&self.thread)?;
+        let address = chat.address().to_owned();
         if let Some(id)=self.read {
             let message=store.message(&id).ok()??;
-            if message.thread_id!=self.thread || message.sender_id!=peer || store.message_detail(&id).ok()?.unsent {return None;}
-            Some(ChatActivity::Read {peer,ids:vec![id]})
+            if message.thread_id!=self.thread || message.sender_id==account || !chat.has(account,&message.sender_id)
+                || store.message_detail(&id).ok()?.unsent {return None;}
+            let member = matches!(chat,Chat::Group(_)).then_some(message.sender_id);
+            Some(ChatActivity::Read {chat:address,member,ids:vec![id]})
         } else {
-            Some(ChatActivity::Typing {peer,active:self.typing})
+            Some(ChatActivity::Typing {chat:address,member:None,active:self.typing})
         }
     }
 }
@@ -688,6 +691,14 @@ enum Chat {
 }
 
 impl Chat {
+    fn of(route: ThreadPeer, thread_id: &str) -> Option<Self> {
+        match route {
+            ThreadPeer::Peer(peer) => Some(Self::Person(peer)),
+            ThreadPeer::Group => Some(Self::Group(messenger_e2ee::group::address(thread_id))),
+            _ => None,
+        }
+    }
+
     fn address(&self) -> &str {
         match self { Self::Person(name) | Self::Group(name) => name }
     }
@@ -724,11 +735,13 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         store.encrypted_peer(account, thread_id)
     };
     let chat = match route {
-        Ok(ThreadPeer::Peer(peer)) => Chat::Person(peer),
-        Ok(ThreadPeer::Group) => Chat::Group(messenger_e2ee::group::address(thread_id)),
         Ok(ThreadPeer::NotEncrypted) => return finish(E2eeSend::not_sent(NOT_ENCRYPTED)),
         Ok(ThreadPeer::NotOneToOne) => return finish(E2eeSend::not_sent(NOT_ONE_TO_ONE)),
         Ok(ThreadPeer::Unknown) => return finish(E2eeSend::not_sent(UNKNOWN_THREAD)),
+        Ok(route) => match Chat::of(route, thread_id) {
+            Some(chat) => chat,
+            None => return finish(E2eeSend::not_sent(UNKNOWN_THREAD)),
+        },
         Err(_) => return finish(E2eeSend::not_sent(INBOX_UNAVAILABLE)),
     };
     if stopping(shared) || !shared.sending_allowed() { return finish(E2eeSend::not_sent(NOT_CONNECTED)); }
@@ -1460,8 +1473,10 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                     ClientEvent::ChatActivity(activity) => activities.push(activity),
                     other => {
                         if let ClientEvent::Message(msg) = &other {
-                            if !msg.is_group && !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_)) {
-                                activities.push(ChatActivity::Typing {peer:msg.sender.user.clone(),active:false});
+                            if !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_)) {
+                                activities.push(ChatActivity::Typing {
+                                    chat: if msg.is_group { msg.chat.to_string() } else { msg.sender.user.clone() },
+                                    member: msg.is_group.then(|| msg.sender.user.clone()), active:false});
                             }
                             if let Content::Media(media) = &msg.content {
                                 if usable_id(&msg.message_id) && !media.transport_payload.is_empty()
@@ -2275,11 +2290,29 @@ mod tests {
         assert_eq!(run(&mut sender, &mut store, 5, "", SendAction::Unsend("mine".into())), E2eeSend::Confirmed);
         assert_eq!(sender.unsends[0].0, to);
 
+        // Reading and typing go to the group; a read names who wrote the message.
+        let resolve = |store: &InboxStore, read: Option<&str>| ActivityJob { thread: GROUP.into(), read: read.map(str::to_owned),
+            typing: true, expires: std::time::Instant::now() + Duration::from_secs(5) }.resolve(store, &account);
+        assert_eq!(resolve(&store, Some("theirs")), Some(ChatActivity::Read { chat: to.clone(), member: Some(THIRD.into()), ids: vec!["theirs".into()] }));
+        assert_eq!(resolve(&store, Some("mine")), None);
+        assert_eq!(resolve(&store, None), Some(ChatActivity::Typing { chat: to.clone(), member: None, active: true }));
+        // Typing shows for a known member until they stop, and never for a stranger.
+        let typing = |member: &str, active| ChatActivity::Typing { chat: to.clone(), member: Some(member.into()), active };
+        shared.sealed_activity(&mut store, &account, typing("100000000000004", true));
+        assert!(!shared.typing_now(GROUP));
+        shared.sealed_activity(&mut store, &account, typing(PEER, true));
+        shared.sealed_activity(&mut store, &account, typing(THIRD, true));
+        shared.sealed_activity(&mut store, &account, typing(PEER, false));
+        assert!(shared.typing_now(GROUP), "one of them still types");
+        shared.sealed_activity(&mut store, &account, typing(THIRD, false));
+        assert!(!shared.typing_now(GROUP));
+
         // Once the account has left, nothing reaches the client.
         store.apply_participants(&account, &[ParticipantChange::Remove { thread_id: GROUP.into(), contact_id: account.clone() }]).unwrap();
         let asked = sender.calls.len();
         assert_eq!(run(&mut sender, &mut store, 6, "late", SendAction::Text), E2eeSend::not_sent(NOT_ONE_TO_ONE));
         assert_eq!(sender.calls.len(), asked);
+        assert_eq!(resolve(&store, None), None);
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2431,19 +2464,19 @@ mod tests {
             assert!(next().is_none());
         }
         queue(THREAD,Some("peer"));
-        assert_eq!(next(),Some(ChatActivity::Read {peer:PEER.into(),ids:vec!["peer".into()]}));
+        assert_eq!(next(),Some(ChatActivity::Read {chat:PEER.into(),member:None,ids:vec!["peer".into()]}));
         queue(THREAD,None);
-        assert_eq!(next(),Some(ChatActivity::Typing {peer:PEER.into(),active:true}));
+        assert_eq!(next(),Some(ChatActivity::Typing {chat:PEER.into(),member:None,active:true}));
         queue(THREAD,None);
         shared.set_sending_allowed(false);
         assert!(next().is_none());
         queue(THREAD,None);
         assert!(next().is_none());
-        shared.sealed_activity(&mut store,&account,ChatActivity::Read{peer:PEER.into(),ids:vec!["own".into()]});
+        shared.sealed_activity(&mut store,&account,ChatActivity::Read{chat:PEER.into(),member:None,ids:vec!["own".into()]});
         assert!(store.message_detail("own").unwrap().seen);
-        shared.sealed_activity(&mut store,&account,ChatActivity::Typing {peer:PEER.into(),active:true});
+        shared.sealed_activity(&mut store,&account,ChatActivity::Typing {chat:PEER.into(),member:None,active:true});
         assert!(shared.typing_now(THREAD));
-        shared.sealed_activity(&mut store,&account,ChatActivity::Typing {peer:PEER.into(),active:false});
+        shared.sealed_activity(&mut store,&account,ChatActivity::Typing {chat:PEER.into(),member:None,active:false});
         assert!(!shared.typing_now(THREAD));
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -514,6 +514,10 @@ fn the_peer_of_an_encrypted_one_to_one_thread_is_found_and_nothing_else_is_one()
         store.apply_participants(ME, &members.iter().map(|m| add(id, m)).collect::<Vec<_>>()).unwrap();
     }
     assert_eq!(store.encrypted_peer(ME, "g-ours").unwrap(), ThreadPeer::Group);
+    assert!(store.is_participant(ME, "g-ours", "p2").unwrap());
+    assert!(!store.is_participant(ME, "g-ours", "p3").unwrap());
+    assert!(!store.is_participant(ME, "g-late", "p1").unwrap());
+    assert!(store.is_participant("account-b", "g-ours", "p1").is_err());
     assert_eq!(store.encrypted_peer(ME, "g-left").unwrap(), ThreadPeer::NotOneToOne);
     assert_eq!(store.encrypted_peer(ME, "g-late").unwrap(), ThreadPeer::Unknown);
     // Another account's view, or a bad id, is an error and reveals nothing.

@@ -826,12 +826,12 @@ fn invalid_quote_is_refused_before_lookup() {
 fn chat_activity_sends_only_the_requested_stanza_to_the_bare_peer() {
     use crate::activity::ChatActivity;
     let mut h = online_with(server_with(&[2],&[]));
-    let read = |peer:&str,ids:Vec<String>| ChatActivity::Read {peer:peer.into(),ids};
+    let read = |peer:&str,ids:Vec<String>| ChatActivity::Read {chat:peer.into(),member:None,ids};
     assert!(!h.client.send_chat_activity(&read(PEER,vec![]),123));
     assert!(!h.client.send_chat_activity(&read(&own(),vec!["id".into()]),123));
     assert!(h.client.send_chat_activity(&read(PEER,vec!["a".into(),"b".into()]),123));
     for active in [true,false] {
-        assert!(h.client.send_chat_activity(&ChatActivity::Typing {peer:PEER.into(),active},124));
+        assert!(h.client.send_chat_activity(&ChatActivity::Typing {chat:PEER.into(),member:None,active},124));
     }
     let server = h.server();
     let read = server.received_tagged("receipt");

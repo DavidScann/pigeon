@@ -298,3 +298,30 @@ fn the_sender_key_is_stored_before_the_stanza_leaves_and_an_unanswered_send_is_n
     assert_eq!(h.store.load().unwrap().map(|b| b.to_vec()), Some(at_arrival), "nothing was left to store");
     assert_eq!(h.client.device().sender_key_count(), 1);
 }
+
+#[test]
+fn typing_and_read_marks_go_to_the_group_and_a_read_names_the_writer() {
+    use crate::activity::ChatActivity;
+    let mut h = online_with(group_server());
+    let read = |member: Option<&str>, chat: &str| ChatActivity::Read {
+        chat: chat.into(),
+        member: member.map(str::to_owned),
+        ids: vec!["a".into()],
+    };
+    // A group read must say whose message it was; a one-to-one read must not.
+    for wrong in [read(None, &group()), read(Some(&own()), &group()), read(Some(OTHER), PEER), read(None, "x@g.us")] {
+        assert!(!h.client.send_chat_activity(&wrong, 5));
+    }
+    assert!(h.client.send_chat_activity(&read(Some(OTHER), &group()), 5));
+    let typing = ChatActivity::Typing { chat: group(), member: None, active: true };
+    assert!(h.client.send_chat_activity(&typing, 5));
+    let server = h.server();
+    let receipts = server.received_tagged("receipt");
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].attr_string("to"), Some(group()));
+    assert_eq!(receipts[0].attr_string("participant"), Some(format!("{OTHER}@msgr")));
+    assert_eq!(receipts[0].attr_string("type").as_deref(), Some("read"));
+    let states = server.received_tagged("chatstate");
+    assert_eq!((states.len(), states[0].attr_string("to")), (1, Some(group())));
+    assert!(states[0].attr("participant").is_none());
+}

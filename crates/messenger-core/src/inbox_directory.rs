@@ -277,6 +277,17 @@ impl InboxStore {
         Ok(self.thread_route(account, thread_id)?.peer)
     }
 
+    /// Whether `contact` is listed in the thread.
+    pub fn is_participant(&self, account: &str, thread_id: &str, contact: &str) -> Result<bool, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        valid_id(thread_id)?;
+        valid_id(contact)?;
+        if !available(&self.connection)? { return Ok(false); }
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inbox_participants WHERE thread_id=?1 AND contact_id=?2)",
+            [thread_id, contact], |r| r.get(0))?)
+    }
+
     pub fn thread_route(&self, account: &str, thread_id: &str) -> Result<ThreadRoute, StorageError> {
         if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
         let tx = self.connection.unchecked_transaction()?;

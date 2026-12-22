@@ -145,7 +145,8 @@ impl Shared {
         activity: ChatActivity,
     ) {
         match activity {
-            ChatActivity::Read { peer, ids } => {
+            ChatActivity::Read { member: Some(_), .. } => {}
+            ChatActivity::Read { chat: peer, member: None, ids } => {
                 let _writer = inbox_write_lock();
                 if store
                     .note_seen(
@@ -160,15 +161,26 @@ impl Shared {
                     lock(&self.status).changes += 1;
                 }
             }
+            ChatActivity::Typing { chat, member: Some(member), active } => {
+                let Some(thread) = chat.strip_suffix("@g.us") else { return };
+                // Only someone we know to be in a group we are in.
+                if !active
+                    || (matches!(store.encrypted_peer(account, thread), Ok(ThreadPeer::Group))
+                        && store.is_participant(account, thread, &member).unwrap_or(false))
+                {
+                    lock(&self.activity).update(thread, &member, active, Instant::now());
+                }
+            }
             ChatActivity::Typing {
-                peer,
+                chat: peer,
+                member: None,
                 active: false,
             } => {
                 lock(&self.activity)
                     .inbound
                     .retain(|(_, sender), _| sender != &peer);
             }
-            ChatActivity::Typing { peer, active } => {
+            ChatActivity::Typing { chat: peer, member: None, active } => {
                 if let Ok(Some(thread)) = store.thread_with_peer(account, &peer)
                     && encrypted_peer(store, account, &thread).as_deref() == Some(peer.as_str())
                 {

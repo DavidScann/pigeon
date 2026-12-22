@@ -1,11 +1,13 @@
-//! One-to-one typing and read receipts. Shapes follow the public whatsmeow
-//! presence and receipt descriptions, with no group or global presence updates.
+//! Typing and read receipts. Shapes follow the public whatsmeow presence and
+//! receipt descriptions, with no global presence updates. In a group the stanza
+//! goes to the group and `participant` names the person it is about.
 //! Callers must check the account's sharing preference and message ownership.
 
 use crate::{
     client::Client,
     events::ClientEvent,
-    jid::{Jid, MESSENGER_SERVER},
+    group,
+    jid::{GROUP_SERVER, Jid, MESSENGER_SERVER},
     node::Node,
 };
 use messenger_protocol::connector::Transport;
@@ -15,8 +17,12 @@ pub const MAX_READ_IDS: usize = 50;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum ChatActivity {
-    Typing { peer: String, active: bool },
-    Read { peer: String, ids: Vec<String> },
+    /// `chat` is an account id or a [`group::address`]. `member` says who types
+    /// in a group; it is `None` one to one and when we are the one typing.
+    Typing { chat: String, member: Option<String>, active: bool },
+    /// Received: the person of a one-to-one chat read `ids`. Sent: we read `ids`,
+    /// which in a group were all written by `member`.
+    Read { chat: String, member: Option<String>, ids: Vec<String> },
 }
 
 impl fmt::Debug for ChatActivity {
@@ -41,13 +47,21 @@ fn valid_id(id: &str) -> bool {
 
 pub(crate) fn incoming(node: &Node, account: u64) -> Option<ClientEvent> {
     let from = node.attr_jid("from")?;
-    if from.server != MESSENGER_SERVER
-        || !valid_peer(&from.user, account)
-        || node.attr("participant").is_some()
+    let (chat, member) = if from.server == GROUP_SERVER {
+        let member = node.attr_jid("participant")?;
+        if member.server != MESSENGER_SERVER || !valid_peer(&member.user, account) {
+            return None;
+        }
+        (group::address(&from.user), Some(member.user))
+    } else if from.server == MESSENGER_SERVER
+        && valid_peer(&from.user, account)
+        && node.attr("participant").is_none()
     {
+        (from.user, None)
+    } else {
         return None;
-    }
-    let peer = from.user;
+    };
+    group::chat(&chat)?;
     let activity = match node.tag.as_str() {
         "chatstate" => {
             let [state] = node.children() else {
@@ -58,9 +72,10 @@ pub(crate) fn incoming(node: &Node, account: u64) -> Option<ClientEvent> {
                 "paused" => false,
                 _ => return None,
             };
-            ChatActivity::Typing { peer, active }
+            ChatActivity::Typing { chat, member, active }
         }
-        "receipt" if node.attr_string("type").as_deref() == Some("read") => {
+        // One reader of a group says nothing about the others, so that is not reported.
+        "receipt" if member.is_none() && node.attr_string("type").as_deref() == Some("read") => {
             let mut ids = vec![node.attr_string("id").filter(|id| valid_id(id))?];
             if let Some(list) = node.child("list") {
                 for item in list.children().iter().take(MAX_READ_IDS - 1) {
@@ -71,7 +86,7 @@ pub(crate) fn incoming(node: &Node, account: u64) -> Option<ClientEvent> {
                     }
                 }
             }
-            ChatActivity::Read { peer, ids }
+            ChatActivity::Read { chat, member, ids }
         }
         _ => return None,
     };
@@ -84,13 +99,13 @@ impl<T: Transport> Client<T> {
         if !self.is_online() {
             return false;
         }
-        let peer = match activity {
-            ChatActivity::Typing { peer, .. } | ChatActivity::Read { peer, .. } => peer,
-        };
-        if !valid_peer(peer, self.device().account_id()) {
+        let account = self.device().account_id();
+        let (ChatActivity::Typing { chat, .. } | ChatActivity::Read { chat, .. }) = activity;
+        let Some(to) = group::chat(chat) else { return false };
+        let in_group = to.server == GROUP_SERVER;
+        if !in_group && !valid_peer(chat, account) {
             return false;
         }
-        let to = Jid::new(peer, MESSENGER_SERVER);
         let stanza = match activity {
             ChatActivity::Typing { active, .. } => Node::new("chatstate")
                 .with_attr("to", to)
@@ -99,11 +114,13 @@ impl<T: Transport> Client<T> {
                 } else {
                     "paused"
                 })]),
-            ChatActivity::Read { ids, .. } => {
+            ChatActivity::Read { ids, member, .. } => {
                 if seconds == 0
                     || ids.is_empty()
                     || ids.len() > MAX_READ_IDS
                     || !ids.iter().all(|id| valid_id(id))
+                    || member.is_some() != in_group
+                    || member.as_ref().is_some_and(|m| !valid_peer(m, account))
                 {
                     return false;
                 }
@@ -112,6 +129,9 @@ impl<T: Transport> Client<T> {
                     .with_attr("type", "read")
                     .with_attr("id", ids[0].as_str())
                     .with_attr("t", seconds.to_string());
+                if let Some(member) = member {
+                    receipt = receipt.with_attr("participant", Jid::new(member.as_str(), MESSENGER_SERVER));
+                }
                 if ids.len() > 1 {
                     let rest = ids[1..]
                         .iter()
@@ -153,7 +173,8 @@ mod tests {
             assert_eq!(
                 event,
                 ClientEvent::ChatActivity(ChatActivity::Typing {
-                    peer: "123".into(),
+                    chat: "123".into(),
+                    member: None,
                     active
                 })
             );
@@ -172,10 +193,44 @@ mod tests {
         assert_eq!(
             event,
             ClientEvent::ChatActivity(ChatActivity::Read {
-                peer: "123".into(),
+                chat: "123".into(),
+                member: None,
                 ids: vec!["synthetic-id".into(), "another".into()]
             })
         );
         assert!(!format!("{event:?}").contains("synthetic-id"));
+    }
+
+    #[test]
+    fn a_group_names_who_types_and_reports_no_reader() {
+        let state = |participant: Option<Jid>| {
+            let node = Node::new("chatstate")
+                .with_attr("from", Jid::new("77", "g.us"))
+                .with_children(vec![Node::new("composing")]);
+            match participant {
+                Some(jid) => node.with_attr("participant", jid),
+                None => node,
+            }
+        };
+        let typing = incoming(&state(Some(Jid::messenger("123", 3))), 456).unwrap();
+        assert_eq!(
+            typing,
+            ClientEvent::ChatActivity(ChatActivity::Typing {
+                chat: "77@g.us".into(),
+                member: Some("123".into()),
+                active: true
+            })
+        );
+        assert!(!format!("{typing:?}").contains("77") && !format!("{typing:?}").contains("123"));
+        // Nobody named, ourselves on another device, or an address we do not know.
+        for who in [None, Some(Jid::messenger("456", 1)), Some(Jid::new("123", "lid"))] {
+            assert!(incoming(&state(who), 456).is_none());
+        }
+        let read = Node::new("receipt")
+            .with_attr("from", Jid::new("77", "g.us"))
+            .with_attr("participant", Jid::messenger("123", 3))
+            .with_attr("type", "read")
+            .with_attr("id", "synthetic-id");
+        assert!(incoming(&read, 456).is_none());
     }
 }
