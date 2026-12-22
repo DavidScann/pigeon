@@ -156,26 +156,6 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         next.show();
     }
 
-    /** The text of one chat option. */
-    String label(ChatManageFlow.Option option, ChatManageFlow.Chat chat) {
-        switch (option) {
-            case MEMBERS: return "Members";
-            case RENAME: return "Rename group";
-            case PHOTO: return "Group photo";
-            case QUICK_EMOJI: return "Quick emoji for everyone in the chat";
-            case THEME: return "Theme for everyone in the chat";
-            case NICKNAMES: return "Nicknames";
-            case MUTE: return chat.mutedAt(System.currentTimeMillis())
-                    ? "Muted on your account (all devices) · change"
-                    : "Mute on your account (all devices)";
-            case LEAVE: return "Leave group";
-            case ACCEPT: return "Accept request";
-            case BLOCK: return "Block";
-            case UNBLOCK: return "Unblock";
-            default: return "Delete chat";
-        }
-    }
-
     /** {@code refresh} redraws the open chat, and leaves it once it has been deleted. */
     void choose(ChatManageFlow.Option option, String thread, ChatManageFlow.Chat chat, Runnable refresh) {
         if (!usable()) return;
@@ -225,7 +205,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             if (chat == null) return;
             LinearLayout row = new LinearLayout(activity);
             for (ChatManageFlow.Option option : ChatManageFlow.heldOptions(chat)) {
-                String label = label(option, chat);
+                String label = ChatDetails.label(option);
                 boolean harmful = option == ChatManageFlow.Option.DELETE || option == ChatManageFlow.Option.BLOCK;
                 String spoken = option == ChatManageFlow.Option.BLOCK || option == ChatManageFlow.Option.UNBLOCK
                         ? label + " " + chat.who() : label;

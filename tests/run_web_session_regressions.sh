@@ -23,7 +23,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/NewMessageFlowTest.java" \
     "$web_src/NativeChatManager.java" "$web_src/ChatManageFlow.java" "$web_src/ChatManager.java" "$web_src/GroupPhoto.java" \
     "$web_repo/tests/web-session-host/ChatManageFlowTest.java" \
-    "$web_src/ChatDetails.java" "$web_repo/tests/web-session-host/ChatDetailsTest.java" \
+    "$web_src/ChatDetails.java" "$web_src/ChatDetailsScreen.java" "$web_repo/tests/web-session-host/ChatDetailsTest.java" \
     "$web_src/RowTime.java" "$web_repo/tests/web-session-host/RowTimeTest.java" \
     "$web_src/NativePolls.java" "$web_src/Polls.java" "$web_src/PollFlow.java" "$web_src/PollCard.java" \
     "$web_src/PollActions.java" "$web_repo/tests/web-session-host/PollsTest.java" \

@@ -61,8 +61,12 @@ final class NativeInboxView {
         default void compose(java.util.function.Consumer<String> open) {}
         /** Whether the chat list offers its folder menu. */
         default boolean hasFolders() { return false; }
-        /** Shows the folder menu and hands back the list picked. */
-        default void folders(java.util.function.Consumer<NativeInboxController.ThreadList> open) {}
+        /**
+         * Shows the list's menu: hands back the list picked, or runs {@code connection} for the
+         * connection status screen.
+         */
+        default void folders(java.util.function.Consumer<NativeInboxController.ThreadList> open,
+                Runnable connection) {}
         /** Whether this chat has been deleted from the account since it was opened. */
         default boolean removed(String thread) { return false; }
         void avatar(TextView view, String thread);
@@ -73,6 +77,8 @@ final class NativeInboxView {
         default void styleComposer(TextView attach, TextView emojis, TextView mic, TextView send,
                 boolean recording, boolean sendingText, boolean editing) {}
         default void styleHeader(TextView back, TextView find, TextView call, TextView video, TextView menu) {}
+        /** Draws the chat list's own buttons; either may be null. */
+        default void styleListHeader(TextView compose, TextView menu) {}
         /**
          * Fills {@code view} with an inline preview of the attachment and returns true, or returns false
          * and leaves it hidden when the row has none. {@code maxWidthPx} is the widest box wanted.
@@ -130,7 +136,13 @@ final class NativeInboxView {
         default void pickEmoji(java.util.function.Consumer<String> done) { }
         default String quickEmoji(String thread) { return null; }
         int accent(String thread);
-        void options(String thread, Runnable refresh);
+        /**
+         * Opens one chat's details screen. {@code refresh} runs after a change to the chat, and
+         * {@code search} opens find in that conversation.
+         */
+        void details(String thread, Runnable refresh, Runnable search);
+        /** Opens the short menu of a chat held in the list, from which the details screen opens too. */
+        default void listMenu(String thread, Runnable refresh, Runnable search) {}
         /** Adds what a chat held in requests or spam allows. {@code refresh} runs after a confirmed change. */
         default void heldActions(String thread, LinearLayout column, Runnable refresh) {}
         /** Opens Meta's Messenger on this chat for a call. This app never places one. */
@@ -149,7 +161,9 @@ final class NativeInboxView {
     private final boolean readOnly;
     private final TextView back, heading, messages, latest, banner, submit, status, retry;
     private final TextView newer, match, more, find;
-    private final LinearLayout editor;
+    private final LinearLayout header, editor;
+    /** Offered while the chat list is filtered: search the text of all messages for the same words. */
+    private final TextView searchMessages;
     private final EditText search;
     private final InboxList rows;
     private final NativeInboxAdapter adapter;
@@ -171,6 +185,9 @@ final class NativeInboxView {
     private Composer composer;
     private State displayed;
     private boolean disposed, updatingSearch;
+    /** A chat to open find in conversation in, once its saved messages are read. */
+    private String pendingFind;
+    private final Runnable dayTurn = this::refreshTimes;
     /** How many rows ahead of the screen the signed-in inbox loads more. */
     private static final int AHEAD = 12;
     /** The last answer about older rows on the server, for the list on show. See {@link NativeHistory}. */
@@ -194,12 +211,24 @@ final class NativeInboxView {
         this.onExit = onExit;
         this.readOnly = controller.readOnly();
 
-        LinearLayout header = new LinearLayout(context);
+        header = new LinearLayout(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
         // A completed page can be waiting for its render without changing where Back goes.
         back = action(readOnly ? "‹ Status" : "‹ Chats", () -> { if (sameRoute(controller.state())) back(); });
         header.addView(back, new LinearLayout.LayoutParams(-2, -2));
-        heading = label(readOnly ? "Chats" : "Local inbox", 21, palette.ink, true);
+        // In an open chat the name and picture are a button to the chat's details.
+        heading = new TextView(context) {
+            @Override public CharSequence getAccessibilityClassName() {
+                return isClickable() ? "android.widget.Button" : super.getAccessibilityClassName();
+            }
+            @Override public CharSequence getContentDescription() {
+                return isClickable() ? getText() + ", chat info" : super.getContentDescription();
+            }
+        };
+        heading.setText(readOnly ? "Chats" : "Local inbox");
+        heading.setTextColor(palette.ink);
+        heading.setTextSize(21);
+        heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         heading.setMaxLines(2);
         heading.setEllipsize(TextUtils.TruncateAt.END);
         heading.setPadding(0, dp(4), dp(10), dp(4));
@@ -230,13 +259,8 @@ final class NativeInboxView {
             chatVideo.setContentDescription("Video call in Meta's Messenger");
             chatVideo.setVisibility(View.GONE);
             header.addView(chatVideo, new LinearLayout.LayoutParams(-2, -2));
-            TextView menu = action("•••", () -> {
-                if (displayed != null && current() && displayed.screen == Screen.HISTORY) {
-                    String thread = displayed.selectedThreadId;
-                    features.options(thread, () -> chatChanged(thread));
-                }
-            });
-            menu.setContentDescription("Chat options and theme");
+            TextView menu = action("•••", this::showChatDetails);
+            menu.setContentDescription("Chat info");
             menu.setVisibility(View.GONE);
             header.addView(menu, new LinearLayout.LayoutParams(-2, -2));
             chatMenu = menu;
@@ -258,9 +282,11 @@ final class NativeInboxView {
                         || displayed.list != ThreadList.CHATS) return;
                 hideKeyboard();
                 saveViewport();
-                features.folders(list -> { if (!disposed) controller.showList(list); });
+                // The status screen is where Back from the list leads.
+                features.folders(list -> { if (!disposed) controller.showList(list); },
+                        () -> { if (sameRoute(controller.state()) && displayed.screen == Screen.THREADS) back(); });
             });
-            folders.setContentDescription("Message requests, spam and archived chats");
+            folders.setContentDescription("More options");
             folders.setVisibility(View.GONE);
             header.addView(folders, new LinearLayout.LayoutParams(-2, -2));
         }
@@ -309,7 +335,17 @@ final class NativeInboxView {
         editor.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
         submit = action("Search", this::submitQuery);
         editor.addView(submit, new LinearLayout.LayoutParams(-2, -2));
-        root.addView(editor, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout searching = new LinearLayout(context);
+        searching.setOrientation(LinearLayout.VERTICAL);
+        searching.addView(editor, new LinearLayout.LayoutParams(-1, -2));
+        searchMessages = action("", this::searchMessages);
+        searchMessages.setGravity(Gravity.CENTER_VERTICAL);
+        searchMessages.setMaxLines(2);
+        searchMessages.setEllipsize(TextUtils.TruncateAt.END);
+        searchMessages.setPadding(dp(18), dp(12), dp(18), dp(12));
+        searchMessages.setVisibility(View.GONE);
+        searching.addView(searchMessages, new LinearLayout.LayoutParams(-1, -2));
+        root.addView(searching, new LinearLayout.LayoutParams(-1, -2));
         status = label("", 14, palette.muted, false);
         status.setPadding(dp(16), dp(8), dp(16), dp(8));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -369,6 +405,79 @@ final class NativeInboxView {
         if (readOnly) rows.watchEdges(this::loadAhead);
         controller.setListener(this::render);
         render(controller.state());
+        refreshTimes();
+    }
+
+    /**
+     * Redraws the times in the chat list, which change with the day, and waits for the next one. Also
+     * for a resumed screen: the wait does not count time asleep.
+     */
+    void refreshTimes() {
+        if (disposed || !readOnly) return;
+        if (displayed != null && displayed.screen == Screen.THREADS) adapter.notifyDataSetChanged();
+        header.removeCallbacks(dayTurn);
+        header.postDelayed(dayTurn, RowTime.untilNextDay(System.currentTimeMillis(), java.time.ZoneId.systemDefault()));
+    }
+
+    private void showChatDetails() {
+        if (displayed == null || !current() || displayed.screen != Screen.HISTORY) return;
+        hideKeyboard();
+        openDetails(displayed.selectedThreadId);
+    }
+
+    /** The details screen of one chat, also to bring it back after a rotation. */
+    void openDetails(String thread) {
+        if (disposed || features == null || thread == null) return;
+        features.details(thread, chatRefresh(thread), () -> searchIn(thread));
+    }
+
+    /** What runs after a change made from a chat's details or its menu in the list. */
+    private Runnable chatRefresh(String thread) {
+        return () -> {
+            if (!current()) return;
+            if (displayed.screen != Screen.THREADS) chatChanged(thread);
+            else if (features.removed(thread)) controller.refreshThreads();
+            else adapter.notifyDataSetChanged();
+        };
+    }
+
+    /** Find in conversation, from the details screen: the chat opens first if it is not on screen. */
+    private void searchIn(String thread) {
+        if (disposed || displayed == null) return;
+        pendingFind = thread;
+        if (displayed.screen == Screen.HISTORY && thread.equals(displayed.selectedThreadId)
+                && displayed.selectedMessageId == null && displayed.searchThreadId == null) findWhenLoaded();
+        else controller.openThread(thread);
+    }
+
+    private void findWhenLoaded() {
+        if (pendingFind == null || !current()) return;
+        NativeInboxController.Pane pane = displayed.history;
+        if (displayed.screen != Screen.HISTORY || !pendingFind.equals(displayed.selectedThreadId)
+                || displayed.selectedMessageId != null || displayed.searchThreadId != null
+                || pane.error != NativeInbox.Error.NONE) {
+            pendingFind = null;
+            return;
+        }
+        if (displayed.loading || !pane.loaded) return;
+        pendingFind = null;
+        if (pane.rows.isEmpty()) {
+            lastActionNotice = "No messages saved on this device to search.";
+            showNotice();
+        } else findInConversation();
+    }
+
+    /** The row under the filtered chat list: the same words, in the text of all messages. */
+    private void searchMessages() {
+        State state = controller.state();
+        if (!sameRoute(state) || displayed.screen != Screen.THREADS || displayed.list != ThreadList.CHATS) return;
+        String text = search.getText().toString();
+        if (!NativeInboxController.hasQueryText(text)) return;
+        hideKeyboard();
+        saveViewport();
+        controller.showSearch();
+        controller.setMessageQuery(text);
+        controller.submitSearch();
     }
 
     /** Something was changed about the open chat: redraw it, or leave it once it has been deleted. */
@@ -608,9 +717,17 @@ final class NativeInboxView {
             if (features != null) features.headerAvatar(heading, history && !scoped ? state.selectedThreadId : null);
             ++headingGeneration;
             if (readOnly && (history || scoped)) refreshHeading();
-            showAction(messages, chats);
+            // The signed-in list searches messages from its search box, and its menu leads to the status.
+            showAction(messages, chats && !readOnly);
             if (compose != null) showAction(compose, chats);
             if (folders != null) showAction(folders, chats);
+            boolean root = folders != null && chats;
+            back.setVisibility(root ? View.GONE : View.VISIBLE);
+            heading.setPadding(root ? dp(16) : 0, dp(4), dp(10), dp(4));
+            boolean opens = features != null && history && !scoped;
+            heading.setOnClickListener(opens ? view -> showChatDetails() : null);
+            heading.setClickable(opens);
+            heading.setFocusable(opens);
             showAction(latest, state.selectedMessageId != null && !state.viewingReply);
             match.setText(state.viewingReply ? "Show original" : "Return to match");
             back.setText(scoped || state.viewingReply ? "‹ Chat" : state.returnToSearch ? "‹ Results"
@@ -640,7 +757,13 @@ final class NativeInboxView {
                 updatingSearch = false;
             }
         }
+        boolean offer = readOnly && state.screen == Screen.THREADS && state.list == ThreadList.CHATS
+                && NativeInboxController.hasQueryText(state.query);
+        showAction(searchMessages, offer);
+        if (offer) searchMessages.setText("Search messages for \u201c" + state.query.trim() + "\u201d");
+        // The signed-in chat list has no standing line; other screens say what they cover.
         baseBanner = readOnly ? (history ? readOnlyLabel
+                : state.screen == Screen.THREADS && state.list == ThreadList.CHATS ? ""
                 : serverSearchable(state) ? "Messages on this phone and on Messenger" : "Messages saved on this device")
                 : "Offline · No Messenger connection";
         if (pane.newerCount > 0) {
@@ -700,6 +823,7 @@ final class NativeInboxView {
                 && state.selectedMessageId == null && atNewest()) {
             controller.refreshUpdates(state, this::atNewest);
         }
+        findWhenLoaded();
     }
 
     /** Whether the list on show takes in new rows by itself. A search or a found message holds still. */
@@ -924,11 +1048,7 @@ final class NativeInboxView {
             if (!current()) return;
             hideKeyboard();
             String thread = message.threadId;
-            features.options(thread, () -> {
-                if (!current() || displayed.screen != Screen.THREADS) return;
-                if (features.removed(thread)) controller.refreshThreads();
-                else adapter.notifyDataSetChanged();
-            });
+            features.listMenu(thread, chatRefresh(thread), () -> searchIn(thread));
             return;
         }
         if (readOnly && (message.unsent || displayed == null || displayed.screen != Screen.HISTORY)) return;
@@ -1788,7 +1908,9 @@ final class NativeInboxView {
         chatCall.setTextColor(text);
         chatVideo.setTextColor(text);
         if (folders != null) folders.setTextColor(text);
+        if (compose != null) compose.setTextColor(text);
         features.styleHeader(back, find, chatCall, chatVideo, chatMenu);
+        features.styleListHeader(compose, folders);
     }
 
     /** Refresh presentation on the existing pane. Keep its editor and scroll anchor. */
@@ -1809,6 +1931,7 @@ final class NativeInboxView {
         String timer = expiry == null || sendThread == null ? null : expiry.line(sendThread);
         if (timer != null) text += "\n" + timer;
         if (!text.contentEquals(banner.getText())) banner.setText(text);
+        banner.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     /** The send bar belongs to one open conversation on the history screen, not to a search hit or a quoted message. */
@@ -1846,6 +1969,7 @@ final class NativeInboxView {
         rows.watchEdges(null);
         search.removeCallbacks(searchPause);
         status.removeCallbacks(searchPoll);
+        header.removeCallbacks(dayTurn);
         dismissOptions();
         disposed = true;
         detachComposer();
