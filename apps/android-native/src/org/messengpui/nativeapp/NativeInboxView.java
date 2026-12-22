@@ -1,7 +1,9 @@
 package org.messengpui.nativeapp;
 
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -69,8 +71,15 @@ final class NativeInboxView {
                 Runnable connection) {}
         /** Whether this chat has been deleted from the account since it was opened. */
         default boolean removed(String thread) { return false; }
-        void avatar(TextView view, String thread);
-        /** Puts the conversation picture next to {@code title}; a null thread removes it. */
+        /**
+         * Paints a conversation's or a person's picture on {@code view} when there is one, and leaves it as
+         * it is otherwise. A null key means the view waits for none. See {@link NativeInboxAdapter#PERSON}.
+         */
+        void avatar(TextView view, String key);
+        /**
+         * Puts the conversation picture next to {@code title}, over whatever stands in for it there; a null
+         * thread lets go of the title.
+         */
         default void headerAvatar(TextView title, String thread) {}
         default void chatHeading(String thread, java.util.function.Consumer<String> ready) {}
         default void invalidateAvatars() {}
@@ -162,6 +171,8 @@ final class NativeInboxView {
     private final TextView back, heading, messages, latest, banner, submit, status, retry;
     private final TextView newer, match, more, find;
     private final LinearLayout header, editor;
+    /** The heading over the status line, between the header's buttons. */
+    private final LinearLayout titles;
     /** Offered while the chat list is filtered: search the text of all messages for the same words. */
     private final TextView searchMessages;
     private final EditText search;
@@ -231,8 +242,12 @@ final class NativeInboxView {
         heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         heading.setMaxLines(2);
         heading.setEllipsize(TextUtils.TruncateAt.END);
-        heading.setPadding(0, dp(4), dp(10), dp(4));
-        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        heading.setPadding(0, dp(4), 0, dp(4));
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        titles = new LinearLayout(context);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+        header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
         messages = action("Messages", () -> {
             if (!sameRoute(controller.state()) || displayed.screen != Screen.THREADS) return;
             hideKeyboard();
@@ -290,11 +305,21 @@ final class NativeInboxView {
             folders.setVisibility(View.GONE);
             header.addView(folders, new LinearLayout.LayoutParams(-2, -2));
         }
-        root.addView(header);
+        LinearLayout bar = new LinearLayout(context);
+        bar.setOrientation(LinearLayout.VERTICAL);
+        bar.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         banner = label("", 13, palette.banner, false);
-        banner.setPadding(dp(16), 0, dp(16), dp(8));
         banner.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        root.addView(banner);
+        // Under the name, where the buttons leave room to read it. With large text or a narrow screen the
+        // line takes the bar's whole width instead: it says whether the chat is encrypted, so it is never cut.
+        if (statusBesideName(context)) {
+            banner.setPadding(0, 0, 0, dp(4));
+            titles.addView(banner, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            banner.setPadding(dp(16), 0, dp(16), dp(8));
+            bar.addView(banner, new LinearLayout.LayoutParams(-1, -2));
+        }
 
         editor = new LinearLayout(context);
         editor.setGravity(Gravity.CENTER_VERTICAL);
@@ -371,7 +396,7 @@ final class NativeInboxView {
         }, item -> {
             if (composer != null) composer.confirmRemoval(item);
         }, this::showOptions, this::openReply);
-        if (readOnly) adapter.showWebThreads(controller::fromOwner);
+        if (readOnly) adapter.showWebThreads(controller::fromOwner, controller::isOwner);
         adapter.features = features;
         adapter.palette = palette;
         adapter.accent = palette.outgoing;
@@ -715,7 +740,7 @@ final class NativeInboxView {
                     : NativeWebInbox.READ_ONLY_NOTICE;
             heading.setText(scoped || history ? chatTitle : searching ? "Messages"
                     : folder ? state.list.title : readOnly ? "Chats" : "Local inbox");
-            if (features != null) features.headerAvatar(heading, history && !scoped ? state.selectedThreadId : null);
+            showHeaderPicture(history && !scoped ? state.selectedThreadId : null);
             ++headingGeneration;
             if (readOnly && (history || scoped)) refreshHeading();
             // The signed-in list searches messages from its search box, and its menu leads to the status.
@@ -724,7 +749,7 @@ final class NativeInboxView {
             if (folders != null) showAction(folders, chats);
             boolean root = folders != null && chats;
             back.setVisibility(root ? View.GONE : View.VISIBLE);
-            heading.setPadding(root ? dp(16) : 0, dp(4), dp(10), dp(4));
+            titles.setPadding(root ? dp(16) : 0, 0, dp(10), 0);
             boolean opens = features != null && history && !scoped;
             heading.setOnClickListener(opens ? view -> showChatDetails() : null);
             heading.setClickable(opens);
@@ -952,6 +977,7 @@ final class NativeInboxView {
             if (!disposed && generation == headingGeneration && thread.equals(titledThread(displayed)) && title != null && !title.trim().isEmpty()
                     && !title.contentEquals(heading.getText())) {
                 heading.setText(title);
+                showHeaderPicture(displayed.screen == Screen.HISTORY ? thread : null);
             }
         });
     }
@@ -1919,8 +1945,28 @@ final class NativeInboxView {
         if (disposed || features == null || displayed == null) return;
         String thread = displayed.screen == Screen.HISTORY ? displayed.selectedThreadId : null;
         features.invalidateAvatars();
-        features.headerAvatar(heading, thread);
+        showHeaderPicture(thread);
         applyTheme(thread);
+    }
+
+    /** The initial the chat list shows, then the chat's picture over it where there is one. */
+    private void showHeaderPicture(String thread) {
+        if (features == null) return;
+        String title = heading.getText().toString();
+        Drawable initial = null;
+        if (thread != null && !title.isEmpty()) {
+            initial = new InitialDrawable(NativeInboxAdapter.avatarColor(thread), NativeInboxAdapter.initial(title));
+            initial.setBounds(0, 0, dp(32), dp(32));
+        }
+        heading.setCompoundDrawablePadding(initial == null ? 0 : dp(10));
+        heading.setCompoundDrawablesRelative(initial, null, null, null);
+        features.headerAvatar(heading, thread);
+    }
+
+    /** Whether the header's title column is wide enough for the status line, with the four chat buttons shown. */
+    static boolean statusBesideName(Context context) {
+        Configuration screen = context.getResources().getConfiguration();
+        return (screen.screenWidthDp - 5 * 48) / Math.max(1f, screen.fontScale) >= 150;
     }
 
     private void showBanner() {

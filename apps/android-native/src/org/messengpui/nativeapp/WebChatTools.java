@@ -757,8 +757,17 @@ final class WebChatTools implements NativeInboxView.Features {
         int size = dp(48);
         ChatHeaderIcon.apply(attach, ChatHeaderIcon.Icon.ATTACH, size);
         ChatHeaderIcon.apply(emojis, ChatHeaderIcon.Icon.FACE, size);
-        if (recording) ChatHeaderIcon.clear(mic);
-        else ChatHeaderIcon.apply(mic, ChatHeaderIcon.Icon.MIC, size);
+        if (recording) {
+            // The elapsed time takes the icon's place, and large text needs more than the icon's box.
+            ChatHeaderIcon.clear(mic);
+            android.view.ViewGroup.LayoutParams timer = mic.getLayoutParams();
+            if (timer.width != -2 || timer.height != -2) {
+                timer.width = timer.height = -2;
+                mic.setMinWidth(size);
+                mic.setMinHeight(size);
+                mic.setLayoutParams(timer);
+            }
+        } else ChatHeaderIcon.apply(mic, ChatHeaderIcon.Icon.MIC, size);
         if (sendingText && !editing) ChatHeaderIcon.apply(send, ChatHeaderIcon.Icon.SEND, size);
         else {
             ChatHeaderIcon.clear(send);

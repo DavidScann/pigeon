@@ -1,0 +1,368 @@
+package org.messengpui.nativeapp;
+
+import android.content.Context;
+import android.content.res.Configuration;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
+
+import org.messengpui.nativeapp.NativeInboxCompose.Reply;
+
+/**
+ * How an open chat's rows look: sender pictures, quoted replies, reactions, unsent messages and the poll
+ * card. Made-up names and text only. Nothing here measures a real screen.
+ */
+public final class ConversationLookTest {
+    private static final String OWNER = "owner", GROUP = "group";
+    private static final long MINUTE = 60_000;
+    private static int assertions;
+
+    private static void check(boolean condition, String message) {
+        assertions++;
+        if (!condition) throw new AssertionError(message);
+    }
+
+    /** Pictures as {@code ChatMedia} hands them out: painted now when known, else when they arrive. */
+    private static final class Look implements NativeInboxView.Features {
+        final Map<TextView, String> waiting = new WeakHashMap<>();
+        final Map<String, Drawable> pictures = new HashMap<>();
+        final List<NativeInbox.Message> reactors = new ArrayList<>();
+
+        @Override public void avatar(TextView view, String key) {
+            if (key == null) {
+                waiting.remove(view);
+                return;
+            }
+            waiting.put(view, key);
+            if (pictures.containsKey(key)) paint(view, pictures.get(key));
+        }
+
+        void arrive(String key, Drawable picture) {
+            pictures.put(key, picture);
+            for (Map.Entry<TextView, String> entry : waiting.entrySet()) {
+                if (key.equals(entry.getValue())) paint(entry.getKey(), picture);
+            }
+        }
+
+        private static void paint(TextView view, Drawable picture) {
+            view.setText("");
+            view.setBackground(picture);
+        }
+
+        @Override public void showReactions(NativeInbox.Message message) { reactors.add(message); }
+        @Override public void openMedia(NativeInbox.Message row) {}
+        @Override public void pick(String thread, NativeSendBar bar) {}
+        @Override public int accent(String thread) { return Palette.LIGHT.outgoing; }
+        @Override public void details(String thread, Runnable refresh, Runnable search) {}
+        @Override public void dispose() {}
+    }
+
+    /** A signed-in chat's rows, addressed oldest first as they are on screen. */
+    private static final class Chat {
+        final Look look = new Look();
+        final List<Reply> opened = new ArrayList<>();
+        final NativeInboxAdapter adapter = new NativeInboxAdapter(new Context(), 1f, m -> {}, p -> {}, m -> {},
+                opened::add);
+
+        Chat(Palette palette, String anchor, NativeInbox.Message... oldestFirst) {
+            adapter.features = look;
+            adapter.palette = palette;
+            adapter.showWebThreads(row -> OWNER.equals(row.senderId), OWNER::equals);
+            List<NativeInbox.Message> received = new ArrayList<>(Arrays.asList(oldestFirst));
+            Collections.reverse(received);
+            adapter.submit(NativeInboxController.Screen.HISTORY, received, anchor,
+                    Collections.<NativeInboxCompose.Pending>emptyList());
+        }
+
+        Chat(NativeInbox.Message... oldestFirst) { this(Palette.LIGHT, null, oldestFirst); }
+
+        LinearLayout row(int position) { return row(position, null); }
+
+        LinearLayout row(int position, LinearLayout recycled) {
+            return (LinearLayout) adapter.getView(position, recycled, null);
+        }
+    }
+
+    private static TextView identity(LinearLayout row) { return (TextView) row.getChildAt(1); }
+    private static TextView quote(LinearLayout row) { return (TextView) row.getChildAt(2); }
+    private static TextView body(LinearLayout row) { return (TextView) row.getChildAt(4); }
+    private static TextView last(LinearLayout row, int back) { return (TextView) row.getChildAt(row.getChildCount() - back); }
+    private static TextView face(LinearLayout row) { return last(row, 5); }
+    private static TextView pill(LinearLayout row) { return last(row, 4); }
+    private static LinearLayout.LayoutParams place(View view) { return (LinearLayout.LayoutParams) view.getLayoutParams(); }
+    private static GradientDrawable shape(View view) { return (GradientDrawable) view.getBackground(); }
+
+    private static NativeInbox.Message said(String id, String sender, String name, long at, String body) {
+        return message(id, sender, name, at, body, false, null, null, null);
+    }
+
+    private static NativeInbox.Message message(String id, String sender, String name, long at, String body,
+            boolean unsent, String reactions, String mine, Reply reply) {
+        return new NativeInbox.Message(id, GROUP, sender, body, at, null, null, null, false, -1, name, false,
+                NativeInbox.KIND_TEXT, false, unsent, reactions, reply, false, mine);
+    }
+
+    private static NativeInbox.Message line(String id, long at) {
+        return new NativeInbox.Message(id, GROUP, "ada", "Ada named the group.", at, null, null, null, false, -1,
+                "Ada", false, NativeInbox.KIND_EVENT, false, false, null);
+    }
+
+    /** Ada twice, Bo, the account, Ada after a gap, Ada before an event line, and Ada after it. */
+    private static Chat group() {
+        return new Chat(
+                said("1", "ada", "Ada", 0, "one"),
+                said("2", "ada", "Ada", MINUTE, "two"),
+                said("3", "bo", "Bo", 2 * MINUTE, "three"),
+                said("4", OWNER, null, 3 * MINUTE, "four"),
+                said("5", "ada", "Ada", 4 * MINUTE, "five"),
+                said("6", "ada", "Ada", 9 * MINUTE, "six"),
+                line("7", 10 * MINUTE),
+                said("8", "ada", "Ada", 11 * MINUTE, "eight"));
+    }
+
+    private static void senderPicturesEndEachRun() {
+        Chat chat = group();
+        int[] shown = {1, 2, 4, 5, 7};
+        for (int position : new int[] {0, 1, 2, 3, 4, 5, 7}) {
+            LinearLayout row = chat.row(position);
+            boolean expected = Arrays.binarySearch(shown, position) >= 0;
+            check((face(row).getVisibility() == View.VISIBLE) == expected, "picture ends a run, row " + position);
+            boolean own = position == 3;
+            check(row.getPaddingStart() == (own ? 14 : 44) && row.getPaddingEnd() == 14,
+                    "received rows keep the picture's room, row " + position);
+        }
+        TextView face = face(chat.row(1));
+        check("A".contentEquals(face.getText()) && shape(face).fillForTest() == NativeInboxAdapter.avatarColor("ada"),
+                "the initial on the person's color");
+        check(face.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                && face.getContentDescription() == null && !face.isClickable(), "the picture is decoration");
+        check(place(face).width == 28 && place(face).height == 28 && place(face).topMargin == -28
+                && place(face).getMarginStart() == -36, "it sits in the start padding and adds no height");
+        check("c:ada".equals(chat.look.waiting.get(face)), "asked by the sender's ID");
+        LinearLayout stamped = chat.row(0);
+        check(((TextView) stamped.getChildAt(0)).getPaddingEnd() == 30, "the time stays centred beside the gutter");
+
+        // A one-to-one chat shows the other person's picture too, the header's one where the ID is the chat's.
+        NativeInbox.Message direct = new NativeInbox.Message("d", "mai", "mai", "hi", 0, null, null, null, false,
+                -1, "Mai", false, NativeInbox.KIND_TEXT, false, false, null);
+        Chat plain = new Chat(direct);
+        LinearLayout row = plain.row(0);
+        check(face(row).getVisibility() == View.VISIBLE && "mai".equals(plain.look.waiting.get(face(row))),
+                "one-to-one uses the chat's picture");
+    }
+
+    private static void recycledRowsNeverShowAnotherPerson() {
+        Chat chat = group();
+        Drawable ada = new Drawable(), bo = new Drawable();
+        chat.look.pictures.put("c:ada", ada);
+        LinearLayout row = chat.row(1);
+        TextView face = face(row);
+        check(face.getBackground() == ada && face.getText().length() == 0, "a saved picture paints at once");
+        chat.row(2, row);
+        check(face.getBackground() != ada && "B".contentEquals(face.getText())
+                && shape(face).fillForTest() == NativeInboxAdapter.avatarColor("bo") && "c:bo".equals(chat.look.waiting.get(face)),
+                "the recycled row starts from the new sender's initial");
+        chat.look.arrive("c:ada", ada);
+        check(face.getBackground() != ada, "a late picture of the old sender is not painted");
+        chat.look.arrive("c:bo", bo);
+        check(face.getBackground() == bo, "the new sender's late picture is painted");
+        // A row without a picture asks for none, so nothing lands on it later.
+        chat.row(0, row);
+        check(face.getVisibility() == View.GONE && !chat.look.waiting.containsKey(face), "a hidden picture waits for nothing");
+        chat.row(1, row);
+        chat.row(3, row);
+        check(face.getVisibility() == View.GONE && !chat.look.waiting.containsKey(face), "an own row lets go");
+        // A removed picture gives way to the initial the next time the row is bound.
+        chat.look.pictures.remove("c:ada");
+        chat.row(1, row);
+        check(face.getBackground() instanceof GradientDrawable && "A".contentEquals(face.getText()),
+                "a removed picture leaves the initial");
+    }
+
+    private static Reply to(String sender, String name, String excerpt) { return new Reply("target", sender, excerpt, name); }
+
+    private static NativeInbox.Message answer(String sender, String name, Reply reply) {
+        return message("r", sender, name, MINUTE, "yes", false, null, null, reply);
+    }
+
+    private static void quotedRepliesSayWhoAnsweredWhom() {
+        String[][] cases = {
+            {"ada", OWNER, null, "Ada replied to you"},
+            {"ada", "ada", "Ada", "Ada replied to themself"},
+            {"ada", "bo", "Bo", "Ada replied to Bo"},
+            {"ada", "gone", null, "Ada replied to a message"},
+            {OWNER, OWNER, null, "You replied to yourself"},
+            {OWNER, "bo", "Bo", "You replied to Bo"},
+        };
+        for (String[] one : cases) {
+            boolean own = OWNER.equals(one[0]);
+            Chat chat = new Chat(answer(one[0], own ? null : "Ada", to(one[1], one[2], "first\nsecond")));
+            LinearLayout row = chat.row(0);
+            check(("↪ " + one[3]).contentEquals(identity(row).getText()) && identity(row).getVisibility() == View.VISIBLE,
+                    one[3]);
+            check(quote(row).getVisibility() == View.VISIBLE && "first second".contentEquals(quote(row).getText()),
+                    "quoted text on the bubble behind");
+            check(("Open original message. " + one[3] + ". first second").contentEquals(quote(row).getContentDescription()),
+                    "TalkBack reads who, whom and what once");
+            check(identity(row).getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    && !identity(row).isFocusable() && quote(row).isFocusable(), "one stop for the quote");
+            check(quote(row).performClick() && identity(row).performClick() && chat.opened.size() == 2,
+                    "both lead to the original");
+            check(shape(quote(row)).fillForTest() == Palette.LIGHT.quote && quote(row).getCurrentTextColor() == Palette.LIGHT.muted
+                    && quote(row).getMaxLines() == 3 && place(quote(row)).bottomMargin == -10, "muted, behind the reply");
+            check(shape(body(row)).strokeWidthForTest() == 2
+                    && shape(body(row)).strokeColorForTest() == Palette.LIGHT.background, "the reply stands off the quote");
+        }
+        Chat empty = new Chat(answer("ada", "Ada", to("bo", "Bo", "")));
+        check("Attachment".contentEquals(quote(empty.row(0)).getText()), "an original without words");
+
+        // While looking around the original nothing jumps again.
+        Chat context = new Chat(Palette.LIGHT, "r", answer("ada", "Ada", to("bo", "Bo", "first")));
+        LinearLayout found = context.row(0);
+        check("Match · Ada\n↪ Ada replied to Bo".contentEquals(identity(found).getText()), "a found reply keeps both lines");
+        check(!quote(found).isClickable() && !identity(found).isClickable() && !quote(found).performClick()
+                && quote(found).getContentDescription().toString().startsWith("Reply. "), "no second jump");
+
+        // An unavailable or unsent original comes with no reply: nothing is quoted, also on a recycled row.
+        Chat gone = new Chat(said("1", "bo", "Bo", 0, "plain"), answer("ada", "Ada", to("bo", "Bo", "first")));
+        LinearLayout recycled = gone.row(0, gone.row(1));
+        check(quote(recycled).getVisibility() == View.GONE && quote(recycled).getText().length() == 0
+                && quote(recycled).getContentDescription() == null && !quote(recycled).isClickable(), "no quote");
+        check("Bo".contentEquals(identity(recycled).getText()) && !identity(recycled).isClickable()
+                && identity(recycled).getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_AUTO,
+                "the name line is a name line again");
+        check(shape(body(recycled)).strokeWidthForTest() == 0, "no ring without a quote");
+    }
+
+    private static void reactionsAreOnePill() {
+        NativeInbox.Message others = message("a", "ada", "Ada", 0, "one", false, "👍 2  😂 1", null, null);
+        NativeInbox.Message mine = message("b", OWNER, null, MINUTE, "two", false, "❤️ 3", "❤️", null);
+        Chat chat = new Chat(others, mine);
+        LinearLayout row = chat.row(0);
+        TextView pill = pill(row);
+        check(pill.getVisibility() == View.VISIBLE && "👍 2  😂 1".contentEquals(pill.getText()), "one view for all of them");
+        check(pill.getCurrentTextColor() == Palette.LIGHT.ink && place(pill).topMargin == -8
+                && place(pill).width == -2 && place(pill).getMarginStart() == 8, "a small pill over the bubble's edge");
+        GradientDrawable drawn = (GradientDrawable) ((InsetDrawable) pill.getBackground()).getDrawable();
+        check(drawn.fillForTest() == Palette.LIGHT.background && drawn.strokeColorForTest() == Palette.LIGHT.divider
+                && drawn.strokeWidthForTest() == 1, "outlined against the chat");
+        check("Reactions: 👍 2  😂 1. Show who reacted".contentEquals(pill.getContentDescription()) && pill.isFocusable()
+                && pill.performClick() && chat.look.reactors.equals(Collections.singletonList(others)),
+                "the same tap and words");
+        chat.row(1, row);
+        check(drawn.fillForTest() == Palette.LIGHT.chip && drawn.strokeColorForTest() == Palette.LIGHT.linkStrong
+                && "Reactions: ❤️ 3. You reacted ❤️. Show who reacted".contentEquals(pill.getContentDescription()),
+                "my own reaction marks the pill");
+    }
+
+    private static void unsentMessagesAreOutlines() {
+        Chat chat = new Chat(
+                message("a", "ada", "Ada", 0, "", true, "👍 1", null, to("bo", "Bo", "old")),
+                message("b", OWNER, null, MINUTE, "", true, null, null, null),
+                said("c", OWNER, null, 2 * MINUTE, "back to normal"));
+        LinearLayout row = null;
+        for (int position : new int[] {0, 1}) {
+            row = chat.row(position, row);
+            TextView text = body(row);
+            check(shape(text).fillForTest() == 0 && shape(text).strokeWidthForTest() == 1
+                    && shape(text).strokeColorForTest() == Palette.LIGHT.divider, "an outline with no fill");
+            check(text.getTypeface().getStyle() == Typeface.ITALIC
+                    && text.getCurrentTextColor() == Palette.LIGHT.muted, "muted italic words");
+            check(quote(row).getVisibility() == View.GONE && pill(row).getVisibility() == View.GONE,
+                    "nothing of the old message around it");
+        }
+        chat.row(2, row);
+        check(body(row).getTypeface().getStyle() == Typeface.NORMAL && shape(body(row)).strokeWidthForTest() == 0
+                && shape(body(row)).fillForTest() == Palette.LIGHT.outgoing
+                && body(row).getCurrentTextColor() == 0xffffffff, "a recycled bubble is filled again");
+    }
+
+    private static void darkModeUsesDarkColors() {
+        Chat chat = new Chat(Palette.DARK, null,
+                message("a", "ada", "Ada", 0, "yes", false, "👍 1", null, to("bo", "Bo", "first")),
+                message("b", "bo", "Bo", MINUTE, "", true, null, null, null));
+        LinearLayout row = chat.row(0);
+        check(shape(quote(row)).fillForTest() == Palette.DARK.quote && quote(row).getCurrentTextColor() == Palette.DARK.muted,
+                "quote in the dark");
+        GradientDrawable drawn = (GradientDrawable) ((InsetDrawable) pill(row).getBackground()).getDrawable();
+        check(drawn.fillForTest() == Palette.DARK.background && pill(row).getCurrentTextColor() == Palette.DARK.ink,
+                "pill in the dark");
+        check(shape(body(row)).strokeColorForTest() == Palette.DARK.background, "the ring is the dark ground");
+        LinearLayout unsent = chat.row(1);
+        check(shape(body(unsent)).strokeColorForTest() == Palette.DARK.divider
+                && body(unsent).getCurrentTextColor() == Palette.DARK.muted, "outline in the dark");
+    }
+
+    private static void touch(LinearLayout row, int action, float x, long at) {
+        row.dispatchTouchEvent(new MotionEvent(action, x, 40, at, 1));
+    }
+
+    private static void rightToLeftMovesTheWholeReply() {
+        Chat chat = new Chat(message("a", "ada", "Ada", 0, "yes", false, "👍 1", null, to("bo", "Bo", "first")));
+        List<NativeInbox.Message> replied = new ArrayList<>();
+        chat.adapter.swipeReplies(message -> 1, replied::add);
+        LinearLayout row = chat.row(0);
+        row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        // The row is padded and the picture placed by start and end, which Android mirrors.
+        check(row.getPaddingStart() == 44 && place(face(row)).getMarginStart() == -36, "mirrored by the framework");
+        body(row).setTop(0);
+        touch(row, MotionEvent.ACTION_DOWN, 100, 0);
+        touch(row, MotionEvent.ACTION_MOVE, 20, 50);
+        check(body(row).getTranslationX() < 0 && quote(row).getTranslationX() == body(row).getTranslationX()
+                && pill(row).getTranslationX() == body(row).getTranslationX() && face(row).getTranslationX() == 0,
+                "quote and reactions move with the bubble, the picture stays");
+        touch(row, MotionEvent.ACTION_UP, 20, 100);
+        check(replied.size() == 1 && quote(row).getTranslationX() == 0 && pill(row).getTranslationX() == 0,
+                "and return with it");
+    }
+
+    private static void pollCardFitsLargeTextAndWideScreens() {
+        Configuration.current = new Configuration();
+        Configuration.current.fontScale = 2;
+        try {
+            PollFlow flow = new PollFlow(null, null, null);
+            PollCard card = new PollCard(new Context(), Palette.LIGHT, GROUP,
+                    Polls.parse(new String[] {"7", "Lunch?", "1", "Soup", "0", "2", "0"}), flow, choice -> {});
+            TextView vote = (TextView) card.getChildAt(card.getChildCount() - 1);
+            check("Vote".contentEquals(vote.getText()) && vote.getLayoutParams().height == -2
+                    && vote.getMinHeight() == 44 && vote.getMinimumHeight() == 44, "a minimum, so large text is not cut");
+            for (int i = 0; i < card.getChildCount(); i++) {
+                View child = card.getChildAt(i);
+                check(!(child instanceof TextView) || child.getLayoutParams().height == -2, "no fixed height around words");
+            }
+            int free = View.MeasureSpec.UNSPECIFIED;
+            int wide = card.measureForTest(View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY), free);
+            int narrow = card.measureForTest(View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY), free);
+            check(View.MeasureSpec.getSize(wide) == PollCard.MAX_WIDTH_DP
+                    && View.MeasureSpec.getMode(wide) == View.MeasureSpec.EXACTLY, "limited like a bubble in landscape");
+            check(View.MeasureSpec.getSize(narrow) == 300, "a narrow screen keeps its width");
+        } finally {
+            Configuration.current = new Configuration();
+        }
+    }
+
+    public static void main(String[] args) {
+        senderPicturesEndEachRun();
+        recycledRowsNeverShowAnotherPerson();
+        quotedRepliesSayWhoAnsweredWhom();
+        reactionsAreOnePill();
+        unsentMessagesAreOutlines();
+        darkModeUsesDarkColors();
+        rightToLeftMovesTheWholeReply();
+        pollCardFitsLargeTextAndWideScreens();
+        System.out.println("ConversationLookTest: " + assertions + " assertions passed");
+    }
+}

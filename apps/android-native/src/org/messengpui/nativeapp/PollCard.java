@@ -20,6 +20,8 @@ final class PollCard extends LinearLayout {
         void show(Polls.Choice choice);
     }
 
+    static final int MAX_WIDTH_DP = 340;
+
     private final String thread;
     private final Polls.Poll poll;
     private final PollFlow flow;
@@ -40,6 +42,13 @@ final class PollCard extends LinearLayout {
     }
 
     private int dp(int n) { return Math.round(getResources().getDisplayMetrics().density * n); }
+
+    /** No wider than a bubble, so a wide screen does not stretch it across. */
+    @Override protected void onMeasure(int width, int height) {
+        int limit = dp(MAX_WIDTH_DP);
+        if (MeasureSpec.getSize(width) > limit) width = MeasureSpec.makeMeasureSpec(limit, MeasureSpec.getMode(width));
+        super.onMeasure(width, height);
+    }
 
     private GradientDrawable rounded(int color) {
         GradientDrawable shape = new GradientDrawable();
@@ -97,7 +106,10 @@ final class PollCard extends LinearLayout {
         vote.setBackground(rounded(ready ? palette.linkStrong : palette.divider));
         vote.setTextColor(ready ? palette.inkOn(palette.linkStrong) : palette.muted);
         vote.setOnClickListener(view -> flow.vote(thread, poll));
-        addView(vote, new LayoutParams(-1, dp(44)));
+        // A minimum, not a height: large text makes the button taller instead of cutting its label.
+        vote.setMinHeight(dp(44));
+        vote.setMinimumHeight(dp(44));
+        addView(vote, new LayoutParams(-1, -2));
         String note = flow.sending(poll.id) ? PollFlow.SENDING : flow.note(poll.id);
         if (note != null) addView(text(note, 12, palette.secondary), new LayoutParams(-1, -2));
     }

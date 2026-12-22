@@ -8,6 +8,7 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
@@ -41,6 +42,10 @@ final class NativeSendBar {
     private final NativeSendFlow flow;
     private final LinearLayout root;
     private final EditText input;
+    /** What TalkBack calls the box. The visible hint is the same short word for every chat. */
+    private String inputLabel;
+    /** Whether the box is empty and so keeps its hint on one line. */
+    private boolean oneLine;
     private final TextView send, line;
     private final LinearLayout parent;
     /** Stands where the composer would, for a chat whose folder forbids replies. Made when first needed. */
@@ -121,7 +126,7 @@ final class NativeSendBar {
         contextRow.addView(contextText, new LinearLayout.LayoutParams(0, -2, 1));
         cancelContext = tool(DISCARD, "Cancel reply");
         cancelContext.setOnClickListener(v -> cancelMode());
-        contextRow.addView(cancelContext, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        contextRow.addView(cancelContext, touch(cancelContext, 48));
         contextRow.setVisibility(View.GONE);
         suggestions = new LinearLayout(context);
         suggestions.setOrientation(LinearLayout.VERTICAL);
@@ -136,7 +141,14 @@ final class NativeSendBar {
         LinearLayout bar = new LinearLayout(context);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(14), dp(5), dp(4), dp(7));
-        input = new EditText(context);
+        input = new EditText(context) {
+            @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(info);
+                if (inputLabel == null) return;
+                info.setHintText(inputLabel);
+                if (length() == 0) info.setText(inputLabel);
+            }
+        };
         input.setSaveEnabled(false);
         input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -166,6 +178,7 @@ final class NativeSendBar {
                     if (!inserting) suggest();
                 }
                 sendLabel();
+                keepHintOnOneLine();
                 if (!replacing && !editing() && loaded) {
                     changedDraft();
                     flow.inputChanged(s.length() > 0, System.nanoTime() / 1_000_000L);
@@ -175,7 +188,7 @@ final class NativeSendBar {
         if (features != null) {
             attach = tool("＋", "Attach a photo, sticker, GIF, video or file");
             attach.setOnClickListener(v -> { if (acceptsFile(thread, generation())) features.pick(thread, this); });
-            bar.addView(attach, new LinearLayout.LayoutParams(dp(44), dp(48)));
+            bar.addView(attach, touch(attach, 44));
             emojis = tool("☺", "Insert emoji");
             emojis.setOnClickListener(v -> {
                 if (!ready()) return;
@@ -190,7 +203,7 @@ final class NativeSendBar {
                     input.setSelection(Math.min(a,b) + emoji.length());
                 });
             });
-            bar.addView(emojis, new LinearLayout.LayoutParams(dp(44), dp(48)));
+            bar.addView(emojis, touch(emojis, 44));
         }
         bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
         if (features != null) {
@@ -200,11 +213,11 @@ final class NativeSendBar {
             micCancel.setTextSize(22);
             micCancel.setVisibility(View.GONE);
             micCancel.setOnClickListener(v -> { if (features != null) features.voiceDiscard(); });
-            bar.addView(micCancel, new LinearLayout.LayoutParams(dp(36), dp(48)));
+            bar.addView(micCancel, touch(micCancel, 36));
             mic = tool(RECORD, "Record voice message");
             mic.setVisibility(View.GONE);
             mic.setOnClickListener(v -> { if (features != null && ready() && flow.canSend()) features.voice(thread, NativeSendBar.this); });
-            bar.addView(mic, new LinearLayout.LayoutParams(dp(44), dp(48)));
+            bar.addView(mic, touch(mic, 44));
         }
         send = new TextView(context) {
             @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
@@ -219,6 +232,22 @@ final class NativeSendBar {
         bar.addView(send, new LinearLayout.LayoutParams(-2, -2));
         root.addView(bar);
         parent.addView(root, new LinearLayout.LayoutParams(-1, -2));
+        keepHintOnOneLine();
+    }
+
+    /** A multi-line box wraps its hint too, so it does not wrap while the box is empty. */
+    private void keepHintOnOneLine() {
+        boolean empty = input.length() == 0;
+        if (empty == oneLine) return;
+        oneLine = empty;
+        input.setHorizontallyScrolling(empty);
+    }
+
+    /** At least this wide and 48dp high, and larger when the text in it is. */
+    private LinearLayout.LayoutParams touch(TextView button, int width) {
+        button.setMinWidth(dp(width));
+        button.setMinHeight(dp(48));
+        return new LinearLayout.LayoutParams(-2, -2);
     }
 
     private TextView tool(String symbol, String description) {
@@ -397,7 +426,8 @@ final class NativeSendBar {
                 row.setMaxLines(1);
                 row.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 row.setOnClickListener(v -> choose(member));
-                suggestions.addView(row, new LinearLayout.LayoutParams(-1, dp(48)));
+                row.setMinHeight(dp(48));
+                suggestions.addView(row, new LinearLayout.LayoutParams(-1, -2));
             }
         }
         suggestions.setVisibility(suggestions.getChildCount() == 0 ? View.GONE : View.VISIBLE);
@@ -588,7 +618,8 @@ final class NativeSendBar {
         slot = opened;
         draftKind = flow.kind();
         draftNotice = "Loading draft…";
-        input.setHint(encrypted() ? "Write an encrypted message" : "Write a message");
+        input.setHint("Message…");
+        inputLabel = encrypted() ? "Write an encrypted message" : "Write a message";
         opened.read(saved -> {
             if (opened != slot) return;
             if (saved == null || !opened.current()) {

@@ -102,7 +102,7 @@ mod tests {
         let first = store.thread_meta("42").unwrap().unwrap();
         let prior = shared.route_revision("42".into());
         let before = lock(&shared.status).directory;
-        let version = |key| lock(&shared.pictures).version(key);
+        let version = |key: i64| lock(&shared.pictures).version(&key.to_string());
         assert!(version(42) > 0 && version(42) == version(43));
         apply(
             &mut store,

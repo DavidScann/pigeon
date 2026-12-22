@@ -2,6 +2,7 @@ package android.widget;
 
 import android.content.Context;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
 import android.view.View;
 import android.view.MotionEvent;
@@ -47,7 +48,24 @@ public class TextView extends View {
     }
     public void setHasSelectionForTest(boolean value) { selection = value; }
     public boolean hasSelection() { return selection; }
+    public void setAllCaps(boolean value) {}
     public void setIncludeFontPadding(boolean value) { includeFontPadding = value; }
     public boolean getIncludeFontPadding() { return includeFontPadding; }
     public void setMaxWidth(int value) {}
+    public int length() { return text.length(); }
+    private int minWidth, minHeight, drawablePadding;
+    public void setMinWidth(int value) { minWidth = value; }
+    public int getMinWidth() { return minWidth; }
+    public void setMinHeight(int value) { minHeight = value; }
+    public int getMinHeight() { return minHeight; }
+    private boolean horizontallyScrolling;
+    public void setHorizontallyScrolling(boolean value) { horizontallyScrolling = value; }
+    public boolean isHorizontallyScrollable() { return horizontallyScrolling; }
+    private Drawable[] drawables = new Drawable[4];
+    public void setCompoundDrawablePadding(int value) { drawablePadding = value; }
+    public int getCompoundDrawablePadding() { return drawablePadding; }
+    public void setCompoundDrawablesRelative(Drawable start, Drawable top, Drawable end, Drawable bottom) {
+        drawables = new Drawable[] {start, top, end, bottom};
+    }
+    public Drawable[] getCompoundDrawablesRelative() { return drawables.clone(); }
 }

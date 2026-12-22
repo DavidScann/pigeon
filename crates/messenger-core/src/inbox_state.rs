@@ -651,6 +651,8 @@ fn details_for(connection: &Connection, account: &str, ids: &[String]) -> Result
               LEFT JOIN inbox_message_state s ON s.message_id=t.id
               WHERE l.message_id IN ({placeholders}) AND coalesce(s.unsent,0)=0"))?;
         let mut rows = query.query(rusqlite::params_from_iter(ids))?;
+        // One name lookup per person quoted on this page, however many replies quote them.
+        let mut names: HashMap<(String, String), Option<String>> = HashMap::new();
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
             let detail = found.entry(id).or_default();
@@ -666,7 +668,15 @@ fn details_for(connection: &Connection, account: &str, ids: &[String]) -> Result
                 body = super::cards::label_of(connection, &message_id)?.unwrap_or_default();
             }
             let excerpt = kind.reply_text(&body);
-            detail.reply = Some(super::ReplyTarget {message_id,sender_id,excerpt});
+            let sender_name = match names.entry((thread_id, sender_id.clone())) {
+                std::collections::hash_map::Entry::Occupied(known) => known.get().clone(),
+                std::collections::hash_map::Entry::Vacant(unknown) => {
+                    let (thread_id, sender_id) = unknown.key();
+                    let name = super::InboxStore::name_in_thread(connection, thread_id, sender_id)?;
+                    unknown.insert(name).clone()
+                }
+            };
+            detail.reply = Some(super::ReplyTarget {message_id,sender_id,excerpt,sender_name});
         }
     }
     super::cards::fill(connection, ids, &mut found)?;

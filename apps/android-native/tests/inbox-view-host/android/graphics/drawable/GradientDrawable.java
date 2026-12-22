@@ -1,7 +1,12 @@
 package android.graphics.drawable;
 
 public class GradientDrawable extends Drawable {
+    private int fill, strokeWidth, strokeColor;
     public GradientDrawable() { super(0, 0); }
-    public void setColor(int value) {}
+    public void setColor(int value) { fill = value; }
     public void setCornerRadius(float radius) {}
+    public void setStroke(int width, int color) { strokeWidth = width; strokeColor = color; }
+    public int fillForTest() { return fill; }
+    public int strokeWidthForTest() { return strokeWidth; }
+    public int strokeColorForTest() { return strokeColor; }
 }

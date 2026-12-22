@@ -441,9 +441,11 @@ final class NativeInboxController implements AutoCloseable {
     boolean readOnly() { return reader.readOnly(); }
 
     /** Web sender IDs share the signed-in account namespace. Demo IDs are opaque. */
-    boolean fromOwner(NativeInbox.Message row) {
+    boolean fromOwner(NativeInbox.Message row) { return isOwner(row.senderId); }
+
+    boolean isOwner(String senderId) {
         synchronized (lock) {
-            return reader.readOnly() && account != null && account.equals(row.senderId);
+            return reader.readOnly() && account != null && account.equals(senderId);
         }
     }
 

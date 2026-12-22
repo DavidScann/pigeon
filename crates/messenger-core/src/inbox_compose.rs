@@ -112,6 +112,9 @@ pub struct ReplyTarget {
     pub message_id: String,
     pub sender_id: String,
     pub excerpt: String,
+    /// The original sender's nickname in the chat, else their saved name. Only a page of received
+    /// messages fills it in; drafts and unsent items leave it empty.
+    pub sender_name: Option<String>,
 }
 
 /// Local activity alongside a received thread head. Only one short excerpt
@@ -442,6 +445,7 @@ impl ReplyTarget {
             message_id: message.id.into(),
             sender_id: message.sender_id.into(),
             excerpt: excerpt(message.body),
+            sender_name: None,
         }
     }
 }

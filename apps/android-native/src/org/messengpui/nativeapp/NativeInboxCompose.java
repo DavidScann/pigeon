@@ -15,16 +15,20 @@ final class NativeInboxCompose {
     private static final int SAVE_REUSE_PENDING = 4;
 
     static final class Reply {
-        final String id, sender, excerpt;
+        /** {@code sender} is the original sender's ID; {@code name} is what they are called here, or null. */
+        final String id, sender, excerpt, name;
 
-        Reply(String id, String sender, String excerpt) {
+        Reply(String id, String sender, String excerpt) { this(id, sender, excerpt, null); }
+
+        Reply(String id, String sender, String excerpt, String name) {
             this.id = id;
             this.sender = sender;
             this.excerpt = excerpt;
+            this.name = name;
         }
 
         static Reply from(NativeInbox.Message message) {
-            return new Reply(message.id, message.senderId, excerpt(message.display()));
+            return new Reply(message.id, message.senderId, excerpt(message.display()), message.senderName);
         }
 
         static String id(Reply reply) { return reply == null ? null : reply.id; }
