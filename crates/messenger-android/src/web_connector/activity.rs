@@ -478,6 +478,45 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Mark as read on a notification names the newest message it showed. A newer
+    /// one that arrived meanwhile must not be marked with it.
+    #[test]
+    fn a_read_mark_for_a_message_that_is_no_longer_the_newest_marks_nothing() {
+        let dir = std::env::temp_dir().join(format!("messengpui-stale-read-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"), "7").unwrap();
+        store
+            .upsert_threads("7", &[messenger_core::sqlite::inbox::ThreadMeta {
+                thread_id: "11".into(),
+                name: None,
+                kind: 1,
+                encrypted: false,
+                last_activity_ms: 200,
+                unread_count: Some(2),
+                has_messages: false,
+            }])
+            .unwrap();
+        let message = |id: &str, at: u64| InboxMessage {
+            id: id.into(),
+            thread_id: "11".into(),
+            sender_id: "8".into(),
+            body: "synthetic".into(),
+            timestamp_ms: at,
+        };
+        persist(&mut store, "7", &[], &[message("shown", 100), message("newer", 200)], &mut 0).unwrap();
+        let shared = Shared::new(true);
+        let mut gateway = Recorder::default();
+        assert!(shared.viewed("11".into(), "shown".into()));
+        shared.drain_activity(&mut store, "7", &mut gateway);
+        assert!(gateway.reads.is_empty());
+        assert_eq!(store.thread_meta("11").unwrap().unwrap().unread_count, Some(2));
+        assert!(shared.viewed("11".into(), "newer".into()));
+        shared.drain_activity(&mut store, "7", &mut gateway);
+        assert_eq!(gateway.reads, [11]);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn typing_is_bounded_per_peer_expires_and_stays_out_of_status() {
         let mut state = Activity::default();
