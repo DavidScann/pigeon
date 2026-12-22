@@ -21,6 +21,8 @@ use messenger_protocol::e2ee_message::{
     transport::decode_transport,
     wire::Reader,
 };
+use crate::outgoing::Disappearing;
+use messenger_protocol::e2ee_message::EphemeralSetting;
 use messenger_protocol::mention::Mention;
 use messenger_signal::{
     SignalError,
@@ -339,10 +341,18 @@ fn a_group_mention_reaches_members_with_its_span_and_never_a_one_to_one() {
     assert_eq!(text.mentioned_jids, [format!("{PEER}@msgr")]);
     assert_eq!((text.mentions[0].offset, text.mentions[0].length), (3, 4));
 
+    // A timer is stated to the group too.
+    let setting = EphemeralSetting { expiration_secs: 60, setting_timestamp: None, reset: None, kind: 0 };
+    let timer = Some(Disappearing { setting, keep_ms: 60_000 });
+    confirmed(&h.client.timed(timer, |c| c.send_mention(&group(), "hi @Ann", &[span], None, WAIT)).outcome);
+    let sent = sent_messages(&h);
+    let timed = open_as(&h, sent.last().unwrap(), &Jid::messenger(PEER, 3)).unwrap();
+    assert_eq!((got.application.ephemeral, timed.application.ephemeral), (None, Some(setting)));
+
     // A span that no longer fits, and a chat with one person, send nothing.
     let report = h.client.send_mention(&group(), "hi", &[span], None, WAIT);
     assert_eq!(report.outcome, SendOutcome::NotSent(NotSentReason::InvalidText));
     let report = h.client.send_mention(PEER, "hi @Ann", &[span], None, WAIT);
     assert_eq!(report.outcome, SendOutcome::NotSent(NotSentReason::InvalidRecipient));
-    assert_eq!(sent_messages(&h).len(), 1);
+    assert_eq!(sent_messages(&h).len(), 2);
 }

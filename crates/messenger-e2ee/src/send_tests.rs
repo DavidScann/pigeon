@@ -847,3 +847,35 @@ fn chat_activity_sends_only_the_requested_stanza_to_the_bare_peer() {
     assert_eq!(typing[0].attr_string("to"),Some(format!("{PEER}@msgr")));
     assert!(server.received_tagged("message").is_empty());
 }
+
+#[test]
+fn a_timer_is_stated_on_content_only_and_only_for_the_send_it_was_given_to() {
+    use crate::outgoing::Disappearing;
+    use messenger_protocol::e2ee_message::{EphemeralSetting, MediaKind, MediaStub};
+    let setting = EphemeralSetting { expiration_secs: 30, setting_timestamp: Some(1_700_000_000), reset: None, kind: 2 };
+    let timer = Some(Disappearing { setting, keep_ms: 30_000 });
+    let media = MediaStub { kind: Some(MediaKind::Sticker), transport_version: Some(1), transport_payload: vec![10, 2, 10, 0],
+        ..Default::default() };
+    let mut h = online_with(server_with(&[2], &[3]));
+    // What each copy of the latest message states.
+    let stated = |h: &Harness| -> Vec<Option<EphemeralSetting>> {
+        let sent = sent_messages(h);
+        open_all(h, sent.last().unwrap()).into_iter().map(|copy| copy.decoded.application.ephemeral).collect()
+    };
+    let both = |setting: Option<EphemeralSetting>| vec![setting; 2];
+
+    confirmed(&h.client.timed(timer, |c| c.send_text(PEER, "timed", WAIT)).outcome);
+    assert_eq!(stated(&h), both(Some(setting)));
+    confirmed(&h.client.timed(timer, |c| c.send_reply(PEER, "timed", "synthetic-target", PEER, WAIT)).outcome);
+    assert_eq!(stated(&h), both(Some(setting)));
+    confirmed(&h.client.timed(timer, |c| c.send_media(PEER, &media, WAIT)).outcome);
+    assert_eq!(stated(&h), both(Some(setting)));
+    confirmed(&h.client.timed(timer, |c| c.send_reaction(PEER, &synthetic_reaction("👍"), WAIT)).outcome);
+    assert_eq!(stated(&h), both(None), "reaction");
+    confirmed(&h.client.timed(timer, |c| c.send_edit(PEER, &synthetic_edit("changed"), WAIT)).outcome);
+    assert_eq!(stated(&h), both(None), "edit");
+    confirmed(&h.client.timed(timer, |c| c.send_unsend(PEER, &synthetic_revoke(), WAIT)).outcome);
+    assert_eq!(stated(&h), both(None), "unsend");
+    confirmed(&h.client.send_text(PEER, "plain", WAIT).outcome);
+    assert_eq!(stated(&h), both(None), "the next send");
+}

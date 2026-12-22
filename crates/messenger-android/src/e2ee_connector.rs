@@ -1594,7 +1594,7 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
         first = false;
         let Some(cat) = fresh_cat(shared, http, web, force_refresh) else { return };
         force_refresh = false;
-        let device = match state.take() {
+        let mut device = match state.take() {
             Some(device) => device,
             None => match load_state(&store, account_id) {
                 Ok(Some(device)) => device,
@@ -1602,6 +1602,11 @@ fn connect_and_run(shared: &Shared, state: DeviceState, store: EncryptedFileStor
                 Err(code) => return fail(shared, code),
             },
         };
+        // Sent messages that disappeared meanwhile are dropped even if this attempt fails. A
+        // store that cannot be written is left to the client, which never seals an expired one.
+        if device.forget_expired_sent(now_ms()) {
+            let _ = messenger_e2ee::device::persist(&device, &mut store.clone());
+        }
         // Active, as the official clients are while open: the server pushes new messages only to an
         // active device and holds them for a passive one until its next connect (seen live).
         let config = ClientConfig { poll_interval: POLL, activity: Activity::Active, ..ClientConfig::default() };

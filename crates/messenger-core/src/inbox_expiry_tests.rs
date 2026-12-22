@@ -632,3 +632,70 @@ fn the_due_check_uses_the_deadline_index() {
         assert!(lines.iter().any(|l| l.contains("inbox_expiry_deadline")), "{sql}: {lines:?}");
     }
 }
+
+fn heard(store: &mut InboxStore, thread: &str, stated: Ephemeral, sent_ms: u64) -> bool {
+    let chat = stated.chat_timer(sent_ms, 1_800_000_000_000);
+    store.set_chat_timer(ME, thread, chat, Some(&stated)).unwrap()
+}
+
+fn said(lifetime_secs: u32, set_at: i64, kind: u32) -> Ephemeral {
+    Ephemeral { lifetime_secs, set_at: Some(set_at), kind }
+}
+
+#[test]
+fn a_send_states_the_newest_setting_exactly_as_it_arrived() {
+    let dir = Directory::new();
+    let mut store = dir.chat();
+    let send = |store: &InboxStore| store.send_setting(ME, &[CHAT, PEER]).unwrap();
+    assert_eq!(send(&store), None);
+    // Seconds stay seconds, and a timer longer than we honour is stated as it came.
+    let long = said(MAX_LIFETIME_SECS + 1, 1_700_000_000, 3);
+    heard(&mut store, CHAT, long, 1);
+    assert_eq!(send(&store), Some(long));
+    assert_eq!(long.own_window_ms(), Some(u64::from(MAX_LIFETIME_SECS) * 1000));
+    // An older statement changes neither table; one filed under the person and newer wins.
+    assert!(!heard(&mut store, CHAT, said(60, 1_600_000_000, 2), 1));
+    assert_eq!(send(&store), Some(long));
+    let newer = said(0, 1_750_000_000_000, 1);
+    heard(&mut store, PEER, newer, 1);
+    assert_eq!(send(&store), Some(newer));
+    assert_eq!(newer.own_window_ms(), Some(u64::from(SEEN_ONCE_SECS) * 1000));
+    // It moves to the thread with its chat.
+    store.adopt_orphan_messages(ME).unwrap();
+    assert_eq!(store.send_setting(ME, &[CHAT]).unwrap(), Some(newer));
+    assert_eq!(count(&dir, "SELECT count(*) FROM inbox_chat_timer_stated"), 1);
+    // Off.
+    heard(&mut store, CHAT, said(0, 1_760_000_000, 3), 1);
+    assert_eq!(send(&store), None);
+}
+
+#[test]
+fn a_setting_saved_before_it_was_kept_whole_is_stated_from_what_there_is() {
+    let dir = Directory::new();
+    let mut store = dir.chat();
+    heard(&mut store, CHAT, said(60, 1_700_000_000, 2), 1);
+    drop(store);
+    // The file as an earlier build left it.
+    rusqlite::Connection::open(dir.path()).unwrap().execute_batch("DROP TABLE inbox_chat_timer_stated").unwrap();
+    assert!(InboxReader::expiry_peek(&dir.path(), ME, Some(CHAT)).unwrap().chat.is_some());
+    let mut store = InboxStore::open(&dir.path(), ME).unwrap();
+    let bare = |lifetime_secs, kind| Some(Ephemeral { lifetime_secs, set_at: None, kind });
+    assert_eq!(store.send_setting(ME, &[CHAT]).unwrap(), bare(60, 0));
+    heard(&mut store, CHAT, said(0, 1_710_000_000, 1), 1);
+    drop(store);
+    rusqlite::Connection::open(dir.path()).unwrap().execute_batch("DELETE FROM inbox_chat_timer_stated").unwrap();
+    let store = InboxStore::open(&dir.path(), ME).unwrap();
+    assert_eq!(store.send_setting(ME, &[CHAT]).unwrap(), bare(SEEN_ONCE_SECS, 1));
+}
+
+#[test]
+fn a_setting_that_cannot_be_read_is_an_error_and_not_no_timer() {
+    let dir = Directory::new();
+    let mut store = dir.chat();
+    heard(&mut store, CHAT, said(60, 1_700_000_000, 2), 1);
+    let other = rusqlite::Connection::open(dir.path()).unwrap();
+    for table in ["inbox_chat_timer_stated", "inbox_chat_timers"] {
+        other.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN foreign_column TEXT")).unwrap();
+        assert!(store.send_setting(ME, &[CHAT]).is_err(), "{table}");
+    }
+}

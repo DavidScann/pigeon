@@ -16,8 +16,10 @@ use crate::{
         },
     },
 };
+use crate::outgoing::Disappearing;
+use std::time::Duration;
 use messenger_protocol::e2ee_message::{
-    DecodedMessage, Limits, Revoke, common::MessageKey, decode_message, transport::decode_transport, wire::Reader,
+    DecodedMessage, EphemeralSetting, Limits, Revoke, common::MessageKey, decode_message, transport::decode_transport, wire::Reader,
 };
 use rand::rngs::OsRng;
 
@@ -458,4 +460,71 @@ fn nothing_printed_for_a_kept_message_contains_it() {
     let (h, _) = sent_one();
     let shown = format!("{:?} {:?}", h.client, h.client.device());
     assert!(!shown.contains("say again") && !shown.contains(PEER), "{shown}");
+}
+
+// --- disappearing messages ------------------------------------------------------
+
+/// Longer than the fake server's fixed clock lies in the past.
+const AGES: u64 = 1_000_000_000_000;
+
+fn timer(keep_ms: u64) -> Disappearing {
+    let setting = EphemeralSetting { expiration_secs: 86_400, setting_timestamp: Some(1_700_000_000), reset: None, kind: 3 };
+    Disappearing { setting, keep_ms }
+}
+
+fn sent_timed(keep_ms: u64, ack: Option<MessageAck>, wait: Duration) -> (Harness, String) {
+    let mut h = online_with(server_with(&[0, 3], &[2]));
+    h.client.set_resending(true);
+    if let Some(ack) = ack {
+        h.server().message_ack = ack;
+    }
+    let report = h.client.timed(Some(timer(keep_ms)), |client| client.send_text(PEER, "say again", wait));
+    (h, report.message_id)
+}
+
+fn kept(h: &Harness) -> (usize, usize) {
+    let stored = h.store.load_state().unwrap().unwrap();
+    (h.client.device().sent_messages().len(), stored.sent_messages().len())
+}
+
+#[test]
+fn a_copy_sent_again_before_the_deadline_states_the_same_setting() {
+    let (mut h, id) = sent_timed(AGES, None, WAIT);
+    assert_eq!(kept(&h), (1, 1));
+    let device = Jid::messenger(PEER, 3);
+    let copy = { let r = request_from(&h, &device, &id, 1, true); ask(&mut h, &r) }.expect("a copy");
+    assert_eq!(open(&h, &device, &copy).1.application.ephemeral, Some(timer(0).setting));
+}
+
+#[test]
+fn a_kept_copy_goes_when_the_server_time_says_the_message_has() {
+    // Sent a moment ago by our clock, but the server's time is long past the minute it lasts.
+    let (mut h, id) = sent_timed(60_000, None, WAIT);
+    h.client.pump(Duration::from_millis(1));
+    assert_eq!(kept(&h), (0, 0));
+    let device = Jid::messenger(PEER, 3);
+    let request = request_from(&h, &device, &id, 1, true);
+    assert_eq!(ask(&mut h, &request), None);
+}
+
+#[test]
+fn a_message_of_unknown_outcome_is_never_sealed_again_after_its_deadline() {
+    let (mut h, id) = sent_timed(1_000, Some(MessageAck::Silent), Duration::from_millis(20));
+    assert_eq!(kept(&h), (1, 1), "still within its time");
+    let request = request_from(&h, &Jid::messenger(PEER, 3), &id, 1, true);
+    std::thread::sleep(Duration::from_millis(1_100));
+    // Refused even before anything swept it, then swept and stored.
+    let sent = sent_messages(&h).len();
+    assert!(h.client.on_retry_request(&request));
+    assert_eq!((sent_messages(&h).len(), h.client.diagnostics().resends), (sent, 0));
+    h.client.pump(Duration::from_millis(1));
+    assert_eq!(kept(&h), (0, 0));
+}
+
+#[test]
+fn a_copy_without_a_timer_is_stored_as_before() {
+    let (h, _) = sent_one();
+    let state = h.store.load_state().unwrap().unwrap().to_bytes();
+    assert_eq!(kept(&h), (1, 1));
+    assert!(!state.windows(10).any(|w| w == b"expires_ms"));
 }
