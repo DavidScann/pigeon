@@ -353,6 +353,69 @@ final class ChatMedia {
         return true;
     }
 
+    /**
+     * A card's preview picture, at the size its view already has. The view is left hidden when the card has
+     * none or it cannot be had. Nothing here asks for an address: the source reads it from the saved card.
+     */
+    void card(ImageView view, NativeInbox.Message row) {
+        drop(view);
+        if (disposed || row.unsent || row.card == null || !row.card.picture) { release(view); return; }
+        long handle = source.session();
+        String key = "card\n" + row.threadId + "\n" + row.id + "\n" + row.card.url;
+        Sized cached = previews.get(key);
+        if (cached == null && (handle == 0 || !retryAllowed(failedAt.get(key), System.currentTimeMillis()))) {
+            release(view);
+            return;
+        }
+        view.setTag(key);
+        shown.put(view, key);
+        visible.add(key);
+        view.setVisibility(View.VISIBLE);
+        if (cached != null) { view.setImageBitmap(cached.bitmap); return; }
+        view.setImageDrawable(new PictureMark(palette.muted));
+        if (!loadingPreviews.add(key)) return;
+        try {
+            loader.execute(() -> {
+                Bitmap decoded = null;
+                byte[] data = null;
+                boolean asked = false;
+                try {
+                    if (current(handle, key)) {
+                        asked = true;
+                        data = source.cardPicture(handle, row);
+                        if (data != null) decoded = WebChatTools.sample(data, PREVIEW_EDGE);
+                    }
+                } catch (RuntimeException | UnsatisfiedLinkError | OutOfMemoryError ignored) {
+                } finally { if (data != null) Arrays.fill(data, (byte)0); }
+                Bitmap result = decoded;
+                boolean tried = asked;
+                activity.runOnUiThread(() -> cardLoaded(handle, row, key, tried, result));
+            });
+        } catch (RejectedExecutionException full) {
+            loadingPreviews.remove(key);
+            release(view);
+        }
+    }
+
+    private void cardLoaded(long handle, NativeInbox.Message row, String key, boolean asked, Bitmap result) {
+        loadingPreviews.remove(key);
+        if (!current(handle, key)) return;
+        java.util.List<ImageView> views = new java.util.ArrayList<>();
+        for (Map.Entry<ImageView, String> entry : shown.entrySet())
+            if (key.equals(entry.getValue()) && key.equals(entry.getKey().getTag())) views.add(entry.getKey());
+        if (result != null) {
+            failedAt.remove(key);
+            previews.put(key, new Sized(result));
+            for (ImageView view : views) view.setImageBitmap(result);
+        } else if (asked) {
+            failedAt.put(key, System.currentTimeMillis());
+            for (ImageView view : views) { drop(view); release(view); }
+        } else {
+            // Skipped while scrolled away, and back since.
+            for (ImageView view : views) card(view, row);
+        }
+    }
+
     private void release(ImageView view) {
         view.setTag(null);
         view.setImageBitmap(null);

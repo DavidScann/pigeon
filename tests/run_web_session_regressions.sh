@@ -30,6 +30,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/ForwardFlow.java" "$web_src/ForwardSheet.java" "$web_src/FullScreen.java" "$web_repo/tests/web-session-host/ForwardFlowTest.java" \
     "$web_src/ChatLinks.java" "$web_repo/tests/web-session-host/ChatLinksTest.java" \
     "$web_src/Mentions.java" "$web_repo/tests/web-session-host/MentionsTest.java" \
+    "$web_src/LinkCard.java" "$web_repo/tests/web-session-host/LinkCardTest.java" \
     "$web_src/VoiceRecorder.java" "$web_src/CameraCapture.java" "$web_src/CaptureProvider.java" \
     "$web_src/SharedMedia.java" "$web_src/SharedMediaScreen.java" "$web_src/ShareOut.java" "$web_src/SharedFileProvider.java" \
     "$web_src/ViewerActions.java" "$web_repo/tests/web-session-host/SharedMediaTest.java" \
@@ -95,3 +96,4 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ShortcutSync
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ShareInputTest
 java -ea -Xmx64m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ShareSpoolTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MentionsTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.LinkCardTest

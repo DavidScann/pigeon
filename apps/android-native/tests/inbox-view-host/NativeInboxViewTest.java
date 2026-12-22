@@ -2542,6 +2542,108 @@ public final class NativeInboxViewTest {
         }
     }
 
+    private static NativeInbox.Message carded(String id, String sender, String body, long at, LinkCard card) {
+        NativeInbox.Message message = new NativeInbox.Message(id, SECOND.threadId, sender, body, at);
+        message.card = card;
+        return message;
+    }
+
+    private static void linkCards() {
+        ScriptedSender session = new ScriptedSender();
+        ArrayDeque<String> copied = new ArrayDeque<>(), opened = new ArrayDeque<>(), pictured = new ArrayDeque<>();
+        senderForNext = session;
+        featuresForNext = new NativeInboxView.Features() {
+            public void avatar(TextView view, String thread) {}
+            public void openMedia(NativeInbox.Message row) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public int accent(String thread) { return Palette.LIGHT.outgoing; }
+            public void options(String thread, Runnable refresh) {}
+            public void dispose() {}
+            public void copy(String text) { copied.add(text); }
+            public void shareText(String text) { copied.add("shared " + text); }
+            public boolean canForward(NativeInbox.Message row) { return true; }
+            public void open(String url) { opened.add(url); }
+            public void cardPicture(android.widget.ImageView view, NativeInbox.Message row) {
+                if (row.card != null && !row.unsent) pictured.add(row.id);
+            }
+        };
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            featuresForNext = null;
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            LinkCard post = new LinkCard("Story", "About", "https://example.org/story", "example.org", true, 3, true);
+            LinkCard link = new LinkCard("", "", "https://example.org/b", "example.org", false, 1, false);
+            NativeInbox.Message only = carded("only", "peer", "", 3, post);
+            NativeInbox.Message texted = carded("texted", "peer", "see example.org/b", 4, link);
+            NativeInbox.Message mine = carded("mine", "local-owner", "", 5, post);
+            NativeInbox.Message gone = new NativeInbox.Message("gone", SECOND.threadId, "peer", "", 2, null,
+                    NativeInbox.Activity.EMPTY, null, false, -1, null, false, NativeInbox.KIND_TEXT, false, true, null, null);
+            gone.card = post;
+            NativeInbox.Message plain = new NativeInbox.Message("plain", SECOND.threadId, "peer", "words", 1);
+            h.complete(SECOND.threadId, null, page(null, mine, texted, only, gone, plain));
+            LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);
+
+            LinearLayout row = h.row(2, null);
+            TextView body = (TextView) row.getChildAt(3);
+            LinearLayout card = (LinearLayout) row.getChildAt(4);
+            check(body.getVisibility() == View.GONE && card.getVisibility() == View.VISIBLE, "a card without text has no bubble");
+            check("Story".contentEquals(((TextView) card.getChildAt(1)).getText())
+                    && "About".contentEquals(((TextView) card.getChildAt(2)).getText())
+                    && "example.org".contentEquals(((TextView) card.getChildAt(3)).getText())
+                    && "+2".contentEquals(((TextView) card.getChildAt(4)).getText()), "title, subtitle, host and how many more");
+            check(card.getContentDescription().toString().endsWith(
+                    "Shared post. Story. About. example.org. 2 more. Tap to open"), "read as one thing");
+            check(pictured.contains("only") && opened.isEmpty(), "shown, and nothing opened by itself");
+            card.performClick();
+            check("https://example.org/story".equals(opened.poll()) && opened.isEmpty(), "a tap opens the address");
+            card.performLongClick();
+            check(options.getVisibility() == View.VISIBLE && options.getChildCount() == 3, "actions and Copy link");
+            LinearLayout actions = (LinearLayout) options.getChildAt(1);
+            check(actions.getChildCount() == 2 && "Share".contentEquals(((TextView) actions.getChildAt(0)).getText()),
+                    "no text to copy");
+            ((TextView) actions.getChildAt(0)).performClick();
+            check("shared https://example.org/story".equals(copied.poll()), "a card is shared as its link");
+            card.performLongClick();
+            TextView copy = (TextView) options.getChildAt(2);
+            check("Copy link".contentEquals(copy.getText()), "its own line");
+            copy.performClick();
+            check("https://example.org/story".equals(copied.poll()) && options.getVisibility() == View.GONE, "link copied");
+
+            LinearLayout second = h.row(3, null);
+            TextView words = (TextView) second.getChildAt(3);
+            LinearLayout under = (LinearLayout) second.getChildAt(4);
+            check(words.getVisibility() == View.VISIBLE && under.getVisibility() == View.VISIBLE
+                    && "Link".contentEquals(((TextView) under.getChildAt(1)).getText())
+                    && under.getChildAt(2).getVisibility() == View.GONE
+                    && under.getChildAt(4).getVisibility() == View.GONE, "text stays above its card");
+            words.performLongClick();
+            actions = (LinearLayout) options.getChildAt(1);
+            check(actions.getChildCount() == 3, "copy, share and forward");
+            ((TextView) actions.getChildAt(1)).performClick();
+            check("shared see example.org/b".equals(copied.poll()), "the link is not repeated");
+
+            LinearLayout unsent = h.row(1, null);
+            for (int i = 0; i < unsent.getChildCount(); i++)
+                check(!(unsent.getChildAt(i) instanceof LinkCardView), "an unsent message has no card");
+            // A recycled row lets its card go.
+            LinearLayout reused = h.row(0, row);
+            check(reused == row && card.getVisibility() == View.GONE && body.getVisibility() == View.VISIBLE,
+                    "a plain message in a card's row");
+            card.performClick();
+            check(opened.isEmpty(), "the old address is not opened");
+
+            session.checks.remove(0).accept(Kind.PLAIN);
+            h.view.refreshSend();
+            ((LinearLayout) h.row(4, null).getChildAt(4)).performLongClick();
+            actions = (LinearLayout) options.getChildAt(options.getChildCount() - 2);
+            for (int i = 0; i < actions.getChildCount(); i++)
+                check(!"Edit".contentEquals(((TextView) actions.getChildAt(i)).getText()), "no text to edit");
+            check(actions.getChildCount() == 3, "share, forward and unsend");
+        } finally { senderForNext = null; featuresForNext = null; }
+    }
+
     private static void olderMessagesLoadWhileScrolling() {
         OlderFeatures server = new OlderFeatures();
         String chat = SECOND.threadId;
@@ -3939,6 +4041,7 @@ public final class NativeInboxViewTest {
         eventLines();
         signedInReadActivity();
         messageActions();
+        linkCards();
         olderMessagesLoadWhileScrolling();
         holesFillBeforeTheyAreReached();
         newMessagesKeepTheReadersPlace();

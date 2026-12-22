@@ -290,6 +290,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (dragging) {
                     body.setTranslationX(0);
                     preview.setTranslationX(0);
+                    if (card != null) card.setTranslationX(0);
                 }
                 dragging = false;
                 target = null;
@@ -302,7 +303,8 @@ final class NativeInboxAdapter extends BaseAdapter {
                     startX = event.getX();
                     startY = event.getY();
                     if (replyGeneration != null && page == generation && bound != null && !body.hasSelection()
-                            && (inside(body,startX,startY) || inside(preview,startX,startY))) {
+                            && (inside(body,startX,startY) || inside(preview,startX,startY)
+                            || card != null && inside(card,startX,startY))) {
                         opened = replyGeneration.applyAsLong(bound);
                         if (opened >= 0) {
                             target = bound;
@@ -343,6 +345,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                 float offset = direction * Math.max(0, Math.min(dp(72), distance));
                 body.setTranslationX(offset);
                 preview.setTranslationX(offset);
+                if (card != null) card.setTranslationX(offset);
                 return true;
             }
         }
@@ -373,6 +376,8 @@ final class NativeInboxAdapter extends BaseAdapter {
         final TextView reaction = new TextView(context) {
             @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
         };
+        /** Under the text. Built only for the first card this row shows. */
+        LinkCardView card;
 
         HistoryRow() {
             container.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
@@ -469,7 +474,9 @@ final class NativeInboxAdapter extends BaseAdapter {
                     : available ? "Tap to open" : "Preview unavailable";
             String shown = previewed ? caption : message.display();
             if (attachment && (!previewed || count > 1)) shown += (shown.isEmpty() ? "" : "\n") + action;
-            body.setVisibility(previewed && shown.isEmpty() ? View.GONE : View.VISIBLE);
+            // A card stands in for text that is not there: no bubble with its label above it.
+            boolean onlyCard = message.card != null && !message.unsent && caption.isEmpty() && !attachment;
+            body.setVisibility(previewed && shown.isEmpty() || onlyCard ? View.GONE : View.VISIBLE);
             // One to three emoji and nothing else: large, with no bubble. An implementation choice.
             boolean big = message.kind == NativeInbox.KIND_TEXT && !message.unsent && EmojiText.isBig(message.display());
             if (big) bubble.setColor(0); // transparent
@@ -555,6 +562,42 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (bound == generation) actions.accept(message);
             });
             reaction.setClickable(emoji != 0);
+            bindCard(message, own, selected, showName ? "" : author + ". ");
+        }
+
+        private void bindCard(NativeInbox.Message message, boolean own, boolean selected, String said) {
+            LinkCard shown = message.unsent ? null : message.card;
+            if (card == null) {
+                if (shown == null) return;
+                card = new LinkCardView(context, density);
+                LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(-2, -2);
+                place.topMargin = dp(2);
+                container.addView(card, container.indexOfChild(body) + 1, place);
+            }
+            card.setVisibility(shown == null ? View.GONE : View.VISIBLE);
+            // A recycled row lets go of the picture it was waiting for.
+            if (features != null) features.cardPicture(card.picture, message);
+            if (shown == null) {
+                card.setOnClickListener(null);
+                card.setOnLongClickListener(null);
+                return;
+            }
+            card.bind(shown, selected ? palette.selectionBubble : palette.incoming, palette.ink, palette.secondary);
+            card.setContentDescription(said + shown.describe());
+            long bound = generation;
+            card.setOnClickListener(view -> {
+                if (bound != generation) return;
+                if (shown.openable()) { if (features != null) features.open(shown.url); }
+                else if (fromOwner != null) {
+                    detail = message.id.equals(detail) ? null : message.id;
+                    notifyDataSetChanged();
+                }
+            });
+            card.setOnLongClickListener(view -> {
+                if (bound != generation) return false;
+                actions.accept(message);
+                return true;
+            });
         }
     }
 

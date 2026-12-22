@@ -14,7 +14,7 @@ def main():
     host = tests / "inbox-view-host"
     source = tests.parent / "src/org/messengpui/nativeapp"
     production = [source / (name + ".java") for name in (
-        "StickerRecents", "NativeInbox", "NativeWebInbox", "NativeInboxRows", "NativeInboxController", "NativeInputCallbacks",
+        "StickerRecents", "NativeInbox", "LinkCard", "LinkCardView", "NativeWebInbox", "NativeInboxRows", "NativeInboxController", "NativeInputCallbacks",
         "NativeInboxView", "NativeInboxAdapter", "NativeInboxCompose", "NativeInboxEditor", "NativeInboxActivity",
         "NativeSendBar", "NativeSendFlow", "Mentions", "MentionStyle", "NativeE2eeText", "Palette", "EmojiText", "ChatDrafts", "NativeHistory",
     )]

@@ -76,6 +76,7 @@ public class View {
     public int getHeight() { return height; }
     public int getBottom() { return top + height; }
     public void setMeasuredHeightForTest(int value) { height = value; }
+    public void setClipToOutline(boolean value) {}
     public void setSaveEnabled(boolean value) { saveEnabled = value; }
     public boolean isSaveEnabled() { return saveEnabled; }
     public void setImportantForAutofill(int value) { autofill = value; }

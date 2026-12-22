@@ -43,6 +43,8 @@ final class NativeWebSession {
     static native long mediaStampNative(long handle, String thread, String messageId);
     /** Resolve and open on a worker. A replacement or withdrawal invalidates the token. */
     static native byte[] plainPreviewNative(long handle, String thread, String messageId, long token);
+    /** Worker only. A card's preview picture, from Meta's CDN or encrypted media, never from the linked site. */
+    static native byte[] cardPictureNative(long handle, String thread, String messageId);
     static native Part[] mediaPartsNative(long handle, String thread, String messageId);
     static native byte[] mediaPartNative(long handle, String thread, String messageId, long token);
     /** Worker-only cache stamp for the current picture. No URL crosses into Java. */

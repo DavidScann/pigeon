@@ -77,6 +77,10 @@ final class NativeInboxView {
          */
         default boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx, long stamp) { return false; }
         default long mediaStamp(NativeInbox.Message row) { return 0; }
+        /** Fills a card's picture view, or leaves it hidden when there is no picture to show. */
+        default void cardPicture(ImageView view, NativeInbox.Message row) {}
+        /** Hands the address of a tapped card to another app. */
+        default void open(String url) {}
         void openMedia(NativeInbox.Message row);
         /** A card shown under an event line that carries a poll, or null for the line alone. */
         default View pollCard(String thread, String[] poll) { return null; }
@@ -779,7 +783,8 @@ final class NativeInboxView {
         if (readOnly && (message.unsent || displayed == null || displayed.screen != Screen.HISTORY)) return;
         boolean removable = readOnly && features != null && features.supportsRemoval() && live();
         if (readOnly && !canReactTo(message) && !removable && (features == null
-                || !NativeInboxController.hasQueryText(message.body) && !features.canForward(message))) return;
+                || !NativeInboxController.hasQueryText(message.body) && !features.canForward(message)
+                && (message.card == null || !message.card.openable()))) return;
         if (!current() || displayed.loading || displayed.savingActivity || displayed.screen == Screen.SEARCH
                 || !displayed.active().rows.contains(message)) return;
         dismissOptions();
@@ -891,10 +896,12 @@ final class NativeInboxView {
                 dismissOptions();
                 features.copy(message.body);
             }));
-            if (NativeInboxController.hasQueryText(message.body)) row.addView(action("Share", () -> {
+            // A card is shared as its text and link.
+            String sent = message.card == null ? message.body : message.card.asText(message.body);
+            if (NativeInboxController.hasQueryText(sent)) row.addView(action("Share", () -> {
                 if (generation != optionGeneration || choosing != message || !current()) return;
                 dismissOptions();
-                features.shareText(message.body);
+                features.shareText(sent);
             }));
             if (features.canForward(message)) row.addView(action("Forward", () -> {
                 if (generation != optionGeneration || choosing != message || !current()) return;
@@ -907,12 +914,21 @@ final class NativeInboxView {
         if (row.getChildCount() > 4) for (int i = 0; i < row.getChildCount(); i++)
             row.getChildAt(i).setPadding(dp(8), dp(15), dp(8), dp(15));
         if (row.getChildCount() > 0) options.addView(row);
+        // Its own line: the row above is already full on a narrow phone.
+        LinkCard card = message.card;
+        if (readOnly && features != null && card != null && card.openable()) {
+            options.addView(action("Copy link", () -> {
+                if (generation != optionGeneration || choosing != message || !current()) return;
+                dismissOptions();
+                features.copy(card.url);
+            }), new LinearLayout.LayoutParams(-1, -2));
+        }
     }
 
     private void addOwnActions(LinearLayout row, NativeInbox.Message message, long generation) {
         if (sendBar == null || !sendBar.visible() || !controller.fromOwner(message)
                 || !sendBar.canModify(message.threadId)) return;
-        if (message.kind == NativeInbox.KIND_TEXT) {
+        if (message.kind == NativeInbox.KIND_TEXT && (message.card == null || !message.body.isEmpty())) {
             row.addView(action("Edit", () -> {
                 if (generation != optionGeneration || choosing != message || !current() || sendBar == null) return;
                 dismissOptions();

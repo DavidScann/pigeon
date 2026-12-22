@@ -171,6 +171,28 @@ mod android {
             if let Some(poll) = polls.get(&message.id) {
                 attach_poll(env, &item, poll)?;
             }
+            // Likewise only a message with a card. The picture's address stays in native code.
+            if let Some(card) = detail.and_then(|d| d.card.as_ref()) {
+                let title = env.auto_local(env.new_string(&card.title)?);
+                let subtitle = env.auto_local(env.new_string(&card.subtitle)?);
+                let url = env.auto_local(env.new_string(&card.url)?);
+                let host = env.auto_local(env.new_string(&card.host)?);
+                let value = env.new_object(
+                    "org/messengpui/nativeapp/LinkCard",
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIZ)V",
+                    &[
+                        JValue::Object(&title),
+                        JValue::Object(&subtitle),
+                        JValue::Object(&url),
+                        JValue::Object(&host),
+                        JValue::Bool(card.shared.into()),
+                        JValue::Int(card.count as jint),
+                        JValue::Bool((card.sealed || !card.picture.is_empty()).into()),
+                    ],
+                )?;
+                let value = env.auto_local(value);
+                env.set_field(&item, "card", "Lorg/messengpui/nativeapp/LinkCard;", JValue::Object(&value))?;
+            }
             env.set_object_array_element(&message_array, index as i32, &item)?;
             env.delete_local_ref(item)?;
             env.delete_local_ref(id)?;

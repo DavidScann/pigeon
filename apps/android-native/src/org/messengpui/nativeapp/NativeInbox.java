@@ -206,6 +206,8 @@ final class NativeInbox {
         int[] mentions;
         /** A poll announced by this event line, as {@code Polls.parse} reads it; set by the reader. */
         String[] poll;
+        /** The link card or shared post under the message, or null. Set once by the reader. */
+        LinkCard card;
 
         Message(String id, String threadId, String senderId, String body, long timestampMs) {
             this(id, threadId, senderId, body, timestampMs, null);
@@ -330,7 +332,7 @@ final class NativeInbox {
         String display() {
             if (unsent) return UNSENT_TEXT;
             String label = placeholder(kind);
-            if (label == null) return body;
+            if (label == null) return body.isEmpty() && card != null ? card.label() : body;
             return body.isEmpty() ? label : label + "\n" + body;
         }
 
@@ -341,6 +343,7 @@ final class NativeInbox {
                     seenBy);
             copy.mentions = mentions;
             copy.poll = poll;
+            copy.card = card;
             return copy;
         }
     }

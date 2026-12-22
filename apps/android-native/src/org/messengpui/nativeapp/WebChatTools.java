@@ -207,6 +207,8 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public boolean openLink(TextView message, float x, float y) { return ChatLinks.openAt(message, x, y); }
 
+    @Override public void open(String url) { ChatLinks.open(activity, url); }
+
     @Override public void copy(String text) {
         android.content.ClipboardManager board =
                 (android.content.ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -265,14 +267,20 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public boolean canForward(NativeInbox.Message row) {
         if (row.unsent || row.event() || disposed || MessengerSyncState.signingOut || !senders.get().allowed()) return false;
-        return row.kind == NativeInbox.KIND_TEXT ? NativeInboxController.hasQueryText(row.body)
+        return row.kind == NativeInbox.KIND_TEXT ? NativeInboxController.hasQueryText(sentText(row))
                 : row.kind != NativeInbox.KIND_OTHER && source.session() != 0;
+    }
+
+    /** What a forwarded text message says: a card goes as its text and link. */
+    private static String sentText(NativeInbox.Message row) {
+        return row.card == null ? row.body : row.card.asText(row.body);
     }
 
     /** Text goes straight to the chat list. A file is opened first, and chosen when the message has several. */
     @Override public void forward(NativeInbox.Message row) {
         if (!canForward(row)) { note("This message can\u2019t be forwarded now"); return; }
-        if (row.kind == NativeInbox.KIND_TEXT) showForward("Forward", row.body, null, row.body, null, 1, null, () -> {}, () -> {});
+        String text = sentText(row);
+        if (row.kind == NativeInbox.KIND_TEXT) showForward("Forward", text, null, text, null, 1, null, () -> {}, () -> {});
         else openPart(source.session(), row, null, true);
     }
 
@@ -769,6 +777,8 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx, long stamp) {
         return media.preview(view, row, maxWidthPx, stamp);
     }
+
+    @Override public void cardPicture(ImageView view, NativeInbox.Message row) { media.card(view, row); }
 
     static Bitmap sample(byte[] data, int edge) {
         BitmapFactory.Options o = new BitmapFactory.Options();
@@ -1285,6 +1295,8 @@ final class WebChatTools implements NativeInboxView.Features {
         NativeWebSession.Part[] parts(long session, NativeInbox.Message row);
         byte[] load(long session, NativeInbox.Message row, long token);
         byte[] preview(long session, NativeInbox.Message row, long token);
+        /** The preview picture of the message's card, or null. */
+        default byte[] cardPicture(long session, NativeInbox.Message row) { return null; }
         boolean loop(long session, NativeInbox.Message row);
         /** The stated size of the attachment, or 0 when unknown. */
         default long size(long session, NativeInbox.Message row) { return 0; }
@@ -1314,6 +1326,9 @@ final class WebChatTools implements NativeInboxView.Features {
         public byte[] preview(long s, NativeInbox.Message row, long token) {
             return token == 0 ? NativeWebSession.thumbnailNative(s, row.threadId, row.id)
                     : NativeWebSession.plainPreviewNative(s, row.threadId, row.id, token);
+        }
+        @Override public byte[] cardPicture(long s, NativeInbox.Message row) {
+            return NativeWebSession.cardPictureNative(s, row.threadId, row.id);
         }
         public boolean loop(long s, NativeInbox.Message row) {
             return NativeWebSession.gifNative(s, row.threadId, row.id);
