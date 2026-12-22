@@ -1,0 +1,645 @@
+package org.messengpui.nativeapp;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.Animatable;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.text.format.DateUtils;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.io.File;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BooleanSupplier;
+
+/**
+ * A chat's photos, GIFs and videos full screen on black, one at a time, with the older and newer ones a swipe
+ * away. {@link MediaAlbum} knows where it is and {@link MediaLoad} holds the single full file. Names and
+ * content are never logged.
+ */
+final class MediaViewer {
+    /** What the screen borrows from the chat. {@code parts}, {@code load}, {@code loop} and {@code picture} run on a worker. */
+    interface Host {
+        /** The running session, or 0. */
+        long handle();
+        long stamp(NativeInbox.Message row);
+        <V extends ImageView & ChatMedia.Tile> boolean tile(V view, NativeInbox.Message row, long stamp);
+        void drop(ImageView view);
+        NativeWebSession.Part[] parts(long session, NativeInbox.Message row);
+        byte[] load(long session, NativeInbox.Message row, long token);
+        boolean loop(long session, NativeInbox.Message row);
+        Drawable picture(byte[] data, int edge);
+        boolean canForward(NativeInbox.Message row);
+        /** The next four leave {@code data} to the viewer, and copy what they keep. */
+        void forward(NativeWebSession.Part part, String body, byte[] data, boolean loop);
+        void share(byte[] data, AttachmentExport copy);
+        void gallery(byte[] data, AttachmentExport copy);
+        void export(byte[] data, AttachmentExport copy);
+        void showInChat(NativeInbox.Message row);
+    }
+
+    private static final String UNAVAILABLE = "Attachment unavailable, expired or over 8 MiB";
+    private static final String OFFLINE = "Reconnect to open this attachment";
+    private static final long CHECK_MS = 200, RETRY_MS = 1_000;
+    private static final int BAR = 0x99000000;
+
+    /** The one file on screen, with everything made from it. */
+    private static final class Shown implements MediaLoad.Resource {
+        /** The message's photos and videos, when they were looked up. */
+        List<NativeWebSession.Part> parts;
+        NativeWebSession.Part part;
+        long session;
+        /** Null when nothing was fetched: offline, or several entries to choose from first. */
+        byte[] data;
+        Drawable image;
+        boolean loop;
+        /** Takes it off the screen. Main thread; null while it was never put there. */
+        Runnable detach;
+
+        @Override public void release() {
+            if (detach != null) detach.run();
+            detach = null;
+            if (data != null) Arrays.fill(data, (byte) 0);
+            data = null;
+            image = null;
+        }
+    }
+
+    /** A small picture standing in for a full one. */
+    private static final class Thumbnail extends ImageView implements ChatMedia.Tile {
+        Thumbnail(Context context) {
+            super(context);
+            setScaleType(ScaleType.FIT_CENTER);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+    }
+
+    private final Activity activity;
+    private final String account, path, thread;
+    private final MediaAlbum album;
+    private final Host host;
+    private final Runnable closed;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService loads = Executors.newSingleThreadExecutor();
+    private final ExecutorService reads = Executors.newSingleThreadExecutor();
+    private final MediaLoad<Shown> load = new MediaLoad<>(loads, main::post);
+    private final ColorDrawable black = new ColorDrawable(Color.BLACK);
+    private final Runnable changed = () -> main.post(this::later);
+    private final Runnable check = this::verify;
+    private NativeInbox.Changes changes;
+    private ChatManageFlow.Chat chat;
+    private Dialog dialog;
+    private MediaStage stage;
+    private Thumbnail poster, olderThumbnail, newerThumbnail;
+    private LinearLayout top, bottom, controls, waiting;
+    private TextView who, when, message, retry, share, gallery, forward;
+    private ProgressBar spinner;
+    private ChatPlayer player;
+    private boolean done, bars = true;
+    /** The viewer itself opened another screen, so a pause is not the person leaving. */
+    private boolean leaving;
+
+    MediaViewer(Activity activity, String account, String thread, MediaAlbum album, Host host, Runnable closed) {
+        this.activity = activity;
+        this.account = account;
+        this.thread = thread;
+        this.album = album;
+        this.host = host;
+        this.closed = closed;
+        this.path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
+    }
+
+    private int dp(int n) { return Math.round(activity.getResources().getDisplayMetrics().density * n); }
+
+    private TextView text(Context context, int size) {
+        TextView view = new TextView(context);
+        view.setTextSize(size);
+        view.setTextColor(Color.WHITE);
+        return view;
+    }
+
+    private TextView button(Context context, CharSequence value, int size, Runnable action) {
+        TextView view = new TextView(context) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+        };
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(Color.WHITE);
+        view.setGravity(Gravity.CENTER);
+        view.setFocusable(true);
+        view.setMinimumWidth(dp(48));
+        view.setMinimumHeight(dp(48));
+        view.setMinWidth(dp(48));
+        view.setMinHeight(dp(48));
+        view.setOnClickListener(v -> action.run());
+        return view;
+    }
+
+    void show() {
+        dialog = new Dialog(activity, android.R.style.Theme_Material_NoActionBar);
+        Context context = dialog.getContext();
+        FrameLayout root = new FrameLayout(context) {
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) leaving = false;
+                return super.dispatchTouchEvent(event);
+            }
+        };
+        root.setBackground(black);
+
+        olderThumbnail = new Thumbnail(context);
+        newerThumbnail = new Thumbnail(context);
+        stage = new MediaStage(context, olderThumbnail, newerThumbnail, new MediaStage.Listener() {
+            public void tapped() { toggleBars(); }
+            public boolean has(int step) { return album.has(step); }
+            public void dragStarted() {
+                neighbour(olderThumbnail, ViewerMath.OLDER);
+                neighbour(newerThumbnail, ViewerMath.NEWER);
+            }
+            public void dragEnded() {
+                clear(olderThumbnail);
+                clear(newerThumbnail);
+            }
+            public void turn(int step) {
+                if (!done && album.step(step)) showCurrent(step);
+            }
+            public void dismissed() { close(); }
+            public void backdrop(float alpha) {
+                black.setAlpha(Math.round(alpha * 255));
+                if (top != null) {
+                    top.setAlpha(alpha < 1 ? 0 : 1);
+                    bottom.setAlpha(alpha < 1 ? 0 : 1);
+                }
+            }
+        });
+        poster = new Thumbnail(context);
+        stage.content.addView(poster, 0, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(stage, new FrameLayout.LayoutParams(-1, -1));
+
+        waiting = new LinearLayout(context);
+        waiting.setOrientation(LinearLayout.VERTICAL);
+        waiting.setGravity(Gravity.CENTER_HORIZONTAL);
+        waiting.setPadding(dp(24), 0, dp(24), 0);
+        spinner = new ProgressBar(context);
+        spinner.setContentDescription("Opening attachment");
+        waiting.addView(spinner);
+        message = text(context, 16);
+        message.setGravity(Gravity.CENTER);
+        message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        waiting.addView(message);
+        retry = button(context, "Retry", 16, () -> showCurrent(ViewerMath.STAY));
+        retry.setBackgroundColor(BAR);
+        waiting.addView(retry, new LinearLayout.LayoutParams(dp(120), dp(48)));
+        root.addView(waiting, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+
+        top = new LinearLayout(context);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setBackgroundColor(BAR);
+        top.setClickable(true);
+        TextView back = button(context, "✕", 20, this::close);
+        back.setContentDescription("Close");
+        top.addView(back, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        LinearLayout heading = new LinearLayout(context);
+        heading.setOrientation(LinearLayout.VERTICAL);
+        who = text(context, 16);
+        who.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        who.setSingleLine(true);
+        who.setEllipsize(TextUtils.TruncateAt.END);
+        when = text(context, 13);
+        when.setSingleLine(true);
+        heading.addView(who);
+        heading.addView(when);
+        top.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView more = button(context, "⋮", 22, () -> {});
+        more.setContentDescription("More options");
+        more.setOnClickListener(v -> overflow(more));
+        top.addView(more, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        root.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
+        bottom = new LinearLayout(context);
+        bottom.setOrientation(LinearLayout.VERTICAL);
+        bottom.setBackgroundColor(BAR);
+        bottom.setClickable(true);
+        controls = new LinearLayout(context);
+        controls.setOrientation(LinearLayout.VERTICAL);
+        bottom.addView(controls);
+        LinearLayout actions = new LinearLayout(context);
+        share = button(context, "Share", 15, () -> {
+            Shown shown = load.held();
+            if (shown == null || shown.data == null) return;
+            leaving = true;
+            host.share(shown.data, copy(shown));
+        });
+        gallery = button(context, "Save to gallery", 15, () -> {
+            Shown shown = load.held();
+            if (shown != null && shown.data != null) host.gallery(shown.data, copy(shown));
+        });
+        forward = button(context, "Forward", 15, () -> {
+            Shown shown = load.held();
+            MediaAlbum.Item item = album.current();
+            if (shown != null && shown.data != null && item != null)
+                host.forward(shown.part, item.row.body, shown.data, shown.loop);
+        });
+        for (TextView action : new TextView[] {share, gallery, forward})
+            actions.addView(action, new LinearLayout.LayoutParams(0, -2, 1));
+        bottom.addView(actions);
+        root.addView(bottom, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+
+        // Drawn behind the system bars, so the bars here keep clear of them.
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            int left = insets.getSystemWindowInsetLeft(), right = insets.getSystemWindowInsetRight();
+            top.setPadding(left, insets.getSystemWindowInsetTop(), right, 0);
+            bottom.setPadding(left, 0, right, insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+
+        dialog.setContentView(root);
+        dialog.setOnDismissListener(d -> finished());
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            window.setStatusBarColor(Color.TRANSPARENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= 28) {
+                WindowManager.LayoutParams attributes = window.getAttributes();
+                attributes.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                window.setAttributes(attributes);
+            }
+            systemBars(window);
+        }
+        dialog.show();
+        if (window != null) window.setLayout(-1, -1);
+        changes = NativeInbox.Changes.observe(path, account, changed);
+        readChat();
+        showCurrent(ViewerMath.STAY);
+    }
+
+    /** Releases everything now; the dismiss notice Android posts afterwards finds nothing left to do. */
+    void close() {
+        finished();
+        if (dialog != null) dialog.dismiss();
+    }
+
+    /** The screen is going away: as the old dialog did, the viewer closes with it, unless it opened the other screen. */
+    void pause() {
+        if (!leaving) close();
+        else if (player != null) player.pause();
+    }
+
+    private void finished() {
+        if (done) return;
+        done = true;
+        load.close();
+        if (changes != null) changes.remove(changed);
+        main.removeCallbacks(check);
+        if (stage != null) {
+            stage.stop();
+            clear(poster);
+            clear(olderThumbnail);
+            clear(newerThumbnail);
+        }
+        loads.shutdownNow();
+        reads.shutdownNow();
+        closed.run();
+    }
+
+    private void systemBars(Window window) {
+        int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+        if (!bars) flags |= View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+        window.getDecorView().setSystemUiVisibility(flags);
+    }
+
+    private void toggleBars() {
+        if (done) return;
+        bars = !bars;
+        int shown = bars ? View.VISIBLE : View.INVISIBLE;
+        top.setVisibility(shown);
+        bottom.setVisibility(shown);
+        Window window = dialog.getWindow();
+        if (window != null) systemBars(window);
+    }
+
+    // ---- the entry on screen ---------------------------------------------------------------------
+
+    /** Lets go of the previous file and starts on the current entry. {@code arrived} is the step taken to it. */
+    private void showCurrent(int arrived) {
+        if (done) return;
+        MediaAlbum.Item item = album.current();
+        if (item == null) {
+            close();
+            return;
+        }
+        album.failed = false;
+        stage.stop();
+        clear(olderThumbnail);
+        clear(newerThumbnail);
+        clear(poster);
+        heading(item);
+        status(null);
+        actions(null);
+        int edge = ViewerMath.decodeEdge(activity.getResources().getDisplayMetrics().widthPixels,
+                activity.getResources().getDisplayMetrics().heightPixels);
+        // Releases the held file before the next one is fetched.
+        load.show(wanted -> fetch(item, edge, wanted), shown -> ready(shown, arrived));
+        thumbnail(poster, item);
+        readMore();
+    }
+
+    /** Worker only. Null means unavailable. */
+    private Shown fetch(MediaAlbum.Item item, int edge, BooleanSupplier wanted) {
+        Shown shown = new Shown();
+        long session = shown.session = host.handle();
+        if (session == 0) return shown;
+        NativeWebSession.Part part = item.session == session ? item.part : null;
+        if (part == null) {
+            shown.parts = MediaAlbum.media(host.parts(session, item.row));
+            if (shown.parts.isEmpty() || item.ordinal >= shown.parts.size()) return null;
+            if (item.part == null && shown.parts.size() > 1) return shown;
+            part = shown.parts.get(item.ordinal);
+            // A replaced attachment fails instead of opening a different one.
+            if (item.part != null && (part.kind != item.part.kind
+                    || !TextUtils.equals(part.filename, item.part.filename))) return null;
+        }
+        shown.part = part;
+        if (!wanted.getAsBoolean() || host.handle() != session) return null;
+        shown.data = host.load(session, item.row, part.token);
+        if (shown.data == null) return null;
+        boolean whole = false;
+        try {
+            shown.loop = part.kind == NativeInbox.KIND_VIDEO && part.token == 0 && host.loop(session, item.row);
+            if (part.kind == NativeInbox.KIND_IMAGE) shown.image = host.picture(shown.data, edge);
+            whole = true;
+        } finally {
+            if (!whole) shown.release();
+        }
+        return shown;
+    }
+
+    private void ready(Shown shown, int arrived) {
+        if (done) return;
+        MediaAlbum.Item item = album.current();
+        if (shown == null || item == null) {
+            status(UNAVAILABLE);
+            return;
+        }
+        if (shown.session == 0) {
+            status(OFFLINE);
+            return;
+        }
+        if (shown.session != host.handle()) {
+            load.release();
+            status(UNAVAILABLE);
+            return;
+        }
+        if (shown.parts != null) album.resolved(shown.parts, shown.session, arrived);
+        if (shown.data == null) {
+            // Several in one message: they are entries of their own now.
+            showCurrent(ViewerMath.STAY);
+            return;
+        }
+        attach(shown);
+    }
+
+    private void attach(Shown shown) {
+        spinner.setVisibility(View.GONE);
+        waiting.setVisibility(View.GONE);
+        Context context = dialog.getContext();
+        if (shown.part.kind == NativeInbox.KIND_VIDEO) {
+            stage.zoomable(false);
+            ChatPlayer made = new ChatPlayer(context, shown.data, true, shown.loop);
+            player = made;
+            stage.content.addView(made, new FrameLayout.LayoutParams(-1, -1));
+            controls.addView(made.controls());
+            shown.detach = () -> {
+                made.release();
+                stage.content.removeView(made);
+                controls.removeAllViews();
+                player = null;
+            };
+            clear(poster);
+        } else if (shown.image != null) {
+            clear(poster);
+            stage.picture.set(shown.image);
+            stage.zoomable(true);
+            Animatable animation = shown.image instanceof Animatable ? (Animatable) shown.image : null;
+            if (animation != null) {
+                Button toggle = new Button(context);
+                toggle.setText("Pause");
+                toggle.setOnClickListener(v -> {
+                    if (animation.isRunning()) { animation.stop(); toggle.setText("Play"); }
+                    else { animation.start(); toggle.setText("Pause"); }
+                });
+                controls.addView(toggle);
+                animation.start();
+            }
+            shown.detach = () -> {
+                if (animation != null) animation.stop();
+                stage.picture.set(null);
+                stage.zoomable(false);
+                controls.removeAllViews();
+            };
+        } else {
+            status("This picture can’t be shown. It can still be saved.");
+            retry.setVisibility(View.GONE);
+        }
+        actions(shown);
+    }
+
+    /** Null shows the spinner; otherwise the failure, with a way to try again. */
+    private void status(String failure) {
+        waiting.setVisibility(View.VISIBLE);
+        spinner.setVisibility(failure == null ? View.VISIBLE : View.GONE);
+        message.setVisibility(failure == null ? View.GONE : View.VISIBLE);
+        message.setText(failure == null ? "" : failure);
+        retry.setVisibility(failure == null ? View.GONE : View.VISIBLE);
+    }
+
+    private static AttachmentExport copy(Shown shown) {
+        return AttachmentExport.suggest(shown.part.kind, AttachmentExport.filename(shown.part, null), shown.data,
+                shown.loop);
+    }
+
+    private void actions(Shown shown) {
+        MediaAlbum.Item item = album.current();
+        boolean loaded = shown != null && shown.data != null && item != null;
+        share.setVisibility(loaded ? View.VISIBLE : View.GONE);
+        gallery.setVisibility(loaded && ViewerActions.galleryAllowed(Build.VERSION.SDK_INT, shown.part.kind,
+                copy(shown).mime) ? View.VISIBLE : View.GONE);
+        forward.setVisibility(loaded && host.canForward(item.row) ? View.VISIBLE : View.GONE);
+    }
+
+    private void overflow(View anchor) {
+        PopupMenu menu = new PopupMenu(anchor.getContext(), anchor);
+        Shown shown = load.held();
+        if (shown != null && shown.data != null) menu.getMenu().add("Save a copy").setOnMenuItemClickListener(i -> {
+            // The entry can have changed while the menu was open.
+            if (load.held() != shown || shown.data == null) return true;
+            leaving = true;
+            host.export(shown.data, copy(shown));
+            return true;
+        });
+        menu.getMenu().add("Show in chat").setOnMenuItemClickListener(i -> {
+            MediaAlbum.Item item = album.current();
+            if (done || item == null) return true;
+            close();
+            host.showInChat(item.row);
+            return true;
+        });
+        menu.show();
+    }
+
+    private String name(NativeInbox.Message row) {
+        if (account.equals(row.senderId)) return "You";
+        if (chat != null) {
+            String saved = chat.member(row.senderId).shown();
+            if (!saved.isEmpty()) return saved;
+            if (!chat.peer.isEmpty() && !chat.shownName().isEmpty()) return chat.shownName();
+        }
+        return row.sender();
+    }
+
+    private void heading(MediaAlbum.Item item) {
+        String sender = name(item.row);
+        String date = item.row.timestampMs <= 0 ? "" : DateUtils.formatDateTime(activity, item.row.timestampMs,
+                DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_SHOW_TIME | DateUtils.FORMAT_ABBREV_MONTH);
+        who.setText(sender);
+        when.setText(date);
+        int kind = item.part == null ? item.row.kind : item.part.kind;
+        stage.setContentDescription((kind == NativeInbox.KIND_VIDEO ? "Video from " : "Photo from ") + sender
+                + (date.isEmpty() ? "" : ", " + date) + ". Activate to show or hide the controls");
+    }
+
+    /** The small version only. A later part of a message has none: the preview is the first one's. */
+    private void thumbnail(Thumbnail view, MediaAlbum.Item item) {
+        if (item.ordinal != 0) return;
+        host.tile(view, item.row, host.stamp(item.row));
+        // The grid's play mark would sit under the spinner and suggest a tap plays it.
+        view.setForeground(null);
+    }
+
+    private void neighbour(Thumbnail view, int step) {
+        clear(view);
+        MediaAlbum.Item item = album.peek(step);
+        if (item != null) thumbnail(view, item);
+    }
+
+    private void clear(Thumbnail view) {
+        if (view == null) return;
+        host.drop(view);
+        view.setTag(null);
+        view.setForeground(null);
+        view.setImageDrawable(null);
+    }
+
+    // ---- the saved gallery -----------------------------------------------------------------------
+
+    private void readChat() {
+        try {
+            reads.execute(() -> {
+                ChatManageFlow.Chat read = null;
+                try { read = ChatManageFlow.Chat.parse(NativeChatManager.infoNative(path, account, thread)); }
+                catch (RuntimeException | LinkageError unreadable) { /* The names on the rows remain. */ }
+                ChatManageFlow.Chat found = read;
+                main.post(() -> {
+                    if (done || found == null) return;
+                    chat = found;
+                    MediaAlbum.Item item = album.current();
+                    if (item != null) heading(item);
+                });
+            });
+        } catch (RejectedExecutionException closing) { /* Nothing to name. */ }
+    }
+
+    private void readMore() {
+        if (done || !album.wantsPage()) return;
+        album.loading = true;
+        String cursor = album.cursor();
+        long revision = changes.revision();
+        try {
+            reads.execute(() -> {
+                NativeGallery.Page read = null;
+                try { read = NativeGallery.pageNative(path, account, thread, SharedMedia.MEDIA, cursor, MediaAlbum.PAGE); }
+                catch (RuntimeException | LinkageError | OutOfMemoryError failed) { /* Neighbours wait. */ }
+                NativeGallery.Page page = read;
+                main.post(() -> {
+                    if (done) return;
+                    if (page == null) {
+                        album.loading = false;
+                        album.failed = true;
+                        return;
+                    }
+                    album.loaded(page.rows, page.next);
+                    // A change during the read may have withdrawn one of the rows it returned.
+                    if (changes.revision() != revision) later();
+                    readMore();
+                });
+            });
+        } catch (RejectedExecutionException closing) { album.loading = false; }
+    }
+
+    private void later() {
+        if (done) return;
+        main.removeCallbacks(check);
+        main.postDelayed(check, CHECK_MS);
+    }
+
+    /** Re-reads what is listed, so an unsent or removed message is skipped, or closes the viewer. */
+    private void verify() {
+        if (done) return;
+        for (MediaAlbum.Check asked : album.checks()) {
+            try {
+                reads.execute(() -> {
+                    NativeGallery.Page read = null;
+                    try { read = NativeGallery.currentNative(path, account, thread, asked.tab, asked.ids); }
+                    catch (RuntimeException | LinkageError | OutOfMemoryError failed) { /* Asked again. */ }
+                    NativeGallery.Page page = read;
+                    main.post(() -> {
+                        if (done) return;
+                        if (page == null) {
+                            main.removeCallbacks(check);
+                            main.postDelayed(check, RETRY_MS);
+                            return;
+                        }
+                        Set<String> present = new HashSet<>();
+                        for (NativeInbox.Message row : page.rows) present.add(row.id);
+                        MediaAlbum.Outcome outcome = album.keep(asked, present);
+                        if (outcome == MediaAlbum.Outcome.EMPTY) {
+                            Toast.makeText(activity, "This attachment was removed", Toast.LENGTH_SHORT).show();
+                            close();
+                        } else if (outcome == MediaAlbum.Outcome.MOVED) {
+                            showCurrent(ViewerMath.STAY);
+                        }
+                    });
+                });
+            } catch (RejectedExecutionException closing) { return; }
+        }
+    }
+}

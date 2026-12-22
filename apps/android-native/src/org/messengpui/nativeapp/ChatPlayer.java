@@ -5,19 +5,26 @@ import android.media.MediaDataSource;
 import android.media.MediaPlayer;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import java.util.Locale;
 
-/** Plays verified bytes directly. No file on shared storage, no external player intent. */
+/**
+ * Plays verified bytes directly. No file on shared storage, no external player intent. A video fills this view,
+ * letterboxed, and hands its controls out for the caller to place; audio keeps its controls here.
+ */
 final class ChatPlayer extends LinearLayout {
     private final MediaPlayer player = new MediaPlayer();
     private final Button toggle;
     private final TextView time;
     private final SeekBar position;
     private final boolean loop;
+    private final LinearLayout panel;
+    private SurfaceView surface;
+    private int videoWidth, videoHeight;
     private boolean released, prepared, scrubbing, finished;
     private int duration;
     private final Runnable tick = new Runnable() {
@@ -41,9 +48,12 @@ final class ChatPlayer extends LinearLayout {
         super(context);
         loop = video && gif;
         setOrientation(VERTICAL);
+        panel = video ? new LinearLayout(context) : this;
+        panel.setOrientation(VERTICAL);
         if (video) {
-            SurfaceView surface = new SurfaceView(context);
-            addView(surface, new LayoutParams(-1, Math.round(220 * context.getResources().getDisplayMetrics().density)));
+            setGravity(android.view.Gravity.CENTER);
+            surface = new SurfaceView(context);
+            addView(surface, new LayoutParams(-1, -1));
             surface.getHolder().addCallback(new SurfaceHolder.Callback() {
                 public void surfaceCreated(SurfaceHolder holder) { display(holder); }
                 public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {}
@@ -51,14 +61,10 @@ final class ChatPlayer extends LinearLayout {
             });
             player.setOnVideoSizeChangedListener((p, width, height) -> {
                 if (released || width <= 0 || height <= 0) return;
+                videoWidth = width;
+                videoHeight = height;
                 surface.getHolder().setFixedSize(width, height);
-                int screen = getResources().getDisplayMetrics().widthPixels;
-                int limit = Math.round(360 * getResources().getDisplayMetrics().density);
-                int w = Math.max(1, Math.min(screen * 3 / 4, (int)((long)limit * width / height)));
-                int h = Math.max(1, (int)((long)w * height / width));
-                LayoutParams params = new LayoutParams(w, Math.min(limit,h));
-                params.gravity = android.view.Gravity.CENTER_HORIZONTAL;
-                surface.setLayoutParams(params);
+                letterbox();
             });
         }
         time = new TextView(context);
@@ -66,12 +72,14 @@ final class ChatPlayer extends LinearLayout {
         position = new SeekBar(context);
         position.setContentDescription("Playback position");
         position.setEnabled(false);
-        addView(position);
-        addView(time);
+        // Tall enough to press: the bare bar is thinner than a finger.
+        panel.addView(position, new LayoutParams(-1,
+                Math.round(48 * context.getResources().getDisplayMetrics().density)));
+        panel.addView(time);
         toggle = new Button(context);
         toggle.setText("Loading…");
         toggle.setEnabled(false);
-        addView(toggle);
+        panel.addView(toggle);
         player.setOnErrorListener((p,what,extra) -> { unavailable(); return true; });
         player.setOnPreparedListener(p -> {
             if (released) return;
@@ -109,17 +117,37 @@ final class ChatPlayer extends LinearLayout {
         toggle.setOnClickListener(v -> {
             if (released || !prepared) return;
             try {
-                if (player.isPlaying()) {
-                    player.pause();
-                    removeCallbacks(tick);
-                    toggle.setText("Play");
-                } else play();
+                if (player.isPlaying()) pause();
+                else play();
             } catch (IllegalStateException failed) { unavailable(); }
         });
         try {
             player.setDataSource(source(bytes));
             player.prepareAsync();
         } catch (Exception unsupported) { unavailable(); }
+    }
+
+    View controls() { return panel; }
+
+    @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+        // A size set during this layout pass would be ignored.
+        post(this::letterbox);
+    }
+
+    private void letterbox() {
+        if (surface == null || videoWidth <= 0 || getWidth() <= 0 || getHeight() <= 0) return;
+        int[] size = ViewerMath.fit(videoWidth, videoHeight, getWidth(), getHeight());
+        surface.setLayoutParams(new LayoutParams(size[0], size[1]));
+    }
+
+    void pause() {
+        if (released || !prepared) return;
+        try {
+            if (!player.isPlaying()) return;
+            player.pause();
+            removeCallbacks(tick);
+            toggle.setText("Play");
+        } catch (IllegalStateException failed) { unavailable(); }
     }
 
     private void display(SurfaceHolder holder) {

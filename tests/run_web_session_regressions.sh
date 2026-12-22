@@ -31,6 +31,9 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/SharedMedia.java" "$web_src/SharedMediaScreen.java" "$web_src/ShareOut.java" "$web_src/SharedFileProvider.java" \
     "$web_src/ViewerActions.java" "$web_repo/tests/web-session-host/SharedMediaTest.java" \
     "$web_repo/tests/web-session-host/ShareOutTest.java" \
+    "$web_src/ViewerMath.java" "$web_src/MediaAlbum.java" "$web_src/MediaLoad.java" "$web_src/MediaStage.java" \
+    "$web_src/MediaViewer.java" "$web_src/ChatPlayer.java" "$web_src/LegacyGif.java" \
+    "$web_repo/tests/web-session-host/MediaViewerTest.java" \
     "$web_repo/tests/web-session-host/WebSessionCookiesTest.java" \
     "$web_repo/tests/web-session-host/WebInboxTextTest.java" \
     "$web_repo/tests/web-session-host/E2eeKeyNamespaceTest.java" \
@@ -70,6 +73,7 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VoiceRecorde
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CameraCaptureTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.SharedMediaTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ShareOutTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MediaViewerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AttachmentInputTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeChatDraftsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AttachmentExportTest
