@@ -22,7 +22,7 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
 }
 
 /// False for a store from before the table.
-fn contains(connection: &Connection, contact: &str) -> Result<bool, StorageError> {
+pub(super) fn contains(connection: &Connection, contact: &str) -> Result<bool, StorageError> {
     if !state::exact(connection, "inbox_blocked", BLOCKED_TABLE)? {
         return Ok(false);
     }

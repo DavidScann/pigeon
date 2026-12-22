@@ -45,6 +45,10 @@ mod withdrawals;
 mod removals;
 pub use removals::PlainRemoval;
 
+#[path = "inbox_people.rs"]
+mod people;
+pub use people::{MAX_SUGGESTED, SuggestedPerson};
+
 #[path = "inbox_stickers.rs"]
 mod stickers;
 pub use stickers::StickerRef;
