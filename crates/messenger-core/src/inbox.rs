@@ -85,6 +85,10 @@ pub use receipts::{GroupRead, Receipt, VisibleHead};
 mod history;
 pub use history::{HistorySpan, MAX_HISTORY_SPANS, OlderHistory};
 
+#[path = "inbox_search_hits.rs"]
+mod search_hits;
+pub use search_hits::{MAX_SEARCH_HITS, SearchHit};
+
 #[path = "inbox_quick_emoji.rs"]
 mod quick_emoji;
 pub use quick_emoji::valid_quick_emoji;
