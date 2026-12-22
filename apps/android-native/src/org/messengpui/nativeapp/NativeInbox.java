@@ -168,7 +168,7 @@ final class NativeInbox {
     /** A group event line of a history page, such as a new name. It is shown and nothing else. */
     static final int KIND_EVENT = 8;
 
-    /** What the reader shows for a message that was unsent for everyone. Its text is gone. */
+    /** What stands for a message that was unsent for everyone when its sender has no name. Its text is gone. */
     static final String UNSENT_TEXT = "Message unsent";
 
     /** Immutable projection of one locally stored message. */
@@ -329,6 +329,33 @@ final class NativeInbox {
                 case KIND_OTHER: return "📎 Attachment";
                 default: return null;
             }
+        }
+
+        /** The notice in place of a message unsent for everyone. Never names a sender by ID. */
+        String unsentNotice(boolean mine) {
+            if (mine) return "You unsent a message";
+            String name = senderName == null ? "" : senderName.trim();
+            return name.isEmpty() ? UNSENT_TEXT : name + " unsent a message";
+        }
+
+        /**
+         * The line for an attachment without a caption, or null where the placeholder says it better
+         * (text, audio files and unknown codes).
+         *
+         * @param who "You", a sender's name, or null where the chat's own title already names them
+         */
+        static String sentLine(int kind, String who) {
+            String thing;
+            switch (kind) {
+                case KIND_IMAGE: thing = "a photo"; break;
+                case KIND_VIDEO: thing = "a video"; break;
+                case KIND_VOICE: thing = "a voice message"; break;
+                case KIND_DOCUMENT: thing = "a file"; break;
+                case KIND_STICKER: thing = "a sticker"; break;
+                case KIND_OTHER: thing = "an attachment"; break;
+                default: return null;
+            }
+            return (who == null ? "Sent " : who + " sent ") + thing + ".";
         }
 
         /**

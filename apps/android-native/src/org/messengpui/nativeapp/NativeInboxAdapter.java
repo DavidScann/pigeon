@@ -489,7 +489,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean available = attachment && (message.kind != NativeInbox.KIND_OTHER || count > 0);
             String action = count > 1 ? count + " attachments · Tap to choose"
                     : available ? "Tap to open" : "Preview unavailable";
-            String shown = previewed ? caption : message.display();
+            String shown = previewed ? caption : message.unsent ? message.unsentNotice(own) : message.display();
             if (attachment && (!previewed || count > 1)) shown += (shown.isEmpty() ? "" : "\n") + action;
             // A card stands in for text that is not there: no bubble with its label above it.
             boolean onlyCard = message.card != null && !message.unsent && caption.isEmpty() && !attachment;

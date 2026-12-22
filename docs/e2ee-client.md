@@ -295,7 +295,7 @@ The web-session thread starts the client on its own thread once the bootstrap pa
     message's sender; the newest edit time wins, so a late older edit is ignored. An edit of an unsent
     message is refused.
   - *Unsend (revoke):* the row stays in place, its text is cleared, only the original sender may. The
-    reader shows "Message unsent"; its reactions are hidden. Search never finds the old text, and finds
+    reader shows who unsent it ("Message unsent" without a name); its reactions are hidden. Search never finds the old text, and finds
     an edited message by its new text.
   - *Reaction:* one per (message, reacting person), the newest by its own time; an empty emoji removes it
     (the empty row stays so an older reaction arriving late cannot bring it back). A reaction whose

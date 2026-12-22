@@ -21,11 +21,18 @@ final class NativeWebInbox {
     /** Only the saved message can supply preview text. Never infer content from metadata. */
     static String preview(NativeInbox.Message row, boolean mine) {
         if (!row.hasMessages) return EMPTY;
-        if (row.unsent) return NativeInbox.UNSENT_TEXT;
+        if (row.unsent) return row.unsentNotice(mine);
         String text = SPACING.matcher(row.display()).replaceAll(" ").trim();
         if (text.isEmpty()) return "Message";
         String name = row.senderName == null ? "" : row.senderName.trim();
-        String prefix = mine ? "You: " : name.isEmpty() || name.equals(title(row)) ? "" : name + ": ";
+        boolean titled = name.isEmpty() || name.equals(title(row));
+        String sent = row.body.trim().isEmpty()
+                ? NativeInbox.Message.sentLine(row.kind, mine ? "You" : titled ? null : name) : null;
+        // There is no "Sent a file." in the reference, so a named chat keeps the name.
+        if (sent != null && !mine && titled && row.kind == NativeInbox.KIND_DOCUMENT)
+            sent = name.isEmpty() ? null : NativeInbox.Message.sentLine(row.kind, name);
+        if (sent != null) return sent + (row.edited ? " · Edited" : "");
+        String prefix = mine ? "You: " : titled ? "" : name + ": ";
         return prefix + text + (row.edited ? " · Edited" : "");
     }
 

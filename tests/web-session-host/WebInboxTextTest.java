@@ -38,12 +38,25 @@ public final class WebInboxTextTest {
         eq("You: Dinner tonight? · Edited", NativeWebInbox.preview(sealed, true));
         NativeInbox.Message unsent = new NativeInbox.Message("1", "1", "8", "hidden", 1_000L,
                 null, null, "Team", true, 2, "Ada", true, NativeInbox.KIND_TEXT, true, true, null);
-        eq("Message unsent", NativeWebInbox.preview(unsent, false));
+        eq("Ada unsent a message", NativeWebInbox.preview(unsent, false));
+        eq("You unsent a message", NativeWebInbox.preview(unsent, true));
+        eq("Message unsent", new NativeInbox.Message("1", "1", "8", "", 1_000L, null, null, "Team", true, 2, null,
+                true, NativeInbox.KIND_TEXT, false, true, null).unsentNotice(false));
+        eq("Ada sent a photo.", NativeWebInbox.preview(bare(NativeInbox.KIND_IMAGE, "Team"), false));
+        eq("You sent a voice message.", NativeWebInbox.preview(bare(NativeInbox.KIND_VOICE, "Team"), true));
+        eq("Sent a sticker.", NativeWebInbox.preview(bare(NativeInbox.KIND_STICKER, "Ada"), false));
+        eq("Ada sent a file.", NativeWebInbox.preview(bare(NativeInbox.KIND_DOCUMENT, "Ada"), false));
+        eq("🎵 Audio", NativeWebInbox.preview(bare(NativeInbox.KIND_AUDIO, "Ada"), false));
         NativeInbox.Message photo = new NativeInbox.Message("1", "1", "8", "Day 1", 1_000L,
                 null, null, "Ada", true, 2, "Ada", true, NativeInbox.KIND_IMAGE, false, false, null);
         eq("📷 Photo Day 1", NativeWebInbox.preview(photo, false));
         eq("You: 📷 Photo Day 1", NativeWebInbox.preview(photo, true));
         if (!sealed.with(null, NativeInbox.Activity.EMPTY).hasMessages) throw new AssertionError("flag lost by with()");
         System.out.println("WebInboxTextTest ok");
+    }
+
+    private static NativeInbox.Message bare(int kind, String title) {
+        return new NativeInbox.Message("1", "1", "8", "", 1_000L,
+                null, null, title, true, 2, "Ada", true, kind, false, false, null);
     }
 }
