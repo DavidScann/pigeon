@@ -278,8 +278,7 @@ final class ForwardSheet {
         String thread = chat.threadId, name = NativeWebInbox.title(chat), line = flow.line(thread);
         ForwardFlow.State state = flow.state(thread);
         TextView circle = (TextView) row.getChildAt(0);
-        circle.setText(NewMessageFlow.initials(name));
-        circle.setBackgroundColor(palette.surface);
+        InitialDrawable.fill(circle, thread, name);
         avatar.accept(circle, thread);
         LinearLayout words = (LinearLayout) row.getChildAt(1);
         ((TextView) words.getChildAt(0)).setText(name);
@@ -290,7 +289,6 @@ final class ForwardSheet {
         boolean chosen = first != null && first.threadId.equals(thread);
         if (chosen) detail = detail.isEmpty() ? "Chosen in Share" : "Chosen in Share · " + detail;
         row.setBackgroundColor(chosen ? palette.surface : palette.background);
-        if (chosen) circle.setBackgroundColor(palette.chip);
         under.setText(detail);
         under.setVisibility(detail.isEmpty() ? View.GONE : View.VISIBLE);
         under.setTextColor(state == ForwardFlow.State.FAILED || state == ForwardFlow.State.REFUSED

@@ -11,7 +11,6 @@ import android.net.Uri;
 import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -496,11 +495,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             row.addView(action("Remove", "Remove", palette.danger, () -> {}));
         }
         TextView circle = (TextView) row.getChildAt(0);
-        GradientDrawable oval = new GradientDrawable();
-        oval.setShape(GradientDrawable.OVAL);
-        oval.setColor(palette.surface);
-        circle.setBackground(oval);
-        circle.setText(NewMessageFlow.initials(member.shown()));
+        InitialDrawable.fill(circle, member.id, member.shown());
         avatar.accept(circle, member.id);
         LinearLayout names = (LinearLayout) row.getChildAt(1);
         ((TextView) names.getChildAt(0)).setText(shown(member));

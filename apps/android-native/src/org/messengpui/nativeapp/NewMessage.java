@@ -6,7 +6,6 @@ import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -291,8 +290,7 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         }
         TextView circle = (TextView) row.getChildAt(0);
         // A recycled row may still carry someone else's picture.
-        circle.setBackground(oval());
-        circle.setText(NewMessageFlow.initials(person.name));
+        InitialDrawable.fill(circle, person.thread == null ? person.userId : person.thread, person.name);
         pictures.accept(circle, person.picture);
         LinearLayout words = (LinearLayout) row.getChildAt(1);
         ((TextView) words.getChildAt(0)).setText(person.name);
@@ -307,13 +305,6 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         row.setContentDescription(spoken);
         row.setTag(person);
         return row;
-    }
-
-    private GradientDrawable oval() {
-        GradientDrawable oval = new GradientDrawable();
-        oval.setShape(GradientDrawable.OVAL);
-        oval.setColor(palette.surface);
-        return oval;
     }
 
     // NewMessageFlow.Screen

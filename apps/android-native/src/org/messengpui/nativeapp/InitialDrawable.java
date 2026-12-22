@@ -6,8 +6,9 @@ import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
+import android.widget.TextView;
 
-/** A letter on a colored circle, for the header of a chat that has no picture. */
+/** A letter on a colored circle, for a chat or person without a picture. */
 final class InitialDrawable extends Drawable {
     final int color;
     final String letter;
@@ -17,6 +18,12 @@ final class InitialDrawable extends Drawable {
         this.color = color;
         this.letter = letter;
         paint.setTextAlign(Paint.Align.CENTER);
+    }
+
+    /** Fills a row's circle, with the same color and letter as in the chat list. A picture goes over it. */
+    static void fill(TextView circle, String id, String name) {
+        circle.setText("");
+        circle.setBackground(new InitialDrawable(NativeInboxAdapter.avatarColor(id), NativeInboxAdapter.initial(name.trim())));
     }
 
     @Override public void draw(Canvas canvas) {
