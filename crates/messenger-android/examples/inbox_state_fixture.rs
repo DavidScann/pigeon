@@ -70,6 +70,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         store.apply_unsend(ACCOUNT,"sample-sticker-5",ACCOUNT)?;
         add_scrolling(&mut store)?;
         add_shared(&mut store)?;
+        add_events(&mut store)?;
     }
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
         thread_id: "group".into(), name: Some("Group".into()), kind: 16, encrypted: true,
@@ -80,6 +81,35 @@ fn main() -> Result<(), Box<dyn Error>> {
     let read = |id:&str,at| GroupRead {thread:"group".into(),contact:id.into(),through_ms:at};
     store.note_group_reads(ACCOUNT,&[read("9",100),read("10",101)])?;
     store.note_seen(ACCOUNT,Receipt::Plain {thread:"other",contact:"8",through_ms:4000})?;
+    Ok(())
+}
+
+/// A plain group with event lines around its messages, the newest thing being an event, and one nickname.
+fn add_events(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
+    const CHAT: &str = "700";
+    const START: u64 = 1_766_300_000_000;
+    let row = |id: &str, sender: &str, body: &str, minute: u64| InboxMessage {
+        id: id.into(), thread_id: CHAT.into(), sender_id: sender.into(), body: body.into(), timestamp_ms: START + minute * 60_000,
+    };
+    let messages = vec![row("e2", "9", "synthetic hello", 1), row("e3", "8", "synthetic answer", 2)];
+    store.apply_batch(&InboxBatch {
+        account: ACCOUNT.into(),
+        expected_checkpoint: Some("shared-1".into()),
+        next_checkpoint: "events-1".into(),
+        messages,
+    })?;
+    store.upsert_threads(ACCOUNT, &[ThreadMeta {
+        thread_id: CHAT.into(), name: Some("Group events".into()), kind: 2, encrypted: false,
+        last_activity_ms: START + 120_000, unread_count: Some(0), has_messages: false,
+    }])?;
+    let join = |id: &str| ParticipantChange::Add { thread_id: CHAT.into(), contact_id: id.into() };
+    store.apply_participants(ACCOUNT, &[join(ACCOUNT), join("8"), join("9"),
+        ParticipantChange::Nickname { thread_id: CHAT.into(), contact_id: "9".into(), name: Some("Captain".into()) }])?;
+    store.store_events(ACCOUNT, &[
+        row("e1", "8", "Ada created the group.", 0),
+        row("e4", "8", "Ada named the group Group events and changed the theme to a synthetic color with a long name.", 3),
+        row("e5", "9", "Morgan changed the emoji.", 90),
+    ])?;
     Ok(())
 }
 
