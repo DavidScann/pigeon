@@ -170,7 +170,7 @@ fn a_first_text_reaches_every_peer_device_and_our_other_device_correctly_framed(
     // One application message, one franking key, one tag over its bytes.
     assert!(keys.iter().all(|k| *k == keys[0]));
     let key: [u8; 32] = keys[0].clone().try_into().unwrap();
-    let application = encode_text_application("hello there", &key).unwrap();
+    let application = encode_text_application("hello there", &key, None).unwrap();
     let tag = stanza.child("franking").unwrap().child("franking_tag").unwrap();
     assert_eq!(tag.content_bytes().unwrap(), franking_tag(&key, &application));
 
@@ -803,7 +803,7 @@ fn quoted_replies_reach_peer_and_other_devices_once_with_the_original_author() {
             assert_eq!(quoted.participant,Some(format!("{sender}@msgr")));
             assert_eq!(copy.decoded.content.plain_text(),Some("reply"));
             let key = copy.decoded.application.franking_key.unwrap().try_into().unwrap();
-            let app = messenger_protocol::e2ee_message::encode_reply_application("reply","synthetic-target",&sender,&key).unwrap();
+            let app = messenger_protocol::e2ee_message::encode_reply_application("reply","synthetic-target",&sender,&key, None).unwrap();
             let tag = sent[0].child("franking").unwrap().child("franking_tag").unwrap();
             assert_eq!(tag.content_bytes().unwrap(),franking_tag(&key,&app));
         }

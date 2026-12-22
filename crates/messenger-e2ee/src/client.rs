@@ -150,6 +150,8 @@ pub struct Client<T: Transport> {
     /// Requests for our own messages we answered.
     pub(crate) answered: Attempts,
     pub(crate) resending: bool,
+    /// The disappearing setting of the send in progress; see [`Client::timed`].
+    pub(crate) timer: Option<crate::outgoing::Disappearing>,
 }
 
 /// A device-removal request in flight.
@@ -281,6 +283,7 @@ impl<T: Transport> Client<T> {
             asked: Attempts::default(),
             answered: Attempts::default(),
             resending: false,
+            timer: None,
         };
         client.settle();
         client
@@ -312,6 +315,10 @@ impl<T: Transport> Client<T> {
     }
 
     pub(crate) fn step(&mut self, wait: Duration) {
+        // A sent message that disappeared is no longer kept for "send again".
+        if self.device.forget_expired_sent(crate::outgoing::unix_millis()) && self.persist().is_err() {
+            self.storage_failed();
+        }
         if self.diag.phase() != Phase::Closed {
             let now = Instant::now();
             let until_timer = self

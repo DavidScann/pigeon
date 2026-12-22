@@ -26,11 +26,12 @@ use messenger_e2ee::{
     prekeys::Activity,
     media::{self, Upload},
     registration::{CatRefresh, RegistrationError, RegistrationOptions, WebSession, refresh_cat, register},
+    outgoing::Disappearing,
     send::{NotSentReason, SendOutcome, SendReport},
 };
 use messenger_protocol::{
     connector::Transport,
-    e2ee_message::{Content, Edit, MediaKind, MediaStub, Reaction, Revoke, common::{MessageKey, MessageText}},
+    e2ee_message::{Content, Edit, EphemeralSetting, MediaKind, MediaStub, Reaction, Revoke, common::{MessageKey, MessageText}},
     mention::{self, Mention},
     web_session::{BootstrapPage, WebHost, WebSessionCookies},
 };
@@ -693,12 +694,16 @@ fn stopping(shared: &Shared) -> bool {
     shared.stop.load(Ordering::Acquire) || shared.e2ee.stop.load(Ordering::Acquire)
 }
 
-/// Whatever can send a text to a peer: the client, or a stand-in in tests.
+/// Whatever can send a text to a peer: the client, or a stand-in in tests. `timer` is the chat's
+/// disappearing setting, stated on content only.
 pub(crate) trait TextSender {
-    fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport;
-    fn send_reply(&mut self, peer: &str, text: &str, target: &str, author: &str, timeout: Duration) -> SendReport;
-    fn send_file(&mut self, _peer: &str, _file: &Upload, _caption: &str, _timeout: Duration) -> Option<(SendReport, MediaStub)> { None }
-    fn send_mention(&mut self, _peer: &str, _text: &str, _mentions: &[Mention], _reply: Option<(&str, &str)>, _timeout: Duration) -> SendReport {
+    fn send_text(&mut self, peer: &str, text: &str, timer: Option<Disappearing>, timeout: Duration) -> SendReport;
+    fn send_reply(&mut self, peer: &str, text: &str, target: &str, author: &str, timer: Option<Disappearing>,
+        timeout: Duration) -> SendReport;
+    fn send_file(&mut self, _peer: &str, _file: &Upload, _caption: &str, _timer: Option<Disappearing>, _timeout: Duration)
+        -> Option<(SendReport, MediaStub)> { None }
+    fn send_mention(&mut self, _peer: &str, _text: &str, _mentions: &[Mention], _reply: Option<(&str, &str)>,
+        _timer: Option<Disappearing>, _timeout: Duration) -> SendReport {
         SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
     }
     fn send_reaction(&mut self, _peer: &str, _reaction: &Reaction, _timeout: Duration) -> SendReport {
@@ -715,17 +720,22 @@ pub(crate) trait TextSender {
 }
 
 impl<T: Transport> TextSender for Client<T> {
-    fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport { Client::send_text(self, peer, text, timeout) }
-    fn send_reply(&mut self, peer: &str, text: &str, target: &str, author: &str, timeout: Duration) -> SendReport {
-        Client::send_reply(self, peer, text, target, author, timeout)
+    fn send_text(&mut self, peer: &str, text: &str, timer: Option<Disappearing>, timeout: Duration) -> SendReport {
+        self.timed(timer, |client| Client::send_text(client, peer, text, timeout))
     }
-    fn send_file(&mut self, peer: &str, file: &Upload, caption: &str, timeout: Duration) -> Option<(SendReport, MediaStub)> {
+    fn send_reply(&mut self, peer: &str, text: &str, target: &str, author: &str, timer: Option<Disappearing>,
+        timeout: Duration) -> SendReport {
+        self.timed(timer, |client| Client::send_reply(client, peer, text, target, author, timeout))
+    }
+    fn send_file(&mut self, peer: &str, file: &Upload, caption: &str, timer: Option<Disappearing>, timeout: Duration)
+        -> Option<(SendReport, MediaStub)> {
         let mut media = self.media_connection(timeout)?.upload(file)?;
         if !caption.is_empty() { media.caption = Some(MessageText::plain(caption)); }
-        Some((self.send_media(peer, &media, timeout), media))
+        Some((self.timed(timer, |client| client.send_media(peer, &media, timeout)), media))
     }
-    fn send_mention(&mut self, peer: &str, text: &str, mentions: &[Mention], reply: Option<(&str, &str)>, timeout: Duration) -> SendReport {
-        Client::send_mention(self, peer, text, mentions, reply, timeout)
+    fn send_mention(&mut self, peer: &str, text: &str, mentions: &[Mention], reply: Option<(&str, &str)>,
+        timer: Option<Disappearing>, timeout: Duration) -> SendReport {
+        self.timed(timer, |client| Client::send_mention(client, peer, text, mentions, reply, timeout))
     }
     fn send_reaction(&mut self, peer: &str, reaction: &Reaction, timeout: Duration) -> SendReport { Client::send_reaction(self, peer, reaction, timeout) }
     fn send_edit(&mut self, peer: &str, edit: &Edit, timeout: Duration) -> SendReport { Client::send_edit(self, peer, edit, timeout) }
@@ -798,16 +808,25 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         Err(_) => return finish(E2eeSend::not_sent(INBOX_UNAVAILABLE)),
     };
     if stopping(shared) || !shared.sending_allowed() { return finish(E2eeSend::not_sent(NOT_CONNECTED)); }
+    // Content disappears as the chat is set now. Read here, before anything leaves: without an
+    // answer nothing is sent, never a message without the timer its chat may have.
+    let stated = if matches!(action, SendAction::Text | SendAction::Reply(_) | SendAction::Mention { .. } | SendAction::File(_)) {
+        match send_setting(store, account, thread_id, &chat) {
+            Ok(stated) => stated,
+            Err(_) => return finish(E2eeSend::not_sent(INBOX_UNAVAILABLE)),
+        }
+    } else { None };
+    let timer = stated.and_then(disappearing);
     let (report, media) = match action {
         SendAction::Reaction(target) => return finish(execute_reaction(sender, store, shared, account, &chat, thread_id, target, text)),
         SendAction::Edit(target) => return finish(execute_edit(sender, store, shared, account, chat.address(), thread_id, target, text)),
         SendAction::Unsend(target) => return finish(execute_unsend(sender, store, shared, account, chat.address(), thread_id, target)),
-        SendAction::File(file) => match sender.send_file(chat.address(), file, text, SEND_TIMEOUT) {
+        SendAction::File(file) => match sender.send_file(chat.address(), file, text, timer, SEND_TIMEOUT) {
             Some((report, media)) => (report, Some(media)),
             None => return finish(E2eeSend::not_sent(("upload_failed",106))),
         },
         SendAction::Reply(target) => match reply_author(store, account, &chat, thread_id, target) {
-            Ok(author) => (sender.send_reply(chat.address(), text, target, &author, SEND_TIMEOUT), None),
+            Ok(author) => (sender.send_reply(chat.address(), text, target, &author, timer, SEND_TIMEOUT), None),
             Err(reason) => return finish(E2eeSend::not_sent(reason)),
         },
         SendAction::Mention { mentions, reply } => {
@@ -819,9 +838,9 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
                 return finish(E2eeSend::not_sent(MENTION_CHANGED));
             }
             let quote = reply.as_deref().zip(author.as_deref());
-            (sender.send_mention(chat.address(), text, mentions, quote, SEND_TIMEOUT), None)
+            (sender.send_mention(chat.address(), text, mentions, quote, timer, SEND_TIMEOUT), None)
         }
-        SendAction::Text => (sender.send_text(chat.address(), text, SEND_TIMEOUT), None),
+        SendAction::Text => (sender.send_text(chat.address(), text, timer, SEND_TIMEOUT), None),
     };
     let state = E2eeSend::from_outcome(&report.outcome);
     if matches!(report.outcome, SendOutcome::NotSent(_)) && !sender.last_send_detail().is_empty() {
@@ -832,12 +851,16 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         let timestamp_ms = confirmation.server_time.map_or_else(now_ms, |seconds| seconds.saturating_mul(1000));
         let message = InboxMessage { id: report.message_id.clone(), thread_id: thread_id.clone(), sender_id: account.to_owned(),
             body: text.clone(), timestamp_ms };
+        // Our own copy gets the deadline that a copy from another of our devices would, saved
+        // in the same transaction.
+        let deadline = |message: &InboxMessage| stated.and_then(|stated| stated.message_timer(message, true, now_ms()));
         if let Some(stub) = media {
             let mut message = message;
             message.body = attachment_text(&stub).to_owned();
             let id = message.id.clone();
+            let timers: Vec<MessageTimer> = deadline(&message).into_iter().collect();
             let change = InboxChange::Attachment { message, kind: attachment_kind(&stub) };
-            match persist_changes(store, account, &[change]) {
+            match persist_changes_expiring(store, account, &[change], (&timers, now_ms())) {
                 Ok(_) => {
                     let _ = shared.save_descriptor(store, &id, &stub.transport_payload);
                     lock(&shared.status).e2ee.sent += 1;
@@ -846,7 +869,8 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
             }
             return finish(state);
         }
-        match web_connector::persist_labelled(store, account, &[], &[message], sequence, "e2ee") {
+        let timers: Vec<MessageTimer> = deadline(&message).into_iter().collect();
+        match web_connector::persist_expiring(store, account, &[], &[message], (&timers, now_ms()), sequence, "e2ee") {
             Ok(inserted) => {
                 if let SendAction::Reply(target) | SendAction::Mention { reply: Some(target), .. } = action {
                     let link = ReplyLink {thread_id:thread_id.clone(), message_id:report.message_id.clone(), target_id:target.clone()};
@@ -868,6 +892,31 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         }
     }
     finish(state)
+}
+
+/// The chat's setting to state on a send. One person's chat may still have it filed under
+/// their account ID, before the two were matched.
+fn send_setting(store: &InboxStore, account: &str, thread_id: &str, chat: &Chat) -> Result<Option<Ephemeral>, ()> {
+    #[cfg(test)]
+    if tests::SETTING_UNREADABLE.get() { return Err(()); }
+    let _writer = web_connector::inbox_write_lock();
+    match chat {
+        Chat::Person(peer) => store.send_setting(account, &[thread_id, peer]),
+        Chat::Group(_) => store.send_setting(account, &[thread_id]),
+    }.map_err(|_| ())
+}
+
+/// The setting as the client states it, with how long it may keep the message to seal again.
+fn disappearing(stated: Ephemeral) -> Option<Disappearing> {
+    Some(Disappearing {
+        setting: EphemeralSetting {
+            expiration_secs: stated.lifetime_secs,
+            setting_timestamp: stated.set_at,
+            reset: None,
+            kind: stated.kind,
+        },
+        keep_ms: stated.own_window_ms()?,
+    })
 }
 
 /// Who wrote the message being replied to. It must be a live message of this chat.
@@ -1132,7 +1181,7 @@ pub(crate) struct Incoming {
     pub(crate) changes: Vec<InboxChange>,
     /// Deadlines of the messages above, and each chat's newly stated setting.
     timers: Vec<MessageTimer>,
-    chat_timers: Vec<(String, ChatTimer)>,
+    chat_timers: Vec<(String, ChatTimer, Ephemeral)>,
 }
 
 /// Counts only: the parts name chats and messages.
@@ -1234,7 +1283,7 @@ fn note_timer(message: &IncomingMessage, mapped: &Mapped, now_ms: u64, out: &mut
     // carries content says nothing about the chat.
     let body_less = matches!(message.content, Content::Unsupported(_));
     if chat.lifetime_secs > 0 || stated.setting_timestamp.is_some() || body_less {
-        out.chat_timers.push((thread.to_owned(), chat));
+        out.chat_timers.push((thread.to_owned(), chat, setting));
     }
 }
 
@@ -1331,8 +1380,8 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
     let mut retimed = false;
     if !incoming.chat_timers.is_empty() {
         let _writer = web_connector::inbox_write_lock();
-        for (thread, timer) in &incoming.chat_timers {
-            retimed |= store.set_chat_timer(account, thread, *timer).map_err(|e| ("timer", e.code()))?;
+        for (thread, timer, stated) in &incoming.chat_timers {
+            retimed |= store.set_chat_timer(account, thread, *timer, Some(stated)).map_err(|e| ("timer", e.code()))?;
         }
     }
     Ok(Saved { inserted, changes, outcomes, retimed, pictured })
@@ -2486,34 +2535,38 @@ mod tests {
     /// Answers like the client would, and counts how often it was asked.
     struct Scripted { outcome: SendOutcome, calls: Vec<(String, usize)>, detail: Vec<String>, reactions: Vec<(String, Reaction)>,
         replies: Vec<(String,String,String)>, edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)>,
-        mentions: Vec<(String, Vec<Mention>, Option<(String,String)>)> }
+        mentions: Vec<(String, Vec<Mention>, Option<(String,String)>)>, timers: Vec<Option<Disappearing>> }
 
     impl Scripted {
         fn new(outcome: SendOutcome) -> Self {
-            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new() }
+            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new() }
         }
     }
 
     impl TextSender for Scripted {
-        fn send_file(&mut self, peer: &str, file: &Upload, caption: &str, timeout: Duration) -> Option<(SendReport, MediaStub)> {
+        fn send_file(&mut self, peer: &str, file: &Upload, caption: &str, timer: Option<Disappearing>, timeout: Duration)
+            -> Option<(SendReport, MediaStub)> {
             let media = MediaStub {
                 kind: Some(file.kind),
                 caption: (!caption.is_empty()).then(|| MessageText::plain(caption)),
                 ..MediaStub::default()
             };
-            Some((self.send_text(peer, caption, timeout), media))
+            Some((self.send_text(peer, caption, timer, timeout), media))
         }
-        fn send_text(&mut self, peer: &str, text: &str, _timeout: Duration) -> SendReport {
+        fn send_text(&mut self, peer: &str, text: &str, timer: Option<Disappearing>, _timeout: Duration) -> SendReport {
+            self.timers.push(timer);
             self.calls.push((peer.to_owned(), text.len()));
             SendReport { message_id: "7000000000000000042".into(), outcome: self.outcome.clone() }
         }
-        fn send_reply(&mut self, peer: &str, text: &str, target: &str, author: &str, timeout: Duration) -> SendReport {
+        fn send_reply(&mut self, peer: &str, text: &str, target: &str, author: &str, timer: Option<Disappearing>,
+            timeout: Duration) -> SendReport {
             self.replies.push((peer.into(),target.into(),author.into()));
-            self.send_text(peer,text,timeout)
+            self.send_text(peer,text,timer,timeout)
         }
-        fn send_mention(&mut self, peer: &str, text: &str, mentions: &[Mention], reply: Option<(&str, &str)>, timeout: Duration) -> SendReport {
+        fn send_mention(&mut self, peer: &str, text: &str, mentions: &[Mention], reply: Option<(&str, &str)>,
+            timer: Option<Disappearing>, timeout: Duration) -> SendReport {
             self.mentions.push((peer.into(), mentions.to_vec(), reply.map(|(target, author)| (target.into(), author.into()))));
-            self.send_text(peer,text,timeout)
+            self.send_text(peer,text,timer,timeout)
         }
         fn send_reaction(&mut self, peer: &str, reaction: &Reaction, _timeout: Duration) -> SendReport {
             self.reactions.push((peer.to_owned(), reaction.clone()));
@@ -2592,13 +2645,15 @@ mod tests {
         let mut store = inbox_for_sends(&dir);
         let mut sequence = 0;
         let photo = || Content::Media(media(Some(MediaKind::Image)));
-        let arrivals = || vec![
+        // Built once: a redelivery carries the time it had the first time.
+        let delivered = [
             stating("timed", text("synthetic timed"), 0, Some((3600, None, 3))),
             stating("late", text("synthetic late"), 7200, Some((60, None, 0))),
             stating("late-photo", photo(), 7200, Some((60, None, 2))),
             stating("once", photo(), 0, Some((0, None, 1))),
             stating("plain", text("synthetic plain"), 7200, None),
         ];
+        let arrivals = || delivered.to_vec();
         let before = now_ms();
         let saved = pump(&mut store, &mut sequence, arrivals());
         assert_eq!(saved.inserted, 2);
@@ -2653,23 +2708,155 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    thread_local! {
+        /// Makes [`send_setting`] fail on this thread.
+        pub(super) static SETTING_UNREADABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    const SENT: &str = "7000000000000000042";
+
+    fn upload(kind: MediaKind) -> Upload {
+        Upload { kind, name: "synthetic.bin".into(), mime: "application/octet-stream".into(), bytes: Zeroizing::new(vec![1; 8]),
+            width: 1, height: 1, thumbnail: Zeroizing::new(Vec::new()), gif: false, voice_note: kind == MediaKind::Audio }
+    }
+
+    fn confirmed_now() -> SendOutcome {
+        SendOutcome::Confirmed(Confirmation { server_time: Some(now_ms() / 1000), server_id: None, devices_stale: false })
+    }
+
+    /// A change of setting in the chat of `thread`, `age` seconds old, as the peer states it.
+    fn setting_change(thread: &str, age: u64, secs: u32, kind: u32) -> IncomingMessage {
+        let set_at = i64::try_from(now_ms() / 1000 - age).unwrap();
+        let mut message = stating(&format!("set-{thread}-{age}"), Content::Unsupported("empty"), age, Some((secs, Some(set_at), kind)));
+        message.thread_key = Some(thread.into());
+        message
+    }
+
     #[test]
-    fn a_send_into_a_chat_with_a_timer_is_kept_as_before() {
-        let dir = scratch("timed-send");
+    fn what_is_sent_into_a_chat_with_a_timer_states_it_and_our_copy_goes_with_it() {
         let account = ACCOUNT.to_string();
+        let kinds = [None, Some(MediaKind::Image), Some(MediaKind::Video), Some(MediaKind::Audio), Some(MediaKind::Sticker),
+            Some(MediaKind::Document)];
+        // A text, a reply, and each sort of file. A forward and a share are these same two requests.
+        for (case, kind) in kinds.into_iter().map(Some).chain([None]).enumerate() {
+            let dir = scratch(&format!("timed-send-{case}"));
+            let mut store = inbox_for_sends(&dir);
+            let mut sequence = 0;
+            let change = setting_change(THREAD, 500, 3600, 3);
+            let stated = change.ephemeral.unwrap();
+            pump(&mut store, &mut sequence, vec![change, stating("old", text("synthetic"), 0, None)]);
+            assert_eq!(store.next_expiry().unwrap(), None);
+            let action = match kind {
+                Some(None) => SendAction::Text,
+                Some(Some(kind)) => SendAction::File(upload(kind)),
+                None => SendAction::Reply("old".into()),
+            };
+            let shared = Shared::new(true);
+            let mut sender = Scripted::new(confirmed_now());
+            let before = now_ms();
+            let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence,
+                &SendJob { action, ..job(1, THREAD, "synthetic mine") });
+            assert_eq!(state, E2eeSend::Confirmed, "{case}");
+            // The seconds, the setting's own time and the kind, as they arrived.
+            assert_eq!(sender.timers, [Some(Disappearing { setting: stated, keep_ms: 3_600_000 })], "{case}");
+            let deadline = store.next_expiry().unwrap().expect("our copy has a deadline");
+            assert!(deadline >= before - 1000 + 3_600_000 && deadline <= now_ms() + 3_600_000, "{case}");
+            assert!(store.message(SENT).unwrap().is_some(), "{case}");
+            assert_eq!(store.sweep_expired(&account, deadline).unwrap(), 1, "{case}");
+            assert!(store.message_even_if_due(SENT).unwrap().is_none(), "{case}");
+            assert!(store.message("old").unwrap().is_some(), "{case}");
+            // Its file and sealed descriptor are queued to be erased.
+            assert!(store.expired_files().unwrap().iter().any(|(_, id)| id == SENT), "{case}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_chat_with_no_timer_or_an_off_one_states_nothing_and_keeps_our_copy() {
+        let account = ACCOUNT.to_string();
+        for (case, changes) in [vec![], vec![(200, 3600, 3), (100, 0, 3)]].into_iter().enumerate() {
+            let dir = scratch(&format!("untimed-send-{case}"));
+            let mut store = inbox_for_sends(&dir);
+            let mut sequence = 0;
+            for (age, secs, kind) in changes {
+                pump(&mut store, &mut sequence, vec![setting_change(THREAD, age, secs, kind)]);
+            }
+            let mut sender = Scripted::new(confirmed_now());
+            execute_send(&mut sender, &mut store, &Shared::new(true), &account, &mut sequence, &job(1, THREAD, "synthetic mine"));
+            assert_eq!(sender.timers, [None]);
+            assert!(store.message(SENT).unwrap().is_some());
+            assert_eq!(store.next_expiry().unwrap(), None);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_setting_filed_under_the_person_or_a_group_is_the_one_stated() {
+        let account = ACCOUNT.to_string();
+        let dir = scratch("timed-send-routes");
         let mut store = inbox_for_sends(&dir);
         let mut sequence = 0;
-        pump(&mut store, &mut sequence, vec![stating("t", text("synthetic"), 0, Some((3600, None, 3)))]);
-        let next = store.next_expiry().unwrap();
+        // Saved under the peer's ID and not yet matched to the thread.
         let shared = Shared::new(true);
-        let mut sender = Scripted::new(SendOutcome::Confirmed(Confirmation { server_time: Some(1_700_000_050), server_id: None, devices_stale: false }));
-        let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job(1, THREAD, "synthetic mine"));
+        pump(&mut store, &mut sequence, vec![setting_change(PEER, 500, 60, 1)]);
+        assert_eq!(store.chat_timer(THREAD).unwrap(), None);
+        let mut sender = Scripted::new(confirmed_now());
+        execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job(1, THREAD, "synthetic"));
+        // "Seen once" counts from sending for our own copy, at most five minutes.
+        assert_eq!(sender.timers[0].map(|t| (t.setting.expiration_secs, t.setting.kind, t.keep_ms)), Some((60, 1, 60_000)));
+        // A group's setting, and not the one of another chat.
+        use messenger_core::sqlite::inbox::{ParticipantChange, ThreadMeta};
+        const GROUP: &str = "2234567890123456";
+        store.upsert_threads(&account, &[ThreadMeta { thread_id: GROUP.into(), name: None, kind: 16, encrypted: true,
+            last_activity_ms: 1, unread_count: None, has_messages: false }]).unwrap();
+        let add = |who: &str| ParticipantChange::Add { thread_id: GROUP.into(), contact_id: who.into() };
+        store.apply_participants(&account, &[add(&account), add(PEER)]).unwrap();
+        pump(&mut store, &mut sequence, vec![setting_change(GROUP, 400, 86_400, 2)]);
+        execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job(2, GROUP, "synthetic"));
+        assert_eq!(sender.timers[1].map(|t| (t.setting.expiration_secs, t.setting.kind)), Some((86_400, 2)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unreadable_setting_sends_nothing() {
+        let account = ACCOUNT.to_string();
+        let dir = scratch("unreadable-setting");
+        let mut store = inbox_for_sends(&dir);
+        let mut sequence = 0;
+        let shared = Shared::new(true);
+        let mut sender = Scripted::new(confirmed_now());
+        SETTING_UNREADABLE.set(true);
+        let file = SendAction::File(upload(MediaKind::Image));
+        for (request, action) in [SendAction::Text, file].into_iter().enumerate() {
+            let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence,
+                &SendJob { action, ..job(request as u64, THREAD, "") });
+            assert_eq!(state, E2eeSend::not_sent(INBOX_UNAVAILABLE));
+        }
+        SETTING_UNREADABLE.set(false);
+        assert!(sender.calls.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unknown_outcome_saves_no_row_and_a_copy_past_its_deadline_is_never_stored() {
+        let account = ACCOUNT.to_string();
+        let dir = scratch("timed-unknown");
+        let mut store = inbox_for_sends(&dir);
+        let mut sequence = 0;
+        pump(&mut store, &mut sequence, vec![setting_change(THREAD, 500, 60, 3)]);
+        let shared = Shared::new(true);
+        let mut unknown = Scripted::new(SendOutcome::Unconfirmed(UnconfirmedReason::TimedOut));
+        let state = execute_send(&mut unknown, &mut store, &shared, &account, &mut sequence, &job(1, THREAD, "synthetic"));
+        assert_eq!(state, E2eeSend::from_outcome(&unknown.outcome));
+        assert_eq!(unknown.calls.len(), 1);
+        assert_eq!((store.message_even_if_due(SENT).unwrap(), store.next_expiry().unwrap()), (None, None));
+        // Confirmed, but the server took it longer ago than it lasts.
+        let mut late = Scripted::new(SendOutcome::Confirmed(Confirmation { server_time: Some(now_ms() / 1000 - 120),
+            server_id: None, devices_stale: false }));
+        let state = execute_send(&mut late, &mut store, &shared, &account, &mut sequence, &job(2, THREAD, "synthetic"));
         assert_eq!(state, E2eeSend::Confirmed);
-        // The setting is not attached to what we send, so our copy stays.
-        assert_eq!(store.next_expiry().unwrap(), next);
-        store.sweep_expired(&account, next.unwrap() + 1).unwrap();
-        assert!(store.message("7000000000000000042").unwrap().is_some());
-        assert!(store.message_even_if_due("t").unwrap().is_none());
+        assert!(store.message_even_if_due(SENT).unwrap().is_none());
+        assert_eq!(store.expired_files().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

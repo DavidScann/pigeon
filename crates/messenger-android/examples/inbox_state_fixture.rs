@@ -162,7 +162,7 @@ fn add_vanishing(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     let join = |id: &str| ParticipantChange::Add { thread_id: CHAT.into(), contact_id: id.into() };
     store.apply_participants(ACCOUNT, &[join(ACCOUNT), join("8")])?;
     store.link_replies(ACCOUNT, &[ReplyLink { thread_id: CHAT.into(), message_id: "v3".into(), target_id: "v2".into() }])?;
-    store.set_chat_timer(ACCOUNT, CHAT, ChatTimer { lifetime_secs: 86_400, after_read: false, set_ms: START })?;
+    store.set_chat_timer(ACCOUNT, CHAT, ChatTimer { lifetime_secs: 86_400, after_read: false, set_ms: START }, None)?;
     Ok(())
 }
 

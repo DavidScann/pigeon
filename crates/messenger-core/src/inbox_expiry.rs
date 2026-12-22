@@ -19,6 +19,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MESSAGES: &str = "CREATE TABLE inbox_expiry(message_id TEXT PRIMARY KEY,thread_id TEXT,deadline_ms INTEGER CHECK(deadline_ms>=-1),read_window_ms INTEGER CHECK(read_window_ms>0)) STRICT, WITHOUT ROWID";
 /// Each chat's current setting. `lifetime_secs` 0 is off.
 const CHATS: &str = "CREATE TABLE inbox_chat_timers(thread_id TEXT PRIMARY KEY,lifetime_secs INTEGER NOT NULL CHECK(lifetime_secs>=0),after_read INTEGER NOT NULL CHECK(after_read IN(0,1)),set_ms INTEGER NOT NULL CHECK(set_ms>=0)) STRICT, WITHOUT ROWID";
+/// The same setting as the message stated it, to state again on what is sent into the chat: the
+/// seconds, its own time in the sender's unit, and the kind. A separate table, so that files made
+/// before it stay readable.
+const STATED: &str = "CREATE TABLE inbox_chat_timer_stated(thread_id TEXT PRIMARY KEY,lifetime_secs INTEGER NOT NULL CHECK(lifetime_secs>=0),set_at INTEGER,kind INTEGER NOT NULL CHECK(kind>=0)) STRICT, WITHOUT ROWID";
 const INDEX: &str =
     "CREATE INDEX IF NOT EXISTS inbox_expiry_deadline ON inbox_expiry(deadline_ms)";
 
@@ -85,24 +89,18 @@ impl Ephemeral {
         from_me: bool,
         now_ms: u64,
     ) -> Option<MessageTimer> {
+        let window = self.own_window_ms();
         // A sender cannot lengthen a timer with a time in the future.
         let start = match message.timestamp_ms {
             0 => now_ms,
             sent => sent.min(now_ms),
         };
-        let (deadline_ms, read_window_ms) = if self.kind == SEEN_ONCE_KIND {
-            let window = u64::from(self.seen_once_secs()) * 1000;
-            // Our own copy from another device was read when it was written.
-            if from_me {
-                (Some(start.saturating_add(window)), None)
-            } else {
-                (None, Some(window))
-            }
-        } else if self.lifetime_secs == 0 {
-            return None;
+        let window = window?;
+        // Our own message was read when it was written.
+        let (deadline_ms, read_window_ms) = if self.kind == SEEN_ONCE_KIND && !from_me {
+            (None, Some(window))
         } else {
-            let lifetime = u64::from(self.lifetime_secs.min(MAX_LIFETIME_SECS)) * 1000;
-            (Some(start.saturating_add(lifetime)), None)
+            (Some(start.saturating_add(window)), None)
         };
         Some(MessageTimer {
             message_id: message.id.clone(),
@@ -110,6 +108,16 @@ impl Ephemeral {
             deadline_ms: deadline_ms.map(|at| at.min(i64::MAX as u64)),
             read_window_ms,
         })
+    }
+
+    /// How long one of our own messages under this setting lasts. None when it does not disappear.
+    pub fn own_window_ms(&self) -> Option<u64> {
+        let secs = if self.kind == SEEN_ONCE_KIND {
+            self.seen_once_secs()
+        } else {
+            self.lifetime_secs.min(MAX_LIFETIME_SECS)
+        };
+        (secs > 0).then(|| u64::from(secs) * 1000)
     }
 
     /// The chat's setting as this states it. `sent_ms` orders it when it has no
@@ -161,6 +169,9 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
     if !chats_available(tx)? {
         tx.execute_batch(CHATS)?;
     }
+    if !stated_available(tx)? {
+        tx.execute_batch(STATED)?;
+    }
     tx.execute_batch(INDEX)?;
     Ok(())
 }
@@ -171,6 +182,10 @@ pub(super) fn available(conn: &Connection) -> Result<bool, StorageError> {
 
 fn chats_available(conn: &Connection) -> Result<bool, StorageError> {
     state::exact(conn, "inbox_chat_timers", CHATS)
+}
+
+fn stated_available(conn: &Connection) -> Result<bool, StorageError> {
+    state::exact(conn, "inbox_chat_timer_stated", STATED)
 }
 
 /// Whether any message is past its deadline. One indexed lookup.
@@ -292,17 +307,69 @@ pub(super) fn read_through(
         .execute(params![now_ms as i64, thread, through_ms])?)
 }
 
+/// Keeps `timer` for the chat if it is newer than the saved one. A tie changes nothing.
+fn keep_chat(
+    tx: &Transaction<'_>,
+    thread: &str,
+    timer: ChatTimer,
+    stated: Option<&Ephemeral>,
+) -> Result<bool, StorageError> {
+    let changed = tx
+        .prepare_cached(
+            "INSERT INTO inbox_chat_timers(thread_id,lifetime_secs,after_read,set_ms)
+             VALUES(?1,?2,?3,?4)
+             ON CONFLICT(thread_id) DO UPDATE SET lifetime_secs=excluded.lifetime_secs,
+               after_read=excluded.after_read,set_ms=excluded.set_ms
+             WHERE excluded.set_ms>set_ms",
+        )?
+        .execute(params![
+            thread,
+            timer.lifetime_secs.min(MAX_LIFETIME_SECS),
+            timer.after_read,
+            timer.set_ms.min(i64::MAX as u64) as i64,
+        ])?
+        > 0;
+    if changed {
+        // What was stated before belongs to the setting that was just replaced.
+        tx.prepare_cached("DELETE FROM inbox_chat_timer_stated WHERE thread_id=?1")?
+            .execute([thread])?;
+        if let Some(stated) = stated {
+            tx.prepare_cached(
+                "INSERT INTO inbox_chat_timer_stated(thread_id,lifetime_secs,set_at,kind)
+                 VALUES(?1,?2,?3,?4)",
+            )?
+            .execute(params![thread, stated.lifetime_secs, stated.set_at, stated.kind])?;
+        }
+    }
+    Ok(changed)
+}
+
+fn stated_of(conn: &Connection, thread: &str) -> Result<Option<Ephemeral>, StorageError> {
+    if !stated_available(conn)? {
+        return Ok(None);
+    }
+    Ok(conn
+        .prepare_cached(
+            "SELECT lifetime_secs,set_at,kind FROM inbox_chat_timer_stated WHERE thread_id=?1",
+        )?
+        .query_row([thread], |r| {
+            Ok(Ephemeral {
+                lifetime_secs: r.get(0)?,
+                set_at: r.get(1)?,
+                kind: r.get(2)?,
+            })
+        })
+        .optional()?)
+}
+
 /// A chat moved to another thread ID takes its setting along. The newer one wins.
 pub(super) fn move_chat(tx: &Transaction<'_>, from: &str, to: &str) -> Result<(), StorageError> {
-    tx.prepare_cached(
-        "INSERT INTO inbox_chat_timers(thread_id,lifetime_secs,after_read,set_ms)
-         SELECT ?2,lifetime_secs,after_read,set_ms FROM inbox_chat_timers WHERE thread_id=?1
-         ON CONFLICT(thread_id) DO UPDATE SET lifetime_secs=excluded.lifetime_secs,
-           after_read=excluded.after_read,set_ms=excluded.set_ms WHERE excluded.set_ms>set_ms",
-    )?
-    .execute([from, to])?;
-    tx.prepare_cached("DELETE FROM inbox_chat_timers WHERE thread_id=?1")?
-        .execute([from])?;
+    if let Some(timer) = chat_timer(tx, from)? {
+        keep_chat(tx, to, timer, stated_of(tx, from)?.as_ref())?;
+    }
+    for table in ["inbox_chat_timers", "inbox_chat_timer_stated"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE thread_id=?1"), [from])?;
+    }
     Ok(())
 }
 
@@ -444,30 +511,53 @@ impl InboxStore {
     }
 
     /// Keep a chat's setting if it is newer than the one saved. A tie changes nothing.
+    /// `stated` is the setting as its message had it, for [`Self::send_setting`].
     pub fn set_chat_timer(
         &mut self,
         account: &str,
         thread: &str,
         timer: ChatTimer,
+        stated: Option<&Ephemeral>,
     ) -> Result<bool, StorageError> {
         valid_id(thread)?;
         let tx = self.expiry_tx(account)?;
-        let changed = tx
-            .prepare_cached(
-                "INSERT INTO inbox_chat_timers(thread_id,lifetime_secs,after_read,set_ms)
-                 VALUES(?1,?2,?3,?4)
-                 ON CONFLICT(thread_id) DO UPDATE SET lifetime_secs=excluded.lifetime_secs,
-                   after_read=excluded.after_read,set_ms=excluded.set_ms
-                 WHERE excluded.set_ms>set_ms",
-            )?
-            .execute(params![
-                thread,
-                timer.lifetime_secs.min(MAX_LIFETIME_SECS),
-                timer.after_read,
-                timer.set_ms.min(i64::MAX as u64) as i64,
-            ])?;
+        let changed = keep_chat(&tx, thread, timer, stated)?;
         tx.commit()?;
-        Ok(changed > 0)
+        Ok(changed)
+    }
+
+    /// The setting to state on a message sent into a chat now, or None when it has none or it is
+    /// off. `keys` are the IDs the chat's setting can be saved under: its thread, and for one
+    /// person the account ID it was filed under before the two were matched. The newest one wins.
+    ///
+    /// The seconds, time and kind are those that arrived. A setting saved before they were kept
+    /// is stated from what was: the seconds and whether it is "seen once", with no time.
+    pub fn send_setting(
+        &self,
+        account: &str,
+        keys: &[&str],
+    ) -> Result<Option<Ephemeral>, StorageError> {
+        if account != self.account {
+            return Err(error("owner_mismatch", "Inbox belongs to another account"));
+        }
+        // One snapshot: the two tables are written together.
+        let tx = self.connection.unchecked_transaction()?;
+        let mut newest: Option<(&str, ChatTimer)> = None;
+        for key in keys {
+            if let Some(timer) = chat_timer(&tx, key)?
+                && newest.is_none_or(|(_, held)| timer.set_ms > held.set_ms)
+            {
+                newest = Some((key, timer));
+            }
+        }
+        let Some((key, timer)) = newest.filter(|(_, timer)| timer.lifetime_secs > 0) else {
+            return Ok(None);
+        };
+        Ok(Some(stated_of(&tx, key)?.unwrap_or(Ephemeral {
+            lifetime_secs: timer.lifetime_secs,
+            set_at: None,
+            kind: if timer.after_read { SEEN_ONCE_KIND } else { 0 },
+        })))
     }
 
     pub fn chat_timer(&self, thread: &str) -> Result<Option<ChatTimer>, StorageError> {

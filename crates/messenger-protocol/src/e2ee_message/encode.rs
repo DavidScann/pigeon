@@ -16,6 +16,7 @@
 //!
 //! Padding is `n` bytes, each equal to `n`, with `n` random in 1..=15.
 
+use super::EphemeralSetting;
 use core::fmt;
 
 use rand::{Rng, RngCore};
@@ -70,16 +71,20 @@ impl fmt::Display for EncodeError {
 
 impl std::error::Error for EncodeError {}
 
+// Every content encoder below takes `timer`, the chat's disappearing setting to state beside the
+// content. `None` adds nothing. Reactions, edits and unsends never state one.
+
 /// Build the `MessageApplication` bytes for a text message.
-pub fn encode_text_application(text: &str, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
-    text_application(text, &[], None, franking_key)
+pub fn encode_text_application(text: &str, franking_key: &[u8; FRANKING_KEY_LEN], timer: Option<&EphemeralSetting>)
+    -> Result<Vec<u8>, EncodeError> {
+    text_application(text, &[], None, franking_key, timer)
 }
 
 /// A one-to-one reply carries a stanza ID and the quoted sender's bare
 /// Messenger JID. No copy of the original text is included.
-pub fn encode_reply_application(text: &str, stanza_id: &str, sender: &str, franking_key: &[u8; FRANKING_KEY_LEN])
-    -> Result<Vec<u8>, EncodeError> {
-    text_application(text, &[], Some(&quoted_key(stanza_id, sender)?), franking_key)
+pub fn encode_reply_application(text: &str, stanza_id: &str, sender: &str, franking_key: &[u8; FRANKING_KEY_LEN],
+    timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
+    text_application(text, &[], Some(&quoted_key(stanza_id, sender)?), franking_key, timer)
 }
 
 /// A group text or reply with "@Name" spans. The text keeps the readable names; each span travels
@@ -88,12 +93,12 @@ pub fn encode_reply_application(text: &str, stanza_id: &str, sender: &str, frank
 /// Messenger highlights this form has not been checked live. Without spans the bytes are those of
 /// [`encode_text_application`] or [`encode_reply_application`].
 pub fn encode_mention_application(text: &str, mentions: &[Mention], reply: Option<(&str, &str)>,
-    franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+    franking_key: &[u8; FRANKING_KEY_LEN], timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
     if !mention::fits(text, mentions) || mentions.iter().any(|m| m.everyone) {
         return Err(EncodeError::InvalidMention);
     }
     let quoted = reply.map(|(stanza_id, sender)| quoted_key(stanza_id, sender)).transpose()?;
-    text_application(text, mentions, quoted.as_ref(), franking_key)
+    text_application(text, mentions, quoted.as_ref(), franking_key, timer)
 }
 
 fn quoted_key(stanza_id: &str, sender: &str) -> Result<Writer, EncodeError> {
@@ -106,7 +111,8 @@ fn quoted_key(stanza_id: &str, sender: &str) -> Result<Writer, EncodeError> {
     Ok(quoted)
 }
 
-fn text_application(text: &str, mentions: &[Mention], quote: Option<&Writer>, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+fn text_application(text: &str, mentions: &[Mention], quote: Option<&Writer>, franking_key: &[u8; FRANKING_KEY_LEN],
+    timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
     if text.is_empty() {
         return Err(EncodeError::EmptyText);
     }
@@ -130,11 +136,12 @@ fn text_application(text: &str, mentions: &[Mention], quote: Option<&Writer>, fr
     content.message(1, &message_text);
     let mut payload = Writer::new();
     payload.message(1, &content);
-    encode_payload(&payload, franking_key, quote)
+    encode_payload(&payload, franking_key, quote, timer)
 }
 
 /// Encode one uploaded attachment through the same application and franking envelope.
-pub fn encode_media_application(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+pub fn encode_media_application(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN],
+    timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
     use super::MediaKind::*;
     let field = match media.kind {
         Some(Image) => 2, Some(Document) => 7, Some(Audio) => 8, Some(Video) => 9, Some(Sticker) => 12,
@@ -163,7 +170,7 @@ pub fn encode_media_application(media: &super::MediaStub, key: &[u8; FRANKING_KE
     if field == 8 { body.boolean(2, media.voice_note.unwrap_or(false)); }
     let mut content = Writer::new();
     content.message(field, &body);
-    encode_content(&content, key)
+    encode_content(&content, key, timer)
 }
 
 /// Encode a reaction through the same application and franking envelope.
@@ -188,7 +195,7 @@ pub fn encode_reaction_application(reaction: &super::Reaction, franking_key: &[u
     if let Some(at) = reaction.sender_timestamp_ms { body.uint64(4, at as u64); }
     let mut content = Writer::new();
     content.message(16, &body);
-    encode_content(&content, franking_key)
+    encode_content(&content, franking_key, None)
 }
 
 /// Encode an edit through the same application and franking envelope.
@@ -215,7 +222,7 @@ pub fn encode_edit_application(edit: &super::Edit, franking_key: &[u8; FRANKING_
     if let Some(at) = edit.timestamp_ms { body.uint64(3, at as u64); }
     let mut content = Writer::new();
     content.message(19, &body);
-    encode_content(&content, franking_key)
+    encode_content(&content, franking_key, None)
 }
 
 /// Encode an unsend (revoke) through the same application and franking envelope.
@@ -233,7 +240,7 @@ pub fn encode_revoke_application(revoke: &super::Revoke, franking_key: &[u8; FRA
     app_data.message(1, &revoke_msg);
     let mut payload = Writer::new();
     payload.message(2, &app_data);
-    encode_payload(&payload, franking_key, None)
+    encode_payload(&payload, franking_key, None, None)
 }
 
 /// `WACommon.MessageKey`, the target reference shared by reactions, edits and revokes.
@@ -246,15 +253,17 @@ fn encode_message_key(key: &super::common::MessageKey) -> Writer {
     out
 }
 
-fn encode_content(content: &Writer, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+fn encode_content(content: &Writer, franking_key: &[u8; FRANKING_KEY_LEN], timer: Option<&EphemeralSetting>)
+    -> Result<Vec<u8>, EncodeError> {
     let mut payload = Writer::new();
     payload.message(1, content);
-    encode_payload(&payload, franking_key, None)
+    encode_payload(&payload, franking_key, None, timer)
 }
 
 /// Wrap a built `Payload` — either its `content` (1) or its `applicationData` (2) branch — in the
 /// `ConsumerApplication` → `SubProtocol` → `MessageApplication` envelope.
-fn encode_payload(payload: &Writer, franking_key: &[u8; FRANKING_KEY_LEN], quote: Option<&Writer>) -> Result<Vec<u8>, EncodeError> {
+fn encode_payload(payload: &Writer, franking_key: &[u8; FRANKING_KEY_LEN], quote: Option<&Writer>,
+    timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
     let mut consumer = Writer::new();
     consumer.message(1, payload);
 
@@ -268,8 +277,20 @@ fn encode_payload(payload: &Writer, franking_key: &[u8; FRANKING_KEY_LEN], quote
     // MessageApplication.Payload.subProtocol = 4; MessageApplication.payload = 1
     let mut app_payload = Writer::new();
     app_payload.message(4, &sub_payload);
-    // MessageApplication.Metadata { frankingKey = 8, frankingVersion = 9 }
+    // MessageApplication.Metadata { chatEphemeralSetting = 1, frankingKey = 8, frankingVersion = 9 }
     let mut metadata = Writer::new();
+    if let Some(setting) = timer {
+        // EphemeralSetting { ephemeralExpiration = 2, ephemeralSettingTimestamp = 3,
+        // ephemeralityType = 5 }, the fields a working public client states on content. The
+        // reset flag (4) is not one of them.
+        let mut stated = Writer::new();
+        stated.uint64(2, u64::from(setting.expiration_secs));
+        if let Some(at) = setting.setting_timestamp.filter(|at| *at > 0) {
+            stated.uint64(3, at as u64);
+        }
+        stated.uint64(5, u64::from(setting.kind));
+        metadata.message(1, &stated);
+    }
     metadata.bytes(8, franking_key).int32(9, 0);
     if let Some(quoted) = quote { metadata.message(10, quoted); }
 
@@ -425,7 +446,7 @@ pub fn encode_text_message<R: RngCore + ?Sized>(
     rng: &mut R,
 ) -> Result<EncodedText, EncodeError> {
     let franking_key = random_franking_key(rng);
-    let application = encode_text_application(text, &franking_key)?;
+    let application = encode_text_application(text, &franking_key, None)?;
     let transport = encode_transport(&application, random_padding_len(rng), dsm_destination)?;
     Ok(EncodedText { application, transport, franking_key })
 }
@@ -447,24 +468,24 @@ mod tests {
             caption: Some(MessageText::plain("snow 🎿\n雪")), ..MediaStub::default() };
         for kind in [Image, Video] {
             photo.kind = Some(kind);
-            let app = encode_media_application(&photo, &key).unwrap();
+            let app = encode_media_application(&photo, &key, None).unwrap();
             let decoded = decode_message(&encode_transport(&app, 4, None).unwrap()).unwrap();
             assert_eq!(decoded.content, Content::Media(photo.clone()));
             assert!(!format!("{:?}", decoded.content).contains("snow"));
         }
         for kind in [Audio, Sticker, Document] {
             photo.kind = Some(kind);
-            assert_eq!(encode_media_application(&photo,&key), Err(EncodeError::UnsupportedCaption));
+            assert_eq!(encode_media_application(&photo,&key, None), Err(EncodeError::UnsupportedCaption));
         }
         photo.kind = Some(Image);
         photo.caption = Some(MessageText::plain("雪".repeat(MAX_TEXT_BYTES / 3 + 1)));
-        assert!(matches!(encode_media_application(&photo,&key), Err(EncodeError::TextTooLong { .. })));
+        assert!(matches!(encode_media_application(&photo,&key, None), Err(EncodeError::TextTooLong { .. })));
     }
 
     #[test]
     fn reply_context_is_inside_the_application_and_preserves_the_body() {
         let key = [42; FRANKING_KEY_LEN];
-        let bytes = encode_reply_application("new text", "synthetic-original", "123", &key).unwrap();
+        let bytes = encode_reply_application("new text", "synthetic-original", "123", &key, None).unwrap();
         let decoded = decode_message(&encode_transport(&bytes, 4, None).unwrap()).unwrap();
         assert_eq!(decoded.content.plain_text(), Some("new text"));
         let quote = decoded.application.quoted.unwrap();
@@ -473,21 +494,21 @@ mod tests {
         assert!(quote.remote_jid.is_none());
         assert!(!format!("{quote:?}").contains("synthetic-original"));
         for (target,sender) in [("","123"),("bad\n","123"),("a",""),("a","0"),("a","not-a-jid"),(&"a".repeat(513),"123")] {
-            assert_eq!(encode_reply_application("t",target,sender,&key),Err(EncodeError::EmptyTarget));
+            assert_eq!(encode_reply_application("t",target,sender,&key, None),Err(EncodeError::EmptyTarget));
         }
-        assert_eq!(encode_reply_application("","t","123",&key),Err(EncodeError::EmptyText));
+        assert_eq!(encode_reply_application("","t","123",&key, None),Err(EncodeError::EmptyText));
     }
 
     #[test]
     fn a_text_without_a_mention_keeps_its_exact_bytes() {
         let key = [3; FRANKING_KEY_LEN];
         assert_eq!(
-            encode_mention_application("hi @Ann", &[], None, &key).unwrap(),
-            encode_text_application("hi @Ann", &key).unwrap()
+            encode_mention_application("hi @Ann", &[], None, &key, None).unwrap(),
+            encode_text_application("hi @Ann", &key, None).unwrap()
         );
         assert_eq!(
-            encode_mention_application("hi @Ann", &[], Some(("synthetic-original", "123")), &key).unwrap(),
-            encode_reply_application("hi @Ann", "synthetic-original", "123", &key).unwrap()
+            encode_mention_application("hi @Ann", &[], Some(("synthetic-original", "123")), &key, None).unwrap(),
+            encode_reply_application("hi @Ann", "synthetic-original", "123", &key, None).unwrap()
         );
     }
 
@@ -496,19 +517,19 @@ mod tests {
         let key = [3; FRANKING_KEY_LEN];
         let span = Mention { offset: 3, length: 4, everyone: false, id: 123 };
         let text = "🚲 @Ann";
-        let bytes = encode_mention_application(text, &[span], None, &key).unwrap();
-        assert_ne!(bytes, encode_text_application(text, &key).unwrap());
+        let bytes = encode_mention_application(text, &[span], None, &key, None).unwrap();
+        assert_ne!(bytes, encode_text_application(text, &key, None).unwrap());
         assert!(bytes.windows(8).any(|w| w == b"123@msgr"));
         assert_eq!(
-            encode_mention_application("hi @Ann", &[Mention { offset: 4, ..span }], None, &key),
+            encode_mention_application("hi @Ann", &[Mention { offset: 4, ..span }], None, &key, None),
             Err(EncodeError::InvalidMention)
         );
         assert_eq!(
-            encode_mention_application(text, &[Mention { everyone: true, ..span }], None, &key),
+            encode_mention_application(text, &[Mention { everyone: true, ..span }], None, &key, None),
             Err(EncodeError::InvalidMention)
         );
         assert_eq!(
-            encode_mention_application(text, &[span], Some(("x", "0")), &key),
+            encode_mention_application(text, &[span], Some(("x", "0")), &key, None),
             Err(EncodeError::EmptyTarget)
         );
     }
@@ -530,7 +551,7 @@ mod tests {
     #[test]
     fn group_and_distribution_transports_decode_to_their_own_layers() {
         use crate::e2ee_message::{transport::decode_transport, wire::{Limits, Reader}};
-        let app = encode_text_application("synthetic group text", &[7; FRANKING_KEY_LEN]).unwrap();
+        let app = encode_text_application("synthetic group text", &[7; FRANKING_KEY_LEN], None).unwrap();
         let sealed = encode_group_transport(&app, 5, "123456").unwrap();
         let decoded = decode_message(&sealed).unwrap();
         assert_eq!(decoded.content.plain_text(), Some("synthetic group text"));
@@ -577,7 +598,7 @@ mod tests {
     fn shared_application_bytes_across_devices() {
         let mut rng = StdRng::seed_from_u64(3);
         let key = random_franking_key(&mut rng);
-        let app = encode_text_application("same", &key).unwrap();
+        let app = encode_text_application("same", &key, None).unwrap();
         let own = encode_transport(&app, 4, Some("1@msgr")).unwrap();
         let peer = encode_transport(&app, 9, None).unwrap();
         assert_ne!(own, peer);
@@ -589,7 +610,7 @@ mod tests {
 
     #[test]
     fn exact_bytes_for_minimal_message() {
-        let app = encode_text_application("hi", &[0u8; 32]).unwrap();
+        let app = encode_text_application("hi", &[0u8; 32], None).unwrap();
         let mut expected = vec![0x0a, 0x14]; // payload(1)
         expected.extend([0x22, 0x12]); // subProtocol(4)
         expected.extend([0x08, 0x00]); // futureProof = 0
@@ -703,9 +724,9 @@ mod tests {
     #[test]
     fn rejects_bad_inputs() {
         let key = [0u8; 32];
-        assert_eq!(encode_text_application("", &key), Err(EncodeError::EmptyText));
+        assert_eq!(encode_text_application("", &key, None), Err(EncodeError::EmptyText));
         assert_eq!(
-            encode_text_application(&"x".repeat(MAX_TEXT_BYTES + 1), &key),
+            encode_text_application(&"x".repeat(MAX_TEXT_BYTES + 1), &key, None),
             Err(EncodeError::TextTooLong { len: MAX_TEXT_BYTES + 1, max: MAX_TEXT_BYTES })
         );
         assert_eq!(encode_transport(b"", 0, None), Err(EncodeError::InvalidPaddingLen(0)));

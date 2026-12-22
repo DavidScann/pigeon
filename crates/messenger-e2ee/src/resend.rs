@@ -147,6 +147,9 @@ pub(crate) struct SentMessage {
     /// Base64: JSON would spell bytes out as numbers.
     application: String,
     franking_tag: String,
+    /// When the message disappears. After it, the copy is dropped and never sealed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_ms: Option<u64>,
 }
 
 impl SentMessage {
@@ -169,7 +172,17 @@ impl SentMessage {
             hide: attrs.hide,
             application: STANDARD.encode(application),
             franking_tag: STANDARD.encode(franking_tag),
+            expires_ms: None,
         }
+    }
+
+    pub(crate) fn expiring(mut self, at_ms: Option<u64>) -> Self {
+        self.expires_ms = at_ms;
+        self
+    }
+
+    fn expired(&self, now_ms: u64) -> bool {
+        self.expires_ms.is_some_and(|at| at <= now_ms)
     }
 }
 
@@ -193,6 +206,21 @@ impl SentMessages {
 
     pub(crate) fn forget(&mut self, chat: &str, id: &str) {
         self.0.retain(|m| m.id != id || m.chat != chat);
+    }
+
+    pub(crate) fn expire_by(&mut self, chat: &str, id: &str, at_ms: u64) -> bool {
+        let Some(message) = self.0.iter_mut().find(|m| m.id == id && m.chat == chat) else { return false };
+        let sooner = message.expires_ms.is_none_or(|at| at_ms < at);
+        if sooner {
+            message.expires_ms = Some(at_ms);
+        }
+        sooner
+    }
+
+    pub(crate) fn forget_expired(&mut self, now_ms: u64) -> bool {
+        let before = self.0.len();
+        self.0.retain(|m| !m.expired(now_ms));
+        self.0.len() != before
     }
 
     fn find(&self, chat: &str, id: &str) -> Option<&SentMessage> {
@@ -250,6 +278,10 @@ impl<T: Transport> Client<T> {
         }
         let (chat, name) = (chat.to_string(), requester.to_string());
         let sent = self.device.sent_messages().find(&chat, &id)?.clone();
+        // Checked here too: the deadline can pass between two sweeps of the kept copies.
+        if sent.expired(crate::outgoing::unix_millis()) {
+            return None;
+        }
         let addressed = if in_group {
             self.device.holds_sender_key(&chat, &name)
         } else {

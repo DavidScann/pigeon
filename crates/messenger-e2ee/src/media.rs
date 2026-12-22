@@ -618,7 +618,7 @@ mod tests {
             let key = [42; 32];
             let data = seal(kind, &key, &file.bytes).unwrap();
             let stub = file.stub(&key, &Sha256::digest(&data), "/v1/file?sig=fake", None);
-            let app = encode_media_application(&stub, &[1; 32]).unwrap();
+            let app = encode_media_application(&stub, &[1; 32], None).unwrap();
             let msg = decode_message(&encode_transport(&app, 5, None).unwrap()).unwrap();
             let Content::Media(decoded) = msg.content else {
                 panic!("expected attachment")
@@ -722,7 +722,7 @@ mod tests {
         };
         let stub = file.stub(&[42; 32], &[8; 32], "/v1/audio", None);
         assert_eq!(stub.voice_note, Some(true));
-        let application = encode_media_application(&stub, &[1; 32]).unwrap();
+        let application = encode_media_application(&stub, &[1; 32], None).unwrap();
         let decoded = decode_message(&encode_transport(&application, 5, None).unwrap()).unwrap();
         let Content::Media(decoded) = decoded.content else { panic!("expected audio message") };
         assert_eq!(decoded.kind, Some(MediaKind::Audio));

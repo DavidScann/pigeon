@@ -382,6 +382,17 @@ impl DeviceState {
         self.sent_messages.forget(chat, id);
     }
 
+    /// Makes one kept message go no later than `at_ms`. True when that changed something.
+    pub(crate) fn expire_sent_by(&mut self, chat: &str, id: &str, at_ms: u64) -> bool {
+        self.sent_messages.expire_by(chat, id, at_ms)
+    }
+
+    /// Drops the sent messages that have disappeared by `now_ms`. True when some did, and the
+    /// state must then be stored again.
+    pub fn forget_expired_sent(&mut self, now_ms: u64) -> bool {
+        self.sent_messages.forget_expired(now_ms)
+    }
+
     pub fn mark_prekeys_uploaded(&mut self, up_to: u32) {
         self.uploaded_up_to = self.uploaded_up_to.max(up_to);
     }

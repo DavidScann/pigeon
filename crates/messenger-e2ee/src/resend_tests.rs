@@ -158,7 +158,7 @@ fn a_group_message_that_stays_closed_is_not_called_read_because_its_key_message_
 
     // The answer is one pairwise copy with the key beside the text.
     let key = distribution(&mut bob);
-    let application = messenger_protocol::e2ee_message::encode_text_application("closed", &[7; 32]).unwrap();
+    let application = messenger_protocol::e2ee_message::encode_text_application("closed", &[7; 32], None).unwrap();
     let copy = bob.seal(&transport_with_skdm(Some(&application), GROUP, &key));
     deliver(&mut h, from_group("G1", &bob, vec![enc_of(&copy)]));
     assert_eq!(messages(&h)[0].content.plain_text(), Some("closed"));

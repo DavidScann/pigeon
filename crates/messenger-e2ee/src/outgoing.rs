@@ -22,7 +22,7 @@ use messenger_protocol::{
     mention::Mention,
     connector::Transport,
     e2ee_message::{
-        Edit, MediaStub, Reaction, Revoke, EncodeError, encode_mention_application, encode_reply_application, encode::{random_franking_key, random_padding_len}, encode_edit_application,
+        Edit, EphemeralSetting, MediaStub, Reaction, Revoke, EncodeError, encode_mention_application, encode_reply_application, encode::{random_franking_key, random_padding_len}, encode_edit_application,
         encode_reaction_application, encode_revoke_application, encode_text_application, encode_transport,
         encode::{encode_distribution_transport, encode_group_transport},
     },
@@ -70,10 +70,18 @@ enum WaitError {
     Send,
 }
 
-fn unix_millis() -> u64 {
+pub(crate) fn unix_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0))
+}
+
+/// A chat's disappearing setting, stated beside the content we send into it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Disappearing {
+    pub setting: EphemeralSetting,
+    /// How long, from sending, the copy kept for "send again" may live.
+    pub keep_ms: u64,
 }
 
 /// Exactly one operation per send. Quotes follow the text stanza path.
@@ -115,6 +123,8 @@ struct Prepared {
     kept: SentMessage,
     /// The earlier message this one takes back.
     revokes: Option<String>,
+    /// The message disappears this long after it was sent.
+    keep_ms: Option<u64>,
 }
 
 /// Who gets a copy.
@@ -200,6 +210,15 @@ impl<T: Transport> Client<T> {
         let mut revoke = revoke.clone();
         name_chat(&mut revoke.key, peer);
         self.send_payload(peer, Outgoing::Revoke(&revoke), timeout)
+    }
+
+    /// Makes the sends inside `send` state `timer` beside their content. Reactions, edits and
+    /// unsends never state it. `None` leaves every byte as without this call.
+    pub fn timed<R>(&mut self, timer: Option<Disappearing>, send: impl FnOnce(&mut Self) -> R) -> R {
+        self.timer = timer;
+        let result = send(self);
+        self.timer = None;
+        result
     }
 
     pub fn send_media(&mut self, peer: &str, media: &messenger_protocol::e2ee_message::MediaStub, timeout: Duration) -> SendReport {
@@ -288,6 +307,15 @@ impl<T: Transport> Client<T> {
             self.step(self.config.poll_interval.min(deadline - now));
         };
         self.reply_wait = None;
+        // Our saved copy counts from the server's time, which can be the earlier one. The kept
+        // copy must not outlive it.
+        if let (SendOutcome::Confirmed(confirmation), Some(keep)) = (&outcome, prepared.keep_ms)
+            && let Some(sent) = confirmation.server_time
+            && self.device.expire_sent_by(&prepared.chat, id, sent.saturating_mul(1000).saturating_add(keep))
+            && self.persist().is_err()
+        {
+            self.storage_failed();
+        }
         outcome
     }
 
@@ -526,15 +554,19 @@ impl<T: Transport> Client<T> {
         let in_group = chat.server == GROUP_SERVER;
 
         let franking_key = random_franking_key(&mut OsRng);
+        // Content only; see `timed`.
+        let timer = self.timer.filter(|_| matches!(operation,
+            Outgoing::Text(_) | Outgoing::Reply { .. } | Outgoing::Mention { .. } | Outgoing::Media(_)));
+        let setting = timer.as_ref().map(|timer| &timer.setting);
         let application = match operation {
-            Outgoing::Text(text) => encode_text_application(text, &franking_key),
+            Outgoing::Text(text) => encode_text_application(text, &franking_key, setting),
             Outgoing::Reply { author, .. } if !in_group && author != own_user && author != chat.user =>
                 return Err(NotSentReason::InvalidRecipient),
-            Outgoing::Reply { text, target, author } => encode_reply_application(text, target, author, &franking_key),
+            Outgoing::Reply { text, target, author } => encode_reply_application(text, target, author, &franking_key, setting),
             // Members are mentioned in groups only; a one-to-one stays plain text.
             Outgoing::Mention { .. } if !in_group => return Err(NotSentReason::InvalidRecipient),
-            Outgoing::Mention { text, mentions, reply } => encode_mention_application(text, mentions, reply, &franking_key),
-            Outgoing::Media(stub) => messenger_protocol::e2ee_message::encode::encode_media_application(stub, &franking_key),
+            Outgoing::Mention { text, mentions, reply } => encode_mention_application(text, mentions, reply, &franking_key, setting),
+            Outgoing::Media(stub) => messenger_protocol::e2ee_message::encode::encode_media_application(stub, &franking_key, setting),
             Outgoing::Reaction(reaction) => encode_reaction_application(reaction, &franking_key),
             Outgoing::Edit(edit) => encode_edit_application(edit, &franking_key),
             Outgoing::Revoke(revoke) => encode_revoke_application(revoke, &franking_key),
@@ -592,7 +624,9 @@ impl<T: Transport> Client<T> {
             users: audience.users,
             group: in_group.then(|| chat.to_string()),
             phash,
-            kept: SentMessage::new(id, &chat, &audience.targets, operation.attrs(), &application, &tag),
+            kept: SentMessage::new(id, &chat, &audience.targets, operation.attrs(), &application, &tag)
+                .expiring(timer.map(|timer| unix_millis().saturating_add(timer.keep_ms))),
+            keep_ms: timer.map(|timer| timer.keep_ms),
             revokes: match operation {
                 Outgoing::Revoke(revoke) => revoke.key.id.clone(),
                 _ => None,

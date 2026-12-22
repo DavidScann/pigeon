@@ -196,7 +196,7 @@ fn the_newest_setting_wins_and_a_tie_changes_nothing() {
                     lifetime_secs: secs,
                     after_read: false,
                     set_ms,
-                },
+                }, None,
             )
             .unwrap()
     };
@@ -396,7 +396,7 @@ fn a_peek_says_what_there_is_to_do_without_writing() {
     store.expired_files_erased(ME, &["t"]).unwrap();
     assert!(!peek(None).work);
     let setting = ChatTimer { lifetime_secs: 60, after_read: false, set_ms: 1 };
-    store.set_chat_timer(ME, CHAT, setting).unwrap();
+    store.set_chat_timer(ME, CHAT, setting, None).unwrap();
     assert_eq!(peek(Some(CHAT)).chat, Some(setting));
 }
 
@@ -577,7 +577,7 @@ fn a_chats_setting_follows_its_messages_into_the_encrypted_thread() {
             after_read: false,
             set_ms,
         };
-        store.set_chat_timer(ME, thread, timer).unwrap();
+        store.set_chat_timer(ME, thread, timer, None).unwrap();
     };
     set(&mut store, CHAT, 100);
     // Filed under the peer's ID, with no message yet.

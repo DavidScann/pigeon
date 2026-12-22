@@ -379,8 +379,8 @@ mod tests {
         use crate::e2ee_message::{encode_reply_application, encode_text_application};
         let key = [1; 32];
         for bytes in [
-            encode_text_application("synthetic", &key).unwrap(),
-            encode_reply_application("synthetic", "3EB0SYNTHETIC", "100000000000002", &key).unwrap(),
+            encode_text_application("synthetic", &key, None).unwrap(),
+            encode_reply_application("synthetic", "3EB0SYNTHETIC", "100000000000002", &key, None).unwrap(),
         ] {
             assert_eq!(decode(&bytes).unwrap().meta.ephemeral, None);
         }

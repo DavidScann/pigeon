@@ -553,7 +553,7 @@ pub(crate) mod receiving {
 
     pub fn application_of(text: &str) -> Vec<u8> {
         let key = [7u8; 32];
-        messenger_protocol::e2ee_message::encode_text_application(text, &key).unwrap()
+        messenger_protocol::e2ee_message::encode_text_application(text, &key, None).unwrap()
     }
 
     pub fn enc(kind: &str, bytes: Vec<u8>) -> Node {
