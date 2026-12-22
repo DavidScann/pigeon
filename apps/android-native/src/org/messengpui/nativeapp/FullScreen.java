@@ -30,6 +30,14 @@ final class FullScreen {
         decor.setSystemUiVisibility(palette.dark ? now & ~light : now | light);
     }
 
+    /** Light icons in the status bar, for a dark color behind them, or dark ones. */
+    static void statusIcons(Window window, boolean light) {
+        View decor = window.getDecorView();
+        int now = decor.getSystemUiVisibility();
+        decor.setSystemUiVisibility(light ? now & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                : now | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+    }
+
     /** Lets a sheet at the bottom edge fill the space behind the navigation bar, with its rows kept clear of it. */
     static void underNavigation(Window window, Palette palette) {
         if (android.os.Build.VERSION.SDK_INT < 30) return;

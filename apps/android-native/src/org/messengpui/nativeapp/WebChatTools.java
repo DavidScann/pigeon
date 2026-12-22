@@ -802,9 +802,22 @@ final class WebChatTools implements NativeInboxView.Features {
         ChatHeaderIcon.apply(menu, ChatHeaderIcon.Icon.MORE, size);
     }
 
-    @Override public void pickEmoji(java.util.function.Consumer<String> done) {
+    @Override public void pickEmoji(java.util.function.Consumer<String> done) { pickEmoji(done, false); }
+
+    @Override public void dim(boolean on) {
+        int color = on ? palette.dimmed() : palette.background;
+        activity.getWindow().setStatusBarColor(color);
+        activity.getWindow().setNavigationBarColor(on ? MessageOverlay.raised(palette) : palette.background);
+        FullScreen.statusIcons(activity.getWindow(), palette.dark || on);
+        // Beside a camera cutout there is only the window's own background.
+        activity.getWindow().getDecorView().setBackgroundColor(color);
+    }
+
+    @Override public void searchEmoji(java.util.function.Consumer<String> done) { pickEmoji(done, true); }
+
+    private void pickEmoji(java.util.function.Consumer<String> done, boolean typing) {
         show(EmojiPicker.build(activity, activity.getSharedPreferences(EmojiPicker.storeName(account), Context.MODE_PRIVATE),
-                emoji -> { if (!disposed) done.accept(emoji); }));
+                typing, emoji -> { if (!disposed) done.accept(emoji); }));
     }
 
     @Override public void showReactions(NativeInbox.Message row) {

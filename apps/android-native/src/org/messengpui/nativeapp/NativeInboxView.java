@@ -152,6 +152,10 @@ final class NativeInboxView {
         default boolean typing(String thread) { return false; }
         /** Opens the emoji picker and hands back the one chosen. Nothing happens if the screen goes away first. */
         default void pickEmoji(java.util.function.Consumer<String> done) { }
+        /** The chat is dimmed under a held message, or bright again: the space around it goes along. */
+        default void dim(boolean on) {}
+        /** The same picker, ready for a name to be typed. */
+        default void searchEmoji(java.util.function.Consumer<String> done) { pickEmoji(done); }
         default String quickEmoji(String thread) { return null; }
         int accent(String thread);
         /**
@@ -1220,6 +1224,7 @@ final class NativeInboxView {
         // A screen reader sees the overlay alone until it closes.
         screenAccessibility = screen.getImportantForAccessibility();
         screen.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        if (features != null) features.dim(true);
         overlay.requestFocus();
         overlay.focusMessage();
         if (removable) features.removalKind(message.threadId, scope -> removalAnswered(generation, scope));
@@ -1404,6 +1409,7 @@ final class NativeInboxView {
         if (open != null) {
             ((ViewGroup) open.getParent()).removeView(open);
             screen.setImportantForAccessibility(screenAccessibility);
+            if (features != null) features.dim(false);
         }
         composerCovered = false;
         if (sendBar != null) sendBar.choosing(false);

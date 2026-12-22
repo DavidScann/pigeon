@@ -85,6 +85,9 @@ final class Palette {
         return (uiMode & NIGHT_MASK) == NIGHT_YES ? DARK : LIGHT;
     }
 
+    /** The background under the scrim of a held message, for what the scrim does not reach. */
+    int dimmed() { return mix(background, 0xff000000, 0.6f); }
+
     /** Text color for a bubble filled with {@code fill}: white or the dark ink, whichever reads better. */
     int inkOn(int fill) {
         return contrast(WHITE, fill) >= contrast(DARK_INK, fill) ? WHITE : DARK_INK;

@@ -58,6 +58,8 @@ final class MessageOverlayViewTest {
         final ArrayDeque<String> did = new ArrayDeque<>();
         final NativeInboxViewTest.Inbox h;
         final LinearLayout composer;
+        /** One while the space around the chat is dark. */
+        int dark;
 
         Chat(Kind route, NativeInbox.Message... newestFirst) { this(route, false, newestFirst); }
 
@@ -71,6 +73,7 @@ final class MessageOverlayViewTest {
                 public int accent(String thread) { return Palette.LIGHT.outgoing; }
                 public void details(String thread, Runnable refresh, Runnable search) {}
                 public void dispose() {}
+                public void dim(boolean on) { dark += on ? 1 : -1; }
                 public void copy(String text) { did.add("copy " + text); }
                 public void shareText(String text) { did.add("share " + text); }
                 public boolean canForward(NativeInbox.Message row) { return true; }
@@ -103,7 +106,7 @@ final class MessageOverlayViewTest {
 
         void hold(int position) {
             body(h.row(position, null)).performLongClick();
-            check(h.overlay() != null, "overlay open");
+            check(h.overlay() != null && dark == 1, "overlay open, and dark around the chat");
         }
 
         /** The store changed: the chat is read again while the overlay is open. */
@@ -123,7 +126,11 @@ final class MessageOverlayViewTest {
         View held() { return h.overlay().getChildAt(1); }
         View scrim() { return h.overlay().getChildAt(0); }
 
-        @Override public void close() { h.close(); }
+        @Override public void close() {
+            check(dark == (h.overlay() == null ? 0 : 1), "bright again with the overlay gone");
+            h.close();
+            check(dark == 0, "and once the screen is left");
+        }
     }
 
     private static void at(View view, int left, int top, String what) {

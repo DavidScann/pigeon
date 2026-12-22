@@ -244,7 +244,7 @@ final class NativeSendBar {
                 input.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL));
                 input.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL));
             }
-            @Override public void search() { pickEmoji(); }
+            @Override public void search() { pickEmoji(true); }
             @Override public void changed() {
                 arrange();
                 styleComposer();
@@ -269,19 +269,21 @@ final class NativeSendBar {
 
     private void emojiPressed() {
         if (!ready()) return;
-        if (panel == null) pickEmoji();
+        if (panel == null) pickEmoji(false);
         else keyboard(panel.key());
     }
 
     /** The searchable pop-up. A late answer is dropped unless the same box is still being written. */
-    private void pickEmoji() {
+    private void pickEmoji(boolean typing) {
         if (!ready()) return;
         long opened = generation();
         String editing = editTarget;
-        features.pickEmoji(emoji -> {
+        java.util.function.Consumer<String> chosen = emoji -> {
             if (!ready() || opened != generation() || !Objects.equals(editing, editTarget)) return;
             put(emoji);
-        });
+        };
+        if (typing) features.searchEmoji(chosen);
+        else features.pickEmoji(chosen);
     }
 
     /** One emoji over the selection, or at the cursor. */

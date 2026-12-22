@@ -66,6 +66,7 @@ final class MessageOverlay extends ViewGroup {
             UNSEND_TITLE = "Unsend for everyone?",
             UNSEND_NOTE = "This message will be unsent for everyone in the chat. Others may have already seen or forwarded it. Unsent messages can still be reported.",
             UNSEND = "Unsend for everyone", CANCEL = "Cancel", TITLE = "Message actions";
+    /** {@link Palette#dimmed} is the background under this. */
     private static final int SCRIM = 0x99000000;
 
     private final Context context;
@@ -134,7 +135,10 @@ final class MessageOverlay extends ViewGroup {
         addView(panel, new LayoutParams(-1, -2));
     }
 
-    private int raised() { return palette.dark ? palette.surface : palette.background; }
+    private int raised() { return raised(palette); }
+
+    /** The color of the action bar, which the navigation bar under it takes on. */
+    static int raised(Palette palette) { return palette.dark ? palette.surface : palette.background; }
 
     private static GradientDrawable rounded(int color, int radius) {
         GradientDrawable shape = new GradientDrawable();
