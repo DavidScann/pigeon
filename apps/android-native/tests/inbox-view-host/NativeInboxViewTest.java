@@ -11,6 +11,7 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
@@ -2901,7 +2902,10 @@ public final class NativeInboxViewTest {
             @Override public int accent(String thread) { return 0; }
             @Override public void options(String thread, Runnable refresh) { }
             @Override public void dispose() { }
-            @Override public boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx) {
+            @Override public long mediaStamp(NativeInbox.Message row) {
+                return "album".equals(row.id) ? (123L << 6) | 3 : 0;
+            }
+            @Override public boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx, long stamp) {
                 if (row.kind != NativeInbox.KIND_IMAGE && row.kind != NativeInbox.KIND_STICKER && row.kind != NativeInbox.KIND_VIDEO) { view.setTag(null); return false; }
                 view.setTag(row.id);
                 view.setVisibility(View.VISIBLE);
@@ -2939,6 +2943,23 @@ public final class NativeInboxViewTest {
         adapter.getView(0, bare, null);
         check(picture.getTag() == null && picture.getVisibility() == View.GONE && "plain".contentEquals(bubble.getText()),
                 "text clears the picture");
+        NativeInbox.Message multiple = new NativeInbox.Message("album", "t", "s", "A day out", 100L,
+                null, null, null, false, -1, null, false, NativeInbox.KIND_IMAGE, false, false, null);
+        NativeInbox.Message placeholder = new NativeInbox.Message("unavailable", "t", "s", "", 100L,
+                null, null, null, false, -1, null, false, NativeInbox.KIND_OTHER, false, false, null);
+        adapter.submit(NativeInboxController.Screen.HISTORY, Arrays.asList(multiple, placeholder), null,
+                java.util.Collections.<NativeInboxCompose.Pending>emptyList());
+        adapter.getView(1, bare, null);
+        check(bubble.getVisibility() == View.VISIBLE && bubble.getText().toString().contains("A day out\n3 attachments")
+                && picture.getContentDescription().toString().contains("3 attachments"), "file count with caption and accessible preview");
+        bubble.performClick();
+        picture.performClick();
+        check(opened.equals(Arrays.asList("m0", "album", "album")), "photo and caption open the same album");
+        adapter.getView(0, bare, null);
+        check(!bubble.getText().toString().contains("Tap to open") && !bubble.getText().toString().contains("3 attachments")
+                && picture.getVisibility() == View.GONE, "unavailable placeholder clears the previous album");
+        bubble.performClick();
+        check(opened.size() == 3, "unavailable attachment never tries to load");
         // Without the hook (no features) attachments keep the text row.
         NativeInboxAdapter plain = new NativeInboxAdapter(new Context(), 1f, m -> { }, p -> { }, m -> { }, r -> { });
         plain.submit(NativeInboxController.Screen.HISTORY, rows, null, java.util.Collections.<NativeInboxCompose.Pending>emptyList());

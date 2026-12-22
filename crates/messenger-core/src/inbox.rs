@@ -34,6 +34,13 @@ pub use state::{
     ChangeOutcome, InboxChange, MAX_CHANGES, MAX_DETAIL_LOOKUPS, MAX_EMOJI_BYTES, MessageDetail, MessageKind, ReactionCount, ReplyLink, ThreadReaction, PlainEdit,
 };
 
+#[path = "inbox_withdrawals.rs"]
+mod withdrawals;
+
+#[path = "inbox_media.rs"]
+mod media;
+pub use media::{MediaOutcome, PlainMedia};
+
 #[path = "inbox_directory.rs"]
 mod directory;
 pub use directory::{CallTarget, ContactName, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPDATES, MAX_NAME_LOOKUPS, ParticipantChange, ThreadPeer, ThreadRoute};
@@ -282,6 +289,7 @@ impl InboxStore {
             pictures::migrate(&tx)?;
             themes::migrate(&tx)?;
             state::migrate(&tx)?;
+            withdrawals::migrate(&tx)?;
             receipts::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
@@ -349,6 +357,7 @@ impl InboxStore {
         pictures::migrate(&tx)?;
         themes::migrate(&tx)?;
         state::migrate(&tx)?;
+        withdrawals::migrate(&tx)?;
         receipts::migrate(&tx)?;
         tx.commit()?;
         Ok(())

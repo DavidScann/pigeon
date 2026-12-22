@@ -1,0 +1,749 @@
+//! Join independent gateway records by exact conversation and parent ID.
+//! Incomplete entries stay on this account's socket worker. Nothing in the
+//! pending queue can be opened, downloaded or reused as a catalog sticker.
+
+use super::*;
+use messenger_core::sqlite::inbox::{MAX_CHANGES, MediaOutcome, PlainMedia};
+use messenger_protocol::lightspeed::{AttachmentKind, AttachmentRef, Message};
+
+const MAX_WAITING: usize = 128;
+const MAX_WAITING_PARTS: usize = 256;
+const MAX_WAITING_TEXT: usize = 512 * 1024;
+
+#[derive(Default)]
+struct Group {
+    original: Option<InboxMessage>,
+    sticker: Option<i64>,
+    reply: Option<String>,
+    parts: Vec<Link>,
+    placeholder: bool,
+}
+
+impl Group {
+    fn text_bytes(&self) -> usize {
+        self.original.as_ref().map_or(0, |m| m.body.len())
+    }
+
+    fn parent(&mut self, m: &Message, sender: i64) {
+        self.original = Some(InboxMessage {
+            id: m.message_id.clone(),
+            thread_id: m.thread_key.to_string(),
+            sender_id: sender.to_string(),
+            body: m.text.clone().unwrap_or_default(),
+            timestamp_ms: m.timestamp_ms.unwrap_or_default().max(0) as u64,
+        });
+        self.reply = m.reply_to_message_id.clone().filter(|s| valid_id(s));
+        self.sticker = m.sticker_id.filter(|id| *id > 0);
+        self.placeholder |= self.sticker.is_some();
+    }
+
+    fn add(&mut self, a: &AttachmentRef) {
+        self.placeholder = true;
+        // External cards and pasted links cannot authorize a download.
+        if a.kind == AttachmentKind::Xma {
+            return;
+        }
+        let Some(url) = &a.url else {
+            return;
+        };
+        let mime = a.mime.as_deref().unwrap_or_default();
+        let kind = match mime
+            .split('/')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            _ if a.kind == AttachmentKind::Sticker => MessageKind::Sticker,
+            "video" => MessageKind::Video,
+            "audio" => MessageKind::Audio,
+            "image" | "" => MessageKind::Image,
+            _ => MessageKind::Document,
+        };
+        let part = Link {
+            url: url.clone(),
+            preview: a.preview_url.clone().filter(|v| {
+                v != url
+                    && !v.chars().any(char::is_control)
+                    && messenger_e2ee::media::avatar_url(v).is_some()
+            }),
+            kind: Some(kind.code()),
+            index: a.index,
+            attachment_id: a.attachment_id.clone(),
+            filename: a.filename.clone().filter(|s| valid_id(s)),
+            ..Link::default()
+        };
+        if part.valid() {
+            merge(&mut self.parts, part);
+        }
+    }
+
+    fn combine(&mut self, prior: &[Link]) {
+        let mut parts = prior.to_vec();
+        for mut part in self.parts.drain(..) {
+            if part.kind == Some(MessageKind::Sticker.code()) {
+                part.sticker = self.sticker;
+            }
+            merge(&mut parts, part);
+        }
+        self.parts = parts;
+    }
+}
+
+#[derive(Default)]
+pub(in crate::web_connector) struct Incoming {
+    pending: HashMap<Key, Group>,
+    order: VecDeque<Key>,
+    parts: usize,
+    text_bytes: usize,
+}
+
+impl Incoming {
+    fn take(&mut self, key: &Key) -> Option<Group> {
+        let group = self.pending.remove(key)?;
+        self.parts -= group.parts.len();
+        self.text_bytes -= group.text_bytes();
+        self.order.retain(|k| k != key);
+        Some(group)
+    }
+
+    fn keep(&mut self, key: Key, group: Group) {
+        // Delay the whole caption until the route is known. Writing it alone
+        // under an unrecognized key could cause encrypted peer adoption.
+        while self.pending.len() >= MAX_WAITING
+            || self.parts + group.parts.len() > MAX_WAITING_PARTS
+            || self.text_bytes + group.text_bytes() > MAX_WAITING_TEXT
+        {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(entry) = self.pending.remove(&old) {
+                self.parts -= entry.parts.len();
+                self.text_bytes -= entry.text_bytes();
+            }
+        }
+        self.parts += group.parts.len();
+        self.text_bytes += group.text_bytes();
+        self.order.push_back(key.clone());
+        self.pending.insert(key, group);
+    }
+
+    /// The production page order also drives the offline join and replay tests.
+    pub(in crate::web_connector) fn apply_page(
+        &mut self,
+        shared: &Shared,
+        store: &mut InboxStore,
+        account: &str,
+        records: &[Record],
+        threads: &[ThreadMeta],
+        mut messages: Vec<InboxMessage>,
+        sequence: &mut u64,
+    ) -> Result<(usize, usize), (&'static str, &'static str)> {
+        let directory = map_directory(records);
+        let mut changes = shared.save_metadata(store, account, &directory, threads)?;
+        shared.sync_appearance(store, account, records, threads, &directory, changes > 0);
+        changes += withdrawals(shared, store, account, records)?;
+        store
+            .filter_plain_messages(account, &mut messages)
+            .map_err(|e| ("filter", e.code()))?;
+        changes += plain::edits(store, account, records, false)?;
+        let (media, refreshed) = self.save(shared, store, account, records, &mut messages)?;
+        let text = persist(store, account, &[], &messages, sequence)?;
+        changes += plain::edits(store, account, records, true)?;
+        changes += plain::incoming(store, account, records)?;
+        Ok((media + text, changes + refreshed))
+    }
+
+    fn save(
+        &mut self,
+        shared: &Shared,
+        store: &mut InboxStore,
+        account: &str,
+        records: &[Record],
+        messages: &mut Vec<InboxMessage>,
+    ) -> Result<(usize, usize), (&'static str, &'static str)> {
+        let mut touched = HashSet::new();
+        let mut banned = HashSet::new();
+        let mut closed = HashSet::new();
+        let mut batch = HashMap::<Key, Group>::new();
+        let mut order = Vec::new();
+        // Withdrawals and cutovers take priority over every other record on this page.
+        for record in records {
+            match record {
+                Record::MessageUnsent(m) => {
+                    banned.insert((m.thread_key.to_string(), m.message_id.clone()));
+                }
+                Record::MessageDeleted(m) => {
+                    banned.insert((m.thread_key.to_string(), m.message_id.clone()));
+                }
+                Record::Message(m) if m.is_unsent || m.is_admin_message => {
+                    banned.insert((m.thread_key.to_string(), m.message_id.clone()));
+                }
+                Record::ThreadDeleted { thread_key }
+                | Record::ThreadMovedToEncrypted { thread_key } => {
+                    closed.insert(thread_key.to_string());
+                }
+                Record::Thread(t) if t.thread_type.is_some_and(|k| k.is_end_to_end_encrypted()) => {
+                    closed.insert(t.thread_key.to_string());
+                }
+                Record::ThreadVerified(t)
+                    if t.thread_type.is_some_and(|k| k.is_end_to_end_encrypted()) =>
+                {
+                    closed.insert(t.thread_key.to_string());
+                }
+                Record::Thread(t) => {
+                    touched.insert(t.thread_key.to_string());
+                }
+                _ => {}
+            }
+        }
+        if !closed.is_empty() || !banned.is_empty() {
+            let mut pictures = lock(&shared.pictures);
+            for thread in &closed {
+                pictures.attachments.forget(thread, None);
+            }
+            for (thread, id) in &banned {
+                pictures.attachments.forget(thread, Some(id));
+            }
+        }
+        if !closed.is_empty() || !banned.is_empty() {
+            messages.retain(|m| {
+                !closed.contains(&m.thread_id)
+                    && !banned.contains(&(m.thread_id.clone(), m.id.clone()))
+            });
+        }
+        if !self.pending.is_empty()
+            && (!closed.is_empty() || !banned.is_empty() || !touched.is_empty())
+        {
+            for key in self.order.clone() {
+                if closed.contains(&key.0) || banned.contains(&key) {
+                    self.take(&key);
+                } else if touched.contains(&key.0) && self.pending[&key].placeholder {
+                    batch.insert(key.clone(), self.take(&key).unwrap());
+                    order.push(key);
+                }
+            }
+        }
+        for record in records {
+            let Record::Attachment(a) = record else {
+                continue;
+            };
+            let Some(thread) = a.thread_key.filter(|id| *id > 0) else {
+                continue;
+            };
+            if !valid_id(&a.message_id) {
+                continue;
+            }
+            let key = (thread.to_string(), a.message_id.clone());
+            if closed.contains(&key.0) || banned.contains(&key) {
+                continue;
+            }
+            batch
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    order.push(key.clone());
+                    self.take(&key).unwrap_or_default()
+                })
+                .add(a);
+        }
+        for record in records {
+            let Record::Message(m) = record else { continue };
+            let Some(sender) = m.sender_id.filter(|s| *s > 0) else {
+                continue;
+            };
+            if m.thread_key <= 0
+                || !valid_id(&m.message_id)
+                || m.text.as_ref().is_some_and(|s| s.len() > 65536)
+            {
+                continue;
+            }
+            let empty = m.text.as_deref().is_none_or(str::is_empty);
+            if !empty
+                && self.pending.is_empty()
+                && batch.is_empty()
+                && !m.has_attachments
+                && m.sticker_id.is_none()
+            {
+                continue;
+            }
+            let key = (m.thread_key.to_string(), m.message_id.clone());
+            if closed.contains(&key.0) || banned.contains(&key) {
+                continue;
+            }
+            if !empty
+                && !batch.contains_key(&key)
+                && !self.pending.contains_key(&key)
+                && m.sticker_id.is_none()
+            {
+                continue;
+            }
+            let group = batch.entry(key.clone()).or_insert_with(|| {
+                order.push(key.clone());
+                self.take(&key).unwrap_or_default()
+            });
+            group.parent(m, sender);
+        }
+        let mut ready = Vec::new();
+        for key in order {
+            let mut group = batch.remove(&key).unwrap();
+            if !group.placeholder {
+                // An empty message with no media indication may be followed by
+                // a part. Do not make an empty bubble for an unsupported event.
+                if group.original.as_ref().is_some_and(|m| m.body.is_empty()) {
+                    self.keep(key, group);
+                }
+                continue;
+            }
+            if group.parts.is_empty() && group.original.as_ref().is_some_and(|m| !m.body.is_empty())
+            {
+                continue; // A shared URL with text remains normal text.
+            }
+            group.combine(lock(&shared.pictures).attachments.parts(&key.0, &key.1));
+            ready.push((key, group));
+        }
+        if ready.is_empty() {
+            return Ok((0, 0));
+        }
+        let mut inserted = 0;
+        let mut changed = 0;
+        let mut handled = HashSet::new();
+        let mut replies = Vec::new();
+        let mut remaining = ready.into_iter();
+        loop {
+            let chunk: Vec<_> = remaining.by_ref().take(MAX_CHANGES).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            let updates: Vec<_> = chunk
+                .iter()
+                .map(|((thread, id), group)| PlainMedia {
+                    thread,
+                    id,
+                    original: group.original.as_ref(),
+                    kind: group.parts.first().map_or(MessageKind::Other, |part| {
+                        part.display_kind(MessageKind::Other)
+                    }),
+                })
+                .collect();
+            let outcomes = {
+                let _writer = inbox_write_lock();
+                store
+                    .apply_plain_media(account, &updates)
+                    .map_err(|e| ("attachments", e.code()))?
+            };
+            for ((key, group), outcome) in chunk.into_iter().zip(outcomes) {
+                handled.insert(key.clone());
+                if outcome == MediaOutcome::Pending {
+                    self.keep(key, group);
+                    continue;
+                }
+                if outcome == MediaOutcome::Refused {
+                    continue;
+                }
+                if group.parts.is_empty() && group.sticker.is_some() {
+                    let sticker = group.sticker;
+                    self.keep(
+                        key.clone(),
+                        Group {
+                            sticker,
+                            ..Group::default()
+                        },
+                    );
+                }
+                if let Some(target_id) = group.reply {
+                    replies.push(ReplyLink {
+                        thread_id: key.0.clone(),
+                        message_id: key.1.clone(),
+                        target_id,
+                    });
+                }
+                let refreshed = lock(&shared.pictures).attachments.publish(key, group.parts);
+                if outcome == MediaOutcome::Inserted {
+                    inserted += 1;
+                } else if outcome == MediaOutcome::Updated || refreshed {
+                    changed += 1;
+                }
+            }
+        }
+        messages.retain(|m| !handled.contains(&(m.thread_id.clone(), m.id.clone())));
+        changed += save_links(store, account, &replies)?;
+        Ok((inserted, changed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web_connector::tests::{message, thread};
+    use messenger_protocol::lightspeed::{MessageEdit, UnsentMessage};
+
+    struct Fixture {
+        root: PathBuf,
+        db: InboxStore,
+        shared: Shared,
+        pages: Incoming,
+        sequence: u64,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root =
+                std::env::temp_dir().join(format!("media-fixture-{}", rand::random::<u64>()));
+            std::fs::create_dir(&root).unwrap();
+            let path = root.join("db");
+            let shared = Shared::new(false);
+            shared.inbox.set((path.clone(), "7".into())).unwrap();
+            let db = InboxStore::open(&path, "7").unwrap();
+            let mut fixture = Fixture {
+                root,
+                db,
+                shared,
+                pages: Incoming::default(),
+                sequence: 0,
+            };
+            fixture.apply(&[
+                thread(42, 1, "plain"),
+                thread(43, 2, "other"),
+                thread(44, 15, "encrypted"),
+            ]);
+            fixture
+        }
+
+        fn apply(&mut self, records: &[Record]) -> (usize, usize) {
+            let (threads, messages) = map_records(records);
+            self.pages
+                .apply_page(
+                    &self.shared,
+                    &mut self.db,
+                    "7",
+                    records,
+                    &threads,
+                    messages,
+                    &mut self.sequence,
+                )
+                .unwrap()
+        }
+
+        fn parts(&self, id: &str) -> Vec<Link> {
+            lock(&self.shared.pictures)
+                .attachments
+                .parts("42", id)
+                .to_vec()
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn part(id: &str, thread: i64, index: u32, mime: &str) -> Record {
+        Record::Attachment(AttachmentRef {
+            kind: AttachmentKind::Blob,
+            preview_url: Some(format!("https://example.fbcdn.net/preview-{index}")),
+            thread_key: Some(thread),
+            message_id: id.into(),
+            index: Some(index),
+            attachment_id: Some(format!("item-{index}")),
+            filename: Some(format!("synthetic-{index}")),
+            url: Some(format!("https://example.fbcdn.net/item-{index}")),
+            mime: Some(mime.into()),
+        })
+    }
+    fn unsend(id: &str, thread: i64) -> Record {
+        Record::MessageUnsent(UnsentMessage {
+            thread_key: thread,
+            message_id: id.into(),
+            unsent_at_ms: Some(2),
+        })
+    }
+
+    #[test]
+    fn either_order_and_metadata_last_create_one_row_with_all_valid_parts() {
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let mut f = Fixture::new();
+            let events = [
+                thread(77, 1, "late"),
+                Record::Message(message("a", 77, None)),
+                part("a", 77, 0, "image/png"),
+            ];
+            let mut inserted = 0;
+            for n in order {
+                inserted += f.apply(std::slice::from_ref(&events[n])).0;
+            }
+            assert_eq!(inserted, 1, "{order:?}");
+            assert_eq!(
+                f.shared.attachment_kind("77", "a"),
+                Some((MessageKind::Image, false))
+            );
+            assert_eq!(
+                lock(&f.shared.pictures).attachments.parts("77", "a").len(),
+                1
+            );
+            assert_eq!(f.apply(&events), (0, 0));
+            assert!(f.pages.pending.is_empty());
+        }
+    }
+
+    #[test]
+    fn unknown_route_does_not_publish_a_caption_until_plain_metadata_arrives() {
+        let mut f = Fixture::new();
+        for key in [71, 72] {
+            let id = format!("unknown-{key}");
+            f.apply(&[
+                Record::Message(message(&id, key, Some("album"))),
+                part(&id, key, 0, "image/png"),
+            ]);
+            assert!(f.db.message(&id).unwrap().is_none());
+        }
+        assert_eq!(f.pages.text_bytes, 10);
+        f.apply(&[thread(71, 15, "private"), thread(72, 1, "plain")]);
+        assert_eq!(f.pages.text_bytes, 0);
+        assert!(f.db.message("unknown-71").unwrap().is_none());
+        assert_eq!(f.db.message("unknown-72").unwrap().unwrap().body, "album");
+    }
+
+    #[test]
+    fn late_file_preserves_edited_caption_replies_and_reactions() {
+        let mut f = Fixture::new();
+        let mut caption = message("caption", 42, Some("original"));
+        caption.reply_to_message_id = Some("target".into());
+        f.apply(&[
+            Record::Message(message("target", 42, Some("quote"))),
+            Record::Message(caption.clone()),
+        ]);
+        f.apply(&[Record::MessageEdited(MessageEdit {
+            message_id: "caption".into(),
+            text: "corrected".into(),
+            edit_count: 2,
+        })]);
+        f.db.apply_reaction("7", "caption", "8", "👍", 1).unwrap();
+        let before = f.db.message_detail("caption").unwrap();
+        assert!(before.edited && before.reply.is_some() && !before.reactions.is_empty());
+        assert_eq!(
+            f.apply(&[part("caption", 42, 1, "application/pdf")]),
+            (0, 1)
+        );
+        let mut after = f.db.message_detail("caption").unwrap();
+        assert_eq!(after.kind, MessageKind::Document);
+        after.kind = MessageKind::Text;
+        assert_eq!(after, before);
+        assert_eq!(f.db.message("caption").unwrap().unwrap().body, "corrected");
+        let wrong = part("caption", 43, 0, "image/png");
+        assert_eq!(f.apply(&[wrong]), (0, 0));
+        caption.sender_id = Some(1);
+        assert_eq!(
+            f.apply(&[
+                Record::Message(caption),
+                part("caption", 42, 0, "image/png")
+            ]),
+            (0, 0)
+        );
+        assert_eq!(f.parts("caption").len(), 1);
+        assert_eq!(
+            f.db.message_detail("caption").unwrap().kind,
+            MessageKind::Document
+        );
+    }
+
+    #[test]
+    fn numbered_parts_merge_and_refresh_without_switching_old_selections() {
+        let mut f = Fixture::new();
+        let records = [
+            part("a", 42, 2, "video/mp4"),
+            Record::Message(message("a", 42, Some("album"))),
+            part("a", 42, 1, "application/pdf"),
+            part("a", 42, 2, "video/mp4"),
+        ];
+        assert_eq!(f.apply(&records), (1, 0));
+        assert_eq!(f.apply(&records), (0, 0));
+        let choices = f.shared.parts("42", "a").unwrap();
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].kind, MessageKind::Document);
+        assert_eq!(choices[0].filename.as_deref(), Some("synthetic-1"));
+        assert_eq!(choices[1].kind, MessageKind::Video);
+        assert!(choices[0].token > 0 && choices[1].token != choices[0].token);
+        assert!(f.shared.parts("43", "a").is_none());
+        let initial = f.parts("a");
+        assert_eq!(initial.len(), 2);
+        assert_eq!(initial[0].index, Some(1));
+        assert_eq!(f.apply(&[part("a", 42, 0, "image/png")]), (0, 1));
+        assert_eq!(
+            f.shared.attachment_kind("42", "a"),
+            Some((MessageKind::Image, false))
+        );
+        let Record::Attachment(mut refresh) = part("a", 42, 1, "application/pdf") else {
+            unreachable!()
+        };
+        refresh.url = Some("https://example.fbcdn.net/renewed".into());
+        assert_eq!(f.apply(&[Record::Attachment(refresh)]), (0, 1));
+        let parts = f.parts("a");
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[1].index, Some(1));
+        assert_ne!(parts[1].token, initial[0].token);
+        assert_eq!(parts[2].token, initial[1].token);
+        assert!(
+            lock(&f.shared.pictures)
+                .attachments
+                .selected("42", "a", initial[0].token)
+                .is_none()
+        );
+        let file = EncryptedFileStore::new(&f.root, "7", &[4; 32])
+            .unwrap()
+            .plain_links();
+        save(&f.shared, Some(&file));
+        let loaded = Links::load(&file).unwrap();
+        for (a, b) in loaded.parts("42", "a").iter().zip(&parts) {
+            assert!(a.url == b.url && a.kind == b.kind && a.filename == b.filename);
+        }
+        assert_eq!(loaded.len(), 3);
+        let bytes = std::fs::read(file.path()).unwrap();
+        for private in ["synthetic-1", "renewed", "fbcdn"] {
+            assert!(
+                !bytes
+                    .windows(private.len())
+                    .any(|s| s == private.as_bytes())
+            );
+        }
+    }
+
+    #[test]
+    fn video_only_fetches_a_distinct_approved_still_for_the_current_primary() {
+        let mut f = Fixture::new();
+        f.apply(&[
+            Record::Message(message("clip", 42, None)),
+            part("clip", 42, 1, "video/mp4"),
+        ]);
+        let token = f.parts("clip")[0].token;
+        assert!(
+            f.shared
+                .plain_preview("42", "clip", token, |url| {
+                    assert!(url.ends_with("preview-1"));
+                    Some(vec![5])
+                })
+                .is_some()
+        );
+        let Record::Attachment(mut a) = part("clip", 42, 0, "video/mp4") else {
+            unreachable!()
+        };
+        a.preview_url = Some("https://example.invalid/still".into());
+        f.apply(&[Record::Attachment(a)]);
+        for selected in [0, token, f.parts("clip")[0].token] {
+            assert!(
+                f.shared
+                    .plain_preview("42", "clip", selected, |_| panic!("no request"))
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn early_and_late_withdrawals_survive_replay_and_reopen() {
+        let mut f = Fixture::new();
+        let media = || {
+            [
+                Record::Message(message("a", 42, Some("caption"))),
+                part("a", 42, 1, "image/png"),
+            ]
+        };
+        f.apply(&[part("a", 42, 0, "application/pdf")]);
+        f.apply(&[unsend("a", 42)]);
+        assert!(f.pages.pending.is_empty());
+        f.db = InboxStore::open(&f.root.join("db"), "7").unwrap();
+        assert_eq!(f.apply(&media()), (0, 0));
+        f.apply(&[Record::Message(message("a", 42, Some("caption")))]);
+        assert!(f.db.message("a").unwrap().is_none());
+        assert!(f.parts("a").is_empty());
+        f.apply(&[Record::Message(message("a", 43, Some("other")))]);
+        assert_eq!(f.db.message("a").unwrap().unwrap().thread_id, "43");
+
+        let second = || {
+            [
+                Record::Message(message("b", 42, None)),
+                part("b", 42, 0, "image/png"),
+            ]
+        };
+        assert_eq!(f.apply(&second()), (1, 0));
+        assert_eq!(f.apply(&[unsend("b", 43)]), (0, 0));
+        assert_eq!(f.parts("b").len(), 1);
+        assert_eq!(f.apply(&[unsend("b", 42)]), (0, 1));
+        assert_eq!(f.apply(&second()), (0, 0));
+        assert!(f.parts("b").is_empty() && f.db.message_detail("b").unwrap().unsent);
+        assert!(f.shared.attachment_kind("42", "b").is_none());
+    }
+
+    #[test]
+    fn encrypted_threads_closed_chats_and_external_cards_do_not_get_links() {
+        let mut f = Fixture::new();
+        f.apply(&[
+            Record::Message(message("a", 44, Some("denied"))),
+            part("a", 44, 0, "image/png"),
+        ]);
+        assert!(f.db.message("a").unwrap().is_none());
+        let Record::Attachment(mut external) = part("b", 42, 0, "image/png") else {
+            unreachable!()
+        };
+        external.kind = AttachmentKind::Xma;
+        f.apply(&[
+            Record::Message(message("b", 42, None)),
+            Record::Attachment(external),
+        ]);
+        assert_eq!(f.db.message_detail("b").unwrap().kind, MessageKind::Other);
+        assert!(f.parts("b").is_empty());
+        f.apply(&[part("c", 42, 0, "image/png")]);
+        assert_eq!(f.pages.parts, 1);
+        f.apply(&[Record::ThreadMovedToEncrypted { thread_key: 42 }]);
+        assert_eq!(f.pages.parts, 0);
+        f.apply(&[
+            thread(42, 1, "replay"),
+            Record::Message(message("c", 42, Some("denied"))),
+            part("c", 42, 0, "image/png"),
+        ]);
+        assert!(f.parts("c").is_empty() && f.db.message("c").unwrap().is_none());
+        assert!(
+            f.db.withdraw_plain("8", &[("42".into(), "b".into())])
+                .is_err()
+        );
+        assert!(f.db.apply_plain_media("8", &[]).is_err());
+    }
+
+    #[test]
+    fn missing_sticker_source_and_unmatched_pages_stay_bounded() {
+        let mut f = Fixture::new();
+        let mut m = message("a", 42, None);
+        m.sticker_id = Some(123);
+        f.apply(&[Record::Message(m)]);
+        assert!(f.shared.sticker("42", "a").is_none());
+        let Record::Attachment(mut a) = part("a", 42, 0, "image/webp") else {
+            unreachable!()
+        };
+        a.kind = AttachmentKind::Sticker;
+        f.apply(&[Record::Attachment(a)]);
+        assert_eq!(f.shared.sticker("42", "a"), Some(123));
+        let mut records = Vec::new();
+        for i in 0..MAX_WAITING + 40 {
+            for j in 0..3 {
+                records.push(part(&format!("u{i}"), 42, j, "image/png"));
+            }
+        }
+        f.apply(&records);
+        assert!(f.pages.pending.len() <= MAX_WAITING && f.pages.parts <= MAX_WAITING_PARTS);
+        assert_eq!(lock(&f.shared.pictures).attachments.len(), 1);
+        let mut album = vec![Record::Message(message("album", 42, None))];
+        for i in (0..64).rev() {
+            album.push(part("album", 42, i, "image/png"));
+        }
+        f.apply(&album);
+        let kept = f.parts("album");
+        assert_eq!(kept.len(), MAX_PARTS);
+        assert_eq!(kept[0].index, Some(0));
+        assert_eq!(kept.last().unwrap().index, Some((MAX_PARTS - 1) as u32));
+    }
+}

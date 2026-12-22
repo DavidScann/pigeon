@@ -26,6 +26,25 @@ final class NativeWebSession {
 
     /** Null message ID requests the conversation picture. Always call off the main thread. */
     static native byte[] mediaNative(long handle, String thread, String messageId);
+    /** Session-local selection. The download address and server ID stay native. */
+    static final class Part {
+        final long token;
+        final int kind;
+        final String filename;
+
+        Part(long token, int kind, String filename) {
+            this.token = token;
+            this.kind = kind;
+            this.filename = filename;
+        }
+    }
+
+    /** In memory only. Low six bits give the count, high bits identify the first preview. */
+    static native long mediaStampNative(long handle, String thread, String messageId);
+    /** Resolve and open on a worker. A replacement or withdrawal invalidates the token. */
+    static native byte[] plainPreviewNative(long handle, String thread, String messageId, long token);
+    static native Part[] mediaPartsNative(long handle, String thread, String messageId);
+    static native byte[] mediaPartNative(long handle, String thread, String messageId, long token);
     /** Worker-only cache stamp for the current picture. No URL crosses into Java. */
     static native long avatarVersionNative(long handle, String thread);
     /** Read a recent sticker only if it is still a sticker in the original conversation. */

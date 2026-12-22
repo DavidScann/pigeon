@@ -165,7 +165,7 @@ pub(super) fn available(connection: &Connection) -> Result<bool, StorageError> {
     Ok(exact(connection, "inbox_message_state", STATE_TABLE)? && exact(connection, "inbox_reactions", REACTIONS_TABLE)?)
 }
 
-fn exact(connection: &Connection, name: &str, expected: &str) -> Result<bool, StorageError> {
+pub(super) fn exact(connection: &Connection, name: &str, expected: &str) -> Result<bool, StorageError> {
     let schema: Option<String> = connection
         .query_row(
             "SELECT sql FROM sqlite_schema WHERE name=?1 COLLATE NOCASE AND type IN ('table','view')",

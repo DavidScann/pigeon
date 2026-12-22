@@ -116,6 +116,22 @@ locators can survive a restart in an encrypted account file. Withdrawal and
 cutover records remove the corresponding links. A saved encryption cutover
 continues to prevent plain submission after a restart.
 
+The plain reader joins media and messages by thread and message ID. File
+positions, names and IDs use the optional fields in the public messagix
+attachment table definitions. They have synthetic coverage only. A late part
+can update the type without replacing the caption or its edit history.
+A file must belong to a known unencrypted one-to-one or group chat to be
+published. The pending queue is local to one connection and holds up to
+128 messages, 256 parts and 512 KiB of captions. Incomplete joins are lost
+when evicted or disconnected. An early unsend records the thread and message
+ID in the account database so a delayed sync cannot republish the original.
+
+The encrypted link file also holds part positions and filenames. It accepts
+older single-file entries. The current limits are 32 files per message,
+512 total and 6 MiB encoded. The oldest whole groups are left out if needed.
+The UI receives a temporary selection token. If a link is replaced or removed
+during the transfer, the app discards the bytes.
+
 Edits and unsends require the original sender and conversation to match.
 A matching persisted change confirms them. Editing uses the server edit
 version to ignore older updates. A transport failure that might have sent a

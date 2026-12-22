@@ -402,7 +402,8 @@ impl InboxReader {
                 "SELECT s.kind,coalesce(t.encrypted,1) FROM inbox_messages m
                  JOIN inbox_message_state s ON s.message_id=m.id
                  LEFT JOIN inbox_threads t ON t.thread_id=m.thread_id
-                 WHERE m.thread_id=?1 AND m.id=?2 AND s.unsent=0 AND s.kind<>0",
+                 WHERE m.thread_id=?1 AND m.id=?2 AND s.unsent=0 AND s.kind<>0
+                 AND (coalesce(t.encrypted,1)=1 OR t.kind IN (1,2))",
                 rusqlite::params![thread,id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
             Ok(found.and_then(|(kind,encrypted)|Some((MessageKind::from_code(kind)?,encrypted))))
         })

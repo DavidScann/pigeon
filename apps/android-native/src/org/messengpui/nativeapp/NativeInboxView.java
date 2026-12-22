@@ -40,7 +40,8 @@ final class NativeInboxView {
          * Fills {@code view} with an inline preview of the attachment and returns true, or returns false
          * and leaves it hidden when the row has none. {@code maxWidthPx} is the widest box wanted.
          */
-        default boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx) { return false; }
+        default boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx, long stamp) { return false; }
+        default long mediaStamp(NativeInbox.Message row) { return 0; }
         void openMedia(NativeInbox.Message row);
         /** A row was drawn. Lets the host note stickers for its recents tray; must be cheap. */
         default void seen(NativeInbox.Message row) { }

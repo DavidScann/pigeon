@@ -938,6 +938,7 @@ mod tests {
                     attachments::Link {
                         url: "https://example.fbcdn.net/test".into(),
                         sticker: Some(sticker),
+                        ..attachments::Link::default()
                     },
                 )
             };

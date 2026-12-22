@@ -2,6 +2,10 @@
 //! a bounded, account-encrypted index in the app's no-backup directory.
 //! There is no plaintext on-disk fallback when the account key is missing.
 
+mod incoming;
+mod selection;
+pub(super) use incoming::Incoming;
+
 use super::*;
 use crate::e2ee_store::EncryptedFileStore;
 use messenger_core::sqlite::inbox::{InboxReader, MessageKind};
@@ -10,77 +14,205 @@ use serde::{Deserialize, Serialize};
 const MAX_LINKS: usize = 512;
 const MAX_INDEX_BYTES: usize = 6 * 1024 * 1024;
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+const MAX_PARTS: usize = 32;
+type Key = (String, String);
+
+// A repeated key on disk is another attachment of the same message. Old
+// single-link files do not include a kind, filename, position or part ID.
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Link {
     pub url: String,
     pub sticker: Option<i64>,
-}
-
-#[derive(Default)]
-pub(super) struct Links {
-    entries: HashMap<(String, String), Link>,
-    order: VecDeque<(String, String)>,
-    dirty: bool,
+    #[serde(default)]
+    pub kind: Option<i64>,
+    #[serde(default)]
+    pub preview: Option<String>,
+    #[serde(default)]
+    pub index: Option<u32>,
+    #[serde(default)]
+    pub attachment_id: Option<String>,
+    #[serde(default)]
+    pub filename: Option<String>,
+    /// Local selection token. Replacing a link invalidates stale UI choices.
+    #[serde(skip)]
+    pub token: i64,
 }
 
 fn valid_id(id: &str) -> bool {
     !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
 }
 
+impl Link {
+    fn valid(&self) -> bool {
+        self.sticker.is_none_or(|s| {
+            s > 0
+                && self
+                    .kind
+                    .is_none_or(|kind| kind == MessageKind::Sticker.code())
+        }) && self.kind.is_none_or(|k| (1..=6).contains(&k))
+            && self.attachment_id.as_deref().is_none_or(valid_id)
+            && self.filename.as_deref().is_none_or(valid_id)
+            && self.preview.as_deref().is_none_or(|address| {
+                !address.chars().any(char::is_control)
+                    && messenger_e2ee::media::avatar_url(address).is_some()
+            })
+            && !self.url.chars().any(char::is_control)
+            && messenger_e2ee::media::avatar_url(&self.url).is_some()
+    }
+
+    fn same_part(&self, other: &Self) -> bool {
+        match (&self.attachment_id, &other.attachment_id) {
+            (Some(a), Some(b)) => a == b,
+            _ => {
+                self.url == other.url
+                    || self.index == other.index && self.index.is_some()
+                    || self.kind.is_none()
+                    || other.kind.is_none()
+            }
+        }
+    }
+
+    pub(super) fn display_kind(&self, legacy: MessageKind) -> MessageKind {
+        self.kind.and_then(MessageKind::from_code).unwrap_or(legacy)
+    }
+}
+
+/// Only the socket writer merges and publishes groups. Workers get immutable
+/// snapshots and must resolve a selection token again after a transfer.
+fn merge(parts: &mut Vec<Link>, mut part: Link) {
+    if let Some(existing) = parts.iter_mut().find(|p| p.same_part(&part)) {
+        part.attachment_id = part
+            .attachment_id
+            .or_else(|| existing.attachment_id.clone());
+        part.index = part.index.or(existing.index);
+        part.filename = part.filename.or_else(|| existing.filename.clone());
+        if part.kind == Some(MessageKind::Sticker.code()) {
+            part.sticker = part.sticker.or(existing.sticker);
+        }
+        part.token = existing.token;
+        if part == *existing {
+            return;
+        }
+        part.token = 0;
+        *existing = part;
+    } else {
+        parts.push(part);
+    }
+    parts.sort_by_key(|p| p.index.unwrap_or(u32::MAX));
+    parts.truncate(MAX_PARTS);
+}
+
+#[derive(Default)]
+pub(super) struct Links {
+    entries: HashMap<Key, Vec<Link>>,
+    order: VecDeque<Key>,
+    size: usize,
+    next: i64,
+    dirty: bool,
+}
+
 impl Links {
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        self.entries.len()
+        self.size
+    }
+
+    pub(super) fn parts(&self, thread: &str, id: &str) -> &[Link] {
+        self.entries
+            .get(&(thread.to_owned(), id.to_owned()))
+            .map_or(&[], Vec::as_slice)
     }
 
     pub(super) fn get(&self, thread: &str, id: &str) -> Option<&Link> {
-        self.entries.get(&(thread.to_owned(), id.to_owned()))
+        self.parts(thread, id).first()
     }
 
-    pub(super) fn remember(&mut self, key: (String, String), link: Link) {
-        if plain::key(&key.0).is_none()
-            || !valid_id(&key.1)
-            || link.sticker.is_some_and(|s| s <= 0)
-            || link.url.chars().any(char::is_control)
-            || messenger_e2ee::media::avatar_url(&link.url).is_none()
-            || self.entries.get(&key) == Some(&link)
-        {
+    pub(super) fn selected(&self, thread: &str, id: &str, token: i64) -> Option<&Link> {
+        self.parts(thread, id)
+            .iter()
+            .find(|p| p.token == token && token > 0)
+    }
+
+    pub(super) fn remember(&mut self, key: Key, link: Link) {
+        if plain::key(&key.0).is_none() || !valid_id(&key.1) || !link.valid() {
             return;
         }
-        if self.entries.contains_key(&key) {
-            self.order.retain(|k| k != &key);
-        } else if self.entries.len() >= MAX_LINKS
-            && let Some(old) = self.order.pop_front()
-        {
-            self.entries.remove(&old);
+        let mut parts = self.entries.get(&key).cloned().unwrap_or_default();
+        merge(&mut parts, link);
+        self.publish(key, parts);
+    }
+
+    fn publish(&mut self, key: Key, mut parts: Vec<Link>) -> bool {
+        if parts.is_empty() || self.entries.get(&key) == Some(&parts) {
+            return false;
         }
+        if let Some(old) = self.entries.remove(&key) {
+            self.size -= old.len();
+            self.order.retain(|k| k != &key);
+        }
+        // Evict a whole message. Losing only its first item could silently
+        // replace a displayed photo with another file on the next tap.
+        while self.size + parts.len() > MAX_LINKS {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&old) {
+                self.size -= removed.len();
+            }
+        }
+        for part in &mut parts {
+            if part.token == 0 {
+                self.next += 1;
+                part.token = self.next;
+            }
+        }
+        self.size += parts.len();
         self.order.push_back(key.clone());
-        self.entries.insert(key, link);
+        self.entries.insert(key, parts);
         self.dirty = true;
+        true
     }
 
     pub(super) fn forget(&mut self, thread: &str, id: Option<&str>) {
-        let keep = |k: &(String, String)| k.0 != thread || id.is_some_and(|id| id != k.1);
+        let keep = |k: &Key| k.0 != thread || id.is_some_and(|id| id != k.1);
         let before = self.entries.len();
         self.entries.retain(|k, _| keep(k));
         if before != self.entries.len() {
             self.order.retain(keep);
+            self.size = self.entries.values().map(Vec::len).sum();
             self.dirty = true;
         }
     }
 
-    fn snapshot(&mut self) -> Option<Zeroizing<Vec<u8>>> {
+    // Copy the bounded list under the mutex, then serialize off the UI lock.
+    fn snapshot(&mut self) -> Option<Vec<(Key, Link)>> {
         if !self.dirty {
             return None;
         }
-        let items: Vec<_> = self
-            .order
-            .iter()
-            .filter_map(|k| self.entries.get(k).map(|v| (k, v)))
-            .collect();
-        let encoded = Zeroizing::new(serde_json::to_vec(&items).ok()?);
         self.dirty = false;
-        (encoded.len() <= MAX_INDEX_BYTES).then_some(encoded)
+        Some(
+            self.order
+                .iter()
+                .flat_map(|k| self.entries[k].iter().map(move |v| (k.clone(), v.clone())))
+                .collect(),
+        )
+    }
+
+    fn encode(rows: &[(Key, Link)]) -> Option<Zeroizing<Vec<u8>>> {
+        // Escaped strings can exceed the byte budget even below the item
+        // limit. Omit the oldest complete groups from the saved copy.
+        let mut slice = rows;
+        loop {
+            let bytes = Zeroizing::new(serde_json::to_vec(slice).ok()?);
+            if bytes.len() <= MAX_INDEX_BYTES {
+                return Some(bytes);
+            }
+            let mut skip = (slice.len() / 4).max(1);
+            while skip < slice.len() && slice[skip].0 == slice[skip - 1].0 {
+                skip += 1;
+            }
+            slice = &slice[skip..];
+        }
     }
 
     fn load(file: &EncryptedFileStore) -> Option<Self> {
@@ -88,7 +220,7 @@ impl Links {
         if bytes.len() > MAX_INDEX_BYTES {
             return None;
         }
-        let rows: Vec<((String, String), Link)> = serde_json::from_slice(&bytes).ok()?;
+        let rows: Vec<(Key, Link)> = serde_json::from_slice(&bytes).ok()?;
         if rows.len() > MAX_LINKS {
             return None;
         }
@@ -109,11 +241,12 @@ pub(super) fn restore(shared: &Shared, file: Option<&EncryptedFileStore>) {
 
 pub(super) fn save(shared: &Shared, file: Option<&EncryptedFileStore>) {
     let Some(file) = file else { return };
-    let snapshot = lock(&shared.pictures).attachments.snapshot();
-    if let Some(bytes) = snapshot
-        && !shared.stop.load(Ordering::Acquire)
-        && file.write(&bytes).is_err()
-    {
+    let Some(rows) = lock(&shared.pictures).attachments.snapshot() else {
+        return;
+    };
+    let bytes = Links::encode(&rows);
+    if !shared.stop.load(Ordering::Acquire) && bytes.is_none_or(|b| file.write(&b).is_err()) {
+        lock(&shared.pictures).attachments.dirty = true;
         lock(&shared.status).note_error("storage: attachment links unavailable");
     }
 }
@@ -164,27 +297,23 @@ pub(super) fn withdrawals(
             _ => continue,
         };
         let thread = key.to_string();
-        if !valid_id(id) || !plain::plain_thread(store, account, &thread) {
+        if key <= 0 || !valid_id(id) {
             continue;
         }
         lock(&shared.pictures).attachments.forget(&thread, Some(id));
-        if let Ok(Some(message)) = store.message(id)
-            && message.thread_id == thread
-        {
-            changes.push(messenger_core::sqlite::inbox::InboxChange::Unsend {
-                message_id: id.clone(),
-                sender_id: message.sender_id,
-            });
-        }
+        changes.push((thread, id.clone()));
     }
     if changes.is_empty() {
         return Ok(0);
     }
-    let outcomes = e2ee_connector::persist_changes(store, account, &changes)?;
-    Ok(outcomes
-        .into_iter()
-        .filter(|o| *o == messenger_core::sqlite::inbox::ChangeOutcome::Applied)
-        .count())
+    let _writer = inbox_write_lock();
+    let mut changed = 0;
+    for chunk in changes.chunks(messenger_core::sqlite::inbox::MAX_CHANGES) {
+        changed += store
+            .withdraw_plain(account, chunk)
+            .map_err(|e| ("unsend", e.code()))?;
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]
@@ -196,6 +325,7 @@ mod tests {
         Link {
             url: URL.into(),
             sticker: Some(123),
+            ..Link::default()
         }
     }
 
@@ -211,6 +341,16 @@ mod tests {
         let file = EncryptedFileStore::new(&root, "7", &[3; 32])
             .unwrap()
             .plain_links();
+        let legacy =
+            br#"[[["42","old"],{"url":"https://example.fbcdn.net/old.png","sticker":null}]]"#;
+        file.write(legacy).unwrap();
+        let old = Links::load(&file).unwrap();
+        assert_eq!(
+            old.get("42", "old")
+                .unwrap()
+                .display_kind(MessageKind::Image),
+            MessageKind::Image
+        );
         let first = Shared::new(false);
         {
             let mut pictures = lock(&first.pictures);
@@ -220,6 +360,7 @@ mod tests {
                 Link {
                     url: "https://example.invalid/".into(),
                     sticker: None,
+                    ..Link::default()
                 },
             );
             assert_eq!(index.len(), 0);

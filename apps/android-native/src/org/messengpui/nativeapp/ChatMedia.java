@@ -173,6 +173,7 @@ final class ChatMedia {
         }
     }
     private final LongSupplier session;
+    private final WebChatTools.MediaSource source;
     private final ThreadPoolExecutor loader = new ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(20), new ThreadPoolExecutor.AbortPolicy());
     private final android.util.LruCache<String, Sized> thumbnails = new android.util.LruCache<String, Sized>(THUMBNAIL_CACHE_BYTES) {
@@ -195,7 +196,8 @@ final class ChatMedia {
     private final Set<String> visible = ConcurrentHashMap.newKeySet();
     private volatile boolean disposed;
 
-    ChatMedia(Activity activity, String account, LongSupplier session) {
+    ChatMedia(Activity activity, String account, LongSupplier session, WebChatTools.MediaSource source) {
+        this.source = source;
         this.activity = activity;
         palette = Palette.forUiMode(activity.getResources().getConfiguration().uiMode);
         local.allowCoreThreadTimeOut(true);
@@ -229,12 +231,13 @@ final class ChatMedia {
 
     /** Bind only a cache hit or a placeholder. An unavailable image uses the ordinary
      * attachment label and open action instead of an empty image-sized rectangle. */
-    boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx) {
+    boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx, long stamp) {
         String old = shown.remove(view);
         if (old != null && !shown.containsValue(old)) visible.remove(old);
         if (disposed || row.unsent || !hasPreview(row.kind)) { release(view); return false; }
-        String key = row.threadId + "\n" + row.id;
-        long handle = session.getAsLong();
+        long handle = source.session();
+        long token = stamp >>> 6;
+        String key = row.threadId + "\n" + row.id + (token == 0 ? "" : "\n" + handle + "/" + token);
         Sized full = previews.get(key);
         Sized cached = full == null ? thumbnails.get(key) : full;
         long now = System.currentTimeMillis();
@@ -249,9 +252,9 @@ final class ChatMedia {
         if (cached == null) view.setImageDrawable(new PictureMark(palette.muted));
         else view.setImageBitmap(cached.bitmap);
         if (full == null && handle != 0 && retryAllowed(failedAt.get(key), now)
-                && (cached == null || loadsFull(row.kind)) && loadingPreviews.add(key)) {
-            if (cached != null) requestFull(handle, row, key);
-            else requestThumbnail(handle, row, key);
+                && (cached == null || token == 0 && loadsFull(row.kind)) && loadingPreviews.add(key)) {
+            if (cached != null) requestFull(handle, row, key, token);
+            else requestThumbnail(handle, row, key, token);
         }
         return true;
     }
@@ -264,26 +267,28 @@ final class ChatMedia {
     }
 
     private boolean current(long handle, String key) {
-        return !disposed && visible.contains(key) && handle == session.getAsLong();
+        return !disposed && visible.contains(key) && handle == source.session();
     }
 
-    private void requestThumbnail(long handle, NativeInbox.Message row, String key) {
+    private void requestThumbnail(long handle, NativeInbox.Message row, String key, long token) {
         try {
-            local.execute(() -> {
+            // CDN stills use the bounded network pool. Keep the embedded
+            // thumbnail worker available for scrolling through encrypted media.
+            (token == 0 ? local : loader).execute(() -> {
                 Bitmap decoded = null;
                 byte[] jpeg = null;
                 try {
                     if (current(handle, key)) {
-                        jpeg = NativeWebSession.thumbnailNative(handle, row.threadId, row.id);
-                        if (jpeg != null) decoded = WebChatTools.sample(jpeg, THUMBNAIL_EDGE);
+                        jpeg = source.preview(handle, row, token);
+                        if (jpeg != null) decoded = WebChatTools.sample(jpeg, token == 0 ? THUMBNAIL_EDGE : PREVIEW_EDGE);
                     }
                 } catch (RuntimeException | UnsatisfiedLinkError | OutOfMemoryError ignored) {
                 } finally { if (jpeg != null) Arrays.fill(jpeg, (byte)0); }
                 Bitmap result = decoded;
                 activity.runOnUiThread(() -> {
                     if (!current(handle, key)) { loadingPreviews.remove(key); return; }
-                    if (result != null) deliverPreview(row, key, result, false);
-                    if (loadsFull(row.kind)) requestFull(handle, row, key);
+                    if (result != null) deliverPreview(row, key, result, token != 0);
+                    if (loadsFull(row.kind) && (token == 0 || result == null)) requestFull(handle, row, key, token);
                     else finishLoad(handle, row, key, result != null);
                 });
             });
@@ -345,14 +350,14 @@ final class ChatMedia {
         view.setForeground(kind == NativeInbox.KIND_VIDEO ? new PlayMark() : null);
     }
 
-    private void requestFull(long handle, NativeInbox.Message row, String key) {
+    private void requestFull(long handle, NativeInbox.Message row, String key, long token) {
         try {
             loader.execute(() -> {
                 Bitmap decoded = null;
                 byte[] data = null;
                 try {
                     if (current(handle, key)) {
-                        data = NativeWebSession.mediaNative(handle, row.threadId, row.id);
+                        data = source.load(handle, row, token);
                         if (data != null) decoded = WebChatTools.sample(data, PREVIEW_EDGE);
                     }
                 } catch (RuntimeException | UnsatisfiedLinkError | OutOfMemoryError ignored) {

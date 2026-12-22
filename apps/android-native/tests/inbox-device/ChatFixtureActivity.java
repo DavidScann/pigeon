@@ -156,6 +156,36 @@ public final class ChatFixtureActivity extends Activity {
         } finally { meta.release(); }
     }
 
+    /** Local stand-in for the session's part list. The activity only reads
+     * bundled synthetic data, using the production chooser and viewer. */
+    private final class SampleFiles implements WebChatTools.MediaSource {
+        public long session() { return 1; }
+        private boolean album(NativeInbox.Message row) {
+            return "other".equals(row.threadId) && "p1".equals(row.id);
+        }
+        public long stamp(long s, NativeInbox.Message row) { return album(row) ? (1L << 6) | 2L : 0; }
+        public NativeWebSession.Part[] parts(long s, NativeInbox.Message row) {
+            if (!album(row)) return null;
+            return new NativeWebSession.Part[]{
+                    new NativeWebSession.Part(1L, NativeInbox.KIND_IMAGE, "Lake.gif"),
+                    new NativeWebSession.Part(2L, NativeInbox.KIND_DOCUMENT, "Map.txt")
+            };
+        }
+        public byte[] preview(long s, NativeInbox.Message row, long token) {
+            if (!album(row) || token != 1) return null;
+            try (InputStream in = getAssets().open("test-128.gif")) {
+                return AttachmentInput.read(in, -1);
+            } catch (Exception failed) { return null; }
+        }
+        public byte[] load(long s, NativeInbox.Message row, long token) {
+            if (!album(row)) return null;
+            android.util.Log.i("OfflineChatCheck", "Fixture file selected " + token);
+            if (token == 2) return "Synthetic map".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            return preview(s, row, token);
+        }
+        public boolean loop(long s, NativeInbox.Message row) { return false; }
+    }
+
     private void ready(String path) {
         if (isDestroyed() || isFinishing()) return;
         NativeSendFlow.Sender stub = new NativeSendFlow.Sender() {
@@ -171,7 +201,7 @@ public final class ChatFixtureActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setFitsSystemWindows(true);
-        features = new WebChatTools(this, "7");
+        features = new WebChatTools(this, "7", new SampleFiles());
         root.setBackgroundColor(features.palette().background);
         setContentView(root);
         controller.start();

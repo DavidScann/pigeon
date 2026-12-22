@@ -59,7 +59,7 @@
 
 use super::decode::{LightSpeedResponse, ProcedureCall};
 use super::value::{ByteLen, Value, ValueKind};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 /// Procedure names with typed records, spelled exactly as the server
@@ -312,7 +312,7 @@ pub struct Message {
     pub edit_count: Option<i64>,
     pub reply_to_message_id: Option<String>,
     /// Set by a sticker on the row, or by an attachment record for this
-    /// message ID in the same response (see [`records`]).
+    /// thread and message ID in the same response (see [`records`]).
     pub has_attachments: bool,
 }
 
@@ -363,6 +363,11 @@ pub enum AttachmentKind {
 #[derive(Clone, PartialEq)]
 pub struct AttachmentRef {
     pub kind: AttachmentKind,
+    /// Stable part identity, when present. Never use a signed download URL as an ID.
+    pub attachment_id: Option<String>,
+    pub preview_url: Option<String>,
+    pub index: Option<u32>,
+    pub filename: Option<String>,
     pub url: Option<String>,
     pub mime: Option<String>,
     pub thread_key: Option<i64>,
@@ -944,7 +949,7 @@ impl Record {
 /// response, so a caller never advances a sync cursor past a row it could
 /// not read. Calls in [`LightSpeedResponse::not_taken`] are not mapped.
 ///
-/// Attachments arrive as separate calls. A [`Message`] whose ID matches an
+/// Attachments arrive as separate calls. A [`Message`] whose thread and ID match an
 /// [`AttachmentRef`] anywhere in the response gets `has_attachments`.
 pub fn records(response: &LightSpeedResponse) -> Result<Vec<Record>, RecordError> {
     let mut out = response
@@ -952,17 +957,16 @@ pub fn records(response: &LightSpeedResponse) -> Result<Vec<Record>, RecordError
         .iter()
         .map(Record::from_call)
         .collect::<Result<Vec<_>, _>>()?;
-    let attached: HashSet<String> = out
-        .iter()
-        .filter_map(|record| match record {
-            Record::Attachment(attachment) => Some(attachment.message_id.clone()),
-            _ => None,
-        })
-        .collect();
+    let mut attached = HashMap::<String, HashSet<i64>>::new();
+    for record in &out {
+        if let Record::Attachment(part) = record && let Some(thread) = part.thread_key {
+            attached.entry(part.message_id.clone()).or_default().insert(thread);
+        }
+    }
     if !attached.is_empty() {
         for record in &mut out {
             if let Record::Message(message) = record
-                && attached.contains(&message.message_id)
+                && attached.get(&message.message_id).is_some_and(|threads| threads.contains(&message.thread_key))
             {
                 message.has_attachments = true;
             }
@@ -1036,6 +1040,19 @@ fn attachment(
         AttachmentKind::Xma => (4,8,7),
     };
     let value = |i| a.opt_string(i).ok().flatten().filter(|v| !v.is_empty() && v.len() <= 8192);
+    // Per-procedure offsets in the public messagix table definitions.
+    // Older rows end at the message ID. Ignore absent or malformed optional tails.
+    let (id_at, index_at, filename_at) = match kind {
+        AttachmentKind::Generic => (39, 26, Some(1)),
+        AttachmentKind::Blob => (34, 23, Some(0)),
+        AttachmentKind::Sticker => (19, 12, None),
+        AttachmentKind::Xma => (32, 20, None),
+    };
+    let attachment_id = value(id_at).filter(|id| id.len() <= 512 && !id.trim().is_empty()
+        && !id.chars().any(char::is_control));
+    let index = a.opt_i64(index_at).ok().flatten().and_then(|i| i.try_into().ok());
+    let filename = filename_at.and_then(value).filter(|name| name.len() <= 512
+        && !name.chars().any(char::is_control));
     let source = value(playable);
     let (url, mime) = if source.is_some() {
         (source, value(playable+3).or_else(||value(mime)))
@@ -1043,12 +1060,26 @@ fn attachment(
         let image = match kind {
             AttachmentKind::Sticker => value(20),
             AttachmentKind::Blob => value(45),
+            AttachmentKind::Generic => value(62),
             _ => None,
         };
-        (image.or_else(||value(preview)),value(preview+3))
+        let image_mime = match kind {
+            AttachmentKind::Generic => value(18),
+            AttachmentKind::Sticker => value(11),
+            _ => None,
+        };
+        if image.is_some() {
+            (image, image_mime.or_else(|| value(preview+3)))
+        } else {
+            (value(preview), value(preview+3))
+        }
     };
+    // A still rendition may be used for the bubble. Keep it distinct
+    // from the playable object the viewer needs.
+    let preview_url = value(preview).filter(|candidate| Some(candidate) != url.as_ref()
+        && value(preview + 3).is_none_or(|mime| mime.starts_with("image/")));
     Ok(Record::Attachment(AttachmentRef {
-        kind, url, mime,
+        kind, url, mime, attachment_id, preview_url, index, filename,
         thread_key: a.opt_i64(thread_at)?,
         message_id: a.string(message_at)?,
     }))

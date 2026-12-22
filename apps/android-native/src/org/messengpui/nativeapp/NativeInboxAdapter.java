@@ -409,14 +409,20 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean blue = own && !message.unsent && !selected;
             bubble.setColor(blue ? accent : selected ? palette.selectionBubble : palette.incoming);
             boolean attachment = features != null && !message.unsent && message.kind != NativeInbox.KIND_TEXT;
+            long mediaStamp = attachment ? features.mediaStamp(message) : 0;
+            int count = (int)(mediaStamp & 63);
             if (attachment && message.kind == NativeInbox.KIND_STICKER) features.seen(message);
             // A non-media rebind must also unregister the old media key.
-            boolean previewed = features != null && features.preview(preview, message, dp(260)) && attachment;
+            boolean previewed = features != null && features.preview(preview, message, dp(260), mediaStamp) && attachment;
             if (!previewed) { preview.setTag(null); preview.setVisibility(View.GONE); }
             String caption = message.body == null ? "" : message.body;
-            // A preview already says what the attachment is; only a caption goes in the bubble below it.
-            String shown = previewed ? caption : message.display() + (attachment ? "\nTap to open" : "");
-            body.setVisibility(previewed && caption.isEmpty() ? View.GONE : View.VISIBLE);
+            // Keep the file count visible even when the first photo replaces its label.
+            boolean available = attachment && (message.kind != NativeInbox.KIND_OTHER || count > 0);
+            String action = count > 1 ? count + " attachments · Tap to choose"
+                    : available ? "Tap to open" : "Preview unavailable";
+            String shown = previewed ? caption : message.display();
+            if (attachment && (!previewed || count > 1)) shown += (shown.isEmpty() ? "" : "\n") + action;
+            body.setVisibility(previewed && shown.isEmpty() ? View.GONE : View.VISIBLE);
             // One to three emoji and nothing else: large, with no bubble. An implementation choice.
             boolean big = message.kind == NativeInbox.KIND_TEXT && !message.unsent && EmojiText.isBig(message.display());
             if (big) bubble.setColor(0); // transparent
@@ -426,7 +432,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setTextColor(blue ? palette.inkOn(accent) : message.unsent ? palette.subtle : palette.ink);
             body.setContentDescription(showName ? null : author + ". " + shown);
             preview.setContentDescription(previewed ? (showName ? "" : author + ". ") + kindLabel(message.kind)
-                    + (caption.isEmpty() ? "" : ". " + caption) + ". Tap to open" : null);
+                    + (caption.isEmpty() ? "" : ". " + caption) + ". " + action : null);
             boolean wasEdited = message.edited && !message.unsent;
             edited.setVisibility(wasEdited ? View.VISIBLE : View.GONE);
             // The store already omits them for an unsent message; do not rely on it here.
@@ -446,7 +452,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             // Keep Android's own long press for text selection. A tap opens reactions.
             body.setOnClickListener(view -> {
                 if (bound != generation || body.hasSelection()) return;
-                if (attachment) features.openMedia(message);
+                if (available) features.openMedia(message);
                 else actions.accept(message);
             });
             body.setOnLongClickListener(!attachment ? null : view -> {

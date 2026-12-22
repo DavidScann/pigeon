@@ -35,6 +35,12 @@ public final class AttachmentExportTest {
         check("Attachment".equals(AttachmentExport.cleanName(" ../...\n\u202e")));
         check("photo.jpg".equals(AttachmentExport.cleanName("  ../pho\\to\u202e.\u0000jpg")));
         check("😀".equals(AttachmentExport.cleanName("\ud800😀\udc00")));
+        NativeWebSession.Part document = new NativeWebSession.Part(44, NativeInbox.KIND_DOCUMENT, "../budget.pdf");
+        check(AttachmentExport.filename(document,"not a filename").equals("budget.pdf"));
+        check(AttachmentExport.label(document).equals("📄 File · budget.pdf"));
+        check(AttachmentExport.filename(new NativeWebSession.Part(45, NativeInbox.KIND_DOCUMENT, null),"caption").equals("Attachment"));
+        check(AttachmentExport.filename(new NativeWebSession.Part(0, NativeInbox.KIND_DOCUMENT, null),"stored.pdf").equals("stored.pdf"));
+        check(AttachmentExport.label(new NativeWebSession.Part(46, NativeInbox.KIND_VIDEO, null)).equals("🎥 Video"));
         StringBuilder many = new StringBuilder();
         for (int i=0; i<260; ++i) many.append("🚲");
         String shortName = AttachmentExport.cleanName(many.toString());

@@ -371,6 +371,41 @@ fn delete_message_names_thread_and_message() {
 }
 
 #[test]
+fn media_parts_keep_position_and_filename_without_logging_either_identity_or_link() {
+    for (name, thread, parent, id, position, file, playable) in [
+        ("insertAttachment", 32, 37, 39, 26, Some(1), 5),
+        ("insertBlobAttachment", 27, 32, 34, 23, Some(0), 3),
+        ("insertStickerAttachment", 14, 18, 19, 12, None, 0),
+    ] {
+        let mut fields = vec![
+            (thread, int(THREAD)), (parent, json!(MID)), (id, json!("synthetic-id")),
+            (position, int(3)), (playable, json!("https://example.fbcdn.net/secret")),
+            (playable+3, json!("image/png")),
+        ];
+        let preview = if file.is_some() { playable + 5 } else { playable + 4 };
+        fields.push((preview, json!("https://example.fbcdn.net/still")));
+        fields.push((preview + 3, json!("image/jpeg")));
+        if let Some(index) = file { fields.push((index, json!("private.png"))); }
+        let Record::Attachment(part) = one(name, row(65, &fields)).unwrap() else { panic!() };
+        assert_eq!(part.attachment_id.as_deref(), Some("synthetic-id"));
+        assert_eq!(part.preview_url.as_deref(), Some("https://example.fbcdn.net/still"));
+        assert_eq!(part.index, Some(3));
+        assert_eq!(part.filename.as_deref(), file.map(|_| "private.png"));
+        assert_eq!(part.mime.as_deref(), Some("image/png"));
+        let debug = format!("{part:?}");
+        for private in ["private.png", "synthetic-id", "secret", "still"] { assert!(!debug.contains(private)); }
+    }
+    let all = records(&decode(block(vec![
+        call("insertMessage", message_row(81, &[])),
+        call("insertAttachment", row(63, &[(32, int(THREAD+1)), (37, json!(MID)),
+            (26,int(-1)), (39,int(4)), (62,json!("https://example.fbcdn.net/full"))])),
+    ]))).unwrap();
+    assert!(matches!(&all[0], Record::Message(m) if !m.has_attachments));
+    assert!(matches!(&all[1], Record::Attachment(a) if a.index.is_none() && a.attachment_id.is_none()
+        && a.url.as_deref()==Some("https://example.fbcdn.net/full")));
+}
+
+#[test]
 fn attachment_procedures_flag_their_message() {
     let cases = [
         ("insertAttachment", AttachmentKind::Generic, 32, 37, 45),

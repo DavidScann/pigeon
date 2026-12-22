@@ -36,6 +36,18 @@ final class AttachmentExport {
         return clean.isEmpty() ? "Attachment" : clean;
     }
 
+    static String filename(NativeWebSession.Part part, String body) {
+        // Encrypted documents store their name in the message body. A plain
+        // caption can contain unrelated private text, even for a single file.
+        return cleanName(part.token == 0 && part.kind == NativeInbox.KIND_DOCUMENT ? body : part.filename);
+    }
+
+    static String label(NativeWebSession.Part part) {
+        String name = filename(part, null);
+        String type = NativeInbox.Message.placeholder(part.kind);
+        return "Attachment".equals(name) ? type : type + " · " + name;
+    }
+
     static AttachmentExport suggest(int kind, String title, byte[] data, boolean loop) {
         if (GifTranscoder.isGif(data)) return new AttachmentExport("Animation.gif", "image/gif");
         boolean mp4 = matches(data, 4, "ftyp") && data.length >= 12

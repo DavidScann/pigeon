@@ -42,7 +42,8 @@ final class WebChatTools implements NativeInboxView.Features {
     private volatile boolean disposed;
     private AlertDialog dialog;
     private AlertDialog playback;
-    private long mediaGeneration;
+    private volatile long mediaGeneration;
+    private final MediaSource source;
     private NativeSendBar target;
     private String targetThread;
     private boolean asSticker;
@@ -70,7 +71,10 @@ final class WebChatTools implements NativeInboxView.Features {
         }
     };
 
-    WebChatTools(Activity activity, String account) {
+    WebChatTools(Activity activity, String account) { this(activity, account, null); }
+
+    WebChatTools(Activity activity, String account, MediaSource mediaSource) {
+        source = mediaSource == null ? new SessionMedia() : mediaSource;
         this.activity = activity;
         this.account = account;
         alerts = new ChatAlerts(activity, account);
@@ -82,7 +86,7 @@ final class WebChatTools implements NativeInboxView.Features {
             public String read() { return stickerPrefs == null ? null : stickerPrefs.getString("recent", null); }
             public void write(String value) { if (stickerPrefs != null) stickerPrefs.edit().putString("recent", value).apply(); }
         });
-        media = new ChatMedia(activity, account, this::handle);
+        media = new ChatMedia(activity, account, this::handle, source);
         drafts = new NativeChatDrafts(activity, account);
     }
 
@@ -233,8 +237,8 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void headerAvatar(TextView title, String thread) { media.headerAvatar(title, thread); }
     @Override public void invalidateAvatars() { media.invalidateAvatars(); }
 
-    @Override public boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx) {
-        return media.preview(view, row, maxWidthPx);
+    @Override public boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx, long stamp) {
+        return media.preview(view, row, maxWidthPx, stamp);
     }
 
     static Bitmap sample(byte[] data, int edge) {
@@ -673,11 +677,70 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private static String safeName(String value) { return AttachmentExport.cleanName(value); }
 
+    /** A selection is valid for one live session. Metadata is resolved on the
+     * file worker, and only the selected item is downloaded. */
+    interface MediaSource {
+        long session();
+        long stamp(long session, NativeInbox.Message row);
+        NativeWebSession.Part[] parts(long session, NativeInbox.Message row);
+        byte[] load(long session, NativeInbox.Message row, long token);
+        byte[] preview(long session, NativeInbox.Message row, long token);
+        boolean loop(long session, NativeInbox.Message row);
+    }
+
+    private final class SessionMedia implements MediaSource {
+        public long session() { return handle(); }
+        public long stamp(long s, NativeInbox.Message row) {
+            return NativeWebSession.mediaStampNative(s, row.threadId, row.id);
+        }
+        public NativeWebSession.Part[] parts(long s, NativeInbox.Message row) {
+            return NativeWebSession.mediaPartsNative(s, row.threadId, row.id);
+        }
+        public byte[] load(long s, NativeInbox.Message row, long token) {
+            return NativeWebSession.mediaPartNative(s, row.threadId, row.id, token);
+        }
+        public byte[] preview(long s, NativeInbox.Message row, long token) {
+            return token == 0 ? NativeWebSession.thumbnailNative(s, row.threadId, row.id)
+                    : NativeWebSession.plainPreviewNative(s, row.threadId, row.id, token);
+        }
+        public boolean loop(long s, NativeInbox.Message row) {
+            return NativeWebSession.gifNative(s, row.threadId, row.id);
+        }
+    }
+
+    @Override public long mediaStamp(NativeInbox.Message row) {
+        long session = source.session();
+        if (session == 0 || row.unsent || row.kind == NativeInbox.KIND_TEXT) return 0;
+        try { return source.stamp(session, row); }
+        catch (RuntimeException | LinkageError unavailable) { return 0; }
+    }
+
     @Override public void openMedia(NativeInbox.Message row) {
-        long session = handle();
+        long session = source.session();
         if (session == 0 || row.unsent) { note("Reconnect to open this attachment"); return; }
+        openPart(session, row, null);
+    }
+
+    private void choosePart(long session, NativeInbox.Message row, NativeWebSession.Part[] choices) {
+        String[] labels = new String[choices.length];
+        for (int i = 0; i < choices.length; i++)
+            labels[i] = (i + 1) + ". " + AttachmentExport.label(choices[i]);
+        AlertDialog picker = new AlertDialog.Builder(activity).setTitle(choices.length + " attachments")
+                .setItems(labels, (d, i) -> {
+                    if (playback == d && session == source.session() && !disposed)
+                        openPart(session, row, choices[i]);
+                }).setNegativeButton("Cancel", null).create();
+        playback = picker;
+        picker.setOnDismissListener(d -> {
+            if (playback == picker) playback = null;
+            if (dialog == picker) dialog = null;
+        });
+        show(picker);
+    }
+
+    private void openPart(long session, NativeInbox.Message row, NativeWebSession.Part selection) {
         AlertDialog waiting = new AlertDialog.Builder(activity).setMessage("Opening attachment…")
-                .setNegativeButton("Cancel",null).create();
+                .setNegativeButton("Cancel", null).create();
         long opened = ++mediaGeneration;
         playback = waiting;
         waiting.setOnDismissListener(d -> {
@@ -686,9 +749,38 @@ final class WebChatTools implements NativeInboxView.Features {
         });
         show(waiting);
         files.execute(() -> {
-            byte[] data = NativeWebSession.mediaNative(session,row.threadId,row.id);
+            NativeWebSession.Part part = selection;
+            byte[] bytes = null;
+            boolean loop = false;
+            try {
+                if (part == null && session == source.session() && opened == mediaGeneration) {
+                    NativeWebSession.Part[] choices = source.parts(session, row);
+                    if (choices != null && choices.length > 1) {
+                        activity.runOnUiThread(() -> {
+                            if (playback != waiting || !waiting.isShowing()) return;
+                            waiting.dismiss();
+                            if (opened == mediaGeneration && session == source.session() && !disposed
+                                    && !activity.isFinishing() && !activity.isDestroyed())
+                                choosePart(session, row, choices);
+                        });
+                        return;
+                    }
+                    if (choices != null && choices.length == 1) part = choices[0];
+                }
+                if (part != null && session == source.session() && opened == mediaGeneration) {
+                    bytes = source.load(session, row, part.token);
+                    loop = bytes != null && part.kind == NativeInbox.KIND_VIDEO && part.token == 0
+                            && source.loop(session, row);
+                }
+            } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) {
+                if (bytes != null) Arrays.fill(bytes, (byte)0);
+                bytes = null;
+            }
+            final byte[] data = bytes;
+            final NativeWebSession.Part selected = part;
+            final boolean animate = loop;
             Drawable image = null;
-            if (data != null && (row.kind == NativeInbox.KIND_IMAGE || row.kind == NativeInbox.KIND_STICKER
+            if (data != null && (selected.kind == NativeInbox.KIND_IMAGE || selected.kind == NativeInbox.KIND_STICKER
                     || GifTranscoder.isGif(data))) {
                 try {
                     if (Build.VERSION.SDK_INT >= 28) image = Animated.decode(data);
@@ -700,8 +792,6 @@ final class WebChatTools implements NativeInboxView.Features {
                 } catch (Exception | OutOfMemoryError ignored) { }
             }
             Drawable result = image;
-            boolean loop = data != null && result == null && row.kind == NativeInbox.KIND_VIDEO
-                    && NativeWebSession.gifNative(session, row.threadId, row.id);
             activity.runOnUiThread(() -> {
                 if (disposed || opened != mediaGeneration || playback != waiting || !waiting.isShowing()
                         || activity.isFinishing() || activity.isDestroyed()) {
@@ -710,19 +800,21 @@ final class WebChatTools implements NativeInboxView.Features {
                     return;
                 }
                 waiting.dismiss();
-                if (data == null || session != handle()) {
+                if (data == null || session != source.session()) {
                     if (data != null) Arrays.fill(data,(byte)0);
                     note("Attachment unavailable, expired or over 8 MiB");
                     return;
                 }
-                present(row,data,result,loop);
+                present(selected, row.body, data, result, animate);
             });
         });
     }
 
-    private void present(NativeInbox.Message row, byte[] data, Drawable image, boolean loop) {
-        String title = loop || image != null && GifTranscoder.isGif(data) ? "GIF" : row.kind == NativeInbox.KIND_DOCUMENT ? safeName(row.body) : row.display().split("\\n",2)[0];
-        AttachmentExport copy = AttachmentExport.suggest(row.kind, row.body, data, loop);
+    private void present(NativeWebSession.Part part, String body, byte[] data, Drawable image, boolean loop) {
+        String filename = AttachmentExport.filename(part, body);
+        String title = loop || image != null && GifTranscoder.isGif(data) ? "GIF"
+                : part.kind == NativeInbox.KIND_DOCUMENT ? filename : NativeInbox.Message.placeholder(part.kind);
+        AttachmentExport copy = AttachmentExport.suggest(part.kind, filename, data, loop);
         AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle(title)
                 .setNegativeButton("Close",null).setPositiveButton("Save a copy", (d,w) -> {
                     exporting = data;
@@ -756,8 +848,8 @@ final class WebChatTools implements NativeInboxView.Features {
                 animation.start();
                 release = animation::stop;
             } else builder.setView(view);
-        } else if (row.kind == NativeInbox.KIND_VIDEO || row.kind == NativeInbox.KIND_AUDIO || row.kind == NativeInbox.KIND_VOICE) {
-            ChatPlayer player = new ChatPlayer(activity,data,row.kind == NativeInbox.KIND_VIDEO,loop);
+        } else if (part.kind == NativeInbox.KIND_VIDEO || part.kind == NativeInbox.KIND_AUDIO || part.kind == NativeInbox.KIND_VOICE) {
+            ChatPlayer player = new ChatPlayer(activity,data,part.kind == NativeInbox.KIND_VIDEO,loop);
             builder.setView(player);
             release = player::release;
         } else builder.setMessage(android.text.format.Formatter.formatFileSize(activity,data.length));
