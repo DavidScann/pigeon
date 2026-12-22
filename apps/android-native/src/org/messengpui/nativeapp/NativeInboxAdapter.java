@@ -591,7 +591,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             if (card != null) container.removeView(card);
             card = features == null || message.poll == null ? null : features.pollCard(message.threadId, message.poll);
             if (card != null) container.addView(card, new LinearLayout.LayoutParams(-1, -2));
-            line.setVisibility(card == null ? View.VISIBLE : View.GONE);
+            line.setPadding(0, 0, 0, card == null ? 0 : dp(6));
         }
     }
 

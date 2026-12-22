@@ -339,6 +339,7 @@ final class NativeInbox {
             Message copy = new Message(id, threadId, senderId, body, timestampMs, newPreview, newActivity,
                     title, encrypted, unread, senderName, hasMessages, kind, edited, unsent, reactions, reply, seen, myReaction,
                     seenBy);
+            copy.mentions = mentions;
             copy.poll = poll;
             return copy;
         }

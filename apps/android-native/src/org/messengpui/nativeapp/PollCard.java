@@ -3,6 +3,7 @@ package org.messengpui.nativeapp;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
@@ -11,7 +12,7 @@ import android.widget.TextView;
 import java.util.Set;
 
 /**
- * One poll in place of its event line. Ticks are local until Vote is pressed; bars, counts and the
+ * One poll under its event line. Ticks are local until Vote is pressed; bars, counts and the
  * "your vote" mark always show the server's rows. Every text is plain: no links are made of it.
  */
 final class PollCard extends LinearLayout {
@@ -33,11 +34,19 @@ final class PollCard extends LinearLayout {
         this.palette = palette;
         this.voters = voters;
         setOrientation(VERTICAL);
-        setPadding(dp(8), dp(8), dp(8), dp(8));
+        setPadding(dp(14), dp(12), dp(14), dp(12));
+        setBackground(rounded(palette.incoming));
         render();
     }
 
     private int dp(int n) { return Math.round(getResources().getDisplayMetrics().density * n); }
+
+    private GradientDrawable rounded(int color) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(19));
+        return shape;
+    }
 
     private TextView text(String value, int size, int color) {
         TextView view = new TextView(getContext());
@@ -82,9 +91,13 @@ final class PollCard extends LinearLayout {
         Button vote = new Button(getContext());
         vote.setText("Vote");
         vote.setAllCaps(false);
-        vote.setEnabled(flow.canVote(poll));
+        boolean ready = flow.canVote(poll);
+        vote.setEnabled(ready);
+        vote.setStateListAnimator(null);
+        vote.setBackground(rounded(ready ? palette.linkStrong : palette.divider));
+        vote.setTextColor(ready ? palette.inkOn(palette.linkStrong) : palette.muted);
         vote.setOnClickListener(view -> flow.vote(thread, poll));
-        addView(vote, new LayoutParams(-2, -2));
+        addView(vote, new LayoutParams(-1, dp(44)));
         String note = flow.sending(poll.id) ? PollFlow.SENDING : flow.note(poll.id);
         if (note != null) addView(text(note, 12, palette.secondary), new LayoutParams(-1, -2));
     }

@@ -2376,6 +2376,11 @@ public final class NativeInboxViewTest {
                     "local-owner","sample",1,null,null,null,false,-1,null,false,NativeInbox.KIND_TEXT,false,unsent,null,null,
                     false,null,"Seen by Ada and Sam");
             check("Seen by Ada and Sam".equals(group.apply(false).with(null,null).seenBy), "readers survive local projections");
+            NativeInbox.Message decorated = group.apply(false);
+            decorated.mentions = new int[]{0,2};
+            decorated.poll = new String[]{"1","q"};
+            check(decorated.with(null,null).mentions != null && decorated.with(null,null).poll != null,
+                    "mentions and a poll survive local projections");
             check(group.apply(true).seenBy == null, "an unsent message shows no readers");
         } finally { senderForNext=null; featuresForNext=null; }
     }
