@@ -207,6 +207,8 @@ fn a_pin_goes_with_its_message_and_its_chat_and_does_not_come_back() {
         .apply_changes("7", &[InboxChange::Unsend { message_id: "c".into(), sender_id: "8".into() }])
         .unwrap();
     assert!(dir.ids("4").is_empty());
+    // The list hides an unsent message anyway: its row is gone too.
+    assert_eq!(store.pin_state("7", "4", "c").unwrap(), (false, false));
     // The same rows again bring nothing back.
     assert_eq!(put(&mut store, &all), 0);
     assert!(dir.ids("4").is_empty());
