@@ -234,10 +234,10 @@ public final class MessengerSyncService extends Service {
         String signature = snapshot.inboxSignature;
         // New messages move the saved counts; the periodic read also covers anything the counts miss.
         if (!signature.equals(lastSignature) || now - lastQuery >= SAFETY_POLL_MS) {
-            lastSignature = signature;
-            lastQuery = now;
-            refreshPosted();
-            announce();
+            if (updateMessages()) {
+                lastSignature = signature;
+                lastQuery = now;
+            }
         }
         if (reconnectDue(status, now)) {
             reconnect();
@@ -348,61 +348,49 @@ public final class MessengerSyncService extends Service {
         worker.postDelayed(() -> { if (!MessengerSyncState.signingOut && startSession()) tick(); }, STOP_GRACE_MS);
     }
 
-    private void refreshPosted() {
-        if (stopped || MessengerSyncState.signingOut || inboxPath == null) return;
+    /** Keep a failed read retryable at the next service tick. The notification
+     * cursor advances only after a complete response under one privacy setting. */
+    private boolean updateMessages() {
+        if (planner == null || inboxPath == null || stopped || MessengerSyncState.signingOut) return false;
         ActiveNotices.Snapshot snapshot = MessageNotifier.snapshot(this);
-        if (snapshot == null) return;
-        List<String> ids = snapshot.ids();
-        List<NotificationPlanner.Notice> kept = new ArrayList<>(ids.size());
-        for (int i=0; i<ids.size(); i+=NativeNotify.MAX_LIMIT) {
-            if (stopped || MessengerSyncState.signingOut) return;
-            String[] part = ids.subList(i,Math.min(i+NativeNotify.MAX_LIMIT,ids.size())).toArray(new String[0]);
-            List<NotificationPlanner.Notice> refreshed = parse(NativeNotify.activeNative(inboxPath,account,part));
-            // A busy inbox leaves all previous lines alone. A later poll checks again.
-            if (refreshed == null) return;
-            kept.addAll(refreshed);
-        }
-        if (!stopped && !MessengerSyncState.signingOut)
-            MessageNotifier.refresh(this, account, alerts, snapshot, kept);
-    }
-
-    private void announce() {
-        if (planner == null || inboxPath == null) return;
+        String[] ids = snapshot == null ? new String[0] : snapshot.ids().toArray(new String[0]);
+        boolean previews = alerts.previews();
         NotificationPlanner.Cursor after = planner.queryCursor();
-        String json = NativeNotify.incomingNative(inboxPath, account, after.timestampMs, after.id, account, QUERY_LIMIT);
-        List<NotificationPlanner.Notice> found = parse(json);
-        if (found == null || stopped || MessengerSyncState.signingOut) return;
+        String json = NativeNotify.snapshotNative(inboxPath, account, ids, after.timestampMs, after.id, QUERY_LIMIT, previews);
+        List<NotificationPlanner.Notice> kept, found;
+        try {
+            JSONObject reply = new JSONObject(json);
+            if (!reply.optBoolean("ok")) return false;
+            kept = parseRows(reply.getJSONArray("active"));
+            found = parseRows(reply.getJSONArray("messages"));
+        } catch (Exception malformed) { return false; }
+        if (stopped || MessengerSyncState.signingOut || previews != alerts.previews()) return false;
+        if (snapshot != null) MessageNotifier.refresh(this, account, alerts, snapshot, kept);
         NotificationPlanner.Plan plan = planner.plan(found);
         if (!plan.notices.isEmpty() && MessageNotifier.allowed(this)) {
             for (List<NotificationPlanner.Notice> conversation : plan.conversations()) {
-                if (stopped || MessengerSyncState.signingOut) return;
+                if (stopped || MessengerSyncState.signingOut) return false;
                 if (!conversation.get(0).threadId.equals(MessengerSyncState.openThread))
                     MessageNotifier.post(this, account, alerts, conversation);
             }
         }
         if (plan.persist != null && !stopped && !MessengerSyncState.signingOut) saveCursor(account, plan.persist);
+        return true;
     }
 
-    static List<NotificationPlanner.Notice> parse(String json) {
-        try {
-            JSONObject reply = new JSONObject(json);
-            if (!reply.optBoolean("ok")) return null;
-            JSONArray rows = reply.getJSONArray("messages");
-            List<NotificationPlanner.Notice> found = new ArrayList<>(rows.length());
-            for (int i = 0; i < rows.length(); i++) {
-                JSONObject row = rows.getJSONObject(i);
-                String label = NativeInbox.Message.placeholder(row.optInt("kind", NativeInbox.KIND_TEXT));
-                String body = row.optString("body");
-                if (label != null) body = body.isEmpty() ? label : label + " · " + body;
-                found.add(new NotificationPlanner.Notice(row.getString("id"), row.getString("thread_id"),
-                        row.getString("sender_id"), body, row.getLong("timestamp_ms"),
-                        row.isNull("title") ? null : row.optString("title"),
-                        row.isNull("sender_name") ? null : row.optString("sender_name")));
-            }
-            return found;
-        } catch (Exception e) {
-            return null;
+    private static List<NotificationPlanner.Notice> parseRows(JSONArray rows) throws org.json.JSONException {
+        List<NotificationPlanner.Notice> found = new ArrayList<>(rows.length());
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.getJSONObject(i);
+            String label = NativeInbox.Message.placeholder(row.optInt("kind", NativeInbox.KIND_TEXT));
+            String body = row.isNull("body") ? null : row.optString("body");
+            if (label != null) body = body == null || body.isEmpty() ? label : label + " · " + body;
+            found.add(new NotificationPlanner.Notice(row.getString("id"), row.getString("thread_id"),
+                    row.getString("sender_id"), body, row.getLong("timestamp_ms"),
+                    row.isNull("title") ? null : row.optString("title"),
+                    row.isNull("sender_name") ? null : row.optString("sender_name")));
         }
+        return found;
     }
 
     private SharedPreferences preferences() { return getSharedPreferences(PREFERENCES, MODE_PRIVATE); }

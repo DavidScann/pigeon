@@ -9,6 +9,11 @@ final class NativeNotify {
 
     private NativeNotify() {}
 
+    /** One checked read for up to 264 posted lines and at most 50 new arrivals.
+     * Private mode omits text, names and media types before crossing JNI. */
+    static native String snapshotNative(String inboxPath, String account, String[] active, long afterMs,
+            String afterId, int limit, boolean previews);
+
     /** Recheck at most 50 already posted rows by ID, without moving the arrival cursor. */
     static native String activeNative(String inboxPath, String account, String[] ids);
 

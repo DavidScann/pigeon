@@ -63,7 +63,7 @@ pub use themes::{MAX_THEME_ROWS, MAX_THEME_UPDATES, ThemeUpdate};
 
 #[path = "inbox_notify.rs"]
 mod notify;
-pub use notify::{AfterMessage, IncomingNotice, MAX_INCOMING};
+pub use notify::{AfterMessage, IncomingNotice, MAX_INCOMING, MAX_POSTED, NoticeSnapshot};
 
 const APPLICATION_ID: i64 = 0x4d47494e;
 const VERSION: i64 = 1;
@@ -889,7 +889,7 @@ fn thread_from_row(row: &rusqlite::Row<'_>) -> Result<ThreadMeta, StorageError> 
 }
 
 fn read_thread(connection: &Connection, id: &str) -> Result<Option<ThreadMeta>, StorageError> {
-    let mut statement = connection.prepare("SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count FROM inbox_threads WHERE thread_id=?1")?;
+    let mut statement = connection.prepare_cached("SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count FROM inbox_threads WHERE thread_id=?1")?;
     let mut rows = statement.query([id])?;
     rows.next()?.map(thread_from_row).transpose()
 }

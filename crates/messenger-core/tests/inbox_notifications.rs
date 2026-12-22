@@ -120,3 +120,112 @@ fn measure_notification_reads() {
         }
     }
 }
+
+impl Pair {
+    // Pick up to six recent incoming messages in each of 44 chats,
+    // honoring the fixture's sender and unsend rules.
+    fn posted(&self) -> Vec<String> {
+        let db = Connection::open(&self.indexed).unwrap();
+        let mut q=db.prepare(
+            "SELECT id FROM (SELECT m.id,m.thread_id,
+             row_number() OVER (PARTITION BY m.thread_id ORDER BY m.timestamp_ms DESC,m.id DESC) AS n
+             FROM inbox_messages m LEFT JOIN inbox_message_state s ON m.id=s.message_id
+             WHERE m.sender_id<>'owner' AND coalesce(s.unsent,0)=0 AND m.timestamp_ms<=24980)
+             WHERE n<=6 ORDER BY thread_id,n DESC LIMIT 264"
+        ).unwrap();
+        q.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn compare_snapshot(
+        &self,
+        i: usize,
+        readers: &mut [InboxReader; 2],
+        ids: &[String],
+        previews: bool,
+        after_ms: u64,
+    ) -> [u128; 2] {
+        use messenger_core::sqlite::inbox::{MessageKind, NoticeSnapshot};
+        let mut elapsed = [0, 0];
+        let mut results = Vec::new();
+        for n in [i % 2, 1 - i % 2] {
+            let reader = &mut readers[n];
+            let after = AfterMessage {
+                timestamp_ms: after_ms,
+                id: "",
+            };
+            let start = Instant::now();
+            let mut snapshot = if n == 0 {
+                let mut active = Vec::new();
+                for chunk in ids.chunks(50) {
+                    active.extend(
+                        reader
+                            .active_incoming(&self.indexed, "owner", chunk)
+                            .unwrap(),
+                    );
+                }
+                let incoming = reader
+                    .incoming_after(&self.indexed, "owner", after, "owner", 20)
+                    .unwrap();
+                NoticeSnapshot { active, incoming }
+            } else {
+                reader
+                    .notice_snapshot(&self.indexed, "owner", ids, after, 20, previews)
+                    .unwrap()
+            };
+            elapsed[n] = start.elapsed().as_nanos();
+            // The old Android code discarded these fields after the query.
+            if !previews && n == 0 {
+                for row in snapshot.incoming.iter_mut().chain(&mut snapshot.active) {
+                    row.title = None;
+                    row.sender_name = None;
+                    row.body.clear();
+                    row.kind = MessageKind::Text;
+                    row.encrypted = false;
+                }
+            }
+            results.push((snapshot.active, snapshot.incoming));
+        }
+        assert_eq!(results[0], results[1]);
+        elapsed
+    }
+}
+
+#[test]
+fn combined_notices_match_posted_pages_and_new_rows_with_both_privacy_settings() {
+    let pair = Pair::new(4_000);
+    let active = pair.posted();
+    assert_eq!(active.len(), 264);
+    let mut readers = [InboxReader::default(), InboxReader::default()];
+    for n in [0, 1, 6, 50, 51, 200, 264] {
+        for previews in [true, false] {
+            pair.compare_snapshot(n, &mut readers, &active[..n], previews, 1990);
+        }
+    }
+}
+
+#[test]
+#[ignore = "paired warm notification queries on a synthetic host inbox"]
+fn measure_notice_snapshot() {
+    let pair = Pair::new(50_000);
+    let active = pair.posted();
+    assert_eq!(active.len(), 264);
+    let mut readers = [InboxReader::default(), InboxReader::default()];
+    for (case, count, previews, after_ms) in [
+        ("idle", 0, true, 25_001),
+        ("single", 6, true, 25_001),
+        ("arrivals", 48, true, 24_981),
+        ("full", 264, true, 24_981),
+        ("hidden", 264, false, 24_981),
+    ] {
+        for i in 0..60 {
+            let [separate, combined] =
+                pair.compare_snapshot(i, &mut readers, &active[..count], previews, after_ms);
+            if i >= 10 {
+                println!("snapshot,{case},{},{separate},{combined}", i - 10);
+            }
+        }
+    }
+}

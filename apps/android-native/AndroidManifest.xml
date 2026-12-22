@@ -27,6 +27,7 @@
              capture intent's URI-permission flag, the same pattern FileProvider uses. -->
         <provider android:name=".CaptureProvider" android:authorities="org.messengpui.nativeapp.capture"
             android:exported="false" android:grantUriPermissions="true" />
+        <receiver android:name=".MessageDismissReceiver" android:exported="false" />
         <receiver android:name=".SyncRestartReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

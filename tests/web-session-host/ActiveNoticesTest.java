@@ -74,6 +74,31 @@ public final class ActiveNoticesTest {
                 "a hidden edit never requests an update with visible text");
         check(posted(current,"a").reconcile(ActiveNotices.privateLines(Collections.singletonList(b))).size()==1,
                 "hidden lines still track read and unsent messages");
+        check(posted(current,"a").reconcile(Arrays.asList(a,edit)).isEmpty(),
+                "enabling previews never reveals a previously hidden message");
+        String privateToken = current.token("a");
+        check(privateToken != null && current.dismiss(null)==null && current.dismiss("other")==null,
+                "an unknown dismissal has no effect");
+        current.append("a",Collections.singletonList(a),true);
+        String beforeEdit = current.token("a");
+        check(!beforeEdit.equals(privateToken) && current.dismiss(privateToken)==null && current.tracks("a"),
+                "a stale swipe cannot remove a new post");
+        current.append("a",Collections.singletonList(a),false);
+        String latest = current.token("a");
+        ActiveNotices.Update quiet = posted(current,"a").reconcile(Collections.singletonList(notice(1,"a","corrected"))).get(0);
+        check(current.apply(quiet) && latest.equals(current.token("a")), "quiet edit retains the dismissal identity");
+        check("a".equals(current.dismiss(latest)) && current.empty() && current.dismiss(latest)==null,
+                "swipe that raced a quiet edit also removes the replacement");
+        current.append("a",Collections.singletonList(a),false);
+        String cold=current.token("a");
+        posted(current,"b");
+        check(current.token("a")==null && current.dismiss(cold)==null,"retire tokens for vanished alerts");
+        current.append("a",Collections.singletonList(a),false);
+        String previousOwner=current.token("a");
+        current.switchOwner("another-owner");
+        current.append("a",Collections.singletonList(a),false);
+        check(current.dismiss(previousOwner)==null && current.tracks("a"), "owner change isolates dismissals");
+        check(ActiveNotices.CHATS+ActiveNotices.MISSED+2<=50, "budget includes sync and ring");
         System.out.println("ActiveNoticesTest passed " + checks + " checks");
     }
 }

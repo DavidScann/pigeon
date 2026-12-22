@@ -72,7 +72,11 @@ final class MessageNotifier {
         long left = call.until - System.currentTimeMillis();
         if (left <= 0) { manager.cancel(CALL_ID); return; }
         if (!allowed(context)) return;
-        boolean installed = official(context) != null;
+        manager.notify(CALL_ID, incomingCall(context,call,title,peer,left,official(context) != null));
+    }
+
+    static Notification incomingCall(Context context, CallPlanner.Ring call, String title, String peer,
+            long left, boolean installed) {
         String kind = call.video ? "Incoming Messenger video call" : "Incoming Messenger call";
         Intent open = new Intent(context, CallOpenActivity.class)
                 .putExtra(CallOpenActivity.EXTRA_TOKEN, call.token).putExtra(CallOpenActivity.EXTRA_PEER, peer)
@@ -102,7 +106,7 @@ final class MessageNotifier {
                 Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel), "Dismiss", dismissPending).build());
         Notification built = notice.build();
         built.flags |= Notification.FLAG_INSISTENT;
-        manager.notify(CALL_ID, built);
+        return built;
     }
 
     /** Stops the ringing: the call ended, timed out, was handled, or the service is going away. */
@@ -118,6 +122,22 @@ final class MessageNotifier {
     static void missed(Context context, CallPlanner.Missed call, String title) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null || !allowed(context)) return;
+        Notification notice = missedCall(context, call, title);
+        // Bound older missed calls separately so a new ring still has room.
+        String tag = call.thread == null ? "call" : "call:" + call.thread;
+        try {
+            java.util.List<StatusBarNotification> older = new java.util.ArrayList<>();
+            for (StatusBarNotification n : manager.getActiveNotifications()) {
+                if (n.getId() == MISSED_ID && !tag.equals(n.getTag())) older.add(n);
+            }
+            older.sort(java.util.Comparator.comparingLong(StatusBarNotification::getPostTime));
+            for (int i=0; i<=older.size()-ActiveNotices.MISSED; ++i)
+                manager.cancel(older.get(i).getTag(), MISSED_ID);
+        } catch (RuntimeException unavailable) { /* The newest call can still be shown. */ }
+        manager.notify(tag, MISSED_ID, notice);
+    }
+
+    static Notification missedCall(Context context, CallPlanner.Missed call, String title) {
         String kind = call.video ? "Missed video call" : "Missed call";
         Notification hidden = new Notification.Builder(context, CHANNEL_MISSED)
                 .setSmallIcon(android.R.drawable.sym_call_missed).setContentTitle(kind).build();
@@ -140,8 +160,7 @@ final class MessageNotifier {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             notice.setContentIntent(PendingIntent.getActivity(context, 6, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         }
-        // One per conversation, so a second miss replaces the first rather than stacking.
-        manager.notify(call.thread == null ? "call" : "call:" + call.thread, MISSED_ID, notice.build());
+        return notice.build();
     }
 
     /** Sign-out: no missed-call note outlives the account. */
@@ -237,6 +256,16 @@ final class MessageNotifier {
         }
     }
 
+    /** A system swipe can arrive after a quiet update already went out. */
+    static void dismissed(Context context, String token) {
+        synchronized (RECENT) {
+            String thread = RECENT.dismiss(token);
+            if (thread == null) return;
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            if (manager != null) manager.cancel(TAG_PREFIX + thread, THREAD_ID);
+        }
+    }
+
     /** A dismissed notification starts its conversation over. */
     static void post(Context context, String account, ChatAlerts alerts, List<Notice> conversation) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
@@ -258,7 +287,19 @@ final class MessageNotifier {
     @SuppressWarnings("deprecation")
     private static void publish(Context context, NotificationManager manager, List<Notice> lines, boolean quiet, boolean previews) {
         Notice notice = lines.get(lines.size()-1);
-        String tag = TAG_PREFIX + notice.threadId;
+        String token = RECENT.token(notice.threadId);
+        if (token == null) return;
+        manager.notify(TAG_PREFIX + notice.threadId, THREAD_ID, message(context, lines, quiet, previews, token));
+    }
+
+    @SuppressWarnings("deprecation")
+    static Notification message(Context context, List<Notice> lines, boolean quiet, boolean previews, String token) {
+        Notice notice = lines.get(lines.size()-1);
+        Intent dismiss = new Intent(context, MessageDismissReceiver.class)
+                .setData(Uri.fromParts("messengpui", "dismiss-message/" + token, null))
+                .putExtra(MessageDismissReceiver.TOKEN, token);
+        PendingIntent dismissPending = PendingIntent.getBroadcast(context, 7, dismiss,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
         Intent open = new Intent(context, WebSessionStatusActivity.class)
                 .setData(Uri.fromParts("messengpui", "thread/" + notice.threadId, null))
                 .putExtra(WebSessionStatusActivity.EXTRA_THREAD, notice.threadId)
@@ -277,6 +318,7 @@ final class MessageNotifier {
                 .setAutoCancel(true)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setPublicVersion(hidden)
+                .setDeleteIntent(dismissPending)
                 .setContentIntent(tap);
         if (previews) {
             String title = firstNonBlank(notice.title, notice.senderName, "Messenger");
@@ -288,7 +330,7 @@ final class MessageNotifier {
             builder.setContentTitle(title)
                     .setContentText(sender.equals(title) ? latest : sender + ": " + latest).setStyle(style);
         } else builder.setContentTitle("Messenger").setContentText("New message");
-        manager.notify(tag, THREAD_ID, builder.build());
+        return builder.build();
     }
 
     private static Set<String> posted(NotificationManager manager) {

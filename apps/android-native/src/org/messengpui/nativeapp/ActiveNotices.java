@@ -12,8 +12,12 @@ import org.messengpui.nativeapp.NotificationPlanner.Notice;
 /** Reconcile just the lines still posted for each chat. Older rows outside the
  * notification are never pulled back in when a line is read or withdrawn. */
 final class ActiveNotices {
-    static final int LINES = 6, CHATS = 48;
+    // Leave space for the sync status, one ringing call and recent misses.
+    static final int LINES = 6, CHATS = 44, MISSED = 4;
     private final Map<String,List<Notice>> shown = new LinkedHashMap<>();
+    // One token per fresh post. Quiet edits retain it so a delayed swipe
+    // also removes an edit racing that swipe, but never a newer message.
+    private final Map<String,String> dismissals = new LinkedHashMap<>();
     private String owner;
 
     static final class Update {
@@ -52,6 +56,9 @@ final class ActiveNotices {
                         changed = true;
                         continue;
                     }
+                    // A line originally posted without a preview must stay
+                    // private when the setting is turned back on.
+                    if (old.body == null) { next.add(old); continue; }
                     changed |= !Objects.equals(current.body,old.body) || !Objects.equals(current.title,old.title)
                             || !Objects.equals(current.senderName,old.senderName);
                     next.add(current);
@@ -66,6 +73,7 @@ final class ActiveNotices {
         if (Objects.equals(owner,account)) return false;
         boolean changed = owner != null;
         shown.clear();
+        dismissals.clear();
         owner = account;
         return changed;
     }
@@ -74,8 +82,19 @@ final class ActiveNotices {
     boolean tracks(String thread) { return shown.containsKey(thread); }
     boolean empty() { return shown.isEmpty(); }
     java.util.Set<String> threads() { return new java.util.HashSet<>(shown.keySet()); }
-    void clear() { owner = null; shown.clear(); }
-    void remove(String thread) { shown.remove(thread); }
+    void clear() { owner = null; shown.clear(); dismissals.clear(); }
+    void remove(String thread) { shown.remove(thread); dismissals.remove(thread); }
+    String token(String thread) { return dismissals.get(thread); }
+
+    String dismiss(String token) {
+        if (token == null || token.isEmpty()) return null;
+        String target = null;
+        for (Map.Entry<String,String> entry : dismissals.entrySet()) {
+            if (token.equals(entry.getValue())) { target = entry.getKey(); break; }
+        }
+        if (target != null) remove(target);
+        return target;
+    }
 
     /** No text or names are retained when previews are disabled. */
     static List<Notice> privateLines(List<Notice> lines) {
@@ -87,12 +106,13 @@ final class ActiveNotices {
 
     Snapshot snapshot(java.util.Set<String> active) {
         shown.keySet().retainAll(active);
+        dismissals.keySet().retainAll(shown.keySet());
         return new Snapshot(new LinkedHashMap<>(shown));
     }
 
     boolean apply(Update change) {
         if (shown.get(change.thread) != change.previous) return false;
-        if (change.next.isEmpty()) shown.remove(change.thread);
+        if (change.next.isEmpty()) remove(change.thread);
         else shown.put(change.thread, change.next);
         return true;
     }
@@ -102,7 +122,8 @@ final class ActiveNotices {
     }
 
     List<Notice> append(String thread, List<Notice> fresh, boolean active) {
-        List<Notice> old = shown.remove(thread);
+        List<Notice> old = shown.get(thread);
+        remove(thread);
         Map<String, Notice> seen = new LinkedHashMap<>();
         if (active && old!=null) for (Notice n : old) seen.put(n.id, n);
         for (Notice n : fresh) {
@@ -114,8 +135,9 @@ final class ActiveNotices {
         List<Notice> result = Collections.unmodifiableList(ordered);
         if (!result.isEmpty()) {
             String oldest = oldestToEvict(thread);
-            if (oldest != null) shown.remove(oldest);
+            if (oldest != null) remove(oldest);
             shown.put(thread,result);
+            dismissals.put(thread, java.util.UUID.randomUUID().toString());
         }
         return result;
     }

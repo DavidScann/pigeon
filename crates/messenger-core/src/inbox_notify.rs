@@ -12,7 +12,7 @@ use super::{
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 
-/// Most rows one call returns, whatever the caller asks for.
+/// Most new messages in a single poll.
 pub const MAX_INCOMING: usize = 50;
 
 /// A stored message from another person, with the names a notification shows.
@@ -39,18 +39,42 @@ pub struct AfterMessage<'a> {
     pub id: &'a str,
 }
 
-fn notice_row(r: &rusqlite::Row<'_>) -> Result<IncomingNotice, rusqlite::Error> {
+fn notice_row(r: &rusqlite::Row<'_>, content: Content) -> Result<IncomingNotice, rusqlite::Error> {
+    // Bound the Rust copies before collecting the full recheck. SQLite
+    // substr(text) stops at NUL, so truncate the validated UTF-8 in Rust.
+    let body = match content {
+        Content::Full => r.get(3)?,
+        Content::Preview => {
+            let body = r.get_ref(3)?.as_str().map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    3,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?;
+            match body.char_indices().nth(400) {
+                Some((end, _)) => format!("{}…", &body[..end]),
+                None => body.to_owned(),
+            }
+        }
+        Content::Hidden => String::new(),
+    };
     Ok(IncomingNotice {
-        id: r.get(0)?, thread_id: r.get(1)?, sender_id: r.get(2)?, body: r.get(3)?,
+        id: r.get(0)?,
+        thread_id: r.get(1)?,
+        sender_id: r.get(2)?,
+        body,
         timestamp_ms: u64::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
-        title: None, sender_name: None, encrypted: false,
+        title: None,
+        sender_name: None,
+        encrypted: false,
         kind: MessageKind::from_code(r.get(5)?).unwrap_or(MessageKind::Other),
     })
 }
 
 /// Both new arrivals and rechecks of existing notifications apply the same
 /// visibility rules. An older store may predate message state or read marks.
-fn notice_query(tx: &Transaction<'_>, predicate: &str) -> Result<String, StorageError> {
+fn notice_query(tx: &Transaction<'_>, predicate: &str, content: Content) -> Result<String, StorageError> {
     let (kind, state, visible) = if super::state::available(tx)? {
         ("coalesce(s.kind,0)", "LEFT JOIN inbox_message_state s ON s.message_id=m.id", "AND coalesce(s.unsent,0)=0")
     } else { ("0", "", "") };
@@ -58,8 +82,117 @@ fn notice_query(tx: &Transaction<'_>, predicate: &str) -> Result<String, Storage
         "AND NOT EXISTS(SELECT 1 FROM inbox_read_state r
                          WHERE r.thread_id=m.thread_id AND r.local_ms>0 AND r.local_ms>=m.timestamp_ms)"
     } else { "" };
-    Ok(format!("SELECT m.id,m.thread_id,m.sender_id,m.body,m.timestamp_ms,{kind}
+    let (body,kind) = if matches!(content,Content::Hidden) {("NULL","0")} else {("m.body",kind)};
+    Ok(format!("SELECT m.id,m.thread_id,m.sender_id,{body},m.timestamp_ms,{kind}
                 FROM inbox_messages m {state} WHERE {predicate} {visible} {unread}"))
+}
+
+/// Six lines in each of at most 44 posted conversations. The query for
+/// newly arrived messages retains its own, smaller limit.
+pub const MAX_POSTED: usize = 44 * 6;
+
+pub struct NoticeSnapshot {
+    pub active: Vec<IncomingNotice>,
+    pub incoming: Vec<IncomingNotice>,
+}
+
+#[derive(Clone, Copy)]
+enum Content {
+    Full,
+    Preview,
+    Hidden,
+}
+
+impl InboxReader {
+    /// Check the messages already posted and the new arrivals together. A
+    /// failed read leaves both the visible lines and the cursor untouched.
+    pub fn notice_snapshot(
+        &mut self,
+        path: &std::path::Path,
+        account: &str,
+        active: &[String],
+        after: AfterMessage<'_>,
+        limit: usize,
+        previews: bool,
+    ) -> Result<NoticeSnapshot, StorageError> {
+        if active.len() > MAX_POSTED || !(1..=MAX_INCOMING).contains(&limit) {
+            return Err(error("input_invalid", "Invalid notification count"));
+        }
+        for id in active {
+            valid_id(id)?;
+        }
+        if !after.id.is_empty() {
+            valid_id(after.id)?;
+        }
+        let timestamp = i64::try_from(after.timestamp_ms)
+            .map_err(|_| error("input_invalid", "Invalid notification cursor"))?;
+        let content = if previews {
+            Content::Preview
+        } else {
+            Content::Hidden
+        };
+        self.read_checked(path, account, |tx| {
+            read_progress(tx, account)?;
+            let mut rows = active_rows(tx, account, active, content)?;
+            let split = rows.len();
+            rows.extend(new_rows(tx, timestamp, after.id, account, limit, content)?);
+            if previews {
+                rows = InboxStore::name_notices(tx, account, rows)?;
+            }
+            let incoming = rows.split_off(split);
+            Ok(NoticeSnapshot {
+                active: rows,
+                incoming,
+            })
+        })
+    }
+}
+
+fn active_rows(
+    tx: &Transaction<'_>,
+    account: &str,
+    ids: &[String],
+    content: Content,
+) -> Result<Vec<IncomingNotice>, StorageError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = notice_query(tx, "m.id=?1 AND m.sender_id<>?2", content)?;
+    let mut query = tx.prepare(&sql)?;
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(item) = query
+            .query_row([id, account], |row| notice_row(row, content))
+            .optional()?
+        {
+            rows.push(item);
+        }
+    }
+    Ok(rows)
+}
+
+fn new_rows(
+    tx: &Transaction<'_>,
+    timestamp: i64,
+    after: &str,
+    exclude: &str,
+    limit: usize,
+    content: Content,
+) -> Result<Vec<IncomingNotice>, StorageError> {
+    let sql = notice_query(
+        tx,
+        "(m.timestamp_ms,m.id)>(?1,?2) AND m.sender_id<>?3",
+        content,
+    )?;
+    let mut statement = tx.prepare(&format!(
+        "{sql} ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT ?4"
+    ))?;
+    let found = statement.query_map(params![timestamp, after, exclude, limit as i64], |r| {
+        notice_row(r, content)
+    })?;
+    let mut rows = found.collect::<Result<Vec<_>, _>>()?;
+    rows.reverse();
+    Ok(rows)
 }
 
 impl InboxReader {
@@ -74,14 +207,7 @@ impl InboxReader {
         for id in ids { valid_id(id)?; }
         self.read_checked(path, account, |tx| {
             read_progress(tx, account)?;
-            let sql = notice_query(tx, "m.id=?1 AND m.sender_id<>?2")?;
-            let mut query = tx.prepare(&sql)?;
-            let mut rows = Vec::with_capacity(ids.len());
-            for id in ids {
-                if let Some(row) = query.query_row([id, account], notice_row).optional()? {
-                    rows.push(row);
-                }
-            }
+            let rows = active_rows(tx,account,ids,Content::Full)?;
             InboxStore::name_notices(tx, account, rows)
         })
     }
@@ -129,13 +255,7 @@ impl InboxStore {
         if !(1..=MAX_INCOMING).contains(&limit) { return Err(error("input_invalid", "Invalid incoming message limit")); }
         let timestamp = i64::try_from(after.timestamp_ms).map_err(|_| error("input_invalid", "Invalid incoming message cursor"))?;
         read_progress(tx, account)?;
-        let mut rows: Vec<IncomingNotice> = {
-            let sql = notice_query(tx, "(m.timestamp_ms,m.id)>(?1,?2) AND m.sender_id<>?3")?;
-            let mut statement = tx.prepare(&format!("{sql} ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT ?4"))?;
-            let found = statement.query_map(params![timestamp, after.id, exclude_sender, limit as i64], notice_row)?;
-            found.collect::<Result<_, _>>()?
-        };
-        rows.reverse();
+        let rows = new_rows(tx,timestamp,after.id,exclude_sender,limit,Content::Full)?;
         Self::name_notices(tx, account, rows)
     }
 
@@ -145,13 +265,20 @@ impl InboxStore {
         let has_threads = threads_schema(tx)?.is_some();
         let has_directory = directory::available(tx)?;
         let mut senders: Vec<String> = Vec::new();
-        for row in &rows { if !senders.contains(&row.sender_id) { senders.push(row.sender_id.clone()); } }
-        let names = Self::contact_names_in_transaction(tx, account, &senders)?;
+        let mut distinct = std::collections::HashSet::new();
+        for row in &rows {
+            if distinct.insert(row.sender_id.as_str()) { senders.push(row.sender_id.clone()); }
+        }
+        drop(distinct);
+        let mut names = std::collections::HashMap::new();
+        for chunk in senders.chunks(super::MAX_NAME_LOOKUPS) {
+            names.extend(Self::contact_names_in_transaction(tx, account, chunk)?);
+        }
         // Titles are resolved once per thread; a stored name is never rewritten.
-        let mut titles: Vec<(String, Option<String>, bool)> = Vec::new();
+        let mut titles = std::collections::HashMap::<String, (Option<String>,bool)>::new();
         for row in &mut rows {
-            let slot = match titles.iter().position(|(thread, _, _)| *thread == row.thread_id) {
-                Some(slot) => slot,
+            let value = match titles.get(&row.thread_id) {
+                Some(value) => value,
                 None => {
                     let thread = row.thread_id.clone();
                     let meta = if has_threads { read_thread(tx, &thread)? } else { None };
@@ -162,12 +289,11 @@ impl InboxStore {
                         None if has_directory => Self::derived_thread_name(tx, account, &thread)?,
                         None => None,
                     };
-                    titles.push((thread, title, encrypted));
-                    titles.len() - 1
+                    titles.entry(thread).or_insert((title, encrypted))
                 }
             };
-            row.title = titles[slot].1.clone();
-            row.encrypted = titles[slot].2;
+            row.title = value.0.clone();
+            row.encrypted = value.1;
             row.sender_name = names.get(&row.sender_id).cloned();
         }
         Ok(rows)
@@ -345,6 +471,59 @@ mod tests {
         assert_eq!(row("c").title.as_deref(), Some("Ada, Bo, Cy"));
         assert_eq!((row("d").title.as_deref(), row("d").sender_name.as_deref()), (None, None));
         assert_eq!((row("e").title.as_deref(), row("e").sender_name.as_deref()), (Some("Di"), Some("Di")));
+    }
+
+    #[test]
+    fn snapshot_truncates_oversized_and_embedded_nul_text_and_skips_hidden_metadata() {
+        let (path, mut store) = inbox();
+        let text = format!("a\0{}end", "🧡".repeat(400));
+        let mut rows = Vec::new();
+        for n in 0..MAX_POSTED {
+            rows.push(message(
+                &format!("m{n}"),
+                "chat",
+                &format!("sender{n}"),
+                &text,
+                n as u64,
+            ));
+        }
+        let keys: Vec<_> = rows.iter().map(|m| m.id.clone()).collect();
+        save(&mut store, rows);
+        let mut reader = InboxReader::default();
+        let snapshot = reader
+            .notice_snapshot(&path, "100", &keys, after(0, ""), 20, true)
+            .unwrap();
+        assert_eq!(snapshot.active.len(), MAX_POSTED);
+        assert_eq!(snapshot.incoming.len(), 20);
+        assert_eq!(snapshot.active[0].body, format!("a\0{}…", "🧡".repeat(398)));
+        for row in reader
+            .notice_snapshot(&path, "100", &keys, after(0, ""), 20, false)
+            .unwrap()
+            .active
+        {
+            assert!(row.body.is_empty() && row.sender_name.is_none() && row.title.is_none());
+        }
+        for (owner, ids, limit) in [
+            ("101", vec![], 1),
+            ("100", vec![""; 1], 1),
+            ("100", vec!["m"; MAX_POSTED + 1], 1),
+            ("100", vec![], MAX_INCOMING + 1),
+        ] {
+            assert!(
+                reader
+                    .notice_snapshot(
+                        &path,
+                        owner,
+                        &ids.into_iter().map(String::from).collect::<Vec<_>>(),
+                        after(0, ""),
+                        limit,
+                        true
+                    )
+                    .is_err()
+            );
+        }
+        drop(store);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

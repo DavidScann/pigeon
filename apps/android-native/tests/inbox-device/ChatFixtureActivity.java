@@ -1,6 +1,7 @@
 package org.messengpui.nativeapp;
 
 import android.app.Activity;
+import android.app.Notification;
 import android.os.Bundle;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -43,6 +44,8 @@ public final class ChatFixtureActivity extends Activity {
                 runOnUiThread(() -> ready(path));
                 stage = "draft";
                 checkDraft();
+                stage = "notifications";
+                checkNotifications(path);
                 stage = "GIF 128";
                 checkGif(128, 128, 1000);
                 stage = "GIF 640";
@@ -93,6 +96,45 @@ public final class ChatFixtureActivity extends Activity {
             }
             Files.deleteIfExists(folder);
         }
+    }
+
+    /** Check Android's notification objects without posting or invoking any action. */
+    private void checkNotifications(String path) throws Exception {
+        String[] active = {"m1","m2","m3","p1"};
+        String hidden = NativeNotify.snapshotNative(path, "7", active, 0, "", 20, false);
+        org.json.JSONObject result = new org.json.JSONObject(hidden);
+        if (result.getJSONArray("active").length() != 2 || result.getJSONArray("messages").length() != 4
+                || hidden.contains("body") || hidden.contains("title") || hidden.contains("sender_name")
+                || hidden.contains("kind")) throw new IllegalStateException();
+        java.util.List<NotificationPlanner.Notice> sample = java.util.Collections.singletonList(
+                new NotificationPlanner.Notice("m1","state-thread","8","fixture",10,"Team","Ada"));
+        Notification message = MessageNotifier.message(this,sample,true,true,"alert-1");
+        Notification generic = MessageNotifier.message(this,sample,false,false,"alert-2");
+        if (message.deleteIntent == null || message.contentIntent == null || message.publicVersion == null
+                || message.deleteIntent.equals(generic.deleteIntent)
+                || message.visibility != Notification.VISIBILITY_PRIVATE
+                || (message.flags & Notification.FLAG_ONLY_ALERT_ONCE) == 0
+                || (generic.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0
+                || !message.extras.containsKey(Notification.EXTRA_MESSAGES)
+                || generic.extras.containsKey(Notification.EXTRA_MESSAGES)
+                || !"New message".contentEquals(message.publicVersion.extras.getCharSequence(Notification.EXTRA_TEXT))
+                || !"New message".contentEquals(generic.extras.getCharSequence(Notification.EXTRA_TEXT)))
+            throw new IllegalStateException();
+        CallPlanner.Ring sampleCall = new CallPlanner.Ring("sample-call", 0, true, "state-thread");
+        Notification ring = MessageNotifier.incomingCall(this,sampleCall,"Team","8",55000,true);
+        Notification absent = MessageNotifier.incomingCall(this,sampleCall,"Team","8",5000,false);
+        Notification missed = MessageNotifier.missedCall(this,new CallPlanner.Missed("sample-call",true,"state-thread"),"Team");
+        if (!Notification.CATEGORY_CALL.equals(ring.category) || ring.actions.length != 2 || ring.contentIntent == null
+                || ring.deleteIntent == null || ring.getTimeoutAfter()!=45000 || (ring.flags & Notification.FLAG_INSISTENT)==0
+                || absent.actions.length != 1 || absent.contentIntent != null || absent.getTimeoutAfter()!=5000
+                || !Notification.CATEGORY_MISSED_CALL.equals(missed.category) || missed.contentIntent == null
+                || missed.getChannelId().equals(ring.getChannelId())) throw new IllegalStateException();
+        for (Notification alert : new Notification[]{ring,absent,missed}) {
+            if (alert.visibility!=Notification.VISIBILITY_PRIVATE || alert.publicVersion==null
+                    || "Team".contentEquals(alert.publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE)))
+                throw new IllegalStateException();
+        }
+        android.util.Log.i("OfflineChatCheck","PASS private snapshot and message, ring, missed-call builders");
     }
 
     private void checkGif(int sourceWidth, int expectedWidth, int duration) throws Exception {

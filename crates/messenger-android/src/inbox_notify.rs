@@ -53,13 +53,70 @@ fn messages_json(rows: Vec<messenger_core::sqlite::inbox::IncomingNotice>) -> St
     json!({"ok": true, "messages": messages}).to_string()
 }
 
+/// Borrow each field while encoding. Avoid building a second copy of every
+/// posted preview as a JSON value tree. Private replies omit the keys entirely.
+#[derive(serde::Serialize)]
+struct Line<'a> {
+    id: &'a str,
+    thread_id: &'a str,
+    sender_id: &'a str,
+    timestamp_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender_name: Option<&'a str>,
+}
+
+fn snapshot_json(
+    snapshot: messenger_core::sqlite::inbox::NoticeSnapshot,
+    previews: bool,
+) -> String {
+    #[derive(serde::Serialize)]
+    struct Reply<'a> {
+        ok: bool,
+        active: Vec<Line<'a>>,
+        messages: Vec<Line<'a>>,
+    }
+    fn lines(
+        rows: &[messenger_core::sqlite::inbox::IncomingNotice],
+        previews: bool,
+    ) -> Vec<Line<'_>> {
+        rows.iter()
+            .map(|row| Line {
+                id: &row.id,
+                thread_id: &row.thread_id,
+                sender_id: &row.sender_id,
+                timestamp_ms: row.timestamp_ms,
+                body: previews.then_some(row.body.as_str()),
+                kind: previews.then_some(row.kind.code()),
+                title: if previews { row.title.as_deref() } else { None },
+                sender_name: if previews {
+                    row.sender_name.as_deref()
+                } else {
+                    None
+                },
+            })
+            .collect()
+    }
+    serde_json::to_string(&Reply {
+        ok: true,
+        active: lines(&snapshot.active, previews),
+        messages: lines(&snapshot.incoming, previews),
+    })
+    .unwrap_or_else(|_| r#"{"ok":false}"#.to_owned())
+}
+
 #[cfg(any(target_os = "android", feature = "host-jni"))]
 mod jni_boundary {
     use crate::inbox_jni::{READER, identifier, read_path, read_text};
     use jni::{
         JNIEnv,
         objects::{JClass, JString, JObjectArray},
-        sys::{jint, jlong, jstring},
+        sys::{jboolean, jint, jlong, jstring},
     };
     use std::{
         panic::{AssertUnwindSafe, catch_unwind},
@@ -69,6 +126,62 @@ mod jni_boundary {
 
     const FAILED: &str = "{\"ok\":false,\"error\":\"input_invalid\"}";
 
+    fn active_ids(env: &mut JNIEnv<'_>, ids: &JObjectArray<'_>, max: usize) -> Option<Vec<String>> {
+        if ids.is_null() {
+            return None;
+        }
+        let count = env.get_array_length(ids).ok()?;
+        if count as usize > max {
+            return None;
+        }
+        let mut keys = Vec::with_capacity(count as usize);
+        for index in 0..count {
+            let item = JString::from(env.get_object_array_element(ids, index).ok()?);
+            keys.push(identifier(env, &item).ok()?);
+            env.delete_local_ref(item).ok()?;
+        }
+        Some(keys)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeNotify_snapshotNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        path: JString<'_>,
+        account: JString<'_>,
+        ids: JObjectArray<'_>,
+        after_ms: jlong,
+        after_id: JString<'_>,
+        limit: jint,
+        previews: jboolean,
+    ) -> jstring {
+        let reply = catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let keys = active_ids(&mut env, &ids, messenger_core::sqlite::inbox::MAX_POSTED)?;
+            let after_id = read_text(&mut env, &after_id, 512).ok()?;
+            let after = super::AfterMessage {
+                timestamp_ms: u64::try_from(after_ms).ok()?,
+                id: &after_id,
+            };
+            let limit = usize::try_from(limit).ok()?;
+            let previews = previews != 0;
+            let result = READER
+                .with_borrow_mut(|r| {
+                    r.notice_snapshot(Path::new(&path), &account, &keys, after, limit, previews)
+                })
+                .ok()?;
+            Some(super::snapshot_json(result, previews))
+        }));
+        if env.exception_check().unwrap_or(true) {
+            return ptr::null_mut();
+        }
+        let value = reply.ok().flatten();
+        env.new_string(value.as_deref().unwrap_or(FAILED))
+            .map(|s| s.into_raw())
+            .unwrap_or(ptr::null_mut())
+    }
+
     /// A recheck never creates a cursor or advances a notification watermark.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeNotify_activeNative(
@@ -77,15 +190,7 @@ mod jni_boundary {
         let reply = catch_unwind(AssertUnwindSafe(|| {
             let path = read_path(&mut env, &path).ok()?;
             let account = identifier(&mut env, &account).ok()?;
-            if ids.is_null() { return None; }
-            let count = env.get_array_length(&ids).ok()?;
-            if !(1..=super::MAX_INCOMING as i32).contains(&count) { return None; }
-            let mut messages = Vec::with_capacity(count as usize);
-            for index in 0..count {
-                let item = JString::from(env.get_object_array_element(&ids, index).ok()?);
-                messages.push(identifier(&mut env, &item).ok()?);
-                env.delete_local_ref(item).ok()?;
-            }
+            let messages=active_ids(&mut env,&ids,super::MAX_INCOMING)?;
             let rows = READER.with_borrow_mut(|reader| {
                 reader.active_incoming(Path::new(&path), &account, &messages)
             }).ok()?;
