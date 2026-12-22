@@ -10,6 +10,7 @@ pub(crate) mod activity;
 mod plain;
 mod attachments;
 mod routes;
+mod removals;
 use plain::Outgoing;
 
 use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
@@ -610,7 +611,8 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
         sequence_started = true;
         for event in connector.poll(Instant::now(), POLL_BUDGET) {
             match event {
-                ConnectorEvent::Records { records, .. } => {
+                ConnectorEvent::Records { mut records, .. } => {
+                    removals::retain_final(&mut records);
                     let (threads, messages) = map_records(&records);
                     let save = media_pages.apply_page(&shared, &mut store, &account, &records,
                         &threads, messages, &mut sequence);
@@ -620,6 +622,12 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                             outbox.observe_modifications(&shared,&store,&account,&records);
                             shared.plain_activity(&mut store,&account,&records);
                             for thread in &threads { seen_threads.insert(thread.thread_id.clone(), thread.encrypted); }
+                            for record in &records {
+                                if let Record::ThreadDeleted {thread_key} = record {
+                                    let key = thread_key.to_string();
+                                    if store.thread_meta(&key).is_ok_and(|meta|meta.is_none()) { seen_threads.remove(&key); }
+                                }
+                            }
                             let mut status = lock(&shared.status);
                             status.threads = seen_threads.len() as u64;
                             status.encrypted_threads = seen_threads.values().filter(|encrypted| **encrypted).count() as u64;

@@ -51,6 +51,7 @@ impl InboxStore {
             let mut route = tx.prepare(
                 "SELECT encrypted=0 AND kind IN (1,2)
                  AND NOT EXISTS(SELECT 1 FROM inbox_plain_withdrawals WHERE thread_id=?1 AND message_id=?2)
+                 AND NOT EXISTS(SELECT 1 FROM inbox_plain_clears WHERE thread_id=?1 AND through_ms>=?3)
                  FROM inbox_threads WHERE thread_id=?1",
             )?;
             let mut parent = tx.prepare(
@@ -75,7 +76,14 @@ impl InboxStore {
                     return Err(error("input_invalid", "Missing attachment kind"));
                 }
                 match route
-                    .query_row([item.thread, item.id], |r| r.get::<_, bool>(0))
+                    .query_row(
+                        params![
+                            item.thread,
+                            item.id,
+                            item.original.map(|m| m.timestamp_ms as i64)
+                        ],
+                        |r| r.get::<_, bool>(0),
+                    )
                     .optional()?
                 {
                     None => {

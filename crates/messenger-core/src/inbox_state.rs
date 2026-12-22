@@ -18,9 +18,9 @@ use std::collections::HashMap;
 pub(super) const STATE_TABLE: &str = "CREATE TABLE inbox_message_state(message_id TEXT PRIMARY KEY,kind INTEGER NOT NULL CHECK(kind BETWEEN 0 AND 7),edited_at_ms INTEGER CHECK(edited_at_ms IS NULL OR edited_at_ms>=0),unsent INTEGER NOT NULL CHECK(unsent IN (0,1))) STRICT";
 pub(super) const REACTIONS_TABLE: &str = "CREATE TABLE inbox_reactions(message_id TEXT NOT NULL,sender_id TEXT NOT NULL,emoji TEXT NOT NULL,timestamp_ms INTEGER NOT NULL CHECK(timestamp_ms>=0),PRIMARY KEY(message_id,sender_id)) STRICT";
 
-const EDITS_TABLE: &str = "CREATE TABLE inbox_edit_versions(message_id TEXT PRIMARY KEY,edit_count INTEGER NOT NULL CHECK(edit_count>0)) STRICT";
+pub(super) const EDITS_TABLE: &str = "CREATE TABLE inbox_edit_versions(message_id TEXT PRIMARY KEY,edit_count INTEGER NOT NULL CHECK(edit_count>0)) STRICT";
 
-const REPLIES_TABLE: &str = "CREATE TABLE inbox_replies(message_id TEXT PRIMARY KEY,target_id TEXT NOT NULL CHECK(target_id<>message_id)) STRICT";
+pub(super) const REPLIES_TABLE: &str = "CREATE TABLE inbox_replies(message_id TEXT PRIMARY KEY,target_id TEXT NOT NULL CHECK(target_id<>message_id)) STRICT";
 
 /// A reply received in a conversation. IDs are never printed in diagnostics.
 pub struct ReplyLink {

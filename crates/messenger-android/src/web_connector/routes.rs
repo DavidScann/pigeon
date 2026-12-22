@@ -32,6 +32,10 @@ impl Watches {
 }
 
 impl Shared {
+    pub(super) fn retire_routes(&self, threads: &std::collections::HashSet<String>) {
+        lock(&self.routes).recent.retain(|(thread, _)| !threads.contains(thread));
+    }
+
     pub(super) fn route_revision(&self, thread: String) -> u64 {
         lock(&self.routes).observe(thread)
     }

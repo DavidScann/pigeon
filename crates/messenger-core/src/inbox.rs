@@ -37,6 +37,10 @@ pub use state::{
 #[path = "inbox_withdrawals.rs"]
 mod withdrawals;
 
+#[path = "inbox_removals.rs"]
+mod removals;
+pub use removals::PlainRemoval;
+
 #[path = "inbox_media.rs"]
 mod media;
 pub use media::{MediaOutcome, PlainMedia};
@@ -93,7 +97,7 @@ pub struct InboxMessage {
 }
 
 /// Newest first, with ties broken by descending opaque message ID. Cursors
-/// are valid only for this account and query on the same append-only inbox.
+/// are valid only for this account and query while the boundary row survives.
 #[derive(Debug, PartialEq, Eq)]
 pub struct InboxPage {
     pub messages: Vec<InboxMessage>,
@@ -290,6 +294,7 @@ impl InboxStore {
             themes::migrate(&tx)?;
             state::migrate(&tx)?;
             withdrawals::migrate(&tx)?;
+            removals::migrate(&tx)?;
             receipts::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
@@ -358,6 +363,7 @@ impl InboxStore {
         themes::migrate(&tx)?;
         state::migrate(&tx)?;
         withdrawals::migrate(&tx)?;
+        removals::migrate(&tx)?;
         receipts::migrate(&tx)?;
         tx.commit()?;
         Ok(())
@@ -376,8 +382,11 @@ impl InboxStore {
         if threads_schema(&tx)?.is_none() { return Err(error("schema_unsupported", "Inbox thread metadata is unavailable")); }
         let revision: i64 = tx.query_row("SELECT revision FROM inbox_meta WHERE singleton=1", [], |r| r.get(0))?;
         let mut changed = 0;
+        if !removals::clears(&tx)? { return Err(error("schema_unsupported", "Missing chat clear state")); }
         for update in threads {
             let stored = read_thread(&tx, &update.thread_id)?;
+            if stored.is_none() && !update.encrypted
+                && removals::stale(&tx, &update.thread_id, update.last_activity_ms as i64)? { continue; }
             let merged = match stored.clone() {
                 None => update.clone(),
                 Some(old) if update.last_activity_ms >= old.last_activity_ms => ThreadMeta {
@@ -676,9 +685,8 @@ impl InboxStore {
         };
         let newer = matches!(request, PageRequest::Newer(_));
         read_progress(tx, account)?;
-        // Both modes append messages; an edit or unsend only rewrites a body in place, keeping its
-        // rowid and its place in the order. Pin the initial high-water mark
-        // before selecting thread heads, so even a backfill waits for refresh.
+        // Pin the high-water mark before selecting thread heads. Even a backfill
+        // waits for refresh. Removal preserves the floor for existing cursors.
         let latest: i64 = tx.query_row("SELECT coalesce(max(rowid),0) FROM inbox_messages", [], |r| r.get(0))?;
         let invalid = || error("input_invalid", "Invalid inbox page cursor");
         let (ceiling, anchor) = match (&request, cursor) {
@@ -691,7 +699,8 @@ impl InboxStore {
                 if token.len() > MAX_CURSOR_BYTES { return Err(invalid()); }
                 let (owner, saved_scope, ceiling, id): (String, CursorScope, i64, String) =
                     serde_json::from_str(token).map_err(|_| invalid())?;
-                if owner != account || saved_scope != scope || ceiling <= 0 || ceiling > latest {
+                if owner != account || saved_scope != scope || ceiling <= 0
+                    || ceiling > latest && ceiling > removals::floor(tx)? {
                     return Err(invalid());
                 }
                 valid_id(&id)?;
@@ -923,8 +932,10 @@ fn validate_message(m: &InboxMessage) -> Result<(), StorageError> {
 
 fn insert_message(connection: &Connection, message: &InboxMessage) -> Result<bool, StorageError> {
     if already_stored(connection, message)? { return Ok(false); }
-    let inserted = connection.execute(
-        "INSERT INTO inbox_messages(id,thread_id,sender_id,body,timestamp_ms) VALUES(?1,?2,?3,?4,?5)",
+    let inserted = connection.prepare_cached(
+        "INSERT INTO inbox_messages(rowid,id,thread_id,sender_id,body,timestamp_ms)
+         VALUES((SELECT max(coalesce(max(rowid),0),coalesce((SELECT last_row FROM inbox_message_floor WHERE singleton=1),0))+1
+                 FROM inbox_messages),?1,?2,?3,?4,?5)")?.execute(
         params![message.id, message.thread_id, message.sender_id, message.body, message.timestamp_ms as i64],
     )?;
     if inserted != 1 { return Err(error("storage_corrupt", "Inbox message insert failed")); }

@@ -132,6 +132,32 @@ older single-file entries. The current limits are 32 files per message,
 The UI receives a temporary selection token. If a link is replaced or removed
 during the transfer, the app discards the bytes.
 
+### Received deletions
+
+A final `deleteMessage` removes that account's copy in a known plain chat.
+Search, resolved quotes, reactions and existing notification queries no
+longer return it. The separate unsend event keeps a notice. A final
+`deleteThread` clears local messages, metadata, participants, read state
+and saved thread artwork and color for a known plain one-to-one or group.
+The connector drops its media links, typing state and pending route
+choices. No delete request is sent. These changes leave protected local
+drafts and device preferences alone.
+
+A later replacement for the same key on the same page supersedes a
+delete. After a clear, delayed plain records at or before the last known
+activity time are suppressed. Newer metadata can reopen the chat.
+Encryption cutovers take priority. No gateway deletion clears an encrypted
+history. Unknown routes cannot authorize removing existing messages.
+A page whose anchor disappeared needs a refresh. Other pages keep their
+original upper row limit across deletion and backfill.
+
+These decisions are based on synthetic pages. The thread event supplies
+no reliable deletion time. A previously unseen message dated after the
+last known activity can still appear. The effect of the additional
+thread flag and the reference client's handling of ties remain unverified.
+
+### Changes and activity
+
 Edits and unsends require the original sender and conversation to match.
 A matching persisted change confirms them. Editing uses the server edit
 version to ignore older updates. A transport failure that might have sent a

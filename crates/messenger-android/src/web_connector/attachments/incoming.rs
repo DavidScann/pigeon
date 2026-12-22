@@ -142,6 +142,7 @@ impl Incoming {
         let directory = map_directory(records);
         let mut changes = shared.save_metadata(store, account, &directory, threads)?;
         shared.sync_appearance(store, account, records, threads, &directory, changes > 0);
+        changes += removals::apply(shared, store, account, records)?;
         changes += withdrawals(shared, store, account, records)?;
         store
             .filter_plain_messages(account, &mut messages)
@@ -712,6 +713,111 @@ mod tests {
                 .is_err()
         );
         assert!(f.db.apply_plain_media("8", &[]).is_err());
+    }
+
+    #[test]
+    fn deletion_drops_pending_parts_and_replays_cannot_republish_them() {
+        use messenger_protocol::lightspeed::DeletedMessage;
+        let mut f = Fixture::new();
+        let remove = |thread_key| {
+            Record::MessageDeleted(DeletedMessage {
+                thread_key,
+                message_id: "a".into(),
+            })
+        };
+        let album = || {
+            [
+                Record::Message(message("a", 42, Some("private caption"))),
+                part("a", 42, 0, "image/png"),
+            ]
+        };
+        f.apply(&album());
+        assert_eq!(f.parts("a").len(), 1);
+        assert_eq!(f.apply(&[remove(43)]), (0, 0));
+        assert_eq!(f.parts("a").len(), 1);
+        let mut replacement = vec![
+            remove(42),
+            Record::ThreadDeleted { thread_key: 42 },
+            thread(42, 1, "plain"),
+        ];
+        replacement.extend(album());
+        removals::retain_final(&mut replacement);
+        assert_eq!(replacement.len(), 3);
+        assert_eq!(f.apply(&replacement), (0, 0));
+        assert_eq!(f.parts("a").len(), 1);
+        assert_eq!(f.apply(&[remove(42)]), (0, 1));
+        assert!(f.parts("a").is_empty() && f.db.message("a").unwrap().is_none());
+        assert_eq!(f.apply(&album()), (0, 0));
+        f.apply(&[part("a", 42, 0, "video/mp4")]);
+        assert!(f.parts("a").is_empty() && f.pages.pending.is_empty());
+        f.apply(&[part("orphan", 42, 0, "audio/aac")]);
+        assert_eq!(f.pages.parts, 1);
+        f.apply(&[Record::MessageDeleted(DeletedMessage {
+            thread_key: 42,
+            message_id: "orphan".into(),
+        })]);
+        assert_eq!(f.pages.parts, 0);
+        f.apply(&[Record::Message(message("orphan", 42, Some("later")))]);
+        assert!(f.db.message("orphan").unwrap().is_none());
+    }
+
+    #[test]
+    fn clear_retires_only_one_route_and_rejects_pre_clear_backfill_after_reopening() {
+        let mut f = Fixture::new();
+        let revision = f.shared.route_revision("42".into());
+        let keep = f.shared.route_revision("43".into());
+        let album = || {
+            [
+                Record::Message(message("a", 42, Some("photo"))),
+                part("a", 42, 0, "image/png"),
+            ]
+        };
+        f.apply(&album());
+        f.apply(&[part("pending", 42, 0, "audio/aac")]);
+        f.apply(&[Record::Message(message("b", 43, Some("keep")))]);
+        assert_eq!(f.apply(&[Record::ThreadDeleted { thread_key: 42 }]), (0, 1));
+        assert_ne!(revision, f.shared.route_revision("42".into()));
+        assert_eq!(keep, f.shared.route_revision("43".into()));
+        assert!(f.db.message("b").unwrap().is_some());
+        assert!(f.parts("a").is_empty() && f.pages.pending.is_empty());
+        assert!(!plain::plain_thread(&f.db, "7", "42"));
+        let Record::Thread(mut revived) = thread(42, 1, "new") else {
+            unreachable!()
+        };
+        revived.last_activity_ms = Some(1_700_000_000_600);
+        let mut fresh = message("new", 42, Some("new caption"));
+        fresh.timestamp_ms = revived.last_activity_ms;
+        f.db = InboxStore::open(&f.root.join("db"), "7").unwrap();
+        f.apply(&album());
+        f.apply(&[
+            Record::Thread(revived),
+            Record::Message(fresh),
+            part("new", 42, 0, "image/png"),
+        ]);
+        assert!(f.db.message("a").unwrap().is_none());
+        assert!(f.parts("a").is_empty());
+        assert_eq!(f.parts("new").len(), 1);
+        assert_eq!(
+            f.db.history_page("7", "42", None, 50)
+                .unwrap()
+                .messages
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn thread_delete_never_clears_an_encrypted_or_concurrently_cut_over_chat() {
+        let mut f = Fixture::new();
+        f.apply(&[Record::Message(message("prior", 42, Some("prior")))]);
+        f.apply(&[
+            Record::ThreadDeleted { thread_key: 42 },
+            Record::ThreadMovedToEncrypted { thread_key: 42 },
+            Record::ThreadDeleted { thread_key: 44 },
+        ]);
+        assert!(f.db.thread_meta("42").unwrap().unwrap().encrypted);
+        assert!(f.db.thread_meta("44").unwrap().unwrap().encrypted);
+        assert!(f.db.message("prior").unwrap().is_some());
     }
 
     #[test]

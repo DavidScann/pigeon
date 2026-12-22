@@ -30,6 +30,12 @@ struct Typing {
 }
 
 impl Activity {
+    pub(super) fn retire(&mut self, threads: &HashSet<String>) {
+        self.visible.retain(|item| !threads.contains(&item.thread));
+        self.typing.retain(|item| !threads.contains(&item.thread));
+        self.inbound.retain(|(thread, _), _| !threads.contains(thread));
+    }
+
     fn update(&mut self, thread: &str, peer: &str, active: bool, now: Instant) {
         self.inbound.retain(|_, until| *until > now);
         let key = (thread.to_owned(), peer.to_owned());

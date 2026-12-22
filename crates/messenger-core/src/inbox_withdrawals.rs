@@ -19,6 +19,7 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
 
 pub(super) fn check(tx: &Transaction<'_>) -> Result<(), StorageError> {
     if !state::exact(tx, "inbox_plain_withdrawals", DDL)?
+        || !super::removals::clears(tx)?
         || threads_schema(tx)?.is_none()
         || !state::available(tx)?
     {
@@ -96,13 +97,14 @@ impl InboxStore {
             let mut allowed=tx.prepare(
                 "SELECT NOT EXISTS(SELECT 1 FROM inbox_threads WHERE thread_id=?1 AND encrypted=1)
                  AND NOT EXISTS(SELECT 1 FROM inbox_plain_withdrawals WHERE thread_id=?1 AND message_id=?2)
-                 AND NOT EXISTS(SELECT 1 FROM inbox_message_state WHERE message_id=?2 AND unsent=1)")?;
+                 AND NOT EXISTS(SELECT 1 FROM inbox_message_state WHERE message_id=?2 AND unsent=1)
+                 AND NOT EXISTS(SELECT 1 FROM inbox_plain_clears WHERE thread_id=?1 AND through_ms>=?3)")?;
             let mut keep = Vec::with_capacity(messages.len());
             for message in messages.iter() {
-                keep.push(
-                    allowed
-                        .query_row([&message.thread_id, &message.id], |r| r.get::<_, bool>(0))?,
-                );
+                keep.push(allowed.query_row(
+                    params![message.thread_id, message.id, message.timestamp_ms as i64],
+                    |r| r.get::<_, bool>(0),
+                )?);
             }
             let mut iter = keep.into_iter();
             messages.retain(|_| iter.next().unwrap());
