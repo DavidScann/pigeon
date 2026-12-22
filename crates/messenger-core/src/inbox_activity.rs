@@ -6,7 +6,7 @@ use super::{
     error, local::Companion, valid_id,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use std::{collections::HashMap, path::Path};
+use std::{collections::{HashMap, HashSet}, path::Path};
 
 const STORE: Companion = Companion {
     suffix: ".activity",
@@ -113,6 +113,7 @@ pub struct ActivityPage {
 /// are read after that transaction closes, just as for a basic activity page.
 pub struct ConversationPage {
     pub page: ActivityPage,
+    /// The sender's name in that chat, by message ID.
     pub names: HashMap<String, String>,
     pub details: HashMap<String, super::MessageDetail>,
 }
@@ -139,7 +140,7 @@ impl InboxReader {
         check_cursor(request, cursor)?;
         let received = self.page(path, account, request, cursor, limit)?;
         Ok(Self::with_companions(
-            path, account, request, cursor, received,
+            path, account, request, cursor, received, &HashSet::new(),
         ))
     }
 
@@ -152,26 +153,36 @@ impl InboxReader {
         limit: usize,
     ) -> Result<ConversationPage, StorageError> {
         check_cursor(request, cursor)?;
-        let (received, names, details) = self.read_checked(path, account, |tx| {
-            let page = super::InboxStore::page_in_transaction(tx, account, request, cursor, limit)?;
-            let mut senders = Vec::new();
-            let mut ids = Vec::with_capacity(page.messages.len());
-            for m in &page.messages {
-                if !senders.contains(&m.sender_id) {
-                    senders.push(m.sender_id.clone());
-                }
-                ids.push(m.id.clone());
-            }
+        let (received, names, details): (InboxPage, _, HashMap<String, super::MessageDetail>) = self.read_checked(path, account, |tx| {
+            let page = super::InboxStore::rows_in_transaction(tx, account, request, cursor, limit, true)?;
+            let ids: Vec<String> = page.messages.iter().map(|m| m.id.clone()).collect();
             // An unavailable optional table leaves its own projection empty,
             // never discarding a valid message page or mixing snapshots.
-            let names = super::InboxStore::contact_names_in_transaction(tx, account, &senders)
+            // A search page spans chats, and each chat has its own nicknames.
+            let mut known = HashMap::<(&str, &str), Option<String>>::new();
+            let mut names = HashMap::new();
+            for m in &page.messages {
+                let name = known
+                    .entry((&m.thread_id, &m.sender_id))
+                    .or_insert_with(|| {
+                        super::InboxStore::name_in_thread(tx, &m.thread_id, &m.sender_id).unwrap_or_default()
+                    });
+                if let Some(name) = name {
+                    names.insert(m.id.clone(), name.clone());
+                }
+            }
+            let mut details = super::InboxStore::message_details_in_transaction(tx, account, &ids)
                 .unwrap_or_default();
-            let details = super::InboxStore::message_details_in_transaction(tx, account, &ids)
-                .unwrap_or_default();
+            // Not optional: a line that lost its mark would be offered as a message.
+            for id in super::events::among(tx, &ids)? {
+                details.insert(id.to_owned(), super::MessageDetail { event: true, ..Default::default() });
+            }
+            drop(known);
             Ok((page, names, details))
         })?;
+        let events: HashSet<String> = details.iter().filter(|(_, detail)| detail.event).map(|(id, _)| id.clone()).collect();
         Ok(ConversationPage {
-            page: Self::with_companions(path, account, request, cursor, received),
+            page: Self::with_companions(path, account, request, cursor, received, &events),
             names,
             details,
         })
@@ -183,6 +194,7 @@ impl InboxReader {
         request: PageRequest<'_>,
         cursor: Option<&str>,
         received: InboxPage,
+        events: &HashSet<String>,
     ) -> ActivityPage {
         let threads = matches!(request, PageRequest::Threads);
         let latest = matches!(request, PageRequest::History(_)) && cursor.is_none();
@@ -196,12 +208,21 @@ impl InboxReader {
                 || vec![LocalActivity::default(); received.messages.len()],
                 |db| {
                     let mut lookup = Lookup::new(db)?;
+                    // The read marker belongs to the newest message, never to an event line.
+                    let head = received
+                        .messages
+                        .iter()
+                        .position(|message| !events.contains(&message.id));
                     received
                         .messages
                         .iter()
                         .enumerate()
                         .map(|(index, message)| {
-                            lookup.get(message, threads || latest && index == 0)
+                            if events.contains(&message.id) {
+                                Ok(LocalActivity::default())
+                            } else {
+                                lookup.get(message, threads || latest && Some(index) == head)
+                            }
                         })
                         .collect()
                 },

@@ -134,6 +134,8 @@ pub struct MessageDetail {
     pub seen: bool,
     /// Who read our newest message in a group, ready to show.
     pub seen_by: Option<String>,
+    /// An event line of the chat, not a message. It can only be shown.
+    pub event: bool,
 }
 
 impl MessageDetail {

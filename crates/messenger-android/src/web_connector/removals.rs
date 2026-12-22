@@ -78,7 +78,8 @@ pub(super) fn retain_final(records: &mut Vec<Record>) {
             Record::Thread(row) => {
                 later_threads.insert(row.thread_key);
             }
-            Record::Message(m) if !m.is_admin_message && m.sender_id.is_some_and(|s| s > 0) => {
+            // An event line is stored too, so its replacement also undoes a deletion.
+            Record::Message(m) if m.sender_id.is_some_and(|s| s > 0) => {
                 later_messages.insert((m.thread_key, m.message_id.as_str()));
             }
             Record::ThreadDeleted { thread_key } if later_threads.contains(thread_key) => {

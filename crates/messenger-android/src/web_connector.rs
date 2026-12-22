@@ -19,7 +19,7 @@ use plain::Outgoing;
 
 use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
 use messenger_core::sqlite::inbox::{
-    ContactName, InboxBatch, InboxMessage, InboxStore, MAX_DIRECTORY_UPDATES, MAX_NAME_BYTES, MAX_PICTURE_UPDATES, MAX_THEME_UPDATES, ParticipantChange,
+    ContactName, InboxBatch, InboxMessage, InboxStore, MAX_DIRECTORY_UPDATES, MAX_EVENTS, MAX_NAME_BYTES, MAX_PICTURE_UPDATES, MAX_THEME_UPDATES, ParticipantChange,
     PictureOwner, PictureUpdate, ReplyLink, StoredPictures, ThemeUpdate, ThreadFolder, ThreadMeta,
 };
 use messenger_protocol::{
@@ -405,7 +405,7 @@ impl Shared {
             for p in &directory.participants {
                 let id = match p {
                     ParticipantChange::Add { thread_id, .. } | ParticipantChange::Remove { thread_id, .. }
-                    | ParticipantChange::Clear { thread_id } => thread_id,
+                    | ParticipantChange::Clear { thread_id } | ParticipantChange::Nickname { thread_id, .. } => thread_id,
                 };
                 touched.insert(id);
             }
@@ -487,6 +487,46 @@ pub(crate) fn map_records(records: &[Record]) -> (Vec<ThreadMeta>, Vec<InboxMess
     (threads, latest)
 }
 
+/// Group event lines ("someone added someone") from one batch. They are stored apart from
+/// messages (see `inbox_events`), so nothing can notify for, count or answer one. A line without
+/// text is dropped, and so is one too long to store.
+pub(crate) fn map_events(records: &[Record]) -> Vec<InboxMessage> {
+    let mut events: Vec<InboxMessage> = Vec::new();
+    for record in records {
+        let Record::Message(message) = record else { continue };
+        if !message.is_admin_message || message.is_unsent || message.thread_key <= 0
+            || message.message_id.is_empty() || message.message_id.len() > 512
+            || message.message_id.chars().any(char::is_control) { continue; }
+        let Some(text) = message.text.as_deref().filter(|text| !text.is_empty() && text.len() <= MAX_EVENT_BYTES)
+            else { continue };
+        // The latest copy of a repeated line wins.
+        events.retain(|event| event.id != message.message_id);
+        events.push(InboxMessage {
+            id: message.message_id.clone(),
+            thread_id: message.thread_key.to_string(),
+            sender_id: message.sender_id.unwrap_or(0).max(0).to_string(),
+            body: text.to_owned(),
+            timestamp_ms: message.timestamp_ms.unwrap_or(0).max(0) as u64,
+        });
+    }
+    events
+}
+
+/// A longer line than the server writes. It would not be shown.
+const MAX_EVENT_BYTES: usize = 4_096;
+
+pub(crate) fn persist_events(store: &mut InboxStore, account: &str, records: &[Record])
+    -> Result<usize, (&'static str, &'static str)> {
+    let events = map_events(records);
+    if events.is_empty() { return Ok(0); }
+    let _writer = inbox_write_lock();
+    let mut changed = 0;
+    for chunk in events.chunks(MAX_EVENTS) {
+        changed += store.store_events(account, chunk).map_err(|e| ("events", e.code()))?;
+    }
+    Ok(changed)
+}
+
 /// Both connector threads write the same inbox file and the same checkpoint chain. One writer at a
 /// time keeps every read-checkpoint-then-apply step consistent.
 static INBOX_WRITE: Mutex<()> = Mutex::new(());
@@ -527,6 +567,11 @@ pub(crate) fn map_directory(records: &[Record]) -> Directory {
             Record::ParticipantAdded(added) if added.thread_key > 0 && added.contact_id > 0 => {
                 directory.participants.push(ParticipantChange::Add {
                     thread_id: added.thread_key.to_string(), contact_id: added.contact_id.to_string() });
+                if let Some(nickname) = &added.nickname {
+                    directory.participants.push(ParticipantChange::Nickname {
+                        thread_id: added.thread_key.to_string(), contact_id: added.contact_id.to_string(),
+                        name: (!nickname.is_empty()).then(|| nickname.clone()) });
+                }
             }
             Record::ParticipantRemoved { thread_key, contact_id } if *thread_key > 0 && *contact_id > 0 => {
                 directory.participants.push(ParticipantChange::Remove {
@@ -706,7 +751,10 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                     removals::retain_final(&mut records);
                     let (threads, messages) = map_records(&records);
                     let save = media_pages.apply_page(&shared, &mut store, &account, &records,
-                        &threads, messages, &mut sequence);
+                        &threads, messages, &mut sequence)
+                        // After the thread rows, and before this page's removals.
+                        .and_then(|(inserted, changes)|
+                            Ok((inserted, changes + persist_events(&mut store, &account, &records)?)));
                     match save {
                         Ok((inserted, changes)) => {
                             attachments::save(&shared,media_index.as_ref());
@@ -1432,7 +1480,54 @@ mod tests {
 
     fn participant(thread: i64, id: i64) -> Record {
         Record::ParticipantAdded(ThreadParticipant { thread_key: thread, contact_id: id,
-            nickname: Some("synthetic nick".into()), is_admin: false })
+            nickname: None, is_admin: false })
+    }
+
+    #[test]
+    fn a_full_participant_row_sets_or_clears_the_nickname_after_adding() {
+        let row = |nickname: Option<&str>| Record::ParticipantAdded(ThreadParticipant {
+            thread_key: 42, contact_id: 7, nickname: nickname.map(Into::into), is_admin: false });
+        let add = ParticipantChange::Add { thread_id: "42".into(), contact_id: "7".into() };
+        let named = |name: Option<&str>| ParticipantChange::Nickname {
+            thread_id: "42".into(), contact_id: "7".into(), name: name.map(Into::into) };
+        assert_eq!(map_directory(&[row(Some("Sammy")), row(Some("")), row(None)]).participants,
+            vec![add.clone(), named(Some("Sammy")), add.clone(), named(None), add]);
+    }
+
+    #[test]
+    fn event_lines_are_stored_once_apart_from_messages_and_notify_nothing() {
+        use messenger_core::sqlite::inbox::{AfterMessage, InboxReader, PageRequest};
+        let dir = std::env::temp_dir().join(format!("messengpui-web-events-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let account = "100";
+        let mut store = InboxStore::open(&path, account).unwrap();
+        let mut admin = message("mid.event", 42, Some("synthetic line"));
+        admin.is_admin_message = true;
+        admin.timestamp_ms = Some(1_800_000_000_009);
+        let mut reworded = admin.clone();
+        reworded.text = Some("synthetic line, again".into());
+        let mut blank = admin.clone();
+        blank.message_id = "mid.blank".into();
+        blank.text = Some(String::new());
+        let records = [thread(42, 2, "Synthetic group"), Record::Message(admin), Record::Message(blank),
+            Record::Message(reworded)];
+        let (threads, messages) = map_records(&records);
+        assert!(messages.is_empty());
+        persist(&mut store, account, &threads, &messages, &mut 0).unwrap();
+        assert_eq!(persist_events(&mut store, account, &records), Ok(1));
+        // A reconnect delivers the same page again.
+        assert_eq!(persist_events(&mut store, account, &records), Ok(0));
+        let mut reader = InboxReader::default();
+        let after = AfterMessage { timestamp_ms: 0, id: "" };
+        assert!(reader.incoming_after(&path, account, after, account, 20).unwrap().is_empty());
+        assert!(store.history_page(account, "42", None, 10).unwrap().messages.is_empty());
+        let page = reader.conversation_page(&path, account, PageRequest::History("42"), None, 10).unwrap();
+        assert_eq!(page.page.received.messages.len(), 1);
+        assert_eq!(page.page.received.messages[0].body, "synthetic line, again");
+        assert!(page.details["mid.event"].event);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

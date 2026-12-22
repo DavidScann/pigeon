@@ -60,7 +60,14 @@ fn separate(
             senders.push(m.sender_id.clone());
         }
     }
-    let names = reader.contact_names(path, OWNER, &senders).unwrap();
+    let contacts = reader.contact_names(path, OWNER, &senders).unwrap();
+    // The joined page names senders by message, since a name can differ by chat.
+    let names = page
+        .received
+        .messages
+        .iter()
+        .filter_map(|m| Some((m.id.clone(), contacts.get(&m.sender_id)?.clone())))
+        .collect();
     let ids: Vec<_> = page
         .received
         .messages

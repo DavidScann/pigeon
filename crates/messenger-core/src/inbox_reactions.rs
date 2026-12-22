@@ -49,7 +49,6 @@ impl InboxReader {
                 (REACTION_PAGE + 1) as i64
             ])?;
             let mut rows = Vec::new();
-            let mut senders = Vec::new();
             while let Some(row) = matched.next()? {
                 let actor: String = row.get(0)?;
                 valid_id(&actor)?;
@@ -57,16 +56,14 @@ impl InboxReader {
                 if emoji.len() > MAX_EMOJI_BYTES || emoji.chars().any(char::is_control) {
                     return Err(error("storage_corrupt", "Invalid stored reaction"));
                 }
-                senders.push(actor.clone());
                 rows.push(ReactionPerson {
                     id: actor,
                     name: None,
                     emoji,
                 });
             }
-            let mut names = InboxStore::contact_names_in_transaction(tx, account, &senders)?;
             for row in &mut rows {
-                row.name = names.remove(&row.id);
+                row.name = InboxStore::name_in_thread(tx, thread, &row.id)?;
             }
             Ok(rows)
         })

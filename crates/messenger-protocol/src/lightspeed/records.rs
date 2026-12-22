@@ -438,6 +438,7 @@ pub struct Contact {
 pub struct ThreadParticipant {
     pub thread_key: i64,
     pub contact_id: i64,
+    /// Empty when this person has no nickname in the thread; `None` when the row did not say.
     pub nickname: Option<String>,
     pub is_admin: bool,
 }
@@ -898,7 +899,9 @@ impl Record {
                 Record::ParticipantAdded(ThreadParticipant {
                     thread_key: a.i64(0)?,
                     contact_id: a.i64(1)?,
-                    nickname: a.opt_string(5)?.filter(|nickname| !nickname.is_empty()),
+                    // A row that reaches the position and holds nothing has no nickname.
+                    // A shorter row says nothing about it.
+                    nickname: a.opt_string(5)?.or_else(|| (values.len() > 5).then(String::new)),
                     is_admin: a.flag(6)?,
                 })
             }

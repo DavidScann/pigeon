@@ -323,7 +323,11 @@ impl InboxReader {
             ("0,0,0", "")
         };
         let directory = super::directory::available(tx)?;
-        let (name, contacts) = if directory {
+        let nicknamed = directory && super::nicknames::available(tx)?;
+        let (name, contacts) = if nicknamed {
+            ("coalesce(n.name,c.name)", "LEFT JOIN inbox_contacts c ON c.contact_id=m.sender_id
+              LEFT JOIN inbox_nicknames n ON n.thread_id=m.thread_id AND n.contact_id=m.sender_id")
+        } else if directory {
             ("c.name", "LEFT JOIN inbox_contacts c ON c.contact_id=m.sender_id")
         } else {
             ("NULL", "")
@@ -333,9 +337,17 @@ impl InboxReader {
              WHERE m.thread_id=?1 ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT 1"
         ))?;
         let mut members = if directory && filter.is_some() {
-            Some(tx.prepare("SELECT c.name FROM inbox_participants p
+            // A person is found by either name.
+            Some(tx.prepare(if nicknamed {
+                "SELECT c.name FROM inbox_participants p
                 JOIN inbox_contacts c ON c.contact_id=p.contact_id
-                WHERE p.thread_id=?1 AND p.contact_id<>?2 AND c.name IS NOT NULL")?)
+                WHERE p.thread_id=?1 AND p.contact_id<>?2 AND c.name IS NOT NULL
+                UNION ALL SELECT name FROM inbox_nicknames WHERE thread_id=?1 AND contact_id<>?2"
+            } else {
+                "SELECT c.name FROM inbox_participants p
+                JOIN inbox_contacts c ON c.contact_id=p.contact_id
+                WHERE p.thread_id=?1 AND p.contact_id<>?2 AND c.name IS NOT NULL"
+            })?)
         } else { None };
         let mut rows = Vec::with_capacity(limit.min(100));
         let next_cursor = InboxStore::visit_thread_metas(tx, account, list, cursor, limit, true, filter, |thread| {

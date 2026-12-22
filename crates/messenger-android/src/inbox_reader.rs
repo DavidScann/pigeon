@@ -85,7 +85,7 @@ mod android {
             let thread_id: JObject = env.new_string(&message.thread_id)?.into();
             let sender_id: JObject = env.new_string(&message.sender_id)?.into();
             let body: JObject = env.new_string(&message.body)?.into();
-            let sender_name: JObject = match sender_names.get(&message.sender_id) {
+            let sender_name: JObject = match sender_names.get(&message.id) {
                 Some(name) => env.new_string(name)?.into(),
                 None => JObject::null(),
             };
@@ -149,7 +149,8 @@ mod android {
                     JValue::Int(-1),
                     JValue::Object(&sender_name),
                     JValue::Bool(false.into()),
-                    JValue::Int(detail.map_or(0, |d| d.kind.code() as jint)),
+                    // Matches `NativeInbox.KIND_EVENT`, which no stored message has.
+                    JValue::Int(detail.map_or(0, |d| if d.event { 8 } else { d.kind.code() as jint })),
                     JValue::Bool(detail.is_some_and(|d| d.edited).into()),
                     JValue::Bool(detail.is_some_and(|d| d.unsent).into()),
                     JValue::Object(&reactions),

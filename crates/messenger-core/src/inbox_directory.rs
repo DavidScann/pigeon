@@ -6,7 +6,7 @@
 //! server left unnamed and to show who sent a message. Names are personal
 //! data: nothing here logs, formats or returns one outside a result value.
 
-use super::{InboxReader, InboxStore, MAX_NAME_BYTES, StorageError, ThreadFolder, blocks, error, folders, read_progress, valid_id};
+use super::{InboxReader, InboxStore, MAX_NAME_BYTES, StorageError, ThreadFolder, blocks, error, folders, nicknames, read_progress, valid_id};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::HashMap;
 
@@ -40,6 +40,8 @@ pub enum ParticipantChange {
     Remove { thread_id: String, contact_id: String },
     /// Drop every participant of the thread.
     Clear { thread_id: String },
+    /// What a person is called in this thread; `None` brings the contact name back.
+    Nickname { thread_id: String, contact_id: String, name: Option<String> },
 }
 
 /// What a thread is, for deciding whether an encrypted message can be sent into it.
@@ -199,6 +201,9 @@ impl InboxStore {
                     valid_id(thread_id)?; valid_id(contact_id)?;
                 }
                 ParticipantChange::Clear { thread_id } => valid_id(thread_id)?,
+                ParticipantChange::Nickname { thread_id, contact_id, .. } => {
+                    valid_id(thread_id)?; valid_id(contact_id)?;
+                }
             }
         }
         let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -228,6 +233,9 @@ impl InboxStore {
                     let removed = tx.execute("DELETE FROM inbox_participants WHERE thread_id=?1", [thread_id])?;
                     total -= removed as i64;
                     changed += removed;
+                }
+                ParticipantChange::Nickname { thread_id, contact_id, name } => {
+                    changed += nicknames::apply(&tx, thread_id, contact_id, name.as_deref())?;
                 }
             }
         }
@@ -324,8 +332,7 @@ impl InboxStore {
             [a, b] if b == account && a != account => a.clone(),
             _ => return Ok(None),
         };
-        let saved = meta.name.filter(|name| !name.trim().is_empty());
-        let title = match saved { Some(name) => Some(name), None => Self::derived_thread_name(&tx, account, thread_id)? };
+        let title = Self::thread_title(&tx, account, thread_id, meta.kind, meta.name)?;
         tx.commit()?;
         Ok(Some(CallTarget { peer, encrypted: meta.encrypted, title }))
     }
@@ -367,17 +374,46 @@ impl InboxStore {
     /// contact whose ID is the thread's (a private chat before any participant
     /// row arrived). None when nothing is known.
     pub(super) fn derived_thread_name(tx: &Transaction<'_>, account: &str, thread_id: &str) -> Result<Option<String>, StorageError> {
-        let mut statement = tx.prepare_cached(
+        let nicknamed = nicknames::available(tx)?;
+        let mut statement = tx.prepare_cached(if nicknamed {
+            "SELECT coalesce(n.name,c.name) FROM inbox_participants p
+             LEFT JOIN inbox_contacts c ON c.contact_id=p.contact_id
+             LEFT JOIN inbox_nicknames n ON n.thread_id=p.thread_id AND n.contact_id=p.contact_id
+             WHERE p.thread_id=?1 AND p.contact_id<>?2 AND coalesce(n.name,c.name) IS NOT NULL ORDER BY p.rowid LIMIT ?3"
+        } else {
             "SELECT c.name FROM inbox_participants p JOIN inbox_contacts c ON c.contact_id=p.contact_id
-             WHERE p.thread_id=?1 AND p.contact_id<>?2 AND c.name IS NOT NULL ORDER BY p.rowid LIMIT ?3")?;
+             WHERE p.thread_id=?1 AND p.contact_id<>?2 AND c.name IS NOT NULL ORDER BY p.rowid LIMIT ?3"
+        })?;
         let mut names: Vec<String> = Vec::with_capacity(TITLE_NAMES);
         let mut rows = statement.query(params![thread_id, account, (TITLE_NAMES * 2) as i64])?;
         while let Some(row) = rows.next()? {
             let name: String = row.get(0)?;
             if !names.contains(&name) && names.len() < TITLE_NAMES { names.push(name); }
         }
-        if names.is_empty() { return name_of(tx, thread_id); }
+        if names.is_empty() { return Self::name_in_thread(tx, thread_id, thread_id); }
         Ok(Some(names.join(", ")))
+    }
+
+    /// What a chat is called: the other person's nickname in a one-to-one, else the name the
+    /// server saved, else one made of the participants.
+    pub(super) fn thread_title(tx: &Transaction<'_>, account: &str, thread_id: &str, kind: i64, saved: Option<String>)
+        -> Result<Option<String>, StorageError> {
+        if matches!(kind, 1 | 15) && let Some(name) = nicknames::of_peer(tx, account, thread_id)? {
+            return Ok(Some(name));
+        }
+        match saved.filter(|name| !name.trim().is_empty()) {
+            Some(name) => Ok(Some(name)),
+            None if available(tx)? => Self::derived_thread_name(tx, account, thread_id),
+            None => Ok(None),
+        }
+    }
+
+    /// What a person is called in one chat: their nickname there, else their name.
+    pub(super) fn name_in_thread(connection: &Connection, thread_id: &str, contact_id: &str)
+        -> Result<Option<String>, StorageError> {
+        if let Some(name) = nicknames::of(connection, thread_id, contact_id)? { return Ok(Some(name)); }
+        if !available(connection)? { return Ok(None); }
+        name_of(connection, contact_id)
     }
 
     /// Names for the given contact IDs. Unknown contacts are absent from the result.
@@ -432,9 +468,7 @@ impl InboxReader {
             read_progress(tx,account)?;
             if super::threads_schema(tx)?.is_none() {return Ok(None);}
             let Some(meta)=super::read_thread(tx,thread)? else {return Ok(None);};
-            if let Some(name)=meta.name.filter(|n|!n.trim().is_empty()) {return Ok(Some(name));}
-            if available(tx)? {return InboxStore::derived_thread_name(tx,account,thread);}
-            Ok(None)
+            InboxStore::thread_title(tx,account,thread,meta.kind,meta.name)
         })
     }
 }

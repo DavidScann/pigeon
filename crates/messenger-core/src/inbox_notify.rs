@@ -7,7 +7,7 @@
 //! logs or formats them outside the returned values.
 
 use super::{
-    InboxReader, InboxStore, MessageKind, StorageError, ThreadFolder, directory, error, folders, read_progress,
+    InboxReader, InboxStore, MessageKind, StorageError, ThreadFolder, error, folders, read_progress,
     read_thread, threads_schema, valid_id,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -268,17 +268,8 @@ impl InboxStore {
         -> Result<Vec<IncomingNotice>, StorageError> {
         if rows.is_empty() { return Ok(rows); }
         let has_threads = threads_schema(tx)?.is_some();
-        let has_directory = directory::available(tx)?;
-        let mut senders: Vec<String> = Vec::new();
-        let mut distinct = std::collections::HashSet::new();
-        for row in &rows {
-            if distinct.insert(row.sender_id.as_str()) { senders.push(row.sender_id.clone()); }
-        }
-        drop(distinct);
-        let mut names = std::collections::HashMap::new();
-        for chunk in senders.chunks(super::MAX_NAME_LOOKUPS) {
-            names.extend(Self::contact_names_in_transaction(tx, account, chunk)?);
-        }
+        // A nickname belongs to one chat, so a name is resolved per chat and sender.
+        let mut names = std::collections::HashMap::<(String, String), Option<String>>::new();
         // Titles are resolved once per thread; a stored name is never rewritten.
         let mut titles = std::collections::HashMap::<String, (Option<String>,bool)>::new();
         for row in &mut rows {
@@ -288,18 +279,19 @@ impl InboxStore {
                     let thread = row.thread_id.clone();
                     let meta = if has_threads { read_thread(tx, &thread)? } else { None };
                     let encrypted = meta.as_ref().is_some_and(|m| m.encrypted);
-                    let saved = meta.and_then(|m| m.name).filter(|name| !name.trim().is_empty());
-                    let title = match saved {
-                        Some(name) => Some(name),
-                        None if has_directory => Self::derived_thread_name(tx, account, &thread)?,
-                        None => None,
-                    };
+                    let kind = meta.as_ref().map_or(0, |m| m.kind);
+                    let title = Self::thread_title(tx, account, &thread, kind, meta.and_then(|m| m.name))?;
                     titles.entry(thread).or_insert((title, encrypted))
                 }
             };
             row.title = value.0.clone();
             row.encrypted = value.1;
-            row.sender_name = names.get(&row.sender_id).cloned();
+            row.sender_name = match names.entry((row.thread_id.clone(), row.sender_id.clone())) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(Self::name_in_thread(tx, &row.thread_id, &row.sender_id)?).clone()
+                }
+            };
         }
         Ok(rows)
     }

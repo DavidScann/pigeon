@@ -91,6 +91,11 @@ pub use quick_emoji::valid_quick_emoji;
 
 #[path = "inbox_themes.rs"]
 mod themes;
+#[path = "inbox_nicknames.rs"]
+mod nicknames;
+#[path = "inbox_events.rs"]
+mod events;
+pub use events::MAX_EVENTS;
 pub use themes::{MAX_THEME_ROWS, MAX_THEME_UPDATES, ThemeUpdate};
 
 #[path = "inbox_notify.rs"]
@@ -336,6 +341,8 @@ impl InboxStore {
             folders::migrate(&tx)?;
             manage::migrate(&tx)?;
             blocks::migrate(&tx)?;
+            nicknames::migrate(&tx)?;
+            events::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -410,6 +417,8 @@ impl InboxStore {
         folders::migrate(&tx)?;
         manage::migrate(&tx)?;
         blocks::migrate(&tx)?;
+        nicknames::migrate(&tx)?;
+        events::migrate(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -587,8 +596,8 @@ impl InboxStore {
                 let mut thread = thread_from_row(row)?;
                 // The unfiltered reader needs no title or preview on the lookahead row.
                 if matched == limit && filter.is_none() { return Ok(boundary); }
-                if derive_titles && thread.name.as_deref().is_none_or(|name| name.trim().is_empty()) {
-                    thread.name = Self::derived_thread_name(tx, account, &thread.thread_id)?;
+                if derive_titles {
+                    thread.name = Self::thread_title(tx, account, &thread.thread_id, thread.kind, thread.name.take())?;
                 }
                 let candidate = if matched + 1 == limit {
                     Some((thread.last_activity_ms as i64, thread.thread_id.clone()))
@@ -730,8 +739,17 @@ impl InboxStore {
         Ok(page)
     }
 
+    /// Messages only. Everything that acts on a row (reply, draft, read marker) reads this way.
     fn page_in_transaction(
         tx: &rusqlite::Transaction<'_>, account: &str, request: PageRequest<'_>, cursor: Option<&str>, limit: usize,
+    ) -> Result<InboxPage, StorageError> {
+        Self::rows_in_transaction(tx, account, request, cursor, limit, false)
+    }
+
+    /// With `lines`, one conversation's pages also carry its event lines, for showing only.
+    fn rows_in_transaction(
+        tx: &rusqlite::Transaction<'_>, account: &str, request: PageRequest<'_>, cursor: Option<&str>, limit: usize,
+        lines: bool,
     ) -> Result<InboxPage, StorageError> {
         if !(1..=100).contains(&limit) { return Err(error("input_invalid", "Invalid inbox page size")); }
         let scope = request.scope()?;
@@ -746,9 +764,13 @@ impl InboxStore {
         };
         let newer = matches!(request, PageRequest::Newer(_));
         read_progress(tx, account)?;
+        // A conversation search matches message text only.
+        let lines = lines && needle.is_none() && thread.is_some() && events::available(tx)?;
         // Pin the high-water mark before selecting thread heads. Even a backfill
         // waits for refresh. Removal preserves the floor for existing cursors.
         let latest: i64 = tx.query_row("SELECT coalesce(max(rowid),0) FROM inbox_messages", [], |r| r.get(0))?;
+        // A chat can hold event lines and no message, and its cursor still needs a ceiling.
+        let latest = if lines { latest.max(1) } else { latest };
         let invalid = || error("input_invalid", "Invalid inbox page cursor");
         let (ceiling, anchor) = match (&request, cursor) {
             (PageRequest::FromMessage { id, .. }, None) => {
@@ -781,10 +803,20 @@ impl InboxStore {
                  WHERE id=?1 AND rowid<=?2 AND (?3 IS NULL OR thread_id=?3)",
             )?;
             let mut rows = lookup.query(params![id, ceiling, thread])?;
-            let row = rows.next()?.ok_or_else(|| if cursor.is_some() { invalid() } else {
-                error("input_invalid", "Invalid inbox history anchor")
-            })?;
-            let message = MessageRef::checked_row(row)?;
+            let event;
+            let message = match rows.next()? {
+                Some(row) => MessageRef::checked_row(row)?,
+                None => {
+                    let found = match thread {
+                        Some(thread) if lines => events::find(tx, thread, id)?,
+                        _ => None,
+                    };
+                    event = found.ok_or_else(|| if cursor.is_some() { invalid() } else {
+                        error("input_invalid", "Invalid inbox history anchor")
+                    })?;
+                    MessageRef::from(&event)
+                }
+            };
             if needle.as_ref().is_some_and(|q| !message.body.to_lowercase().contains(q)) {
                 return Err(invalid());
             }
@@ -795,7 +827,9 @@ impl InboxStore {
                      WHERE thread_id=?1 AND rowid<=?2 AND (timestamp_ms,id)>(?3,?4))",
                     params![thread, ceiling, anchor_time, id], |row| row.get(0),
                 )?;
-                if has_newer {
+                if has_newer || lines
+                    && !events::beside(tx, thread, Some((message.timestamp_ms as i64, message.id)), true, 1)?.is_empty()
+                {
                     newer_cursor = Some(encode(&CursorScope::Newer { newer_thread: thread.to_owned() }, id)?);
                 }
                 messages.push(message.into_owned());
@@ -803,6 +837,7 @@ impl InboxStore {
         }
         // Validate the extra row as usual, but only copy messages we return.
         let mut has_more = false;
+        let anchored = messages.len();
         if let (Some(needle), None) = (&needle, thread) {
             has_more = search::collect(tx, ceiling, anchor_time.zip(anchor.as_deref()), needle, limit, &mut messages)?;
         } else {
@@ -825,6 +860,24 @@ impl InboxStore {
                     break;
                 }
                 messages.push(message.into_owned());
+            }
+        }
+        if lines && let Some(thread) = thread {
+            let boundary = anchor_time.zip(anchor.as_deref());
+            let beside = events::beside(tx, thread, boundary, newer, limit + 1 - anchored)?;
+            if !beside.is_empty() {
+                // Both sources are in page order already; a stable sort merges them.
+                let key = |m: &InboxMessage| (m.timestamp_ms, m.id.clone());
+                let mut merged = messages.split_off(anchored);
+                merged.extend(beside);
+                if newer {
+                    merged.sort_by_key(key);
+                } else {
+                    merged.sort_by_key(|m| std::cmp::Reverse(key(m)));
+                }
+                has_more |= merged.len() > limit - anchored;
+                merged.truncate(limit - anchored);
+                messages.extend(merged);
             }
         }
         let mut next_cursor = if has_more {

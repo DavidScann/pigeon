@@ -63,9 +63,16 @@ impl InboxStore {
                  ON CONFLICT(message_id) DO UPDATE SET unsent=1 WHERE unsent=0")?;
             let mut clear =
                 tx.prepare("UPDATE inbox_messages SET body='' WHERE thread_id=?1 AND id=?2")?;
+            // An event line that is taken back just goes.
+            let mut event = super::events::available(&tx)?
+                .then(|| tx.prepare("DELETE FROM inbox_events WHERE thread_id=?1 AND message_id=?2"))
+                .transpose()?;
             for (thread, id) in keys {
                 valid_id(thread)?;
                 valid_id(id)?;
+                if let Some(event) = &mut event {
+                    changed += event.execute(params![thread, id])?;
+                }
                 if mark.execute(params![thread, id])? > 0 {
                     changed += clear.execute(params![thread, id])?;
                 } else {

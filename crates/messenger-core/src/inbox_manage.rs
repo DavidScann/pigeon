@@ -7,7 +7,7 @@
 
 use super::{
     InboxReader, InboxStore, StorageError, ThreadFolder, blocks, directory, error, folders,
-    read_progress, read_thread, state, threads_schema, valid_id,
+    nicknames, read_progress, read_thread, state, threads_schema, valid_id,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{fmt, path::Path};
@@ -24,6 +24,8 @@ pub const MAX_LISTED_MEMBERS: i64 = 500;
 pub struct ChatMember {
     pub contact_id: String,
     pub name: Option<String>,
+    /// What this chat calls them.
+    pub nickname: Option<String>,
 }
 
 /// One saved chat, as chat management needs it. `Debug` shows no names or IDs.
@@ -37,7 +39,7 @@ pub struct ChatInfo {
     pub listed: bool,
     /// The name the server saved, if any.
     pub name: Option<String>,
-    /// Sorted by name, unnamed last, at most [`MAX_LISTED_MEMBERS`].
+    /// Sorted by the name shown here, unnamed last, at most [`MAX_LISTED_MEMBERS`].
     pub members: Vec<ChatMember>,
     /// The account-wide mute: -1 until turned off, 0 none, else a Unix time in ms.
     pub mute_until_ms: i64,
@@ -103,17 +105,24 @@ fn info_in_transaction(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let members = {
-        let mut statement = tx.prepare(
-            "SELECT p.contact_id, c.name FROM inbox_participants p
-             LEFT JOIN inbox_contacts c ON c.contact_id=p.contact_id
+        let (nickname, join) = if nicknames::available(tx)? {
+            ("n.name", "LEFT JOIN inbox_nicknames n ON n.thread_id=p.thread_id AND n.contact_id=p.contact_id")
+        } else {
+            ("NULL", "")
+        };
+        let shown = format!("coalesce({nickname},c.name)");
+        let mut statement = tx.prepare(&format!(
+            "SELECT p.contact_id, c.name, {nickname} FROM inbox_participants p
+             LEFT JOIN inbox_contacts c ON c.contact_id=p.contact_id {join}
              WHERE p.thread_id=?1
-             ORDER BY c.name IS NULL, c.name COLLATE NOCASE, p.contact_id LIMIT ?2",
-        )?;
+             ORDER BY {shown} IS NULL, {shown} COLLATE NOCASE, p.contact_id LIMIT ?2"
+        ))?;
         statement
             .query_map(params![thread, MAX_LISTED_MEMBERS], |r| {
                 Ok(ChatMember {
                     contact_id: r.get(0)?,
                     name: r.get(1)?,
+                    nickname: r.get(2)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?

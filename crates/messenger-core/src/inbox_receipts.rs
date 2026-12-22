@@ -342,11 +342,18 @@ pub(super) fn group_lines(conn: &Connection, account: &str, ids: &[String]) -> R
     let mut lines = Vec::new();
     for (id, thread, at) in heads {
         // Earliest reader first; the names lead with whoever has one.
-        let mut query = conn.prepare_cached(
+        let mut query = conn.prepare_cached(if super::nicknames::available(conn)? {
+            "SELECT coalesce(n.name,c.name) FROM inbox_group_reads r
+             JOIN inbox_participants p ON p.thread_id=r.thread_id AND p.contact_id=r.contact_id
+             LEFT JOIN inbox_contacts c ON c.contact_id=r.contact_id
+             LEFT JOIN inbox_nicknames n ON n.thread_id=r.thread_id AND n.contact_id=r.contact_id
+             WHERE r.thread_id=?1 AND r.through_ms>=?2 AND r.contact_id<>?3 ORDER BY r.through_ms,r.contact_id"
+        } else {
             "SELECT c.name FROM inbox_group_reads r
              JOIN inbox_participants p ON p.thread_id=r.thread_id AND p.contact_id=r.contact_id
              LEFT JOIN inbox_contacts c ON c.contact_id=r.contact_id
-             WHERE r.thread_id=?1 AND r.through_ms>=?2 AND r.contact_id<>?3 ORDER BY r.through_ms,r.contact_id")?;
+             WHERE r.thread_id=?1 AND r.through_ms>=?2 AND r.contact_id<>?3 ORDER BY r.through_ms,r.contact_id"
+        })?;
         let readers = query
             .query_map(params![thread, at, account], |r| r.get::<_, Option<String>>(0))?
             .collect::<Result<Vec<_>, _>>()?;

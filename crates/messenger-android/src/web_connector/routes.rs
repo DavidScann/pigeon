@@ -62,7 +62,8 @@ impl Shared {
                 || directory.participants.iter().any(|p| match p {
                     ParticipantChange::Add { thread_id, .. }
                     | ParticipantChange::Remove { thread_id, .. }
-                    | ParticipantChange::Clear { thread_id } => thread_id == id,
+                    | ParticipantChange::Clear { thread_id }
+                    | ParticipantChange::Nickname { thread_id, .. } => thread_id == id,
                 })
         };
         let watched = lock(&self.routes).recent.clone();

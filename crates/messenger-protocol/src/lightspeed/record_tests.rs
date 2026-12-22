@@ -592,13 +592,18 @@ fn participants_map_thread_contact_nickname_and_admin() {
     assert_eq!(participant.nickname, None);
     assert!(!participant.is_admin);
 
-    let empty = row(7, &[(0, int(THREAD)), (1, int(PEER)), (5, json!(""))]);
-    let Record::ParticipantAdded(participant) =
-        one("addParticipantIdToGroupThread", empty).unwrap()
-    else {
-        panic!()
-    };
-    assert_eq!(participant.nickname, None);
+    // A full row with an empty or null position says there is no nickname.
+    for empty in [
+        row(7, &[(0, int(THREAD)), (1, int(PEER)), (5, json!(""))]),
+        row(7, &[(0, int(THREAD)), (1, int(PEER))]),
+    ] {
+        let Record::ParticipantAdded(participant) =
+            one("addParticipantIdToGroupThread", empty).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(participant.nickname.as_deref(), Some(""));
+    }
 
     assert!(matches!(
         one("addParticipantIdToGroupThread", vec![int(THREAD)]),

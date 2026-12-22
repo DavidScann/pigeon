@@ -8,8 +8,8 @@
 //! removed ID so later inserts stay above every existing pagination ceiling.
 
 use super::{
-    InboxStore, MAX_CHANGES, StorageError, directory, error, folders, history, manage, pictures, read_progress, receipts,
-    state, themes, valid_id, withdrawals,
+    InboxStore, MAX_CHANGES, StorageError, directory, error, events, folders, history, manage, nicknames, pictures,
+    read_progress, receipts, state, themes, valid_id, withdrawals,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -148,6 +148,8 @@ impl InboxStore {
             || !receipts::available(&tx)?
             || !folders::available(&tx)?
             || !state::exact(&tx, "inbox_mutes", manage::MUTES_TABLE)?
+            || !nicknames::available(&tx)?
+            || !events::available(&tx)?
         {
             return Err(error(
                 "schema_unsupported",
@@ -187,6 +189,10 @@ impl InboxStore {
                 if saved.is_some() && meta.is_none() {
                     continue;
                 }
+                changed += tx.execute(
+                    "DELETE FROM inbox_events WHERE thread_id=?1 AND message_id=?2",
+                    [thread, id],
+                )?;
                 tx.execute(
                     "INSERT OR IGNORE INTO inbox_plain_withdrawals(thread_id,message_id) VALUES(?1,?2)",
                     [thread,id],
@@ -197,7 +203,10 @@ impl InboxStore {
                 changed += retire_message(&tx, thread, id)?;
             } else if let Some(meta) = meta {
                 let through:i64=tx.query_row(
-                    "SELECT max(?2,coalesce(max(timestamp_ms),0)) FROM inbox_messages WHERE thread_id=?1",
+                    // An event line can be the newest thing in the chat.
+                    "SELECT max(?2,coalesce(max(timestamp_ms),0)) FROM (
+                        SELECT timestamp_ms FROM inbox_messages WHERE thread_id=?1
+                        UNION ALL SELECT timestamp_ms FROM inbox_events WHERE thread_id=?1)",
                     params![thread,meta.last_activity_ms as i64],|r|r.get(0),
                 )?;
                 tx.execute(
@@ -222,6 +231,8 @@ impl InboxStore {
                 for sql in [
                     "DELETE FROM inbox_messages WHERE thread_id=?1",
                     "DELETE FROM inbox_participants WHERE thread_id=?1",
+                    "DELETE FROM inbox_nicknames WHERE thread_id=?1",
+                    "DELETE FROM inbox_events WHERE thread_id=?1",
                     "DELETE FROM inbox_read_state WHERE thread_id=?1",
                     "DELETE FROM inbox_group_reads WHERE thread_id=?1",
                     "DELETE FROM inbox_pictures WHERE kind=0 AND id=?1",
