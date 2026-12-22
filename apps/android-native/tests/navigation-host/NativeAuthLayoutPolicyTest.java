@@ -11,6 +11,10 @@ public final class NativeAuthLayoutPolicyTest {
         // Preserve the reference portrait canvas and its existing footer coordinates.
         equal(1080, NativeAuthLayoutPolicy.contentWidth(1080, 0, 0, 3));
         close(2400, NativeAuthLayoutPolicy.loginCanvasHeight(2400, 1080));
+        float safeCanvas = NativeAuthLayoutPolicy.loginCanvasHeight(2400 - 63, 1080);
+        close(2088, NativeAuthLayoutPolicy.loginCreateTop(safeCanvas));
+        close(2251, NativeAuthLayoutPolicy.loginFooterTop(safeCanvas));
+        close(safeCanvas, NativeAuthLayoutPolicy.loginCanvasHeight(1558, 720));
         // Split-screen and landscape use the actual safe content width.
         equal(672, NativeAuthLayoutPolicy.contentWidth(720, 24, 24, 2));
         equal(960, NativeAuthLayoutPolicy.contentWidth(2560, 72, 72, 2));
@@ -23,9 +27,9 @@ public final class NativeAuthLayoutPolicyTest {
         // Short/IME-reduced screens scroll instead of lifting the footer into the form.
         float shortCanvas = NativeAuthLayoutPolicy.loginCanvasHeight(360, 1080);
         close(2000, shortCanvas);
-        float createTop = 2084 + shortCanvas - 2400;
+        float createTop = NativeAuthLayoutPolicy.loginCreateTop(shortCanvas);
         if (createTop <= 1540 + 76) throw new AssertionError("footer overlaps forgot-password control");
-        if (2248 + shortCanvas - 2400 + 45 > shortCanvas) throw new AssertionError("footer clipped");
+        if (NativeAuthLayoutPolicy.loginFooterTop(shortCanvas) + 45 > shortCanvas) throw new AssertionError("footer clipped");
         close(3000, NativeAuthLayoutPolicy.loginCanvasHeight(3000, 1080));
         // Preserve the sheet origin when its header, two rows and bottom inset fit.
         int minimumSheet = 308 + 2 * 148 + 64;

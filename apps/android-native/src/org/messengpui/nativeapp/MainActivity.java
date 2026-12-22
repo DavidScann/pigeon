@@ -101,7 +101,6 @@ public final class MainActivity extends Activity {
             finish();
             return;
         }
-        core = NativeCoreSession.get(this);
         loginCoordinator = NativeLoginSession.get(this);
         if (saved == null || !saved.containsKey("native.navigation.route")) {
             if (demo) enterDemo(); else showLogin();
@@ -198,24 +197,27 @@ public final class MainActivity extends Activity {
         TextView button = text(label, 40, filled ? Color.WHITE : Color.rgb(0, 100, 224), false);
         button.setGravity(Gravity.CENTER);
         if (!filled) button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        button.setBackground(rounded(filled ? Color.rgb(0, 98, 230) : Color.WHITE, filled ? 0 : Color.rgb(0, 100, 224), px(filled ? 60 : 58)));
+        button.setPadding(0, px(filled ? 2 : 4), filled ? 0 : px(4), 0);
+        button.setBackground(rounded(filled ? Color.rgb(0, 100, 224) : Color.WHITE, filled ? 0 : Color.rgb(0, 100, 224), px(58)));
         button.setContentDescription(label);
         return button;
     }
     private EditText loginField(String hint, boolean secure) {
         EditText field = new EditText(this);
         field.setSingleLine(true);
-        field.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(40));
+        field.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(39));
+        field.setLetterSpacing(0.007f);
         field.setTextColor(INK);
-        field.setHintTextColor(MUTED);
+        field.setHintTextColor(Color.rgb(104, 106, 110));
         field.setHint(hint);
         field.setContentDescription(hint);
         field.setPadding(px(42), 0, px(42), 0);
-        field.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         field.setInputType(secure ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        // Android selects a monospace font for password input. The two empty hints use the same face.
+        field.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         field.setSaveEnabled(false);
-        field.setBackground(rounded(Color.WHITE, Color.rgb(224, 226, 229), px(42)));
-        field.setOnFocusChangeListener((v, focused) -> field.setBackground(rounded(Color.WHITE, focused ? Color.rgb(113, 117, 121) : Color.rgb(224, 226, 229), px(42))));
+        field.setBackground(rounded(Color.WHITE, Color.rgb(224, 226, 228), px(42)));
+        field.setOnFocusChangeListener((v, focused) -> field.setBackground(rounded(Color.WHITE, focused ? Color.rgb(113, 117, 121) : Color.rgb(224, 226, 228), px(42))));
         return field;
     }
 
@@ -249,13 +251,12 @@ public final class MainActivity extends Activity {
         loginRoot.removeAllViews();
         float fullHeight = NativeAuthLayoutPolicy.loginCanvasHeight(viewportHeight, Math.round(1080 * scale));
         loginRoot.setMinimumHeight(px(fullHeight));
-        float bottomShift = fullHeight - 2400;
         FrameLayout language = new FrameLayout(this);
         language.setContentDescription("Select language, English (US)");
         language.setOnClickListener(v -> showLanguages());
         TextView languageName = text("English (US)", 36, Color.rgb(104, 106, 110), false);
         languageName.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-        place(language, languageName, 54, -2, 210, 64);
+        place(language, languageName, 45, -7, 210, 64);
         View languageChevron = new View(this) {
             private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override protected void onDraw(Canvas canvas) {
@@ -271,30 +272,32 @@ public final class MainActivity extends Activity {
                 canvas.drawPath(path, stroke);
             }
         };
-        place(language, languageChevron, 262, 22, 32, 20);
-        place(loginRoot, language, 365, 272, 350, 64);
+        place(language, languageChevron, 254, 18, 32, 20);
+        place(loginRoot, language, 374, 277, 332, 57);
         BrandView logo = new BrandView(this, false);
         logo.setContentDescription("Messenger from Meta logo. Long press for local offline demo.");
         logo.setOnLongClickListener(v -> { new AlertDialog.Builder(this).setTitle("Local offline demo").setMessage("Open sample chats backed by Rust on this device. This does not sign in and cannot send messages to Messenger.").setNegativeButton("Cancel", null).setPositiveButton("Open local demo", (dialog, which) -> enterDemo()).show(); return true; });
-        place(loginRoot, logo, 460, 564, 160, 160);
+        place(loginRoot, logo, 459, 565, 162, 161);
         identifier = loginField("Mobile number or email", false);
         password = loginField("Password", true);
-        place(loginRoot, identifier, 42, 1004, 996, 158);
-        place(loginRoot, password, 42, 1193, 996, 158);
+        place(loginRoot, identifier, 42, 1006, 996, 157);
+        place(loginRoot, password, 42, 1195, 996, 157);
         loginSubmit = loginButton("Log in", true);
         loginSubmit.setOnClickListener(v -> submitLogin());
-        place(loginRoot, loginSubmit, 42, 1382, 996, 117);
+        place(loginRoot, loginSubmit, 42, 1384, 996, 116);
         attachLogin();
-        TextView forgot = text("Forgot password?", 40, INK, false);
+        TextView forgot = text("Forgot password?", 40, Color.rgb(17, 17, 18), false);
+        forgot.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        forgot.setPadding(0, 0, px(2), px(2));
         forgot.setGravity(Gravity.CENTER);
         forgot.setOnClickListener(v -> showRecovery());
-        place(loginRoot, forgot, 220, 1540, 640, 76);
+        place(loginRoot, forgot, 336, 1532, 408, 95);
         TextView create = loginButton("Create new account", false);
         create.setOnClickListener(v -> showRegistration());
-        place(loginRoot, create, 42, 2084 + bottomShift, 996, 116);
+        place(loginRoot, create, 42, NativeAuthLayoutPolicy.loginCreateTop(fullHeight), 996, 116);
         BrandView meta = new BrandView(this, true);
-        meta.setContentDescription("Meta logo footer");
-        place(loginRoot, meta, 459, 2248 + bottomShift, 164, 45);
+        meta.setContentDescription("Meta logo");
+        place(loginRoot, meta, 460, NativeAuthLayoutPolicy.loginFooterTop(fullHeight) + 2, 163, 43);
         if (largeAuthText()) {
             prepareLargeAuthText(loginRoot);
             reflowLargeLoginPage();
@@ -460,9 +463,10 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < rows.length; i++) rows[i] = loginRoot.getChildAt(i);
         float fullHeight = NativeAuthLayoutPolicy.loginCanvasHeight(viewportHeight, Math.round(1080 * scale));
         flowLargeAuthRows(loginRoot, rows,
-            new float[]{272, 564, 1004, 1193, 1382, 1540, fullHeight - 316, fullHeight - 152},
-            new float[]{64, 160, 158, 158, 117, 76, 116, 45},
-            new float[]{0, 100, 100, 31, 31, 41, 68, 48});
+            new float[]{277, 565, 1006, 1195, 1384, 1532, NativeAuthLayoutPolicy.loginCreateTop(fullHeight),
+                    NativeAuthLayoutPolicy.loginFooterTop(fullHeight)},
+            new float[]{57, 161, 157, 157, 116, 95, 116, 45},
+            new float[]{0, 100, 100, 32, 32, 32, 68, 47});
     }
     private void reflowLargeNamePage(FrameLayout page, View[] rows) {
         for (int i = 2; i <= 3; i++) {
@@ -1125,6 +1129,7 @@ public final class MainActivity extends Activity {
     }
     private void enterDemo() {
         detachLogin();
+        if (core == null) core = NativeCoreSession.get(this);
         navigateFromChats(CoreCommand.init(), () -> {
             demo = true;
             languageOpen = false;
@@ -1525,7 +1530,7 @@ public final class MainActivity extends Activity {
                 
                 canvas.drawPath(word,paint);
                 paint.setStyle(Paint.Style.FILL);
-            }else{canvas.scale(getWidth()/160f,getHeight()/160f);paint.setColor(BLUE);canvas.drawCircle(80,78,78,paint);Path tail=new Path();tail.moveTo(28,122);tail.lineTo(29,153);tail.quadTo(30,159,37,156);tail.lineTo(65,144);tail.close();canvas.drawPath(tail,paint);paint.setColor(Color.WHITE);Path bolt=new Path();bolt.moveTo(33,97);bolt.lineTo(59,55);bolt.quadTo(62,50,67,54);bolt.lineTo(92,70);bolt.lineTo(123,49);bolt.quadTo(130,46,128,54);bolt.lineTo(101,96);bolt.quadTo(98,101,93,98);bolt.lineTo(68,82);bolt.lineTo(39,103);bolt.quadTo(29,108,33,97);canvas.drawPath(bolt,paint);}
+            }else{canvas.scale(getWidth()/160f,getHeight()/160f);paint.setColor(Color.rgb(0,103,255));canvas.drawCircle(80,78,78,paint);Path tail=new Path();tail.moveTo(28,122);tail.lineTo(29,153);tail.quadTo(30,159,37,156);tail.lineTo(65,144);tail.close();canvas.drawPath(tail,paint);paint.setColor(Color.WHITE);Path bolt=new Path();bolt.moveTo(33,97);bolt.lineTo(59,55);bolt.quadTo(62,50,67,54);bolt.lineTo(92,70);bolt.lineTo(123,49);bolt.quadTo(130,46,128,54);bolt.lineTo(101,96);bolt.quadTo(98,101,93,98);bolt.lineTo(68,82);bolt.lineTo(39,103);bolt.quadTo(29,108,33,97);canvas.drawPath(bolt,paint);}
             canvas.restore();
         }
     }

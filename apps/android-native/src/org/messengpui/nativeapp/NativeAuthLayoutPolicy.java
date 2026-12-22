@@ -21,6 +21,11 @@ final class NativeAuthLayoutPolicy {
         return Math.max(2000, Math.max(0, viewportHeight) * (1080f / contentWidth));
     }
 
+    // The safe viewport already excludes the gesture bar. Measured from the
+    // bottom of the 2337 px usable area in the 1080 x 2400 returning login.
+    static float loginCreateTop(float canvasHeight) { return canvasHeight - 249; }
+    static float loginFooterTop(float canvasHeight) { return canvasHeight - 86; }
+
     static int languageSheetTop(int viewport, int preferredTop, int minimumHeight) {
         int available = Math.max(0, viewport) - Math.max(1, minimumHeight);
         return Math.max(0, Math.min(preferredTop, available));
