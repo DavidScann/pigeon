@@ -70,6 +70,8 @@ public final class WebSessionStatusActivity extends Activity {
     private NativeInboxController.SavedState retainedInbox;
     /** The media viewer as it was before a turn, until the inbox is back to show it. */
     private ViewerKept retainedViewer;
+    /** The chat whose details screen was open before a rotation. */
+    private String retainedDetails;
     private long lastAppearance, lastInboxHandle, lastDirectory, lastHistory;
     private boolean lastOnline;
     private NativeSendFlow.Tracking sends = new NativeSendFlow.Tracking();
@@ -79,12 +81,14 @@ public final class WebSessionStatusActivity extends Activity {
         final NativeInboxController.SavedState inbox;
         final NativeSendFlow.Tracking sends;
         final ViewerKept viewer;
+        final String details;
         Retained(String account, NativeInboxController.SavedState inbox, NativeSendFlow.Tracking sends,
-                ViewerKept viewer) {
+                ViewerKept viewer, String details) {
             this.account = account;
             this.inbox = inbox;
             this.sends = sends;
             this.viewer = viewer;
+            this.details = details;
         }
     }
 
@@ -106,6 +110,7 @@ public final class WebSessionStatusActivity extends Activity {
             retainedInbox = previous.inbox;
             sends = previous.sends;
             retainedViewer = previous.viewer;
+            retainedDetails = previous.details;
         } else if (retained instanceof Retained && ((Retained) retained).viewer != null) {
             ((Retained) retained).viewer.release();
         }
@@ -219,8 +224,9 @@ public final class WebSessionStatusActivity extends Activity {
     @Override public Object onRetainNonConfigurationInstance() {
         if (signedOut || MessengerSyncState.signingOut || accountId == null) return null;
         ViewerKept open = chatTools == null ? null : chatTools.keepViewer();
+        String details = chatTools == null ? retainedDetails : chatTools.detailsThread();
         return new Retained(accountId, inboxView == null ? retainedInbox : inboxView.saveState(), sends,
-                open == null ? retainedViewer : open);
+                open == null ? retainedViewer : open, details);
     }
 
     /** A tap on a message notification while this screen is already open. */
@@ -301,6 +307,7 @@ public final class WebSessionStatusActivity extends Activity {
             pendingThread = null;
             retainedInbox = null;
             dropRetainedViewer();
+            retainedDetails = null;
             sends = new NativeSendFlow.Tracking();
             accountId = null;
             allowSendBound = false;
@@ -341,7 +348,7 @@ public final class WebSessionStatusActivity extends Activity {
                 }
                 openPendingThread();
                 // An open viewer comes back at once, also while the session is still catching up.
-                if (retainedViewer != null) showInbox();
+                if (retainedViewer != null || retainedDetails != null) showInbox();
                 break;
         }
         if (snapshot.phase != MessengerSyncState.Phase.RUNNING) dropRetainedViewer();
@@ -411,6 +418,7 @@ public final class WebSessionStatusActivity extends Activity {
         signedOut = true;
         retainedInbox = null;
         dropRetainedViewer();
+        retainedDetails = null;
         sends = new NativeSendFlow.Tracking();
         MessengerSyncState.signingOut = true;
         NativeChatDrafts.signingOut();
@@ -516,6 +524,10 @@ public final class WebSessionStatusActivity extends Activity {
         MessageExpiry.watch(this, inboxPath, accountId);
         inboxView.setExpiry(MessageExpiry.VIEW);
         if (resumed) NativeInbox.Changes.publish(inboxPath, accountId);
+        String details = retainedDetails;
+        retainedDetails = null;
+        // Before the viewer, which was on top of it.
+        if (details != null && resumed) inboxView.openDetails(details);
         ViewerKept viewer = retainedViewer;
         retainedViewer = null;
         if (viewer == null) return;
@@ -538,6 +550,7 @@ public final class WebSessionStatusActivity extends Activity {
             showInbox();
             return;
         }
+        chatTools.closeDetails();
         inboxController.openThread(thread);
         MessageNotifier.cancelThread(getApplicationContext(), thread);
     }
@@ -608,6 +621,8 @@ public final class WebSessionStatusActivity extends Activity {
         // A pause can span several syncs. Re-read once when the screen returns.
         MessageExpiry.resumed();
         if (inboxView != null && inboxPath != null) NativeInbox.Changes.publish(inboxPath, accountId);
+        // The day can have turned while the screen was away.
+        if (inboxView != null) inboxView.refreshTimes();
         trackOpenThread();
     }
 

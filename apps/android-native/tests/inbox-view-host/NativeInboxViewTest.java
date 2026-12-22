@@ -78,7 +78,7 @@ public final class NativeInboxViewTest {
         final NativeInboxController controller = new NativeInboxController(
                 "/fixture/inbox.sqlite", "local-owner", this, worker::add, ui::add, 2, null);
         final NativeInboxView view;
-        final TextView back, messages, latest, find, submit, title, banner, status, retry, newer, match, more;
+        final TextView back, messages, latest, find, submit, title, banner, status, retry, newer, match, more, searchMessages;
         final EditText search;
         final ListView rows;
         final NativeInboxAdapter adapter;
@@ -115,7 +115,9 @@ public final class NativeInboxViewTest {
             find = (TextView) header.getChildAt(4);
             banner = (TextView) root.getChildAt(1);
             title = (TextView) header.getChildAt(1);
-            LinearLayout editor = (LinearLayout) root.getChildAt(2);
+            LinearLayout searching = (LinearLayout) root.getChildAt(2);
+            LinearLayout editor = (LinearLayout) searching.getChildAt(0);
+            searchMessages = (TextView) searching.getChildAt(1);
             search = (EditText) editor.getChildAt(0);
             submit = (TextView) editor.getChildAt(1);
             status = (TextView) root.getChildAt(3);
@@ -2154,7 +2156,7 @@ public final class NativeInboxViewTest {
                 public void pick(String thread, NativeSendBar bar) {}
                 public void pickEmoji(Consumer<String> accept) { emoji.add(accept); }
                 public int accent(String thread) { return Palette.LIGHT.outgoing; }
-                public void options(String thread, Runnable refresh) {}
+                public void details(String thread, Runnable refresh, Runnable search) {}
                 public void dispose() {}
             };
             try (Inbox h = new Inbox()) {
@@ -2226,6 +2228,151 @@ public final class NativeInboxViewTest {
         }
     }
 
+    private static Inbox signedIn(ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked,
+            ScriptedSender session, NativeInbox.Message... chats) {
+        detailed.clear();
+        optioned.clear();
+        connections.clear();
+        searches.clear();
+        senderForNext = session;
+        featuresForNext = folderFeatures(asked);
+        try {
+            Inbox h = new Inbox();
+            h.complete(null, null, page(null, chats));
+            return h;
+        } finally { senderForNext = null; featuresForNext = null; }
+    }
+
+    private static void signedInListHeader() {
+        ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked = new ArrayDeque<>();
+        NativeInbox.Message today = new NativeInbox.Message("mid:today", "today", "sender:1", "now",
+                System.currentTimeMillis());
+        try (Inbox h = signedIn(asked, new ScriptedSender(), today, SECOND)) {
+            check(h.back.getVisibility() == View.GONE, "no back arrow over the signed-in chat list");
+            action(h.messages, false);
+            check(h.banner.getVisibility() == View.GONE && h.banner.getText().length() == 0, "no standing line");
+            check(h.searchMessages.getVisibility() == View.GONE, "no message search without words");
+            check(!h.title.isClickable() && h.title.getContentDescription() == null, "the list title is a title");
+
+            // Each row says when, today as the time and long ago as the date.
+            TextView stamp = (TextView) ((LinearLayout) ((LinearLayout) h.row(0, null).getChildAt(1)).getChildAt(1))
+                    .getChildAt(1);
+            check(stamp.getText().toString().matches("[0-2][0-9]:[0-5][0-9]"), "the time today " + stamp.getText());
+            LinearLayout old = h.row(1, null);
+            stamp = (TextView) ((LinearLayout) ((LinearLayout) old.getChildAt(1)).getChildAt(1)).getChildAt(1);
+            check("Jan 1, 1970".contentEquals(stamp.getText())
+                    && old.getContentDescription().toString().endsWith("Jan 1, 1970"), "the date with its year");
+
+            // The times are redrawn when the day turns, and the wait is set again each time.
+            View header = h.rootView.getChildAt(0);
+            check(header.runDelayed() && header.runDelayed(), "waits for the next day");
+
+            headerAction(h, FOLDERS).performClick();
+            check(asked.size() == 1 && connections.size() == 1 && h.exits == 0, "the menu offers the status");
+            connections.get(0).run();
+            check(h.exits == 1, "the status screen is where the list leads back to");
+        }
+        try (Inbox h = signedIn(asked, new ScriptedSender(), SECOND)) {
+            h.view.back();
+            check(h.exits == 1, "system Back leaves the list as before");
+        }
+    }
+
+    private static void messageSearchFromTheSearchBox() {
+        try (Inbox h = signedIn(new ArrayDeque<>(), new ScriptedSender(), SECOND, FIRST)) {
+            h.search.setText("  ");
+            h.drain();
+            check(h.searchMessages.getVisibility() == View.GONE, "spaces are not words");
+            h.complete(null, null, page(null, SECOND));
+            h.search.setText(QUERY);
+            h.complete(null, null, page(null, SECOND));
+            action(h.searchMessages, true);
+            check(("Search messages for \u201c" + QUERY.trim() + "\u201d").contentEquals(h.searchMessages.getText())
+                    && "android.widget.Button".contentEquals(h.searchMessages.getAccessibilityClassName()),
+                    "names the words " + h.searchMessages.getText());
+            h.searchMessages.performClick();
+            h.drain();
+            NativeInboxController.State state = h.controller.state();
+            check(state.screen == NativeInboxController.Screen.SEARCH && state.searchThreadId == null
+                    && QUERY.equals(state.messageQuery) && state.submitted, "searches every message for them");
+            check(QUERY.contentEquals(h.search.getText()), "the words stay in the box");
+            h.complete(null, null, page(null, SECOND));
+            check(QUERY.equals(h.requestedQuery) && h.adapter.getCount() == 1, "the matches are read");
+            check(h.searchMessages.getVisibility() == View.GONE && h.back.getVisibility() == View.VISIBLE,
+                    "the search screen has its own way back");
+            h.back.performClick();
+            h.drain();
+            check(h.controller.state().screen == NativeInboxController.Screen.THREADS
+                    && QUERY.contentEquals(h.search.getText()), "back to the filtered list");
+            action(h.searchMessages, true);
+            check(h.back.getVisibility() == View.GONE, "and no arrow again");
+            h.search.setText("");
+            h.drain();
+            check(h.searchMessages.getVisibility() == View.GONE, "cleared with the words");
+        }
+    }
+
+    private static void chatDetailsFromTheChat() {
+        ScriptedSender session = new ScriptedSender();
+        try (Inbox h = signedIn(new ArrayDeque<>(), session, SECOND, FIRST)) {
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(null, SECOND, OLDER));
+            session.checks.remove(0).accept(Kind.PLAIN);
+            check(h.back.getVisibility() == View.VISIBLE, "a chat has its back arrow");
+            check(h.title.isClickable() && "android.widget.Button".contentEquals(h.title.getAccessibilityClassName())
+                    && h.title.getContentDescription().toString().equals(h.title.getText() + ", chat info"),
+                    "the name is a button to the details");
+            headerAction(h, "Chat info").performClick();
+            h.title.performClick();
+            check(detailed.size() == 2 && SECOND.threadId.equals(detailed.get(0).thread)
+                    && SECOND.threadId.equals(detailed.get(1).thread), "both open the details of this chat");
+
+            searches.get(1).run();
+            h.drain();
+            check(SECOND.threadId.equals(h.controller.state().searchThreadId)
+                    && h.controller.state().screen == NativeInboxController.Screen.SEARCH,
+                    "search from the details is find in conversation");
+            check(!h.title.isClickable(), "the search heading opens nothing");
+        }
+        try (Inbox h = signedIn(new ArrayDeque<>(), new ScriptedSender(), SECOND, FIRST)) {
+            check(h.row(0, null).performLongClick() && optioned.size() == 1 && detailed.isEmpty(),
+                    "a held chat opens the short menu");
+            searches.get(0).run();
+            h.drain();
+            check(SECOND.threadId.equals(h.controller.state().selectedThreadId), "searching opens the chat first");
+            h.complete(SECOND.threadId, null, page(null, SECOND, OLDER));
+            check(h.controller.state().screen == NativeInboxController.Screen.SEARCH
+                    && SECOND.threadId.equals(h.controller.state().searchThreadId), "then searches it");
+        }
+        try (Inbox h = signedIn(new ArrayDeque<>(), new ScriptedSender(), SECOND)) {
+            h.row(0, null).performLongClick();
+            searches.get(0).run();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(null));
+            check(h.controller.state().screen == NativeInboxController.Screen.HISTORY, "nothing to search");
+            h.notice("No messages saved on this device to search.");
+        }
+        try (Inbox h = signedIn(new ArrayDeque<>(), new ScriptedSender(), SECOND)) {
+            h.row(0, null).performLongClick();
+            searches.get(0).run();
+            h.drain();
+            h.view.back();
+            h.drain();
+            h.worker.clear();
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(null, SECOND));
+            check(h.controller.state().screen == NativeInboxController.Screen.HISTORY,
+                    "a search left behind does not open later");
+        }
+        try (Inbox h = signedIn(new ArrayDeque<>(), new ScriptedSender(), SECOND)) {
+            h.view.openDetails(SECOND.threadId);
+            check(detailed.size() == 1 && SECOND.threadId.equals(detailed.get(0).thread),
+                    "the details come back after a rotation");
+        }
+    }
+
     private static void signedInChatSearch() {
         senderForNext = new ScriptedSender();
         try (Inbox h = new Inbox()) {
@@ -2262,7 +2409,7 @@ public final class NativeInboxViewTest {
         public void openMedia(NativeInbox.Message row) {}
         public void pick(String thread, NativeSendBar bar) {}
         public int accent(String thread) { return Palette.LIGHT.outgoing; }
-        public void options(String thread, Runnable refresh) {}
+        public void details(String thread, Runnable refresh, Runnable search) {}
         public void dispose() {}
         @Override public boolean searchesServer() { return true; }
         @Override public long searchServer(String thread, String query) {
@@ -2528,7 +2675,7 @@ public final class NativeInboxViewTest {
             public void openMedia(NativeInbox.Message row) {}
             public void pick(String thread, NativeSendBar bar) {}
             public int accent(String thread) { return Palette.LIGHT.outgoing; }
-            public void options(String thread, Runnable refresh) {}
+            public void details(String thread, Runnable refresh, Runnable search) {}
             public void dispose() {}
             public void viewed(String thread, String id) { reads.add(id); }
         };
@@ -2581,7 +2728,7 @@ public final class NativeInboxViewTest {
             public void openMedia(NativeInbox.Message row) {}
             public void pick(String thread, NativeSendBar bar) {}
             public int accent(String thread) { return Palette.LIGHT.outgoing; }
-            public void options(String thread, Runnable refresh) {}
+            public void details(String thread, Runnable refresh, Runnable search) {}
             public void dispose() {}
             public void viewed(String thread, String id) { reads.add(thread + "|" + id); }
             public boolean typing(String thread) { return active[0] && SECOND.threadId.equals(thread); }
@@ -2661,7 +2808,7 @@ public final class NativeInboxViewTest {
         public void openMedia(NativeInbox.Message row) {}
         public void pick(String thread, NativeSendBar bar) {}
         public int accent(String thread) { return Palette.LIGHT.outgoing; }
-        public void options(String thread, Runnable refresh) {}
+        public void details(String thread, Runnable refresh, Runnable search) {}
         public void dispose() {}
         public long askOlder(String thread, long shownMs) {
             asked.add(thread + "|" + (shownMs == Long.MAX_VALUE ? "look" : "" + shownMs));
@@ -2708,7 +2855,7 @@ public final class NativeInboxViewTest {
             public void openMedia(NativeInbox.Message row) { copied.add("opened"); }
             public void pick(String thread, NativeSendBar bar) {}
             public int accent(String thread) { return Palette.LIGHT.outgoing; }
-            public void options(String thread, Runnable refresh) {}
+            public void details(String thread, Runnable refresh, Runnable search) {}
             public void dispose() {}
             public CharSequence links(String text) { return "~" + text; }
             public boolean openLink(TextView message, float x, float y) { return link[0]; }
@@ -2825,7 +2972,7 @@ public final class NativeInboxViewTest {
             public void openMedia(NativeInbox.Message row) {}
             public void pick(String thread, NativeSendBar bar) {}
             public int accent(String thread) { return Palette.LIGHT.outgoing; }
-            public void options(String thread, Runnable refresh) {}
+            public void details(String thread, Runnable refresh, Runnable search) {}
             public void dispose() {}
             public void copy(String text) { copied.add(text); }
             public void shareText(String text) { copied.add("shared " + text); }
@@ -3139,7 +3286,7 @@ public final class NativeInboxViewTest {
             public void openMedia(NativeInbox.Message row) {}
             public void pick(String thread, NativeSendBar bar) {}
             public int accent(String thread) { return Palette.LIGHT.outgoing; }
-            public void options(String thread, Runnable refresh) {}
+            public void details(String thread, Runnable refresh, Runnable search) {}
             public void dispose() {}
             public boolean canCompose() { return true; }
             public void compose(java.util.function.Consumer<String> open) { asked.add(open); }
@@ -3241,7 +3388,10 @@ public final class NativeInboxViewTest {
         return folderFeatures(asked, new ArrayList<>(), new java.util.HashSet<>());
     }
 
-    private static final ArrayList<HeldAsked> optioned = new ArrayList<>();
+    private static final ArrayList<HeldAsked> optioned = new ArrayList<>(), detailed = new ArrayList<>();
+    private static final ArrayList<Runnable> connections = new ArrayList<>();
+    /** The find-in-conversation hook handed to the details screen and the list menu, newest last. */
+    private static final ArrayList<Runnable> searches = new ArrayList<>();
 
     private static void holdingAChatOpensItsOptions() {
         ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked = new ArrayDeque<>();
@@ -3275,11 +3425,21 @@ public final class NativeInboxViewTest {
             public void openMedia(NativeInbox.Message row) {}
             public void pick(String thread, NativeSendBar bar) {}
             public int accent(String thread) { return Palette.LIGHT.outgoing; }
-            public void options(String thread, Runnable refresh) { optioned.add(new HeldAsked(thread, null, refresh)); }
+            public void details(String thread, Runnable refresh, Runnable search) {
+                detailed.add(new HeldAsked(thread, null, refresh));
+                searches.add(search);
+            }
+            public void listMenu(String thread, Runnable refresh, Runnable search) {
+                optioned.add(new HeldAsked(thread, null, refresh));
+                searches.add(search);
+            }
             public void dispose() {}
             public boolean canCompose() { return true; }
             public boolean hasFolders() { return true; }
-            public void folders(java.util.function.Consumer<NativeInboxController.ThreadList> open) { asked.add(open); }
+            public void folders(java.util.function.Consumer<NativeInboxController.ThreadList> open, Runnable connection) {
+                asked.add(open);
+                connections.add(connection);
+            }
         };
     }
 
@@ -3292,7 +3452,7 @@ public final class NativeInboxViewTest {
         return null;
     }
 
-    private static final String FOLDERS = "Message requests, spam and archived chats";
+    private static final String FOLDERS = "More options";
 
     private static void folderListsFromTheChatsMenu() {
         ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked = new ArrayDeque<>();
@@ -3507,7 +3667,7 @@ public final class NativeInboxViewTest {
             public void pick(String thread, NativeSendBar bar) {}
             public void pickEmoji(Consumer<String> accept) {}
             public int accent(String thread) { return Palette.LIGHT.outgoing; }
-            public void options(String thread, Runnable refresh) {}
+            public void details(String thread, Runnable refresh, Runnable search) {}
             public void dispose() {}
             @Override public void mentionCandidates(String thread, Consumer<java.util.List<Mentions.Member>> ready) {
                 asked[0]++;
@@ -4085,7 +4245,7 @@ public final class NativeInboxViewTest {
             public void openMedia(NativeInbox.Message row) { }
             public void pick(String thread, NativeSendBar bar) { }
             public int accent(String thread) { return accent; }
-            public void options(String thread, Runnable refresh) { }
+            public void details(String thread, Runnable refresh, Runnable search) { }
             public void dispose() { }
             @Override public Palette palette() { return palette; }
         };
@@ -4098,7 +4258,7 @@ public final class NativeInboxViewTest {
             public void openMedia(NativeInbox.Message m) {}
             public void pick(String thread, NativeSendBar bar) {}
             public int accent(String thread) { return 0xff115588; }
-            public void options(String thread, Runnable refresh) {}
+            public void details(String thread, Runnable refresh, Runnable search) {}
             public void chatHeading(String id, Consumer<String> ready) { pending.add(ready); }
             public void dispose() {}
         };
@@ -4135,7 +4295,7 @@ public final class NativeInboxViewTest {
             public void openMedia(NativeInbox.Message row) {}
             public void pick(String thread, NativeSendBar bar) {}
             public int accent(String thread) { return state[0]; }
-            public void options(String thread, Runnable refresh) {}
+            public void details(String thread, Runnable refresh, Runnable search) {}
             public void dispose() {}
         };
         try (Inbox h = new Inbox()) {
@@ -4207,7 +4367,7 @@ public final class NativeInboxViewTest {
             @Override public void openMedia(NativeInbox.Message row) { opened.add(row.id); }
             @Override public void pick(String thread, NativeSendBar bar) { }
             @Override public int accent(String thread) { return 0; }
-            @Override public void options(String thread, Runnable refresh) { }
+            @Override public void details(String thread, Runnable refresh, Runnable search) { }
             @Override public void dispose() { }
             @Override public void showReactions(NativeInbox.Message row) { opened.add("reactions-" + row.id); }
             @Override public long mediaStamp(NativeInbox.Message row) {
@@ -4319,6 +4479,9 @@ public final class NativeInboxViewTest {
         heldChatOffersItsChoices();
         holdingAChatOpensItsOptions();
         signedInChatSearch();
+        signedInListHeader();
+        messageSearchFromTheSearchBox();
+        chatDetailsFromTheChat();
         signedInServerSearch();
         signedInSwipesAndPicker();
         editUnsendOwnMessage();

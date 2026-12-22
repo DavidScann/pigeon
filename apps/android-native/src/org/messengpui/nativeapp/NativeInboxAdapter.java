@@ -15,14 +15,10 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.text.DateFormat;
+import java.text.SimpleDateFormat;
 import java.util.Collections;
 import java.util.Date;
-import java.time.Instant;
-import java.time.LocalDate;
 import java.time.ZoneId;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
-import java.time.format.FormatStyle;
 import java.util.Locale;
 import java.util.function.Predicate;
 import java.util.function.BooleanSupplier;
@@ -59,10 +55,6 @@ final class NativeInboxAdapter extends BaseAdapter {
     private BooleanSupplier showDraft;
     private ToLongFunction<NativeInbox.Message> replyGeneration;
     private Consumer<NativeInbox.Message> reply;
-    private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT);
-    private static final DateTimeFormatter WEEKDAY = DateTimeFormatter.ofPattern("EEE");
-    private static final DateTimeFormatter MONTH_DAY = DateTimeFormatter.ofPattern("MMM d");
-    private static final DateTimeFormatter SHORT_DATE = DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT);
     private static final int[] AVATAR_COLORS = {0xff195fa5, 0xff7251a3, 0xff08756a, 0xffa04160, 0xffa44f22};
     NativeInboxView.Features features;
     /** Set by the view before the first row is built. */
@@ -721,13 +713,14 @@ final class NativeInboxAdapter extends BaseAdapter {
         return kind == NativeInbox.KIND_STICKER ? "Sticker" : kind == NativeInbox.KIND_VIDEO ? "Video or GIF" : "Photo";
     }
 
-    static String chatTime(long timestampMs, LocalDate today, ZoneId zone) {
-        if (timestampMs <= 0) return "";
-        ZonedDateTime at = Instant.ofEpochMilli(timestampMs).atZone(zone);
-        LocalDate day = at.toLocalDate();
-        if (day.equals(today)) return CLOCK.format(at);
-        if (day.isBefore(today) && day.isAfter(today.minusDays(7))) return WEEKDAY.format(day);
-        return (day.getYear() == today.getYear() ? MONTH_DAY : SHORT_DATE).format(day);
+    /** In the device's locale, with its 12 or 24 hour setting. Read on each bind, so a change shows. */
+    private String formatRowTime(RowTime.Kind kind, long timestampMs) {
+        Date date = new Date(timestampMs);
+        if (kind == RowTime.Kind.TIME) return android.text.format.DateFormat.getTimeFormat(context).format(date);
+        Locale locale = Locale.getDefault();
+        String skeleton = kind == RowTime.Kind.WEEKDAY ? "EEE" : kind == RowTime.Kind.MONTH_DAY ? "MMMd" : "yMMMd";
+        return new SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton), locale)
+                .format(date);
     }
 
     /** The signed-in inbox has separate recycled rows from the local demo and search results. */
@@ -798,8 +791,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             excerpt.setText(preview);
             excerpt.setTypeface(fresh ? bold : normal);
             excerpt.setTextColor(fresh ? palette.ink : palette.subtle);
-            ZoneId zone = ZoneId.systemDefault();
-            String when = chatTime(row.timestampMs, LocalDate.now(zone), zone);
+            String when = RowTime.text(row.timestampMs, System.currentTimeMillis(), ZoneId.systemDefault(),
+                    NativeInboxAdapter.this::formatRowTime);
             stamp.setText(when);
             unread.setVisibility(fresh ? View.VISIBLE : View.GONE);
             String prefix = title + (muted ? ". Messages muted" : "") + (row.encrypted ? ". End-to-end encrypted" : "")

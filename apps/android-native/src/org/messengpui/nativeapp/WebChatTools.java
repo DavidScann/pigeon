@@ -82,6 +82,9 @@ final class WebChatTools implements NativeInboxView.Features {
     private NativeInbox.Message shareFirst;
 
     private SharedMediaScreen sharedMedia;
+    private ChatDetailsScreen details;
+    /** The chat whose details are open or being read, or null. */
+    private String detailsThread;
     private MediaViewer viewer;
     private java.util.function.Consumer<NativeInbox.Message> showInChat;
 
@@ -140,6 +143,7 @@ final class WebChatTools implements NativeInboxView.Features {
         if (composer != null) composer.dismiss();
         if (forwarding != null) forwarding.close();
         if (sharedMedia != null) sharedMedia.dismiss();
+        closeDetails();
         if (viewer != null) viewer.close();
         manager.dispose();
         polls.dispose();
@@ -171,13 +175,17 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public boolean hasFolders() { return true; }
 
-    @Override public void folders(java.util.function.Consumer<NativeInboxController.ThreadList> open) {
+    @Override public void folders(java.util.function.Consumer<NativeInboxController.ThreadList> open,
+            Runnable connection) {
         NativeInboxController.ThreadList[] lists = {NativeInboxController.ThreadList.REQUESTS,
                 NativeInboxController.ThreadList.SPAM, NativeInboxController.ThreadList.ARCHIVED};
-        String[] titles = new String[lists.length];
+        String[] titles = new String[lists.length + 1];
         for (int i = 0; i < lists.length; i++) titles[i] = lists[i].title;
+        titles[lists.length] = "Connection status";
         show(new AlertDialog.Builder(activity).setItems(titles, (d, index) -> {
-            if (!disposed && !MessengerSyncState.signingOut) open.accept(lists[index]);
+            if (disposed || MessengerSyncState.signingOut) return;
+            if (index < lists.length) open.accept(lists[index]);
+            else connection.run();
         }).create());
     }
 
@@ -557,6 +565,7 @@ final class WebChatTools implements NativeInboxView.Features {
             public long size(long session, NativeInbox.Message row) { return source.size(session, row); }
             public void open(NativeInbox.Message row) { openMedia(row); }
             public void showInChat(NativeInbox.Message row) {
+                if (details != null) details.dismiss();
                 if (!disposed && showInChat != null) showInChat.accept(row);
             }
         }, () -> sharedMedia = null);
@@ -567,50 +576,117 @@ final class WebChatTools implements NativeInboxView.Features {
         return disposed ? null : polls.card(thread, poll);
     }
 
-    @Override public void options(String thread, Runnable refresh) {
-        if (thread == null) return;
-        manager.load(thread, chat -> { if (!disposed) options(thread, chat, refresh); });
+    @Override public void details(String thread, Runnable refresh, Runnable search) {
+        if (thread == null || disposed || details != null || MessengerSyncState.signingOut) return;
+        detailsThread = thread;
+        manager.load(thread, chat -> chatHeading(thread, title -> {
+            if (details != null || !thread.equals(detailsThread)) return;
+            if (activity.isFinishing() || activity.isDestroyed()) {
+                detailsThread = null;
+                return;
+            }
+            details = new ChatDetailsScreen(activity, account, palette, detailsHost(thread, refresh, search), () -> {
+                details = null;
+                detailsThread = null;
+            });
+            details.show(chat, title);
+        }));
     }
 
-    /** {@code chat} adds the account-wide choices that apply; an encrypted or unreadable chat adds none. */
-    private void options(String thread, ChatManageFlow.Chat chat, Runnable refresh) {
-        boolean muted = alerts.muted(thread);
-        java.util.List<String> labels = new ArrayList<>();
-        java.util.List<Runnable> actions = new ArrayList<>();
-        labels.add("Media, files and links");
-        actions.add(() -> sharedMedia(thread));
-        labels.add("Chat color (this device only)");
-        actions.add(() -> chooseColor(thread,refresh));
-        labels.add(muted ? "Unmute messages on this device" : "Mute messages on this device");
-        actions.add(() -> {
-            if (muted) {
-                alerts.mute(thread,0);
-                note("Message notifications are on");
-                refresh.run();
-            } else chooseMute(thread,refresh);
+    /** The chat whose details are open, to bring them back after a rotation. */
+    String detailsThread() { return detailsThread; }
+
+    /** For a jump made from outside, such as a notification, which must not leave another chat's details on top. */
+    void closeDetails() {
+        if (details != null) details.dismiss();
+        detailsThread = null;
+    }
+
+    /** What runs after a change to a chat: its screen underneath first, so that a removed chat is left. */
+    private Runnable after(String thread, Runnable refresh) {
+        return () -> {
+            refresh.run();
+            if (details != null && thread.equals(detailsThread)) details.refresh();
+        };
+    }
+
+    private ChatDetailsScreen.Host detailsHost(String thread, Runnable refresh, Runnable search) {
+        Runnable changed = after(thread, refresh);
+        return new ChatDetailsScreen.Host() {
+            public void chat(java.util.function.Consumer<ChatManageFlow.Chat> done) { manager.load(thread, done); }
+            public void name(java.util.function.Consumer<String> done) { chatHeading(thread, done); }
+            public ChatDetails details(ChatManageFlow.Chat chat) {
+                return ChatDetails.of(chat, alerts.muted(thread), quickEmoji(thread), System.currentTimeMillis());
+            }
+            public void avatar(TextView view) { media.avatar(view, thread); }
+            public int accent() { return WebChatTools.this.accent(thread); }
+            public boolean gone() { return manager.deleted(thread); }
+            public void run(ChatDetails.Item item, ChatManageFlow.Chat chat) {
+                choose(item, thread, chat, changed, () -> {
+                    if (details != null) details.dismiss();
+                    search.run();
+                });
+            }
+        };
+    }
+
+    @Override public void listMenu(String thread, Runnable refresh, Runnable search) {
+        if (thread == null || disposed) return;
+        manager.load(thread, chat -> {
+            if (disposed || MessengerSyncState.signingOut) return;
+            Runnable changed = after(thread, refresh);
+            List<ChatDetails.Item> items = ChatDetails.menu(chat, alerts.muted(thread), System.currentTimeMillis());
+            String[] labels = new String[items.size()];
+            for (int i = 0; i < labels.length; i++) labels[i] = items.get(i).label;
+            String name = chat == null ? "" : chat.shownName();
+            show(new AlertDialog.Builder(activity).setTitle(name.isEmpty() ? "Chat options" : name)
+                    .setItems(labels, (d, index) -> {
+                        if (disposed || MessengerSyncState.signingOut) return;
+                        ChatDetails.Item item = items.get(index);
+                        if (item.action == ChatDetails.Action.DETAILS) details(thread, refresh, search);
+                        else choose(item, thread, chat, changed, search);
+                    }).setNegativeButton("Cancel",null).create());
         });
-        labels.add("Quick emoji on this device · " + quickEmoji(thread));
-        actions.add(() -> chooseQuickEmoji(thread,refresh));
-        labels.add("Open Meta’s Messenger for calls");
-        actions.add(() -> {
-            Intent intent = MessageNotifier.official(activity);
-            if (intent == null) note("Use Messenger on another device for calls");
-            else try { activity.startActivity(intent); }
-            catch (RuntimeException unavailable) { note("Could not open Messenger"); }
-        });
-        if (chat != null && chat.inGroup() && !chat.held()) {
-            labels.add("Create a poll");
-            actions.add(() -> polls.create(thread));
+    }
+
+    /** A tap on a row or button. One with two versions asks which first, saying whom each affects. */
+    private void choose(ChatDetails.Item item, String thread, ChatManageFlow.Chat chat, Runnable changed,
+            Runnable search) {
+        if (disposed || MessengerSyncState.signingOut) return;
+        if (item.action == null) {
+            String[] labels = new String[item.choices.size()];
+            for (int i = 0; i < labels.length; i++) labels[i] = item.choices.get(i).label;
+            show(new AlertDialog.Builder(activity).setTitle(item.label)
+                    .setItems(labels, (d, index) -> choose(item.choices.get(index), thread, chat, changed, search))
+                    .setNegativeButton("Cancel",null).create());
+            return;
         }
-        for (ChatManageFlow.Option option : ChatManageFlow.options(chat)) {
-            labels.add(manager.label(option, chat));
-            actions.add(() -> manager.choose(option, thread, chat, refresh));
+        switch (item.action) {
+            case AUDIO_CALL: call(thread, false); break;
+            case VIDEO_CALL: call(thread, true); break;
+            case SEARCH: search.run(); break;
+            case MEDIA: sharedMedia(thread); break;
+            case POLL: polls.create(thread); break;
+            case MESSENGER: openMessenger(); break;
+            case DEVICE_COLOR: chooseColor(thread, changed); break;
+            case DEVICE_EMOJI: chooseQuickEmoji(thread, changed); break;
+            case DEVICE_MUTE:
+                if (alerts.muted(thread)) {
+                    alerts.mute(thread,0);
+                    note("Message notifications are on");
+                    changed.run();
+                } else chooseMute(thread, changed);
+                break;
+            case MANAGE: manager.choose(item.option, thread, chat, changed); break;
+            default: break;
         }
-        show(new AlertDialog.Builder(activity).setTitle(chat == null || chat.shownName().isEmpty() ? "Chat options" : chat.shownName())
-                .setItems(labels.toArray(new String[0]), (d,index) -> {
-                    if (disposed || MessengerSyncState.signingOut) return;
-                    actions.get(index).run();
-                }).setNegativeButton("Cancel",null).create());
+    }
+
+    private void openMessenger() {
+        Intent intent = MessageNotifier.official(activity);
+        if (intent == null) note("Use Messenger on another device for calls");
+        else try { activity.startActivity(intent); }
+        catch (RuntimeException unavailable) { note("Could not open Messenger"); }
     }
 
     @Override public String quickEmoji(String thread) {
@@ -629,7 +705,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private void chooseQuickEmoji(String thread, Runnable refresh) {
         String key = ChatMedia.avatarKey(thread);
-        show(new AlertDialog.Builder(activity).setTitle("Quick emoji on this device")
+        show(new AlertDialog.Builder(activity).setTitle("Quick reaction on this device only")
                 .setMessage("Tap " + quickEmoji(thread) + " with an empty message box to send it as text. "
                         + "Your choice here changes this chat on this device only.")
                 .setPositiveButton("Choose emoji", (d,i) -> pickEmoji(symbol -> {
@@ -648,7 +724,7 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public boolean muted(String thread) { return alerts.muted(thread); }
 
     private void chooseMute(String thread, Runnable refresh) {
-        show(new AlertDialog.Builder(activity).setTitle("Mute messages only? Calls still ring.")
+        show(new AlertDialog.Builder(activity).setTitle("Mute messages on this device only? Calls still ring.")
                 .setItems(ChatAlerts.LABELS, (d,index) -> {
                     if (disposed || MessengerSyncState.signingOut) return;
                     alerts.mute(thread, ChatAlerts.DURATIONS[index]);
@@ -694,6 +770,11 @@ final class WebChatTools implements NativeInboxView.Features {
             }
             send.setPadding(editing ? dp(10) : 0,0,editing ? dp(10) : 0,0);
         }
+    }
+
+    @Override public void styleListHeader(TextView compose, TextView menu) {
+        if (compose != null) ChatHeaderIcon.apply(compose, ChatHeaderIcon.Icon.COMPOSE, dp(48));
+        if (menu != null) ChatHeaderIcon.apply(menu, ChatHeaderIcon.Icon.MENU, dp(48));
     }
 
     @Override public void styleHeader(TextView back, TextView find, TextView call, TextView video, TextView menu) {

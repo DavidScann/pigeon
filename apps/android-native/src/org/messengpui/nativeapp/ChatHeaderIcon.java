@@ -13,7 +13,7 @@ import android.widget.TextView;
 /** Small vector actions keep space for names and photos at narrow widths.
  * The accessible button label and click handling belong to the TextView. */
 final class ChatHeaderIcon extends Drawable {
-    enum Icon { BACK, FIND, PHONE, VIDEO, MORE, ATTACH, FACE, MIC, SEND }
+    enum Icon { BACK, FIND, PHONE, VIDEO, MORE, ATTACH, FACE, MIC, SEND, BELL, BELL_OFF, COMPOSE, MENU }
     private final Icon icon;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -34,6 +34,9 @@ final class ChatHeaderIcon extends Drawable {
                 && ((ChatHeaderIcon)previous).color == button.getCurrentTextColor()) return;
         button.setBackground(new ChatHeaderIcon(icon,button.getCurrentTextColor()));
     }
+
+    /** The same drawing for a place that is not a button of its own. */
+    static Drawable drawable(Icon icon, int color) { return new ChatHeaderIcon(icon, color); }
 
     static void clear(TextView button) {
         if (button.getBackground() instanceof ChatHeaderIcon) button.setBackground(null);
@@ -79,6 +82,22 @@ final class ChatHeaderIcon extends Drawable {
         } else if (icon == Icon.VIDEO) {
             path.addRoundRect(1,5,16,19,3,3, Path.Direction.CW);
             path.moveTo(17.5f,9); path.lineTo(22.5f,6); path.lineTo(22.5f,18); path.lineTo(17.5f,15); path.close();
+        } else if (icon == Icon.BELL || icon == Icon.BELL_OFF) {
+            path.moveTo(6.5f,17); path.lineTo(6.5f,10);
+            path.cubicTo(6.5f,6.7f,8.9f,4.3f,12,4.3f);
+            path.cubicTo(15.1f,4.3f,17.5f,6.7f,17.5f,10);
+            path.lineTo(17.5f,17);
+            path.moveTo(4.5f,17); path.lineTo(19.5f,17);
+            path.moveTo(10.3f,20.6f); path.quadTo(12,22.2f,13.7f,20.6f);
+            path.moveTo(12,2.6f); path.lineTo(12,4.3f);
+            if (icon == Icon.BELL_OFF) { path.moveTo(3.5f,3.5f); path.lineTo(20.5f,20.5f); }
+        } else if (icon == Icon.COMPOSE) {
+            path.moveTo(11,4.5f); path.lineTo(6,4.5f);
+            path.quadTo(3.5f,4.5f,3.5f,7); path.lineTo(3.5f,18);
+            path.quadTo(3.5f,20.5f,6,20.5f); path.lineTo(17,20.5f);
+            path.quadTo(19.5f,20.5f,19.5f,18); path.lineTo(19.5f,13);
+            path.moveTo(9,15); path.lineTo(10,11.5f); path.lineTo(18.2f,3.3f);
+            path.lineTo(20.7f,5.8f); path.lineTo(12.5f,14); path.close();
         }
     }
 
@@ -132,8 +151,11 @@ final class ChatHeaderIcon extends Drawable {
             canvas.drawCircle(15.4f,9.5f,1.3f,paint);
         } else if (icon == Icon.MORE) {
             for (int x=5; x<=19; x+=7) canvas.drawCircle(x,12,2.2f,paint);
+        } else if (icon == Icon.MENU) {
+            for (int y=5; y<=19; y+=7) canvas.drawCircle(12,y,2.2f,paint);
         } else {
-            if (icon==Icon.BACK) paint.setStyle(Paint.Style.STROKE);
+            if (icon==Icon.BACK || icon==Icon.BELL || icon==Icon.BELL_OFF || icon==Icon.COMPOSE)
+                paint.setStyle(Paint.Style.STROKE);
             canvas.drawPath(path,paint);
         }
         canvas.restoreToCount(save);
