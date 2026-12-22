@@ -96,7 +96,8 @@ fn add_scrolling(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
             .map(|n| InboxMessage {
                 id: format!("long-{n}"), thread_id: "long".into(),
                 sender_id: if n % 3 == 0 { ACCOUNT } else { "8" }.into(),
-                body: format!("synthetic line {n}{}", " and more".repeat((n % 5) as usize * 3)),
+                body: if n == 1195 { "synthetic link https://example.com/page".into() }
+                    else { format!("synthetic line {n}{}", " and more".repeat((n % 5) as usize * 3)) },
                 timestamp_ms: 1000 + n,
             })
             .collect();

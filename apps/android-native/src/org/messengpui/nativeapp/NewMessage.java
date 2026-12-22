@@ -237,7 +237,7 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         Window window = dialog.getWindow();
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
-        window.setBackgroundDrawable(new ColorDrawable(palette.background));
+        FullScreen.apply(window, palette);
         flow.start();
         dialog.show();
         window.setLayout(-1, -1);

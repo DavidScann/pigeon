@@ -2,9 +2,14 @@ package org.messengpui.nativeapp;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
+import android.graphics.Outline;
 import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
@@ -15,6 +20,7 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
@@ -184,7 +190,7 @@ final class ForwardSheet {
         Window window = dialog.getWindow();
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
-        window.setBackgroundDrawable(new ColorDrawable(palette.background));
+        FullScreen.apply(window, palette);
         dialog.show();
         window.setLayout(-1, -1);
         load(null);
@@ -199,6 +205,12 @@ final class ForwardSheet {
             TextView circle = text("", 15, palette.ink);
             circle.setGravity(Gravity.CENTER);
             circle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            circle.setOutlineProvider(new ViewOutlineProvider() {
+                @Override public void getOutline(View view, Outline outline) {
+                    outline.setOval(0, 0, view.getWidth(), view.getHeight());
+                }
+            });
+            circle.setClipToOutline(true);
             row.addView(circle, new LinearLayout.LayoutParams(dp(40), dp(40)));
             LinearLayout words = new LinearLayout(activity);
             words.setOrientation(LinearLayout.VERTICAL);
@@ -209,19 +221,18 @@ final class ForwardSheet {
             words.addView(name);
             words.addView(text("", 13, palette.muted));
             row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-            Button send = new Button(activity);
+            Button send = new Button(activity, null, android.R.attr.borderlessButtonStyle);
             send.setAllCaps(false);
             send.setMinHeight(dp(48));
+            send.setMinWidth(dp(76));
+            send.setPadding(dp(16), 0, dp(16), 0);
             row.addView(send, new LinearLayout.LayoutParams(-2, -2));
         }
         String thread = chat.threadId, name = NativeWebInbox.title(chat), line = flow.line(thread);
         ForwardFlow.State state = flow.state(thread);
         TextView circle = (TextView) row.getChildAt(0);
         circle.setText(NewMessageFlow.initials(name));
-        android.graphics.drawable.GradientDrawable oval = new android.graphics.drawable.GradientDrawable();
-        oval.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        oval.setColor(palette.surface);
-        circle.setBackground(oval);
+        circle.setBackgroundColor(palette.surface);
         avatar.accept(circle, thread);
         LinearLayout words = (LinearLayout) row.getChildAt(1);
         ((TextView) words.getChildAt(0)).setText(name);
@@ -237,6 +248,8 @@ final class ForwardSheet {
         boolean ready = state == ForwardFlow.State.READY || state == ForwardFlow.State.FAILED;
         send.setText(button(state));
         send.setEnabled(ready);
+        send.setTextColor(ready ? palette.link : palette.muted);
+        send.setBackground(ready ? pill() : null);
         send.setContentDescription(button(state) + ", " + name);
         send.setOnClickListener(v -> {
             if (hidden || MessengerSyncState.signingOut || !flow.press(thread)) return;
@@ -244,6 +257,14 @@ final class ForwardSheet {
             startTicking();
         });
         return row;
+    }
+
+    /** A rounded button, 36 dp high inside a 48 dp touch target. */
+    private Drawable pill() {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(palette.chip);
+        shape.setCornerRadius(dp(18));
+        return new RippleDrawable(ColorStateList.valueOf(palette.divider), new InsetDrawable(shape, 0, dp(6), 0, dp(6)), null);
     }
 
     private static String button(ForwardFlow.State state) {
@@ -300,7 +321,7 @@ final class ForwardSheet {
 
     private void loaded(NativeInbox.Page page, String after, boolean searching) {
         loading = false;
-        boolean failed = page == null || page.error != null;
+        boolean failed = page == null || !page.isSuccess();
         if (after == null) chats.clear();
         cursor = failed ? null : page.nextCursor;
         if (!failed) {
