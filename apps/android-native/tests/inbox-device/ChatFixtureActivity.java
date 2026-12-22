@@ -390,7 +390,8 @@ public final class ChatFixtureActivity extends Activity {
         NativeSendFlow.Sender stub = new NativeSendFlow.Sender() {
             @Override public boolean allowed() { return true; }
             @Override public void checkThread(String thread, Consumer<NativeSendFlow.Kind> done) {
-                done.accept("state-thread".equals(thread) || "group".equals(thread) ? NativeSendFlow.Kind.ENCRYPTED
+                done.accept("state-thread".equals(thread) || "group".equals(thread) || "vanishing".equals(thread)
+                        || "shared-media".equals(thread) ? NativeSendFlow.Kind.ENCRYPTED
                         : "asks".equals(thread) ? NativeSendFlow.Kind.REQUEST : "junk".equals(thread) ? NativeSendFlow.Kind.SPAM
                         : NativeSendFlow.Kind.PLAIN);
             }
@@ -407,6 +408,8 @@ public final class ChatFixtureActivity extends Activity {
         setContentView(root);
         controller.start();
         view = new NativeInboxView(this, root, controller, getResources().getDisplayMetrics().density, this::finish, features);
+        MessageExpiry.watch(this, path, "7");
+        view.setExpiry(MessageExpiry.VIEW);
         // Stands in for ShareActivity, which needs a live session.
         java.util.List<android.net.Uri> files = ShareActivity.files(getIntent());
         CharSequence words = getIntent().getCharSequenceExtra(android.content.Intent.EXTRA_TEXT);
@@ -419,6 +422,7 @@ public final class ChatFixtureActivity extends Activity {
     }
 
     @Override public void onBackPressed() { if (view != null) view.back(); else finish(); }
+    @Override protected void onResume() { super.onResume(); MessageExpiry.resumed(); }
     @Override protected void onPause() {
         if (view != null) view.pauseTyping();
         if (features != null) features.pause();

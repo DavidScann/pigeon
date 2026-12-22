@@ -1,6 +1,6 @@
 //! Synthetic, offline fixture for the Java/JNI test of edited, unsent, attachment and reacted messages.
 
-use messenger_core::sqlite::inbox::{ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageKind, MessageMentions, ParticipantChange, Receipt, ReplyLink, ThreadFolder, ThreadMeta};
+use messenger_core::sqlite::inbox::{ChatTimer, ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageKind, MessageMentions, MessageTimer, ParticipantChange, Receipt, ReplyLink, ThreadFolder, ThreadMeta};
 use std::error::Error;
 
 const ACCOUNT: &str = "7";
@@ -71,6 +71,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         add_scrolling(&mut store)?;
         add_shared(&mut store)?;
         add_events(&mut store)?;
+        add_vanishing(&mut store)?;
     }
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
         thread_id: "group".into(), name: Some("Group".into()), kind: 16, encrypted: true,
@@ -112,6 +113,35 @@ fn add_events(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
         row("e4", "8", "Ada named the group Group events and changed the theme to a synthetic color with a long name.", 3),
         row("e5", "9", "Morgan changed the emoji.", 90),
     ])?;
+    Ok(())
+}
+
+/// An encrypted chat with a timer. Its last two texts go a while after the chat is first on screen,
+/// so the saved file does not depend on when it was built.
+fn add_vanishing(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
+    const CHAT: &str = "vanishing";
+    const START: u64 = 1_766_400_000_000;
+    let row = |id: &str, sender: &str, body: &str, minute: u64| InboxMessage {
+        id: id.into(), thread_id: CHAT.into(), sender_id: sender.into(), body: body.into(), timestamp_ms: START + minute * 60_000,
+    };
+    let goes = |id: &str, seconds: u64| MessageTimer {
+        message_id: id.into(), sender_id: "8".into(), deadline_ms: None, read_window_ms: Some(seconds * 1000),
+    };
+    store.apply_batch_expiring(&InboxBatch {
+        account: ACCOUNT.into(),
+        expected_checkpoint: Some("events-1".into()),
+        next_checkpoint: "vanishing-1".into(),
+        messages: vec![row("v1", "8", "synthetic message that stays", 0), row("v2", "8", "synthetic first to go", 1),
+            row("v3", ACCOUNT, "synthetic reply that stays", 2), row("v4", "8", "synthetic last to go", 3)],
+    }, &[goes("v2", 20), goes("v4", 60)], START)?;
+    store.upsert_threads(ACCOUNT, &[ThreadMeta {
+        thread_id: CHAT.into(), name: Some("Vanishing".into()), kind: 15, encrypted: true,
+        last_activity_ms: START + 180_000, unread_count: Some(0), has_messages: false,
+    }])?;
+    let join = |id: &str| ParticipantChange::Add { thread_id: CHAT.into(), contact_id: id.into() };
+    store.apply_participants(ACCOUNT, &[join(ACCOUNT), join("8")])?;
+    store.link_replies(ACCOUNT, &[ReplyLink { thread_id: CHAT.into(), message_id: "v3".into(), target_id: "v2".into() }])?;
+    store.set_chat_timer(ACCOUNT, CHAT, ChatTimer { lifetime_secs: 86_400, after_read: false, set_ms: START })?;
     Ok(())
 }
 
