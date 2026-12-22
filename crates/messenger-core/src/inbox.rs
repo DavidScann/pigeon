@@ -61,6 +61,10 @@ pub use directory::{CallTarget, ContactName, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPD
 mod pictures;
 pub use pictures::{MAX_PICTURE_ROWS, MAX_PICTURE_UPDATES, MAX_PICTURE_URL_BYTES, PictureOwner, PictureUpdate, StoredPictures};
 
+#[path = "inbox_folders.rs"]
+mod folders;
+pub use folders::{ThreadFolder, ThreadList};
+
 #[path = "inbox_receipts.rs"]
 mod receipts;
 pub use receipts::{GroupRead, Receipt, VisibleHead};
@@ -153,6 +157,9 @@ struct ThreadMetaScope {
     thread_meta: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chat_query_hex: Option<String>,
+    /// Absent for the main list. A cursor of one list is refused by another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<i64>,
 }
 
 /// Which received rows to include in a local activity projection.
@@ -314,6 +321,7 @@ impl InboxStore {
             removals::migrate(&tx)?;
             receipts::migrate(&tx)?;
             history::migrate(&tx)?;
+            folders::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -385,6 +393,7 @@ impl InboxStore {
         removals::migrate(&tx)?;
         receipts::migrate(&tx)?;
         history::migrate(&tx)?;
+        folders::migrate(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -453,11 +462,17 @@ impl InboxStore {
         Ok(found)
     }
 
-    /// Page thread metadata, newest activity first, then descending ID.
+    /// Page the main list's thread metadata, newest activity first, then descending ID.
     pub fn thread_metas(&self, account: &str, cursor: Option<&str>, limit: usize) -> Result<ThreadMetaPage, StorageError> {
+        self.thread_metas_in_list(account, ThreadList::Chats, cursor, limit)
+    }
+
+    /// Page one list's thread metadata in the same order.
+    pub fn thread_metas_in_list(&self, account: &str, list: ThreadList, cursor: Option<&str>, limit: usize)
+        -> Result<ThreadMetaPage, StorageError> {
         if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
         let tx = self.connection.unchecked_transaction()?;
-        let page = Self::thread_metas_in_transaction(&tx, account, cursor, limit, false)?;
+        let page = Self::thread_metas_in_transaction(&tx, account, list, cursor, limit, false)?;
         tx.commit()?;
         Ok(page)
     }
@@ -466,12 +481,12 @@ impl InboxStore {
     /// stored message, and a thread that has messages but no metadata row is listed (unnamed,
     /// not encrypted). Live pushes save messages without touching the thread row.
     pub(crate) fn thread_metas_in_transaction(
-        tx: &rusqlite::Transaction<'_>, account: &str, cursor: Option<&str>, limit: usize,
+        tx: &rusqlite::Transaction<'_>, account: &str, list: ThreadList, cursor: Option<&str>, limit: usize,
         with_messages: bool,
     ) -> Result<ThreadMetaPage, StorageError> {
         let mut threads = Vec::new();
         let next_cursor = Self::visit_thread_metas(
-            tx, account, cursor, limit, with_messages, None,
+            tx, account, list, cursor, limit, with_messages, None,
             |thread| { threads.push(thread); Ok(true) },
         )?;
         Ok(ThreadMetaPage { threads, next_cursor })
@@ -479,8 +494,9 @@ impl InboxStore {
 
     /// Scan the activity order once. The callback keeps a matching row and
     /// returns true. Only matched rows count against the page limit.
+    #[allow(clippy::too_many_arguments)]
     fn visit_thread_metas(
-        tx: &rusqlite::Transaction<'_>, account: &str, cursor: Option<&str>, limit: usize,
+        tx: &rusqlite::Transaction<'_>, account: &str, list: ThreadList, cursor: Option<&str>, limit: usize,
         with_messages: bool, filter: Option<&str>, mut visit: impl FnMut(ThreadMeta) -> Result<bool,StorageError>,
     ) -> Result<Option<String>, StorageError> {
         if !(1..=100).contains(&limit) { return Err(error("input_invalid", "Invalid inbox page size")); }
@@ -491,7 +507,8 @@ impl InboxStore {
             }
             None => None,
         };
-        let expected = ThreadMetaScope { thread_meta: true, chat_query_hex };
+        let expected = ThreadMetaScope { thread_meta: true, chat_query_hex,
+            folder: list.folder().and_then(ThreadFolder::code) };
         let invalid = || error("input_invalid", "Invalid inbox page cursor");
         let after = match cursor {
             None => None,
@@ -508,14 +525,18 @@ impl InboxStore {
         let mut boundary = None;
         let derive_titles = with_messages && directory::available(tx)?;
         let has_threads = threads_schema(tx)?.is_some();
+        let filed = folders::available(tx)?;
         if has_threads || with_messages {
-            let sql = match (has_threads, with_messages) {
-                (true, false) => "SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count,0 FROM inbox_threads
-                 WHERE ?1 IS NULL OR (last_activity_ms,thread_id)<(?1,?2)
+            let searching = filter.is_some();
+            let sql = if has_threads && !with_messages {
+                format!("SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count,0 FROM inbox_threads
+                 WHERE (?1 IS NULL OR (last_activity_ms,thread_id)<(?1,?2)) AND {}
                  ORDER BY last_activity_ms DESC,thread_id DESC LIMIT ?3",
+                    list.condition("inbox_threads.thread_id", searching, filed))
+            } else if has_threads {
                 // Walk the (thread_id, timestamp_ms, id) index once per distinct conversation.
                 // Checking membership for every message makes the list slow on long histories.
-                (true, true) => "WITH RECURSIVE message_keys(id) AS (
+                format!("WITH RECURSIVE message_keys(id) AS (
                    SELECT min(thread_id) FROM inbox_messages
                    UNION ALL
                    SELECT (SELECT min(thread_id) FROM inbox_messages WHERE thread_id>message_keys.id)
@@ -529,17 +550,21 @@ impl InboxStore {
                  ), merged AS (
                    SELECT thread_id,name,kind,encrypted,unread_count,has_messages,
                           max(last_activity_ms,coalesce((SELECT max(timestamp_ms) FROM inbox_messages m WHERE m.thread_id=heads.thread_id),0)) AS activity
-                     FROM heads
+                     FROM heads WHERE {}
                  )
                  SELECT thread_id,name,kind,encrypted,activity,unread_count,has_messages FROM merged
                  WHERE ?1 IS NULL OR (activity,thread_id)<(?1,?2)
                  ORDER BY activity DESC,thread_id DESC LIMIT ?3",
-                _ => "SELECT thread_id,NULL,0,0,max(timestamp_ms) AS activity,NULL,1 FROM inbox_messages
+                    list.condition("heads.thread_id", searching, filed))
+            } else {
+                format!("SELECT thread_id,NULL,0,0,max(timestamp_ms) AS activity,NULL,1 FROM inbox_messages
+                 WHERE {}
                  GROUP BY thread_id
                  HAVING ?1 IS NULL OR (activity,thread_id)<(?1,?2)
                  ORDER BY activity DESC,thread_id DESC LIMIT ?3",
+                    list.condition("inbox_messages.thread_id", searching, filed))
             };
-            let mut statement = tx.prepare(sql)?;
+            let mut statement = tx.prepare(&sql)?;
             let scan_limit = if filter.is_some() { -1 } else { (limit + 1) as i64 };
             let mut rows = statement.query(params![after.as_ref().map(|a| a.0), after.as_ref().map(|a| a.1.as_str()), scan_limit])?;
             while let Some(row) = rows.next()? {

@@ -70,6 +70,12 @@ pub(super) fn plain_thread(store: &InboxStore, account: &str, thread: &str) -> b
     store.thread_route(account, thread).is_ok_and(plain_route)
 }
 
+/// A plain thread that may be written into: not one in requests, spam or a hidden folder.
+/// Incoming data uses [`plain_thread`], which does not care about the folder.
+fn open_plain_thread(store: &InboxStore, account: &str, thread: &str) -> bool {
+    store.thread_route(account, thread).is_ok_and(|route| route.held.is_none() && plain_route(route))
+}
+
 fn valid_target(store: &InboxStore, thread: &str, id: &str) -> bool {
     valid_id(id)
         && matches!(store.message(id),Ok(Some(m)) if m.thread_id == thread)
@@ -344,7 +350,7 @@ impl Outbox {
             shared.sending_allowed()
                 && !shared.stop.load(Ordering::Acquire)
                 && Gateway::allowed(gateway, key)
-                && plain_thread(store, account, &key.to_string())
+                && open_plain_thread(store, account, &key.to_string())
         };
         if let Some(transfer) = self.transfer.take() {
             let Transfer {
@@ -1035,6 +1041,76 @@ mod tests {
             assert_eq!(state(shared, text), SendState::Failed("unconfirmed"));
             assert!(outbox.messages.is_empty());
             assert_eq!(gateway.messages.len(), 2);
+        });
+    }
+
+    #[test]
+    fn every_plain_send_kind_is_refused_at_dispatch_while_its_thread_is_held() {
+        use messenger_core::sqlite::inbox::ThreadFolder;
+        fixture(|store, shared| {
+            persist(store, OWNER, &[], &[InboxMessage {
+                id: "mine".into(),
+                thread_id: "11".into(),
+                sender_id: OWNER.into(),
+                body: "example".into(),
+                timestamp_ms: 101,
+            }], &mut 10).unwrap();
+            let file = |store: &mut InboxStore, folder| {
+                store.set_thread_folders(OWNER, &[("11".to_owned(), folder)]).unwrap();
+            };
+            let sticker = InboxMessage {
+                id: "sticker".into(),
+                thread_id: "12".into(),
+                sender_id: "202".into(),
+                body: String::new(),
+                timestamp_ms: 300,
+            };
+            store.insert_attachment(OWNER, &sticker, messenger_core::sqlite::inbox::MessageKind::Sticker).unwrap();
+            lock(&shared.pictures).attachments.remember(
+                ("12".into(), "sticker".into()),
+                attachments::Link {
+                    url: "https://example.fbcdn.net/test".into(),
+                    sticker: Some(567),
+                    ..attachments::Link::default()
+                },
+            );
+            // Each is accepted into the queue before the thread moves.
+            let queue = || {
+                [
+                    shared.queue_message(11, "test", None).unwrap(),
+                    shared.queue_message(11, "test", Some("synthetic-target-id")).unwrap(),
+                    shared.queue_plain_reaction("11", "synthetic-target-id", "👍").unwrap(),
+                    shared.queue_plain_file("11", sample()).unwrap(),
+                ]
+            };
+            let now = Instant::now();
+            for folder in [ThreadFolder::Requests, ThreadFolder::Spam, ThreadFolder::Hidden] {
+                let mut gateway = Mock::default();
+                let mut outbox = Outbox::default();
+                file(store, ThreadFolder::Inbox);
+                let mut queued = queue().to_vec();
+                queued.push(shared.queue_sticker("11", "12", "sticker", 567).unwrap());
+                queued.push(shared.queue_modify("11", "mine", Some("changed")).unwrap());
+                queued.push(shared.queue_modify("11", "mine", None).unwrap());
+                file(store, folder);
+                outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+                assert!(
+                    gateway.messages.is_empty() && gateway.reactions.is_empty() && gateway.attachments.is_empty()
+                        && gateway.stickers.is_empty() && gateway.modifications.is_empty(),
+                    "{folder:?}"
+                );
+                assert!(outbox.transfer.is_none(), "nothing is uploaded either");
+                for request in queued {
+                    assert_eq!(state(shared, request), SendState::Failed("thread_changed"), "{folder:?}");
+                }
+                shared.finish_plain();
+            }
+            file(store, ThreadFolder::Archived);
+            let mut gateway = Mock::default();
+            let text = shared.queue_message(11, "test", None).unwrap();
+            Outbox::default().dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(gateway.messages, [(11, None)]);
+            assert_eq!(state(shared, text), SendState::Sent);
         });
     }
 

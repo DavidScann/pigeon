@@ -13,7 +13,7 @@ mod android {
     };
     use messenger_core::sqlite::inbox::{
         ComposePreview, InboxMessage, LocalActivity, MessageDetail, PageRequest,
-        ThreadSummary,
+        ThreadList, ThreadSummary,
     };
     use std::{
         collections::HashMap,
@@ -265,11 +265,27 @@ mod android {
         Ok(page.into_raw())
     }
 
+    enum Chats<'local> {
+        All,
+        Search(JString<'local>),
+        /// A folder list by the code `NativeInboxController.ThreadList` sends.
+        Folder(jint),
+    }
+
+    fn folder_list(code: jint) -> Option<ThreadList> {
+        match code {
+            1 => Some(ThreadList::Requests),
+            2 => Some(ThreadList::Spam),
+            3 => Some(ThreadList::Archived),
+            _ => None,
+        }
+    }
+
     fn read_thread_metas(
         mut env: JNIEnv<'_>,
         path: JString<'_>,
         account: JString<'_>,
-        query: Option<JString<'_>>,
+        chats: Chats<'_>,
         cursor: JString<'_>,
         limit: jint,
     ) -> jobject {
@@ -279,20 +295,21 @@ mod android {
             }
             let path = read_path(&mut env, &path)?;
             let account = identifier(&mut env, &account)?;
-            let filter = match query {
-                Some(query) => {
+            let (list, filter) = match chats {
+                Chats::All => (ThreadList::Chats, None),
+                Chats::Search(query) => {
                     let value = read_text(&mut env, &query, QUERY_BYTES_MAX as i32)?;
                     if value.len() > QUERY_BYTES_MAX || value.trim().is_empty() {
                         return Err(INVALID_REQUEST);
                     }
-                    Some(value)
+                    (ThreadList::Chats, Some(value))
                 }
-                None => None,
+                Chats::Folder(code) => (folder_list(code).ok_or(INVALID_REQUEST)?, None),
             };
             let cursor = read_cursor(&mut env, &cursor)?;
             READER
                 .with_borrow_mut(|reader| match filter.as_deref() {
-                    None => reader.thread_summaries_page(Path::new(&path), &account, cursor.as_deref(), limit as usize),
+                    None => reader.thread_summaries_in_list(Path::new(&path), &account, list, cursor.as_deref(), limit as usize),
                     Some(query) => reader.search_chats(Path::new(&path), &account, query, cursor.as_deref(), limit as usize),
                 })
                 .map_err(|_| READ_FAILED)
@@ -518,7 +535,20 @@ mod android {
         cursor: JString<'_>,
         limit: jint,
     ) -> jobject {
-        read_thread_metas(env, path, account, None, cursor, limit)
+        read_thread_metas(env, path, account, Chats::All, cursor, limit)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_readThreadListNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        path: JString<'_>,
+        account: JString<'_>,
+        list: jint,
+        cursor: JString<'_>,
+        limit: jint,
+    ) -> jobject {
+        read_thread_metas(env, path, account, Chats::Folder(list), cursor, limit)
     }
 
     #[unsafe(no_mangle)]
@@ -531,7 +561,7 @@ mod android {
         cursor: JString<'_>,
         limit: jint,
     ) -> jobject {
-        read_thread_metas(env, path, account, Some(query), cursor, limit)
+        read_thread_metas(env, path, account, Chats::Search(query), cursor, limit)
     }
 
     #[unsafe(no_mangle)]
@@ -639,5 +669,20 @@ mod android {
             Read::NewerHistory { thread_id, cursor },
             limit,
         )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{ThreadList, folder_list};
+
+        #[test]
+        fn only_the_three_folder_codes_name_a_list() {
+            assert_eq!(folder_list(1), Some(ThreadList::Requests));
+            assert_eq!(folder_list(2), Some(ThreadList::Spam));
+            assert_eq!(folder_list(3), Some(ThreadList::Archived));
+            for code in [i32::MIN, -1, 0, 4, 5, i32::MAX] {
+                assert_eq!(folder_list(code), None, "{code}");
+            }
+        }
     }
 }

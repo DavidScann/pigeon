@@ -19,7 +19,7 @@ use plain::Outgoing;
 use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
 use messenger_core::sqlite::inbox::{
     ContactName, InboxBatch, InboxMessage, InboxStore, MAX_DIRECTORY_UPDATES, MAX_NAME_BYTES, MAX_PICTURE_UPDATES, MAX_THEME_UPDATES, ParticipantChange,
-    PictureOwner, PictureUpdate, ReplyLink, StoredPictures, ThemeUpdate, ThreadMeta,
+    PictureOwner, PictureUpdate, ReplyLink, StoredPictures, ThemeUpdate, ThreadFolder, ThreadMeta,
 };
 use messenger_protocol::{
     connector::{Connector, ConnectorError, ConnectorEvent, ReqwestHttp, TungsteniteTransport, fetch_bootstrap},
@@ -491,9 +491,23 @@ static INBOX_WRITE: Mutex<()> = Mutex::new(());
 
 pub(crate) fn inbox_write_lock() -> MutexGuard<'static, ()> { lock(&INBOX_WRITE) }
 
-/// Contact names and thread participants from one batch of records, in arrival order.
+/// Contact names, thread participants and folder changes from one batch of records, in arrival order.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Directory { contacts: Vec<ContactName>, participants: Vec<ParticipantChange> }
+pub(crate) struct Directory { contacts: Vec<ContactName>, participants: Vec<ParticipantChange>,
+    folders: Vec<(String, ThreadFolder)> }
+
+/// The folder change one record carries. A row without a folder value changes nothing.
+fn folder_change(record: &Record) -> Option<(i64, ThreadFolder)> {
+    let named = |name: &Option<String>| name.as_deref().filter(|name| !name.is_empty()).map(ThreadFolder::from_server);
+    let (key, folder) = match record {
+        Record::Thread(thread) => (thread.thread_key, named(&thread.folder)?),
+        Record::ThreadVerified(thread) => (thread.thread_key, named(&thread.folder)?),
+        Record::ThreadArchived { thread_key } => (*thread_key, ThreadFolder::Archived),
+        Record::ThreadMovedToInbox { thread_key, .. } => (*thread_key, ThreadFolder::Inbox),
+        _ => return None,
+    };
+    (key > 0).then_some((key, folder))
+}
 
 /// Contact and participant rows. Encrypted threads keep their participants: names are
 /// not message content. A name the store would reject (too long, blank) is dropped, never
@@ -501,6 +515,7 @@ pub(crate) struct Directory { contacts: Vec<ContactName>, participants: Vec<Part
 pub(crate) fn map_directory(records: &[Record]) -> Directory {
     let mut directory = Directory::default();
     for record in records {
+        if let Some((key, folder)) = folder_change(record) { directory.folders.push((key.to_string(), folder)); }
         match record {
             Record::Contact(contact) if contact.contact_id > 0 => directory.contacts.push(ContactName {
                 contact_id: contact.contact_id.to_string(),
@@ -534,6 +549,11 @@ fn persist_metadata(store: &mut InboxStore, account: &str, directory: &Directory
         names += store.upsert_contacts(account, chunk).map_err(|e| ("contacts", e.code()))?;
     }
     let mut changed = 0;
+    // Before the thread rows and this batch's messages, so a request is never
+    // listed or notified as an inbox chat in between.
+    for chunk in directory.folders.chunks(messenger_core::sqlite::inbox::MAX_CHANGES) {
+        changed += store.set_thread_folders(account, chunk).map_err(|e| ("folders", e.code()))?;
+    }
     for chunk in threads.chunks(1_000) {
         changed += store.upsert_threads(account, chunk).map_err(|e| ("threads", e.code()))?;
     }
@@ -765,13 +785,18 @@ pub(crate) fn stop(handle: u64) {
 }
 
 /// Which send path a thread can use: nothing (read-only), a plain LightSpeed text, or the encrypted client.
+/// The last three name the folder that forbids sending, so the composer can say why.
 pub(crate) const SEND_READ_ONLY: i32 = 0;
 pub(crate) const SEND_PLAIN: i32 = 1;
 pub(crate) const SEND_ENCRYPTED: i32 = 2;
+pub(crate) const SEND_HELD_REQUEST: i32 = 3;
+pub(crate) const SEND_HELD_SPAM: i32 = 4;
+pub(crate) const SEND_HELD_HIDDEN: i32 = 5;
 
 /// Classifies a saved thread. Plain threads (one-to-one or group) qualify when their id is a
 /// LightSpeed thread key; encrypted ones, with one person or a group the account is in, use the
-/// encrypted client. Unknown threads and anything unreadable are read-only.
+/// encrypted client. Unknown threads and anything unreadable are read-only, and a thread in
+/// requests, spam or a hidden folder is held whatever its kind.
 #[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
 pub(crate) fn send_kind(inbox: &std::path::Path, account: &str, thread_id: &str) -> i32 {
     use messenger_core::sqlite::inbox::{InboxReader, ThreadPeer};
@@ -780,6 +805,12 @@ pub(crate) fn send_kind(inbox: &std::path::Path, account: &str, thread_id: &str)
     }
     let Ok(route) = READER.with(|reader| reader.borrow_mut().thread_route(inbox, account, thread_id))
         else { return SEND_READ_ONLY };
+    match route.held {
+        Some(ThreadFolder::Requests) => return SEND_HELD_REQUEST,
+        Some(ThreadFolder::Spam) => return SEND_HELD_SPAM,
+        Some(_) => return SEND_HELD_HIDDEN,
+        None => {}
+    }
     if matches!(route.peer, ThreadPeer::Peer(_) | ThreadPeer::Group) { SEND_ENCRYPTED }
     else if plain::key(thread_id).is_some() && plain::plain_route(route) { SEND_PLAIN }
     else { SEND_READ_ONLY }
@@ -1174,8 +1205,8 @@ mod jni_boundary {
     }
 
     /// Which send path the thread can use: 0 read-only, 1 plain text (`sendTextNative` with the
-    /// thread's numeric key), 2 encrypted one-to-one (`sendE2eeTextNative`). Reads the saved inbox;
-    /// 0 for anything unknown, including encrypted groups.
+    /// thread's numeric key), 2 encrypted (`sendE2eeTextNative`); 3, 4 and 5 are held in message
+    /// requests, spam or a hidden folder. Reads the saved inbox; 0 for anything unknown.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendKindNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, inbox: JString<'_>, account: JString<'_>, thread_id: JString<'_>,
@@ -1370,6 +1401,97 @@ mod tests {
         let page = reader.thread_metas_page(&dir.join("inbox.sqlite"), account, None, 10).unwrap();
         assert_eq!(page.threads[0].name.as_deref(), Some("Synthetic"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn folder_changes_apply_in_arrival_order_before_the_batch_messages_are_visible() {
+        use messenger_core::sqlite::inbox::{AfterMessage, InboxReader};
+        let dir = std::env::temp_dir().join(format!("messengpui-folder-batch-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let mut store = InboxStore::open(&path, "7").unwrap();
+        let shared = Shared::new(false);
+        let mut media = attachments::Incoming::default();
+        let mut sequence = 0;
+        let filed = |key: i64, folder: Option<&str>| {
+            let Record::Thread(mut row) = thread(key, 1, "") else { unreachable!() };
+            row.folder = folder.map(str::to_owned);
+            Record::Thread(row)
+        };
+        let accepted = |key| Record::ThreadMovedToInbox { thread_key: key, parent_thread_key: Some(0) };
+        let mut apply = |store: &mut InboxStore, records: &[Record]| {
+            let (threads, messages) = map_records(records);
+            media.apply_page(&shared, store, "7", records, &threads, messages, &mut sequence).unwrap()
+        };
+        let notified = || -> Vec<String> {
+            let found = InboxReader::default()
+                .notice_snapshot(&path, "7", &[], AfterMessage { timestamp_ms: 0, id: "" }, 20, false)
+                .unwrap();
+            found.incoming.into_iter().map(|row| row.thread_id).collect()
+        };
+        let folder = |store: &InboxStore, id: &str| store.thread_folder("7", id).unwrap();
+
+        // The request and its first message arrive together and never reach a notification.
+        apply(&mut store, &[filed(41, Some("pending")), Record::Message(message("first", 41, Some("synthetic")))]);
+        assert_eq!(folder(&store, "41"), ThreadFolder::Requests);
+        assert!(notified().is_empty());
+        // A later row without a folder value changes nothing.
+        assert_eq!(apply(&mut store, &[filed(41, None), filed(41, Some(""))]).1, 0);
+        assert_eq!(folder(&store, "41"), ThreadFolder::Requests);
+        // A folder move alone is a change the open inbox hears about.
+        assert_eq!(apply(&mut store, &[accepted(41)]).1, 1);
+        assert_eq!(notified(), ["41"]);
+
+        apply(&mut store, &[filed(42, Some("pending")), accepted(42), filed(43, Some("inbox")),
+            Record::ThreadArchived { thread_key: 43 }, accepted(44), filed(44, Some("spam"))]);
+        assert_eq!(folder(&store, "42"), ThreadFolder::Inbox);
+        assert_eq!(folder(&store, "43"), ThreadFolder::Archived);
+        assert_eq!(folder(&store, "44"), ThreadFolder::Spam);
+        // Verification names a folder too; an unusable key names no thread.
+        let verified = |key: i64, name: &str| Record::ThreadVerified(messenger_protocol::lightspeed::ThreadIdentity {
+            thread_key: key, thread_type: Some(ThreadType(1)), folder: Some(name.into()),
+            parent_thread_key: None, sync_group: None,
+        });
+        apply(&mut store, &[verified(42, "other"), verified(0, "spam"), Record::ThreadArchived { thread_key: -1 }]);
+        assert_eq!(folder(&store, "42"), ThreadFolder::Spam);
+        assert!(map_directory(&[verified(0, "spam"), accepted(0)]).folders.is_empty());
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_held_thread_has_its_own_send_kind_until_it_returns() {
+        let dir = std::env::temp_dir().join(format!("messengpui-held-kind-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"), "7").unwrap();
+        let (threads, _) = map_records(&[thread(42, 2, "synthetic")]);
+        store.upsert_threads("7", &threads).unwrap();
+        let shared = Shared::new(true);
+        let path = dir.join("inbox.sqlite");
+        let kind = || send_kind(&path, "7", "42");
+        let revision = || shared.route_revision("42".into());
+        let move_to = |store: &mut InboxStore, records: &[Record]| {
+            shared.save_metadata(store, "7", &map_directory(records), &[]).unwrap();
+        };
+        let archived = [Record::ThreadArchived { thread_key: 42 }];
+        let accepted = [Record::ThreadMovedToInbox { thread_key: 42, parent_thread_key: None }];
+        assert_eq!(kind(), SEND_PLAIN);
+        for (name, held) in [("pending", SEND_HELD_REQUEST), ("spam", SEND_HELD_SPAM), ("hidden", SEND_HELD_HIDDEN)] {
+            let before = revision();
+            let Record::Thread(mut row) = thread(42, 2, "synthetic") else { unreachable!() };
+            row.folder = Some(name.into());
+            move_to(&mut store, &[Record::Thread(row)]);
+            assert_eq!(kind(), held, "{name}");
+            let filed = revision();
+            assert_ne!(before, filed, "{name} retires the open composer's check");
+            move_to(&mut store, &accepted);
+            assert_eq!(kind(), SEND_PLAIN, "{name}");
+            assert_ne!(filed, revision(), "{name}");
+        }
+        move_to(&mut store, &archived);
+        assert_eq!(kind(), SEND_PLAIN);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

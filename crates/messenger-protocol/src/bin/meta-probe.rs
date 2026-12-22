@@ -275,6 +275,8 @@ fn kind_name(record: &Record) -> &'static str {
         Record::ThreadUpdate(_) => "thread_update",
         Record::ThreadDeleted { .. } => "thread_deleted",
         Record::ThreadMovedToEncrypted { .. } => "thread_moved_to_encrypted",
+        Record::ThreadArchived { .. } => "thread_archived",
+        Record::ThreadMovedToInbox { .. } => "thread_moved_to_inbox",
         Record::Message(_) => "message",
         Record::MessageEdited(_) => "message_edited",
         Record::MessageUnsent(_) => "message_unsent",

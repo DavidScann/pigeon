@@ -7,8 +7,8 @@
 //! logs or formats them outside the returned values.
 
 use super::{
-    InboxReader, InboxStore, MessageKind, StorageError, directory, error, read_progress, read_thread,
-    threads_schema, valid_id,
+    InboxReader, InboxStore, MessageKind, StorageError, ThreadFolder, directory, error, folders, read_progress,
+    read_thread, threads_schema, valid_id,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -82,9 +82,14 @@ fn notice_query(tx: &Transaction<'_>, predicate: &str, content: Content) -> Resu
         "AND NOT EXISTS(SELECT 1 FROM inbox_read_state r
                          WHERE r.thread_id=m.thread_id AND r.local_ms>0 AND r.local_ms>=m.timestamp_ms)"
     } else { "" };
+    // Requests, spam and hidden chats never notify. Archived ones still do.
+    let folder = if folders::available(tx)? {
+        format!("AND NOT EXISTS(SELECT 1 FROM inbox_folders f WHERE f.thread_id=m.thread_id AND f.folder<>{})",
+            ThreadFolder::Archived.code().unwrap_or_default())
+    } else { String::new() };
     let (body,kind) = if matches!(content,Content::Hidden) {("NULL","0")} else {("m.body",kind)};
     Ok(format!("SELECT m.id,m.thread_id,m.sender_id,{body},m.timestamp_ms,{kind}
-                FROM inbox_messages m {state} WHERE {predicate} {visible} {unread}"))
+                FROM inbox_messages m {state} WHERE {predicate} {visible} {unread} {folder}"))
 }
 
 /// Six lines in each of at most 44 posted conversations. The query for

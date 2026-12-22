@@ -97,6 +97,8 @@ pub(crate) const NOT_CONNECTED: (&str, u32) = ("not_connected", 105);
 pub(crate) const UNKNOWN_MESSAGE: (&str, u32) = ("unknown_message", 107);
 /// An edit or unsend whose target message exists but was not written by this account in this thread.
 pub(crate) const NOT_YOUR_MESSAGE: (&str, u32) = ("not_your_message", 108);
+/// The chat is in message requests, spam or a hidden folder.
+pub(crate) const HELD_THREAD: (&str, u32) = ("thread_held", 109);
 
 impl E2eeSend {
     fn not_sent((reason, code): (&'static str, u32)) -> Self { Self::NotSent { reason, code } }
@@ -320,7 +322,10 @@ pub(crate) struct ActivityJob {
 impl ActivityJob {
     fn resolve(self, store:&InboxStore, account:&str) -> Option<ChatActivity> {
         if self.expires <= std::time::Instant::now() {return None;}
-        let chat = Chat::of(store.encrypted_peer(account,&self.thread).ok()?,&self.thread)?;
+        let route = store.thread_route(account,&self.thread).ok()?;
+        // Requests, spam and hidden chats are never told that they were read or are being answered.
+        if route.held.is_some() {return None;}
+        let chat = Chat::of(route.peer,&self.thread)?;
         let address = chat.address().to_owned();
         if let Some(id)=self.read {
             let message=store.message(&id).ok()??;
@@ -337,6 +342,12 @@ impl ActivityJob {
 impl Shared {
     pub(crate) fn clear_encrypted_activity(&self) {
         lock(&self.e2ee.commands).retain(|cmd|!matches!(cmd,Command::Activity(_)));
+    }
+
+    /// How many commands were waiting for the client, which a test never runs.
+    #[cfg(test)]
+    pub(crate) fn take_commands(&self) -> usize {
+        std::mem::take(&mut *lock(&self.e2ee.commands)).len()
     }
 
     pub(crate) fn queue_encrypted_activity(&self,thread:String,read:Option<String>,typing:bool) {
@@ -732,9 +743,10 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
     // Never resolve the recipient from a partially replaced participant list.
     let route = {
         let _writer = web_connector::inbox_write_lock();
-        store.encrypted_peer(account, thread_id)
+        store.thread_route(account, thread_id)
     };
-    let chat = match route {
+    if route.as_ref().is_ok_and(|route| route.held.is_some()) { return finish(E2eeSend::not_sent(HELD_THREAD)); }
+    let chat = match route.map(|route| route.peer) {
         Ok(ThreadPeer::NotEncrypted) => return finish(E2eeSend::not_sent(NOT_ENCRYPTED)),
         Ok(ThreadPeer::NotOneToOne) => return finish(E2eeSend::not_sent(NOT_ONE_TO_ONE)),
         Ok(ThreadPeer::Unknown) => return finish(E2eeSend::not_sent(UNKNOWN_THREAD)),
@@ -2486,6 +2498,56 @@ mod tests {
         assert!(shared.typing_now(THREAD));
         shared.sealed_activity(&mut store,&account,ChatActivity::Typing {chat:PEER.into(),member:None,active:false});
         assert!(!shared.typing_now(THREAD));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_held_thread_refuses_every_send_and_activity_until_it_returns() {
+        use messenger_core::sqlite::inbox::ThreadFolder;
+        let dir = scratch("send-held");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        store_message(&mut store, &account, "peer", THREAD, PEER, 1);
+        store_message(&mut store, &account, "own", THREAD, &account, 2);
+        let shared = Shared::new(true);
+        shared.set_share_activity(true);
+        lock(&shared.status).e2ee.phase = E2eePhase::Online;
+        let mut sender = Scripted::new(SendOutcome::Confirmed(Confirmation { server_time: None, server_id: None, devices_stale: false }));
+        let mut sequence = 100;
+        let file = |store: &mut InboxStore, folder| {
+            store.set_thread_folders(&account, &[(THREAD.to_owned(), folder)]).unwrap();
+        };
+        let kinds = || [SendAction::Text, SendAction::Reply("peer".into()), SendAction::Reaction("peer".into()),
+            SendAction::Edit("own".into()), SendAction::Unsend("own".into())];
+        let mut request = 0;
+        for folder in [ThreadFolder::Requests, ThreadFolder::Spam, ThreadFolder::Hidden] {
+            // Queued while the thread was in the inbox, run after it moved.
+            file(&mut store, ThreadFolder::Inbox);
+            shared.queue_encrypted_activity(THREAD.into(), Some("peer".into()), false);
+            shared.queue_encrypted_activity(THREAD.into(), None, true);
+            file(&mut store, folder);
+            while let Some(command) = lock(&shared.e2ee.commands).pop_front() {
+                let Command::Activity(job) = command else { panic!("only activity was queued") };
+                assert_eq!(job.resolve(&store, &account), None, "{folder:?}");
+            }
+            for action in kinds() {
+                request += 1;
+                let job = SendJob { action, ..job(request, THREAD, "synthetic") };
+                let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job);
+                assert_eq!(state, E2eeSend::not_sent(HELD_THREAD), "{folder:?}");
+            }
+        }
+        assert!(sender.calls.is_empty(), "the client was never involved");
+        for folder in [ThreadFolder::Archived, ThreadFolder::Inbox] {
+            file(&mut store, folder);
+            request += 1;
+            let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job(request, THREAD, "synthetic"));
+            assert_eq!(state, E2eeSend::Confirmed, "{folder:?}");
+            shared.queue_encrypted_activity(THREAD.into(), None, true);
+            let Some(Command::Activity(queued)) = lock(&shared.e2ee.commands).pop_front() else { panic!("queued") };
+            assert!(queued.resolve(&store, &account).is_some(), "{folder:?}");
+        }
+        drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
 

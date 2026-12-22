@@ -3,8 +3,8 @@
 //! metadata checks, any required integrity scan, and the actual rows.
 
 use super::{
-    InboxPage, InboxStore, MessageKind, PageRequest, StorageError, ThreadMeta, ThreadMetaPage, error, recovery_required,
-    resolve_existing_path, rollback_pending, valid_id,
+    InboxPage, InboxStore, MessageKind, PageRequest, StorageError, ThreadList, ThreadMeta, ThreadMetaPage, error,
+    recovery_required, resolve_existing_path, rollback_pending, valid_id,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, ffi};
 #[cfg(unix)]
@@ -278,7 +278,7 @@ impl InboxReader {
         limit: usize,
     ) -> Result<ThreadMetaPage, StorageError> {
         self.read_checked(path, account, |tx| {
-            InboxStore::thread_metas_in_transaction(tx, account, cursor, limit, true)
+            InboxStore::thread_metas_in_transaction(tx, account, ThreadList::Chats, cursor, limit, true)
         })
     }
 
@@ -291,21 +291,29 @@ impl InboxReader {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<ThreadSummaryPage, StorageError> {
+        self.thread_summaries_in_list(path, account, ThreadList::Chats, cursor, limit)
+    }
+
+    /// Like [`thread_summaries_page`](Self::thread_summaries_page), for one list.
+    pub fn thread_summaries_in_list(
+        &mut self, path: &Path, account: &str, list: ThreadList, cursor: Option<&str>, limit: usize,
+    ) -> Result<ThreadSummaryPage, StorageError> {
         self.read_checked(path, account, |tx| {
-            Self::summaries(tx, account, None, cursor, limit)
+            Self::summaries(tx, account, list, None, cursor, limit)
         })
     }
 
-    /// Search all locally saved conversation heads, titles and other participants.
-    /// Never reads the draft store. Full history search remains a separate operation.
+    /// Search inbox and archived conversation heads, titles and other participants;
+    /// requests, spam and hidden conversations stay out. Never reads the draft store. Full history search remains a separate operation.
     pub fn search_chats(
         &mut self, path: &Path, account: &str, query: &str, cursor: Option<&str>, limit: usize,
     ) -> Result<ThreadSummaryPage, StorageError> {
-        self.read_checked(path, account, |tx| Self::summaries(tx, account, Some(query), cursor, limit))
+        self.read_checked(path, account, |tx| Self::summaries(tx, account, ThreadList::Chats, Some(query), cursor, limit))
     }
 
     fn summaries(
-        tx: &rusqlite::Transaction<'_>, account: &str, filter: Option<&str>, cursor: Option<&str>, limit: usize,
+        tx: &rusqlite::Transaction<'_>, account: &str, list: ThreadList, filter: Option<&str>,
+        cursor: Option<&str>, limit: usize,
     ) -> Result<ThreadSummaryPage, StorageError> {
         let needle = filter.map(|query| query.trim().to_lowercase());
         let (fields, join) = if super::state::available(tx)? {
@@ -330,7 +338,7 @@ impl InboxReader {
                 WHERE p.thread_id=?1 AND p.contact_id<>?2 AND c.name IS NOT NULL")?)
         } else { None };
         let mut rows = Vec::with_capacity(limit.min(100));
-        let next_cursor = InboxStore::visit_thread_metas(tx, account, cursor, limit, true, filter, |thread| {
+        let next_cursor = InboxStore::visit_thread_metas(tx, account, list, cursor, limit, true, filter, |thread| {
             let latest = if thread.has_messages {
                 head.query_row([&thread.thread_id], |row| {
                     let unsent = row.get(4)?;

@@ -3,7 +3,7 @@
 //! expires even when a pause signal is lost.
 
 use super::*;
-use messenger_core::sqlite::inbox::{GroupRead, Receipt, ThreadPeer};
+use messenger_core::sqlite::inbox::{GroupRead, Receipt, ThreadFolder, ThreadPeer};
 use messenger_e2ee::activity::ChatActivity;
 
 const LIFETIME: Duration = Duration::from_secs(6);
@@ -27,6 +27,20 @@ struct Typing {
     encrypted: bool,
     active: bool,
     expires: Instant,
+}
+
+/// The two signals a plain chat can be shown.
+pub(super) trait ActivityGateway {
+    fn mark_read(&mut self, key: i64, through_ms: i64);
+    fn typing(&mut self, key: i64, group: bool, active: bool);
+}
+impl ActivityGateway for Connector {
+    fn mark_read(&mut self, key: i64, through_ms: i64) {
+        let _ = self.mark_read_through(key, through_ms);
+    }
+    fn typing(&mut self, key: i64, group: bool, active: bool) {
+        let _ = self.send_typing(key, group, active);
+    }
 }
 
 impl Activity {
@@ -64,6 +78,13 @@ impl Activity {
 
 fn usable(id: &str) -> bool {
     !id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
+}
+
+/// Whether a read mark or typing signal may leave for this thread. Checked at
+/// dispatch, so one queued before the chat moved to requests or spam is dropped.
+/// An unreadable folder shares nothing.
+fn may_share(store: &InboxStore, account: &str, thread: &str) -> bool {
+    store.thread_folder(account, thread).is_ok_and(ThreadFolder::reachable)
 }
 
 pub(crate) fn encrypted_peer(store: &InboxStore, account: &str, thread: &str) -> Option<String> {
@@ -275,7 +296,7 @@ impl Shared {
         &self,
         store: &mut InboxStore,
         account: &str,
-        connector: &mut Connector,
+        connector: &mut impl ActivityGateway,
     ) {
         let (views, typing) = {
             let mut state = lock(&self.activity);
@@ -301,19 +322,21 @@ impl Shared {
             if head.changed {
                 lock(&self.status).changes += 1;
             }
-            if !send || !self.sending_allowed() || self.stop.load(Ordering::Acquire) {
+            if !send || !self.sending_allowed() || self.stop.load(Ordering::Acquire)
+                || !may_share(store, account, &thread)
+            {
                 continue;
             }
             if let Some(key) = plain::key(&thread)
                 && plain::plain_thread(store, account, &thread)
             {
-                let _ = connector.mark_read_through(key, head.timestamp_ms);
+                connector.mark_read(key, head.timestamp_ms);
             } else if head.incoming && share && self.activity_allowed() {
                 self.queue_encrypted_activity(thread, Some(id), false);
             }
         }
         for t in typing {
-            if t.expires <= Instant::now() || !self.activity_allowed() {
+            if t.expires <= Instant::now() || !self.activity_allowed() || !may_share(store, account, &t.thread) {
                 continue;
             }
             if t.encrypted {
@@ -322,7 +345,7 @@ impl Shared {
                 && plain::plain_thread(store, account, &t.thread)
                 && let Ok(Some(meta)) = store.thread_meta(&t.thread)
             {
-                let _ = connector.send_typing(key, meta.kind == 2, t.active);
+                connector.typing(key, meta.kind == 2, t.active);
             }
         }
     }
@@ -352,6 +375,87 @@ mod tests {
         }
         assert!(!shared.viewed("99".into(), "m".into()));
         assert_eq!(lock(&shared.activity).visible.len(), MAX_PENDING_READS);
+    }
+
+    #[derive(Default)]
+    struct Recorder {
+        reads: Vec<i64>,
+        typing: Vec<(i64, bool, bool)>,
+    }
+    impl ActivityGateway for Recorder {
+        fn mark_read(&mut self, key: i64, _: i64) {
+            self.reads.push(key);
+        }
+        fn typing(&mut self, key: i64, group: bool, active: bool) {
+            self.typing.push((key, group, active));
+        }
+    }
+
+    #[test]
+    fn held_chats_share_no_read_mark_or_typing_even_when_queued_before_the_move() {
+        use messenger_core::sqlite::inbox::ThreadMeta;
+        let dir = std::env::temp_dir().join(format!("messengpui-held-activity-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"), "7").unwrap();
+        let meta = |id: &str, encrypted| ThreadMeta {
+            thread_id: id.into(),
+            name: None,
+            kind: if encrypted { 15 } else { 1 },
+            encrypted,
+            last_activity_ms: 100,
+            unread_count: Some(1),
+            has_messages: false,
+        };
+        store.upsert_threads("7", &[meta("11", false), meta("13", true)]).unwrap();
+        let message = |id: &str, thread: &str| InboxMessage {
+            id: id.into(),
+            thread_id: thread.into(),
+            sender_id: "8".into(),
+            body: "synthetic".into(),
+            timestamp_ms: 100,
+        };
+        persist(&mut store, "7", &[], &[message("plain", "11"), message("sealed", "13")], &mut 0).unwrap();
+        let shared = Shared::new(true);
+        shared.set_share_activity(true);
+        lock(&shared.status).e2ee.phase = crate::e2ee_connector::E2eePhase::Online;
+        let file = |store: &mut InboxStore, folder| {
+            let moves: Vec<_> = ["11", "13"].map(|id| (id.to_owned(), folder)).into();
+            store.set_thread_folders("7", &moves).unwrap();
+        };
+        let queue = |id: usize| {
+            assert!(shared.viewed("11".into(), "plain".into()));
+            assert!(shared.viewed("13".into(), "sealed".into()));
+            shared.composing("11".into(), SEND_PLAIN, id.is_multiple_of(2), Instant::now());
+            shared.composing("13".into(), SEND_ENCRYPTED, id.is_multiple_of(2), Instant::now());
+        };
+        let sealed = || shared.take_commands();
+        for (round, folder) in [ThreadFolder::Requests, ThreadFolder::Spam, ThreadFolder::Hidden]
+            .into_iter()
+            .enumerate()
+        {
+            // Queued while the chats were still in the inbox, sent after they moved.
+            file(&mut store, ThreadFolder::Inbox);
+            queue(round);
+            file(&mut store, folder);
+            let mut gateway = Recorder::default();
+            shared.drain_activity(&mut store, "7", &mut gateway);
+            assert!(gateway.reads.is_empty() && gateway.typing.is_empty(), "{folder:?}");
+            assert_eq!(sealed(), 0, "{folder:?}");
+        }
+        // Opening it still cleared the unread count on this device.
+        assert_eq!(store.thread_meta("11").unwrap().unwrap().unread_count, Some(0));
+        for (round, folder) in [ThreadFolder::Archived, ThreadFolder::Inbox].into_iter().enumerate() {
+            file(&mut store, folder);
+            queue(round);
+            let mut gateway = Recorder::default();
+            shared.drain_activity(&mut store, "7", &mut gateway);
+            assert_eq!(gateway.typing, [(11, false, round.is_multiple_of(2))], "{folder:?}");
+            assert_eq!(gateway.reads, [11], "{folder:?}");
+            // The encrypted read mark and typing signal.
+            assert_eq!(sealed(), 2, "{folder:?}");
+        }
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

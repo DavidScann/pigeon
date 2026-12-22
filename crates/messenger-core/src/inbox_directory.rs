@@ -6,7 +6,7 @@
 //! server left unnamed and to show who sent a message. Names are personal
 //! data: nothing here logs, formats or returns one outside a result value.
 
-use super::{InboxReader, InboxStore, MAX_NAME_BYTES, StorageError, error, read_progress, valid_id};
+use super::{InboxReader, InboxStore, MAX_NAME_BYTES, StorageError, ThreadFolder, error, folders, read_progress, valid_id};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::HashMap;
 
@@ -62,12 +62,17 @@ pub enum ThreadPeer {
 pub struct ThreadRoute {
     pub kind: i64,
     pub peer: ThreadPeer,
+    /// Set when the thread's folder forbids sending and sharing activity, whatever its peer.
+    pub held: Option<ThreadFolder>,
 }
 
 fn route_in_transaction(tx: &Transaction<'_>, account: &str, id: &str) -> Result<ThreadRoute, StorageError> {
     valid_id(id)?;
     read_progress(tx, account)?;
-    let unknown = ThreadRoute { kind: 0, peer: ThreadPeer::Unknown };
+    // Known without the thread row, so it must not depend on one.
+    let folder = folders::read(tx, id)?;
+    let held = (!folder.reachable()).then_some(folder);
+    let unknown = ThreadRoute { kind: 0, peer: ThreadPeer::Unknown, held };
     if super::threads_schema(tx)?.is_none() || !available(tx)? { return Ok(unknown); }
     let Some(meta) = super::read_thread(tx, id)? else { return Ok(unknown) };
     let peer = match (meta.encrypted, meta.kind) {
@@ -94,7 +99,7 @@ fn route_in_transaction(tx: &Transaction<'_>, account: &str, id: &str) -> Result
         }
         _ => ThreadPeer::NotOneToOne,
     };
-    Ok(ThreadRoute { kind: meta.kind, peer })
+    Ok(ThreadRoute { kind: meta.kind, peer, held })
 }
 
 impl InboxReader {

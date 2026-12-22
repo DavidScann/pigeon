@@ -291,6 +291,22 @@ fn thread_snippet_delete_and_encryption_move() {
     );
 }
 
+#[test]
+fn folder_moves_name_the_thread_and_keep_extra_columns_out_of_debug() {
+    let archived = one("moveThreadToArchivedFolder", vec![int(THREAD), json!("private-extra")]).unwrap();
+    assert_eq!(archived, Record::ThreadArchived { thread_key: THREAD });
+    let inbox = one("moveThreadToInboxAndUpdateParent", vec![int(THREAD), int(0), json!("private-extra")]).unwrap();
+    assert_eq!(inbox, Record::ThreadMovedToInbox { thread_key: THREAD, parent_thread_key: Some(0) });
+    assert!(!format!("{archived:?} {inbox:?}").contains("private-extra"));
+    // The parent is optional; the thread key is the identity and is not.
+    assert_eq!(
+        one("moveThreadToInboxAndUpdateParent", vec![int(THREAD)]),
+        Ok(Record::ThreadMovedToInbox { thread_key: THREAD, parent_thread_key: None })
+    );
+    assert!(one("moveThreadToArchivedFolder", vec![]).is_err());
+    assert!(one("moveThreadToInboxAndUpdateParent", vec![json!("42")]).is_err());
+}
+
 fn message_row(len: usize, extra: &[(usize, Json)]) -> Vec<Json> {
     let mut fields = vec![
         (0, json!("Hello from a synthetic test")),

@@ -23,6 +23,8 @@
 //! | `setThreadImageURL` | [`ThreadUpdate`] | 0 key, 1 URL, 2 fallback |
 //! | `deleteThread` | `ThreadDeleted` | 0 key |
 //! | `moveThreadToE2EECutoverFolder` | `ThreadMovedToEncrypted` | 0 key |
+//! | `moveThreadToArchivedFolder` | `ThreadArchived` | 0 key |
+//! | `moveThreadToInboxAndUpdateParent` | `ThreadMovedToInbox` | 0 key, 1 parent key |
 //! | `upsertMessage`, `insertMessage` | [`Message`] | 0 text, 3 thread, 5 timestamp, 8 message ID, 9 otid, 10 sender, 11 sticker, 12 admin flag, 17 unsent flag, 23 reply source ID |
 //! | `deleteThenInsertMessage` | [`UnsentMessage`] when 17 is set, else [`Message`] | as above, plus 18 unsent time |
 //! | `editMessage` | [`MessageEdit`] | 0 message ID, 2 replacement, 3 edit count |
@@ -76,6 +78,8 @@ pub mod procedure {
     pub const SET_THREAD_IMAGE_URL: &str = "setThreadImageURL";
     pub const DELETE_THREAD: &str = "deleteThread";
     pub const MOVE_THREAD_TO_E2EE_CUTOVER_FOLDER: &str = "moveThreadToE2EECutoverFolder";
+    pub const MOVE_THREAD_TO_ARCHIVED_FOLDER: &str = "moveThreadToArchivedFolder";
+    pub const MOVE_THREAD_TO_INBOX: &str = "moveThreadToInboxAndUpdateParent";
     pub const UPSERT_MESSAGE: &str = "upsertMessage";
     pub const INSERT_MESSAGE: &str = "insertMessage";
     pub const DELETE_THEN_INSERT_MESSAGE: &str = "deleteThenInsertMessage";
@@ -126,6 +130,8 @@ pub mod procedure {
         SET_THREAD_IMAGE_URL,
         DELETE_THREAD,
         MOVE_THREAD_TO_E2EE_CUTOVER_FOLDER,
+        MOVE_THREAD_TO_ARCHIVED_FOLDER,
+        MOVE_THREAD_TO_INBOX,
         UPSERT_MESSAGE,
         INSERT_MESSAGE,
         DELETE_THEN_INSERT_MESSAGE,
@@ -624,6 +630,15 @@ pub enum Record {
     ThreadMovedToEncrypted {
         thread_key: i64,
     },
+    /// The thread moved to the archived folder.
+    ThreadArchived {
+        thread_key: i64,
+    },
+    /// The thread returned to the inbox, for example when a request was accepted.
+    ThreadMovedToInbox {
+        thread_key: i64,
+        parent_thread_key: Option<i64>,
+    },
     Message(Message),
     MessageEdited(MessageEdit),
     MessageUnsent(UnsentMessage),
@@ -723,6 +738,16 @@ impl Record {
             p::MOVE_THREAD_TO_E2EE_CUTOVER_FOLDER => Record::ThreadMovedToEncrypted {
                 thread_key: Args::new(p::MOVE_THREAD_TO_E2EE_CUTOVER_FOLDER, values, 1)?.i64(0)?,
             },
+            p::MOVE_THREAD_TO_ARCHIVED_FOLDER => Record::ThreadArchived {
+                thread_key: Args::new(p::MOVE_THREAD_TO_ARCHIVED_FOLDER, values, 1)?.i64(0)?,
+            },
+            p::MOVE_THREAD_TO_INBOX => {
+                let a = Args::new(p::MOVE_THREAD_TO_INBOX, values, 1)?;
+                Record::ThreadMovedToInbox {
+                    thread_key: a.i64(0)?,
+                    parent_thread_key: a.opt_i64(1)?,
+                }
+            }
             p::UPSERT_MESSAGE => Record::Message(message(
                 &Args::new(p::UPSERT_MESSAGE, values, 24)?,
                 MessageSource::Upsert,
