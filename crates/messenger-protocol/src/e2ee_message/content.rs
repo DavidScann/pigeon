@@ -18,7 +18,9 @@ use core::fmt;
 use super::common::{
     MessageKey, MessageText, Redacted, decode_message_key, decode_message_text, decode_sub_protocol,
 };
+use super::share::{MAX_PREVIEW_BYTES, Share};
 use super::wire::{Reader, WireError};
+use crate::link_card::{self, Card};
 
 /// Decoded message content.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +37,8 @@ pub enum Content {
     Revoke(Revoke),
     /// Image, video, audio, document or sticker. No download.
     Media(MediaStub),
+    /// A shared post, reel, story or link.
+    Share(Share),
     /// Anything else, by name.
     Unsupported(&'static str),
 }
@@ -63,6 +67,23 @@ pub struct ExtendedText {
     pub description: Option<String>,
     /// `title = 5`.
     pub title: Option<String>,
+    /// `thumbnail = 6`: the preview picture's encrypted-media descriptor.
+    pub thumbnail: Option<Vec<u8>>,
+}
+
+impl ExtendedText {
+    /// The link preview as a card: it needs a title or a description, or a picture to go with
+    /// an address. A link alone stays plain text.
+    pub fn card(&self) -> Option<Card> {
+        let card = link_card::card(
+            false,
+            &[self.title.as_deref()],
+            &[self.description.as_deref()],
+            &[self.canonical_url.as_deref(), self.matched_text.as_deref()],
+        )?;
+        let described = !card.title.is_empty() || !card.subtitle.is_empty();
+        (described || self.thumbnail.is_some()).then_some(card)
+    }
 }
 
 impl fmt::Debug for ExtendedText {
@@ -73,6 +94,7 @@ impl fmt::Debug for ExtendedText {
             .field("canonical_url", &Redacted(&self.canonical_url))
             .field("description", &Redacted(&self.description))
             .field("title", &Redacted(&self.title))
+            .field("thumbnail_len", &self.thumbnail.as_ref().map(Vec::len))
             .finish()
     }
 }
@@ -268,6 +290,13 @@ fn decode_extended_text(r: &mut Reader<'_>) -> Result<ExtendedText, WireError> {
             3 => out.canonical_url = Some(f.owned_string()?),
             4 => out.description = Some(f.owned_string()?),
             5 => out.title = Some(f.owned_string()?),
+            6 => {
+                // A picture that does not parse loses only the picture.
+                let payload = f.nested(r).ok()
+                    .and_then(|mut thumbnail| decode_sub_protocol(&mut thumbnail).ok().map(|sub| sub.payload))
+                    .filter(|payload| !payload.is_empty() && payload.len() <= MAX_PREVIEW_BYTES);
+                out.thumbnail = payload.map(<[u8]>::to_vec);
+            }
             _ => {}
         }
     }
@@ -397,6 +426,32 @@ mod tests {
         assert_eq!(e.canonical_url.as_deref(), Some("https://x.test/c"));
         assert_eq!(e.title.as_deref(), Some("t"));
         assert_eq!(c.plain_text(), Some("look https://x.test"));
+    }
+
+    #[test]
+    fn extended_text_cards_need_something_to_show() {
+        let mut thumbnail = Writer::new();
+        thumbnail.bytes(1, b"descriptor").int32(2, 2);
+        let mut e = Writer::new();
+        e.message(1, &text("look")).string(3, "https://example.org/a").string(5, "Title").message(6, &thumbnail);
+        let Content::ExtendedText(e) = decode(&content(5, &e)).unwrap() else { panic!() };
+        assert_eq!(e.thumbnail.as_deref(), Some(&b"descriptor"[..]));
+        let card = e.card().unwrap();
+        assert_eq!((card.shared, card.title.as_str(), card.host.as_str()), (false, "Title", "example.org"));
+        assert!(!format!("{e:?}").contains("descriptor"));
+
+        // The canonical address wins; the matched text is used when it is unusable.
+        let matched = ExtendedText { canonical_url: Some("fb://x".into()), matched_text: Some("https://example.org/m".into()),
+            description: Some("About".into()), ..ExtendedText::default() };
+        assert_eq!(matched.card().unwrap().url, "https://example.org/m");
+        let bare = ExtendedText { matched_text: Some("https://example.org/m".into()), ..ExtendedText::default() };
+        assert_eq!(bare.card(), None);
+
+        // A broken picture keeps the text.
+        let mut e = Writer::new();
+        e.message(1, &text("look")).string(5, "Title").string(6, "\u{7f}\u{7f}");
+        let Content::ExtendedText(e) = decode(&content(5, &e)).unwrap() else { panic!() };
+        assert_eq!((e.thumbnail, e.title.as_deref()), (None, Some("Title")));
     }
 
     #[test]

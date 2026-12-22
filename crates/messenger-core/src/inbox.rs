@@ -104,6 +104,9 @@ mod events;
 #[path = "inbox_mentions.rs"]
 mod mentions;
 pub use mentions::{MAX_MENTION_UPDATES, MAX_MENTIONS, MentionSpan, MessageMentions};
+#[path = "inbox_cards.rs"]
+mod cards;
+pub use cards::{MAX_CARDS_PER_MESSAGE, MessageCard, PlainCard};
 pub use events::MAX_EVENTS;
 #[path = "inbox_polls.rs"]
 mod polls;
@@ -359,6 +362,7 @@ impl InboxStore {
             mentions::migrate(&tx)?;
             expiry::migrate(&tx)?;
             polls::migrate(&tx)?;
+            cards::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -441,6 +445,7 @@ impl InboxStore {
         mentions::migrate(&tx)?;
         expiry::migrate(&tx)?;
         polls::migrate(&tx)?;
+        cards::migrate(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -824,6 +829,11 @@ impl InboxStore {
                 .map_err(|_| error("storage_corrupt", "Invalid inbox page boundary"))
         };
         let mut messages = Vec::with_capacity(limit);
+        // A message also matches through its card's title.
+        let titled = match &needle {
+            Some(needle) => cards::titled(tx, needle)?,
+            None => Default::default(),
+        };
         let mut anchor_time = None;
         let mut newer_cursor = None;
         if let Some(id) = &anchor {
@@ -846,7 +856,7 @@ impl InboxStore {
                     MessageRef::from(&event)
                 }
             };
-            if needle.as_ref().is_some_and(|q| !message.body.to_lowercase().contains(q)) {
+            if needle.as_ref().is_some_and(|q| !message.body.to_lowercase().contains(q) && !titled.contains(message.id)) {
                 return Err(invalid());
             }
             anchor_time = Some(message.timestamp_ms as i64);
@@ -868,7 +878,7 @@ impl InboxStore {
         let mut has_more = false;
         let anchored = messages.len();
         if let (Some(needle), None) = (&needle, thread) {
-            has_more = search::collect(tx, ceiling, anchor_time.zip(anchor.as_deref()), needle, limit, &mut messages)?;
+            has_more = search::collect(tx, ceiling, anchor_time.zip(anchor.as_deref()), needle, &titled, limit, &mut messages)?;
         } else {
             let sql = match request {
                 PageRequest::Threads => THREADS_PAGE,
@@ -883,7 +893,7 @@ impl InboxStore {
             let mut rows = statement.query(params![ceiling, anchor_time, anchor, count, thread])?;
             while let Some(row) = rows.next()? {
                 let message = MessageRef::checked_row(row)?;
-                if needle.as_ref().is_some_and(|q| !message.body.to_lowercase().contains(q)) { continue; }
+                if needle.as_ref().is_some_and(|q| !message.body.to_lowercase().contains(q) && !titled.contains(message.id)) { continue; }
                 if messages.len() == limit {
                     has_more = true;
                     break;

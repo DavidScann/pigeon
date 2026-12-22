@@ -546,7 +546,10 @@ impl ComposeSnapshot {
                     if message.thread_id != thread || message.id != id {
                         return Err(corrupt());
                     }
-                    let body = super::mentions::named(tx, account, thread, id, message.body.to_owned())?;
+                    let mut body = super::mentions::named(tx, account, thread, id, message.body.to_owned())?;
+                    if body.is_empty() {
+                        body = super::cards::label_of(tx, id)?.unwrap_or_default();
+                    }
                     Ok((*index, ReplyTarget { excerpt: excerpt(&body), ..ReplyTarget::new(message) }))
                 })
                 .collect::<Result<Vec<_>, StorageError>>()

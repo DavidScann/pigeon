@@ -75,6 +75,7 @@ impl InboxStore {
                     changed += event.execute(params![thread, id])?;
                 }
                 if mark.execute(params![thread, id])? > 0 {
+                    super::cards::forget(&tx, id)?;
                     changed += clear.execute(params![thread, id])?;
                 } else {
                     missing.execute(params![thread, id])?;

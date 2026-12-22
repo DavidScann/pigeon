@@ -292,6 +292,9 @@ impl InboxStore {
             };
             row.title = value.0.clone();
             row.encrypted = value.1;
+            if row.body.is_empty() && row.kind == MessageKind::Text {
+                row.body = super::cards::label_of(tx, &row.id)?.unwrap_or_default();
+            }
             let shown = super::mentions::present(tx, account, &row.thread_id, &row.id, &row.body)
                 .unwrap_or_default();
             if let Some(shown) = shown {

@@ -6,9 +6,9 @@
 //! among very many messages never holds the read lock for long. Such a page can be short, or empty, and
 //! still continue. Bodies are cut to a bounded length and never logged.
 
-use super::{InboxReader, MessageKind, StorageError, error, read_progress, state, threads_schema, valid_id};
+use super::{InboxReader, MessageKind, StorageError, cards, error, read_progress, state, threads_schema, valid_id};
 use rusqlite::{OptionalExtension, Row, params};
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 /// Most rows in one page.
 pub const GALLERY_PAGE_MAX: usize = 100;
@@ -118,18 +118,47 @@ fn body_chars(tab: GalleryTab) -> i64 {
     if tab == GalleryTab::Links { LINK_CHARS } else { NAME_CHARS }
 }
 
+/// The addresses of a chat's cards, for the links tab only, read once per call.
+fn card_links(
+    tx: &rusqlite::Transaction<'_>,
+    thread: &str,
+    tab: GalleryTab,
+) -> Result<HashMap<String, String>, StorageError> {
+    let mut found = HashMap::new();
+    if tab != GalleryTab::Links || !cards::available(tx)? {
+        return Ok(found);
+    }
+    let mut statement = tx.prepare(
+        "SELECT c.message_id,c.url FROM inbox_cards c JOIN inbox_messages m ON m.id=c.message_id
+         WHERE m.thread_id=?1 AND c.url<>''",
+    )?;
+    let mut rows = statement.query([thread])?;
+    while let Some(row) = rows.next()? {
+        found.insert(row.get(0)?, row.get(1)?);
+    }
+    Ok(found)
+}
+
 /// The row, when it belongs on this tab and was not unsent. A removed message has no row at all.
-fn item(row: &Row<'_>, tab: GalleryTab) -> Result<Option<GalleryItem>, StorageError> {
+/// A card's address counts as part of the text on the links tab.
+fn item(row: &Row<'_>, tab: GalleryTab, links: &HashMap<String, String>) -> Result<Option<GalleryItem>, StorageError> {
     if row.get::<_, bool>(4)? {
         return Ok(None);
     }
     let kind = MessageKind::from_code(row.get(3)?).unwrap_or(MessageKind::Other);
-    let body: String = row.get(5)?;
+    let id: String = row.get(0)?;
+    let mut body: String = row.get(5)?;
+    if let Some(url) = links.get(&id).filter(|url| !cards::holds(&body, url)) {
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        body.push_str(url);
+    }
     if !tab.holds(kind, &body) {
         return Ok(None);
     }
     Ok(Some(GalleryItem {
-        id: row.get(0)?,
+        id,
         sender_id: row.get(1)?,
         body,
         timestamp_ms: row.get::<_, i64>(2)?.max(0) as u64,
@@ -185,13 +214,14 @@ impl InboxReader {
                 return Ok(GalleryPage::default());
             };
             let mut page = GalleryPage { encrypted, ..GalleryPage::default() };
+            let links = card_links(tx, thread, tab)?;
             let mut statement = tx.prepare(PAGE)?;
             let mut rows = statement.query(params![thread, before.0, before.1, body_chars(tab)])?;
             let mut looked = 0;
             // The position of the last message this page has dealt with.
             let mut last: Option<(i64, String)> = None;
             while let Some(row) = rows.next()? {
-                let found = item(row, tab)?;
+                let found = item(row, tab, &links)?;
                 // Another match proves a full page has a successor, without repeating or skipping it.
                 if looked == SCAN_LIMIT || found.is_some() && page.items.len() == limit {
                     let (time, id) = last.take().ok_or_else(invalid)?;
@@ -230,12 +260,13 @@ impl InboxReader {
             let Some(encrypted) = route(tx, account, thread)? else {
                 return Ok(GalleryPage::default());
             };
+            let links = card_links(tx, thread, tab)?;
             let mut statement = tx.prepare(ONE)?;
             let mut kept = GalleryPage { encrypted, ..GalleryPage::default() };
             for id in ids {
                 let mut rows = statement.query(params![thread, id, body_chars(tab)])?;
                 if let Some(row) = rows.next()? {
-                    kept.items.extend(item(row, tab)?);
+                    kept.items.extend(item(row, tab, &links)?);
                 }
             }
             Ok(kept)

@@ -50,13 +50,13 @@ pub use decode::{
     decode_payload, decode_publish_response, opcode,
 };
 pub use records::{
-    AttachmentKind, AttachmentRef, Contact, ContactSource, DeletedMessage, Message, MessageEdit, MessageRange,
+    AttachmentCta, AttachmentKind, AttachmentRef, Contact, ContactSource, DeletedMessage, Message, MessageEdit, MessageRange,
     MessageRangeLimit,
     MessageSource, RangeSource, ReactionAction, ReactionUpdate, TypingIndicator, ReadReceipt, Record, RecordError, SendConfirmation, SendFailure,
     SyncFailure, SyncTransactionEnd, SyncTransactionStart, TaskError, TaskFailure, TaskSignal,
     Thread, ThreadEncryption, ThreadIdentity, ThreadMute, ThreadParticipant, ThreadRead, ThreadSnippet,
     ThreadSource, ThreadType, ThreadUpdate,
-    ThreadsRange, ThreadsRangeQuery, UnsentMessage, UserBlockStatus, procedure, records,
+    ThreadsRange, ThreadsRangeQuery, UnsentMessage, UserBlockStatus, XmaCard, procedure, records,
 };
 pub use polls::{PollChange, PollRow};
 pub use people::{MAX_PEOPLE, Person, is_search_row, people};

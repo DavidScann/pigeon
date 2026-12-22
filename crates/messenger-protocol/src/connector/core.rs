@@ -1069,6 +1069,7 @@ impl Connector {
                 Record::Attachment(attachment) => !attachment
                     .thread_key
                     .is_some_and(|key| encrypted.contains(&key)),
+                Record::AttachmentCta(cta) => !encrypted.contains(&cta.thread_key),
                 _ => true,
             })
             .collect();

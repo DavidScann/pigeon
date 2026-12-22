@@ -1,0 +1,141 @@
+//! A shared post, reel, story or link in an encrypted chat:
+//! `Armadillo.payload (1).content (1).extendedContentMessage (4)`.
+//!
+//! Mirrors `WAArmadilloApplication.proto` and `WAArmadilloXMA.proto` (whatsmeow). Only what a
+//! card shows is read: `targetType = 2`, `ctas = 7` (`actionURL = 3`, `nativeURL = 4`),
+//! `previews = 8`, `titleText = 9`, `subtitleText = 10`, `headerTitle = 15`,
+//! `messageText = 20` and `headerSubtitle = 21`. Unverified against a live account.
+//!
+//! `Debug` hides every string and the preview.
+
+use core::fmt;
+
+use super::common::{SubProtocolRef, decode_sub_protocol};
+use super::wire::{Reader, WireError};
+use crate::link_card::{self, Card};
+
+/// Version of `SubProtocolPayload.armadillo`.
+pub const ARMADILLO_APPLICATION_VERSION: i32 = 1;
+/// `ExtendedContentType.EXTERNAL_LINK_SHARE`: a link rather than a post.
+const EXTERNAL_LINK: i32 = 2000;
+/// Call invitations and records. They are not shares (implementation choice).
+const CALLS: core::ops::RangeInclusive<i32> = 3000..=3099;
+const MAX_ACTIONS: usize = 8;
+/// Largest preview descriptor kept, the same bound as other media descriptors.
+pub const MAX_PREVIEW_BYTES: usize = 256 * 1024;
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Share {
+    pub target_type: i32,
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
+    pub header_title: Option<String>,
+    pub header_subtitle: Option<String>,
+    /// Text the sender typed with the share.
+    pub message_text: Option<String>,
+    /// Each button's `nativeURL` and `actionURL`.
+    pub actions: Vec<(Option<String>, Option<String>)>,
+    /// The first preview's encrypted-media descriptor.
+    pub preview: Option<Vec<u8>>,
+}
+
+impl Share {
+    /// What may be shown and opened. `None` when there is neither text nor a usable address.
+    pub fn card(&self) -> Option<Card> {
+        let urls: Vec<Option<&str>> = self.actions.iter()
+            .flat_map(|(native, action)| [native.as_deref(), action.as_deref()])
+            .collect();
+        link_card::card(
+            self.target_type != EXTERNAL_LINK,
+            &[self.title.as_deref(), self.header_title.as_deref()],
+            &[self.subtitle.as_deref(), self.header_subtitle.as_deref()],
+            &urls,
+        )
+    }
+}
+
+impl fmt::Debug for Share {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Share")
+            .field("target_type", &self.target_type)
+            .field("actions", &self.actions.len())
+            .field("preview_len", &self.preview.as_ref().map(Vec::len))
+            .finish_non_exhaustive()
+    }
+}
+
+/// The share inside an armadillo sub-protocol message. `None` for any other armadillo content,
+/// another version, or bytes that do not parse: all of those stay unsupported.
+pub(super) fn decode<'a>(parent: &Reader<'a>, sub: SubProtocolRef<'a>) -> Option<Share> {
+    if sub.version != Some(ARMADILLO_APPLICATION_VERSION) {
+        return None;
+    }
+    let mut root = parent.child(sub.payload).ok()?;
+    let mut payload = member(&mut root, 1)?;
+    let mut content = oneof(&mut payload, 1)?;
+    let mut share = oneof(&mut content, 4)?;
+    decode_share(&mut share).ok().filter(|share| !CALLS.contains(&share.target_type))
+}
+
+/// The nested message in `field`, the last one winning.
+fn member<'a>(r: &mut Reader<'a>, field: u32) -> Option<Reader<'a>> {
+    let mut out = None;
+    while let Some(f) = r.next_field().ok()? {
+        if f.number == field {
+            out = Some(f.nested(r).ok()?);
+        }
+    }
+    out
+}
+
+/// The nested message in `field` of a oneof: any later field replaces it.
+fn oneof<'a>(r: &mut Reader<'a>, field: u32) -> Option<Reader<'a>> {
+    let mut out = None;
+    while let Some(f) = r.next_field().ok()? {
+        out = if f.number == field { Some(f.nested(r).ok()?) } else { None };
+    }
+    out
+}
+
+fn decode_share(r: &mut Reader<'_>) -> Result<Share, WireError> {
+    let mut out = Share::default();
+    let mut previews = 0;
+    while let Some(f) = r.next_field()? {
+        match f.number {
+            2 => out.target_type = f.int32()?,
+            7 => {
+                r.check_repeated(7, out.actions.len())?;
+                if out.actions.len() == MAX_ACTIONS {
+                    continue;
+                }
+                let mut action = f.nested(r)?;
+                let (mut native, mut url) = (None, None);
+                while let Some(a) = action.next_field()? {
+                    match a.number {
+                        3 => url = Some(a.owned_string()?),
+                        4 => native = Some(a.owned_string()?),
+                        _ => {}
+                    }
+                }
+                out.actions.push((native, url));
+            }
+            8 => {
+                r.check_repeated(8, previews)?;
+                previews += 1;
+                if previews == 1 {
+                    let mut preview = f.nested(r)?;
+                    let sub = decode_sub_protocol(&mut preview)?;
+                    out.preview = (!sub.payload.is_empty() && sub.payload.len() <= MAX_PREVIEW_BYTES)
+                        .then(|| sub.payload.to_vec());
+                }
+            }
+            9 => out.title = Some(f.owned_string()?),
+            10 => out.subtitle = Some(f.owned_string()?),
+            15 => out.header_title = Some(f.owned_string()?),
+            20 => out.message_text = Some(f.owned_string()?),
+            21 => out.header_subtitle = Some(f.owned_string()?),
+            _ => {}
+        }
+    }
+    Ok(out)
+}

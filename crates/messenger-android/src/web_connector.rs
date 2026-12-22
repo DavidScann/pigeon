@@ -1964,7 +1964,7 @@ mod tests {
             (42,"https://example.fbcdn.net/a",0),
             (42,"https://example.fbcdn.net/a",0),
         ] {
-            let records = [Record::Message(message("m",42,None)),Record::Attachment(AttachmentRef {
+            let records = [Record::Message(message("m",42,None)),Record::Attachment(AttachmentRef { card: None,
                 kind:AttachmentKind::Sticker,thread_key:Some(thread), message_id:"m".into(),
                 url:Some(url.into()), mime:Some("image/webp".into()),
                 index:None, attachment_id:None, filename:None, preview_url:None,

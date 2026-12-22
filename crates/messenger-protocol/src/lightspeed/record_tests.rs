@@ -454,6 +454,60 @@ fn delete_message_names_thread_and_message() {
 }
 
 #[test]
+fn card_columns_and_buttons_are_read_at_their_positions_and_never_reject_a_response() {
+    let text = |value: &str| json!(value);
+    let fields = [
+        (25, int(THREAD)), (30, json!(MID)), (32, text("part")), (8, text("preview")), (9, text("fallback")),
+        (11, text("image/jpeg")), (54, text("image")), (104, text("header")), (114, text("large")),
+        (57, text("action")), (58, text("title")), (59, text("subtitle")), (63, text("description")),
+        (64, text("claimed source")), (102, text("header title")), (103, text("header subtitle")),
+    ];
+    let Record::Attachment(part) = one("insertXmaAttachment", row(128, &fields)).unwrap() else { panic!() };
+    let card = part.card.as_deref().unwrap();
+    assert_eq!(card.title.as_deref(), Some("title"));
+    assert_eq!(card.header_title.as_deref(), Some("header title"));
+    assert_eq!(card.subtitle.as_deref(), Some("subtitle"));
+    assert_eq!(card.description.as_deref(), Some("description"));
+    assert_eq!(card.header_subtitle.as_deref(), Some("header subtitle"));
+    assert_eq!(card.action_url.as_deref(), Some("action"));
+    assert_eq!(card.pictures, ["preview", "fallback", "large", "image", "header"]);
+    let debug = format!("{part:?} {card:?}");
+    for private in ["title", "subtitle", "action", "preview"] {
+        assert!(!debug.contains(private), "{private}");
+    }
+    // A preview that is a video is not a picture.
+    let fields = [(25, int(THREAD)), (30, json!(MID)), (8, text("movie")), (11, text("video/mp4")), (114, text("large"))];
+    let Record::Attachment(part) = one("insertXmaAttachment", row(128, &fields)).unwrap() else { panic!() };
+    assert_eq!(part.card.unwrap().pictures, ["large"]);
+    // A short row, wrong types and an oversize column lose only those columns.
+    let fields = [(25, int(THREAD)), (30, json!(MID)), (58, int(7)), (59, json!("x".repeat(8_193))), (57, json!(""))];
+    let Record::Attachment(part) = one("insertXmaAttachment", row(60, &fields)).unwrap() else { panic!() };
+    assert_eq!(*part.card.unwrap(), XmaCard::default());
+    // Other attachments have no card.
+    let Record::Attachment(part) =
+        one("insertBlobAttachment", row(65, &[(27, int(THREAD)), (32, json!(MID))])).unwrap()
+    else {
+        panic!()
+    };
+    assert!(part.card.is_none());
+
+    let fields = [
+        (1, text("part")), (3, int(THREAD)), (5, json!(MID)), (7, text("xma_web_url")),
+        (9, text("https://example.org/action")), (10, text("fb://native")),
+    ];
+    let Record::AttachmentCta(cta) = one("insertAttachmentCta", row(16, &fields)).unwrap() else { panic!() };
+    assert_eq!((cta.thread_key, cta.message_id.as_str()), (THREAD, MID));
+    assert_eq!(cta.attachment_id.as_deref(), Some("part"));
+    assert_eq!(cta.kind.as_deref(), Some("xma_web_url"));
+    assert_eq!(cta.action_url.as_deref(), Some("https://example.org/action"));
+    assert_eq!(cta.native_url.as_deref(), Some("fb://native"));
+    assert!(!format!("{cta:?}").contains("example"));
+    for odd in [row(6, &[]), row(3, &[]), row(16, &[(3, int(0)), (5, json!(MID))]), row(16, &[(3, int(THREAD)), (5, int(1))])] {
+        assert!(matches!(one("insertAttachmentCta", odd).unwrap(), Record::Unhandled { .. }));
+    }
+}
+
+#[test]
 fn media_parts_keep_position_and_filename_without_logging_either_identity_or_link() {
     for (name, thread, parent, id, position, file, playable) in [
         ("insertAttachment", 32, 37, 39, 26, Some(1), 5),

@@ -15,11 +15,13 @@ pub mod common;
 pub mod content;
 pub mod decode;
 pub mod encode;
+pub mod share;
 pub mod transport;
 pub mod wire;
 
 pub use application::EphemeralSetting;
 pub use content::{Content, Edit, ExtendedText, MediaKind, MediaStub, Reaction, Revoke};
+pub use share::Share;
 pub use decode::{DecodeError, DecodedMessage, decode_message, decode_message_with_limits};
 pub use encode::{
     EncodeError, EncodedText, encode_edit_application, encode_mention_application, encode_reaction_application, encode_reply_application, encode_revoke_application,

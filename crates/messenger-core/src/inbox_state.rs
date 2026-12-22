@@ -138,6 +138,8 @@ pub struct MessageDetail {
     pub event: bool,
     /// Mentions to emphasise in the shown body: offset and length in UTF-16 units.
     pub mentions: Vec<(u32, u32)>,
+    /// The link or shared post the message carries.
+    pub card: Option<super::MessageCard>,
 }
 
 impl MessageDetail {
@@ -285,6 +287,7 @@ fn apply_one(tx: &Transaction<'_>, change: &InboxChange) -> Result<ChangeOutcome
             if edited_at.is_some_and(|seen| seen >= at) {
                 return Ok(ChangeOutcome::Unchanged);
             }
+            super::cards::edited(tx, message_id, text)?;
             tx.execute("UPDATE inbox_messages SET body=?2 WHERE id=?1", params![message_id, text])?;
             tx.execute(
                 "INSERT INTO inbox_message_state(message_id,kind,edited_at_ms,unsent) VALUES(?1,0,?2,0)
@@ -302,6 +305,7 @@ fn apply_one(tx: &Transaction<'_>, change: &InboxChange) -> Result<ChangeOutcome
                 return Ok(ChangeOutcome::Unchanged);
             }
             // The row stays so the conversation keeps its place; only the text goes.
+            super::cards::forget(tx, message_id)?;
             tx.execute("UPDATE inbox_messages SET body='' WHERE id=?1", [message_id])?;
             tx.execute(
                 "INSERT INTO inbox_message_state(message_id,kind,edited_at_ms,unsent) VALUES(?1,0,NULL,1)
@@ -422,6 +426,7 @@ impl InboxStore {
                 if edit.version<=0 || edit.text.is_empty() || edit.text.len()>MAX_BODY_BYTES || valid_id(edit.message_id).is_err() {continue;}
                 let (thread,sender)=edit.original.unzip();
                 if advance.execute(params![edit.message_id,edit.version,thread,sender])?==0 {continue;}
+                super::cards::edited(&tx,edit.message_id,edit.text)?;
                 body.execute([edit.message_id,edit.text])?;
                 state.execute([edit.message_id])?;
                 changed+=1;
@@ -656,11 +661,15 @@ fn details_for(connection: &Connection, account: &str, ids: &[String]) -> Result
             valid_id(&sender_id)?;
             let kind = MessageKind::from_code(row.get(4)?).unwrap_or_default();
             let thread_id: String = row.get(5)?;
-            let body = super::mentions::named(connection, account, &thread_id, &message_id, row.get(3)?)?;
+            let mut body = super::mentions::named(connection, account, &thread_id, &message_id, row.get(3)?)?;
+            if body.is_empty() && kind == MessageKind::Text {
+                body = super::cards::label_of(connection, &message_id)?.unwrap_or_default();
+            }
             let excerpt = kind.reply_text(&body);
             detail.reply = Some(super::ReplyTarget {message_id,sender_id,excerpt});
         }
     }
+    super::cards::fill(connection, ids, &mut found)?;
     for id in super::receipts::seen_ids(connection,ids)? {
         let row = found.entry(id).or_default();
         row.seen = !row.unsent;

@@ -367,6 +367,10 @@ impl InboxReader {
                 }).optional()?;
                 match latest {
                     Some((id, mut latest)) => {
+                        // A message that is only a card shows the card's label.
+                        if latest.excerpt.is_empty() && !latest.unsent && latest.kind == MessageKind::Text {
+                            latest.excerpt = super::cards::label_of(tx, &id)?.unwrap_or_default();
+                        }
                         latest.excerpt = super::compose::excerpt(&super::mentions::named(
                             tx, account, &thread.thread_id, &id, latest.excerpt)?);
                         Some(latest)
@@ -448,10 +452,13 @@ impl InboxReader {
                  WHERE m.id=?1 AND m.thread_id=?2 AND coalesce(s.unsent,0)=0",
                 [id, thread], |row| Ok((row.get(0)?, row.get(1)?)),
             ).optional()?;
-            let Some((body, kind)) = text else { return Ok(None) };
-            let body = super::mentions::named(tx, account, thread, id, body)?;
-            Ok(Some(MessageKind::from_code(kind).unwrap_or_default().reply_text(&body))
-                .filter(|excerpt|!excerpt.is_empty()))
+            let Some((mut body, kind)) = text else { return Ok(None) };
+            body = super::mentions::named(tx, account, thread, id, body)?;
+            let kind = MessageKind::from_code(kind).unwrap_or_default();
+            if body.is_empty() && kind == MessageKind::Text {
+                body = super::cards::label_of(tx, id)?.unwrap_or_default();
+            }
+            Ok(Some(kind.reply_text(&body)).filter(|excerpt| !excerpt.is_empty()))
         })
     }
 

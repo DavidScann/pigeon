@@ -68,6 +68,7 @@ fn retire_message(tx: &Transaction<'_>, thread: &str, id: &str) -> Result<usize,
         tx.prepare_cached(sql)?.execute([id])?;
     }
     super::mentions::forget(tx, id)?;
+    super::cards::forget(tx, id)?;
     tx.execute(
         "UPDATE inbox_read_state SET seen_id=NULL,seen_by=NULL WHERE thread_id=?1 AND seen_id=?2",
         [thread, id],
@@ -277,6 +278,7 @@ impl InboxStore {
                 }
                 super::mentions::forget_thread(&tx, thread)?;
                 polls::retire_thread(&tx, thread)?;
+                super::cards::forget_thread(&tx, thread)?;
                 for sql in [
                     "DELETE FROM inbox_messages WHERE thread_id=?1",
                     "DELETE FROM inbox_participants WHERE thread_id=?1",

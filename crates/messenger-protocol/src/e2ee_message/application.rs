@@ -110,6 +110,8 @@ impl fmt::Debug for ApplicationMeta {
 pub enum ApplicationPayload<'a> {
     /// `SubProtocolPayload.consumerMessage`: `ConsumerApplication` bytes.
     Consumer(SubProtocolRef<'a>),
+    /// `SubProtocolPayload.armadillo`: `Armadillo` bytes, where shares arrive.
+    Armadillo(SubProtocolRef<'a>),
     /// Any other sub-protocol or payload kind, by name (for example `"armadillo"`).
     Other(&'static str),
     /// No payload at all.
@@ -174,7 +176,14 @@ fn decode_sub_protocol_payload<'a>(r: &mut Reader<'a>) -> Result<ApplicationPayl
             4 => "paymentMessage",
             5 => "multiDevice",
             6 => "voip",
-            7 => "armadillo",
+            7 => {
+                // Lenient: one that does not parse is still a named, unsupported kind.
+                if let Ok(sub) = f.nested(r).and_then(|mut sub| decode_sub_protocol(&mut sub)) {
+                    out = ApplicationPayload::Armadillo(sub);
+                    continue;
+                }
+                "armadillo"
+            }
             _ => continue,
         };
         out = ApplicationPayload::Other(kind);
@@ -296,10 +305,20 @@ mod tests {
 
     #[test]
     fn other_sub_protocols_are_named() {
-        for (field, name) in [(3, "businessMessage"), (4, "paymentMessage"), (5, "multiDevice"), (6, "voip"), (7, "armadillo")] {
+        for (field, name) in [(3, "businessMessage"), (4, "paymentMessage"), (5, "multiDevice"), (6, "voip")] {
             let bytes = app_with_sub(field, b"x");
             assert_eq!(decode(&bytes).unwrap().payload, ApplicationPayload::Other(name));
         }
+        let bytes = app_with_sub(7, b"x");
+        assert!(matches!(decode(&bytes).unwrap().payload, ApplicationPayload::Armadillo(sub) if sub.payload == b"x"));
+        // One that does not parse is only named.
+        let mut sp = Writer::new();
+        sp.bytes(7, b"x");
+        let mut p = Writer::new();
+        p.message(4, &sp);
+        let mut top = Writer::new();
+        top.message(1, &p);
+        assert_eq!(decode(top.as_slice()).unwrap().payload, ApplicationPayload::Other("armadillo"));
     }
 
     #[test]

@@ -13,6 +13,7 @@ use core::fmt;
 
 use super::application::{ApplicationMeta, ApplicationPayload, decode_application};
 use super::content::{Content, decode_consumer};
+use super::share;
 use super::transport::{TransportMeta, decode_transport};
 use super::wire::{Limits, Reader, WireError};
 
@@ -91,6 +92,8 @@ pub fn decode_message_with_limits(plaintext: &[u8], limits: Limits) -> Result<De
             let mut r = app_reader.child(consumer.payload).map_err(in_layer("ConsumerApplication"))?;
             decode_consumer(&mut r).map_err(in_layer("ConsumerApplication"))?
         }
+        ApplicationPayload::Armadillo(armadillo) => share::decode(&app_reader, armadillo)
+            .map_or(Content::Unsupported("armadillo"), Content::Share),
         ApplicationPayload::Other(kind) => Content::Unsupported(kind),
         ApplicationPayload::Missing => Content::Unsupported("empty"),
     };
@@ -214,6 +217,108 @@ mod tests {
         top.message(1, &payload);
         let msg = decode_message(top.as_slice()).unwrap();
         assert_eq!(msg.content, Content::Unsupported("armadillo"));
+    }
+
+    /// A message whose sub-protocol is `armadillo`, holding `body` at `version`.
+    fn armadillo(body: &[u8], version: i32) -> Vec<u8> {
+        let mut inner = Writer::new();
+        inner.bytes(1, body).int32(2, version);
+        let mut sp = Writer::new();
+        sp.message(7, &inner);
+        let mut p = Writer::new();
+        p.message(4, &sp);
+        let mut app = Writer::new();
+        app.message(1, &p);
+        let mut app_sub = Writer::new();
+        app_sub.bytes(1, app.as_slice()).int32(2, 2);
+        let mut payload = Writer::new();
+        payload.message(1, &app_sub);
+        let mut top = Writer::new();
+        top.message(1, &payload);
+        top.finish()
+    }
+
+    /// `Armadillo{ payload{ content{ extendedContentMessage } } }`
+    fn extended(target_type: i32, fill: impl Fn(&mut Writer)) -> Vec<u8> {
+        let mut share = Writer::new();
+        share.int32(2, target_type);
+        fill(&mut share);
+        let mut content = Writer::new();
+        content.message(4, &share);
+        let mut payload = Writer::new();
+        payload.message(1, &content);
+        let mut root = Writer::new();
+        root.message(1, &payload);
+        root.finish()
+    }
+
+    fn content(body: &[u8]) -> Content {
+        decode_message(&armadillo(body, 1)).unwrap().content
+    }
+
+    #[test]
+    fn a_shared_post_is_read_at_its_field_numbers() {
+        let body = extended(1000, |share| {
+            let mut action = Writer::new();
+            action.string(2, "View").string(3, "https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.org%2Fpost").string(4, "fb://post/1");
+            let mut preview = Writer::new();
+            preview.bytes(1, b"descriptor").int32(2, 2);
+            share.message(7, &action).message(8, &preview).message(8, &Writer::new())
+                .string(9, "Title").string(10, "Subtitle").string(15, "Header").string(20, "Look").string(21, "Under");
+        });
+        let Content::Share(share) = content(&body) else { panic!() };
+        assert_eq!(share.message_text.as_deref(), Some("Look"));
+        assert_eq!((share.header_title.as_deref(), share.header_subtitle.as_deref()), (Some("Header"), Some("Under")));
+        assert_eq!(share.preview.as_deref(), Some(&b"descriptor"[..]));
+        let card = share.card().unwrap();
+        assert!(card.shared);
+        assert_eq!((card.title.as_str(), card.subtitle.as_str()), ("Title", "Subtitle"));
+        // The native address is not a web address, so the action address is used and unwrapped.
+        assert_eq!((card.url.as_str(), card.host.as_str()), ("https://example.org/post", "example.org"));
+        let debug = format!("{share:?}");
+        for private in ["Title", "Look", "example", "descriptor"] {
+            assert!(!debug.contains(private));
+        }
+    }
+
+    #[test]
+    fn an_unknown_target_is_a_generic_card_and_a_link_share_is_a_link() {
+        let body = extended(31_337, |share| { share.string(9, "Something"); });
+        let Content::Share(share) = content(&body) else { panic!() };
+        assert!(share.card().unwrap().shared);
+        let body = extended(2000, |share| { share.string(9, "Page"); });
+        let Content::Share(share) = content(&body) else { panic!() };
+        assert!(!share.card().unwrap().shared);
+        // Neither text nor a usable address: nothing to show.
+        let body = extended(1000, |share| {
+            let mut action = Writer::new();
+            action.string(4, "fb://post/1").string(3, "javascript:x");
+            share.message(7, &action);
+        });
+        let Content::Share(share) = content(&body) else { panic!() };
+        assert_eq!(share.card(), None);
+    }
+
+    #[test]
+    fn other_armadillo_content_stays_unsupported() {
+        let unsupported = Content::Unsupported("armadillo");
+        assert_eq!(content(b"xma"), unsupported);
+        assert_eq!(content(&[]), unsupported);
+        // A call record, another member of the oneof, another version and a broken string.
+        assert_eq!(content(&extended(3002, |share| { share.string(9, "Call"); })), unsupported);
+        let mut sticker = Writer::new();
+        sticker.message(1, &Writer::new());
+        let mut payload = Writer::new();
+        payload.message(1, &sticker);
+        let mut root = Writer::new();
+        root.message(1, &payload);
+        assert_eq!(content(root.as_slice()), unsupported);
+        let body = extended(1000, |share| { share.string(9, "t"); });
+        assert_eq!(decode_message(&armadillo(&body, 2)).unwrap().content, unsupported);
+        assert_eq!(content(&extended(1000, |share| { share.bytes(9, &[0xff]); })), unsupported);
+        for cut in 0..body.len() {
+            let _ = content(&body[..cut]);
+        }
     }
 
     #[test]

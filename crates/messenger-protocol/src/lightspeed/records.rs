@@ -32,7 +32,8 @@
 //! | `insertAttachment` | [`AttachmentRef`] | 32 thread, 37 message ID |
 //! | `insertBlobAttachment` | [`AttachmentRef`] | 27 thread, 32 message ID |
 //! | `insertStickerAttachment` | [`AttachmentRef`] | 14 thread, 18 message ID |
-//! | `insertXmaAttachment` | [`AttachmentRef`] | 25 thread, 30 message ID |
+//! | `insertXmaAttachment` | [`AttachmentRef`] | 25 thread, 30 message ID; card tail: 8, 9, 54, 104, 114 pictures, 11 MIME, 57 action URL, 58 title, 59 subtitle, 63 description, 102, 103 header texts |
+//! | `insertAttachmentCta` | [`AttachmentCta`] | 1 attachment ID, 3 thread, 5 message ID, 7 type, 9 action URL, 10 native URL (tail) |
 //! | `replaceOptimsiticMessage` | [`SendConfirmation`] | 0 otid, 1 message ID |
 //! | `markOptimisticMessageFailed` | [`SendFailure`] | 0 otid, 1 message |
 //! | `verifyContactRowExists` | [`Contact`] | 0 ID, 2 picture, 3 name |
@@ -99,6 +100,7 @@ pub mod procedure {
     pub const INSERT_BLOB_ATTACHMENT: &str = "insertBlobAttachment";
     pub const INSERT_STICKER_ATTACHMENT: &str = "insertStickerAttachment";
     pub const INSERT_XMA_ATTACHMENT: &str = "insertXmaAttachment";
+    pub const INSERT_ATTACHMENT_CTA: &str = "insertAttachmentCta";
     /// The server's own spelling, letters transposed.
     pub const REPLACE_OPTIMISTIC_MESSAGE: &str = "replaceOptimsiticMessage";
     pub const MARK_OPTIMISTIC_MESSAGE_FAILED: &str = "markOptimisticMessageFailed";
@@ -132,8 +134,8 @@ pub mod procedure {
     pub const HANDLE_FAILED_TASK: &str = "handleFailedTask";
     pub const ISSUE_NEW_ERROR: &str = "issueNewError";
 
-    /// Every name above whose mapping is strict. `updateThreadMuteSetting` and
-    /// `resetUserBlockStatus` are left out: an unexpected shape of one stays unhandled.
+    /// Every name above whose mapping is strict. `updateThreadMuteSetting`, `resetUserBlockStatus`
+    /// and `insertAttachmentCta` are left out: an unexpected shape of one stays unhandled.
     pub const TYPED: &[&str] = &[
         DELETE_THEN_INSERT_THREAD,
         UPDATE_OR_INSERT_THREAD,
@@ -410,6 +412,50 @@ pub struct AttachmentRef {
     pub mime: Option<String>,
     pub thread_key: Option<i64>,
     pub message_id: String,
+    /// What an `insertXmaAttachment` row says to show. `None` for every other attachment.
+    pub card: Option<Box<XmaCard>>,
+}
+
+/// Longest card column read, in bytes.
+const MAX_CARD_FIELD_BYTES: usize = 8_192;
+
+/// The card columns of a shared link or post, as sent. See [`crate::link_card`] for what of it
+/// may be shown or opened. The claimed source column is not read: the shown host comes from the
+/// address itself.
+#[derive(Clone, Default, PartialEq)]
+pub struct XmaCard {
+    pub title: Option<String>,
+    pub header_title: Option<String>,
+    pub subtitle: Option<String>,
+    pub description: Option<String>,
+    pub header_subtitle: Option<String>,
+    pub action_url: Option<String>,
+    /// Still pictures, best first.
+    pub pictures: Vec<String>,
+}
+
+impl fmt::Debug for XmaCard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("XmaCard").field("pictures", &self.pictures.len()).finish_non_exhaustive()
+    }
+}
+
+/// `insertAttachmentCta`: one button of the attachment `attachment_id` of a message.
+#[derive(Clone, PartialEq)]
+pub struct AttachmentCta {
+    pub thread_key: i64,
+    pub message_id: String,
+    pub attachment_id: Option<String>,
+    /// The button's type, such as `xma_web_url`.
+    pub kind: Option<String>,
+    pub action_url: Option<String>,
+    pub native_url: Option<String>,
+}
+
+impl fmt::Debug for AttachmentCta {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AttachmentCta").finish_non_exhaustive()
+    }
 }
 
 /// The server accepted a send: the optimistic row becomes this message ID.
@@ -702,6 +748,8 @@ pub enum Record {
     MessageUnsent(UnsentMessage),
     MessageDeleted(DeletedMessage),
     Attachment(AttachmentRef),
+    /// A button of an attachment. It can hold the address a card opens.
+    AttachmentCta(AttachmentCta),
     SendConfirmed(SendConfirmation),
     SendFailed(SendFailure),
     Contact(Contact),
@@ -1091,6 +1139,21 @@ impl Record {
                     message: a.opt_string(3)?,
                 }))
             }
+            // Lenient as well: a card without its button is still a card.
+            p::INSERT_ATTACHMENT_CTA
+                if matches!((values.get(3), values.get(5)),
+                    (Some(Value::I64(thread)), Some(Value::String(id))) if *thread > 0 && !id.is_empty()) =>
+            {
+                let a = Args::new(p::INSERT_ATTACHMENT_CTA, values, 6)?;
+                Record::AttachmentCta(AttachmentCta {
+                    thread_key: a.i64(3)?,
+                    message_id: a.string(5)?,
+                    attachment_id: a.text(1),
+                    kind: a.text(7),
+                    action_url: a.text(9),
+                    native_url: a.text(10),
+                })
+            }
             // Lenient on purpose: an unexpected shape stays unhandled instead of rejecting a response.
             p::UPDATE_THREAD_MUTE if matches!((values.first(), values.get(1)), (Some(Value::I64(key)), Some(Value::I64(_))) if *key > 0) =>
             {
@@ -1286,7 +1349,24 @@ fn attachment(
     // from the playable object the viewer needs.
     let preview_url = value(preview).filter(|candidate| Some(candidate) != url.as_ref()
         && value(preview + 3).is_none_or(|mime| mime.starts_with("image/")));
+    let card = (kind == AttachmentKind::Xma).then(|| {
+        // Positions from the same public definitions, unverified against a live account.
+        let image = value(11).is_none_or(|mime| mime.starts_with("image/"));
+        Box::new(XmaCard {
+            title: a.text(58),
+            header_title: a.text(102),
+            subtitle: a.text(59),
+            description: a.text(63),
+            header_subtitle: a.text(103),
+            action_url: a.text(57),
+            pictures: [8, 9, 114, 54, 104].into_iter()
+                .filter(|at| image || !matches!(at, 8 | 9))
+                .filter_map(|at| a.text(at))
+                .collect(),
+        })
+    });
     Ok(Record::Attachment(AttachmentRef {
+        card,
         kind, url, mime, attachment_id, preview_url, index, filename,
         thread_key: a.opt_i64(thread_at)?,
         message_id: a.string(message_at)?,
@@ -1337,6 +1417,14 @@ impl<'a> Args<'a> {
 
     fn get(&self, index: usize) -> &'a Value {
         self.values.get(index).unwrap_or(&UNDEFINED)
+    }
+
+    /// An optional display column: a short enough, non-empty string, or nothing. Never an error.
+    fn text(&self, index: usize) -> Option<String> {
+        match self.get(index) {
+            Value::String(text) if !text.is_empty() && text.len() <= MAX_CARD_FIELD_BYTES => Some(text.clone()),
+            _ => None,
+        }
     }
 
     fn wrong(&self, index: usize, expected: ValueKind) -> RecordError {
