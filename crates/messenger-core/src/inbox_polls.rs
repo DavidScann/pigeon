@@ -160,7 +160,7 @@ pub(super) fn retire_thread(tx: &Transaction<'_>, thread: &str) -> Result<(), St
     Ok(())
 }
 
-fn withdrawn(tx: &Transaction<'_>, thread: &str, id: &str) -> Result<bool, StorageError> {
+pub(super) fn withdrawn(tx: &Transaction<'_>, thread: &str, id: &str) -> Result<bool, StorageError> {
     Ok(removals::removed_here(tx, id)?
         || tx
             .prepare_cached(

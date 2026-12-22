@@ -71,6 +71,7 @@ impl InboxStore {
                 valid_id(thread)?;
                 valid_id(id)?;
                 changed += super::polls::retire_message(&tx, thread, id)?;
+                changed += super::pins::forget(&tx, thread, id)?;
                 if let Some(event) = &mut event {
                     changed += event.execute(params![thread, id])?;
                 }

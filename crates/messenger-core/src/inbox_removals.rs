@@ -69,6 +69,7 @@ fn retire_message(tx: &Transaction<'_>, thread: &str, id: &str) -> Result<usize,
     }
     super::mentions::forget(tx, id)?;
     super::cards::forget(tx, id)?;
+    super::pins::forget(tx, thread, id)?;
     tx.execute(
         "UPDATE inbox_read_state SET seen_id=NULL,seen_by=NULL WHERE thread_id=?1 AND seen_id=?2",
         [thread, id],
@@ -241,6 +242,7 @@ impl InboxStore {
                     [thread, id],
                 )?;
                 changed += polls::retire_message(&tx, thread, id)?;
+                changed += super::pins::forget(&tx, thread, id)?;
                 tx.execute(
                     "INSERT OR IGNORE INTO inbox_plain_withdrawals(thread_id,message_id) VALUES(?1,?2)",
                     [thread,id],
@@ -279,6 +281,7 @@ impl InboxStore {
                 super::mentions::forget_thread(&tx, thread)?;
                 polls::retire_thread(&tx, thread)?;
                 super::cards::forget_thread(&tx, thread)?;
+                super::pins::forget_thread(&tx, thread)?;
                 for sql in [
                     "DELETE FROM inbox_messages WHERE thread_id=?1",
                     "DELETE FROM inbox_participants WHERE thread_id=?1",

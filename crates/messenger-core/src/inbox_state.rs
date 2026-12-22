@@ -138,6 +138,8 @@ pub struct MessageDetail {
     pub event: bool,
     /// Mentions to emphasise in the shown body: offset and length in UTF-16 units.
     pub mentions: Vec<(u32, u32)>,
+    /// Everyone in the chat sees it as pinned.
+    pub pinned: bool,
     /// The link or shared post the message carries.
     pub card: Option<super::MessageCard>,
 }
@@ -306,6 +308,7 @@ fn apply_one(tx: &Transaction<'_>, change: &InboxChange) -> Result<ChangeOutcome
             }
             // The row stays so the conversation keeps its place; only the text goes.
             super::cards::forget(tx, message_id)?;
+            super::pins::forget_message(tx, message_id)?;
             tx.execute("UPDATE inbox_messages SET body='' WHERE id=?1", [message_id])?;
             tx.execute(
                 "INSERT INTO inbox_message_state(message_id,kind,edited_at_ms,unsent) VALUES(?1,0,NULL,1)

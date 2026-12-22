@@ -188,6 +188,14 @@ impl InboxReader {
                 Some(first) => super::polls::for_lines(tx, account, &first.thread_id, &lines).unwrap_or_default(),
                 None => HashMap::new(),
             };
+            // One read for the whole page. A chat's own pages only, as with polls.
+            if let Some(first) = page.messages.first() {
+                let pinned = super::pins::of_chat(tx, &first.thread_id).unwrap_or_default();
+                for m in page.messages.iter().filter(|m| pinned.contains(&m.id)) {
+                    let detail = details.entry(m.id.clone()).or_default();
+                    detail.pinned = !detail.unsent && !detail.event;
+                }
+            }
             drop(known);
             // Mentions decorate a message; a stored identifier in its text is shown as a name.
             let mut bodies = HashMap::<String, String>::new();
