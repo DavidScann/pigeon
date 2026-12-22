@@ -99,6 +99,8 @@ pub(crate) const UNKNOWN_MESSAGE: (&str, u32) = ("unknown_message", 107);
 pub(crate) const NOT_YOUR_MESSAGE: (&str, u32) = ("not_your_message", 108);
 /// The chat is in message requests, spam or a hidden folder.
 pub(crate) const HELD_THREAD: (&str, u32) = ("thread_held", 109);
+/// The one other person of the chat is blocked.
+pub(crate) const BLOCKED_THREAD: (&str, u32) = ("thread_blocked", 110);
 
 impl E2eeSend {
     fn not_sent((reason, code): (&'static str, u32)) -> Self { Self::NotSent { reason, code } }
@@ -323,8 +325,9 @@ impl ActivityJob {
     fn resolve(self, store:&InboxStore, account:&str) -> Option<ChatActivity> {
         if self.expires <= std::time::Instant::now() {return None;}
         let route = store.thread_route(account,&self.thread).ok()?;
-        // Requests, spam and hidden chats are never told that they were read or are being answered.
-        if route.held.is_some() {return None;}
+        // Requests, spam, hidden chats and blocked people are never told that they were read or are
+        // being answered.
+        if route.held.is_some() || route.blocked {return None;}
         let chat = Chat::of(route.peer,&self.thread)?;
         let address = chat.address().to_owned();
         if let Some(id)=self.read {
@@ -746,6 +749,7 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         store.thread_route(account, thread_id)
     };
     if route.as_ref().is_ok_and(|route| route.held.is_some()) { return finish(E2eeSend::not_sent(HELD_THREAD)); }
+    if route.as_ref().is_ok_and(|route| route.blocked) { return finish(E2eeSend::not_sent(BLOCKED_THREAD)); }
     let chat = match route.map(|route| route.peer) {
         Ok(ThreadPeer::NotEncrypted) => return finish(E2eeSend::not_sent(NOT_ENCRYPTED)),
         Ok(ThreadPeer::NotOneToOne) => return finish(E2eeSend::not_sent(NOT_ONE_TO_ONE)),
@@ -2538,6 +2542,26 @@ mod tests {
             }
         }
         assert!(sender.calls.is_empty(), "the client was never involved");
+        // A blocked person is refused the same way, from the inbox.
+        file(&mut store, ThreadFolder::Inbox);
+        shared.queue_encrypted_activity(THREAD.into(), None, true);
+        store
+            .set_blocked(&account, &[(PEER.to_owned(), true)])
+            .unwrap();
+        while let Some(command) = lock(&shared.e2ee.commands).pop_front() {
+            let Command::Activity(job) = command else { panic!("only activity was queued") };
+            assert_eq!(job.resolve(&store, &account), None);
+        }
+        for action in kinds() {
+            request += 1;
+            let job = SendJob { action, ..job(request, THREAD, "synthetic") };
+            let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job);
+            assert_eq!(state, E2eeSend::not_sent(BLOCKED_THREAD));
+        }
+        assert!(sender.calls.is_empty(), "the client was never involved");
+        store
+            .set_blocked(&account, &[(PEER.to_owned(), false)])
+            .unwrap();
         for folder in [ThreadFolder::Archived, ThreadFolder::Inbox] {
             file(&mut store, folder);
             request += 1;

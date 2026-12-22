@@ -3,7 +3,7 @@
 //! expires even when a pause signal is lost.
 
 use super::*;
-use messenger_core::sqlite::inbox::{GroupRead, Receipt, ThreadFolder, ThreadPeer};
+use messenger_core::sqlite::inbox::{GroupRead, Receipt, ThreadPeer};
 use messenger_e2ee::activity::ChatActivity;
 
 const LIFETIME: Duration = Duration::from_secs(6);
@@ -81,10 +81,12 @@ fn usable(id: &str) -> bool {
 }
 
 /// Whether a read mark or typing signal may leave for this thread. Checked at
-/// dispatch, so one queued before the chat moved to requests or spam is dropped.
-/// An unreadable folder shares nothing.
+/// dispatch, so one queued before the chat moved to requests or spam, or before
+/// its person was blocked, is dropped. An unreadable route shares nothing.
 fn may_share(store: &InboxStore, account: &str, thread: &str) -> bool {
-    store.thread_folder(account, thread).is_ok_and(ThreadFolder::reachable)
+    store
+        .thread_route(account, thread)
+        .is_ok_and(|route| route.held.is_none() && !route.blocked)
 }
 
 pub(crate) fn encrypted_peer(store: &InboxStore, account: &str, thread: &str) -> Option<String> {
@@ -393,7 +395,7 @@ mod tests {
 
     #[test]
     fn held_chats_share_no_read_mark_or_typing_even_when_queued_before_the_move() {
-        use messenger_core::sqlite::inbox::ThreadMeta;
+        use messenger_core::sqlite::inbox::{ParticipantChange, ThreadFolder, ThreadMeta};
         let dir = std::env::temp_dir().join(format!("messengpui-held-activity-{}", rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
         let mut store = InboxStore::open(&dir.join("inbox.sqlite"), "7").unwrap();
@@ -454,6 +456,24 @@ mod tests {
             // The encrypted read mark and typing signal.
             assert_eq!(sealed(), 2, "{folder:?}");
         }
+        file(&mut store, ThreadFolder::Inbox);
+        queue(0);
+        // Person 8 is the other side of both chats.
+        let both: Vec<_> = ["11", "13"]
+            .into_iter()
+            .flat_map(|id| {
+                ["7", "8"].map(|contact| ParticipantChange::Add {
+                    thread_id: id.into(),
+                    contact_id: contact.into(),
+                })
+            })
+            .collect();
+        store.apply_participants("7", &both).unwrap();
+        store.set_blocked("7", &[("8".into(), true)]).unwrap();
+        let mut gateway = Recorder::default();
+        shared.drain_activity(&mut store, "7", &mut gateway);
+        assert!(gateway.reads.is_empty() && gateway.typing.is_empty());
+        assert_eq!(sealed(), 0);
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }

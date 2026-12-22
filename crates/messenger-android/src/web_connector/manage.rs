@@ -1,5 +1,6 @@
 //! Chat management on the running session: rename, members, leave, delete,
-//! account-wide mute and new groups. Unencrypted chats only.
+//! account-wide mute and new groups for unencrypted chats; accepting a message
+//! request and blocking a person for either kind.
 //!
 //! **Unverified on a live account.** Java queues one command here; only the
 //! socket thread sends it. Names and IDs stay out of the status JSON, logs and
@@ -7,15 +8,17 @@
 //!
 //! - Every command has a server effect. It needs "Allow sending" when it is
 //!   queued and again before it leaves, and the saved inbox must still show a
-//!   plain chat of the right type that the account is in.
+//!   chat that allows it. A chat held in requests, spam or a hidden folder
+//!   allows only accept (requests and spam), delete and block or unblock.
 //! - One command is in flight at a time. It leaves at most once and is never
 //!   retried. It ends `done`, `failed` or `unknown`; `unknown` means it may
 //!   have happened.
 //! - Nothing is changed locally on the strength of a request. The inbox moves
-//!   only when the server's own rows arrive.
+//!   when the server's own rows arrive, with one exception: a confirmed accept
+//!   moves the chat to Chats unless a later folder row says otherwise.
 
 use super::*;
-use messenger_core::sqlite::inbox::{ChatInfo, InboxReader, MAX_MUTE_UPDATES};
+use messenger_core::sqlite::inbox::{ChatInfo, InboxReader, MAX_MUTE_UPDATES, ThreadFolder};
 use messenger_protocol::{
     connector::{ChatOutcome, replaced_thread},
     gateway::manage::{MIN_GROUP_OTHERS, valid_group_name, valid_members, valid_mute},
@@ -38,6 +41,12 @@ pub(crate) enum Action {
     Delete,
     /// -1 until turned off, 0 off, else a Unix time in ms.
     Mute(i64),
+    Accept,
+    /// `contact` is the other person of the chat, filled in when queued.
+    Block {
+        block: bool,
+        contact: i64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +95,8 @@ struct Command {
     created: Option<i64>,
     /// People still to appear in the group before an add counts as done.
     awaiting: Vec<i64>,
+    /// The folder the newest row named for the chat since an accept left.
+    filed: Option<ThreadFolder>,
 }
 
 #[derive(Default)]
@@ -108,6 +119,8 @@ trait ManageGateway {
     fn mute(&mut self, key: i64, expire: i64) -> Option<i64>;
     /// The task ID and the temporary thread key.
     fn create(&mut self, ids: &[i64]) -> Option<(i64, i64)>;
+    fn accept(&mut self, key: i64, encrypted: bool) -> Option<i64>;
+    fn block(&mut self, contact: i64, block: bool) -> Option<i64>;
 }
 
 impl ManageGateway for Connector {
@@ -129,13 +142,39 @@ impl ManageGateway for Connector {
     fn create(&mut self, ids: &[i64]) -> Option<(i64, i64)> {
         self.create_group(ids).ok()
     }
+    fn accept(&mut self, key: i64, encrypted: bool) -> Option<i64> {
+        self.accept_request(key, encrypted).ok()
+    }
+    fn block(&mut self, contact: i64, block: bool) -> Option<i64> {
+        self.set_user_block(contact, block).ok()
+    }
 }
 
-/// Whether the saved chat allows this action. An encrypted chat allows none.
+/// Whether the saved chat allows this action. A held chat (requests, spam or
+/// hidden) allows only accept (requests and spam), delete and block or unblock.
+/// Accept and block also apply to an encrypted chat; nothing else does.
 /// Deleting does not require membership, so a group can be deleted after it
 /// was left.
 fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
+    match action {
+        Action::Accept => {
+            return matches!(info.folder, ThreadFolder::Requests | ThreadFolder::Spam)
+                && matches!(
+                    (info.encrypted, info.kind),
+                    (false, 1 | 2) | (true, 15 | 16)
+                );
+        }
+        // Only a one-to-one chat has a peer.
+        Action::Block { contact, .. } => {
+            return info.peer.as_deref().and_then(plain::key) == Some(*contact)
+                && contact.to_string() != account;
+        }
+        _ => {}
+    }
     if info.encrypted || !matches!(info.kind, 1 | 2) {
+        return false;
+    }
+    if !info.folder.reachable() && !matches!(action, Action::Delete) {
         return false;
     }
     let group = info.kind == 2;
@@ -156,6 +195,8 @@ fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
         }
         Action::Delete => true,
         Action::Mute(_) => inside,
+        // Decided above.
+        Action::Accept | Action::Block { .. } => false,
     }
 }
 
@@ -165,7 +206,7 @@ fn valid_input(action: &Action) -> bool {
         Action::Add(ids) => valid_members(ids, 1),
         Action::Remove(id) => *id > 0,
         Action::Mute(expire) => valid_mute(*expire),
-        Action::Leave | Action::Delete => true,
+        Action::Leave | Action::Delete | Action::Accept | Action::Block { .. } => true,
     }
 }
 
@@ -222,6 +263,20 @@ fn confirmed_by(command: &mut Command, account: i64, records: &[Record]) -> bool
                 _ => None,
             };
             saved.is_some_and(|saved| saved.max(-1) == *expire)
+        }),
+        Action::Accept => {
+            for (_, folder) in records
+                .iter()
+                .filter_map(folder_change)
+                .filter(|(thread, _)| *thread == key)
+            {
+                command.filed = Some(folder);
+            }
+            command.filed == Some(ThreadFolder::Inbox)
+        }
+        Action::Block { block, contact } => records.iter().any(|r| {
+            matches!(r, Record::UserBlockStatus(row)
+                if row.success && row.contact_id == *contact && row.action == i64::from(*block))
         }),
     }
 }
@@ -286,7 +341,15 @@ impl Shared {
         }
         let key = plain::key(thread)?;
         let (path, account) = self.inbox.get()?;
-        if !permitted(&saved_chat(path, account, thread)?, account, &action) {
+        let info = saved_chat(path, account, thread)?;
+        let action = match action {
+            Action::Block { block, .. } => Action::Block {
+                block,
+                contact: info.peer.as_deref().and_then(plain::key)?,
+            },
+            other => other,
+        };
+        if !permitted(&info, account, &action) {
             return None;
         }
         let awaiting = match &action {
@@ -334,6 +397,7 @@ impl Shared {
             temporary: None,
             created: None,
             awaiting,
+            filed: None,
         });
         Some(id)
     }
@@ -408,14 +472,17 @@ impl Shared {
             _ if !allowed => None,
             Target::Chat { key, action } => {
                 let key = *key;
-                let ok = allows_plain(gateway, key)
-                    && store
-                        .chat_info(account, &key.to_string())
-                        .ok()
-                        .flatten()
-                        .is_some_and(|info| permitted(&info, account, action));
+                let info = store
+                    .chat_info(account, &key.to_string())
+                    .ok()
+                    .flatten()
+                    .filter(|info| permitted(info, account, action));
                 match action {
-                    _ if !ok => None,
+                    _ if info.is_none() => None,
+                    Action::Accept => gateway.accept(key, info.is_some_and(|info| info.encrypted)),
+                    Action::Block { block, contact } => gateway.block(*contact, *block),
+                    // Everything below is for a chat the connection knows as unencrypted.
+                    _ if !allows_plain(gateway, key) => None,
                     Action::Rename(name) => gateway.rename(key, name),
                     Action::Add(ids) => gateway.add(key, ids),
                     Action::Remove(contact) => gateway.remove(key, *contact),
@@ -455,13 +522,48 @@ impl Shared {
         command.stage = Stage::Done;
     }
 
-    pub(super) fn manage_answered(
+    /// Settle the command an answer belongs to. A confirmed accept moves its
+    /// chat first, so `done` implies the inbox shows it.
+    pub(super) fn settle_manage(
         &self,
+        store: &mut InboxStore,
+        account: &str,
         task: i64,
         outcome: ChatOutcome,
         created: Option<i64>,
         now: Instant,
-    ) {
+    ) -> Result<(), (&'static str, &'static str)> {
+        if outcome == ChatOutcome::Confirmed
+            && let Some(thread) = self.unmoved_accept(task)
+        {
+            let accepted = Directory {
+                folders: vec![(thread, ThreadFolder::Inbox)],
+                ..Directory::default()
+            };
+            let changed = self.save_metadata(store, account, &accepted, &[])?;
+            lock(&self.status).changes += changed as u64;
+        }
+        self.manage_answered(task, outcome, created, now);
+        Ok(())
+    }
+
+    /// The chat of an accept still waiting on this task, when no folder row has
+    /// named it since the request left.
+    fn unmoved_accept(&self, task: i64) -> Option<String> {
+        let requests = lock(&self.manage);
+        let command = requests.command.as_ref().filter(|c| {
+            c.task == Some(task) && matches!(c.stage, Stage::Sent(_)) && c.filed.is_none()
+        })?;
+        match &command.target {
+            Target::Chat {
+                key,
+                action: Action::Accept,
+            } => Some(key.to_string()),
+            _ => None,
+        }
+    }
+
+    fn manage_answered(&self, task: i64, outcome: ChatOutcome, created: Option<i64>, now: Instant) {
         let mut requests = lock(&self.manage);
         let Some(command) = requests.command.as_mut().filter(|c| c.task == Some(task)) else {
             return;
@@ -498,7 +600,7 @@ impl Shared {
 
 #[cfg(any(target_os = "android", feature = "host-jni"))]
 mod jni_boundary {
-    use super::Action;
+    use super::{Action, ThreadFolder};
     use crate::inbox_jni::{READER, identifier, read_path, read_text};
     use jni::{
         JNIEnv,
@@ -520,6 +622,9 @@ mod jni_boundary {
     const DELETE: jint = 5;
     const MUTE: jint = 6;
     const CREATE: jint = 7;
+    const ACCEPT: jint = 8;
+    const BLOCK: jint = 9;
+    const UNBLOCK: jint = 10;
     /// Longest ID list accepted from Java.
     const MAX_IDS: i32 = 64;
 
@@ -552,15 +657,27 @@ mod jni_boundary {
         Some(array.into_raw())
     }
 
+    /// Matches the numbers in `ChatManageFlow`.
+    fn folder_code(folder: ThreadFolder) -> &'static str {
+        match folder {
+            ThreadFolder::Inbox => "0",
+            ThreadFolder::Requests => "1",
+            ThreadFolder::Spam => "2",
+            ThreadFolder::Archived => "3",
+            ThreadFolder::Hidden => "4",
+        }
+    }
+
     fn string(env: &JNIEnv<'_>, value: &str) -> jstring {
         env.new_string(value)
             .map(|value| value.into_raw())
             .unwrap_or(ptr::null_mut())
     }
 
-    /// The saved chat: encrypted, kind, member, listed, name, mute, then an ID
-    /// and a name for each member. Null when unknown or unreadable. Reads the
-    /// inbox; call off the main thread.
+    /// The saved chat: encrypted, kind, member, listed, name, mute, folder, the
+    /// other person of a one-to-one (or empty), blocked, then an ID and a name
+    /// for each member. Null when unknown or unreadable. Reads the inbox; call
+    /// off the main thread.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_infoNative(
         mut env: JNIEnv<'_>,
@@ -587,6 +704,9 @@ mod jni_boundary {
                 flag(info.listed),
                 info.name.unwrap_or_default(),
                 info.mute_until_ms.to_string(),
+                folder_code(info.folder).to_owned(),
+                info.peer.unwrap_or_default(),
+                flag(info.blocked),
             ];
             for member in info.members {
                 values.push(member.contact_id);
@@ -653,6 +773,11 @@ mod jni_boundary {
                 LEAVE => Action::Leave,
                 DELETE => Action::Delete,
                 MUTE => Action::Mute(mute_until),
+                ACCEPT => Action::Accept,
+                BLOCK | UNBLOCK => Action::Block {
+                    block: action == BLOCK,
+                    contact: 0,
+                },
                 _ => return None,
             };
             shared.queue_manage(&thread, action)

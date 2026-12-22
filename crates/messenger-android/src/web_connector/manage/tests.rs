@@ -46,6 +46,12 @@ impl ManageGateway for Fake {
         self.task(format!("create {ids:?}"))
             .map(|task| (task, 1_000 + task))
     }
+    fn accept(&mut self, key: i64, encrypted: bool) -> Option<i64> {
+        self.task(format!("accept {key} {encrypted}"))
+    }
+    fn block(&mut self, contact: i64, block: bool) -> Option<i64> {
+        self.task(format!("block {contact} {block}"))
+    }
 }
 
 struct Fixture {
@@ -484,4 +490,212 @@ fn server_mutes_are_saved_from_both_row_kinds_and_dropped_with_the_chat() {
         Record::ThreadDeleted { thread_key: GROUP },
     ];
     assert_eq!(apply_mutes(&mut f.store, OWN, &deleted), Ok(0));
+}
+
+/// An encrypted one-to-one with person 9.
+const SEALED: i64 = 44;
+
+fn block(on: bool) -> Action {
+    Action::Block {
+        block: on,
+        contact: 0,
+    }
+}
+
+fn status(contact_id: i64, action: i64, success: bool) -> Record {
+    Record::UserBlockStatus(messenger_protocol::lightspeed::UserBlockStatus {
+        contact_id,
+        action,
+        success,
+        blocked_by_viewer_status: None,
+        unblocked_since_ms: None,
+    })
+}
+
+fn moved(thread_key: i64) -> Record {
+    Record::ThreadMovedToInbox {
+        thread_key,
+        parent_thread_key: None,
+    }
+}
+
+impl Fixture {
+    fn with_sealed() -> Self {
+        let mut f = Self::new();
+        // The shared helper marks only encrypted groups.
+        let sealed = ThreadMeta {
+            encrypted: true,
+            ..thread(SEALED, 15)
+        };
+        f.store.upsert_threads(OWN, &[sealed]).unwrap();
+        f.store
+            .apply_participants(OWN, &[member(SEALED, 7), member(SEALED, 9)])
+            .unwrap();
+        f
+    }
+
+    fn file(&mut self, thread: i64, folder: ThreadFolder) {
+        self.store
+            .set_thread_folders(OWN, &[(thread.to_string(), folder)])
+            .unwrap();
+    }
+
+    fn folder(&self, thread: i64) -> ThreadFolder {
+        self.store.thread_folder(OWN, &thread.to_string()).unwrap()
+    }
+
+    fn settle(&mut self, outcome: ChatOutcome) {
+        let task = self.last_task();
+        self.shared
+            .settle_manage(&mut self.store, OWN, task, outcome, None, self.now)
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_held_chat_allows_only_accept_delete_and_block() {
+    for folder in [
+        ThreadFolder::Requests,
+        ThreadFolder::Spam,
+        ThreadFolder::Hidden,
+    ] {
+        let mut f = Fixture::new();
+        for thread in [GROUP, DIRECT] {
+            f.file(thread, folder);
+        }
+        for action in every_action() {
+            if matches!(action, Action::Delete) {
+                continue;
+            }
+            assert_eq!(f.queue(GROUP, action.clone()), None, "{folder:?}");
+            assert_eq!(f.queue(DIRECT, action), None, "{folder:?}");
+        }
+        assert_eq!(f.queue(GROUP, block(true)), None, "a group has no sender");
+        let request = folder != ThreadFolder::Hidden;
+        for (thread, action, wire) in [
+            (DIRECT, Action::Delete, "delete 8"),
+            (DIRECT, block(true), "block 8 true"),
+            (DIRECT, block(false), "block 8 false"),
+            (GROUP, Action::Delete, "delete 42"),
+        ]
+        .into_iter()
+        .chain(request.then_some((DIRECT, Action::Accept, "accept 8 false")))
+        .chain(request.then_some((GROUP, Action::Accept, "accept 42 false")))
+        {
+            f.gateway.sent.clear();
+            f.sent(thread, action);
+            assert_eq!(f.gateway.sent, [wire]);
+            f.shared.finish_manage();
+        }
+        if !request {
+            assert_eq!(f.queue(DIRECT, Action::Accept), None);
+        }
+    }
+}
+
+#[test]
+fn accept_is_only_for_a_request_and_block_works_in_any_folder() {
+    let mut f = Fixture::with_sealed();
+    for folder in [ThreadFolder::Inbox, ThreadFolder::Archived] {
+        for thread in [GROUP, DIRECT, SEALED] {
+            f.file(thread, folder);
+            assert_eq!(f.queue(thread, Action::Accept), None, "{folder:?}");
+        }
+        f.gateway.sent.clear();
+        f.sent(SEALED, block(true));
+        assert_eq!(f.gateway.sent, ["block 9 true"]);
+        f.shared.finish_manage();
+    }
+    // An encrypted request is accepted as one. Delete stays for unencrypted chats.
+    f.file(SEALED, ThreadFolder::Requests);
+    assert_eq!(f.queue(SEALED, Action::Delete), None);
+    f.gateway.sent.clear();
+    // The connection's view of encryption does not stop an accept or a block.
+    f.gateway.encrypted.push(SEALED);
+    f.sent(SEALED, Action::Accept);
+    assert_eq!(f.gateway.sent, ["accept 44 true"]);
+    f.shared.finish_manage();
+    // A chat that left requests before the accept was sent.
+    let late = f.queue(SEALED, Action::Accept).unwrap();
+    f.file(SEALED, ThreadFolder::Inbox);
+    f.dispatch(0);
+    assert_eq!(f.state(late), "failed");
+    f.shared.set_sending_allowed(false);
+    f.file(SEALED, ThreadFolder::Requests);
+    assert_eq!(f.queue(SEALED, Action::Accept), None);
+    assert_eq!(f.queue(SEALED, block(true)), None);
+    assert_eq!(f.gateway.sent.len(), 1);
+}
+
+#[test]
+fn an_accept_moves_the_chat_only_when_confirmed() {
+    let mut f = Fixture::new();
+    let seen = |f: &Fixture| lock(&f.shared.status).changes;
+    for outcome in [
+        ChatOutcome::Rejected,
+        ChatOutcome::Unanswered,
+        ChatOutcome::Answered,
+    ] {
+        f.file(DIRECT, ThreadFolder::Requests);
+        let request = f.sent(DIRECT, Action::Accept);
+        f.settle(outcome);
+        assert_eq!(f.folder(DIRECT), ThreadFolder::Requests, "{outcome:?}");
+        f.dispatch(100);
+        assert_ne!(f.state(request), "done");
+    }
+    // A late confirmation of a command already given up on moves nothing.
+    f.settle(ChatOutcome::Confirmed);
+    assert_eq!(f.folder(DIRECT), ThreadFolder::Requests);
+
+    let request = f.sent(DIRECT, Action::Accept);
+    let before = seen(&f);
+    f.settle(ChatOutcome::Confirmed);
+    assert_eq!(f.state(request), "done");
+    assert_eq!(f.folder(DIRECT), ThreadFolder::Inbox);
+    assert!(seen(&f) > before, "the screen hears of the move");
+
+    // The server's own row settles it too, and needs no local move.
+    f.file(DIRECT, ThreadFolder::Spam);
+    let request = f.sent(DIRECT, Action::Accept);
+    f.observe(&[moved(GROUP)]);
+    assert_eq!(f.state(request), "sent");
+    f.observe(&[moved(DIRECT)]);
+    assert_eq!(f.state(request), "done");
+
+    // A row that names another folder since the request left wins.
+    f.file(DIRECT, ThreadFolder::Requests);
+    let request = f.sent(DIRECT, Action::Accept);
+    let Record::Thread(mut row) = crate::web_connector::tests::thread(DIRECT, 1, "x") else {
+        unreachable!()
+    };
+    row.folder = Some("spam".into());
+    f.file(DIRECT, ThreadFolder::Spam);
+    f.observe(&[Record::Thread(row)]);
+    assert_eq!(f.state(request), "sent");
+    f.settle(ChatOutcome::Confirmed);
+    assert_eq!(f.state(request), "done");
+    assert_eq!(f.folder(DIRECT), ThreadFolder::Spam);
+    assert_eq!(f.gateway.sent.len(), 6, "nothing was retried");
+}
+
+#[test]
+fn a_block_is_done_only_on_a_successful_row_and_is_never_resent() {
+    let mut f = Fixture::new();
+    let request = f.sent(DIRECT, block(true));
+    f.observe(&[status(9, 1, true), status(8, 1, false), status(8, 0, true)]);
+    assert_eq!(f.state(request), "sent");
+    f.observe(&[status(8, 1, true)]);
+    assert_eq!(f.state(request), "done");
+
+    let vague = f.sent(DIRECT, block(false));
+    f.settle(ChatOutcome::Answered);
+    f.dispatch(10);
+    assert_eq!(f.state(vague), "unknown");
+
+    let lost = f.sent(DIRECT, block(true));
+    f.shared.finish_manage();
+    assert_eq!(f.state(lost), "unknown");
+    f.dispatch(1);
+    f.dispatch(100);
+    assert_eq!(f.gateway.sent.len(), 3);
 }

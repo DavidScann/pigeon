@@ -493,10 +493,11 @@ static INBOX_WRITE: Mutex<()> = Mutex::new(());
 
 pub(crate) fn inbox_write_lock() -> MutexGuard<'static, ()> { lock(&INBOX_WRITE) }
 
-/// Contact names, thread participants and folder changes from one batch of records, in arrival order.
+/// Contact names, thread participants, folder changes and blocks from one batch of records, in
+/// arrival order.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Directory { contacts: Vec<ContactName>, participants: Vec<ParticipantChange>,
-    folders: Vec<(String, ThreadFolder)> }
+    folders: Vec<(String, ThreadFolder)>, blocks: Vec<(String, bool)> }
 
 /// The folder change one record carries. A row without a folder value changes nothing.
 fn folder_change(record: &Record) -> Option<(i64, ThreadFolder)> {
@@ -534,6 +535,10 @@ pub(crate) fn map_directory(records: &[Record]) -> Directory {
             Record::ParticipantsCleared { thread_key } if *thread_key > 0 => {
                 directory.participants.push(ParticipantChange::Clear { thread_id: thread_key.to_string() });
             }
+            // Only the server's own successful status says who is blocked.
+            Record::UserBlockStatus(row) if row.success && row.contact_id > 0 && matches!(row.action, 0 | 1) => {
+                directory.blocks.push((row.contact_id.to_string(), row.action == 1));
+            }
             _ => {}
         }
     }
@@ -555,6 +560,9 @@ fn persist_metadata(store: &mut InboxStore, account: &str, directory: &Directory
     // listed or notified as an inbox chat in between.
     for chunk in directory.folders.chunks(messenger_core::sqlite::inbox::MAX_CHANGES) {
         changed += store.set_thread_folders(account, chunk).map_err(|e| ("folders", e.code()))?;
+    }
+    for chunk in directory.blocks.chunks(messenger_core::sqlite::inbox::MAX_BLOCK_UPDATES) {
+        changed += store.set_blocked(account, chunk).map_err(|e| ("blocks", e.code()))?;
     }
     for chunk in threads.chunks(1_000) {
         changed += store.upsert_threads(account, chunk).map_err(|e| ("threads", e.code()))?;
@@ -747,7 +755,14 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                 ConnectorEvent::PeopleFound { task_id, people } => shared.people_found(task_id,people,&store,&account),
                 ConnectorEvent::HistoryAnswered { task_id, accepted } => shared.history_answered(task_id,accepted),
                 ConnectorEvent::ChatRequest { task_id, outcome, followups } => shared.chat_answered(task_id,outcome,&followups),
-                ConnectorEvent::ManageResult { task_id, outcome, created } => shared.manage_answered(task_id,outcome,created,Instant::now()),
+                ConnectorEvent::ManageResult { task_id, outcome, created } => {
+                    if let Err((step, code)) = shared.settle_manage(&mut store,&account,task_id,outcome,created,Instant::now()) {
+                        connector.disconnect();
+                        let mut status = lock(&shared.status);
+                        status.error_details.push(format!("storage: {step} {code}"));
+                        return status.fail("storage", false);
+                    }
+                }
                 ConnectorEvent::Disconnected { permanent } => {
                     let mut status = lock(&shared.status);
                     status.phase = Phase::Disconnected; status.permanent = permanent;
@@ -794,18 +809,20 @@ pub(crate) fn stop(handle: u64) {
 }
 
 /// Which send path a thread can use: nothing (read-only), a plain LightSpeed text, or the encrypted client.
-/// The last three name the folder that forbids sending, so the composer can say why.
+/// The last four name what forbids sending, so the composer can say why.
 pub(crate) const SEND_READ_ONLY: i32 = 0;
 pub(crate) const SEND_PLAIN: i32 = 1;
 pub(crate) const SEND_ENCRYPTED: i32 = 2;
 pub(crate) const SEND_HELD_REQUEST: i32 = 3;
 pub(crate) const SEND_HELD_SPAM: i32 = 4;
 pub(crate) const SEND_HELD_HIDDEN: i32 = 5;
+pub(crate) const SEND_BLOCKED: i32 = 6;
 
 /// Classifies a saved thread. Plain threads (one-to-one or group) qualify when their id is a
 /// LightSpeed thread key; encrypted ones, with one person or a group the account is in, use the
 /// encrypted client. Unknown threads and anything unreadable are read-only, and a thread in
-/// requests, spam or a hidden folder is held whatever its kind.
+/// requests, spam or a hidden folder is held whatever its kind. A one-to-one with a blocked
+/// person cannot be written in; requests and spam say so first, since they offer the choices.
 #[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
 pub(crate) fn send_kind(inbox: &std::path::Path, account: &str, thread_id: &str) -> i32 {
     use messenger_core::sqlite::inbox::{InboxReader, ThreadPeer};
@@ -817,9 +834,10 @@ pub(crate) fn send_kind(inbox: &std::path::Path, account: &str, thread_id: &str)
     match route.held {
         Some(ThreadFolder::Requests) => return SEND_HELD_REQUEST,
         Some(ThreadFolder::Spam) => return SEND_HELD_SPAM,
-        Some(_) => return SEND_HELD_HIDDEN,
-        None => {}
+        _ => {}
     }
+    if route.blocked { return SEND_BLOCKED; }
+    if route.held.is_some() { return SEND_HELD_HIDDEN; }
     if matches!(route.peer, ThreadPeer::Peer(_) | ThreadPeer::Group) { SEND_ENCRYPTED }
     else if plain::key(thread_id).is_some() && plain::plain_route(route) { SEND_PLAIN }
     else { SEND_READ_ONLY }
@@ -1464,6 +1482,77 @@ mod tests {
         apply(&mut store, &[verified(42, "other"), verified(0, "spam"), Record::ThreadArchived { thread_key: -1 }]);
         assert_eq!(folder(&store, "42"), ThreadFolder::Spam);
         assert!(map_directory(&[verified(0, "spam"), accepted(0)]).folders.is_empty());
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_successful_status_rows_change_who_is_blocked() {
+        let dir = std::env::temp_dir().join(format!("messengpui-blocked-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let mut store = InboxStore::open(&path, "7").unwrap();
+        let shared = Shared::new(true);
+        let row = |contact_id, action, success| {
+            Record::UserBlockStatus(messenger_protocol::lightspeed::UserBlockStatus {
+                contact_id,
+                action,
+                success,
+                blocked_by_viewer_status: Some(1),
+                unblocked_since_ms: None,
+            })
+        };
+        let (threads, _) = map_records(&[thread(42, 1, "synthetic")]);
+        shared
+            .save_metadata(
+                &mut store,
+                "7",
+                &map_directory(&[participant(42, 7), participant(42, 42)]),
+                &threads,
+            )
+            .unwrap();
+        let kind = || send_kind(&path, "7", "42");
+        let revision = || shared.route_revision("42".into());
+        let mut apply =
+            |records: &[Record]| shared.save_metadata(&mut store, "7", &map_directory(records), &[]);
+        assert_eq!(kind(), SEND_PLAIN);
+        let open = revision();
+        // Neither a failure, an unknown action nor an unusable contact says anything.
+        assert_eq!(
+            apply(&[row(42, 1, false), row(42, 2, true), row(0, 1, true)]),
+            Ok(0)
+        );
+        assert_eq!(kind(), SEND_PLAIN);
+        assert_eq!(apply(&[row(42, 1, true)]), Ok(1));
+        assert_eq!(kind(), SEND_BLOCKED);
+        let blocked = revision();
+        assert_ne!(open, blocked, "an open composer checks again");
+        assert_eq!(apply(&[row(42, 0, false)]), Ok(0));
+        assert_eq!(kind(), SEND_BLOCKED);
+        assert_eq!(apply(&[row(42, 0, true)]), Ok(1));
+        assert_eq!(kind(), SEND_PLAIN);
+        assert_ne!(blocked, revision());
+        let other = shared.save_metadata(
+            &mut store,
+            "100000000000009",
+            &map_directory(&[row(42, 1, true)]),
+            &[],
+        );
+        assert_eq!(other, Err(("blocks", "owner_mismatch")));
+        assert_eq!(kind(), SEND_PLAIN);
+        // Requests and spam keep their own reason, so their choices are offered.
+        store.set_blocked("7", &[("42".into(), true)]).unwrap();
+        for (folder, expected) in [
+            (ThreadFolder::Requests, SEND_HELD_REQUEST),
+            (ThreadFolder::Spam, SEND_HELD_SPAM),
+            (ThreadFolder::Hidden, SEND_BLOCKED),
+            (ThreadFolder::Archived, SEND_BLOCKED),
+        ] {
+            store
+                .set_thread_folders("7", &[("42".into(), folder)])
+                .unwrap();
+            assert_eq!(kind(), expected, "{folder:?}");
+        }
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -70,10 +70,13 @@ pub(super) fn plain_thread(store: &InboxStore, account: &str, thread: &str) -> b
     store.thread_route(account, thread).is_ok_and(plain_route)
 }
 
-/// A plain thread that may be written into: not one in requests, spam or a hidden folder.
-/// Incoming data uses [`plain_thread`], which does not care about the folder.
+/// A plain thread that may be written into: not one in requests, spam or a hidden folder, and
+/// not a one-to-one with a blocked person.
+/// Incoming data uses [`plain_thread`], which cares about neither.
 fn open_plain_thread(store: &InboxStore, account: &str, thread: &str) -> bool {
-    store.thread_route(account, thread).is_ok_and(|route| route.held.is_none() && plain_route(route))
+    store
+        .thread_route(account, thread)
+        .is_ok_and(|route| route.held.is_none() && !route.blocked && plain_route(route))
 }
 
 fn valid_target(store: &InboxStore, thread: &str, id: &str) -> bool {
@@ -1105,6 +1108,30 @@ mod tests {
                 }
                 shared.finish_plain();
             }
+            // A blocked one-to-one is refused the same way.
+            file(store, ThreadFolder::Inbox);
+            let mut gateway = Mock::default();
+            let mut outbox = Outbox::default();
+            let mut queued = queue().to_vec();
+            queued.push(shared.queue_sticker("11", "12", "sticker", 567).unwrap());
+            queued.push(shared.queue_modify("11", "mine", Some("changed")).unwrap());
+            queued.push(shared.queue_modify("11", "mine", None).unwrap());
+            store
+                .set_blocked(OWNER, &[("11".to_owned(), true)])
+                .unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert!(
+                gateway.messages.is_empty() && gateway.reactions.is_empty() && gateway.attachments.is_empty()
+                    && gateway.stickers.is_empty() && gateway.modifications.is_empty()
+            );
+            assert!(outbox.transfer.is_none(), "nothing is uploaded either");
+            for request in queued {
+                assert_eq!(state(shared, request), SendState::Failed("thread_changed"));
+            }
+            shared.finish_plain();
+            store
+                .set_blocked(OWNER, &[("11".to_owned(), false)])
+                .unwrap();
             file(store, ThreadFolder::Archived);
             let mut gateway = Mock::default();
             let text = shared.queue_message(11, "test", None).unwrap();

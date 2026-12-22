@@ -47,11 +47,17 @@ impl Shared {
         directory: &Directory,
         threads: &[ThreadMeta],
     ) -> Result<usize, (&'static str, &'static str)> {
-        if threads.is_empty() && directory.participants.is_empty() && directory.folders.is_empty() {
+        if threads.is_empty()
+            && directory.participants.is_empty()
+            && directory.folders.is_empty()
+            && directory.blocks.is_empty()
+        {
             return persist_metadata(store, account, directory, threads);
         }
+        // A block names a person, not a chat, so every watched route is compared.
         let touched = |id: &str| {
-            threads.iter().any(|t| t.thread_id == id)
+            !directory.blocks.is_empty()
+                || threads.iter().any(|t| t.thread_id == id)
                 || directory.folders.iter().any(|(thread_id, _)| thread_id == id)
                 || directory.participants.iter().any(|p| match p {
                     ParticipantChange::Add { thread_id, .. }
@@ -120,6 +126,7 @@ mod tests {
         let members = |other: &str| Directory {
             contacts: vec![],
             folders: vec![],
+            blocks: vec![],
             participants: vec![
                 ParticipantChange::Clear {
                     thread_id: "10".into(),
