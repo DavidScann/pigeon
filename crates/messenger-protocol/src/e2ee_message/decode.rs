@@ -81,7 +81,20 @@ pub fn decode_message_with_limits(plaintext: &[u8], limits: Limits) -> Result<De
     if app.version != Some(APPLICATION_PAYLOAD_VERSION) {
         return Err(DecodeError::UnsupportedVersion { layer: "applicationPayload", version: app.version });
     }
-    let mut app_reader = root.child(app.payload).map_err(in_layer("MessageApplication"))?;
+    let app_reader = root.child(app.payload).map_err(in_layer("MessageApplication"))?;
+    let (application, content) = application_content(app_reader)?;
+
+    Ok(DecodedMessage { transport: transport.meta, application, content })
+}
+
+/// Decode a bare `MessageApplication`, with no transport around it: the form stored
+/// message history holds. Never panics on malformed input.
+pub fn decode_application_content(bytes: &[u8]) -> Result<(ApplicationMeta, Content), DecodeError> {
+    let reader = Reader::new(bytes, Limits::default()).map_err(in_layer("MessageApplication"))?;
+    application_content(reader)
+}
+
+fn application_content(mut app_reader: Reader<'_>) -> Result<(ApplicationMeta, Content), DecodeError> {
     let application = decode_application(&mut app_reader).map_err(in_layer("MessageApplication"))?;
 
     let content = match application.payload {
@@ -98,7 +111,7 @@ pub fn decode_message_with_limits(plaintext: &[u8], limits: Limits) -> Result<De
         ApplicationPayload::Missing => Content::Unsupported("empty"),
     };
 
-    Ok(DecodedMessage { transport: transport.meta, application: application.meta, content })
+    Ok((application.meta, content))
 }
 
 #[cfg(test)]

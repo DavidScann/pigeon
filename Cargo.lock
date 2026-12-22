@@ -3353,6 +3353,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "messenger-history"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "messenger-protocol",
+ "messenger-signal",
+ "rand 0.8.8",
+ "sha2",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
 name = "messenger-protocol"
 version = "0.1.0"
 dependencies = [
