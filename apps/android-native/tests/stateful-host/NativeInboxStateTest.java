@@ -24,6 +24,8 @@ public final class NativeInboxStateTest {
         check("Ada".equals(NativeInbox.chatHeadingNative(database,account,"other")), "header derives the private contact name");
         check("unknown".equals(NativeInbox.chatHeadingNative(database,account,"unknown")), "missing heading falls back to ID");
         check(NativeInbox.chatHeadingNative(database,"99",thread)==null, "never expose another account's heading");
+        NativeInbox.Page oranges = await(NativeInbox.searchMessages(database, account, "oranges", null, 10));
+        check(oranges.messages.size() > 0 && "Team".equals(oranges.messages.get(0).chat), "a match names its chat");
         check(NativeWebSession.routeRevisionNative(0, thread) < 0, "no route watch on a stopped session");
         check(NativeWebSession.quickEmojiNative(0,thread)==null,"no chat emoji on a stopped session");
         check(NativeWebSession.avatarVersionNative(0, thread) == 0, "no picture stamp on a stopped session");

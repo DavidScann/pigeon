@@ -2375,7 +2375,12 @@ public final class NativeInboxViewTest {
             h.rows.setSelectionFromTop(1, -7);
             h.drain();
             LinearLayout far = h.row(2, null);
-            check(far.getContentDescription().toString().startsWith("Show matching text from "), "marked");
+            String said = far.getContentDescription().toString();
+            check(said.startsWith("Show matching text from Ada · ") && said.contains("Not on this phone"), "marked");
+            for (int i = 0; i < 3; i++) {
+                String label = h.row(i, null).getContentDescription().toString();
+                check(!label.contains(SECOND.threadId) && !label.contains(MATCH.senderId), "no ids: " + label);
+            }
             far.performClick();
             h.drain();
             LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);

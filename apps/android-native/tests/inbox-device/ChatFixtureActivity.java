@@ -406,6 +406,44 @@ public final class ChatFixtureActivity extends Activity {
         @Override public boolean live() { return true; }
     }
 
+    /** The real screen parts with a pretend server search. "lost" fails until it is asked a second time. */
+    private static NativeInboxView.Features searching(WebChatTools features) {
+        long[] due = {0, 0, 0};
+        String[] asked = {""};
+        return (NativeInboxView.Features) java.lang.reflect.Proxy.newProxyInstance(
+                ChatFixtureActivity.class.getClassLoader(), new Class<?>[] {NativeInboxView.Features.class}, (self, method, args) -> {
+            switch (method.getName()) {
+                case "searchServer":
+                    due[1] = asked[0].equals(args[1]) ? 1 : 0;
+                    asked[0] = (String) args[1];
+                    due[0] = android.os.SystemClock.elapsedRealtime() + 1500;
+                    due[2] = 1;
+                    android.util.Log.i("OfflineChatCheck", "Server search asked");
+                    return 9L;
+                case "serverSearchMore":
+                    due[0] = android.os.SystemClock.elapsedRealtime() + 1500;
+                    due[2] = 2;
+                    android.util.Log.i("OfflineChatCheck", "Server search page asked");
+                    return true;
+                case "endServerSearch":
+                    android.util.Log.i("OfflineChatCheck", "Server search closed");
+                    return null;
+                case "serverSearchResult":
+                    if (android.os.SystemClock.elapsedRealtime() < due[0]) return null;
+                    if ("lost".equals(asked[0]) && due[1] == 0) return new String[] {"failed", "0"};
+                    java.util.List<String> out = new java.util.ArrayList<>(java.util.Arrays.asList("done", due[2] < 2 ? "1" : "0"));
+                    String[][] hits = {{"long-1199", "2199", "", "synthetic line 1199", "1"},
+                            {"far-1", "1500", "Ada", "synthetic snippet with " + asked[0] + " from the server", "0"},
+                            {"long-3", "1003", "", "synthetic line 3", "1"}, {"far-2", "900", "", "synthetic older " + asked[0], "0"}};
+                    for (int i = 0; i < (due[2] < 2 ? 3 : 4); i++) out.addAll(java.util.Arrays.asList(hits[i]));
+                    return out.toArray(new String[0]);
+                default:
+                    try { return method.invoke(features, args); }
+                    catch (java.lang.reflect.InvocationTargetException failed) { throw failed.getCause(); }
+            }
+        });
+    }
+
     private void ready(String path) {
         if (isDestroyed() || isFinishing()) return;
         this.path = path;
@@ -429,7 +467,7 @@ public final class ChatFixtureActivity extends Activity {
         root.setBackgroundColor(features.palette().background);
         setContentView(root);
         controller.start();
-        view = new NativeInboxView(this, root, controller, getResources().getDisplayMetrics().density, this::finish, features);
+        view = new NativeInboxView(this, root, controller, getResources().getDisplayMetrics().density, this::finish, searching(features));
         MessageExpiry.watch(this, path, "7");
         view.setExpiry(MessageExpiry.VIEW);
         ViewerKept viewer = kept;
