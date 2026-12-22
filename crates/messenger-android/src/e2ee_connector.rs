@@ -512,6 +512,17 @@ impl Shared {
         lock(&self.e2ee.store).as_ref().map(|s| s.media(id))
     }
 
+    /// A local removal may finish between the message commit and this file write.
+    /// Check again after the rename so the last operation in either order is an erase.
+    fn save_descriptor(&self, store: &InboxStore, id: &str, payload: &[u8]) -> Result<(), StoreFailure> {
+        let Some(file) = self.descriptor(id) else { return Ok(()) };
+        file.write(payload)?;
+        if matches!(store.message(id), Ok(None)) || store.message_detail(id).is_ok_and(|d| d.unsent) {
+            file.erase()?;
+        }
+        Ok(())
+    }
+
     /// Marks a queued send as not sent because the session could not run it.
     fn refuse_send(&self, request: u64, why: (&'static str, u32)) {
         lock(&self.status).e2ee.track_send(request, E2eeSend::not_sent(why));
@@ -798,7 +809,7 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
             let change = InboxChange::Attachment { message, kind: attachment_kind(&stub) };
             match persist_changes(store, account, &[change]) {
                 Ok(_) => {
-                    if let Some(file) = shared.descriptor(&id) { let _ = file.write(&stub.transport_payload); }
+                    let _ = shared.save_descriptor(store, &id, &stub.transport_payload);
                     lock(&shared.status).e2ee.sent += 1;
                 }
                 Err(_) => lock(&shared.status).e2ee.note_detail("storage: sent attachment unavailable"),
@@ -1522,8 +1533,10 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                     if *outcome != ChangeOutcome::Applied { continue; }
                     match change {
                         InboxChange::Attachment {message,..} => {
-                            if let (Some(data),Some(file)) = (descriptors.get(&message.id),shared.descriptor(&message.id)) {
-                                if file.write(data).is_err() {lock(&shared.status).e2ee.note_detail("storage: attachment unavailable");}
+                            if let (Some(data),Some(store)) = (descriptors.get(&message.id),sink.store.as_ref()) {
+                                if shared.save_descriptor(store,&message.id,data).is_err() {
+                                    lock(&shared.status).e2ee.note_detail("storage: attachment unavailable");
+                                }
                             }
                         }
                         InboxChange::Unsend { message_id,.. } => {
@@ -1607,6 +1620,42 @@ mod tests {
         assert_eq!(load_state(&store, ACCOUNT).err(), Some("state_corrupt"));
         // The refusals changed nothing on disk.
         assert_eq!(std::fs::read(store.path()).unwrap(), b"garbage that is long enough to look like a header");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_device_removal_erases_the_download_keys_and_the_message_stays_gone() {
+        use crate::web_connector::removals::remove_from_device;
+        let dir = scratch("removal");
+        let owner = ACCOUNT.to_string();
+        let path = dir.join("inbox.sqlite");
+        let keys = EncryptedFileStore::new(&dir, &owner, &[7; 32]).unwrap();
+        let shared = Shared::new(false);
+        *lock(&shared.e2ee.store) = Some(keys.clone());
+        shared.inbox.set((path.clone(), owner.clone())).unwrap();
+        let mut store = InboxStore::open(&path, &owner).unwrap();
+        let sealed = messenger_core::sqlite::inbox::ThreadMeta { thread_id: "12".into(), name: None, kind: 15, encrypted: true,
+            last_activity_ms: 1, unread_count: None, has_messages: false };
+        store.upsert_threads(&owner, &[sealed]).unwrap();
+        let message = InboxMessage { id: "m".into(), thread_id: "12".into(), sender_id: "2".into(), timestamp_ms: 1,
+            body: String::new() };
+        store.insert_attachment(&owner, &message, MessageKind::Image).unwrap();
+        keys.media("m").write(b"synthetic descriptor").unwrap();
+        assert!(remove_from_device(Some(&shared), &path, &owner, "12", "m"));
+        assert!(matches!(keys.media("m").read(), Ok(None)));
+        shared.save_descriptor(&store, "m", b"late upload completion").unwrap();
+        assert!(matches!(keys.media("m").read(), Ok(None)));
+        let offline = InboxMessage { id: "offline".into(), ..message.clone() };
+        store.insert_attachment(&owner, &offline, MessageKind::Image).unwrap();
+        keys.media("offline").write(b"offline descriptor").unwrap();
+        assert!(remove_from_device(None, &path, &owner, "12", "offline"));
+        assert!(matches!(keys.media("offline").read(), Ok(None)));
+        // The chat delivers it again, as a redelivery or a history answer does.
+        let again = Incoming { messages: Vec::new(), replies: Vec::new(),
+            changes: vec![InboxChange::Attachment { message, kind: MessageKind::Image }] };
+        let saved = save_incoming(&mut store, &owner, &mut 0, again).unwrap();
+        assert_eq!(saved.outcomes, [ChangeOutcome::Unchanged]);
+        assert!(store.message("m").unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

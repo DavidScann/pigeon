@@ -32,6 +32,11 @@ public final class ChatManageFlowTest {
         int questions, closed;
         Runnable yes, no;
         LongConsumer pending;
+        final List<String> local = new ArrayList<>();
+        public void removeLocal(String thread, String id, Consumer<Boolean> done) {
+            local.add(thread + "|" + id);
+            done.accept(saved);
+        }
         final ChatManageFlow flow = new ChatManageFlow(this, this, this);
 
         public long now() { return now; }
@@ -319,7 +324,51 @@ public final class ChatManageFlowTest {
         check(closed.outcomes.isEmpty() && closed.tasks.isEmpty(), "nothing after closing");
     }
 
+    private static void messageRemoval() {
+        ChatManageFlow.Command local = ChatManageFlow.Command.removeMessage("42", "m1", true);
+        ChatManageFlow.Command account = ChatManageFlow.Command.removeMessage("42", "m2", false);
+        check(local.message.contains("only from this device") && account.message.contains("all your devices")
+                && account.message.contains("Other people keep") && local.message.contains("Other people keep"),
+                "confirmation explains exactly which copies are affected");
+        Harness h = new Harness();
+        h.online = h.sending = false;
+        h.start(account);
+        check(h.questions == 0 && h.sent.isEmpty(), "off prevents an account removal");
+        h.start(local);
+        check(h.questions == 1 && h.local.isEmpty(), "local confirmation while offline");
+        h.no.run();
+        h.yes.run();
+        check(h.local.isEmpty(), "canceled confirmation cannot be reused");
+        h.saved = true;
+        h.start(local);
+        h.yes.run();
+        h.yes.run();
+        check(h.local.equals(Arrays.asList("42|m1")) && h.sent.isEmpty() && h.tasks.isEmpty()
+                && h.outcomes.equals(Arrays.asList(ChatManageFlow.Outcome.DONE)), "one local write, no server request");
+        h.saved = false;
+        h.start(local);
+        h.yes.run();
+        check(h.outcomes.get(1) == ChatManageFlow.Outcome.FAILED, "local failure reported");
+        h.online = h.sending = true;
+        h.start(account);
+        h.sending = false;
+        h.yes.run();
+        check(h.sent.isEmpty(), "off during confirmation stops an account removal");
+        h.sending = true;
+        h.start(account);
+        h.accept();
+        h.yes.run();
+        check(h.sent.size() == 1 && h.sent.get(0).ids[0].equals("m2"), "one account request");
+        h.advance(61_000);
+        check(h.outcomes.get(2) == ChatManageFlow.Outcome.UNKNOWN && h.sent.size() == 1, "no repeat on timeout");
+        check(ChatManageFlow.removalState(null).equals("sent"), "before the snapshot catches up");
+        for (String[] pair : new String[][]{{"queued","sent"},{"sending","sent"},{"confirmed","done"},
+                {"unconfirmed","unknown"},{"not_sent","failed"},{"rejected","failed"}})
+            check(ChatManageFlow.removalState(new NativeSendFlow.Outcome(pair[0], null, 0)).equals(pair[1]), pair[0]);
+    }
+
     public static void main(String[] args) {
+        messageRemoval();
         whatIsOffered();
         heldChatsOfferOnlyAcceptDeleteAndBlock();
         acceptAndBlock();

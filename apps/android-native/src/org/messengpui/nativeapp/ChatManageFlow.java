@@ -17,6 +17,8 @@ final class ChatManageFlow {
     /** Matches the numbers in {@code web_connector/manage.rs}. */
     static final int RENAME = 1, ADD = 2, REMOVE = 3, LEAVE = 4, DELETE = 5, MUTE = 6, CREATE = 7,
             ACCEPT = 8, BLOCK = 9, UNBLOCK = 10;
+    /** These two actions use the message APIs, never the native chat-management command numbers. */
+    static final int REMOVE_MESSAGE = 11, REMOVE_LOCAL = 12;
     static final long POLL_MS = 300, TIMEOUT_MS = 60_000, SAVED_TIMEOUT_MS = 15_000;
     static final long MUTE_UNTIL_OFF = -1, MUTE_OFF = 0;
     static final int MAX_NAME = 100;
@@ -193,6 +195,14 @@ final class ChatManageFlow {
                             + "return unless someone in the group adds you. The chat stays in your list.", "Leave");
         }
 
+        static Command removeMessage(String thread, String id, boolean deviceOnly) {
+            return of(deviceOnly ? REMOVE_LOCAL : REMOVE_MESSAGE, thread, "", new String[]{ id }, 0)
+                    .asking(deviceOnly ? "Remove from this device?" : "Remove for you?",
+                            (deviceOnly ? "This removes the message only from this device. Your other devices keep it."
+                                    : "This removes the message from your account on all your devices.")
+                            + " Other people keep their copy. You can’t undo this.", "Remove");
+        }
+
         /** {@code canLeave} is false where leaving is not offered, as for a held chat. */
         static Command delete(String thread, boolean stillInGroup, boolean canLeave) {
             String message = "This removes the chat and its history from your account on all your devices. "
@@ -233,6 +243,7 @@ final class ChatManageFlow {
         boolean sendingAllowed();
         /** Queues off the main thread, then delivers a request number, or 0 when nothing was queued. */
         void request(Command command, LongConsumer done);
+        void removeLocal(String thread, String id, Consumer<Boolean> done);
         String state(long request);
         String created(long request);
         /** Whether a new group's chat has been saved. */
@@ -277,7 +288,7 @@ final class ChatManageFlow {
             screen.status(BUSY);
             return;
         }
-        if (!ready()) return;
+        if (command.action != REMOVE_LOCAL && !ready()) return;
         busy = true;
         if (command.title == null) {
             send(command, queued);
@@ -296,6 +307,12 @@ final class ChatManageFlow {
     }
 
     private void send(Command command, Runnable queued) {
+        if (command.action == REMOVE_LOCAL) {
+            port.removeLocal(command.thread, command.ids[0], removed -> {
+                if (!closed) finish(command, removed ? Outcome.DONE : Outcome.FAILED, null);
+            });
+            return;
+        }
         // The switch or the connection may have changed while the question was open.
         if (!ready()) {
             busy = false;
@@ -312,6 +329,13 @@ final class ChatManageFlow {
             screen.status(SENDING);
             await(command, request, timer.now() + TIMEOUT_MS);
         });
+    }
+
+    /** One removal in the plain outbox. A stale snapshot can predate the request. */
+    static String removalState(NativeSendFlow.Outcome result) {
+        if (result == null || !NativeE2eeText.sendIsFinal(result.state)) return "sent";
+        if ("confirmed".equals(result.state)) return "done";
+        return "not_sent".equals(result.state) || "rejected".equals(result.state) ? "failed" : "unknown";
     }
 
     private void await(Command command, long request, long deadline) {

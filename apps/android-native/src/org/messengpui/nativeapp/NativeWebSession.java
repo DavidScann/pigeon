@@ -108,6 +108,14 @@ final class NativeWebSession {
     /** Only after explicit confirmation. The worker checks the thread and author. */
     static native long unsendNative(long handle, int route, String threadId, String messageId);
 
+    /** Read the saved route on the worker. 0 means that no removal is available. */
+    static final int REMOVE_ACCOUNT = 1, REMOVE_DEVICE = 2;
+    static native int removalKindNative(String inbox, String account, String thread);
+    /** Plain chats only. Returns the pending send number or 0 if refused. */
+    static native long removeNative(long handle, String thread, String message);
+    /** Encrypted chats only. Writes the local inbox off the main thread and never uses the outbox. */
+    static native boolean removeLocalNative(long handle, String inbox, String account, String thread, String message);
+
     /** Switches sending on or off for the running session. Off refuses new requests and prevents dispatch of waiting plain sends. */
     static native void setAllowSendNative(long handle, boolean allowed);
 

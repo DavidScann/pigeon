@@ -40,6 +40,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
+import java.util.function.IntConsumer;
 
 /**
  * The dialogs for renaming, muting, leaving, deleting, blocking and creating chats, the choices under a
@@ -63,6 +64,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private Consumer<String> openGroup;
     private Runnable changed;
     private long requestedOn;
+    private boolean requestedRemoval;
     private boolean disposed;
 
     ChatManager(Activity activity, String account, Palette palette, BiConsumer<TextView, String> avatar) {
@@ -96,6 +98,15 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     }
 
     boolean deleted(String thread) { return deleted.contains(thread); }
+
+    void removalKind(String thread, IntConsumer done) {
+        background(() -> NativeWebSession.removalKindNative(path, account, thread), 0,
+                kind -> done.accept(kind == NativeWebSession.REMOVE_ACCOUNT && !sendingAllowed() ? 0 : kind));
+    }
+
+    void removeMessage(String thread, String id, boolean deviceOnly) {
+        if (usable()) flow.start(ChatManageFlow.Command.removeMessage(thread, id, deviceOnly), null);
+    }
 
     private <T> void background(Callable<T> work, T fallback, Consumer<T> done) {
         try {
@@ -422,6 +433,15 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     @Override public void finished(ChatManageFlow.Command command, ChatManageFlow.Outcome outcome, String opened) {
         if (!usable()) return;
         boolean done = outcome == ChatManageFlow.Outcome.DONE;
+        if (command.action == ChatManageFlow.REMOVE_LOCAL || command.action == ChatManageFlow.REMOVE_MESSAGE) {
+            if (done) {
+                status(command.action == ChatManageFlow.REMOVE_LOCAL ? "Removed from this device" : "Removed for you");
+            } else {
+                status(outcome == ChatManageFlow.Outcome.UNKNOWN ? "Removal wasn’t confirmed. Check the chat."
+                        : "Couldn’t remove this message.");
+            }
+            return;
+        }
         if (done) {
             status(ChatManageFlow.DONE);
         } else {
@@ -475,17 +495,38 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     @Override public void request(ChatManageFlow.Command command, LongConsumer done) {
         long session = handle();
         requestedOn = session;
+        requestedRemoval = command.action == ChatManageFlow.REMOVE_MESSAGE;
         if (session == 0) {
             done.accept(0);
+            return;
+        }
+        if (requestedRemoval) {
+            background(() -> handle() == session && sendingAllowed()
+                    ? NativeWebSession.removeNative(session, command.thread, command.ids[0]) : 0L, 0L, done::accept);
             return;
         }
         background(() -> NativeChatManager.requestNative(session, command.action, command.thread, command.name,
                 command.ids, command.muteUntil), 0L, done::accept);
     }
 
+    @Override public void removeLocal(String thread, String id, Consumer<Boolean> done) {
+        long session = handle();
+        background(() -> {
+            if (MessengerSyncState.signingOut || handle() != session) return false;
+            boolean removed = NativeWebSession.removeLocalNative(session, path, account, thread, id);
+            if (removed) NativeInbox.Changes.publish(path, account);
+            return removed;
+        }, false, done);
+    }
+
     /** Request numbers restart with each session, so a state is only read from the one that was asked. */
     @Override public String state(long request) {
         if (requestedOn == 0 || handle() != requestedOn) return "absent";
+        if (requestedRemoval) {
+            MessengerSyncState.Snapshot now = MessengerSyncState.get();
+            if (now.handle != requestedOn || !account.equals(now.account)) return "absent";
+            return ChatManageFlow.removalState(NativeSendStatus.find(now.status, request));
+        }
         try { return NativeChatManager.stateNative(requestedOn, request); }
         catch (RuntimeException | LinkageError unavailable) { return "absent"; }
     }

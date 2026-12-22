@@ -67,6 +67,10 @@ final class NativeInboxView {
         /** Whether a copy of this message can go to another chat. */
         default boolean canForward(NativeInbox.Message row) { return false; }
         default void forward(NativeInbox.Message row) {}
+        default boolean supportsRemoval() { return false; }
+        /** 1 removes for the account, 2 removes only from this device. */
+        default void removalKind(String thread, java.util.function.IntConsumer ready) { ready.accept(0); }
+        default void removeMessage(NativeInbox.Message row, boolean deviceOnly) {}
         void pick(String thread, NativeSendBar bar);
         /** The mic was tapped: start or stop a voice note. The bar shows the recording state. */
         default void voice(String thread, NativeSendBar bar) {}
@@ -117,7 +121,7 @@ final class NativeInboxView {
     private TextView chatMenu, chatCall, chatVideo, compose, folders;
     private NativeInbox.Message choosing;
     private long optionGeneration, optionRoute, headingGeneration;
-    private boolean optionSend;
+    private boolean optionSend, confirmingUnsend;
     private String attemptedHead;
     private String lastActionNotice = "";
     private Composer composer;
@@ -726,7 +730,8 @@ final class NativeInboxView {
             return;
         }
         if (readOnly && (message.unsent || displayed == null || displayed.screen != Screen.HISTORY)) return;
-        if (readOnly && !canReactTo(message) && (features == null
+        boolean removable = readOnly && features != null && features.supportsRemoval() && live();
+        if (readOnly && !canReactTo(message) && !removable && (features == null
                 || !NativeInboxController.hasQueryText(message.body) && !features.canForward(message))) return;
         if (!current() || displayed.loading || displayed.savingActivity || displayed.screen == Screen.SEARCH
                 || !displayed.active().rows.contains(message)) return;
@@ -804,6 +809,22 @@ final class NativeInboxView {
         composition.setVisibility(View.GONE);
         if (sendBar != null) sendBar.choosing(true);
         options.setVisibility(View.VISIBLE);
+        if (removable) {
+            features.removalKind(message.threadId, scope -> {
+                if (generation != optionGeneration || choosing != message || !current() || confirmingUnsend) return;
+                if (scope != 1 && scope != 2) {
+                    if (options.getChildCount() == 1) dismissOptions();
+                    return;
+                }
+                TextView remove = action(scope == 2 ? "Remove from this device" : "Remove for you", () -> {
+                    if (generation != optionGeneration || choosing != message || !current() || confirmingUnsend) return;
+                    dismissOptions();
+                    features.removeMessage(message, scope == 2);
+                });
+                remove.setTextColor(palette.danger);
+                options.addView(remove, new LinearLayout.LayoutParams(-1, -2));
+            });
+        }
     }
 
     /**
@@ -849,6 +870,9 @@ final class NativeInboxView {
             if (generation != optionGeneration || choosing != message || !current() || sendBar == null) return;
             if (!armed[0]) {
                 armed[0] = true;
+                confirmingUnsend = true;
+                if (options.getChildAt(options.getChildCount() - 1) != row)
+                    options.getChildAt(options.getChildCount() - 1).setVisibility(View.GONE);
                 // Room for the longer label, and nothing else to hit by mistake.
                 for (int i = 0; i < row.getChildCount(); i++) {
                     if (row.getChildAt(i) != unsend[0]) showAction((TextView) row.getChildAt(i), false);
@@ -873,9 +897,11 @@ final class NativeInboxView {
         header.setPadding(dp(14), dp(4), 0, 0);
         String heading = message.myReaction == null ? "Send a reaction" : "You reacted " + message.myReaction;
         header.addView(label(heading, 13, palette.muted, false), new LinearLayout.LayoutParams(0, -2, 1));
-        TextView remove = action("Remove mine", () -> sendReaction(generation, message, ""));
-        remove.setContentDescription("Remove my reaction from this message");
-        header.addView(remove);
+        if (message.myReaction != null) {
+            TextView remove = action("Remove mine", () -> sendReaction(generation, message, ""));
+            remove.setContentDescription("Remove my reaction from this message");
+            header.addView(remove);
+        }
         options.addView(header);
         LinearLayout row = new LinearLayout(context);
         for (String emoji : QUICK) {
@@ -925,6 +951,7 @@ final class NativeInboxView {
     private boolean dismissOptions() {
         if (choosing == null) return false;
         choosing = null;
+        confirmingUnsend = false;
         optionGeneration++;
         options.setVisibility(View.GONE);
         options.removeAllViews();

@@ -82,12 +82,26 @@ impl EncryptedFileStore {
     /// Descriptors have a separate authenticated namespace. The opaque message ID
     /// never becomes a file name, and moving a file to a different ID fails closed.
     pub(crate) fn media(&self, id: &str) -> Self {
+        let name = Self::media_name(&self.account, id);
+        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone() }
+    }
+
+    fn media_name(account: &str, id: &str) -> String {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(id.as_bytes());
         use std::fmt::Write;
-        let mut name = format!("media-{}-", self.account);
+        let mut name = format!("media-{account}-");
         for byte in digest { let _ = write!(name, "{byte:02x}"); }
-        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone() }
+        name
+    }
+
+    /// Forgetting a local message must work while the account is disconnected.
+    pub(crate) fn erase_media(directory: &Path, account: &str, id: &str) -> Result<(), StoreFailure> {
+        if account.is_empty() || account.len() > 32 || !account.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(StoreFailure::BadInput);
+        }
+        let name = Self::media_name(account, id);
+        Self::erase_files(&directory.join(&name), &directory.join(format!("{name}.tmp")))
     }
 
     /// Disjoint from the hex-only descriptor filenames, and erased with media on sign-out.
@@ -172,14 +186,18 @@ impl EncryptedFileStore {
 
     /// Removes the file and any leftover temporary. A missing file is not an error.
     pub(crate) fn erase(&self) -> Result<(), StoreFailure> {
-        for path in [&self.path, &self.temporary()] {
+        Self::erase_files(&self.path, &self.temporary())
+    }
+
+    fn erase_files(path: &Path, temporary: &Path) -> Result<(), StoreFailure> {
+        for path in [path, temporary] {
             match fs::remove_file(path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => return Err(StoreFailure::Io),
             }
         }
-        sync_directory(self.path.parent()).map_err(|_| StoreFailure::Io)
+        sync_directory(path.parent()).map_err(|_| StoreFailure::Io)
     }
 }
 

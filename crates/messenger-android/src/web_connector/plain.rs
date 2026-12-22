@@ -6,12 +6,14 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use super::*;
 use messenger_core::sqlite::inbox::{MAX_EMOJI_BYTES, MessageKind, PlainEdit, ThreadPeer, ThreadRoute};
 use messenger_protocol::{
-    connector::ReactionOutcome,
-    lightspeed::{ReactionAction, ThreadType},
+    connector::{ChatOutcome, ReactionOutcome},
+    lightspeed::{DeletedMessage, ReactionAction, ThreadType},
     web_session::upload::{PlainUploads, valid_file},
 };
 
 const MAX_WAIT: Duration = Duration::from_secs(45);
+/// How long the deletion row may trail an answer that does not say either way.
+const ANSWERED_WAIT: Duration = Duration::from_secs(10);
 
 pub(super) struct File {
     pub name: String,
@@ -32,6 +34,10 @@ enum Action {
     Modify {
         target: String,
         replacement: Option<String>,
+    },
+    /// Remove the message for this account only.
+    Remove {
+        target: String,
     },
     Upload(File),
     Sticker {
@@ -127,6 +133,18 @@ impl Shared {
             Action::Modify {
                 target: target.into(),
                 replacement: replacement.map(str::to_owned),
+            },
+        )
+    }
+
+    pub(super) fn queue_remove(&self, thread: &str, target: &str) -> Option<u64> {
+        if !valid_id(target) {
+            return None;
+        }
+        self.queue_plain(
+            key(thread)?,
+            Action::Remove {
+                target: target.into(),
             },
         )
     }
@@ -233,6 +251,7 @@ impl Shared {
 trait Gateway {
     fn allowed(&self, key: i64) -> bool;
     fn modify(&mut self, key: i64, target: &str, replacement: Option<&str>) -> Option<i64>;
+    fn remove(&mut self, key: i64, target: &str) -> Option<i64>;
     fn message(&mut self, key: i64, text: &str, reply: Option<&str>) -> Option<i64>;
     fn attachment(&mut self, key: i64, id: i64) -> Option<i64>;
     fn sticker(&mut self, key: i64, id: i64) -> Option<i64>;
@@ -242,6 +261,9 @@ trait Gateway {
 impl Gateway for Connector {
     fn modify(&mut self, key: i64, target: &str, replacement: Option<&str>) -> Option<i64> {
         self.modify_message(key, target, replacement).ok()
+    }
+    fn remove(&mut self, key: i64, target: &str) -> Option<i64> {
+        self.remove_message(key, target).ok()
     }
     fn allowed(&self, key: i64) -> bool {
         self.allows_plain(key)
@@ -281,6 +303,13 @@ struct Modification {
     expires: Instant,
 }
 
+struct Removal {
+    request: u64,
+    thread_key: i64,
+    target: String,
+    expires: Instant,
+}
+
 struct Transfer {
     request: u64,
     thread_key: i64,
@@ -296,6 +325,7 @@ pub(super) struct Outbox {
     messages: HashMap<i64, (u64, Instant)>,
     reactions: HashMap<i64, Reaction>,
     modifications: HashMap<i64, Modification>,
+    removals: HashMap<i64, Removal>,
 }
 
 impl Outbox {
@@ -349,6 +379,8 @@ impl Outbox {
         self.reactions.retain(|_, r| expire(r.request, r.expires));
         self.modifications
             .retain(|_, m| expire(m.request, m.expires));
+        self.removals
+            .retain(|_, r| expire(r.request, r.expires));
         let allowed = |gateway: &_, key: i64| {
             shared.sending_allowed()
                 && !shared.stop.load(Ordering::Acquire)
@@ -428,6 +460,28 @@ impl Outbox {
                                 thread,
                                 target,
                                 replacement,
+                                expires: now + MAX_WAIT,
+                            },
+                        );
+                        shared.plain_state(request, SendState::Sent);
+                    } else {
+                        shared.plain_state(request, SendState::Failed("not_sent"));
+                    }
+                }
+                Action::Remove { target } => {
+                    if !valid_target(store, &thread, &target)
+                        || self.removals.values().any(|r| r.target == target)
+                    {
+                        shared.plain_state(request, SendState::Failed("unknown_message"));
+                        continue;
+                    }
+                    if let Some(task) = gateway.remove(thread_key, &target) {
+                        self.removals.insert(
+                            task,
+                            Removal {
+                                request,
+                                thread_key,
+                                target,
                                 expires: now + MAX_WAIT,
                             },
                         );
@@ -577,6 +631,74 @@ impl Outbox {
             }
             !confirmed
         });
+    }
+
+    /// Done once the deletion row is here and the saved message is gone.
+    pub(super) fn observe_removals(
+        &mut self,
+        shared: &Shared,
+        store: &InboxStore,
+        records: &[Record],
+    ) {
+        self.removals.retain(|_, pending| {
+            let deleted = records.iter().any(|row| {
+                matches!(row, Record::MessageDeleted(m)
+                    if m.thread_key == pending.thread_key && m.message_id == pending.target)
+            });
+            let done = deleted && matches!(store.message(&pending.target), Ok(None));
+            if done {
+                shared.plain_state(pending.request, SendState::Confirmed);
+            }
+            !done
+        });
+    }
+
+    /// The answer to a removal task. A confirmed one stands in for a deletion row
+    /// that has not arrived, and takes the same path into the inbox.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn removal_result(
+        &mut self,
+        shared: &Shared,
+        store: &mut InboxStore,
+        account: &str,
+        pages: &mut attachments::Incoming,
+        sequence: &mut u64,
+        task: i64,
+        outcome: ChatOutcome,
+        now: Instant,
+    ) -> Result<(), (&'static str, &'static str)> {
+        let Some(pending) = self.removals.get_mut(&task) else {
+            return Ok(());
+        };
+        let failed = match outcome {
+            ChatOutcome::Rejected => "rejected",
+            ChatOutcome::Unanswered => "unconfirmed",
+            ChatOutcome::Answered => {
+                pending.expires = pending.expires.min(now + ANSWERED_WAIT);
+                return Ok(());
+            }
+            ChatOutcome::Confirmed => {
+                let records = [Record::MessageDeleted(DeletedMessage {
+                    thread_key: pending.thread_key,
+                    message_id: pending.target.clone(),
+                })];
+                let (_, changes) = pages.apply_page(
+                    shared,
+                    store,
+                    account,
+                    &records,
+                    &[],
+                    Vec::new(),
+                    sequence,
+                )?;
+                lock(&shared.status).changes += changes as u64;
+                self.observe_removals(shared, store, &records);
+                return Ok(());
+            }
+        };
+        shared.plain_state(pending.request, SendState::Failed(failed));
+        self.removals.remove(&task);
+        Ok(())
     }
 
     pub(super) fn reaction_result(
@@ -819,6 +941,7 @@ mod tests {
         attachments: Vec<(i64, i64)>,
         stickers: Vec<(i64, i64)>,
         modifications: Vec<(i64, String, Option<String>)>,
+        removals: Vec<(i64, String)>,
         reactions: Vec<(i64, String, String)>,
     }
 
@@ -830,6 +953,10 @@ mod tests {
         }
         fn allowed(&self, _: i64) -> bool {
             !self.cutover
+        }
+        fn remove(&mut self, key: i64, target: &str) -> Option<i64> {
+            self.removals.push((key, target.into()));
+            Some(self.removals.len() as i64)
         }
         fn message(&mut self, key: i64, _: &str, reply: Option<&str>) -> Option<i64> {
             self.messages.push((key, reply.map(str::to_owned)));
@@ -918,6 +1045,168 @@ mod tests {
             assert_eq!(edits(store, OWNER, &[edit(3, "late")], true), Ok(0));
             assert!(store.message("own").unwrap().unwrap().body.is_empty());
             assert!(!shared.status_json().contains("corrected"));
+        });
+    }
+
+    fn answer_removal(
+        outbox: &mut Outbox,
+        shared: &Shared,
+        store: &mut InboxStore,
+        task: i64,
+        outcome: ChatOutcome,
+        now: Instant,
+    ) {
+        let mut pages = attachments::Incoming::default();
+        outbox
+            .removal_result(shared, store, OWNER, &mut pages, &mut 50, task, outcome, now)
+            .unwrap();
+    }
+
+    fn deleted(thread_key: i64, id: &str) -> Record {
+        Record::MessageDeleted(DeletedMessage {
+            thread_key,
+            message_id: id.into(),
+        })
+    }
+
+    #[test]
+    fn a_removal_leaves_once_and_only_a_deletion_row_or_confirmed_answer_applies_it() {
+        fixture(|store, shared| {
+            let mut gateway = Mock::default();
+            let mut outbox = Outbox::default();
+            let now = Instant::now();
+            let here = |store: &InboxStore| store.message("synthetic-target-id").unwrap().is_some();
+            // A received message, and the same one again while the first is pending.
+            let first = shared.queue_remove("11", "synthetic-target-id").unwrap();
+            let twice = shared.queue_remove("11", "synthetic-target-id").unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(gateway.removals, [(11, "synthetic-target-id".into())]);
+            assert_eq!(state(shared, first), SendState::Sent);
+            assert_eq!(state(shared, twice), SendState::Failed("unknown_message"));
+            assert!(here(store), "nothing is removed before the server says so");
+            // Another chat's row, another message's, and the right row not yet applied.
+            outbox.observe_removals(
+                shared,
+                store,
+                &[deleted(12, "synthetic-target-id"), deleted(11, "removed")],
+            );
+            outbox.observe_removals(shared, store, &[deleted(11, "synthetic-target-id")]);
+            assert_eq!(state(shared, first), SendState::Sent);
+            // Refused, and lost: the message stays and nothing is sent again.
+            answer_removal(&mut outbox, shared, store, 1, ChatOutcome::Rejected, now);
+            assert_eq!(state(shared, first), SendState::Failed("rejected"));
+            let lost = shared.queue_remove("11", "synthetic-target-id").unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            answer_removal(&mut outbox, shared, store, 2, ChatOutcome::Unanswered, now);
+            assert_eq!(state(shared, lost), SendState::Failed("unconfirmed"));
+            assert!(here(store));
+            // An answer that says neither waits a short while for the row.
+            let vague = shared.queue_remove("11", "synthetic-target-id").unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            answer_removal(&mut outbox, shared, store, 3, ChatOutcome::Answered, now);
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now + ANSWERED_WAIT);
+            assert_eq!(state(shared, vague), SendState::Failed("unconfirmed"));
+            assert!(here(store));
+            assert_eq!(gateway.removals.len(), 3);
+            // The confirmed answer alone retires the row.
+            let done = shared.queue_remove("11", "synthetic-target-id").unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            let before = lock(&shared.status).changes;
+            answer_removal(&mut outbox, shared, store, 4, ChatOutcome::Confirmed, now);
+            assert_eq!(state(shared, done), SendState::Confirmed);
+            assert!(!here(store));
+            assert!(lock(&shared.status).changes > before);
+            // The deletion row alone does too, after the inbox applied it.
+            let row = shared.queue_remove("12", "other").unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            let records = [deleted(12, "other")];
+            removals::apply(shared, store, OWNER, &records).unwrap();
+            outbox.observe_removals(shared, store, &records);
+            assert_eq!(state(shared, row), SendState::Confirmed);
+            // Never sent twice after the session ends.
+            persist(store, OWNER, &[], &[InboxMessage {
+                id: "mine".into(),
+                thread_id: "12".into(),
+                sender_id: OWNER.into(),
+                body: "example".into(),
+                timestamp_ms: 101,
+            }], &mut 10).unwrap();
+            let ended = shared.queue_remove("12", "mine").unwrap();
+            shared.finish_plain();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(state(shared, ended), SendState::Failed("session_ended"));
+            assert_eq!(gateway.removals.len(), 5);
+        });
+    }
+
+    #[test]
+    fn a_removal_is_refused_when_queued_or_sent_without_permission_or_a_plain_chat() {
+        use messenger_core::sqlite::inbox::ThreadFolder;
+        fixture(|store, shared| {
+            let mut gateway = Mock::default();
+            let mut outbox = Outbox::default();
+            let now = Instant::now();
+            let queue = || shared.queue_remove("11", "synthetic-target-id").unwrap();
+            let file = |store: &mut InboxStore, folder| {
+                store.set_thread_folders(OWNER, &[("11".to_owned(), folder)]).unwrap();
+            };
+            let off = queue();
+            shared.set_sending_allowed(false);
+            assert!(shared.queue_remove("11", "synthetic-target-id").is_none());
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(state(shared, off), SendState::Failed("thread_changed"));
+            shared.set_sending_allowed(true);
+            for folder in [ThreadFolder::Requests, ThreadFolder::Spam] {
+                let held = queue();
+                file(store, folder);
+                outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+                assert_eq!(state(shared, held), SendState::Failed("thread_changed"));
+                file(store, ThreadFolder::Inbox);
+            }
+            let blocked = queue();
+            store.set_blocked(OWNER, &[("11".to_owned(), true)]).unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(state(shared, blocked), SendState::Failed("thread_changed"));
+            store.set_blocked(OWNER, &[("11".to_owned(), false)]).unwrap();
+            let cut = queue();
+            gateway.cutover = true;
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(state(shared, cut), SendState::Failed("thread_changed"));
+            gateway.cutover = false;
+            for (thread, target) in [("11", "removed"), ("11", "other"), ("11", "missing")] {
+                let wrong = shared.queue_remove(thread, target).unwrap();
+                outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+                assert_eq!(state(shared, wrong), SendState::Failed("unknown_message"));
+            }
+            let sealed = shared.queue_remove("13", "private").unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(state(shared, sealed), SendState::Failed("thread_changed"));
+            assert!(gateway.removals.is_empty());
+            file(store, ThreadFolder::Archived);
+            let archived = queue();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(state(shared, archived), SendState::Sent);
+            assert_eq!(gateway.removals.len(), 1);
+            // The chat turns encrypted after the task left: the answer removes nothing.
+            store
+                .upsert_threads(OWNER, &[ThreadMeta {
+                    thread_id: "11".into(),
+                    name: None,
+                    kind: 15,
+                    encrypted: true,
+                    last_activity_ms: 200,
+                    unread_count: None,
+                    has_messages: false,
+                }])
+                .unwrap();
+            answer_removal(&mut outbox, shared, store, 1, ChatOutcome::Confirmed, now);
+            assert!(store.message("synthetic-target-id").unwrap().is_some());
+            assert_eq!(state(shared, archived), SendState::Sent);
+            let late = queue();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now + MAX_WAIT);
+            assert_eq!(state(shared, archived), SendState::Failed("unconfirmed"));
+            assert_eq!(state(shared, late), SendState::Failed("thread_changed"));
         });
     }
 

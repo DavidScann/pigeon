@@ -219,6 +219,16 @@ final class WebChatTools implements NativeInboxView.Features {
         else openPart(source.session(), row, null, true);
     }
 
+    @Override public boolean supportsRemoval() { return true; }
+
+    @Override public void removalKind(String thread, java.util.function.IntConsumer ready) {
+        manager.removalKind(thread, ready);
+    }
+
+    @Override public void removeMessage(NativeInbox.Message row, boolean deviceOnly) {
+        if (!row.unsent) manager.removeMessage(row.threadId, row.id, deviceOnly);
+    }
+
     /**
      * Offers what another app shared. Returns why it cannot be offered, or null.
      *

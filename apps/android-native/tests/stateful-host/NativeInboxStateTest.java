@@ -239,6 +239,23 @@ public final class NativeInboxStateTest {
         check(NativeWebSession.draftPreviewNative(root,account,key,route,thread)==null,"no preview after clear");
         saved = NativeWebSession.draftNative(root, account, key, route, thread, null, null);
         check(saved[0].isEmpty() && saved[1] == null && saved[2] == null, "no draft after erase");
+        check(NativeWebSession.removalKindNative(database,account,thread) == NativeWebSession.REMOVE_DEVICE
+                && NativeWebSession.removalKindNative(database,"99",thread)==0
+                && NativeWebSession.removalKindNative(database,account,"absent")==0, "removal scope requires saved owner and chat");
+        check(NativeWebSession.removeNative(0,"42","p1")==0, "no server removal without a session");
+        check(!NativeWebSession.removeLocalNative(0,database,"99",thread,"m1")
+                && !NativeWebSession.removeLocalNative(0,database,account,"other","p1")
+                && !NativeWebSession.removeLocalNative(0,database,account,thread,"m2")
+                && !NativeWebSession.removeLocalNative(0,database,account,thread,"p1"),
+                "local removal refuses other accounts, plain messages, unsends and wrong threads");
+        check(NativeWebSession.removeLocalNative(0,database,account,thread,"m1")
+                && !NativeWebSession.removeLocalNative(0,database,account,thread,"m1"), "local removal only applies once");
+        NativeInbox.Page after = await(NativeInbox.readHistory(database,account,thread,null,20));
+        check(after.isSuccess() && after.messages.size()==4 && after.messages.get(0).reply==null
+                && await(NativeInbox.searchMessages(database,account,"oranges",null,10)).messages.isEmpty(),
+                "history, quote and search forget a removed message");
+        check(new org.json.JSONObject(NativeNotify.activeNative(database,account,new String[]{"m1"}))
+                .getJSONArray("messages").length()==0, "local removal retires the alert");
         System.out.println("NativeInboxStateTest: " + assertions + " assertions passed");
     }
 

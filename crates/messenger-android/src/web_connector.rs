@@ -11,7 +11,7 @@ mod plain;
 mod attachments;
 mod appearance;
 mod routes;
-mod removals;
+pub(crate) mod removals;
 mod people;
 mod history;
 mod manage;
@@ -373,7 +373,7 @@ pub(crate) struct Shared {
     pub(crate) stop: AtomicBool,
     pub(crate) e2ee: E2eeControl,
     pictures: Mutex<Pictures>,
-    inbox: OnceLock<(PathBuf,String)>,
+    pub(crate) inbox: OnceLock<(PathBuf,String)>,
     themes: Mutex<Themes>,
     /// Saved send preference. Plain sends check it again just before dispatch.
     allow_send: AtomicBool,
@@ -716,6 +716,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                             }
                             shared.observe_manage(&account,&records);
                             outbox.observe_modifications(&shared,&store,&account,&records);
+                            outbox.observe_removals(&shared,&store,&records);
                             shared.plain_activity(&mut store,&account,&records);
                             shared.observe_history(&mut store,&account,&records);
                             for thread in &threads { seen_threads.insert(thread.thread_id.clone(), thread.encrypted); }
@@ -750,6 +751,16 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                     SendState::Failed(if rejected { "rejected" } else { "unconfirmed" })),
                 ConnectorEvent::ModificationFailed {task_id,rejected} => outbox.modification_failed(&shared,task_id,rejected),
                 ConnectorEvent::ReactionResult { task_id,outcome } => outbox.reaction_result(&shared,&mut store,&account,task_id,outcome),
+                ConnectorEvent::RemovalResult { task_id, outcome } => {
+                    if let Err((step, code)) = outbox.removal_result(&shared,&mut store,&account,&mut media_pages,
+                        &mut sequence,task_id,outcome,Instant::now()) {
+                        connector.disconnect();
+                        let mut status = lock(&shared.status);
+                        status.error_details.push(format!("storage: {step} {code}"));
+                        return status.fail("storage", false);
+                    }
+                    attachments::save(&shared,media_index.as_ref());
+                }
                 ConnectorEvent::Error { detail } => lock(&shared.status).note_error(&detail),
                 ConnectorEvent::Draining => {}
                 ConnectorEvent::PeopleFound { task_id, people } => shared.people_found(task_id,people,&store,&account),
@@ -1169,6 +1180,49 @@ mod jni_boundary {
                 _ => None,
             }.map_or(0, |request|request as jlong)
         })).unwrap_or(0)
+    }
+
+    /// How "Remove for you" works in a saved chat: 0 not offered, 1 for the whole account
+    /// (`removeNative`), 2 from this device only (`removeLocalNative`). Reads the saved inbox.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_removalKindNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, inbox: JString<'_>, account: JString<'_>, thread_id: JString<'_>,
+    ) -> jint {
+        use crate::inbox_jni::{identifier, read_path};
+        catch_unwind(AssertUnwindSafe(|| {
+            let (Ok(path), Ok(account), Ok(thread)) = (read_path(&mut env, &inbox), identifier(&mut env, &account), identifier(&mut env, &thread_id))
+                else { return super::removals::REMOVAL_NONE };
+            let _writer = super::inbox_write_lock();
+            super::removals::removal_kind(std::path::Path::new(&path), &account, &thread)
+        })).unwrap_or(super::removals::REMOVAL_NONE)
+    }
+
+    /// Queues one removal of a plain chat's message for this account. 0 when nothing was queued.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_removeNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_id: JString<'_>, message_id: JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let Some(shared) = super::session(handle as u64) else { return 0 };
+            let Ok(thread_id) = crate::inbox_jni::identifier(&mut env,&thread_id) else { return 0 };
+            let Ok(message_id) = crate::inbox_jni::identifier(&mut env,&message_id) else { return 0 };
+            shared.queue_remove(&thread_id,&message_id).map_or(0, |request|request as jlong)
+        })).unwrap_or(0)
+    }
+
+    /// Removes an encrypted chat's message from this device. `handle` may be 0 with no session.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_removeLocalNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, inbox: JString<'_>, account: JString<'_>,
+        thread_id: JString<'_>, message_id: JString<'_>,
+    ) -> jboolean {
+        use crate::inbox_jni::{identifier, read_path};
+        catch_unwind(AssertUnwindSafe(|| {
+            let (Ok(path), Ok(account), Ok(thread), Ok(id)) = (read_path(&mut env, &inbox), identifier(&mut env, &account),
+                identifier(&mut env, &thread_id), identifier(&mut env, &message_id)) else { return false };
+            let session = super::session(handle as u64);
+            super::removals::remove_from_device(session.as_deref(), std::path::Path::new(&path), &account, &thread, &id)
+        })).unwrap_or(false) as jboolean
     }
 
     /// Turns sending on or off for the running session, as the person flipped it. Anything already

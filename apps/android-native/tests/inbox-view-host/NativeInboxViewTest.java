@@ -2064,9 +2064,8 @@ public final class NativeInboxViewTest {
             h.view.refreshSend();
             body.performLongClick();
             check(options.getVisibility() == View.VISIBLE, "options open again once the first request ended");
-            ((TextView) ((LinearLayout) options.getChildAt(1)).getChildAt(1)).performClick();
-            check(reacting.sent.size() == 2 && reacting.sent.get(1).startsWith(SECOND.threadId + "|react|") && reacting.sent.get(1).endsWith("|"),
-                    "the remove action sends an empty emoji");
+            check(((LinearLayout) options.getChildAt(1)).getChildCount() == 1,
+                    "do not offer to remove a reaction the saved message does not have");
         }
         // An allowed plain conversation offers the same reactions.
         ScriptedSender plainChat = new ScriptedSender();
@@ -2104,6 +2103,12 @@ public final class NativeInboxViewTest {
             chosen.performClick();
             check(removeMine.sent.size()==1 && removeMine.sent.get(0).endsWith("|target|"),
                     "tap my reaction to remove it once");
+            removeMine.outcomes.put(1L, new NativeSendFlow.Outcome("confirmed", null, 0));
+            h.view.refreshSend();
+            ((TextView)h.row(0,null).getChildAt(3)).performLongClick();
+            ((LinearLayout) options.getChildAt(1)).getChildAt(1).performClick();
+            check(removeMine.sent.size()==2 && removeMine.sent.get(1).endsWith("|target|"),
+                    "the explicit remove action also sends an empty emoji for a saved choice");
         }
         // Encrypted groups are still read-only.
         ScriptedSender group = new ScriptedSender();
@@ -2348,6 +2353,9 @@ public final class NativeInboxViewTest {
     private static void messageActions() {
         ScriptedSender session = new ScriptedSender();
         ArrayDeque<String> copied = new ArrayDeque<>(), forwarded = new ArrayDeque<>();
+        ArrayDeque<java.util.function.IntConsumer> scopes = new ArrayDeque<>();
+        ArrayDeque<String> removed = new ArrayDeque<>();
+        boolean[] support = {false};
         boolean[] link = {false};
         senderForNext = session;
         featuresForNext = new NativeInboxView.Features() {
@@ -2362,6 +2370,9 @@ public final class NativeInboxViewTest {
             public void copy(String text) { copied.add(text); }
             public boolean canForward(NativeInbox.Message row) { return !"fixed".equals(row.id); }
             public void forward(NativeInbox.Message row) { forwarded.add(row.id); }
+            public boolean supportsRemoval() { return support[0]; }
+            public void removalKind(String thread, java.util.function.IntConsumer ready) { scopes.add(ready); }
+            public void removeMessage(NativeInbox.Message row, boolean deviceOnly) { removed.add(row.id + "|" + deviceOnly); }
         };
         try (Inbox h = new Inbox()) {
             senderForNext = null;
@@ -2411,17 +2422,39 @@ public final class NativeInboxViewTest {
             body.performLongClick();
             ((TextView) ((LinearLayout) options.getChildAt(1)).getChildAt(1)).performClick();
             check("own-mid".equals(forwarded.poll()) && options.getVisibility() == View.GONE, "forwarded");
+            support[0] = true;
+            ((TextView) h.row(0, null).getChildAt(3)).performLongClick();
+            scopes.remove().accept(2);
+            TextView forget = (TextView) options.getChildAt(1);
+            check("Remove from this device".contentEquals(forget.getText()), "received voice with sending off");
+            forget.performClick();
+            forget.performClick();
+            check("fixed|true".equals(removed.poll()) && removed.isEmpty() && options.getVisibility() == View.GONE,
+                    "one device-only question, never an unsend");
+            body.performLongClick();
+            h.view.back();
+            body.performLongClick();
+            scopes.remove().accept(2);
+            check(options.getChildCount() == 2, "closed menu ignores late removal scope");
+            scopes.remove().accept(1);
+            TextView remove = (TextView) options.getChildAt(2);
+            check("Remove for you".contentEquals(remove.getText()), "separate account option");
+            remove.performClick();
+            check("own-mid|false".equals(removed.poll()) && session.sent.isEmpty(), "opens the account question");
 
             // The panel closes when the chat becomes sendable, because its actions change.
             body.performLongClick();
             session.checks.remove(0).accept(Kind.ENCRYPTED);
             h.view.refreshSend();
+            scopes.remove().accept(1);
             check(options.getVisibility() == View.GONE, "stale actions go away");
             body.performLongClick();
             actions = (LinearLayout) options.getChildAt(3);
             check(actions.getChildCount() == 4, "copy, forward, edit and unsend");
             TextView unsend = (TextView) actions.getChildAt(3);
             unsend.performClick();
+            scopes.remove().accept(2);
+            check(options.getChildCount() == 4, "a late choice cannot appear beside confirm unsend");
             check("Confirm unsend".contentEquals(unsend.getText()) && actions.getChildAt(0).getVisibility() == View.GONE
                     && actions.getChildAt(2).getVisibility() == View.GONE && session.sent.isEmpty(), "only the question is left");
         }
