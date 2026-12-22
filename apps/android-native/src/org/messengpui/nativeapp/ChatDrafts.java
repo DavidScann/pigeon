@@ -16,16 +16,21 @@ interface ChatDrafts {
         static final Draft EMPTY = new Draft("", null);
         final String text;
         final NativeInboxCompose.Reply quote;
+        /** The names inserted into the text, as {@link Mentions#encode} writes them; empty for none. */
+        final String mentions;
 
-        Draft(String text, NativeInboxCompose.Reply quote) {
+        Draft(String text, NativeInboxCompose.Reply quote) { this(text, quote, ""); }
+
+        Draft(String text, NativeInboxCompose.Reply quote, String mentions) {
             this.text = text;
             this.quote = quote;
+            this.mentions = mentions;
         }
 
         boolean empty() { return text.isEmpty() && quote == null; }
 
         boolean same(Draft other) {
-            return other != null && text.equals(other.text)
+            return other != null && text.equals(other.text) && mentions.equals(other.mentions)
                     && Objects.equals(NativeInboxCompose.Reply.id(quote), NativeInboxCompose.Reply.id(other.quote));
         }
     }

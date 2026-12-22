@@ -1,5 +1,6 @@
 package org.messengpui.nativeapp;
 
+import java.util.List;
 import java.util.function.Consumer;
 
 /**
@@ -88,6 +89,9 @@ final class NativeSendFlow {
         default void typing(String thread, Kind kind, boolean active) {}
 
         default long reply(String thread, Kind kind, String target, String text) { return 0; }
+
+        /** One text with mentions; {@code target} is the message replied to, or null. */
+        default long mention(String thread, Kind kind, String target, String text, String[] ids, int[] spans) { return 0; }
 
         default long sticker(String thread, String source, String id, long expected) { return 0; }
 
@@ -281,6 +285,27 @@ final class NativeSendFlow {
         if (!canSend() || sender == null || !sender.allowed()) return false;
         if (text == null || text.trim().isEmpty()) return false;
         return accepted(sender.send(threadId, kind, text), text);
+    }
+
+    /**
+     * {@link #submit} for text naming people. Names that are no longer exactly in the text refuse the
+     * send; without any this is exactly the plain send.
+     */
+    boolean submit(String text, List<Mentions.Span> mentions) {
+        if (mentions.isEmpty()) return submit(text);
+        if (!canSend() || !sender.allowed() || !fits(text, mentions)) return false;
+        return accepted(sender.mention(threadId, kind, null, text, Mentions.ids(mentions), Mentions.pairs(mentions)), text);
+    }
+
+    boolean submitReply(String target, String messageId, String text, List<Mentions.Span> mentions) {
+        if (mentions.isEmpty()) return submitReply(target, messageId, text);
+        if (!canReact(target) || messageId == null || messageId.isEmpty() || !fits(text, mentions)) return false;
+        return accepted(sender.mention(target, kind, messageId, text, Mentions.ids(mentions), Mentions.pairs(mentions)),
+                text, messageId);
+    }
+
+    private static boolean fits(String text, List<Mentions.Span> mentions) {
+        return text != null && !text.trim().isEmpty() && Mentions.valid(text, mentions).size() == mentions.size();
     }
 
     boolean submitReply(String target, String messageId, String text) {

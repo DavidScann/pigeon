@@ -64,6 +64,10 @@ final class NativeWebSession {
     static native long sendMediaNative(long handle, int route, String thread, String name, String mime, byte[] bytes, boolean sticker,
             boolean gif, boolean voiceNote, int width, int height, byte[] thumbnail, String caption);
 
+    /** One text with mentions; {@code target} is the message replied to, or null. */
+    static native long sendMentionNative(long handle, int route, String thread, String target, String text,
+            String[] ids, int[] spans);
+
     /** A text reply. The native worker checks the conversation and resolves the original author. */
     static native long replyNative(long handle, int route, String thread, String messageId, String text);
 
@@ -151,7 +155,7 @@ final class NativeWebSession {
     /** Worker only. Null text loads. Empty text without a quote durably clears before submission.
      * Returns {body, reply ID, current excerpt} on load, an empty array on write, null on failure. */
     static native String[] draftNative(String directory, String account, byte[] key, int route,
-            String thread, String text, String replyId);
+            String thread, String text, String replyId, String mentions);
     /** Visible chat rows only. Never reads the quoted original or returns an unbounded body. */
     static native String draftPreviewNative(String directory, String account, byte[] key, int route, String thread);
 

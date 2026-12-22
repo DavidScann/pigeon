@@ -160,6 +160,13 @@ mod android {
                     JValue::Object(&seen_by),
                 ],
             )?;
+            // Only a message with mentions gets the extra field: offset and length pairs.
+            if let Some(mentions) = detail.map(|d| &d.mentions).filter(|mentions| !mentions.is_empty()) {
+                let pairs: Vec<jint> = mentions.iter().flat_map(|&(offset, length)| [offset as jint, length as jint]).collect();
+                let array = env.auto_local(env.new_int_array(pairs.len() as i32)?);
+                env.set_int_array_region(&array, 0, &pairs)?;
+                env.set_field(&item, "mentions", "[I", JValue::Object(&array))?;
+            }
             env.set_object_array_element(&message_array, index as i32, &item)?;
             env.delete_local_ref(item)?;
             env.delete_local_ref(id)?;

@@ -16,7 +16,8 @@
 //!   answering a message request), `send_type` 1 (text), `initiating_source`
 //!   1 (Facebook inbox), `sync_group` 1, the link flags 0 and `multitab_env`
 //!   0. `otid` is written as a decimal string. Reply, mention, attachment and
-//!   sticker fields are left out. Media uses type 3 and numeric attachment
+//!   sticker fields are left out. A message with "@Name" spans adds
+//!   `mention_data` (see [`crate::mention`]); without one the bytes do not change. Media uses type 3 and numeric attachment
 //!   IDs. Reaction task 29 uses a JSON-encoded queue per message. These
 //!   shapes come from the public protocol reference, pending live checks.
 //! - The initial thread fetch asks for parent thread key -1 at reference
@@ -30,6 +31,7 @@ use super::{
     json::{JsonObject, push_string},
     request::RequestError,
 };
+use crate::mention::{self, Mention};
 use std::fmt;
 
 pub const LABEL_SEND_MESSAGE: &str = "46";
@@ -186,6 +188,8 @@ pub struct SendTextMessage {
     attachments: Vec<i64>,
     sticker: Option<i64>,
     reply_to: Option<String>,
+    /// "@Name" spans of `text`. Empty for every message without a mention.
+    mentions: Vec<Mention>,
 }
 
 impl SendTextMessage {
@@ -201,7 +205,14 @@ impl SendTextMessage {
             attachments: Vec::new(),
             sticker: None,
             reply_to: None,
+            mentions: Vec::new(),
         }
+    }
+
+    /// Spans that must fit the text exactly (see [`crate::mention::fits`]).
+    pub fn mentioning(mut self, mentions: &[Mention]) -> Self {
+        self.mentions = mentions.to_vec();
+        self
     }
 
     pub fn with_attachments(mut self, fbids: Vec<i64>) -> Self {
@@ -288,6 +299,19 @@ impl Task for SendTextMessage {
                 .int("reply_type", 0)
                 .finish();
             obj = obj.raw("reply_metadata", &reply);
+        }
+        if !self.mentions.is_empty() {
+            if self.sticker.is_some() || !self.attachments.is_empty() || !mention::fits(&self.text, &self.mentions) {
+                return Err(RequestError::InvalidField("mention_data"));
+            }
+            let [ids, offsets, lengths, types] = mention::to_lists(&self.mentions);
+            let data = JsonObject::new()
+                .string("mention_ids", &ids)
+                .string("mention_offsets", &offsets)
+                .string("mention_lengths", &lengths)
+                .string("mention_types", &types)
+                .finish();
+            obj = obj.raw("mention_data", &data);
         }
         if !self.text.is_empty() {
             obj = obj.string("text", &self.text);
@@ -715,6 +739,37 @@ mod tests {
         let secret = SendTextMessage::new(THREAD, 1 << 22 | 42, "SECRET_SENTINEL");
         assert!(!format!("{secret:?}").contains("SECRET_SENTINEL"));
         assert!(!format!("{secret:?}").contains(&THREAD.to_string()));
+    }
+
+    #[test]
+    fn a_send_without_a_mention_keeps_its_exact_bytes_and_one_adds_only_mention_data() {
+        let plain = SendTextMessage::new(THREAD, 1, "hi @Ann");
+        let before = concat!(
+            r#"{"thread_id":900000000000001,"otid":"1","source":65537,"send_type":1,"sync_group":1,"#,
+            r#""text":"hi @Ann","initiating_source":1,"skip_url_preview_gen":0,"text_has_links":0,"#,
+            r#""multitab_env":0}"#,
+        );
+        assert_eq!(plain.payload().unwrap(), before);
+        assert_eq!(plain.clone().mentioning(&[]).payload().unwrap(), before);
+        let person = Mention { offset: 3, length: 4, everyone: false, id: 100000000000002 };
+        let data = concat!(
+            r#""mention_data":{"mention_ids":"100000000000002","mention_offsets":"3","#,
+            r#""mention_lengths":"4","mention_types":"p"},"#,
+        );
+        assert_eq!(
+            plain.clone().mentioning(&[person]).payload().unwrap(),
+            before.replace(r#""text":"#, &format!(r#"{data}"text":"#))
+        );
+        // A span that does not fit this text is never sent, and neither is one beside a file.
+        let outside = Mention { offset: 4, ..person };
+        for task in [
+            plain.clone().mentioning(&[outside]),
+            SendTextMessage::new(THREAD, 1, "hi @Ann").with_attachments(vec![1]).mentioning(&[person]),
+            SendTextMessage::new(THREAD, 1, "").with_sticker(1).mentioning(&[person]),
+        ] {
+            assert_eq!(task.payload(), Err(RequestError::InvalidField("mention_data")));
+        }
+        assert!(!format!("{:?}", plain.mentioning(&[person])).contains("100000000000002"));
     }
 
     #[test]

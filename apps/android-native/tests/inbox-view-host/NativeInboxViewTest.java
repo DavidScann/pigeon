@@ -1970,6 +1970,10 @@ public final class NativeInboxViewTest {
             sent.add(thread + "|reply|" + kind + "|" + id + "|" + text);
             return next++;
         }
+        @Override public long mention(String thread, Kind kind, String id, String text, String[] ids, int[] spans) {
+            sent.add(thread + "|mention|" + id + "|" + text + "|" + java.util.Arrays.toString(ids) + java.util.Arrays.toString(spans));
+            return next++;
+        }
         @Override public long react(String thread, Kind kind, String messageId, String emoji) { sent.add(thread + "|react|" + messageId + "|" + emoji); return next++; }
         @Override public long edit(String thread, Kind kind, String messageId, String newText) { sent.add(thread + "|edit|" + messageId + "|" + newText); return next++; }
         @Override public long unsend(String thread, Kind kind, String messageId) { sent.add(thread + "|unsend|" + messageId); return next++; }
@@ -3100,6 +3104,82 @@ public final class NativeInboxViewTest {
     }
 
     // The send bar's edit mode: pre-fill, "Save edit", one edit request, one unsend request, cancel.
+    private static void mentionsInSendBar() {
+        ScriptedSender session = new ScriptedSender();
+        java.util.List<java.util.List<Mentions.Member>> offered = new java.util.ArrayList<>();
+        offered.add(java.util.Arrays.asList(new Mentions.Member("8", "Sammy", "Sam Sample"),
+                new Mentions.Member("", "everyone", "")));
+        int[] asked = {0};
+        senderForNext = session;
+        featuresForNext = new NativeInboxView.Features() {
+            public void avatar(TextView view, String thread) {}
+            public void openMedia(NativeInbox.Message row) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public void pickEmoji(Consumer<String> accept) {}
+            public int accent(String thread) { return Palette.LIGHT.outgoing; }
+            public void options(String thread, Runnable refresh) {}
+            public void dispose() {}
+            @Override public void mentionCandidates(String thread, Consumer<java.util.List<Mentions.Member>> ready) {
+                asked[0]++;
+                ready.accept(offered.get(0));
+            }
+        };
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            featuresForNext = null;
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            session.checks.remove(0).accept(Kind.PLAIN);
+            LinearLayout bar = (LinearLayout) h.rootView.getChildAt(8);
+            LinearLayout list = (LinearLayout) ((LinearLayout) bar.getChildAt(0)).getChildAt(2);
+            LinearLayout entry = (LinearLayout) bar.getChildAt(1);
+            EditText input = (EditText) entry.getChildAt(2);
+            TextView send = (TextView) entry.getChildAt(5);
+
+            input.typeForTest("hi");
+            check(list.getVisibility() == View.GONE && asked[0] == 0, "nothing is read without an @");
+            input.typeForTest("hi @");
+            check(list.getVisibility() == View.VISIBLE && list.getChildCount() == 2 && asked[0] == 1, "members offered");
+            input.typeForTest("hi @sam");
+            check(list.getChildCount() == 1 && asked[0] == 1, "filtered by the other name, read once");
+            check("Mention Sammy".equals(list.getChildAt(0).getContentDescription().toString()), "labelled row");
+            list.getChildAt(0).performClick();
+            check(input.getText().toString().equals("hi @Sammy ") && input.getSelectionEnd() == 10, "name inserted");
+            check(list.getVisibility() == View.GONE && asked[0] == 1, "not offered again");
+            check(input.spansForTest().size() == 1 && input.spansForTest().get(0)[0] == 3
+                    && input.spansForTest().get(0)[1] == 9, "one styled span");
+            send.performClick();
+            check(session.sent.equals(java.util.Arrays.asList(SECOND.threadId + "|mention|null|hi @Sammy |[8][3, 6]")),
+                    session.sent.toString());
+            // A send that provably never left brings the text back with its name.
+            session.outcomes.put(1L, new NativeSendFlow.Outcome("not_sent", "mention_changed", 0));
+            h.view.refreshSend();
+            check(input.getText().toString().equals("hi @Sammy ") && input.spansForTest().size() == 1, "restored");
+            send.performClick();
+            check(session.sent.size() == 2 && session.sent.get(1).endsWith("[8][3, 6]"), "still named");
+            session.outcomes.put(2L, new NativeSendFlow.Outcome("confirmed", null, 0));
+            h.view.refreshSend();
+
+            // Editing inside a name makes it plain text.
+            input.typeForTest("@sam");
+            list.getChildAt(0).performClick();
+            input.typeForTest("@Samy ");
+            send.performClick();
+            check(session.sent.get(2).equals(SECOND.threadId + "|@Samy "), session.sent.toString());
+            session.outcomes.put(3L, new NativeSendFlow.Outcome("confirmed", null, 0));
+            h.view.refreshSend();
+
+            // A chat with nobody to name, such as a one-to-one.
+            offered.set(0, new java.util.ArrayList<>());
+            input.typeForTest("@sam");
+            check(list.getVisibility() == View.GONE, "nothing offered");
+            send.performClick();
+            check(session.sent.get(3).equals(SECOND.threadId + "|@sam"), "exactly the typed text");
+        }
+    }
+
     private static void editModeInSendBar() {
         Context context = new Context();
         LinearLayout parent = new LinearLayout(context);
@@ -3832,6 +3912,7 @@ public final class NativeInboxViewTest {
         signedInSendRecreation();
         signedInDraftRows();
         sendBarInEncryptedChat();
+        mentionsInSendBar();
         editModeInSendBar();
         quotedSend();
         savedReplyNavigation();

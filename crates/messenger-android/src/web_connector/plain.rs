@@ -8,6 +8,7 @@ use messenger_core::sqlite::inbox::{MAX_EMOJI_BYTES, MessageKind, PlainEdit, Thr
 use messenger_protocol::{
     connector::{ChatOutcome, ReactionOutcome},
     lightspeed::{DeletedMessage, ReactionAction, ThreadType},
+    mention,
     web_session::upload::{PlainUploads, valid_file},
 };
 
@@ -27,6 +28,7 @@ enum Action {
     Message {
         text: String,
         reply: Option<String>,
+        mentions: Vec<Mention>,
     },
     Reaction {
         target: String,
@@ -56,6 +58,51 @@ pub(super) struct Outgoing {
 
 fn valid_id(id: &str) -> bool {
     !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
+}
+
+/// Java's parallel arrays for a send with mentions: one ID per mention, empty for everyone, and
+/// an offset and length per mention. "Everyone" is addressed by the chat's own key.
+pub(super) fn java_mentions(thread_key: i64, ids: &[String], spans: &[i32]) -> Option<Vec<Mention>> {
+    if ids.is_empty() || ids.len() > MAX_MENTIONS || spans.len() != ids.len() * 2 {
+        return None;
+    }
+    ids.iter()
+        .zip(spans.chunks_exact(2))
+        .map(|(id, span)| {
+            Some(Mention {
+                offset: u32::try_from(span[0]).ok()?,
+                length: u32::try_from(span[1]).ok().filter(|length| *length > 0)?,
+                everyone: id.is_empty(),
+                id: if id.is_empty() { thread_key } else { key(id)? },
+            })
+        })
+        .collect()
+}
+
+/// The last check before a mention leaves: the spans fit exactly the text being sent, the chat is
+/// a plain group, and everyone named is still in it.
+fn mention_allowed(
+    store: &InboxStore,
+    account: &str,
+    thread_key: i64,
+    text: &str,
+    mentions: &[Mention],
+) -> bool {
+    let thread = thread_key.to_string();
+    if !mention::fits(text, mentions)
+        || mentions.iter().any(|m| m.everyone && m.id != thread_key)
+        || !store
+            .thread_route(account, &thread)
+            .is_ok_and(|route| ThreadType(route.kind) == ThreadType::GROUP)
+    {
+        return false;
+    }
+    let targets: Vec<String> = mentions
+        .iter()
+        .map(|m| if m.everyone { String::new() } else { m.id.to_string() })
+        .collect();
+    let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+    store.may_mention(account, &thread, &targets).unwrap_or(false)
 }
 
 pub(super) fn key(id: &str) -> Option<i64> {
@@ -103,6 +150,20 @@ impl Shared {
         text: &str,
         reply: Option<&str>,
     ) -> Option<u64> {
+        self.queue_mention(thread_key, text, reply, Vec::new())
+    }
+
+    /// [`Self::queue_message`] with mentions. Without any it is exactly that send.
+    pub(super) fn queue_mention(
+        &self,
+        thread_key: i64,
+        text: &str,
+        reply: Option<&str>,
+        mentions: Vec<Mention>,
+    ) -> Option<u64> {
+        if !mentions.is_empty() && !mention::fits(text, &mentions) {
+            return None;
+        }
         if text.trim().is_empty()
             || text.len() > MAX_TEXT_BYTES
             || reply.is_some_and(|id| !valid_id(id))
@@ -114,6 +175,7 @@ impl Shared {
             Action::Message {
                 text: text.into(),
                 reply: reply.map(str::to_owned),
+                mentions,
             },
         )
     }
@@ -256,7 +318,7 @@ trait Gateway {
     fn allowed(&self, key: i64) -> bool;
     fn modify(&mut self, key: i64, target: &str, replacement: Option<&str>) -> Option<i64>;
     fn remove(&mut self, key: i64, target: &str) -> Option<i64>;
-    fn message(&mut self, key: i64, text: &str, reply: Option<&str>) -> Option<i64>;
+    fn message(&mut self, key: i64, text: &str, reply: Option<&str>, mentions: &[Mention]) -> Option<i64>;
     fn attachment(&mut self, key: i64, id: i64, caption: &str) -> Option<i64>;
     fn sticker(&mut self, key: i64, id: i64) -> Option<i64>;
     fn reaction(&mut self, key: i64, id: &str, emoji: &str) -> Option<(i64, i64)>;
@@ -272,7 +334,10 @@ impl Gateway for Connector {
     fn allowed(&self, key: i64) -> bool {
         self.allows_plain(key)
     }
-    fn message(&mut self, key: i64, text: &str, reply: Option<&str>) -> Option<i64> {
+    fn message(&mut self, key: i64, text: &str, reply: Option<&str>, mentions: &[Mention]) -> Option<i64> {
+        if !mentions.is_empty() {
+            return self.send_mention(key, text, reply, mentions).ok();
+        }
         match reply {
             Some(target) => self.send_reply(key, target, text),
             None => self.send_text(key, text),
@@ -425,7 +490,7 @@ impl Outbox {
             }
             let thread = thread_key.to_string();
             match action {
-                Action::Message { text, reply } => {
+                Action::Message { text, reply, mentions } => {
                     if reply
                         .as_deref()
                         .is_some_and(|target| !valid_target(store, &thread, target))
@@ -433,10 +498,16 @@ impl Outbox {
                         shared.plain_state(request, SendState::Failed("unknown_message"));
                         continue;
                     }
+                    if !mentions.is_empty()
+                        && !mention_allowed(store, account, thread_key, &text, &mentions)
+                    {
+                        shared.plain_state(request, SendState::Failed("mention_changed"));
+                        continue;
+                    }
                     self.track_message(
                         shared,
                         request,
-                        gateway.message(thread_key, &text, reply.as_deref()),
+                        gateway.message(thread_key, &text, reply.as_deref(), &mentions),
                         now,
                     );
                 }
@@ -952,6 +1023,7 @@ mod tests {
     struct Mock {
         cutover: bool,
         messages: Vec<(i64, Option<String>)>,
+        mentioned: Vec<Vec<Mention>>,
         attachments: Vec<(i64, i64, String)>,
         stickers: Vec<(i64, i64)>,
         modifications: Vec<(i64, String, Option<String>)>,
@@ -972,7 +1044,8 @@ mod tests {
             self.removals.push((key, target.into()));
             Some(self.removals.len() as i64)
         }
-        fn message(&mut self, key: i64, _: &str, reply: Option<&str>) -> Option<i64> {
+        fn message(&mut self, key: i64, _: &str, reply: Option<&str>, mentions: &[Mention]) -> Option<i64> {
+            self.mentioned.push(mentions.to_vec());
             self.messages.push((key, reply.map(str::to_owned)));
             Some(self.messages.len() as i64)
         }
@@ -992,6 +1065,70 @@ mod tests {
     }
     fn state(shared: &Shared, request: u64) -> SendState {
         lock(&shared.status).sends[&request].clone()
+    }
+
+    #[test]
+    fn java_mention_arrays_are_checked_and_everyone_is_addressed_by_the_chat() {
+        let one = |id: &str, spans: &[i32]| java_mentions(12, &[id.into()], spans);
+        assert_eq!(one("", &[3, 9]).unwrap(), [Mention { offset: 3, length: 9, everyone: true, id: 12 }]);
+        assert_eq!(one("202", &[0, 4]).unwrap(), [Mention { offset: 0, length: 4, everyone: false, id: 202 }]);
+        for (id, spans) in [("202", &[-1, 4][..]), ("202", &[0, 0]), ("202", &[0, -4]), ("202", &[0]), ("202", &[]),
+            ("-3", &[0, 4]), ("0", &[0, 4]), ("007", &[0, 4]), ("x", &[0, 4])] {
+            assert!(one(id, spans).is_none(), "{id} {spans:?}");
+        }
+        assert!(java_mentions(12, &[], &[]).is_none());
+        assert!(java_mentions(12, &vec![String::new(); 51], &vec![1; 102]).is_none());
+    }
+
+    #[test]
+    fn a_mention_leaves_only_for_current_members_of_a_plain_group_and_at_most_once() {
+        use messenger_core::sqlite::inbox::ParticipantChange;
+        fixture(|store, shared| {
+            let member = |thread: &str, who: &str| ParticipantChange::Add { thread_id: thread.into(), contact_id: who.into() };
+            store.apply_participants(OWNER, &[member("12", OWNER), member("12", "202"), member("11", "202")]).unwrap();
+            let mut gateway = Mock::default();
+            let mut outbox = Outbox::default();
+            let now = Instant::now();
+            let text = "👋 @Ana";
+            let ana = |id| vec![Mention { offset: 3, length: 4, everyone: false, id }];
+            // A span that does not fit the exact text is refused before it is queued.
+            for (offset, length) in [(1, 3), (3, 9), (4, 3)] {
+                let bad = vec![Mention { offset, length, everyone: false, id: 202 }];
+                assert!(shared.queue_mention(12, text, None, bad).is_none());
+            }
+            // Someone who is not a member, a one-to-one chat, and everyone under another key.
+            let refused = [
+                shared.queue_mention(12, text, None, ana(303)).unwrap(),
+                shared.queue_mention(11, text, None, ana(202)).unwrap(),
+                shared.queue_mention(12, text, None, vec![Mention { offset: 3, length: 4, everyone: true, id: 11 }]).unwrap(),
+            ];
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            for request in refused {
+                assert_eq!(state(shared, request), SendState::Failed("mention_changed"));
+            }
+            assert!(gateway.messages.is_empty());
+            let sent = shared.queue_mention(12, text, None, ana(202)).unwrap();
+            let everyone = vec![Mention { offset: 3, length: 4, everyone: true, id: 12 }];
+            shared.queue_mention(12, text, None, everyone.clone()).unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(gateway.messages, [(12, None), (12, None)]);
+            assert_eq!(gateway.mentioned, [ana(202), everyone]);
+            // Removed between the tap and the send: nothing leaves.
+            let late = shared.queue_mention(12, text, None, ana(202)).unwrap();
+            store.apply_participants(OWNER, &[ParticipantChange::Remove { thread_id: "12".into(), contact_id: "202".into() }]).unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(state(shared, late), SendState::Failed("mention_changed"));
+            // Allow sending still governs.
+            let off = shared.queue_mention(12, text, None, ana(202)).unwrap();
+            shared.set_sending_allowed(false);
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+            assert_eq!(state(shared, off), SendState::Failed("thread_changed"));
+            assert!(shared.queue_mention(12, text, None, ana(202)).is_none());
+            assert_eq!(gateway.messages.len(), 2);
+            outbox.dispatch(&mut gateway, store, OWNER, shared, now + MAX_WAIT);
+            assert_eq!(state(shared, sent), SendState::Failed("unconfirmed"));
+        });
     }
 
     #[test]

@@ -12,6 +12,8 @@ public class EditText extends TextView {
     private CharSequence hint = "";
     private boolean singleLine;
     private int selection, end;
+    private boolean typing;
+    private final List<int[]> spans = new ArrayList<>();
     private Runnable delayed;
     private int imeOptions;
     private OnEditorActionListener listener;
@@ -55,6 +57,14 @@ public class EditText extends TextView {
         if (task != null) task.run();
         return task != null;
     }
+    /** A keystroke: the cursor is at the end when the watchers run. */
+    public void typeForTest(String value) {
+        typing = true;
+        try { setText(value); }
+        finally { typing = false; }
+    }
+    /** Start and end of each span set since the text last changed. */
+    public List<int[]> spansForTest() { return spans; }
     public void addTextChangedListener(TextWatcher watcher) { if (watcher != null) watchers.add(watcher); }
     @Override public void setText(CharSequence value) {
         CharSequence before = getText();
@@ -64,7 +74,8 @@ public class EditText extends TextView {
             watcher.beforeTextChanged(before, 0, before.length(), next.length());
         }
         super.setText(next);
-        selection = end = 0;
+        spans.clear();
+        selection = end = typing ? next.length() : 0;
         Editable editable = getText();
         for (TextWatcher watcher : listeners) {
             watcher.onTextChanged(editable, 0, before.length(), next.length());
@@ -80,6 +91,13 @@ public class EditText extends TextView {
                     if ("replace".equals(method.getName()) && args.length == 3) {
                         setText(text.substring(0,(int)args[0]) + args[2] + text.substring((int)args[1]));
                         return proxy;
+                    }
+                    if ("getSpans".equals(method.getName())) {
+                        return java.lang.reflect.Array.newInstance((Class<?>) args[2], 0);
+                    }
+                    if ("setSpan".equals(method.getName())) {
+                        spans.add(new int[] {(int) args[1], (int) args[2]});
+                        return null;
                     }
                     if (method.getDeclaringClass() == CharSequence.class
                             || method.getDeclaringClass() == Object.class) {

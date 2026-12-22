@@ -32,6 +32,8 @@ import static org.messengpui.nativeapp.NativeInboxController.ThreadList;
 final class NativeInboxView {
     interface Features {
         default ChatDrafts drafts() { return new ChatDrafts.Memory(); }
+        /** Hands back who "@" can name in this chat: nobody unless it is a group. */
+        default void mentionCandidates(String thread, java.util.function.Consumer<java.util.List<Mentions.Member>> ready) {}
         /** Whether the chat list offers "New message". */
         default boolean canCompose() { return false; }
         /** Shows the "New message" search and hands back the chat to open. */

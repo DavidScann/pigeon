@@ -19,9 +19,10 @@ use crate::{
     },
 };
 use messenger_protocol::{
+    mention::Mention,
     connector::Transport,
     e2ee_message::{
-        Edit, MediaStub, Reaction, Revoke, EncodeError, encode_reply_application, encode::{random_franking_key, random_padding_len}, encode_edit_application,
+        Edit, MediaStub, Reaction, Revoke, EncodeError, encode_mention_application, encode_reply_application, encode::{random_franking_key, random_padding_len}, encode_edit_application,
         encode_reaction_application, encode_revoke_application, encode_text_application, encode_transport,
         encode::{encode_distribution_transport, encode_group_transport},
     },
@@ -80,6 +81,8 @@ fn unix_millis() -> u64 {
 enum Outgoing<'a> {
     Text(&'a str),
     Reply { text: &'a str, target: &'a str, author: &'a str },
+    /// A group text or reply with "@Name" spans; `reply` is `(target, author)`.
+    Mention { text: &'a str, mentions: &'a [Mention], reply: Option<(&'a str, &'a str)> },
     Media(&'a MediaStub),
     Reaction(&'a Reaction),
     Edit(&'a Edit),
@@ -89,7 +92,7 @@ enum Outgoing<'a> {
 impl Outgoing<'_> {
     fn attrs(&self) -> ContentAttrs {
         match self {
-            Self::Text(_) | Self::Reply { .. } => ContentAttrs::TEXT,
+            Self::Text(_) | Self::Reply { .. } | Self::Mention { .. } => ContentAttrs::TEXT,
             Self::Media(stub) if stub.voice_note == Some(true) => ContentAttrs::media(Some("ptt")),
             Self::Media(stub) => ContentAttrs::media(stub.kind.map(crate::media::label)),
             Self::Reaction(_) => ContentAttrs::REACTION,
@@ -151,6 +154,13 @@ impl<T: Transport> Client<T> {
     /// Send a text reply to a message `author` (a decimal account id) wrote in this chat.
     pub fn send_reply(&mut self, peer: &str, text: &str, target: &str, author: &str, timeout: Duration) -> SendReport {
         self.send_payload(peer, Outgoing::Reply { text, target, author }, timeout)
+    }
+
+    /// Send a text, or a reply to `(target, author)`, with "@Name" spans into a group.
+    /// Same at-most-once contract as [`Client::send_text`].
+    pub fn send_mention(&mut self, peer: &str, text: &str, mentions: &[Mention], reply: Option<(&str, &str)>,
+        timeout: Duration) -> SendReport {
+        self.send_payload(peer, Outgoing::Mention { text, mentions, reply }, timeout)
     }
 
     pub fn media_connection(&mut self, timeout: Duration) -> Option<crate::media::Connection> {
@@ -521,13 +531,17 @@ impl<T: Transport> Client<T> {
             Outgoing::Reply { author, .. } if !in_group && author != own_user && author != chat.user =>
                 return Err(NotSentReason::InvalidRecipient),
             Outgoing::Reply { text, target, author } => encode_reply_application(text, target, author, &franking_key),
+            // Members are mentioned in groups only; a one-to-one stays plain text.
+            Outgoing::Mention { .. } if !in_group => return Err(NotSentReason::InvalidRecipient),
+            Outgoing::Mention { text, mentions, reply } => encode_mention_application(text, mentions, reply, &franking_key),
             Outgoing::Media(stub) => messenger_protocol::e2ee_message::encode::encode_media_application(stub, &franking_key),
             Outgoing::Reaction(reaction) => encode_reaction_application(reaction, &franking_key),
             Outgoing::Edit(edit) => encode_edit_application(edit, &franking_key),
             Outgoing::Revoke(revoke) => encode_revoke_application(revoke, &franking_key),
         }.map_err(|e| match e {
             EncodeError::EmptyText | EncodeError::TextTooLong { .. }
-            | EncodeError::EmptyTarget | EncodeError::ReactionTooLong { .. } => NotSentReason::InvalidText,
+            | EncodeError::EmptyTarget | EncodeError::ReactionTooLong { .. }
+            | EncodeError::InvalidMention => NotSentReason::InvalidText,
             _ => NotSentReason::EncryptFailed,
         })?;
         let tag = franking_tag(&franking_key, &application);

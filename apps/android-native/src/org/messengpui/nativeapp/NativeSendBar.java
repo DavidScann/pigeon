@@ -13,6 +13,8 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
 import org.messengpui.nativeapp.ChatDrafts.Draft;
@@ -68,6 +70,19 @@ final class NativeSendBar {
     private NativeInboxCompose.Reply quote, submittedQuote;
     private final LinearLayout contextRow;
     private final TextView contextText, cancelContext;
+    /** Names inserted into the box. Kept aside while an edit borrows it. */
+    private List<Mentions.Span> mentions = new ArrayList<>(), previousMentions;
+    /** What the last send named, to put back if it provably never left. */
+    private List<Mentions.Span> submittedMentions;
+    private String submittedText, beforeChange;
+    /** Who the open "@" can name, and which "@" that list was read for. */
+    private final LinearLayout suggestions;
+    private List<Mentions.Member> members = new ArrayList<>();
+    private String membersFor;
+    /** True while a chosen name is being put in, so it is not offered again. */
+    private boolean inserting;
+    /** True while the box carries mention styling that may need removing. */
+    private boolean styled;
 
     NativeSendBar(Context context, LinearLayout parent, float density, NativeSendFlow.Sender sender, Runnable changed) {
         this(context, parent, density, sender, changed, null);
@@ -108,10 +123,15 @@ final class NativeSendBar {
         cancelContext.setOnClickListener(v -> cancelMode());
         contextRow.addView(cancelContext, new LinearLayout.LayoutParams(dp(48), dp(48)));
         contextRow.setVisibility(View.GONE);
+        suggestions = new LinearLayout(context);
+        suggestions.setOrientation(LinearLayout.VERTICAL);
+        suggestions.setBackgroundColor(palette.surface);
+        suggestions.setVisibility(View.GONE);
         LinearLayout status = new LinearLayout(context);
         status.setOrientation(LinearLayout.VERTICAL);
         status.addView(line);
         status.addView(contextRow);
+        status.addView(suggestions);
         root.addView(status);
         LinearLayout bar = new LinearLayout(context);
         bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -133,9 +153,18 @@ final class NativeSendBar {
         input.setBackground(background);
         input.setPadding(dp(16), dp(12), dp(16), dp(12));
         input.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                beforeChange = replacing || mentions.isEmpty() ? null : s.toString();
+            }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (beforeChange != null) mentions = Mentions.edited(mentions, beforeChange, s, start, before, count);
+                beforeChange = null;
+            }
             @Override public void afterTextChanged(Editable s) {
+                if (!replacing) {
+                    restyle();
+                    if (!inserting) suggest();
+                }
                 sendLabel();
                 if (!replacing && !editing() && loaded) {
                     changedDraft();
@@ -313,6 +342,89 @@ final class NativeSendBar {
         replacing = true;
         try { input.setText(value); }
         finally { replacing = false; }
+        // Replaced text names nobody until the caller puts its own names back.
+        mentions = new ArrayList<>();
+        styled = false;
+        hideSuggestions();
+    }
+
+    private void restyle() {
+        if (mentions.isEmpty() && !styled) return;
+        MentionStyle.restyle(input.getText(), mentions);
+        styled = !mentions.isEmpty();
+    }
+
+    private void restoreMentions(List<Mentions.Span> saved) {
+        mentions = Mentions.valid(input.getText(), saved);
+        restyle();
+    }
+
+    /** Offers names for the "@" being typed. The members are read once per "@". */
+    private void suggest() {
+        Mentions.Query query = query();
+        if (query == null) {
+            hideSuggestions();
+            return;
+        }
+        String wanted = flow.generation() + ":" + query.start;
+        if (!wanted.equals(membersFor)) {
+            membersFor = wanted;
+            members = new ArrayList<>();
+            features.mentionCandidates(thread, found -> {
+                if (!wanted.equals(membersFor)) return;
+                members = found;
+                showSuggestions();
+            });
+        }
+        showSuggestions();
+    }
+
+    private Mentions.Query query() {
+        if (features == null || editing() || !ready() || !flow.visible() || mentions.size() >= Mentions.MAX) return null;
+        return Mentions.query(input.getText(), input.getSelectionEnd(), mentions);
+    }
+
+    private void showSuggestions() {
+        Mentions.Query query = query();
+        suggestions.removeAllViews();
+        if (query != null) {
+            for (Mentions.Member member : Mentions.matching(members, query.text)) {
+                TextView row = tool(Mentions.label(member), "Mention " + member.name);
+                row.setTextSize(16);
+                row.setTextColor(palette.ink);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(16), 0, dp(16), 0);
+                row.setMaxLines(1);
+                row.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                row.setOnClickListener(v -> choose(member));
+                suggestions.addView(row, new LinearLayout.LayoutParams(-1, dp(48)));
+            }
+        }
+        suggestions.setVisibility(suggestions.getChildCount() == 0 ? View.GONE : View.VISIBLE);
+    }
+
+    private void hideSuggestions() {
+        membersFor = null;
+        members = new ArrayList<>();
+        suggestions.removeAllViews();
+        suggestions.setVisibility(View.GONE);
+    }
+
+    private void choose(Mentions.Member member) {
+        Mentions.Query query = query();
+        if (query == null) {
+            hideSuggestions();
+            return;
+        }
+        String label = Mentions.label(member);
+        inserting = true;
+        try { input.getText().replace(query.start, query.end, label + " "); }
+        finally { inserting = false; }
+        List<Mentions.Span> next = new ArrayList<>(mentions);
+        next.add(new Mentions.Span(query.start, member.id, label));
+        restoreMentions(next);
+        input.setSelection(query.start + label.length() + 1);
+        hideSuggestions();
     }
 
     private void focusInput() {
@@ -333,7 +445,10 @@ final class NativeSendBar {
     void startEdit(String messageId, String text) {
         if (!canModify(thread) || recording || messageId == null || messageId.isEmpty()) return;
         flow.pauseTyping();
-        if (!editing()) previousDraft = input.getText().toString();
+        if (!editing()) {
+            previousDraft = input.getText().toString();
+            previousMentions = mentions;
+        }
         editTarget = messageId;
         replaceInput(text == null ? "" : text);
         input.setSelection(input.getText().length());
@@ -345,7 +460,9 @@ final class NativeSendBar {
         if (!editing()) return;
         editTarget = null;
         replaceInput(previousDraft);
+        restoreMentions(previousMentions);
         previousDraft = null;
+        previousMentions = null;
         input.setSelection(input.getText().length());
         updateMode();
     }
@@ -462,7 +579,8 @@ final class NativeSendBar {
     private boolean ready() { return loaded && !clearing && slot != null && slot.current(); }
 
     private Draft draft() {
-        return new Draft(editing() ? previousDraft : input.getText().toString(), quote);
+        return new Draft(editing() ? previousDraft : input.getText().toString(), quote,
+                Mentions.encode(editing() ? previousMentions : mentions));
     }
 
     private void bindDraft() {
@@ -481,6 +599,7 @@ final class NativeSendBar {
                 draftNotice = "";
                 quote = saved.quote;
                 replaceInput(saved.text);
+                restoreMentions(Mentions.decode(saved.mentions, saved.text));
                 input.setSelection(saved.text.length());
                 updateMode();
             }
@@ -543,6 +662,7 @@ final class NativeSendBar {
         draftNotice = "";
         loaded = dirty = clearing = mayHaveSaved = false;
         editTarget = previousDraft = null;
+        previousMentions = null;
         quote = null;
         updateMode();
         replaceInput("");
@@ -580,6 +700,8 @@ final class NativeSendBar {
         leaveThread();
         flow.close();
         submittedQuote = null;
+        submittedMentions = null;
+        submittedText = null;
         replaceInput("");
         input.setEnabled(false);
         root.setVisibility(View.GONE);
@@ -632,10 +754,14 @@ final class NativeSendBar {
     }
 
     private void submitDraft(String text) {
-        if (quote == null ? flow.submit(text) : flow.submitReply(thread, quote.id, text)) {
+        // The quick emoji sent from an empty box names nobody.
+        List<Mentions.Span> named = Mentions.valid(text, mentions);
+        if (quote == null ? flow.submit(text, named) : flow.submitReply(thread, quote.id, text, named)) {
             dirty = false;
             draftNotice = "";
             submittedQuote = quote;
+            submittedText = text;
+            submittedMentions = named;
             quote = null;
             replaceInput("");
             updateMode();
@@ -660,6 +786,7 @@ final class NativeSendBar {
         String replyId = loaded ? flow.takeRestoredReply() : null;
         if (restored != null && input.getText().length() == 0 && quote == null && !editing()) {
             replaceInput(restored);
+            if (submittedMentions != null && restored.equals(submittedText)) restoreMentions(submittedMentions);
             input.setSelection(restored.length());
             if (replyId != null) {
                 quote = submittedQuote != null && replyId.equals(submittedQuote.id) ? submittedQuote
@@ -668,7 +795,12 @@ final class NativeSendBar {
             }
             changedDraft();
         }
-        if (!flow.sending() && (loaded || !visible)) submittedQuote = null;
+        if (!flow.sending() && (loaded || !visible)) {
+            submittedQuote = null;
+            submittedMentions = null;
+            submittedText = null;
+        }
+        if (!ready() || !visible || editing()) hideSuggestions();
         String text = flow.line();
         if (!draftNotice.isEmpty()) text = text.isEmpty() ? draftNotice : text + "\n" + draftNotice;
         if (loaded && !slot.current()) text = "This draft is open in another screen. Reopen the chat.";

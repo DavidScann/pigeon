@@ -22,6 +22,7 @@ use rand::{Rng, RngCore};
 
 use super::decode::{APPLICATION_PAYLOAD_VERSION, CONSUMER_APPLICATION_VERSION};
 use super::wire::Writer;
+use crate::mention::{self, Mention};
 
 /// `FutureProofBehavior.PLACEHOLDER` (`WACommon.proto`).
 const FUTURE_PROOF_PLACEHOLDER: i32 = 0;
@@ -48,6 +49,8 @@ pub enum EncodeError {
     /// A reaction emoji is longer than [`MAX_REACTION_BYTES`].
     ReactionTooLong { len: usize, max: usize },
     UnsupportedCaption,
+    /// A mention span does not fit the text, or names no one person.
+    InvalidMention,
 }
 
 impl fmt::Display for EncodeError {
@@ -60,6 +63,7 @@ impl fmt::Display for EncodeError {
             Self::EmptyTarget => write!(f, "message target is missing or invalid"),
             Self::ReactionTooLong { len, max } => write!(f, "reaction of {len} bytes exceeds {max}"),
             Self::UnsupportedCaption => write!(f, "this attachment does not support a caption"),
+            Self::InvalidMention => write!(f, "a mention does not match the text"),
         }
     }
 }
@@ -68,23 +72,41 @@ impl std::error::Error for EncodeError {}
 
 /// Build the `MessageApplication` bytes for a text message.
 pub fn encode_text_application(text: &str, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
-    text_application(text, None, franking_key)
+    text_application(text, &[], None, franking_key)
 }
 
 /// A one-to-one reply carries a stanza ID and the quoted sender's bare
 /// Messenger JID. No copy of the original text is included.
 pub fn encode_reply_application(text: &str, stanza_id: &str, sender: &str, franking_key: &[u8; FRANKING_KEY_LEN])
     -> Result<Vec<u8>, EncodeError> {
+    text_application(text, &[], Some(&quoted_key(stanza_id, sender)?), franking_key)
+}
+
+/// A group text or reply with "@Name" spans. The text keeps the readable names; each span travels
+/// both as `Mention { mentionType = 1 (PROFILE), mentionedJID = 2, offset = 3, length = 4 }` in
+/// UTF-16 units and in `mentionedJID`. Public clients name a member as `<id>@msgr`. Whether
+/// Messenger highlights this form has not been checked live. Without spans the bytes are those of
+/// [`encode_text_application`] or [`encode_reply_application`].
+pub fn encode_mention_application(text: &str, mentions: &[Mention], reply: Option<(&str, &str)>,
+    franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+    if !mention::fits(text, mentions) || mentions.iter().any(|m| m.everyone) {
+        return Err(EncodeError::InvalidMention);
+    }
+    let quoted = reply.map(|(stanza_id, sender)| quoted_key(stanza_id, sender)).transpose()?;
+    text_application(text, mentions, quoted.as_ref(), franking_key)
+}
+
+fn quoted_key(stanza_id: &str, sender: &str) -> Result<Writer, EncodeError> {
     if stanza_id.trim().is_empty() || stanza_id.len() > 512 || stanza_id.chars().any(char::is_control)
         || sender.len()>20 || !sender.bytes().all(|b| b.is_ascii_digit()) || sender.parse::<u64>().map_or(true, |n|n==0) {
         return Err(EncodeError::EmptyTarget);
     }
     let mut quoted = Writer::new();
     quoted.string(1, stanza_id).string(3, &format!("{sender}@msgr"));
-    text_application(text, Some(&quoted), franking_key)
+    Ok(quoted)
 }
 
-fn text_application(text: &str, quote: Option<&Writer>, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+fn text_application(text: &str, mentions: &[Mention], quote: Option<&Writer>, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
     if text.is_empty() {
         return Err(EncodeError::EmptyText);
     }
@@ -95,6 +117,15 @@ fn text_application(text: &str, quote: Option<&Writer>, franking_key: &[u8; FRAN
     // WAConsumerApplication.ConsumerApplication.payload(1).content(1).messageText(1).text(1)
     let mut message_text = Writer::new();
     message_text.string(1, text);
+    for mention in mentions {
+        message_text.string(2, &format!("{}@msgr", mention.id));
+    }
+    for mention in mentions {
+        let mut span = Writer::new();
+        span.int32(1, 0).string(2, &format!("{}@msgr", mention.id))
+            .uint64(3, u64::from(mention.offset)).uint64(4, u64::from(mention.length));
+        message_text.message(4, &span);
+    }
     let mut content = Writer::new();
     content.message(1, &message_text);
     let mut payload = Writer::new();
@@ -445,6 +476,41 @@ mod tests {
             assert_eq!(encode_reply_application("t",target,sender,&key),Err(EncodeError::EmptyTarget));
         }
         assert_eq!(encode_reply_application("","t","123",&key),Err(EncodeError::EmptyText));
+    }
+
+    #[test]
+    fn a_text_without_a_mention_keeps_its_exact_bytes() {
+        let key = [3; FRANKING_KEY_LEN];
+        assert_eq!(
+            encode_mention_application("hi @Ann", &[], None, &key).unwrap(),
+            encode_text_application("hi @Ann", &key).unwrap()
+        );
+        assert_eq!(
+            encode_mention_application("hi @Ann", &[], Some(("synthetic-original", "123")), &key).unwrap(),
+            encode_reply_application("hi @Ann", "synthetic-original", "123", &key).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_mention_must_fit_the_text_and_name_one_person() {
+        let key = [3; FRANKING_KEY_LEN];
+        let span = Mention { offset: 3, length: 4, everyone: false, id: 123 };
+        let text = "🚲 @Ann";
+        let bytes = encode_mention_application(text, &[span], None, &key).unwrap();
+        assert_ne!(bytes, encode_text_application(text, &key).unwrap());
+        assert!(bytes.windows(8).any(|w| w == b"123@msgr"));
+        assert_eq!(
+            encode_mention_application("hi @Ann", &[Mention { offset: 4, ..span }], None, &key),
+            Err(EncodeError::InvalidMention)
+        );
+        assert_eq!(
+            encode_mention_application(text, &[Mention { everyone: true, ..span }], None, &key),
+            Err(EncodeError::InvalidMention)
+        );
+        assert_eq!(
+            encode_mention_application(text, &[span], Some(("x", "0")), &key),
+            Err(EncodeError::EmptyTarget)
+        );
     }
 
     #[test]

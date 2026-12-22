@@ -31,6 +31,10 @@ final class NativeChatDrafts implements ChatDrafts {
 
     interface Files {
         String[] update(int route, String thread, String text, String reply);
+        /** {@link #update} with the draft's mentions; null writes none. */
+        default String[] update(int route, String thread, String text, String reply, String mentions) {
+            return update(route, thread, text, reply);
+        }
         default String[] previews(int[] routes, String[] threads) { return null; }
     }
 
@@ -75,7 +79,11 @@ final class NativeChatDrafts implements ChatDrafts {
             }
 
             public String[] update(int route, String thread, String text, String reply) {
-                return withKey((dir,key) -> NativeWebSession.draftNative(dir, account, key, route, thread, text, reply));
+                return update(route, thread, text, reply, null);
+            }
+
+            @Override public String[] update(int route, String thread, String text, String reply, String mentions) {
+                return withKey((dir,key) -> NativeWebSession.draftNative(dir, account, key, route, thread, text, reply, mentions));
             }
 
             public String[] previews(int[] routes, String[] threads) {
@@ -187,7 +195,8 @@ final class NativeChatDrafts implements ChatDrafts {
                     if (opened == epoch && !MessengerSyncState.signingOut) {
                         try {
                             String[] saved = files.update(route, thread, null, null);
-                            changed = saved != null && saved.length == 3 && from.equals(saved[0]) && saved[1] == null
+                            changed = saved != null && saved.length >= 3 && from.equals(saved[0]) && saved[1] == null
+                                    && (saved.length == 3 || saved[3] == null || saved[3].isEmpty())
                                     && files.update(route, thread, to, null) != null;
                         } catch (RuntimeException | LinkageError failed) { /* Not changed. */ }
                     }
@@ -211,27 +220,29 @@ final class NativeChatDrafts implements ChatDrafts {
             public void close() { OWNERS.remove(key, owner); }
 
             public void read(Consumer<Draft> done) {
-                submit(null, null, result -> {
-                    if (result == null || result.length != 3 || result[0] == null) { done.accept(null); return; }
+                submit(null, null, null, result -> {
+                    if (result == null || result.length < 3 || result[0] == null) { done.accept(null); return; }
                     NativeInboxCompose.Reply quote = result[1] == null ? null :
                             new NativeInboxCompose.Reply(result[1], "", result[2] == null ? "Original message" : result[2]);
-                    done.accept(new Draft(result[0], quote));
+                    done.accept(new Draft(result[0], quote,
+                            result.length > 3 && result[3] != null ? result[3] : ""));
                 });
             }
 
             public void write(Draft draft, Consumer<Boolean> done) {
                 if (current()) ++revision;
-                submit(draft.text, NativeInboxCompose.Reply.id(draft.quote), result -> done.accept(result != null));
+                submit(draft.text, NativeInboxCompose.Reply.id(draft.quote),
+                        draft.mentions.isEmpty() ? null : draft.mentions, result -> done.accept(result != null));
             }
 
-            private void submit(String text, String reply, Consumer<String[]> done) {
+            private void submit(String text, String reply, String mentions, Consumer<String[]> done) {
                 if (!current()) { done.accept(null); return; }
                 // A write accepted before close still runs. A new screen's read is behind it.
                 worker.execute(() -> {
                     String[] result = null;
                     synchronized (FILES) {
                         if (opened == epoch && !MessengerSyncState.signingOut) {
-                            try { result = files.update(route, thread, text, reply); }
+                            try { result = files.update(route, thread, text, reply, mentions); }
                             catch (RuntimeException | LinkageError failed) { /* report storage failure */ }
                         }
                     }

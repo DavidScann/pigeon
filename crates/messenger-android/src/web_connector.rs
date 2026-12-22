@@ -19,12 +19,13 @@ use plain::Outgoing;
 
 use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
 use messenger_core::sqlite::inbox::{
-    ContactName, InboxBatch, InboxMessage, InboxStore, MAX_DIRECTORY_UPDATES, MAX_EVENTS, MAX_NAME_BYTES, MAX_PICTURE_UPDATES, MAX_THEME_UPDATES, ParticipantChange,
+    ContactName, InboxBatch, InboxMessage, InboxStore, MAX_DIRECTORY_UPDATES, MAX_EVENTS, MAX_MENTION_UPDATES, MAX_NAME_BYTES, MentionSpan, MessageMentions, MAX_PICTURE_UPDATES, MAX_THEME_UPDATES, ParticipantChange,
     PictureOwner, PictureUpdate, ReplyLink, StoredPictures, ThemeUpdate, ThreadFolder, ThreadMeta,
 };
 use messenger_protocol::{
     connector::{Connector, ConnectorError, ConnectorEvent, ReqwestHttp, TungsteniteTransport, fetch_bootstrap},
     lightspeed::{Record, ThreadSource, ThreadUpdate},
+    mention::{MAX_MENTIONS, Mention},
     web_session::{WebHost, WebSessionCookies},
 };
 use std::{
@@ -537,6 +538,46 @@ pub(crate) fn persist_events(store: &mut InboxStore, account: &str, records: &[R
     Ok(changed)
 }
 
+/// The mentions of the plain messages in one batch. The latest copy of a repeated row wins. The
+/// server's ID for "everyone" is the chat itself, so it is not kept.
+fn map_mentions(records: &[Record]) -> Vec<MessageMentions> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for record in records.iter().rev() {
+        let Record::Message(message) = record else { continue };
+        if message.thread_key <= 0 || !seen.insert(message.message_id.as_str()) { continue }
+        if message.mentions.is_empty() || message.is_admin_message || message.is_unsent { continue }
+        found.push(MessageMentions {
+            thread_id: message.thread_key.to_string(),
+            message_id: message.message_id.clone(),
+            spans: message.mentions.iter().map(|mention| MentionSpan {
+                offset: mention.offset,
+                length: mention.length,
+                target: if mention.everyone { String::new() } else { mention.id.to_string() },
+            }).collect(),
+        });
+    }
+    found
+}
+
+/// Save mentions beside messages this batch already stored.
+pub(crate) fn persist_mentions(store: &mut InboxStore, account: &str, records: &[Record])
+    -> Result<usize, (&'static str, &'static str)> {
+    save_mentions(store, account, &map_mentions(records))
+}
+
+/// Both transports save received and sent mentions here.
+pub(crate) fn save_mentions(store: &mut InboxStore, account: &str, mentions: &[MessageMentions])
+    -> Result<usize, (&'static str, &'static str)> {
+    if mentions.is_empty() { return Ok(0); }
+    let _writer = inbox_write_lock();
+    let mut changed = 0;
+    for chunk in mentions.chunks(MAX_MENTION_UPDATES) {
+        changed += store.store_mentions(account, chunk).map_err(|e| ("mentions", e.code()))?;
+    }
+    Ok(changed)
+}
+
 /// Both connector threads write the same inbox file and the same checkpoint chain. One writer at a
 /// time keeps every read-checkpoint-then-apply step consistent.
 static INBOX_WRITE: Mutex<()> = Mutex::new(());
@@ -764,7 +805,15 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                         &threads, messages, &mut sequence)
                         // After the thread rows, and before this page's removals.
                         .and_then(|(inserted, changes)|
-                            Ok((inserted, changes + persist_events(&mut store, &account, &records)?)));
+                            Ok((inserted, changes + persist_events(&mut store, &account, &records)?)))
+                        // A mention only decorates a saved message, so a failure never ends the sync.
+                        .map(|(inserted, changes)| {
+                            let mentioned = persist_mentions(&mut store, &account, &records).unwrap_or_else(|_| {
+                                lock(&shared.status).note_error("storage: mentions unavailable");
+                                0
+                            });
+                            (inserted, changes + mentioned)
+                        });
                     match save {
                         Ok((inserted, changes)) => {
                             attachments::save(&shared,media_index.as_ref());
@@ -914,7 +963,7 @@ pub(crate) fn send_kind(inbox: &std::path::Path, account: &str, thread_id: &str)
 
 #[cfg(any(target_os = "android", feature = "host-jni"))]
 mod jni_boundary {
-    use jni::{JNIEnv, objects::{JByteArray, JClass, JString}, sys::{jboolean, jint, jlong, jstring, JNI_FALSE}};
+    use jni::{JNIEnv, objects::{JByteArray, JClass, JIntArray, JObjectArray, JString}, sys::{jboolean, jint, jlong, jstring, JNI_FALSE}};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use zeroize::Zeroizing;
 
@@ -1207,6 +1256,41 @@ mod jni_boundary {
         })).ok().flatten().unwrap_or(0)
     }
 
+    /// One text with mentions, optionally a reply. `ids` holds one person per mention, empty for
+    /// everyone; `spans` its offset and length in UTF-16 units of `text`. The worker checks them
+    /// again against the chat before anything is sent.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendMentionNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, route: jint, thread: JString<'_>,
+        target: JString<'_>, text: JString<'_>, ids: JObjectArray<'_>, spans: JIntArray<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::session(handle as u64)?;
+            let thread = crate::inbox_jni::identifier(&mut env,&thread).ok()?;
+            let target = if target.is_null() { None } else { Some(crate::inbox_jni::identifier(&mut env,&target).ok()?) };
+            let text = crate::inbox_jni::read_text(&mut env,&text,super::MAX_TEXT_BYTES as i32).ok()?;
+            let count = usize::try_from(env.get_array_length(&ids).ok()?).ok()?;
+            if count == 0 || count > super::MAX_MENTIONS || usize::try_from(env.get_array_length(&spans).ok()?).ok()? != count * 2 {
+                return None;
+            }
+            let mut numbers = vec![0; count * 2];
+            env.get_int_array_region(&spans, 0, &mut numbers).ok()?;
+            let mut people = Vec::with_capacity(count);
+            for index in 0..count {
+                let value = JString::from(env.get_object_array_element(&ids, index as i32).ok()?);
+                people.push(crate::inbox_jni::read_text(&mut env,&value,64).ok()?);
+                env.delete_local_ref(value).ok()?;
+            }
+            let key = super::plain::key(&thread)?;
+            let mentions = super::plain::java_mentions(key, &people, &numbers)?;
+            match route {
+                super::SEND_PLAIN => shared.queue_mention(key, &text, target.as_deref(), mentions),
+                super::SEND_ENCRYPTED => shared.queue_e2ee_mention(&thread, target.as_deref(), &text, mentions),
+                _ => None,
+            }.map(|request|request as jlong)
+        })).ok().flatten().unwrap_or(0)
+    }
+
     /// React in the selected conversation. Each worker checks the stored target and route before dispatch.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_reactNative(
@@ -1430,7 +1514,35 @@ mod tests {
     pub(super) fn message(id: &str, thread: i64, text: Option<&str>) -> Message {
         Message { source: MessageSource::Insert, thread_key: thread, message_id: id.into(), offline_threading_id: None,
             sender_id: Some(100000000000002), timestamp_ms: Some(1_700_000_000_500), text: text.map(Into::into),
-            sticker_id: None, edit_count: None, is_admin_message: false, is_unsent: false, reply_to_message_id: None, has_attachments: false }
+            sticker_id: None, edit_count: None, is_admin_message: false, is_unsent: false, reply_to_message_id: None, has_attachments: false,
+            mentions: vec![] }
+    }
+
+    #[test]
+    fn received_mentions_are_saved_once_beside_their_message() {
+        use messenger_protocol::mention::Mention;
+        let path = std::env::temp_dir().join(format!("messengpui-mentions-{}",rand::random::<u64>()));
+        std::fs::create_dir(&path).unwrap();
+        let mut store = InboxStore::open(&path.join("db"),"7").unwrap();
+        let mut named = message("mid.1", 42, Some("@everyone and @Ana"));
+        named.mentions = vec![Mention { offset: 0, length: 9, everyone: true, id: 42 },
+            Mention { offset: 14, length: 4, everyone: false, id: 8 }];
+        let mut admin = message("mid.2", 42, Some("@Ana joined"));
+        admin.is_admin_message = true;
+        admin.mentions = named.mentions.clone();
+        let records = [thread(42,2,"Synthetic group"), Record::Message(named.clone()), Record::Message(admin)];
+        let (threads, messages) = map_records(&records);
+        persist(&mut store,"7",&threads,&messages,&mut 0).unwrap();
+        assert_eq!(persist_mentions(&mut store,"7",&records), Ok(1));
+        assert_eq!(persist_mentions(&mut store,"7",&records), Ok(0));
+        let mapped = map_mentions(&records);
+        assert_eq!(mapped.len(), 1);
+        assert_eq!(mapped[0].spans[0].target, "", "everyone is not stored under the chat's ID");
+        assert_eq!(mapped[0].spans[1].target, "8");
+        // The latest copy of a row wins, even when it names nobody.
+        named.mentions = vec![];
+        assert!(map_mentions(&[records[1].clone(), Record::Message(named)]).is_empty());
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

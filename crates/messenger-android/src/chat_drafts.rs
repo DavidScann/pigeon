@@ -9,6 +9,9 @@ use zeroize::Zeroizing;
 
 const MAX_BODY: usize = 64 * 1024;
 const MAX_ID: usize = 512;
+const MAX_MENTIONS: usize = 4 * 1024;
+/// Marks a record that carries mentions. No reply ID is this long, so v1 cannot start with it.
+const WITH_MENTIONS: u16 = u16::MAX;
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_ID && !id.chars().any(char::is_control)
@@ -33,37 +36,68 @@ fn slot(
 
 // The v1 record is a two-byte reply ID length, that many UTF-8 bytes, then the
 // UTF-8 body. Never keep a copy of an original that could later be unsent.
-fn write(file: &EncryptedFileStore, text: &str, reply: Option<&str>) -> Option<()> {
-    if text.len() > MAX_BODY || reply.is_some_and(|id| !valid_id(id)) {
+// A draft with mentions puts `WITH_MENTIONS` in front, then the same reply ID,
+// then the composer's mention spans with their own length, then the body. A
+// draft without mentions stays a v1 record.
+fn write(file: &EncryptedFileStore, text: &str, reply: Option<&str>, mentions: &str) -> Option<()> {
+    if text.len() > MAX_BODY || reply.is_some_and(|id| !valid_id(id)) || mentions.len() > MAX_MENTIONS {
         return None;
     }
     if text.is_empty() && reply.is_none() {
         return file.erase().ok();
     }
     let reply = reply.unwrap_or_default();
-    let mut bytes = Zeroizing::new(Vec::with_capacity(2 + text.len() + reply.len()));
+    let mut bytes = Zeroizing::new(Vec::with_capacity(6 + text.len() + reply.len() + mentions.len()));
+    if !mentions.is_empty() {
+        bytes.extend_from_slice(&WITH_MENTIONS.to_be_bytes());
+    }
     bytes.extend_from_slice(&(reply.len() as u16).to_be_bytes());
     bytes.extend_from_slice(reply.as_bytes());
+    if !mentions.is_empty() {
+        bytes.extend_from_slice(&(mentions.len() as u16).to_be_bytes());
+        bytes.extend_from_slice(mentions.as_bytes());
+    }
     bytes.extend_from_slice(text.as_bytes());
     file.write(&bytes).ok()
 }
 
-type Draft = (Zeroizing<String>, Option<Zeroizing<String>>);
+struct Draft {
+    body: Zeroizing<String>,
+    reply: Option<Zeroizing<String>>,
+    mentions: Zeroizing<String>,
+}
+
+/// One length-prefixed string and what follows it.
+fn part(bytes: &[u8]) -> Option<(&str, &[u8])> {
+    let n = u16::from_be_bytes(bytes.get(..2)?.try_into().ok()?) as usize;
+    Some((std::str::from_utf8(bytes.get(2..2 + n)?).ok()?, bytes.get(2 + n..)?))
+}
 
 fn load(file: &EncryptedFileStore) -> Option<Draft> {
     let Some(bytes) = file.read().ok()? else {
-        return Some((Zeroizing::default(), None));
+        return Some(Draft { body: Zeroizing::default(), reply: None, mentions: Zeroizing::default() });
     };
-    let n = u16::from_be_bytes(bytes.get(..2)?.try_into().ok()?) as usize;
-    let reply = std::str::from_utf8(bytes.get(2..2 + n)?).ok()?;
-    let body = std::str::from_utf8(bytes.get(2 + n..)?).ok()?;
-    if body.len() > MAX_BODY || (n == 0 && body.is_empty()) || (n != 0 && !valid_id(reply)) {
+    let marked = bytes.get(..2)? == WITH_MENTIONS.to_be_bytes();
+    let (reply, mut rest) = part(if marked { &bytes[2..] } else { &bytes[..] })?;
+    let mut mentions = "";
+    if marked {
+        (mentions, rest) = part(rest)?;
+        if mentions.is_empty() || mentions.len() > MAX_MENTIONS {
+            return None;
+        }
+    }
+    let body = std::str::from_utf8(rest).ok()?;
+    if body.len() > MAX_BODY
+        || (reply.is_empty() && body.is_empty())
+        || (!reply.is_empty() && !valid_id(reply))
+    {
         return None;
     }
-    Some((
-        Zeroizing::new(body.to_owned()),
-        (n != 0).then(|| Zeroizing::new(reply.to_owned())),
-    ))
+    Some(Draft {
+        body: Zeroizing::new(body.to_owned()),
+        reply: (!reply.is_empty()).then(|| Zeroizing::new(reply.to_owned())),
+        mentions: Zeroizing::new(mentions.to_owned()),
+    })
 }
 
 #[cfg(any(target_os = "android", feature = "host-jni"))]
@@ -98,7 +132,7 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_draftPrevi
         }
         let key = Zeroizing::new(env.convert_byte_array(&key).ok()?);
         let file = slot(directory, &account, &key, route, &thread)?;
-        let (body, quote) = load(&file)?;
+        let Draft { body, reply: quote, .. } = load(&file)?;
         if body.is_empty() && quote.is_none() {
             return None;
         }
@@ -132,6 +166,7 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_draftNativ
     thread: jni::objects::JString<'_>,
     text: jni::objects::JString<'_>,
     reply: jni::objects::JString<'_>,
+    mentions: jni::objects::JString<'_>,
 ) -> jni::sys::jobjectArray {
     use crate::inbox_jni::{identifier, read_path, read_text};
     use jni::objects::JObject;
@@ -149,16 +184,18 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_draftNativ
         let file = slot(directory, &account, &key, route, &thread)?;
         let array = env
             .new_object_array(
-                if text.is_null() { 3 } else { 0 },
+                if text.is_null() { 4 } else { 0 },
                 "java/lang/String",
                 JObject::null(),
             )
             .ok()?;
         if text.is_null() {
-            if !reply.is_null() {
+            if !reply.is_null() || !mentions.is_null() {
                 return None;
             }
-            let (body, quote) = load(&file)?;
+            let Draft { body, reply: quote, mentions } = load(&file)?;
+            let spans = env.new_string(mentions.as_str()).ok()?;
+            env.set_object_array_element(&array, 3, spans).ok()?;
             let value = env.new_string(body.as_str()).ok()?;
             env.set_object_array_element(&array, 0, value).ok()?;
             if let Some(quote) = quote {
@@ -176,7 +213,12 @@ pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_draftNativ
             } else {
                 Some(identifier(&mut env, &reply).ok()?)
             };
-            write(&file, &text, reply.as_deref())?;
+            let mentions = Zeroizing::new(if mentions.is_null() {
+                String::new()
+            } else {
+                read_text(&mut env, &mentions, MAX_MENTIONS as i32).ok()?
+            });
+            write(&file, &text, reply.as_deref(), &mentions)?;
         }
         Some(array.into_raw())
     }))
@@ -208,33 +250,33 @@ mod tests {
                 .unwrap()
                 .contains("thread")
         );
-        assert!(load(&a).unwrap().0.is_empty());
-        write(&a, "synthetic 🍎\nsecond line", Some("quoted")).unwrap();
+        assert!(load(&a).unwrap().body.is_empty());
+        write(&a, "synthetic 🍎\nsecond line", Some("quoted"), "").unwrap();
         let bytes = fs::read(a.path()).unwrap();
         for value in ["synthetic", "quoted"] {
             assert!(!bytes.windows(value.len()).any(|p| p == value.as_bytes()));
         }
         for other in [&b, &c, &d] {
-            assert!(load(other).unwrap().0.is_empty());
+            assert!(load(other).unwrap().body.is_empty());
             fs::write(other.path(), &bytes).unwrap();
             assert!(load(other).is_none());
             other.erase().unwrap();
         }
-        let (text, id) = load(&draft("71", SEND_PLAIN, "../thread")).unwrap();
+        let Draft { body: text, reply: id, .. } = load(&draft("71", SEND_PLAIN, "../thread")).unwrap();
         assert_eq!(text.as_str(), "synthetic 🍎\nsecond line");
         assert_eq!(id.unwrap().as_str(), "quoted");
         assert!(load(&slot(&dir, "71", &[8; 32], SEND_PLAIN, "../thread").unwrap()).is_none());
-        assert!(write(&a, &"🚲".repeat(MAX_BODY / 4 + 1), None).is_none());
-        assert!(write(&a, "", Some("bad\nid")).is_none());
-        assert!(write(&a, "", Some("")).is_none());
-        assert_eq!(load(&a).unwrap().0.as_str(), text.as_str());
-        write(&a, "", Some("quoted")).unwrap();
-        assert_eq!(load(&a).unwrap().1.unwrap().as_str(), "quoted");
-        write(&b, "kept", None).unwrap();
-        write(&a, "", None).unwrap();
+        assert!(write(&a, &"🚲".repeat(MAX_BODY / 4 + 1), None, "").is_none());
+        assert!(write(&a, "", Some("bad\nid"), "").is_none());
+        assert!(write(&a, "", Some(""), "").is_none());
+        assert_eq!(load(&a).unwrap().body.as_str(), text.as_str());
+        write(&a, "", Some("quoted"), "").unwrap();
+        assert_eq!(load(&a).unwrap().reply.unwrap().as_str(), "quoted");
+        write(&b, "kept", None, "").unwrap();
+        write(&a, "", None, "").unwrap();
         assert!(!a.path().exists());
-        assert!(load(&a).unwrap().0.is_empty());
-        assert_eq!(load(&b).unwrap().0.as_str(), "kept");
+        assert!(load(&a).unwrap().body.is_empty());
+        assert_eq!(load(&b).unwrap().body.as_str(), "kept");
         for invalid in [
             vec![],
             vec![0, 5],
@@ -248,6 +290,27 @@ mod tests {
         assert!(slot(&dir, "71", &[7; 32], 0, "T").is_none());
         assert!(slot(&dir, "71", &[7; 32], SEND_PLAIN, "").is_none());
         assert!(slot(&dir, "7/1", &[7; 32], SEND_PLAIN, "T").is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mentions_are_saved_with_a_draft_and_a_draft_without_them_keeps_its_old_bytes() {
+        let dir = std::env::temp_dir().join(format!("messengpui-draft-mentions-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = slot(&dir, "71", &[7; 32], SEND_PLAIN, "thread").unwrap();
+        write(&file, "hi", Some("q"), "").unwrap();
+        assert_eq!(file.read().unwrap().unwrap().as_slice(), b"\0\x01qhi");
+        for reply in [None, Some("q")] {
+            write(&file, "@Ana 🍎", reply, "0,4,8").unwrap();
+            let draft = load(&file).unwrap();
+            assert_eq!((draft.body.as_str(), draft.mentions.as_str()), ("@Ana 🍎", "0,4,8"));
+            assert_eq!(draft.reply.as_ref().map(|id| id.as_str()), reply);
+        }
+        assert!(write(&file, "@Ana", None, &"1".repeat(MAX_MENTIONS + 1)).is_none());
+        for invalid in [vec![255, 255], vec![255, 255, 0, 0], vec![255, 255, 0, 0, 0, 0, b'x'], vec![255, 255, 0, 0, 0, 9, b'1']] {
+            file.write(&invalid).unwrap();
+            assert!(load(&file).is_none(), "{invalid:?}");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 }

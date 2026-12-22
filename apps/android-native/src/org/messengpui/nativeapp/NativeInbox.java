@@ -202,6 +202,8 @@ final class NativeInbox {
         final boolean seen;
         /** Who read our newest message in a group, as one line. Null anywhere else. */
         final String seenBy;
+        /** Offset and length pairs of the mentions in {@link #body}, or null. Set once by the reader. */
+        int[] mentions;
 
         Message(String id, String threadId, String senderId, String body, long timestampMs) {
             this(id, threadId, senderId, body, timestampMs, null);

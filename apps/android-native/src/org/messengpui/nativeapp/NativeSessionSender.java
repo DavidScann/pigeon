@@ -123,6 +123,14 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         return request;
     }
 
+    @Override public long mention(String thread, Kind kind, String target, String text, String[] ids, int[] spans) {
+        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
+        if (!allowed(snapshot) || !snapshot.canSend(kind) || route(kind) == 0) return 0;
+        long request = NativeWebSession.sendMentionNative(snapshot.handle, route(kind), thread, target, text, ids, spans);
+        if (request != 0) tracked.sentOn = snapshot.handle;
+        return request;
+    }
+
     @Override public long sticker(String thread, String source, String id, long expected) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(Kind.PLAIN)) return 0;

@@ -70,6 +70,7 @@
 //! non-integer mute column reads as absent, so neither can stop a sync.
 
 use super::decode::{LightSpeedResponse, ProcedureCall};
+use crate::mention::{self, Mention};
 use super::value::{ByteLen, Value, ValueKind};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -344,6 +345,8 @@ pub struct Message {
     pub is_unsent: bool,
     pub edit_count: Option<i64>,
     pub reply_to_message_id: Option<String>,
+    /// "@Name" spans of `text`, unchecked against it.
+    pub mentions: Vec<Mention>,
     /// Set by a sticker on the row, or by an attachment record for this
     /// thread and message ID in the same response (see [`records`]).
     pub has_attachments: bool,
@@ -1209,8 +1212,16 @@ fn message(a: &Args<'_>, source: MessageSource) -> Result<Message, RecordError> 
         // This column shifts on the delete-then-insert variant. Older rows omit it.
         edit_count: a.opt_i64(if source == MessageSource::DeleteThenInsert {67} else {68}).ok().flatten().filter(|n| *n>0),
         reply_to_message_id: a.opt_string(23)?,
+        mentions: mentions(a),
         has_attachments: sticker_id.is_some_and(|id| id != 0),
     })
+}
+
+/// Positions 19 to 22 hold offsets, lengths, ids and types, on every message row variant. A row
+/// whose values are of another kind simply mentions nobody.
+fn mentions(a: &Args<'_>) -> Vec<Mention> {
+    let list = |index| a.opt_string(index).ok().flatten().unwrap_or_default();
+    mention::parse_lists(&list(21), &list(19), &list(20), &list(22))
 }
 
 fn attachment(
@@ -1435,6 +1446,7 @@ impl fmt::Debug for Message {
             .field("is_admin_message", &self.is_admin_message)
             .field("is_unsent", &self.is_unsent)
             .field("reply_to_message_id", &text(&self.reply_to_message_id))
+            .field("mentions", &self.mentions.len())
             .field("has_attachments", &self.has_attachments)
             .finish()
     }

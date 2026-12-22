@@ -135,18 +135,18 @@ public final class ChatFixtureActivity extends Activity {
             Path db = seed(folder);
             if (NativeWebSession.sendKindNative(db.toString(), "7", "state-thread") != route)
                 throw new IllegalStateException();
-            if (NativeWebSession.draftNative(dir,"7",key,route,"state-thread","fixture","m1") == null)
+            if (NativeWebSession.draftNative(dir,"7",key,route,"state-thread","fixture","m1",null) == null)
                 throw new java.io.IOException();
-            String[] saved = NativeWebSession.draftNative(dir,"7",key,route,"state-thread",null,null);
+            String[] saved = NativeWebSession.draftNative(dir,"7",key,route,"state-thread",null,null,null);
             if (saved == null || !"fixture".equals(saved[0]) || !"m1".equals(saved[1])
                     || !"synthetic oranges".equals(saved[2])) throw new IllegalStateException();
             if (!"fixture".equals(NativeWebSession.draftPreviewNative(dir,"7",key,route,"state-thread"))
                     || NativeWebSession.draftPreviewNative(dir,"7",key,NativeWebSession.SEND_PLAIN,"state-thread") != null)
                 throw new IllegalStateException();
-            if (NativeWebSession.draftNative(dir,"7",key,route,"state-thread","","m4")==null
-                    || !"🎤 Voice message".equals(NativeWebSession.draftNative(dir,"7",key,route,"state-thread",null,null)[2]))
+            if (NativeWebSession.draftNative(dir,"7",key,route,"state-thread","","m4",null)==null
+                    || !"🎤 Voice message".equals(NativeWebSession.draftNative(dir,"7",key,route,"state-thread",null,null,null)[2]))
                 throw new IllegalStateException();
-            if (NativeWebSession.draftNative(dir,"7",key,route,"state-thread","",null) == null
+            if (NativeWebSession.draftNative(dir,"7",key,route,"state-thread","",null,null) == null
                     || NativeWebSession.draftPreviewNative(dir,"7",key,route,"state-thread") != null)
                 throw new java.io.IOException();
             android.util.Log.i("OfflineChatCheck", "PASS draft save, read, quote, route, preview and clear");

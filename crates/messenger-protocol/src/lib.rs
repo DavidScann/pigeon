@@ -11,6 +11,7 @@ pub mod auth_request;
 pub mod password_crypto;
 pub mod auth_transport;
 pub mod lightspeed;
+pub mod mention;
 pub mod web_session;
 pub mod gateway;
 pub mod connector;

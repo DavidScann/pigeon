@@ -203,41 +203,41 @@ public final class NativeInboxStateTest {
         wrong[0] = 1;
         String body = "🍎\n  synthetic reply\u0000end";
         int route = NativeWebSession.SEND_ENCRYPTED;
-        check(NativeWebSession.draftNative(root, account, key, route, thread, body, "m1").length == 0, "draft saved");
+        check(NativeWebSession.draftNative(root, account, key, route, thread, body, "m1", null).length == 0, "draft saved");
         check(await(NativeInbox.searchChats(database, account,"synthetic reply",null,10)).messages.isEmpty(),
                 "chat search never reads drafts");
         check(body.equals(NativeWebSession.draftPreviewNative(root,account,key,route,thread)), "exact saved draft preview");
         check(NativeWebSession.draftPreviewNative(root,account,wrong,route,thread)==null, "wrong key hides preview");
-        check(NativeWebSession.draftNative(root,account,key,1,thread,"wrong route",null)!=null
+        check(NativeWebSession.draftNative(root,account,key,1,thread,"wrong route",null, null)!=null
                 && NativeWebSession.draftPreviewNative(root,account,key,1,thread)==null,
                 "existing draft on old encryption route has no chat-list preview");
-        NativeWebSession.draftNative(root,account,key,1,thread,"",null);
-        String[] saved = NativeWebSession.draftNative(root, account, key, route, thread, null, null);
-        check(saved.length == 3 && body.equals(saved[0]) && "m1".equals(saved[1]) && "synthetic oranges".equals(saved[2]),
+        NativeWebSession.draftNative(root,account,key,1,thread,"",null, null);
+        String[] saved = NativeWebSession.draftNative(root, account, key, route, thread, null, null, null);
+        check(saved.length == 4 && saved[3].isEmpty() && body.equals(saved[0]) && "m1".equals(saved[1]) && "synthetic oranges".equals(saved[2]),
                 "exact text and current original on reopen");
-        check(NativeWebSession.draftNative(root, account, wrong, route, thread, null, null) == null, "no wrong key");
-        check(NativeWebSession.draftNative(root, account, key, route, thread, "\ud800", null) == null, "reject lone surrogate");
-        check(NativeWebSession.draftNative(root, account, key, route, thread, null, null)[0].equals(body), "failed save preserved draft");
-        check(NativeWebSession.draftNative(root, account, key, 1, thread, null, null)[0].isEmpty(), "route isolation");
-        check(NativeWebSession.draftNative(root, "70", key, route, thread, null, null)[0].isEmpty(), "account isolation");
+        check(NativeWebSession.draftNative(root, account, wrong, route, thread, null, null, null) == null, "no wrong key");
+        check(NativeWebSession.draftNative(root, account, key, route, thread, "\ud800", null, null) == null, "reject lone surrogate");
+        check(NativeWebSession.draftNative(root, account, key, route, thread, null, null, null)[0].equals(body), "failed save preserved draft");
+        check(NativeWebSession.draftNative(root, account, key, 1, thread, null, null, null)[0].isEmpty(), "route isolation");
+        check(NativeWebSession.draftNative(root, "70", key, route, thread, null, null, null)[0].isEmpty(), "account isolation");
         for (NativeInbox.Message media : new NativeInbox.Message[]{photo,voice}) {
-            check(NativeWebSession.draftNative(root,account,key,route,thread,"",media.id)!=null, "quote media");
-            saved = NativeWebSession.draftNative(root,account,key,route,thread,null,null);
+            check(NativeWebSession.draftNative(root,account,key,route,thread,"",media.id, null)!=null, "quote media");
+            saved = NativeWebSession.draftNative(root,account,key,route,thread,null,null, null);
             check(NativeInboxCompose.Reply.from(media).excerpt.equals(saved[2]),"restored attachment quote matches new quote");
         }
         for (String id : new String[]{"m2", "p1", "missing"}) {
-            check(NativeWebSession.draftNative(root, account, key, route, thread, "", id) != null, "quote-only save");
-            saved = NativeWebSession.draftNative(root, account, key, route, thread, null, null);
+            check(NativeWebSession.draftNative(root, account, key, route, thread, "", id, null) != null, "quote-only save");
+            saved = NativeWebSession.draftNative(root, account, key, route, thread, null, null, null);
             check(id.equals(saved[1]) && saved[2] == null, "no excerpt for wrong thread, removed or missing message");
             check("".equals(NativeWebSession.draftPreviewNative(root,account,key,route,thread)), "quote-only draft hides target");
         }
         String prefix = new String(new char[159]).replace('\0','x') + "🚲";
-        check(NativeWebSession.draftNative(root,account,key,route,thread,prefix+"tail",null)!=null
+        check(NativeWebSession.draftNative(root,account,key,route,thread,prefix+"tail",null, null)!=null
                 && (prefix+"…").equals(NativeWebSession.draftPreviewNative(root,account,key,route,thread)),
                 "160 complete Unicode scalar values in a preview");
-        check(NativeWebSession.draftNative(root, account, key, route, thread, "", null) != null, "erase");
+        check(NativeWebSession.draftNative(root, account, key, route, thread, "", null, null) != null, "erase");
         check(NativeWebSession.draftPreviewNative(root,account,key,route,thread)==null,"no preview after clear");
-        saved = NativeWebSession.draftNative(root, account, key, route, thread, null, null);
+        saved = NativeWebSession.draftNative(root, account, key, route, thread, null, null, null);
         check(saved[0].isEmpty() && saved[1] == null && saved[2] == null, "no draft after erase");
         check(NativeWebSession.removalKindNative(database,account,thread) == NativeWebSession.REMOVE_DEVICE
                 && NativeWebSession.removalKindNative(database,"99",thread)==0

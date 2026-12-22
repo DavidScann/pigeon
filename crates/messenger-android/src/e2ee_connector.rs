@@ -13,7 +13,7 @@ use crate::{
     e2ee_store::{EncryptedFileStore, KEY_BYTES, StoreFailure},
     web_connector::{self, Shared, lock},
 };
-use messenger_core::sqlite::inbox::{ChangeOutcome, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MessageKind, ReplyLink, ThreadPeer};
+use messenger_core::sqlite::inbox::{ChangeOutcome, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MAX_MENTIONS, MentionSpan, MessageKind, MessageMentions, ReplyLink, ThreadPeer};
 use messenger_e2ee::{
     activity::ChatActivity,
     client::{Client, ClientConfig, ClientError},
@@ -30,6 +30,7 @@ use messenger_e2ee::{
 use messenger_protocol::{
     connector::Transport,
     e2ee_message::{Content, Edit, MediaKind, MediaStub, Reaction, Revoke, common::{MessageKey, MessageText}},
+    mention::{self, Mention},
     web_session::{BootstrapPage, WebHost, WebSessionCookies},
 };
 use rand::rngs::OsRng;
@@ -101,6 +102,8 @@ pub(crate) const NOT_YOUR_MESSAGE: (&str, u32) = ("not_your_message", 108);
 pub(crate) const HELD_THREAD: (&str, u32) = ("thread_held", 109);
 /// The one other person of the chat is blocked.
 pub(crate) const BLOCKED_THREAD: (&str, u32) = ("thread_blocked", 110);
+/// A mention no longer fits the text, the chat is not a group, or someone named has left it.
+pub(crate) const MENTION_CHANGED: (&str, u32) = ("mention_changed", 111);
 
 impl E2eeSend {
     fn not_sent((reason, code): (&'static str, u32)) -> Self { Self::NotSent { reason, code } }
@@ -373,6 +376,8 @@ enum SendAction {
     Edit(String),
     Unsend(String),
     File(Upload),
+    /// A text naming members of a group, optionally a reply.
+    Mention { mentions: Vec<Mention>, reply: Option<String> },
 }
 
 pub(crate) struct SendJob {
@@ -430,6 +435,11 @@ impl Shared {
         self.queue_job(thread, text, SendAction::Reply(message.into()))
     }
 
+    pub(crate) fn queue_e2ee_mention(&self, thread: &str, reply: Option<&str>, text: &str, mentions: Vec<Mention>) -> Option<u64> {
+        if !mention::fits(text, &mentions) || mentions.is_empty() || mentions.iter().any(|m| m.everyone) { return None; }
+        self.queue_job(thread, text, SendAction::Mention { mentions, reply: reply.map(str::to_owned) })
+    }
+
     pub(crate) fn queue_e2ee_reaction(&self, thread: &str, message: &str, emoji: &str) -> Option<u64> {
         self.queue_job(thread, emoji, SendAction::Reaction(message.into()))
     }
@@ -452,6 +462,7 @@ impl Shared {
             SendAction::Reaction(id) => usable_id(id) && usable_emoji(text),
             SendAction::File(file) => (1..=media::MAX_BYTES).contains(&file.bytes.len())
                 && (text.is_empty() || valid_text() && matches!(file.kind, MediaKind::Image | MediaKind::Video)),
+            SendAction::Mention { reply, .. } => reply.as_deref().is_none_or(usable_id) && valid_text(),
         };
         if !valid { return None; }
         let mut status = lock(&self.status);
@@ -686,6 +697,9 @@ pub(crate) trait TextSender {
     fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport;
     fn send_reply(&mut self, peer: &str, text: &str, target: &str, author: &str, timeout: Duration) -> SendReport;
     fn send_file(&mut self, _peer: &str, _file: &Upload, _caption: &str, _timeout: Duration) -> Option<(SendReport, MediaStub)> { None }
+    fn send_mention(&mut self, _peer: &str, _text: &str, _mentions: &[Mention], _reply: Option<(&str, &str)>, _timeout: Duration) -> SendReport {
+        SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
+    }
     fn send_reaction(&mut self, _peer: &str, _reaction: &Reaction, _timeout: Duration) -> SendReport {
         SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
     }
@@ -708,6 +722,9 @@ impl<T: Transport> TextSender for Client<T> {
         let mut media = self.media_connection(timeout)?.upload(file)?;
         if !caption.is_empty() { media.caption = Some(MessageText::plain(caption)); }
         Some((self.send_media(peer, &media, timeout), media))
+    }
+    fn send_mention(&mut self, peer: &str, text: &str, mentions: &[Mention], reply: Option<(&str, &str)>, timeout: Duration) -> SendReport {
+        Client::send_mention(self, peer, text, mentions, reply, timeout)
     }
     fn send_reaction(&mut self, peer: &str, reaction: &Reaction, timeout: Duration) -> SendReport { Client::send_reaction(self, peer, reaction, timeout) }
     fn send_edit(&mut self, peer: &str, edit: &Edit, timeout: Duration) -> SendReport { Client::send_edit(self, peer, edit, timeout) }
@@ -788,16 +805,20 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
             Some((report, media)) => (report, Some(media)),
             None => return finish(E2eeSend::not_sent(("upload_failed",106))),
         },
-        SendAction::Reply(target) => {
-            let original = match store.message(target) {
-                Ok(Some(m)) if m.thread_id == *thread_id && chat.has(account, &m.sender_id) => m,
-                Ok(_) => return finish(E2eeSend::not_sent(UNKNOWN_MESSAGE)),
-                Err(_) => return finish(E2eeSend::not_sent(INBOX_UNAVAILABLE)),
+        SendAction::Reply(target) => match reply_author(store, account, &chat, thread_id, target) {
+            Ok(author) => (sender.send_reply(chat.address(), text, target, &author, SEND_TIMEOUT), None),
+            Err(reason) => return finish(E2eeSend::not_sent(reason)),
+        },
+        SendAction::Mention { mentions, reply } => {
+            let author = match reply.as_deref().map(|target| reply_author(store, account, &chat, thread_id, target)) {
+                Some(Err(reason)) => return finish(E2eeSend::not_sent(reason)),
+                other => other.and_then(Result::ok),
             };
-            if !store.message_detail(target).is_ok_and(|d| !d.unsent) {
-                return finish(E2eeSend::not_sent(UNKNOWN_MESSAGE));
+            if !matches!(chat, Chat::Group(_)) || !mention_allowed(store, account, thread_id, text, mentions) {
+                return finish(E2eeSend::not_sent(MENTION_CHANGED));
             }
-            (sender.send_reply(chat.address(), text, target, &original.sender_id, SEND_TIMEOUT), None)
+            let quote = reply.as_deref().zip(author.as_deref());
+            (sender.send_mention(chat.address(), text, mentions, quote, SEND_TIMEOUT), None)
         }
         SendAction::Text => (sender.send_text(chat.address(), text, SEND_TIMEOUT), None),
     };
@@ -826,10 +847,17 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         }
         match web_connector::persist_labelled(store, account, &[], &[message], sequence, "e2ee") {
             Ok(inserted) => {
-                if let SendAction::Reply(target) = action {
+                if let SendAction::Reply(target) | SendAction::Mention { reply: Some(target), .. } = action {
                     let link = ReplyLink {thread_id:thread_id.clone(), message_id:report.message_id.clone(), target_id:target.clone()};
                     if web_connector::save_links(store,account,&[link]).is_err() {
                         lock(&shared.status).e2ee.note_detail("storage: sent reply link unavailable");
+                    }
+                }
+                if let SendAction::Mention { mentions, .. } = action {
+                    let spans = mentions.iter().map(|m| MentionSpan { offset: m.offset, length: m.length, target: m.id.to_string() }).collect();
+                    let sent = MessageMentions { thread_id: thread_id.clone(), message_id: report.message_id.clone(), spans };
+                    if web_connector::save_mentions(store, account, &[sent]).is_err() {
+                        lock(&shared.status).e2ee.note_detail("storage: sent mention unavailable");
                     }
                 }
                 lock(&shared.status).e2ee.sent += inserted as u64;
@@ -839,6 +867,66 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         }
     }
     finish(state)
+}
+
+/// Who wrote the message being replied to. It must be a live message of this chat.
+fn reply_author(store: &InboxStore, account: &str, chat: &Chat, thread_id: &str, target: &str)
+    -> Result<String, (&'static str, u32)> {
+    let original = match store.message(target) {
+        Ok(Some(m)) if m.thread_id == thread_id && chat.has(account, &m.sender_id) => m,
+        Ok(_) => return Err(UNKNOWN_MESSAGE),
+        Err(_) => return Err(INBOX_UNAVAILABLE),
+    };
+    if !store.message_detail(target).is_ok_and(|d| !d.unsent) { return Err(UNKNOWN_MESSAGE); }
+    Ok(original.sender_id)
+}
+
+/// The last check before a mention leaves: the spans fit exactly the text being sent and every
+/// person named is still a member of this group.
+fn mention_allowed(store: &InboxStore, account: &str, thread_id: &str, text: &str, mentions: &[Mention]) -> bool {
+    if !mention::fits(text, mentions) || mentions.iter().any(|m| m.everyone) { return false; }
+    let targets: Vec<String> = mentions.iter().map(|m| m.id.to_string()).collect();
+    let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+    store.may_mention(account, thread_id, &targets).unwrap_or(false)
+}
+
+/// The account a mention's `<id>@msgr` address names.
+fn mentioned_person(jid: &str) -> Option<&str> {
+    let user = jid.strip_suffix("@msgr")?.split(['.', ':']).next()?;
+    (!user.is_empty() && user.len() <= 20 && user.bytes().all(|b| b.is_ascii_digit())).then_some(user)
+}
+
+/// The mentions of a received text or caption: its explicit spans, then the `@<id>` placeholders
+/// some clients leave in the text for people it only lists. Spans are checked when they are shown.
+fn mentions_of(content: &Content) -> Vec<MentionSpan> {
+    let text = match content {
+        Content::Text(text) => text,
+        Content::ExtendedText(extended) => &extended.text,
+        Content::Media(stub) => match &stub.caption {
+            Some(caption) => caption,
+            None => return Vec::new(),
+        },
+        _ => return Vec::new(),
+    };
+    let mut found: Vec<MentionSpan> = text.mentions.iter().take(MAX_MENTIONS).filter_map(|m| {
+        let target = mentioned_person(m.jid.as_deref()?)?;
+        Some(MentionSpan { offset: m.offset, length: m.length, target: target.to_owned() })
+    }).collect();
+    for jid in text.mentioned_jids.iter().take(MAX_MENTIONS) {
+        let Some(user) = mentioned_person(jid) else { continue };
+        if found.iter().any(|span| span.target == user) { continue; }
+        let needle = format!("@{user}");
+        for (at, _) in text.text.match_indices(&needle) {
+            if found.len() >= MAX_MENTIONS { break; }
+            let rest = &text.text[at + needle.len()..];
+            // A longer number is someone else.
+            if rest.starts_with(|c: char| c.is_ascii_digit()) { continue; }
+            let length = needle.len() + if rest.starts_with("@msgr") { "@msgr".len() } else { 0 };
+            let offset = u32::try_from(text.text[..at].encode_utf16().count()).unwrap_or(u32::MAX);
+            found.push(MentionSpan { offset, length: length as u32, target: user.to_owned() });
+        }
+    }
+    found
 }
 
 /// A confirmed local change needs the same refresh signal as a remote echo.
@@ -1033,6 +1121,7 @@ pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
 pub(crate) struct Incoming {
     pub(crate) messages: Vec<InboxMessage>,
     replies: Vec<ReplyLink>,
+    mentions: Vec<MessageMentions>,
     pub(crate) changes: Vec<InboxChange>,
 }
 
@@ -1077,6 +1166,12 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
                 };
                 if let Some(row) = row {
                     out.replies.push(ReplyLink {thread_id:row.thread_id.clone(),message_id:row.id.clone(),target_id:target.clone()});
+                }
+            }
+            if let Mapped::Save(row) | Mapped::Change(InboxChange::Attachment { message: row, .. }) = &mapped {
+                let spans = mentions_of(&message.content);
+                if !spans.is_empty() {
+                    out.mentions.push(MessageMentions { thread_id: row.thread_id.clone(), message_id: row.id.clone(), spans });
                 }
             }
             match mapped {
@@ -1178,6 +1273,8 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
     let inserted = web_connector::persist_labelled(store, account, &[], &fresh, sequence, "e2ee")?;
     let outcomes = persist_changes(store, account, &changes)?;
     web_connector::save_links(store,account,&incoming.replies)?;
+    // A mention only decorates a saved message, so a failure never ends the connection.
+    let _ = web_connector::save_mentions(store, account, &incoming.mentions);
     Ok(Saved { inserted, changes, outcomes })
 }
 
@@ -1659,7 +1756,7 @@ mod tests {
         assert!(remove_from_device(None, &path, &owner, "12", "offline"));
         assert!(matches!(keys.media("offline").read(), Ok(None)));
         // The chat delivers it again, as a redelivery or a history answer does.
-        let again = Incoming { messages: Vec::new(), replies: Vec::new(),
+        let again = Incoming { messages: Vec::new(), replies: Vec::new(), mentions: Vec::new(),
             changes: vec![InboxChange::Attachment { message, kind: MessageKind::Image }] };
         let saved = save_incoming(&mut store, &owner, &mut 0, again).unwrap();
         assert_eq!(saved.outcomes, [ChangeOutcome::Unchanged]);
@@ -2242,11 +2339,12 @@ mod tests {
 
     /// Answers like the client would, and counts how often it was asked.
     struct Scripted { outcome: SendOutcome, calls: Vec<(String, usize)>, detail: Vec<String>, reactions: Vec<(String, Reaction)>,
-        replies: Vec<(String,String,String)>, edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)> }
+        replies: Vec<(String,String,String)>, edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)>,
+        mentions: Vec<(String, Vec<Mention>, Option<(String,String)>)> }
 
     impl Scripted {
         fn new(outcome: SendOutcome) -> Self {
-            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new() }
+            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new() }
         }
     }
 
@@ -2265,6 +2363,10 @@ mod tests {
         }
         fn send_reply(&mut self, peer: &str, text: &str, target: &str, author: &str, timeout: Duration) -> SendReport {
             self.replies.push((peer.into(),target.into(),author.into()));
+            self.send_text(peer,text,timeout)
+        }
+        fn send_mention(&mut self, peer: &str, text: &str, mentions: &[Mention], reply: Option<(&str, &str)>, timeout: Duration) -> SendReport {
+            self.mentions.push((peer.into(), mentions.to_vec(), reply.map(|(target, author)| (target.into(), author.into()))));
             self.send_text(peer,text,timeout)
         }
         fn send_reaction(&mut self, peer: &str, reaction: &Reaction, _timeout: Duration) -> SendReport {
@@ -2338,6 +2440,71 @@ mod tests {
     }
 
     fn state_of(shared: &Shared, request: u64) -> E2eeSend { lock(&shared.status).e2ee.sends[&request].clone() }
+
+    #[test]
+    fn a_group_mention_is_checked_again_before_it_leaves_and_saved_once_confirmed() {
+        use messenger_core::sqlite::inbox::{InboxReader, PageRequest, ParticipantChange, ThreadMeta};
+        const GROUP: &str = "2234567890123456";
+        let dir = scratch("send-mention");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        store.upsert_threads(&account, &[ThreadMeta { thread_id: GROUP.into(), name: None, kind: 16, encrypted: true,
+            last_activity_ms: 1, unread_count: None, has_messages: false }]).unwrap();
+        let add = |thread: &str, who: &str| ParticipantChange::Add { thread_id: thread.into(), contact_id: who.into() };
+        store.apply_participants(&account, &[add(GROUP, &account), add(GROUP, PEER)]).unwrap();
+        store_message(&mut store, &account, "theirs", GROUP, PEER, 1);
+        let shared = Shared::new(true);
+        let mut sequence = 100;
+        let mut sender = Scripted::new(SendOutcome::Confirmed(Confirmation { server_time: Some(1_700_000_050), server_id: None, devices_stale: false }));
+        let peer: i64 = PEER.parse().unwrap();
+        let ana = |id| vec![Mention { offset: 3, length: 4, everyone: false, id }];
+        let mention = |mentions, reply: Option<&str>| SendAction::Mention { mentions, reply: reply.map(str::to_owned) };
+        let text = "👋 @Ana";
+        let everyone = vec![Mention { offset: 3, length: 4, everyone: true, id: 2 }];
+        // A stranger, everyone, a span that does not fit, and a one-to-one chat.
+        for (request, thread, mentions) in [(1, GROUP, ana(9)), (2, GROUP, everyone.clone()),
+            (3, GROUP, vec![Mention { offset: 1, length: 3, everyone: false, id: peer }]), (4, THREAD, ana(peer))] {
+            let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence,
+                &SendJob { action: mention(mentions, None), ..job(request, thread, text) });
+            assert_eq!(state, E2eeSend::not_sent(MENTION_CHANGED), "{request}");
+        }
+        assert!(sender.calls.is_empty() && sender.mentions.is_empty());
+        let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence,
+            &SendJob { action: mention(ana(peer), Some("theirs")), ..job(5, GROUP, text) });
+        assert_eq!(state, E2eeSend::Confirmed);
+        assert_eq!(sender.calls.len(), 1);
+        assert_eq!(sender.mentions, [(format!("{GROUP}@g.us"), ana(peer), Some(("theirs".into(), PEER.into())))]);
+        let page = InboxReader::default()
+            .conversation_page(&dir.join("inbox.sqlite"), &account, PageRequest::History(GROUP), None, 10).unwrap();
+        let detail = &page.details["7000000000000000042"];
+        assert_eq!(detail.mentions, [(3, 4)]);
+        assert_eq!(detail.reply.as_ref().unwrap().message_id, "theirs");
+        // The queue admits a mention only in the form the check accepts.
+        assert!(shared.queue_e2ee_mention(GROUP, None, text, everyone).is_none());
+        assert!(shared.queue_e2ee_mention(GROUP, None, "@An", ana(peer)).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn received_mentions_come_from_spans_or_placeholders_and_hostile_ones_are_ignored() {
+        use messenger_protocol::e2ee_message::common::{Mention as Wire, MessageText};
+        let wire = |jid: Option<&str>, offset, length| Wire { jid: jid.map(Into::into), offset, length };
+        let span = |offset, length, target: &str| MentionSpan { offset, length, target: target.into() };
+        let explicit = Content::Text(MessageText { text: "@Ana".into(), mentioned_jids: vec!["8@msgr".into()],
+            mentions: vec![wire(Some("8@msgr"), 0, 4)] });
+        assert_eq!(mentions_of(&explicit), [span(0, 4, "8")]);
+        // Listed only: the placeholders in the text stand for the person, in UTF-16 units.
+        let listed = Content::Text(MessageText { text: "👋 @8@msgr, @8 and @88".into(),
+            mentioned_jids: vec!["8.0@msgr".into()], mentions: vec![] });
+        assert_eq!(mentions_of(&listed), [span(3, 7, "8"), span(12, 2, "8")]);
+        let hostile = Content::Text(MessageText { text: "@x @ @-1".into(),
+            mentioned_jids: vec!["x@msgr".into(), "@msgr".into(), "-1@msgr".into(), "8@g.us".into(), "1".repeat(40) + "@msgr"],
+            mentions: vec![wire(None, 0, 2), wire(Some("x@msgr"), 0, 2), wire(Some("8"), 0, 2)] });
+        assert_eq!(mentions_of(&hostile), []);
+        let flood = Content::Text(MessageText { text: "@8 ".repeat(200), mentioned_jids: vec!["8@msgr".into(); 200],
+            mentions: vec![] });
+        assert_eq!(mentions_of(&flood).len(), MAX_MENTIONS);
+    }
 
     #[test]
     fn a_group_we_are_in_is_addressed_as_one_and_names_who_wrote_the_target() {

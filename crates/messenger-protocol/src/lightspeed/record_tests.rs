@@ -397,6 +397,30 @@ fn insert_message_with_a_sticker_has_attachments() {
 }
 
 #[test]
+fn every_message_row_variant_reads_the_mention_columns() {
+    let columns = [
+        (19, json!("0,6")),
+        (20, json!("5,9")),
+        (21, json!("100000000000002,900000000000001")),
+        (22, json!("p,t")),
+    ];
+    for (name, len) in [("upsertMessage", 82), ("insertMessage", 81), ("deleteThenInsertMessage", 81)] {
+        let Record::Message(message) = one(name, message_row(len, &columns)).unwrap() else {
+            panic!("{name}")
+        };
+        let found: Vec<_> = message.mentions.iter().map(|m| (m.offset, m.length, m.everyone, m.id)).collect();
+        assert_eq!(found, [(0, 5, false, 100000000000002), (6, 9, true, 900000000000001)], "{name}");
+    }
+    // Columns of another kind mention nobody and still keep the message.
+    let wrong = [(19, int(1)), (20, json!(true)), (21, json!("1")), (22, json!("p"))];
+    let Record::Message(message) = one("upsertMessage", message_row(82, &wrong)).unwrap() else {
+        panic!()
+    };
+    assert!(message.mentions.is_empty());
+    assert_eq!(message.text.as_deref(), Some("Hello from a synthetic test"));
+}
+
+#[test]
 fn delete_then_insert_message_reports_an_unsend() {
     let unsent = message_row(
         80,

@@ -725,6 +725,20 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void avatar(TextView view, String thread) { media.avatar(view, thread); }
 
+    @Override public void mentionCandidates(String thread, java.util.function.Consumer<java.util.List<Mentions.Member>> ready) {
+        if (disposed || thread == null || MessengerSyncState.signingOut) return;
+        try {
+            NativeInbox.execute(() -> {
+                String path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
+                java.util.List<Mentions.Member> found = NativeInbox.locked(() -> MentionMembers.of(
+                        ChatManageFlow.Chat.parse(NativeChatManager.infoNative(path, account, thread)), account), null, null);
+                activity.runOnUiThread(() -> {
+                    if (!disposed && !MessengerSyncState.signingOut && found != null) ready.accept(found);
+                });
+            });
+        } catch (RejectedExecutionException busy) { /* Nobody is offered. */ }
+    }
+
     @Override public void chatHeading(String thread, java.util.function.Consumer<String> ready) {
         if (disposed || thread == null || MessengerSyncState.signingOut) return;
         try {

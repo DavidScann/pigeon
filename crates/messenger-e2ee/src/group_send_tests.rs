@@ -21,6 +21,7 @@ use messenger_protocol::e2ee_message::{
     transport::decode_transport,
     wire::Reader,
 };
+use messenger_protocol::mention::Mention;
 use messenger_signal::{
     SignalError,
     group::GroupSession,
@@ -324,4 +325,24 @@ fn typing_and_read_marks_go_to_the_group_and_a_read_names_the_writer() {
     let states = server.received_tagged("chatstate");
     assert_eq!((states.len(), states[0].attr_string("to")), (1, Some(group())));
     assert!(states[0].attr("participant").is_none());
+}
+
+#[test]
+fn a_group_mention_reaches_members_with_its_span_and_never_a_one_to_one() {
+    let mut h = online_with(group_server());
+    let span = Mention { offset: 3, length: 4, everyone: false, id: PEER.parse().unwrap() };
+    confirmed(&h.client.send_mention(&group(), "hi @Ann", &[span], None, WAIT).outcome);
+    let sent = sent_messages(&h);
+    let got = open_as(&h, sent.last().unwrap(), &Jid::messenger(PEER, 3)).unwrap();
+    let Content::Text(text) = &got.content else { panic!("not a text") };
+    assert_eq!(text.text, "hi @Ann");
+    assert_eq!(text.mentioned_jids, [format!("{PEER}@msgr")]);
+    assert_eq!((text.mentions[0].offset, text.mentions[0].length), (3, 4));
+
+    // A span that no longer fits, and a chat with one person, send nothing.
+    let report = h.client.send_mention(&group(), "hi", &[span], None, WAIT);
+    assert_eq!(report.outcome, SendOutcome::NotSent(NotSentReason::InvalidText));
+    let report = h.client.send_mention(PEER, "hi @Ann", &[span], None, WAIT);
+    assert_eq!(report.outcome, SendOutcome::NotSent(NotSentReason::InvalidRecipient));
+    assert_eq!(sent_messages(&h).len(), 1);
 }
