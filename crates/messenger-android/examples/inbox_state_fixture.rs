@@ -381,6 +381,9 @@ fn add_scrolling(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
         checkpoint = next;
     }
     store.upsert_threads(ACCOUNT, &threads)?;
+    // A quote and a pin of messages many pages up, for a jump to one that is not loaded.
+    store.link_replies(ACCOUNT, &[ReplyLink { thread_id: "long".into(), message_id: "long-1198".into(), target_id: "long-3".into() }])?;
+    store.store_pins(ACCOUNT, &[pin("long", "long-5", 8000)])?;
     store.set_thread_folders(ACCOUNT, &[
         ("asks".into(), ThreadFolder::Requests), ("junk".into(), ThreadFolder::Spam), ("kept".into(), ThreadFolder::Archived),
     ])?;
