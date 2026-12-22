@@ -26,7 +26,7 @@ final class NewMessageFlow {
 
     static final String HINT = "Type a name to find people.";
     static final String SEARCHING = "Searching…";
-    static final String NONE = "No people found.";
+    static final String NONE = "No people found";
     static final String FAILED = "Could not search for more people. Check the connection and try again.";
     static final String OFFLINE = "Offline. Showing chats saved on this phone.";
     static final String SENDING_OFF = "To start a new chat, turn on Allow sending on the Status screen.";

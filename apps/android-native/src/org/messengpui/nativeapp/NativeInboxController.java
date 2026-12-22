@@ -37,8 +37,8 @@ final class NativeInboxController implements AutoCloseable {
      */
     enum ThreadList {
         CHATS(0, "Chats", ""),
-        REQUESTS(1, "Message requests", "No message requests."),
-        SPAM(2, "Spam", "No chats in Spam."),
+        REQUESTS(1, "Message requests", "No message requests"),
+        SPAM(2, "Spam", "No spam messages"),
         ARCHIVED(3, "Archived", "No archived chats.");
 
         final int code;

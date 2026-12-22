@@ -1099,7 +1099,7 @@ final class NativeInboxView {
                 for (int i = 0; i < row.getChildCount(); i++) {
                     if (row.getChildAt(i) != unsend[0]) showAction((TextView) row.getChildAt(i), false);
                 }
-                unsend[0].setText("Confirm unsend");
+                unsend[0].setText("Unsend for everyone");
                 unsend[0].setContentDescription("Tap again to unsend this message for everyone");
                 return;
             }

@@ -201,7 +201,7 @@ final class NativeSendBar {
             micCancel.setVisibility(View.GONE);
             micCancel.setOnClickListener(v -> { if (features != null) features.voiceDiscard(); });
             bar.addView(micCancel, new LinearLayout.LayoutParams(dp(36), dp(48)));
-            mic = tool(RECORD, "Record a voice note");
+            mic = tool(RECORD, "Record voice message");
             mic.setVisibility(View.GONE);
             mic.setOnClickListener(v -> { if (features != null && ready() && flow.canSend()) features.voice(thread, NativeSendBar.this); });
             bar.addView(mic, new LinearLayout.LayoutParams(dp(44), dp(48)));
@@ -259,7 +259,7 @@ final class NativeSendBar {
         } else {
             mic.setText(RECORD);
             mic.setTextSize(26);
-            mic.setContentDescription("Record a voice note");
+            mic.setContentDescription("Record voice message");
         }
         refreshMic();
         styleComposer();
@@ -332,7 +332,7 @@ final class NativeSendBar {
     private void updateMode() {
         boolean active = editing() || quote != null;
         contextText.setText(editing() ? "Editing message" : quote == null ? "" : "Replying to\n" + quote.excerpt);
-        cancelContext.setContentDescription(editing() ? "Cancel edit" : "Cancel reply");
+        cancelContext.setContentDescription(editing() ? "Cancel edit message" : "Cancel reply");
         contextRow.setVisibility(active ? View.VISIBLE : View.GONE);
         if (attach != null) attach.setVisibility(active || !flow.visible() ? View.GONE : View.VISIBLE);
         sendLabel();

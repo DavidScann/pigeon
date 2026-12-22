@@ -2805,7 +2805,7 @@ public final class NativeInboxViewTest {
             unsend.performClick();
             scopes.remove().accept(2);
             check(options.getChildCount() == 4, "a late choice cannot appear beside confirm unsend");
-            check("Confirm unsend".contentEquals(unsend.getText()) && actions.getChildAt(0).getVisibility() == View.GONE
+            check("Unsend for everyone".contentEquals(unsend.getText()) && actions.getChildAt(0).getVisibility() == View.GONE
                     && actions.getChildAt(3).getVisibility() == View.GONE && session.sent.isEmpty(), "only the question is left");
         }
     }
@@ -3626,7 +3626,7 @@ public final class NativeInboxViewTest {
             h.row(1, null).getChildAt(3).performLongClick();
             LinearLayout options=(LinearLayout)h.rootView.getChildAt(9);
             TextView unsend=(TextView)((LinearLayout)options.getChildAt(3)).getChildAt(1);
-            check(unsend.performClick() && sender.sent.isEmpty() && "Confirm unsend".contentEquals(unsend.getText()),
+            check(unsend.performClick() && sender.sent.isEmpty() && "Unsend for everyone".contentEquals(unsend.getText()),
                     "plain unsend only arms on first click");
             h.view.back();
             unsend.performClick();
