@@ -406,6 +406,44 @@ mod android {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_stickerRefsNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>,
+        catalog_only: jni::sys::jboolean, favorites:jni::objects::JObjectArray<'_>,
+    ) -> jni::sys::jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            if favorites.is_null() {return None;}
+            let size=env.get_array_length(&favorites).ok()?;
+            if size>48 || size%2!=0 {return None;}
+            let mut saved=Vec::new();
+            for i in (0..size).step_by(2) {
+                let mut item=|i| {
+                    let value=JString::from(env.get_object_array_element(&favorites,i).ok()?);
+                    let key=identifier(&mut env,&value).ok()?;
+                    env.delete_local_ref(value).ok()?;
+                    Some(key)
+                };
+                saved.push((item(i)?,item(i+1)?));
+            }
+            let rows = READER.with_borrow_mut(|reader| {
+                reader.sticker_refs(Path::new(&path), &account, catalog_only!=0,&saved)
+            }).ok()?;
+            let class=env.find_class("org/messengpui/nativeapp/StickerRecents$Entry").ok()?;
+            let result=env.new_object_array(rows.len() as i32,&class,JObject::null()).ok()?;
+            for (i,row) in rows.iter().enumerate(){
+                let thread=env.auto_local(env.new_string(&row.thread).ok()?);
+                let id=env.auto_local(env.new_string(&row.id).ok()?);
+                let item=env.new_object(&class,"(Ljava/lang/String;Ljava/lang/String;JZ)V",
+                    &[JValue::Object(&thread),JValue::Object(&id),JValue::Long(row.time as i64),JValue::Bool(row.encrypted.into())]).ok()?;
+                env.set_object_array_element(&result,i as i32,&item).ok()?;
+                env.delete_local_ref(item).ok()?;
+            }
+            Some(result.into_raw())
+        })).ok().flatten().unwrap_or(ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_chatHeadingNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>, thread: JString<'_>,
     ) -> jni::sys::jstring {

@@ -488,6 +488,9 @@ final class NativeInbox {
         return task;
     }
 
+    /** Saved references only. Each requested favorite is a thread and message ID pair. */
+    static native StickerRecents.Entry[] stickerRefsNative(String path, String account, boolean catalogOnly, String[] favorites);
+
     /** Worker-only title check. Null indicates a failed read. */
     static native String chatHeadingNative(String path, String account, String thread);
 

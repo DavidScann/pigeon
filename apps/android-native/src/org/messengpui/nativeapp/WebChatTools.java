@@ -51,7 +51,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private long targetGeneration, pendingVoiceGeneration, voiceGeneration;
     private boolean targetEncrypted;
     private byte[] exporting;
-    private final StickerRecents recents;
+    private final StickerRecents favorites;
     private StickerTray tray;
     // Camera capture: the one cache file the camera app writes to, remembered until its result lands.
     private Uri pendingCapture;
@@ -84,9 +84,9 @@ final class WebChatTools implements NativeInboxView.Features {
         palette = Palette.forUiMode(activity.getResources().getConfiguration().uiMode);
         String stickerFile = StickerRecents.preferencesName(account);
         final SharedPreferences stickerPrefs = stickerFile == null ? null : activity.getSharedPreferences(stickerFile, Context.MODE_PRIVATE);
-        recents = new StickerRecents(new StickerRecents.Store() {
-            public String read() { return stickerPrefs == null ? null : stickerPrefs.getString("recent", null); }
-            public void write(String value) { if (stickerPrefs != null) stickerPrefs.edit().putString("recent", value).apply(); }
+        favorites = new StickerRecents(new StickerRecents.Store() {
+            public String read() { return stickerPrefs == null ? null : stickerPrefs.getString("favorites", null); }
+            public void write(String value) { if (stickerPrefs != null) stickerPrefs.edit().putString("favorites", value).apply(); }
         });
         media = new ChatMedia(activity, account, source);
         drafts = new NativeChatDrafts(activity, account);
@@ -556,12 +556,6 @@ final class WebChatTools implements NativeInboxView.Features {
         if (bar != null) bar.voiceState(false, null);
     }
 
-    /** Remembers a sticker the inbox just drew, for the tray. Cheap: a known sticker changes nothing. */
-    @Override public void seen(NativeInbox.Message row) {
-        if (disposed || row.kind != NativeInbox.KIND_STICKER || row.unsent) return;
-        recents.record(row.threadId, row.id, row.timestampMs);
-    }
-
     private void closeTray() {
         if (tray != null) tray.close();
         tray = null;
@@ -569,41 +563,67 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private void stickers(String thread, NativeSendBar bar, long generation) {
         closeTray();
-        if (bar.encrypted()) {
-            showStickers(thread, bar, generation, recents.list(), java.util.Collections.emptyMap());
-            return;
-        }
-        long session = handle();
+        final boolean plain = !bar.encrypted();
+        long session = source.session();
         if (session == 0) { note("Reconnect to use stickers"); return; }
-        java.util.List<StickerRecents.Entry> recent = recents.list();
-        files.execute(() -> {
-            // Never offer bytes from an encrypted conversation on the plain transport.
-            java.util.Map<StickerRecents.Entry,Long> eligible = new java.util.LinkedHashMap<>();
-            for (StickerRecents.Entry entry : recent) {
-                if (disposed || session != handle()) return;
-                long sticker = NativeWebSession.catalogStickerNative(session, entry.thread, entry.id);
-                if (sticker > 0) eligible.put(entry, sticker);
-            }
-            activity.runOnUiThread(() -> {
-                if (session == handle() && bar.acceptsFile(thread,generation))
-                    showStickers(thread,bar,generation,new java.util.ArrayList<>(eligible.keySet()),eligible);
+        String[] references = favorites.references();
+        AlertDialog waiting = new AlertDialog.Builder(activity).setMessage("Loading stickers…")
+                .setNegativeButton("Cancel",null).create();
+        playback = waiting;
+        show(waiting);
+        try {
+            NativeInbox.execute(() -> {
+                String path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
+                StickerRecents.Entry[] refs = NativeInbox.locked(
+                        () -> NativeInbox.stickerRefsNative(path, account, plain, references), null, null);
+                java.util.Map<StickerRecents.Entry,Long> eligible = new java.util.LinkedHashMap<>();
+                if (refs != null) {
+                    for (StickerRecents.Entry entry : refs) {
+                        if (disposed || session != source.session()) break;
+                        // Unencrypted destinations accept catalog IDs only. The
+                        // gateway revalidates the exact source before submission.
+                        if (plain && entry.encrypted) continue;
+                        long id = entry.encrypted ? 0 : source.catalog(session,entry);
+                        if (!plain || id > 0) eligible.put(entry,plain ? id : null);
+                    }
+                }
+                activity.runOnUiThread(() -> {
+                    if (playback != waiting || dialog != waiting || !waiting.isShowing()) return;
+                    waiting.dismiss();
+                    if (disposed || session != source.session() || !bar.acceptsFile(thread,generation)) return;
+                    if (refs == null) { note("Couldn’t load stickers"); return; }
+                    showStickers(thread,bar,generation,session,eligible);
+                });
             });
-        });
+        } catch (RejectedExecutionException busy) {
+            waiting.dismiss();
+            note("Couldn’t load stickers");
+        }
     }
 
-    private void showStickers(String thread, NativeSendBar bar, long generation, java.util.List<StickerRecents.Entry> list,
+    private void showStickers(String thread, NativeSendBar bar, long generation, long session,
             java.util.Map<StickerRecents.Entry,Long> eligible) {
+        boolean catalog = !bar.encrypted();
         StickerTray opened = new StickerTray(activity, new StickerTray.Host() {
-            public long handle() { return WebChatTools.this.handle(); }
+            public long handle() { return !disposed && session == source.session() ? session : 0; }
             public void note(String text) { WebChatTools.this.note(text); }
-            public boolean catalogOnly() { return !bar.encrypted(); }
+            public boolean catalogOnly() { return catalog; }
+            public byte[] read(long expected, StickerRecents.Entry entry) {
+                if (expected != handle() || catalog && (entry.encrypted || !eligible.containsKey(entry))) return null;
+                return source.sticker(expected, entry);
+            }
             public void picked(StickerRecents.Entry entry, StickerTray.Selection selection) {
                 confirmSticker(thread, bar, generation, entry, eligible.get(entry), selection);
             }
         });
         tray = opened;
-        AlertDialog grid = opened.build(list);
-        grid.setOnDismissListener(d -> { if (tray == opened) closeTray(); if (dialog == grid) dialog = null; });
+        AlertDialog grid = opened.build(eligible, favorites);
+        playback = grid;
+        grid.setOnDismissListener(d -> {
+            if (tray == opened) closeTray();
+            if (dialog == grid) dialog = null;
+            if (playback == grid) playback = null;
+        });
         show(grid);
     }
 
@@ -626,7 +646,12 @@ final class WebChatTools implements NativeInboxView.Features {
                             : bar.sendFile(thread, opened, file);
                     if (!accepted) note("Sticker was not queued");
                 }).create();
-        choice.setOnDismissListener(d -> { selection.clear(); if (dialog == choice) dialog = null; });
+        playback = choice;
+        choice.setOnDismissListener(d -> {
+            selection.clear();
+            if (dialog == choice) dialog = null;
+            if (playback == choice) playback = null;
+        });
         show(choice);
     }
 
@@ -815,6 +840,8 @@ final class WebChatTools implements NativeInboxView.Features {
     interface MediaSource {
         long session();
         long avatarVersion(long session, String thread);
+        long catalog(long session, StickerRecents.Entry item);
+        byte[] sticker(long session, StickerRecents.Entry item);
         byte[] avatar(long session, String thread);
         long stamp(long session, NativeInbox.Message row);
         NativeWebSession.Part[] parts(long session, NativeInbox.Message row);
@@ -825,6 +852,12 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private final class SessionMedia implements MediaSource {
         public long session() { return handle(); }
+        public long catalog(long s, StickerRecents.Entry item) {
+            return NativeWebSession.knownStickerNative(s, item.thread, item.id);
+        }
+        public byte[] sticker(long s, StickerRecents.Entry item) {
+            return NativeWebSession.stickerNative(s,item.thread,item.id);
+        }
         public long avatarVersion(long s, String thread) {
             return NativeWebSession.avatarVersionNative(s,thread);
         }

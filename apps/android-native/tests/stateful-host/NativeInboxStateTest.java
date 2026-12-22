@@ -14,6 +14,11 @@ public final class NativeInboxStateTest {
         String database = new java.io.File(args[0]).getPath();
         String account = "7", thread = "state-thread";
 
+        check(NativeInbox.stickerRefsNative(database,account,false,new String[0]).length==0,"non-sticker files are excluded");
+        check(NativeInbox.stickerRefsNative(database,account,true,new String[]{"other","p1"}).length==0,"favorite must still be a sticker");
+        check(NativeWebSession.knownStickerNative(0,"source","mid")==0,"no catalog hint without a session");
+        for (String[] malformed : new String[][]{null,{null,"id"},{"t",""},{"t"},new String[50]})
+            check(NativeInbox.stickerRefsNative(database,account,true,malformed)==null,"invalid sticker references refused");
         check("Team".equals(NativeInbox.chatHeadingNative(database,account,thread)), "explicitly named header");
         check("Ada".equals(NativeInbox.chatHeadingNative(database,account,"other")), "header derives the private contact name");
         check("unknown".equals(NativeInbox.chatHeadingNative(database,account,"unknown")), "missing heading falls back to ID");

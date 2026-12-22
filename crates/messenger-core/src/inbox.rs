@@ -41,6 +41,10 @@ mod withdrawals;
 mod removals;
 pub use removals::PlainRemoval;
 
+#[path = "inbox_stickers.rs"]
+mod stickers;
+pub use stickers::StickerRef;
+
 #[path = "inbox_media.rs"]
 mod media;
 pub use media::{MediaOutcome, PlainMedia};

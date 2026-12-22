@@ -423,7 +423,6 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean attachment = features != null && !message.unsent && message.kind != NativeInbox.KIND_TEXT;
             long mediaStamp = attachment ? features.mediaStamp(message) : 0;
             int count = (int)(mediaStamp & 63);
-            if (attachment && message.kind == NativeInbox.KIND_STICKER) features.seen(message);
             // A non-media rebind must also unregister the old media key.
             preview.fallback = null;
             boolean previewed = features != null && features.preview(preview, message, dp(260), mediaStamp) && attachment;

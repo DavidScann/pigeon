@@ -57,6 +57,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     store.apply_participants(ACCOUNT,&[add(ACCOUNT),add("8")])?;
     let private = |id:&str| ParticipantChange::Add {thread_id:THREAD.into(),contact_id:id.into()};
     store.apply_participants(ACCOUNT,&[private(ACCOUNT),private("8")])?;
+    if std::env::args().nth(2).as_deref()==Some("--stickers") {
+        store.prepare_stickers(ACCOUNT)?;
+        for i in 0..6 {
+            let mut source=message(&format!("sample-sticker-{i}"),ACCOUNT,"",100+i);
+            if i<3 {source.thread_id="other".into();}
+            store.insert_attachment(ACCOUNT,&source,MessageKind::Sticker)?;
+        }
+        store.apply_unsend(ACCOUNT,"sample-sticker-5",ACCOUNT)?;
+    }
     store.note_seen(ACCOUNT,Receipt::Plain {thread:"other",contact:"8",through_ms:4000})?;
     Ok(())
 }

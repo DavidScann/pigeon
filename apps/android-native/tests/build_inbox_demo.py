@@ -152,7 +152,7 @@ def build(production, work, packets=False, updates=False, chat=False):
     db = work / "inbox.sqlite"
     target = ROOT / "target" if chat else work / "cargo"
     print(run("cargo", "run", "--locked", "--offline", "-p", "messenger-android",
-              "--example", fixture, "--target-dir", target, "--", db), end="")
+              "--example", fixture, "--target-dir", target, "--", db, *(["--stickers"] if chat else [])), end="")
     payload["assets/inbox.sqlite"] = db.read_bytes()
     if chat:
         from io import BytesIO
@@ -181,6 +181,37 @@ def build(production, work, packets=False, updates=False, chat=False):
             data = BytesIO()
             picture.save(data, format="PNG")
             payload[f"assets/avatar-{version}.png"] = data.getvalue()
+        # A small, original WebP set, with one two-frame animation. Never
+        # put the synthetic sticker assets into the production package.
+        import math
+        for number, color in enumerate(("#fbac39", "#61d5a0", "#ff7699", "#a799fa", "#65beec")):
+            frames = []
+            for wink in range(2 if number == 4 else 1):
+                sticker = Image.new("RGBA", (224, 224), (0, 0, 0, 0))
+                draw = ImageDraw.Draw(sticker)
+                outline = "#35284a"
+                if number % 2 == 0:
+                    for radius,fill in ((47,outline), (42,color)):
+                        for n in range(6):
+                            angle = math.pi * n / 3
+                            x, y = 112 + 59*math.cos(angle), 112 + 59*math.sin(angle)
+                            draw.ellipse((x-radius,y-radius,x+radius,y+radius),fill=fill)
+                    draw.ellipse((58,58,166,166),fill="#fff1be",outline=outline,width=5)
+                else:
+                    draw.rounded_rectangle((18,30,206,194),radius=57,fill=color,outline=outline,width=7)
+                    draw.arc((46,49,111,105),190,260,fill="white",width=7)
+                draw.ellipse((81,99,94,116),fill=outline)
+                if wink:
+                    draw.line((131,109,144,109),fill=outline,width=5)
+                else:
+                    draw.ellipse((130,99,143,116),fill=outline)
+                draw.arc((98,108,126,136),0,180,fill=outline,width=5)
+                draw.ellipse((69,117,86,126),fill="#f69081")
+                draw.ellipse((138,117,155,126),fill="#f69081")
+                frames.append(sticker)
+            data=BytesIO()
+            frames[0].save(data,format="WEBP",lossless=True,save_all=True,append_images=frames[1:],duration=450,loop=0)
+            payload[f"assets/sticker-{number}.webp"]=data.getvalue()
         # Equal-size conversion used to return a recycled last frame. Also
         # exercise the downscaled path. These files never go into production.
         for edge, delays in ((128, [500, 500]), (640, [500, 500]), (192, [240, 530])):

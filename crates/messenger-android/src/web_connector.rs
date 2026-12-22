@@ -628,6 +628,9 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
     // An optional scan accelerator must never prevent receiving new messages.
     {
         let _writer = inbox_write_lock();
+        if store.prepare_stickers(&account).is_err() {
+            lock(&shared.status).note_error("storage: sticker index unavailable");
+        }
         if store.prepare_notifications(&account).is_err() {
             lock(&shared.status).note_error("storage: notification index unavailable");
         }
@@ -879,6 +882,20 @@ mod jni_boundary {
             super::session(handle as u64)?;
             Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
         })).ok().flatten().unwrap_or(std::ptr::null_mut())
+    }
+
+    /// An in-memory hint for the already checked sticker list. A send still
+    /// validates this catalog ID and its exact source against current history.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_knownStickerNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle:jlong, source:JString<'_>, id:JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared=super::session(handle as u64)?;
+            let source=crate::inbox_jni::identifier(&mut env,&source).ok()?;
+            let id=crate::inbox_jni::identifier(&mut env,&id).ok()?;
+            super::lock(&shared.pictures).attachments.get(&source,&id)?.sticker
+        })).ok().flatten().unwrap_or(0)
     }
 
     /// Off-main-thread eligibility check. Return the ID to pin the sticker through confirmation.

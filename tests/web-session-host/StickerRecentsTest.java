@@ -75,6 +75,25 @@ public final class StickerRecentsTest {
         for (int i = 0; i < 100; i++) many.append(i == 0 ? "" : "\n").append("t\tm").append(i).append('\t').append(i);
         check(StickerRecents.parse(many.toString()).size() == StickerRecents.CAP, "parse re-applies the cap");
 
+        StickerRecents pins = files.open("pins");
+        StickerRecents.Entry one = new StickerRecents.Entry("1","first",1);
+        StickerRecents.Entry copy = new StickerRecents.Entry("1","again",2);
+        StickerRecents.Entry hidden = new StickerRecents.Entry("2","sealed",3,true);
+        StickerRecents.Entry last = new StickerRecents.Entry("3","last",4);
+        Map<StickerRecents.Entry,Long> eligible=new java.util.LinkedHashMap<>();
+        eligible.put(one,12L); eligible.put(hidden,99L); eligible.put(last,77L); eligible.put(copy,12L);
+        pins.record("1","first",200);
+        pins.record("2","sealed",300);
+        pins.record("3","last",400);
+        check(ids(pins.tab(eligible,false)).equals("last again"), "deduplicate plain catalog items and reject encrypted seeds");
+        check(ids(pins.tab(eligible,true)).equals("last first"),"favorites use a live exact identity");
+        check(pins.references().length==6 && pins.contains(one), "favorite ID pairs");
+        check(pins.remove(one) && !pins.remove(one) && !files.open("pins").contains(one),"unpin once and persist");
+        eligible.remove(last);
+        check(pins.tab(eligible,true).isEmpty(),"withdrawn favorites disappear");
+        eligible.put(hidden,null);
+        check(ids(pins.tab(eligible,true)).equals("sealed"),"an encrypted destination can select a saved encrypted favorite");
+
         check(StickerTray.gridEdge(84) == 84 && StickerTray.gridEdge(420) == 192, "density cap");
         check(StickerTray.gridEdge(0) == 1 && StickerTray.gridEdge(Integer.MAX_VALUE) == 192, "valid pixel bounds");
         check(StickerTray.gridEdge(420) * StickerTray.gridEdge(420) * 4 * StickerRecents.CAP <= StickerTray.CACHE_BYTES,

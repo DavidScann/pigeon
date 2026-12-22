@@ -38,7 +38,7 @@ public final class ChatFixtureActivity extends Activity {
         Path directory = getNoBackupFilesDir().toPath();
         synchronized (SEED) {
             Path old = directory.resolve("web-inbox-7.sqlite");
-            Path original = directory.resolve("inbox-before-reaction-people.sqlite");
+            Path original = directory.resolve("inbox-before-sticker-tray.sqlite");
             if (Files.notExists(original)) {
                 if (Files.exists(old)) Files.move(old, original);
                 else Files.createFile(original);
@@ -53,6 +53,11 @@ public final class ChatFixtureActivity extends Activity {
             String stage = "fixture";
             try {
                 String path = interactiveSeed().toString();
+                StickerRecents.Entry[] catalog=NativeInbox.stickerRefsNative(path,"7",true,new String[0]);
+                StickerRecents.Entry[] recent=NativeInbox.stickerRefsNative(path,"7",false,new String[0]);
+                if (catalog==null || recent==null || catalog.length!=3 || recent.length!=5 || !recent[0].encrypted
+                        || !recent[0].id.equals("sample-sticker-4")) throw new IllegalStateException();
+                android.util.Log.i("OfflineChatCheck","PASS sticker history, withdrawal and catalog filter");
                 NativeInbox.Reaction[] saved = NativeInbox.reactionPeopleNative(path, "7", "state-thread", "m3", null);
                 if (saved == null || saved.length != 3 || !"😂  You".equals(saved[1].label("7")))
                     throw new IllegalStateException();
@@ -224,6 +229,16 @@ public final class ChatFixtureActivity extends Activity {
      * bundled synthetic data, using the production chooser and viewer. */
     private final class SampleFiles implements WebChatTools.MediaSource {
         public long session() { return 1; }
+        public long catalog(long s, StickerRecents.Entry item) {
+            return "other".equals(item.thread) && item.id.matches("sample-sticker-[0-2]") ? 100 + item.timestampMs : 0;
+        }
+        public byte[] sticker(long s, StickerRecents.Entry item) {
+            if (!item.id.matches("sample-sticker-[0-4]")) return null;
+            String suffix = item.id.substring("sample-sticker-".length());
+            try (InputStream in = getAssets().open("sticker-" + suffix + ".webp")) {
+                return AttachmentInput.read(in, -1);
+            } catch (Exception failed) { return null; }
+        }
         public long avatarVersion(long s,String thread) {
             return "state-thread".equals(thread) ? 15 : "other".equals(thread) ? 16 : 0;
         }
@@ -240,6 +255,8 @@ public final class ChatFixtureActivity extends Activity {
         }
         public long stamp(long s, NativeInbox.Message row) { return album(row) ? (1L << 6) | 2L : 0; }
         public NativeWebSession.Part[] parts(long s, NativeInbox.Message row) {
+            if (row.kind==NativeInbox.KIND_STICKER) return new NativeWebSession.Part[]{
+                    new NativeWebSession.Part(0,NativeInbox.KIND_STICKER,null)};
             if (!album(row)) return null;
             return new NativeWebSession.Part[]{
                     new NativeWebSession.Part(1L, NativeInbox.KIND_IMAGE, "Lake.gif"),
@@ -247,12 +264,14 @@ public final class ChatFixtureActivity extends Activity {
             };
         }
         public byte[] preview(long s, NativeInbox.Message row, long token) {
+            if (row.kind==NativeInbox.KIND_STICKER) return sticker(s,new StickerRecents.Entry(row.threadId,row.id,0));
             if (!album(row) || token != 1) return null;
             try (InputStream in = getAssets().open("test-128.gif")) {
                 return AttachmentInput.read(in, -1);
             } catch (Exception failed) { return null; }
         }
         public byte[] load(long s, NativeInbox.Message row, long token) {
+            if (row.kind==NativeInbox.KIND_STICKER) return preview(s,row,token);
             if (!album(row)) return null;
             android.util.Log.i("OfflineChatCheck", "Fixture file selected " + token);
             if (token == 2) return "Synthetic map".getBytes(java.nio.charset.StandardCharsets.UTF_8);

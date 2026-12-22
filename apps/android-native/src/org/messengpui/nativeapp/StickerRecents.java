@@ -3,23 +3,28 @@ package org.messengpui.nativeapp;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 /**
- * The recent-stickers list of one account: at most {@link #CAP} {@code (thread, message id)} pairs, newest
- * first by message time, never the same pair twice. Only references are kept, never sticker bytes; the
+ * A saved list of favorite sticker references for one account: at most {@link #CAP} {@code (thread, message id)} pairs, newest
+ * first by selection time, never the same pair twice. Only references are kept, never sticker bytes; the
  * sticker itself is fetched again from the session when the tray opens. The list lives in the
  * SharedPreferences file {@link #preferencesName}, which sign-out clears. Pure logic; no Android classes.
  */
 final class StickerRecents {
     static final int CAP = 24;
     private static final int MAX_FIELD = 256;
-    private static final String KEY = "recent";
 
     static final class Entry {
         final String thread, id;
         final long timestampMs;
+        final boolean encrypted;
         Entry(String thread, String id, long timestampMs) {
+            this(thread,id,timestampMs,false);
+        }
+        Entry(String thread, String id, long timestampMs, boolean encrypted) {
             this.thread = thread; this.id = id; this.timestampMs = timestampMs;
+            this.encrypted = encrypted;
         }
         @Override public boolean equals(Object other) {
             return other instanceof Entry && ((Entry) other).thread.equals(thread) && ((Entry) other).id.equals(id);
@@ -70,6 +75,47 @@ final class StickerRecents {
         while (current.size() > CAP) current.remove(current.size() - 1);
         entries = current;
         store.write(serialize(current));
+        return true;
+    }
+
+    boolean contains(Entry entry) {
+        if (entries == null) entries = parse(store.read());
+        return entries.contains(entry);
+    }
+
+    /** Eligible identities come from the checked inbox. Ignore stored
+     * timestamps for Recent and deduplicate catalog copies within each tab. */
+    List<Entry> tab(Map<Entry,Long> eligible, boolean pinned) {
+        List<Entry> candidates=new ArrayList<>(eligible.keySet());
+        if (pinned) {
+            List<Entry> order=list();
+            candidates.removeIf(item -> !order.contains(item));
+            candidates.sort((a,b)->Integer.compare(order.indexOf(a),order.indexOf(b)));
+        } else candidates.sort((a,b)->Long.compare(b.timestampMs,a.timestampMs));
+        List<Entry> result=new ArrayList<>();
+        java.util.Set<Long> catalog=new java.util.HashSet<>();
+        for (Entry entry:candidates) {
+            Long sticker=eligible.get(entry);
+            if (sticker!=null && (entry.encrypted || sticker<=0 || !catalog.add(sticker))) continue;
+            result.add(entry);
+            if (result.size()==CAP) break;
+        }
+        return result;
+    }
+
+    String[] references() {
+        List<Entry> saved = list();
+        String[] pairs = new String[2 * saved.size()];
+        int i = 0;
+        for (Entry entry : saved) { pairs[i++] = entry.thread; pairs[i++] = entry.id; }
+        return pairs;
+    }
+
+    boolean remove(Entry entry) {
+        List<Entry> saved = list();
+        if (!saved.remove(entry)) return false;
+        entries = saved;
+        store.write(serialize(saved));
         return true;
     }
 

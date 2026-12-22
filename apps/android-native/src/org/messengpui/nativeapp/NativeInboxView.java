@@ -47,8 +47,6 @@ final class NativeInboxView {
         default long mediaStamp(NativeInbox.Message row) { return 0; }
         void openMedia(NativeInbox.Message row);
         default void showReactions(NativeInbox.Message row) {}
-        /** A row was drawn. Lets the host note stickers for its recents tray; must be cheap. */
-        default void seen(NativeInbox.Message row) { }
         void pick(String thread, NativeSendBar bar);
         /** The mic was tapped: start or stop a voice note. The bar shows the recording state. */
         default void voice(String thread, NativeSendBar bar) {}

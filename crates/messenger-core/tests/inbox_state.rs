@@ -510,3 +510,48 @@ fn quoted_media_uses_the_same_current_label_in_history_and_drafts() {
         assert!(store.message_detail(&reply).unwrap().reply.is_none());
     }
 }
+
+#[test]
+fn sticker_tray_uses_only_saved_live_sources_and_filters_before_limiting() {
+    use messenger_core::sqlite::inbox::{ThreadMeta,PlainRemoval};
+    let db=Database::new();
+    let mut store=db.open();
+    let meta=|id:&str,kind,encrypted|ThreadMeta{thread_id:id.into(),name:None,kind,encrypted,last_activity_ms:0,
+        unread_count:None,has_messages:false};
+    store.upsert_threads(ME,&[meta(THREAD,15,true),meta("1",1,false),meta("2",0,false)]).unwrap();
+    let item=|id:&str,thread:&str,at|InboxMessage{thread_id:thread.into(),..message(id,"alice","",at)};
+    let mut updates=Vec::new();
+    for i in 0..125 {
+        updates.push(InboxChange::Attachment{message:item(&format!("item-{i:03}"),THREAD,100+i/2),kind:MessageKind::Sticker});
+    }
+    for (id,thread,kind) in [("one","1",MessageKind::Sticker),("blocked","2",MessageKind::Sticker),("other","3",MessageKind::Sticker),
+        ("picture","1",MessageKind::Image),("gone","1",MessageKind::Sticker)] {
+        updates.push(InboxChange::Attachment{message:item(id,thread,5),kind});
+    }
+    store.apply_changes(ME,&updates).unwrap();
+    store.apply_unsend(ME,"gone","alice").unwrap();
+    let mut reader=InboxReader::default();
+    let pins=vec![(THREAD.to_owned(),"item-002".into()),("1".into(),"gone".into()),("2".into(),"one".into())];
+    for indexed in [false,true] {
+        if indexed {
+            assert!(store.prepare_stickers("other").is_err());
+            store.prepare_notifications(ME).unwrap();
+            store.prepare_stickers(ME).unwrap();
+            store.prepare_stickers(ME).unwrap();
+        }
+        let rows=reader.sticker_refs(&db.path(),ME,false,&pins).unwrap();
+        assert_eq!(rows.len(),97);
+        assert_eq!(rows[0].id,"item-002");
+        assert!(rows[0].encrypted);
+        assert_eq!(rows[1].id,"item-124");
+        assert_eq!(rows[2].id,"item-123");
+        let catalog=reader.sticker_refs(&db.path(),ME,true,&pins).unwrap();
+        assert_eq!(catalog.len(),1);
+        assert_eq!(catalog[0].id,"one");
+        assert!(!catalog[0].encrypted);
+    }
+    store.remove_plain(ME,&[PlainRemoval::Message{thread:"1",id:"one"}]).unwrap();
+    assert!(reader.sticker_refs(&db.path(),ME,true,&pins).unwrap().is_empty());
+    assert!(reader.sticker_refs(&db.path(),"wrong",false,&[]).is_err());
+    assert!(reader.sticker_refs(&db.path(),ME,false,&vec![("a".into(),"b".into());25]).is_err());
+}
