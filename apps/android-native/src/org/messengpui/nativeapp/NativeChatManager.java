@@ -1,6 +1,6 @@
 package org.messengpui.nativeapp;
 
-/** Chat management on the running web session, for unencrypted chats only. See {@code ChatManager}. */
+/** Chat management on the running web session. See {@code ChatManager}. */
 final class NativeChatManager {
     static {
         System.loadLibrary("messenger_android");
@@ -9,8 +9,10 @@ final class NativeChatManager {
     private NativeChatManager() {}
 
     /**
-     * The saved chat, or null: encrypted ("0"/"1"), kind, member, listed, name, account mute, then an ID and
-     * a name for each member. Reads the inbox: call off the main thread.
+     * The saved chat, or null: encrypted ("0"/"1"), kind, member, listed, name, account mute, folder
+     * ("0" inbox, "1" requests, "2" spam, "3" archived, "4" hidden), the other person of a one-to-one or
+     * empty, blocked ("0"/"1"), then an ID and a name for each member. Reads the inbox: call off the main
+     * thread.
      */
     static native String[] infoNative(String inboxPath, String account, String thread);
 

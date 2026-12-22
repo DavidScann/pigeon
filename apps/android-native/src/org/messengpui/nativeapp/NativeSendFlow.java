@@ -40,7 +40,8 @@ final class NativeSendFlow {
         /** Held by its folder: nothing is sent, and the composer says why. */
         REQUEST("Accept this request to reply"),
         SPAM("This chat is in Spam, so you can\u2019t reply here"),
-        HIDDEN("This chat is hidden, so you can\u2019t reply here");
+        HIDDEN("This chat is hidden, so you can\u2019t reply here"),
+        BLOCKED("You blocked this person. Unblock to reply.");
 
         final String held;
         Kind() { this(null); }
@@ -158,6 +159,9 @@ final class NativeSendFlow {
     String held() { return threadId == null ? null : kind.held; }
 
     Kind kind() { return kind; }
+
+    /** Whether {@link #kind()} is being read again and may be about to change. */
+    boolean checking() { return checking; }
 
     /** Identifies the open conversation, even across a close and reopen with the same ID. */
     long generation() { return generation; }

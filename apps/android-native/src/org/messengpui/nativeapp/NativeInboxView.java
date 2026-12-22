@@ -87,6 +87,8 @@ final class NativeInboxView {
         default String quickEmoji(String thread) { return null; }
         int accent(String thread);
         void options(String thread, Runnable refresh);
+        /** Adds what a chat held in requests or spam allows. {@code refresh} runs after a confirmed change. */
+        default void heldActions(String thread, LinearLayout column, Runnable refresh) {}
         /** Opens Meta's Messenger on this chat for a call. This app never places one. */
         default void call(String thread, boolean video) {}
         void dispose();
@@ -182,16 +184,7 @@ final class NativeInboxView {
             TextView menu = action("•••", () -> {
                 if (displayed != null && current() && displayed.screen == Screen.HISTORY) {
                     String thread = displayed.selectedThreadId;
-                    features.options(thread, () -> {
-                        if (!current() || displayed.screen != Screen.HISTORY || !thread.equals(displayed.selectedThreadId)) return;
-                        if (features.removed(thread)) {
-                            controller.showThreads();
-                            controller.refreshThreads();
-                            return;
-                        }
-                        applyTheme(thread);
-                        showBanner();
-                    });
+                    features.options(thread, () -> chatChanged(thread));
                 }
             });
             menu.setContentDescription("Chat options and theme");
@@ -308,6 +301,7 @@ final class NativeInboxView {
         NativeSendFlow.Sender sender = controller.sender();
         if (features != null && sender != null) adapter.showDrafts(features.drafts(), sender::allowed);
         sendBar = sender == null ? null : new NativeSendBar(context, root, density, sender, this::showBanner, features);
+        if (sendBar != null) sendBar.onHeldChange(this::chatChanged);
         if (readOnly && sendBar != null) adapter.swipeReplies(this::replyGeneration, message -> {
             if (replyGeneration(message) >= 0) sendBar.startReply(message);
         });
@@ -318,6 +312,19 @@ final class NativeInboxView {
         if (readOnly) rows.watchEdges(this::loadAhead);
         controller.setListener(this::render);
         render(controller.state());
+    }
+
+    /** Something was changed about the open chat: redraw it, or leave it once it has been deleted. */
+    private void chatChanged(String thread) {
+        if (!current() || displayed.screen != Screen.HISTORY || !thread.equals(displayed.selectedThreadId)) return;
+        if (features.removed(thread)) {
+            controller.showThreads();
+            controller.refreshThreads();
+            return;
+        }
+        if (sendBar != null) sendBar.refreshHeld();
+        applyTheme(thread);
+        showBanner();
     }
 
     private void hideKeyboard() {

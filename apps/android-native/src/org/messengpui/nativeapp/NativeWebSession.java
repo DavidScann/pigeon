@@ -131,6 +131,8 @@ final class NativeWebSession {
     static final int SEND_HELD_REQUEST = 3;
     static final int SEND_HELD_SPAM = 4;
     static final int SEND_HELD_HIDDEN = 5;
+    /** A one-to-one chat with a person this account blocked. */
+    static final int SEND_BLOCKED = 6;
 
     /** Memory-only session watch. Negative when unavailable. */
     static native long routeRevisionNative(long handle, String thread);

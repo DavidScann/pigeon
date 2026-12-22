@@ -293,6 +293,10 @@ final class WebChatTools implements NativeInboxView.Features {
         return session != 0 && NativeWebSession.typingNative(session, thread);
     }
 
+    @Override public void heldActions(String thread, LinearLayout column, Runnable refresh) {
+        if (!disposed) manager.heldActions(thread, column, refresh);
+    }
+
     @Override public void options(String thread, Runnable refresh) {
         if (thread == null) return;
         manager.load(thread, chat -> { if (!disposed) options(thread, chat, refresh); });

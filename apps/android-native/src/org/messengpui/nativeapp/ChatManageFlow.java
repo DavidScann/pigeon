@@ -15,7 +15,8 @@ import java.util.function.LongConsumer;
  */
 final class ChatManageFlow {
     /** Matches the numbers in {@code web_connector/manage.rs}. */
-    static final int RENAME = 1, ADD = 2, REMOVE = 3, LEAVE = 4, DELETE = 5, MUTE = 6, CREATE = 7;
+    static final int RENAME = 1, ADD = 2, REMOVE = 3, LEAVE = 4, DELETE = 5, MUTE = 6, CREATE = 7,
+            ACCEPT = 8, BLOCK = 9, UNBLOCK = 10;
     static final long POLL_MS = 300, TIMEOUT_MS = 60_000, SAVED_TIMEOUT_MS = 15_000;
     static final long MUTE_UNTIL_OFF = -1, MUTE_OFF = 0;
     static final int MAX_NAME = 100;
@@ -43,8 +44,12 @@ final class ChatManageFlow {
 
     /** One saved chat, as {@code NativeChatManager.infoNative} lays it out. */
     static final class Chat {
-        final boolean encrypted, member, listed;
+        final boolean encrypted, member, listed, blocked;
         final int kind;
+        /** The folder the chat is in: inbox 0, requests 1, spam 2, archived 3, hidden 4. */
+        final String folder;
+        /** The other person of a one-to-one chat, or empty. */
+        final String peer;
         final String name;
         final long muteUntil;
         final List<Member> members;
@@ -55,15 +60,18 @@ final class ChatManageFlow {
             this.member = "1".equals(v[2]);
             this.listed = "1".equals(v[3]);
             this.name = v[4];
+            this.folder = v[6];
+            this.peer = v[7];
+            this.blocked = "1".equals(v[8]);
             this.muteUntil = muteUntil;
             this.members = members;
         }
 
         static Chat parse(String[] v) {
-            if (v == null || v.length < 6 || v.length % 2 != 0) return null;
+            if (v == null || v.length < 9 || v.length % 2 == 0) return null;
             try {
                 List<Member> members = new ArrayList<>();
-                for (int i = 6; i < v.length; i += 2) members.add(new Member(v[i], v[i + 1]));
+                for (int i = 9; i < v.length; i += 2) members.add(new Member(v[i], v[i + 1]));
                 return new Chat(v, Integer.parseInt(v[1]), Long.parseLong(v[5]),
                         Collections.unmodifiableList(members));
             } catch (NumberFormatException malformed) {
@@ -78,13 +86,40 @@ final class ChatManageFlow {
         boolean inGroup() { return plain() && kind == 2 && member; }
 
         boolean mutedAt(long now) { return muteUntil == MUTE_UNTIL_OFF || muteUntil > now; }
+
+        /** Waiting in Message requests or Spam. */
+        boolean request() { return "1".equals(folder) || "2".equals(folder); }
+
+        /** Outside Chats and Archived, where it cannot be replied to. */
+        boolean held() { return request() || "4".equals(folder); }
+
+        /** A one-to-one or group, with or without encryption. */
+        boolean known() { return plain() || encrypted && (kind == 15 || kind == 16); }
+
+        /** The other person's name, or a plain stand-in while none is saved. */
+        String who() {
+            for (Member one : members) if (one.id.equals(peer) && !one.name.isEmpty()) return one.name;
+            return name.isEmpty() ? "this person" : name;
+        }
     }
 
-    enum Option { MEMBERS, RENAME, MUTE, LEAVE, DELETE }
+    enum Option { MEMBERS, RENAME, MUTE, LEAVE, DELETE, ACCEPT, BLOCK, UNBLOCK }
 
     static List<Option> options(Chat chat) {
         List<Option> out = new ArrayList<>();
-        if (chat == null || !chat.plain()) return out;
+        if (chat == null || !chat.known()) return out;
+        Option block = chat.peer.isEmpty() ? null : chat.blocked ? Option.UNBLOCK : Option.BLOCK;
+        if (chat.held()) {
+            if (chat.request()) out.add(Option.ACCEPT);
+            // Deleting an encrypted chat is not supported.
+            if (chat.plain()) out.add(Option.DELETE);
+            if (block != null) out.add(block);
+            return out;
+        }
+        if (!chat.plain()) {
+            if (block != null) out.add(block);
+            return out;
+        }
         if (chat.inGroup()) {
             out.add(Option.MEMBERS);
             out.add(Option.RENAME);
@@ -92,6 +127,7 @@ final class ChatManageFlow {
         // A one-to-one may be saved without its member list.
         if (chat.member || chat.kind == 1 && !chat.listed) out.add(Option.MUTE);
         if (chat.inGroup()) out.add(Option.LEAVE);
+        if (block != null) out.add(block);
         out.add(Option.DELETE);
         return out;
     }
@@ -144,12 +180,28 @@ final class ChatManageFlow {
                             + "return unless someone in the group adds you. The chat stays in your list.", "Leave");
         }
 
-        static Command delete(String thread, boolean stillInGroup) {
+        /** {@code canLeave} is false where leaving is not offered, as for a held chat. */
+        static Command delete(String thread, boolean stillInGroup, boolean canLeave) {
             String message = "This removes the chat and its history from your account on all your devices. "
                     + "It cannot be undone. Other people keep their copy.";
             if (stillInGroup) message += " It does not leave the group: you stay a member and a new message "
-                    + "can bring the chat back. To leave, use Leave group first.";
+                    + "can bring the chat back.";
+            if (stillInGroup && canLeave) message += " To leave, use Leave group first.";
             return of(DELETE, thread, "", new String[0], 0).asking("Delete this chat?", message, "Delete");
+        }
+
+        static Command accept(String thread) {
+            return of(ACCEPT, thread, "", new String[0], 0);
+        }
+
+        static Command block(String thread, String who) {
+            return of(BLOCK, thread, "", new String[0], 0).asking("Block " + who + "?",
+                    "They are blocked on your account, on all your devices. You cannot reply to them until you "
+                            + "unblock them from chat options.", "Block");
+        }
+
+        static Command unblock(String thread) {
+            return of(UNBLOCK, thread, "", new String[0], 0);
         }
 
         static Command mute(String thread, long until) {

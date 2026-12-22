@@ -13,6 +13,8 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.util.Objects;
+import java.util.function.Consumer;
 import org.messengpui.nativeapp.ChatDrafts.Draft;
 
 /**
@@ -41,6 +43,10 @@ final class NativeSendBar {
     private final LinearLayout parent;
     /** Stands where the composer would, for a chat whose folder forbids replies. Made when first needed. */
     private TextView held;
+    /** Holds the choices under the held line for a request or spam chat, and names what they were built for. */
+    private LinearLayout heldChoices;
+    private String heldChoicesFor;
+    private Consumer<String> heldChanged;
     private TextView attach, emojis, mic, micCancel;
     /** True while a voice note is being recorded; the host drives this through {@link #voiceState}. */
     private boolean recording, replacing, choosing;
@@ -388,7 +394,10 @@ final class NativeSendBar {
         // The result of a send made before the chat moved stays readable.
         if (reason != null && !flow.line().isEmpty()) reason += "\n" + flow.line();
         if (held == null) {
-            if (reason == null) return;
+            if (reason == null) {
+                showHeldChoices();
+                return;
+            }
             held = new TextView(context);
             held.setTextSize(14);
             held.setTextColor(palette.muted);
@@ -399,6 +408,43 @@ final class NativeSendBar {
         }
         if (reason != null && !reason.contentEquals(held.getText())) held.setText(reason);
         held.setVisibility(reason != null && !choosing ? View.VISIBLE : View.GONE);
+        showHeldChoices();
+    }
+
+    private void showHeldChoices() {
+        NativeSendFlow.Kind kind = flow.kind();
+        boolean offered = features != null && !choosing && flow.held() != null
+                && (kind == NativeSendFlow.Kind.REQUEST || kind == NativeSendFlow.Kind.SPAM);
+        // Keep what is shown until the check in progress says whether the chat is still held.
+        if (offered && flow.checking()) return;
+        String wanted = offered ? thread + " " + kind + " " + flow.generation() : null;
+        if (Objects.equals(wanted, heldChoicesFor)) return;
+        heldChoicesFor = wanted;
+        if (heldChoices != null) heldChoices.removeAllViews();
+        if (wanted == null) return;
+        if (heldChoices == null) {
+            heldChoices = new LinearLayout(context);
+            heldChoices.setOrientation(LinearLayout.VERTICAL);
+            parent.addView(heldChoices, new LinearLayout.LayoutParams(-1, -2));
+        }
+        // A fresh column each time, so a slow read for an earlier chat fills one that is no longer shown.
+        LinearLayout column = new LinearLayout(context);
+        column.setOrientation(LinearLayout.VERTICAL);
+        heldChoices.addView(column, new LinearLayout.LayoutParams(-1, -2));
+        String of = thread;
+        features.heldActions(of, column, () -> {
+            if (heldChanged != null) heldChanged.accept(of);
+        });
+    }
+
+    /** Told after a change made from the held choices was confirmed. */
+    void onHeldChange(Consumer<String> listener) { heldChanged = listener; }
+
+    /** Reads the held chat again, after something about it changed. */
+    void refreshHeld() {
+        if (heldChoices != null) heldChoices.removeAllViews();
+        heldChoicesFor = null;
+        showHeld();
     }
 
     String notice() {

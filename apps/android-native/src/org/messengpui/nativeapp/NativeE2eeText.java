@@ -108,6 +108,7 @@ final class NativeE2eeText {
             case "group_lookup_failed": case "group_lookup_timed_out": return "Messenger did not list the group's members";
             case "not_in_group": return "you are not in this group";
             case "not_one_to_one": case "thread_held": return "you cannot write in this chat";
+            case "thread_blocked": return "you blocked this person";
             case "thread_changed": return "sending was turned off or the chat changed";
             case "unknown_thread": return "this conversation is not known";
             case "unknown_message": return "that message is not saved in this chat";

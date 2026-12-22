@@ -11,6 +11,7 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -2678,9 +2679,91 @@ public final class NativeInboxViewTest {
         } finally { featuresForNext = null; }
     }
 
+    /** What a held chat was offered: where its choices go and what a confirmed one runs. */
+    private static final class HeldAsked {
+        final String thread;
+        final LinearLayout column;
+        final Runnable refresh;
+        HeldAsked(String thread, LinearLayout column, Runnable refresh) {
+            this.thread = thread;
+            this.column = column;
+            this.refresh = refresh;
+        }
+    }
+
+    private static void heldChatOffersItsChoices() {
+        ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked = new ArrayDeque<>();
+        ArrayList<HeldAsked> offers = new ArrayList<>();
+        java.util.HashSet<String> removed = new java.util.HashSet<>();
+        ScriptedSender session = new ScriptedSender();
+        senderForNext = session;
+        featuresForNext = folderFeatures(asked, offers, removed);
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page("more-chats", SECOND, FIRST));
+            headerAction(h, FOLDERS).performClick();
+            asked.remove().accept(NativeInboxController.ThreadList.REQUESTS);
+            h.drain();
+            h.complete(null, null, page("more-requests", FIRST, SECOND));
+            h.row(1, null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            check(offers.isEmpty(), "nothing is offered before the chat is known to be held");
+            session.checks.remove(0).accept(Kind.REQUEST);
+            check(offers.size() == 1 && SECOND.threadId.equals(offers.get(0).thread), "a request gets its choices");
+            LinearLayout column = offers.get(0).column;
+            LinearLayout slot = (LinearLayout) h.rootView.getChildAt(h.rootView.getChildCount() - 1);
+            check(slot.getChildCount() == 1 && slot.getChildAt(0) == column, "under the reason");
+            h.view.refreshSend();
+            check(offers.size() == 1, "not rebuilt while nothing changed");
+
+            // Blocking leaves it a request; the confirmed change reads the chat again.
+            offers.get(0).refresh.run();
+            check(offers.size() == 2 && offers.get(1).column != column, "read again after a change");
+            check(slot.getChildCount() == 1 && slot.getChildAt(0) == offers.get(1).column,
+                    "the old choices are replaced");
+
+            // Accepted: the composer returns and the choices go.
+            session.routeChanges.put(SECOND.threadId, 1L);
+            h.view.refreshSend();
+            session.checks.remove(0).accept(Kind.PLAIN);
+            check(slot.getChildCount() == 0 && offers.size() == 2, "no choices beside a composer");
+
+            // A blocked chat in Chats says why, with no request choices.
+            session.routeChanges.put(SECOND.threadId, 2L);
+            h.view.refreshSend();
+            session.checks.remove(0).accept(Kind.BLOCKED);
+            TextView reason = (TextView) h.rootView.getChildAt(h.rootView.getChildCount() - 2);
+            check(offers.size() == 2 && slot.getChildCount() == 0 && reason.getVisibility() == View.VISIBLE
+                    && "You blocked this person. Unblock to reply.".contentEquals(reason.getText()), "blocked");
+
+            session.routeChanges.put(SECOND.threadId, 3L);
+            h.view.refreshSend();
+            session.checks.remove(0).accept(Kind.SPAM);
+            check(offers.size() == 3, "spam gets its choices");
+
+            // Deleted: the chat is left for the list it came from.
+            removed.add(SECOND.threadId);
+            offers.get(2).refresh.run();
+            h.drain();
+            check("Message requests".contentEquals(h.title.getText()), "a deleted chat closes");
+            check(reason.getVisibility() == View.GONE && slot.getChildCount() == 0 && offers.size() == 3,
+                    "with its choices");
+        }
+    }
+
     private static NativeInboxView.Features folderFeatures(
             ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked) {
+        return folderFeatures(asked, new ArrayList<>(), new java.util.HashSet<>());
+    }
+
+    private static NativeInboxView.Features folderFeatures(
+            ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked,
+            ArrayList<HeldAsked> offers, java.util.HashSet<String> removed) {
         return new NativeInboxView.Features() {
+            public boolean removed(String thread) { return removed.contains(thread); }
+            public void heldActions(String thread, LinearLayout column, Runnable refresh) {
+                offers.add(new HeldAsked(thread, column, refresh));
+            }
             public void avatar(TextView view, String thread) {}
             public void openMedia(NativeInbox.Message row) {}
             public void pick(String thread, NativeSendBar bar) {}
@@ -2770,7 +2853,7 @@ public final class NativeInboxViewTest {
             h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
             LinearLayout bar = (LinearLayout) h.rootView.getChildAt(8);
             session.checks.remove(0).accept(Kind.REQUEST);
-            TextView held = (TextView) h.rootView.getChildAt(h.rootView.getChildCount() - 1);
+            TextView held = (TextView) h.rootView.getChildAt(h.rootView.getChildCount() - 2);
             check(bar.getVisibility() == View.GONE && held.getVisibility() == View.VISIBLE
                     && "Accept this request to reply".contentEquals(held.getText()), "a reason instead of the composer");
             // Accepting it elsewhere changes its route and the composer returns.
@@ -3647,6 +3730,7 @@ public final class NativeInboxViewTest {
         olderChatsLoadWhileScrolling();
         newMessageButton();
         folderListsFromTheChatsMenu();
+        heldChatOffersItsChoices();
         signedInChatSearch();
         signedInSwipesAndPicker();
         editUnsendOwnMessage();

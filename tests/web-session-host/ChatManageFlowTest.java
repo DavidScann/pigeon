@@ -81,7 +81,14 @@ public final class ChatManageFlowTest {
     }
 
     private static String[] chat(String encrypted, String kind, String member, String listed) {
-        return new String[]{ encrypted, kind, member, listed, "Synthetic", "0", "7", "", "8", "Sam Sample" };
+        return new String[]{ encrypted, kind, member, listed, "Synthetic", "0", "0", "", "0",
+                "7", "", "8", "Sam Sample" };
+    }
+
+    /** A one-to-one with person 8, in the given folder. */
+    private static ChatManageFlow.Chat direct(String encrypted, String kind, String folder, String blocked) {
+        return ChatManageFlow.Chat.parse(new String[]{ encrypted, kind, "1", "1", "Synthetic", "0", folder, "8",
+                blocked, "7", "", "8", "Sam Sample" });
     }
 
     private static List<ChatManageFlow.Option> options(String encrypted, String kind, String member, String listed) {
@@ -93,15 +100,17 @@ public final class ChatManageFlowTest {
                 ChatManageFlow.Command.rename("42", "Trip"),
                 ChatManageFlow.Command.remove("42", "8", "Sam"),
                 ChatManageFlow.Command.leave("42"),
-                ChatManageFlow.Command.delete("42", true),
+                ChatManageFlow.Command.delete("42", true, true),
                 ChatManageFlow.Command.create(Arrays.asList("8", "9"), Arrays.asList("Sam", "Alex")));
     }
 
     private static void whatIsOffered() {
         for (String kind : new String[]{ "1", "2", "15", "16" })
-            check(options("1", kind, "1", "1").isEmpty(), "an encrypted chat offers nothing");
+            check(options("1", kind, "1", "1").isEmpty(), "an encrypted chat with no one to block offers nothing");
         check(options("0", "3", "1", "1").isEmpty() && ChatManageFlow.options(null).isEmpty(), "unknown kinds");
-        check(options("0", "2", "1", "1").equals(Arrays.asList(ChatManageFlow.Option.values())), "a group");
+        check(options("0", "2", "1", "1").equals(Arrays.asList(ChatManageFlow.Option.MEMBERS,
+                ChatManageFlow.Option.RENAME, ChatManageFlow.Option.MUTE, ChatManageFlow.Option.LEAVE,
+                ChatManageFlow.Option.DELETE)), "a group has no one to block");
         check(options("0", "2", "0", "1").equals(Arrays.asList(ChatManageFlow.Option.DELETE)), "a left group");
         check(options("0", "1", "1", "1").equals(
                 Arrays.asList(ChatManageFlow.Option.MUTE, ChatManageFlow.Option.DELETE)), "one-to-one");
@@ -110,7 +119,76 @@ public final class ChatManageFlowTest {
         check(parsed.members.size() == 2 && "Sam Sample".equals(parsed.members.get(1).name), "members");
         check(!parsed.mutedAt(1), "not muted");
         check(ChatManageFlow.Chat.parse(null) == null && ChatManageFlow.Chat.parse(new String[]{ "0" }) == null
-                && ChatManageFlow.Chat.parse(new String[]{ "0", "x", "1", "1", "", "0" }) == null, "malformed");
+                && ChatManageFlow.Chat.parse(new String[]{ "0", "x", "1", "1", "", "0", "0", "", "0" }) == null
+                && ChatManageFlow.Chat.parse(new String[]{ "0", "1", "1", "1", "", "0" }) == null, "malformed");
+    }
+
+    private static void heldChatsOfferOnlyAcceptDeleteAndBlock() {
+        ChatManageFlow.Option accept = ChatManageFlow.Option.ACCEPT, delete = ChatManageFlow.Option.DELETE,
+                block = ChatManageFlow.Option.BLOCK, unblock = ChatManageFlow.Option.UNBLOCK,
+                mute = ChatManageFlow.Option.MUTE;
+        for (String folder : new String[]{ "1", "2" }) {
+            check(ChatManageFlow.options(direct("0", "1", folder, "0"))
+                    .equals(Arrays.asList(accept, delete, block)), "a request");
+            check(ChatManageFlow.options(direct("0", "1", folder, "1"))
+                    .equals(Arrays.asList(accept, delete, unblock)), "a blocked request");
+            check(ChatManageFlow.options(direct("1", "15", folder, "0"))
+                    .equals(Arrays.asList(accept, block)), "an encrypted request cannot be deleted here");
+            ChatManageFlow.Chat group = ChatManageFlow.Chat.parse(new String[]{ "0", "2", "1", "1", "Synthetic",
+                    "0", folder, "", "0" });
+            check(ChatManageFlow.options(group).equals(Arrays.asList(accept, delete)), "a group request");
+        }
+        check(ChatManageFlow.options(direct("0", "1", "4", "0")).equals(Arrays.asList(delete, block)),
+                "a hidden chat is not a request");
+        for (String folder : new String[]{ "0", "3" }) {
+            check(ChatManageFlow.options(direct("0", "1", folder, "0"))
+                    .equals(Arrays.asList(mute, block, delete)), "chats and archived");
+            check(ChatManageFlow.options(direct("0", "1", folder, "1"))
+                    .equals(Arrays.asList(mute, unblock, delete)), "blocked in chats");
+            check(ChatManageFlow.options(direct("1", "15", folder, "0")).equals(Arrays.asList(block)),
+                    "encrypted one-to-one");
+        }
+        check("Sam Sample".equals(direct("0", "1", "1", "0").who()), "the other person is named");
+        ChatManageFlow.Chat unnamed = ChatManageFlow.Chat.parse(new String[]{ "0", "1", "1", "0", "", "0", "1",
+                "8", "0" });
+        check("this person".equals(unnamed.who()), "nobody is named without a name");
+    }
+
+    private static void acceptAndBlock() {
+        ChatManageFlow.Command block = ChatManageFlow.Command.block("42", "Sam");
+        check(block.action == ChatManageFlow.BLOCK && block.title.contains("Sam")
+                && block.message.contains("unblock"), "block asks first");
+        Harness h = new Harness();
+        h.start(block);
+        check(h.questions == 1 && h.sent.isEmpty(), "nothing before yes");
+        h.no.run();
+        check(h.sent.isEmpty(), "cancel blocks no one");
+        ChatManageFlow.Command delete = ChatManageFlow.Command.delete("42", true, false);
+        check(delete.title != null && delete.message.contains("does not leave")
+                && !delete.message.contains("Leave group first"), "a held chat cannot be left");
+
+        for (ChatManageFlow.Command command : Arrays.asList(ChatManageFlow.Command.accept("42"),
+                ChatManageFlow.Command.unblock("42"))) {
+            Harness direct = new Harness();
+            direct.start(command);
+            check(direct.questions == 0 && direct.sent.size() == 1, "sent without a question");
+            direct.start(command);
+            check(direct.sent.size() == 1 && ChatManageFlow.BUSY.equals(direct.last()), "one at a time");
+            direct.pending.accept(1);
+            check(ChatManageFlow.SENDING.equals(direct.last()), "shows progress");
+            direct.state = "unknown";
+            direct.advance(70_000);
+            check(direct.outcomes.equals(Arrays.asList(ChatManageFlow.Outcome.UNKNOWN))
+                    && direct.sent.size() == 1, "not resent");
+
+            Harness off = new Harness();
+            off.sending = false;
+            off.start(command);
+            check(off.sent.isEmpty() && ChatManageFlow.SENDING_OFF.equals(off.last()), "sending off");
+        }
+        check(ChatManageFlow.ACCEPT == 8 && ChatManageFlow.BLOCK == 9 && ChatManageFlow.UNBLOCK == 10
+                && ChatManageFlow.Command.accept("42").action == ChatManageFlow.ACCEPT
+                && ChatManageFlow.Command.unblock("42").action == ChatManageFlow.UNBLOCK, "the native numbers");
     }
 
     private static void eachAsksFirstAndSaysWhatOthersSee() {
@@ -129,7 +207,7 @@ public final class ChatManageFlowTest {
         check(all.get(0).message.contains("Everyone") && all.get(1).message.contains("can see"), "visible");
         check(all.get(3).message.contains("cannot be undone")
                 && all.get(3).message.contains("does not leave"), "delete is not leave");
-        check(!ChatManageFlow.Command.delete("8", false).message.contains("leave"), "one-to-one delete");
+        check(!ChatManageFlow.Command.delete("8", false, true).message.contains("leave"), "one-to-one delete");
         check(all.get(4).message.contains("Sam, Alex") && all.get(4).message.contains("cannot undo"), "create");
         Harness h = new Harness();
         h.start(ChatManageFlow.Command.mute("8", ChatManageFlow.MUTE_UNTIL_OFF));
@@ -238,6 +316,8 @@ public final class ChatManageFlowTest {
 
     public static void main(String[] args) {
         whatIsOffered();
+        heldChatsOfferOnlyAcceptDeleteAndBlock();
+        acceptAndBlock();
         eachAsksFirstAndSaysWhatOthersSee();
         sendingOffOrOfflineSendsNothing();
         doubleTapsSendOnce();

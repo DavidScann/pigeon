@@ -98,6 +98,7 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
             case NativeWebSession.SEND_HELD_REQUEST: return Kind.REQUEST;
             case NativeWebSession.SEND_HELD_SPAM: return Kind.SPAM;
             case NativeWebSession.SEND_HELD_HIDDEN: return Kind.HIDDEN;
+            case NativeWebSession.SEND_BLOCKED: return Kind.BLOCKED;
             default: return Kind.READ_ONLY;
         }
     }

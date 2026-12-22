@@ -42,8 +42,8 @@ import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
 /**
- * The dialogs for renaming, muting, leaving, deleting and creating chats, and the members screen. One
- * instance per inbox screen. Names are never logged or saved here.
+ * The dialogs for renaming, muting, leaving, deleting, blocking and creating chats, the choices under a
+ * held chat, and the members screen. One instance per inbox screen. Names are never logged or saved here.
  */
 final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private final Activity activity;
@@ -140,6 +140,9 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                     ? "Muted on your account (all devices) · change"
                     : "Mute on your account (all devices)";
             case LEAVE: return "Leave group";
+            case ACCEPT: return "Accept request";
+            case BLOCK: return "Block";
+            case UNBLOCK: return "Unblock";
             default: return "Delete chat";
         }
     }
@@ -161,9 +164,41 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             case LEAVE:
                 flow.start(ChatManageFlow.Command.leave(thread), null);
                 break;
+            case ACCEPT:
+                flow.start(ChatManageFlow.Command.accept(thread), null);
+                break;
+            case BLOCK:
+                flow.start(ChatManageFlow.Command.block(thread, chat.who()), null);
+                break;
+            case UNBLOCK:
+                flow.start(ChatManageFlow.Command.unblock(thread), null);
+                break;
             default:
-                flow.start(ChatManageFlow.Command.delete(thread, chat.inGroup()), null);
+                flow.start(ChatManageFlow.Command.delete(thread, chat.inGroup(), !chat.held()), null);
         }
+    }
+
+    /** Fills {@code column}, under the line saying why a held chat cannot be replied to, with what it allows. */
+    void heldActions(String thread, LinearLayout column, Runnable refresh) {
+        load(thread, chat -> {
+            if (chat == null || !chat.held()) return;
+            LinearLayout row = new LinearLayout(activity);
+            for (ChatManageFlow.Option option : ChatManageFlow.options(chat)) {
+                String label = label(option, chat);
+                boolean harmful = option == ChatManageFlow.Option.DELETE || option == ChatManageFlow.Option.BLOCK;
+                String spoken = option == ChatManageFlow.Option.BLOCK || option == ChatManageFlow.Option.UNBLOCK
+                        ? label + " " + chat.who() : label;
+                row.addView(action(label, spoken, harmful ? palette.danger : palette.link,
+                        () -> choose(option, thread, chat, refresh)), new LinearLayout.LayoutParams(0, -2, 1));
+            }
+            column.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            if (chat.encrypted) {
+                TextView note = text("Delete encrypted chats in Meta's Messenger.", 14, palette.muted);
+                note.setGravity(Gravity.CENTER);
+                note.setPadding(dp(16), 0, dp(16), dp(12));
+                column.addView(note, new LinearLayout.LayoutParams(-1, -2));
+            }
+        });
     }
 
     private void rename(String thread, String current) {

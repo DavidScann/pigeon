@@ -21,7 +21,7 @@ public final class NativeSendStatusTest {
         // The native route codes, and which of them leave the composer closed with a reason.
         NativeSendFlow.Kind[] routes = {NativeSendFlow.Kind.READ_ONLY, NativeSendFlow.Kind.PLAIN,
                 NativeSendFlow.Kind.ENCRYPTED, NativeSendFlow.Kind.REQUEST, NativeSendFlow.Kind.SPAM,
-                NativeSendFlow.Kind.HIDDEN};
+                NativeSendFlow.Kind.HIDDEN, NativeSendFlow.Kind.BLOCKED};
         for (int code = 0; code < routes.length; code++) {
             check(NativeSessionSender.kind(code) == routes[code], "route " + code);
             check(routes[code].sends() == (code == 1 || code == 2), "sendable " + code);
@@ -29,6 +29,7 @@ public final class NativeSendStatusTest {
         }
         check(NativeSessionSender.kind(routes.length) == NativeSendFlow.Kind.READ_ONLY, "an unknown route is read-only");
         check("Accept this request to reply".equals(NativeSendFlow.Kind.REQUEST.held), "request wording");
+        check("You blocked this person. Unblock to reply.".equals(NativeSendFlow.Kind.BLOCKED.held), "blocked wording");
 
         expect(plain("queued", null), 7, "queued");
         expect(plain("sent", null), 7, "sending");
