@@ -466,7 +466,7 @@ fn start_upload(
 }
 
 /// The saved chat behind a queue request. Reads the inbox; off the main thread.
-fn saved_chat(path: &std::path::Path, account: &str, thread: &str) -> Option<ChatInfo> {
+pub(super) fn saved_chat(path: &std::path::Path, account: &str, thread: &str) -> Option<ChatInfo> {
     thread_local! {
         static READER: std::cell::RefCell<InboxReader> =
             std::cell::RefCell::new(InboxReader::default());

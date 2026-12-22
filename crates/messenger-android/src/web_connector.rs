@@ -16,6 +16,7 @@ pub(crate) mod expiry;
 mod people;
 mod history;
 mod manage;
+mod polls;
 use plain::Outgoing;
 
 use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
@@ -384,6 +385,7 @@ pub(crate) struct Shared {
     people: Mutex<people::Requests>,
     history: Mutex<history::Requests>,
     manage: Mutex<manage::Requests>,
+    polls: Mutex<polls::Requests>,
     share_activity: AtomicBool,
     pub(crate) stop: AtomicBool,
     pub(crate) e2ee: E2eeControl,
@@ -400,7 +402,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwr
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
-            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), manage: Mutex::default(),
+            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(),
             e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1) }
     }
 
@@ -804,6 +806,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
             shared.drain_people(&mut connector);
             shared.drain_history(&mut connector,&mut store,&account);
             shared.drain_manage(&mut connector,&store,&account,outbox.uploader());
+            shared.drain_polls(&mut connector,&store,&account);
             shared.drain_activity(&mut store,&account,&mut connector);
         }
         sequence_started = true;
@@ -816,7 +819,8 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                         &threads, messages, &mut sequence)
                         // After the thread rows, and before this page's removals.
                         .and_then(|(inserted, changes)|
-                            Ok((inserted, changes + persist_events(&mut store, &account, &records)?)))
+                            Ok((inserted, changes + persist_events(&mut store, &account, &records)?
+                                + polls::persist(&mut store, &account, &records)?)))
                         // A mention only decorates a saved message, so a failure never ends the sync.
                         .map(|(inserted, changes)| {
                             let mentioned = persist_mentions(&mut store, &account, &records).unwrap_or_else(|_| {
@@ -833,6 +837,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                                 lock(&shared.status).note_error("storage: chat mutes unavailable");
                             }
                             shared.observe_manage(&account,&records);
+                            shared.observe_polls(&store,&account,&records);
                             outbox.observe_modifications(&shared,&store,&account,&records);
                             outbox.observe_removals(&shared,&store,&records);
                             shared.plain_activity(&mut store,&account,&records);
@@ -885,6 +890,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                 ConnectorEvent::HistoryAnswered { task_id, accepted } => shared.history_answered(task_id,accepted),
                 ConnectorEvent::ChatRequest { task_id, outcome, followups } => shared.chat_answered(task_id,outcome,&followups),
                 ConnectorEvent::ManageResult { task_id, outcome, created } => {
+                    shared.poll_answered(task_id,outcome,Instant::now());
                     if let Err((step, code)) = shared.settle_manage(&mut store,&account,task_id,outcome,created,Instant::now()) {
                         connector.disconnect();
                         let mut status = lock(&shared.status);
@@ -925,7 +931,7 @@ pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool, e2ee_key: O
     let worker = Arc::clone(&shared);
     // The cookie type is deliberately not Clone; the encrypted client parses its own copy.
     let key = e2ee_key.and_then(|key| Some((Zeroizing::new(key.to_vec()), WebSessionCookies::from_android_record(record).ok()?)));
-    if std::thread::Builder::new().name("web-session".into()).spawn(move || { run(cookies, inbox, key, Arc::clone(&worker)); worker.finish_plain(); worker.finish_people(); worker.finish_history(); worker.finish_manage(); }).is_err() {
+    if std::thread::Builder::new().name("web-session".into()).spawn(move || { run(cookies, inbox, key, Arc::clone(&worker)); worker.finish_plain(); worker.finish_people(); worker.finish_history(); worker.finish_manage(); worker.finish_polls(); }).is_err() {
         lock(&shared.status).fail("thread", false);
     }
     handle

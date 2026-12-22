@@ -22,6 +22,8 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/NewMessageFlowTest.java" \
     "$web_src/NativeChatManager.java" "$web_src/ChatManageFlow.java" "$web_src/ChatManager.java" "$web_src/GroupPhoto.java" \
     "$web_repo/tests/web-session-host/ChatManageFlowTest.java" \
+    "$web_src/NativePolls.java" "$web_src/Polls.java" "$web_src/PollFlow.java" "$web_src/PollCard.java" \
+    "$web_src/PollActions.java" "$web_repo/tests/web-session-host/PollsTest.java" \
     "$web_src/ShareInput.java" "$web_repo/tests/web-session-host/ShareInputTest.java" \
     "$web_src/ShareSpool.java" "$web_repo/tests/web-session-host/ShareSpoolTest.java" \
     "$web_src/ShortcutSync.java" "$web_repo/tests/web-session-host/ShortcutSyncTest.java" \
@@ -68,6 +70,7 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallHandoffT
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeSendFlowTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeSendSettingTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PaletteTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PollsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.GifTranscoderTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.StickerRecentsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatMediaTest

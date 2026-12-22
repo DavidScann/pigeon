@@ -78,6 +78,8 @@ final class NativeInboxView {
         default boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx, long stamp) { return false; }
         default long mediaStamp(NativeInbox.Message row) { return 0; }
         void openMedia(NativeInbox.Message row);
+        /** A card shown in place of an event line that carries a poll, or null to keep the line. */
+        default View pollCard(String thread, String[] poll) { return null; }
         default void showReactions(NativeInbox.Message row) {}
         /** The text with its web and mail addresses marked. */
         default CharSequence links(String text) { return text; }

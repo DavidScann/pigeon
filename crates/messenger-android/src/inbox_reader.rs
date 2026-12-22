@@ -12,7 +12,7 @@ mod android {
         sys::{jint, jlong, jobject},
     };
     use messenger_core::sqlite::inbox::{
-        ComposePreview, InboxMessage, LocalActivity, MessageDetail, PageRequest,
+        ComposePreview, InboxMessage, LocalActivity, MessageDetail, PageRequest, Poll,
         ThreadList, ThreadSummary,
     };
     use std::{
@@ -62,7 +62,7 @@ mod android {
     }
 
     fn error_page(env: &mut JNIEnv<'_>, error: jint) -> jobject {
-        build_page(env, &[], &HashMap::new(), &HashMap::new(), None, None, None, None, error)
+        build_page(env, &[], &HashMap::new(), &HashMap::new(), &HashMap::new(), None, None, None, None, error)
             .unwrap_or(ptr::null_mut())
     }
 
@@ -71,6 +71,7 @@ mod android {
         messages: &[InboxMessage],
         sender_names: &HashMap<String, String>,
         details: &HashMap<String, MessageDetail>,
+        polls: &HashMap<String, Poll>,
         previews: Option<&[ComposePreview]>,
         choices: Option<&[LocalActivity]>,
         next_cursor: Option<&str>,
@@ -167,6 +168,9 @@ mod android {
                 env.set_int_array_region(&array, 0, &pairs)?;
                 env.set_field(&item, "mentions", "[I", JValue::Object(&array))?;
             }
+            if let Some(poll) = polls.get(&message.id) {
+                attach_poll(env, &item, poll)?;
+            }
             env.set_object_array_element(&message_array, index as i32, &item)?;
             env.delete_local_ref(item)?;
             env.delete_local_ref(id)?;
@@ -198,6 +202,31 @@ mod android {
             ],
         )?;
         Ok(page.into_raw())
+    }
+
+    /// Set the row's `poll`: poll ID, question, then for each option its ID, text, whether the
+    /// account chose it, its vote count, how many names follow and the names. Matches
+    /// `Polls.parse`.
+    fn attach_poll(env: &mut JNIEnv<'_>, item: &JObject<'_>, poll: &Poll) -> jni::errors::Result<()> {
+        let mut values = vec![poll.id.to_string(), poll.question.clone()];
+        for option in &poll.options {
+            values.extend([
+                option.id.to_string(),
+                option.text.clone(),
+                if option.mine { "1" } else { "0" }.to_owned(),
+                option.votes.to_string(),
+                option.voters.len().to_string(),
+            ]);
+            values.extend(option.voters.iter().cloned());
+        }
+        let array = env.new_object_array(values.len() as i32, "java/lang/String", JObject::null())?;
+        for (index, value) in values.iter().enumerate() {
+            let text = env.auto_local(env.new_string(value)?);
+            env.set_object_array_element(&array, index as i32, &text)?;
+        }
+        let array = env.auto_local(array);
+        env.set_field(item, "poll", "[Ljava/lang/String;", JValue::Object(&array))?;
+        Ok(())
     }
 
     /// Keep the thread ID as row identity across edits and new messages. The body
@@ -412,15 +441,16 @@ mod android {
                     )
                 }
             }?;
-            Ok((page.page, page.names, page.details))
+            Ok((page.page, page.names, page.details, page.polls))
         }));
 
         match result {
-            Ok(Ok((page, sender_names, details))) => build_page(
+            Ok(Ok((page, sender_names, details, polls))) => build_page(
                 &mut env,
                 &page.received.messages,
                 &sender_names,
                 &details,
+                &polls,
                 page.previews
                     .as_ref()
                     .and_then(|r| r.as_ref().ok())

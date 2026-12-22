@@ -1,6 +1,6 @@
 //! Synthetic, offline fixture for the Java/JNI test of edited, unsent, attachment and reacted messages.
 
-use messenger_core::sqlite::inbox::{ChatTimer, ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageKind, MessageMentions, MessageTimer, ParticipantChange, Receipt, ReplyLink, ThreadFolder, ThreadMeta};
+use messenger_core::sqlite::inbox::{ChatTimer, ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PollChange, PollUpdate, Receipt, ReplyLink, ThreadFolder, ThreadMeta};
 use std::error::Error;
 
 const ACCOUNT: &str = "7";
@@ -112,7 +112,27 @@ fn add_events(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
         row("e1", "8", "Ada created the group.", 0),
         row("e4", "8", "Ada named the group Group events and changed the theme to a synthetic color with a long name.", 3),
         row("e5", "9", "Morgan changed the emoji.", 90),
+        row("e6", "8", "Ada created a poll.", 100),
+        row("e7", "9", "Morgan voted in the poll.", 101),
     ])?;
+    // A poll on the line that announced it, with votes from the account and both others.
+    let poll = |change: PollChange| PollUpdate {
+        poll_id: 500, thread_id: Some(CHAT.into()), message_id: None, creation: None, at_ms: 0, change,
+    };
+    let announced = |change| PollUpdate { message_id: Some("e6".into()), ..poll(change) };
+    let mut rows = vec![
+        PollUpdate { creation: Some(true), ..announced(PollChange::Seen) },
+        announced(PollChange::Card {
+            question: "Where should the synthetic picnic be?".into(), options: Vec::new(), declared: true,
+        }),
+    ];
+    for (option_id, text) in [(1, "The park"), (2, "The pier"), (3, "A long synthetic option that wraps onto a second line on a narrow screen")] {
+        rows.push(poll(PollChange::Option { option_id, text: text.into(), sort_key: Some(option_id) }));
+    }
+    for (option_id, voter) in [(1, ACCOUNT), (1, "8"), (2, "9")] {
+        rows.push(poll(PollChange::Vote { option_id, voter_id: voter.into(), removed: false }));
+    }
+    store.store_polls(ACCOUNT, &rows)?;
     Ok(())
 }
 

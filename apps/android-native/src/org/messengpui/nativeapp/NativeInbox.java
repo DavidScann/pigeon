@@ -204,6 +204,8 @@ final class NativeInbox {
         final String seenBy;
         /** Offset and length pairs of the mentions in {@link #body}, or null. Set once by the reader. */
         int[] mentions;
+        /** A poll announced by this event line, as {@code Polls.parse} reads it; set by the reader. */
+        String[] poll;
 
         Message(String id, String threadId, String senderId, String body, long timestampMs) {
             this(id, threadId, senderId, body, timestampMs, null);
@@ -334,9 +336,11 @@ final class NativeInbox {
 
         /** Same row with different local state; thread metadata and the sender name are kept. */
         Message with(Preview newPreview, Activity newActivity) {
-            return new Message(id, threadId, senderId, body, timestampMs, newPreview, newActivity,
+            Message copy = new Message(id, threadId, senderId, body, timestampMs, newPreview, newActivity,
                     title, encrypted, unread, senderName, hasMessages, kind, edited, unsent, reactions, reply, seen, myReaction,
                     seenBy);
+            copy.poll = poll;
+            return copy;
         }
     }
 

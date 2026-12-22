@@ -1,0 +1,91 @@
+package org.messengpui.nativeapp;
+
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import java.util.Set;
+
+/**
+ * One poll in place of its event line. Ticks are local until Vote is pressed; bars, counts and the
+ * "your vote" mark always show the server's rows. Every text is plain: no links are made of it.
+ */
+final class PollCard extends LinearLayout {
+    interface Voters {
+        void show(Polls.Choice choice);
+    }
+
+    private final String thread;
+    private final Polls.Poll poll;
+    private final PollFlow flow;
+    private final Palette palette;
+    private final Voters voters;
+
+    PollCard(Context context, Palette palette, String thread, Polls.Poll poll, PollFlow flow, Voters voters) {
+        super(context);
+        this.thread = thread;
+        this.poll = poll;
+        this.flow = flow;
+        this.palette = palette;
+        this.voters = voters;
+        setOrientation(VERTICAL);
+        setPadding(dp(8), dp(8), dp(8), dp(8));
+        render();
+    }
+
+    private int dp(int n) { return Math.round(getResources().getDisplayMetrics().density * n); }
+
+    private TextView text(String value, int size, int color) {
+        TextView view = new TextView(getContext());
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        return view;
+    }
+
+    void render() {
+        removeAllViews();
+        TextView question = text(poll.title(), 16, palette.ink);
+        question.setTypeface(Typeface.DEFAULT_BOLD);
+        addView(question, new LayoutParams(-1, -2));
+        Set<Long> ticked = flow.selection(poll);
+        int most = poll.most();
+        for (Polls.Choice choice : poll.choices) {
+            CheckBox box = new CheckBox(getContext());
+            box.setText(choice.mine ? choice.text + "  ✓ your vote" : choice.text);
+            box.setTextSize(15);
+            box.setTextColor(palette.ink);
+            box.setButtonTintList(ColorStateList.valueOf(palette.linkStrong));
+            box.setChecked(ticked.contains(choice.id));
+            box.setEnabled(!flow.sending(poll.id));
+            box.setOnClickListener(view -> flow.toggle(poll, choice.id));
+            addView(box, new LayoutParams(-1, -2));
+            ProgressBar bar = new ProgressBar(getContext(), null, android.R.attr.progressBarStyleHorizontal);
+            bar.setMax(1000);
+            bar.setProgress(Polls.share(choice.votes, most));
+            bar.setProgressTintList(ColorStateList.valueOf(palette.linkStrong));
+            addView(bar, new LayoutParams(-1, dp(6)));
+            TextView count = text(Polls.count(choice.votes), 12, palette.secondary);
+            count.setPadding(0, dp(2), 0, dp(6));
+            if (!choice.voters.isEmpty()) {
+                count.setText(Polls.count(choice.votes) + " · who voted");
+                count.setMinHeight(dp(32));
+                count.setContentDescription("Show who voted for " + choice.text + ", " + Polls.count(choice.votes));
+                count.setOnClickListener(view -> voters.show(choice));
+            }
+            addView(count, new LayoutParams(-1, -2));
+        }
+        Button vote = new Button(getContext());
+        vote.setText("Vote");
+        vote.setAllCaps(false);
+        vote.setEnabled(flow.canVote(poll));
+        vote.setOnClickListener(view -> flow.vote(thread, poll));
+        addView(vote, new LayoutParams(-2, -2));
+        String note = flow.sending(poll.id) ? PollFlow.SENDING : flow.note(poll.id);
+        if (note != null) addView(text(note, 12, palette.secondary), new LayoutParams(-1, -2));
+    }
+}

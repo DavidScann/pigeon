@@ -1,0 +1,216 @@
+package org.messengpui.nativeapp;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.text.InputType;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Toast;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.WeakHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.LongConsumer;
+
+/** Poll cards, the "Create a poll" form, and the running session behind {@link PollFlow}. */
+final class PollActions implements PollFlow.Port, PollFlow.Screen {
+    private final Activity activity;
+    private final String account;
+    private final Palette palette;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    /** Cards that may be on screen. A recycled one drops out on its own. */
+    private final WeakHashMap<PollCard, Boolean> cards = new WeakHashMap<>();
+    private final PollFlow flow;
+    private Dialog form, question;
+    private long requestedOn;
+    private boolean disposed;
+
+    PollActions(Activity activity, String account, Palette palette) {
+        this.activity = activity;
+        this.account = account;
+        this.palette = palette;
+        this.flow = new PollFlow(this, new NewMessageFlow.Timer() {
+            public long now() { return SystemClock.elapsedRealtime(); }
+            public void post(Runnable task, long delayMs) { main.postDelayed(task, delayMs); }
+            public void cancel(Runnable task) { main.removeCallbacks(task); }
+        }, this);
+    }
+
+    /** The card for a history row's poll, or null to keep the plain line. */
+    View card(String thread, String[] row) {
+        Polls.Poll poll = Polls.parse(row);
+        if (poll == null || !usable()) return null;
+        PollCard card = new PollCard(activity, palette, thread, poll, flow, this::showVoters);
+        cards.put(card, Boolean.TRUE);
+        return card;
+    }
+
+    private void showVoters(Polls.Choice choice) {
+        if (usable()) ask(new AlertDialog.Builder(activity).setTitle(choice.text)
+                .setMessage(Polls.voters(choice)).setPositiveButton("Close", null).create());
+    }
+
+    /** The form for a new poll in this chat. */
+    void create(String thread) {
+        if (!usable() || !flow.offer()) return;
+        int pad = Math.round(activity.getResources().getDisplayMetrics().density * 20);
+        LinearLayout column = new LinearLayout(activity);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(pad, pad / 2, pad, 0);
+        EditText asked = field("Question");
+        column.addView(asked);
+        LinearLayout choices = new LinearLayout(activity);
+        choices.setOrientation(LinearLayout.VERTICAL);
+        column.addView(choices);
+        List<EditText> options = new ArrayList<>();
+        Button more = new Button(activity);
+        more.setText("Add option");
+        more.setAllCaps(false);
+        Runnable add = () -> {
+            EditText option = field("Option " + (options.size() + 1));
+            options.add(option);
+            choices.addView(option);
+            more.setEnabled(options.size() < Polls.MAX_OPTIONS);
+        };
+        for (int i = 0; i < Polls.MIN_OPTIONS; i++) add.run();
+        more.setOnClickListener(view -> {
+            if (options.size() < Polls.MAX_OPTIONS) add.run();
+        });
+        column.addView(more);
+        ScrollView scroll = new ScrollView(activity);
+        scroll.addView(column);
+        AlertDialog next = new AlertDialog.Builder(activity).setTitle("Create a poll").setView(scroll)
+                .setPositiveButton("Create", null).setNegativeButton("Cancel", null).create();
+        // Set after showing, so that a mistake does not close the form and lose what was typed.
+        next.setOnShowListener(shown -> next.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            if (!usable()) return;
+            String text = asked.getText().toString();
+            List<String> typed = new ArrayList<>();
+            for (EditText option : options) typed.add(option.getText().toString());
+            String problem = Polls.problem(text, typed);
+            if (problem != null) status(problem);
+            else flow.create(PollFlow.Command.create(thread, text, typed), () -> dismiss(next));
+        }));
+        dismiss(form);
+        form = next;
+        next.show();
+    }
+
+    private EditText field(String hint) {
+        EditText field = new EditText(activity);
+        field.setHint(hint);
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        return field;
+    }
+
+    private void ask(Dialog next) {
+        dismiss(question);
+        question = next;
+        next.show();
+    }
+
+    private static void dismiss(Dialog dialog) {
+        if (dialog != null && dialog.isShowing()) dialog.dismiss();
+    }
+
+    private boolean usable() {
+        return !disposed && !activity.isFinishing() && !activity.isDestroyed() && !MessengerSyncState.signingOut;
+    }
+
+    void dispose() {
+        disposed = true;
+        flow.close();
+        dismiss(question);
+        dismiss(form);
+        cards.clear();
+        worker.shutdownNow();
+    }
+
+    // PollFlow.Screen
+
+    @Override public void confirm(PollFlow.Command command, Runnable yes, Runnable no) {
+        if (!usable()) {
+            no.run();
+            return;
+        }
+        StringBuilder message = new StringBuilder("Everyone in this chat will see it.\n\n").append(command.question);
+        for (String option : command.options) message.append("\n• ").append(option);
+        AlertDialog next = new AlertDialog.Builder(activity).setTitle("Create this poll?").setMessage(message)
+                .setPositiveButton("Create", (d, which) -> yes.run()).setNegativeButton("Cancel", null).create();
+        next.setOnDismissListener(d -> no.run());
+        ask(next);
+    }
+
+    @Override public void status(String text) {
+        if (usable()) Toast.makeText(activity, text, Toast.LENGTH_LONG).show();
+    }
+
+    @Override public void changed() {
+        if (!usable()) return;
+        for (PollCard card : new ArrayList<>(cards.keySet())) card.render();
+    }
+
+    // PollFlow.Port
+
+    private long handle() {
+        MessengerSyncState.Snapshot now = MessengerSyncState.get();
+        return !MessengerSyncState.signingOut && account.equals(now.account) ? now.handle : 0;
+    }
+
+    @Override public boolean online() {
+        return handle() != 0 && MessengerSyncState.get().canSend(NativeSendFlow.Kind.PLAIN);
+    }
+
+    @Override public boolean sendingAllowed() {
+        return NativeSendSetting.allowed(NativeSendSetting.of(activity.getSharedPreferences(
+                MessengerSyncService.PREFERENCES, Context.MODE_PRIVATE)), account);
+    }
+
+    @Override public void request(PollFlow.Command command, LongConsumer done) {
+        long session = handle();
+        requestedOn = session;
+        if (session == 0) {
+            done.accept(0);
+            return;
+        }
+        try {
+            worker.execute(() -> {
+                long queued = 0;
+                try {
+                    // Another account or a sign-out since the press sends nothing.
+                    if (handle() == session && sendingAllowed()) {
+                        queued = command.isVote()
+                                ? NativePolls.voteNative(session, command.thread, command.poll, command.selected)
+                                : NativePolls.createNative(session, command.thread, command.question,
+                                        command.options);
+                    }
+                } catch (RuntimeException | LinkageError unavailable) {
+                    queued = 0;
+                }
+                long request = queued;
+                main.post(() -> { if (usable()) done.accept(request); });
+            });
+        } catch (RejectedExecutionException closing) {
+            // The screen is gone.
+        }
+    }
+
+    /** Request numbers restart with each session, so a state is only read from the one that was asked. */
+    @Override public String state(long request) {
+        if (requestedOn == 0 || handle() != requestedOn) return "absent";
+        try { return NativePolls.stateNative(requestedOn, request); }
+        catch (RuntimeException | LinkageError unavailable) { return "absent"; }
+    }
+}

@@ -16,6 +16,7 @@ public class ViewGroup extends View {
     public ViewGroup(Context context) { super(context); }
     public void addView(View view) { children.add(view); }
     public void addView(View view, LayoutParams layout) { view.setLayoutParams(layout); children.add(view); }
+    public void removeView(View view) { children.remove(view); }
     public void removeAllViews() { children.clear(); }
     public View getChildAt(int position) { return position < 0 || position >= children.size() ? null : children.get(position); }
     public int getChildCount() { return children.size(); }

@@ -566,6 +566,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         final LinearLayout container = new LinearLayout(context);
         final TextView date = new TextView(context);
         final TextView line = new TextView(context);
+        View card;
 
         EventRow() {
             container.setOrientation(LinearLayout.VERTICAL);
@@ -587,6 +588,10 @@ final class NativeInboxAdapter extends BaseAdapter {
             date.setVisibility(stamp ? View.VISIBLE : View.GONE);
             date.setText(stamp ? time.format(new Date(message.timestampMs)) : "");
             line.setText(message.body);
+            if (card != null) container.removeView(card);
+            card = features == null || message.poll == null ? null : features.pollCard(message.threadId, message.poll);
+            if (card != null) container.addView(card, new LinearLayout.LayoutParams(-1, -2));
+            line.setVisibility(card == null ? View.VISIBLE : View.GONE);
         }
     }
 

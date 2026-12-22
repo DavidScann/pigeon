@@ -46,6 +46,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private AlertDialog playback;
     private android.app.Dialog composer;
     private final ChatManager manager;
+    private final PollActions polls;
     private volatile long mediaGeneration;
     private final MediaSource source;
     private NativeSendBar target;
@@ -107,6 +108,7 @@ final class WebChatTools implements NativeInboxView.Features {
         media = new ChatMedia(activity, account, source);
         drafts = new NativeChatDrafts(activity, account);
         manager = new ChatManager(activity, account, palette, media::avatar);
+        polls = new PollActions(activity, account, palette);
     }
 
     long handle() {
@@ -140,6 +142,7 @@ final class WebChatTools implements NativeInboxView.Features {
         if (sharedMedia != null) sharedMedia.dismiss();
         if (viewer != null) viewer.close();
         manager.dispose();
+        polls.dispose();
         closeTray();
         discardVoiceNote();
         media.dispose();
@@ -520,6 +523,10 @@ final class WebChatTools implements NativeInboxView.Features {
         sharedMedia.show();
     }
 
+    @Override public android.view.View pollCard(String thread, String[] poll) {
+        return disposed ? null : polls.card(thread, poll);
+    }
+
     @Override public void options(String thread, Runnable refresh) {
         if (thread == null) return;
         manager.load(thread, chat -> { if (!disposed) options(thread, chat, refresh); });
@@ -551,6 +558,10 @@ final class WebChatTools implements NativeInboxView.Features {
             else try { activity.startActivity(intent); }
             catch (RuntimeException unavailable) { note("Could not open Messenger"); }
         });
+        if (chat != null && chat.inGroup() && !chat.held()) {
+            labels.add("Create a poll");
+            actions.add(() -> polls.create(thread));
+        }
         for (ChatManageFlow.Option option : ChatManageFlow.options(chat)) {
             labels.add(manager.label(option, chat));
             actions.add(() -> manager.choose(option, thread, chat, refresh));
