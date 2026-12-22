@@ -224,6 +224,17 @@ public final class ChatFixtureActivity extends Activity {
      * bundled synthetic data, using the production chooser and viewer. */
     private final class SampleFiles implements WebChatTools.MediaSource {
         public long session() { return 1; }
+        public long avatarVersion(long s,String thread) {
+            return "state-thread".equals(thread) ? 15 : "other".equals(thread) ? 16 : 0;
+        }
+        public byte[] avatar(long s,String thread) {
+            long version = avatarVersion(s,thread);
+            if (version == 0) return null;
+            android.util.Log.i("OfflineChatCheck","Loading bundled profile " + version);
+            try (InputStream in = getAssets().open("avatar-" + version + ".png")) {
+                return AttachmentInput.read(in, -1);
+            } catch (Exception failed) { return null; }
+        }
         private boolean album(NativeInbox.Message row) {
             return "other".equals(row.threadId) && "p1".equals(row.id);
         }

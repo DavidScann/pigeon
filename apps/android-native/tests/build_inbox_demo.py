@@ -156,7 +156,31 @@ def build(production, work, packets=False, updates=False, chat=False):
     payload["assets/inbox.sqlite"] = db.read_bytes()
     if chat:
         from io import BytesIO
-        from PIL import Image
+        from PIL import Image, ImageDraw
+        # Wide and tall synthetic pictures expose stretching or an off-center crop.
+        for version, size in ((15, (480, 320)), (16, (320, 480))):
+            picture = Image.new("RGB", size, "#ff00ff")
+            square = Image.new("RGB", (320, 320), "#5b56cd" if version == 15 else "#ffe2ad")
+            draw = ImageDraw.Draw(square)
+            if version == 15:
+                draw.ellipse((161, 38, 270, 147), fill="#ffcb67")
+                draw.polygon([(0, 220), (112, 65), (186, 170), (255, 111), (320, 194), (320, 320), (0, 320)], fill="#cec6ff")
+                draw.polygon([(0, 245), (91, 161), (162, 218), (204, 183), (320, 251), (320, 320), (0, 320)], fill="#27346e")
+                draw.rectangle((0, 246, 320, 320), fill="#77ddd0")
+                draw.rounded_rectangle((76, 262, 200, 271), radius=4, fill="#e6fffb")
+            else:
+                draw.polygon([(49, 166), (57, 44), (124, 96), (196, 96), (263, 44), (271, 166)], fill="#e77346")
+                draw.ellipse((46, 80, 274, 273), fill="#e77346")
+                draw.ellipse((92, 150, 115, 179), fill="#342339")
+                draw.ellipse((205, 150, 228, 179), fill="#342339")
+                draw.ellipse((97, 186, 222, 260), fill="#fff6ea")
+                draw.polygon([(139, 193), (181, 193), (160, 216)], fill="#342339")
+                draw.arc((135, 205, 160, 230), 0, 180, fill="#342339", width=6)
+                draw.arc((160, 205, 185, 230), 0, 180, fill="#342339", width=6)
+            picture.paste(square, ((size[0]-320)//2, (size[1]-320)//2))
+            data = BytesIO()
+            picture.save(data, format="PNG")
+            payload[f"assets/avatar-{version}.png"] = data.getvalue()
         # Equal-size conversion used to return a recycled last frame. Also
         # exercise the downscaled path. These files never go into production.
         for edge, delays in ((128, [500, 500]), (640, [500, 500]), (192, [240, 530])):

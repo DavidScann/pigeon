@@ -19,6 +19,8 @@
 //! from this project, so the value is display-only and a wrong or missing one reads as absent.
 //! | `verifyThreadExists` | [`ThreadIdentity`] | 0 key, 1 type, 2 folder, 3 parent key, 5 sync group |
 //! | `updateThreadSnippet` | [`ThreadSnippet`] | 0 key, 1 snippet, 2 admin flag, 3 sender |
+//! | `syncUpdateThreadName` | [`ThreadUpdate`] | 0 name, 1 key |
+//! | `setThreadImageURL` | [`ThreadUpdate`] | 0 key, 1 URL, 2 fallback |
 //! | `deleteThread` | `ThreadDeleted` | 0 key |
 //! | `moveThreadToE2EECutoverFolder` | `ThreadMovedToEncrypted` | 0 key |
 //! | `upsertMessage`, `insertMessage` | [`Message`] | 0 text, 3 thread, 5 timestamp, 8 message ID, 9 otid, 10 sender, 11 sticker, 12 admin flag, 17 unsent flag, 23 reply source ID |
@@ -69,6 +71,8 @@ pub mod procedure {
     pub const UPDATE_OR_INSERT_THREAD: &str = "updateOrInsertThread";
     pub const VERIFY_THREAD_EXISTS: &str = "verifyThreadExists";
     pub const UPDATE_THREAD_SNIPPET: &str = "updateThreadSnippet";
+    pub const SYNC_UPDATE_THREAD_NAME: &str = "syncUpdateThreadName";
+    pub const SET_THREAD_IMAGE_URL: &str = "setThreadImageURL";
     pub const DELETE_THREAD: &str = "deleteThread";
     pub const MOVE_THREAD_TO_E2EE_CUTOVER_FOLDER: &str = "moveThreadToE2EECutoverFolder";
     pub const UPSERT_MESSAGE: &str = "upsertMessage";
@@ -116,6 +120,8 @@ pub mod procedure {
         UPDATE_OR_INSERT_THREAD,
         VERIFY_THREAD_EXISTS,
         UPDATE_THREAD_SNIPPET,
+        SYNC_UPDATE_THREAD_NAME,
+        SET_THREAD_IMAGE_URL,
         DELETE_THREAD,
         MOVE_THREAD_TO_E2EE_CUTOVER_FOLDER,
         UPSERT_MESSAGE,
@@ -577,11 +583,27 @@ pub enum TaskSignal {
     Error(TaskError),
 }
 
+/// An explicit update differs from a sparse thread row. An empty value
+/// clears that field. A missing or malformed column leaves it alone.
+#[derive(Clone, PartialEq)]
+pub enum ThreadUpdate {
+    Name { thread_key: i64, name: Option<String> },
+    Image { thread_key: i64, url: Option<String>, fallback: Option<String> },
+}
+
+impl fmt::Debug for ThreadUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self { Self::Name { .. } => "ThreadName", Self::Image { .. } => "ThreadImage" };
+        f.debug_struct(kind).finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Record {
     Thread(Thread),
     ThreadVerified(ThreadIdentity),
     ThreadSnippet(ThreadSnippet),
+    ThreadUpdate(ThreadUpdate),
     ThreadDeleted {
         thread_key: i64,
     },
@@ -660,6 +682,26 @@ impl Record {
                     is_admin_snippet: a.flag(2)?,
                     sender_id: a.opt_i64(3)?,
                 })
+            }
+            p::SYNC_UPDATE_THREAD_NAME => {
+                let a = Args::new(p::SYNC_UPDATE_THREAD_NAME,values,2)?;
+                let thread_key = a.i64(1)?;
+                let name = match a.get(0) {
+                    Value::String(value) if value.len()<=512 => Some(value.clone()),
+                    Value::Null => Some(String::new()),
+                    _ => None,
+                };
+                Record::ThreadUpdate(ThreadUpdate::Name { thread_key, name })
+            }
+            p::SET_THREAD_IMAGE_URL => {
+                let a = Args::new(p::SET_THREAD_IMAGE_URL,values,2)?;
+                let thread_key = a.i64(0)?;
+                let value = |i| match a.get(i) {
+                    Value::String(value) if value.len()<=8192 => Some(value.clone()),
+                    Value::Null => Some(String::new()),
+                    _ => None,
+                };
+                Record::ThreadUpdate(ThreadUpdate::Image { thread_key, url:value(1),fallback:value(2) })
             }
             p::DELETE_THREAD => Record::ThreadDeleted {
                 thread_key: Args::new(p::DELETE_THREAD, values, 1)?.i64(0)?,

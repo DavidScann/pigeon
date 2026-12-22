@@ -34,6 +34,7 @@ final class NativeInboxView {
         void avatar(TextView view, String thread);
         /** Puts the conversation picture next to {@code title}; a null thread removes it. */
         default void headerAvatar(TextView title, String thread) {}
+        default void chatHeading(String thread, java.util.function.Consumer<String> ready) {}
         default void invalidateAvatars() {}
         default void styleComposer(TextView attach, TextView emojis, TextView mic, TextView send,
                 boolean recording, boolean sendingText, boolean editing) {}
@@ -89,7 +90,7 @@ final class NativeInboxView {
     private String baseBanner = "", sendThread, readOnlyLabel = NativeWebInbox.READ_ONLY_NOTICE;
     private TextView chatMenu, chatCall, chatVideo;
     private NativeInbox.Message choosing;
-    private long optionGeneration, optionRoute;
+    private long optionGeneration, optionRoute, headingGeneration;
     private String attemptedHead;
     private String lastActionNotice = "";
     private Composer composer;
@@ -351,6 +352,8 @@ final class NativeInboxView {
             heading.setText(scoped ? state.searchThreadId : searching ? "Messages"
                     : history ? chatTitle : readOnly ? "Chats" : "Local inbox");
             if (features != null) features.headerAvatar(heading, history && !scoped ? state.selectedThreadId : null);
+            ++headingGeneration;
+            if (readOnly && history) refreshHeading();
             showAction(messages, state.screen == Screen.THREADS);
             showAction(latest, state.selectedMessageId != null && !state.viewingReply);
             match.setText(state.viewingReply ? "Show original" : "Return to match");
@@ -432,6 +435,21 @@ final class NativeInboxView {
     }
 
     // The name comes from the thread row already loaded for the list, if any.
+    /** A search hit or notification can open a chat beyond the list page.
+     * A newer lookup, navigation or sign-out retires the old callback. */
+    void refreshHeading() {
+        if (disposed || features == null || displayed == null || displayed.screen != Screen.HISTORY) return;
+        String thread = displayed.selectedThreadId;
+        long generation = ++headingGeneration;
+        features.chatHeading(thread, title -> {
+            if (!disposed && generation == headingGeneration && displayed.screen == Screen.HISTORY
+                    && thread.equals(displayed.selectedThreadId) && title != null && !title.trim().isEmpty()
+                    && !title.contentEquals(heading.getText())) {
+                heading.setText(title);
+            }
+        });
+    }
+
     private static NativeInbox.Message threadRow(State state) {
         for (NativeInbox.Message row : state.threads.rows) {
             if (row.threadId.equals(state.selectedThreadId)) return row;

@@ -2873,6 +2873,38 @@ public final class NativeInboxViewTest {
         };
     }
 
+    private static void latestConversationHeadingWins() {
+        ArrayDeque<Consumer<String>> pending = new ArrayDeque<>();
+        featuresForNext = new NativeInboxView.Features() {
+            public void avatar(TextView v, String id) {}
+            public void openMedia(NativeInbox.Message m) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public int accent(String thread) { return 0xff115588; }
+            public void options(String thread, Runnable refresh) {}
+            public void chatHeading(String id, Consumer<String> ready) { pending.add(ready); }
+            public void dispose() {}
+        };
+        senderForNext = new ScriptedSender();
+        try (Inbox h = new Inbox()) {
+            featuresForNext = null;
+            senderForNext = null;
+            h.complete(null,null,page(null,SECOND,FIRST));
+            h.row(0,null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId,null,page(null,SECOND));
+            check(pending.size()==1, "one heading lookup on navigation");
+            h.view.refreshHeading();
+            pending.removeLast().accept("Renamed chat");
+            pending.removeFirst().accept("Stale chat");
+            check("Renamed chat".contentEquals(h.title.getText()), "newest title wins reversed completion");
+            h.view.refreshHeading();
+            h.view.back();
+            h.drain();
+            pending.remove().accept("Wrong screen");
+            check(!"Wrong screen".contentEquals(h.title.getText()), "an old header callback cannot change the list title");
+        }
+    }
+
     private static void appearanceRefreshKeepsTheOpenEditor() {
         int[] state = {0xff773366,0};
         String[] shown = {null};
@@ -3042,6 +3074,7 @@ public final class NativeInboxViewTest {
     public static void main(String[] args) {
         paletteFollowsTheFeatures();
         appearanceRefreshKeepsTheOpenEditor();
+        latestConversationHeadingWins();
         attachmentPreviews();
         signedInRows();
         draftsStayInTheirChat();

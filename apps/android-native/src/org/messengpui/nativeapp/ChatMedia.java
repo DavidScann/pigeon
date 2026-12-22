@@ -32,7 +32,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.function.LongSupplier;
 
 /**
  * Pictures inside a conversation: inline previews for attachments and profile pictures.
@@ -172,7 +171,6 @@ final class ChatMedia {
             this.appearance = appearance;
         }
     }
-    private final LongSupplier session;
     private final WebChatTools.MediaSource source;
     private final ThreadPoolExecutor loader = new ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(20), new ThreadPoolExecutor.AbortPolicy());
@@ -196,13 +194,12 @@ final class ChatMedia {
     private final Set<String> visible = ConcurrentHashMap.newKeySet();
     private volatile boolean disposed;
 
-    ChatMedia(Activity activity, String account, LongSupplier session, WebChatTools.MediaSource source) {
+    ChatMedia(Activity activity, String account, WebChatTools.MediaSource source) {
         this.source = source;
         this.activity = activity;
         palette = Palette.forUiMode(activity.getResources().getConfiguration().uiMode);
         local.allowCoreThreadTimeOut(true);
         disk = new AvatarDisk(activity.getCacheDir(), account);
-        this.session = session;
         loader.allowCoreThreadTimeOut(true);
     }
 
@@ -408,7 +405,7 @@ final class ChatMedia {
     }
 
     private boolean currentAvatar(long handle, long revision) {
-        return !disposed && disk.current() && revision == appearance && handle == session.getAsLong();
+        return !disposed && disk.current() && revision == appearance && handle == source.session();
     }
 
     private void want(String thread, Avatar cached) {
@@ -416,7 +413,7 @@ final class ChatMedia {
         if (disposed || !disk.current() || loadingAvatars.contains(thread)
                 || cached != null && cached.appearance == appearance && !avatarStale(cached.saved, now)
                 || !retryAllowed(failedAt.get("a:" + thread), now)) return;
-        long handle = session.getAsLong();
+        long handle = source.session();
         if (handle == 0) return;
         long revision = appearance;
         loadingAvatars.add(thread);
@@ -440,8 +437,17 @@ final class ChatMedia {
     }
 
     private boolean loadAvatar(long handle, long revision, String thread, Avatar cached) {
-        long version = NativeWebSession.avatarVersionNative(handle, thread);
-        if (version == 0 || !currentAvatar(handle, revision)) return false;
+        long version = source.avatarVersion(handle, thread);
+        if (!currentAvatar(handle, revision)) return false;
+        if (version == 0) {
+            // Only discard the version we actually observed. Another worker
+            // or a fresh activity may already have published a replacement.
+            if (cached != null) disk.forget(thread, cached.version);
+            activity.runOnUiThread(() -> {
+                if (currentAvatar(handle, revision) && avatars.get(thread) == cached) avatars.remove(thread);
+            });
+            return false;
+        }
         long now = System.currentTimeMillis();
         if (cached != null && version == cached.version) {
             deliver(thread, cached.bitmap, version, cached.saved, handle, revision);
@@ -460,18 +466,21 @@ final class ChatMedia {
             }
         }
         if (!currentAvatar(handle, revision)) return false;
-        byte[] data = NativeWebSession.mediaNative(handle, thread, null);
+        byte[] data = source.avatar(handle, thread);
         if (data == null) return false;
         Bitmap square = null;
         try {
-            if (!currentAvatar(handle, revision) || version != NativeWebSession.avatarVersionNative(handle,thread)) return false;
+            if (!currentAvatar(handle, revision) || version != source.avatarVersion(handle,thread)) return false;
             square = square(data);
             if (square == null) return false;
             deliver(thread, round(square), version, System.currentTimeMillis(), handle, revision);
             ByteArrayOutputStream encoded = new ByteArrayOutputStream();
             if (square.compress(Bitmap.CompressFormat.JPEG, 85, encoded) && currentAvatar(handle, revision)) {
                 byte[] jpeg = encoded.toByteArray();
-                try { disk.write(thread, version, jpeg); }
+                try {
+                    if (currentAvatar(handle, revision) && source.avatarVersion(handle,thread) == version)
+                        disk.write(thread, version, jpeg);
+                }
                 finally { Arrays.fill(jpeg, (byte)0); }
             }
             return true;

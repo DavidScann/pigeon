@@ -141,6 +141,7 @@ impl Incoming {
     ) -> Result<(usize, usize), (&'static str, &'static str)> {
         let directory = map_directory(records);
         let mut changes = shared.save_metadata(store, account, &directory, threads)?;
+        changes += appearance::renames(store,account,records)?;
         shared.sync_appearance(store, account, records, threads, &directory, changes > 0);
         changes += removals::apply(shared, store, account, records)?;
         changes += withdrawals(shared, store, account, records)?;

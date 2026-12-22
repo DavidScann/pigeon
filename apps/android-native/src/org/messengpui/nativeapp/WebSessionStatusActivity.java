@@ -65,7 +65,7 @@ public final class WebSessionStatusActivity extends Activity {
     private NativeInboxController inboxController;
     private String inboxPath, lastSignature = "", pendingThread, announcedThread;
     private NativeInboxController.SavedState retainedInbox;
-    private long lastAppearance, lastInboxHandle;
+    private long lastAppearance, lastInboxHandle, lastDirectory;
     private NativeSendFlow.Tracking sends = new NativeSendFlow.Tracking();
 
     private static final class Retained {
@@ -474,6 +474,7 @@ public final class WebSessionStatusActivity extends Activity {
         // The initial page already includes these writes. Only later changes require a refresh.
         lastSignature = snapshot.inboxSignature;
         lastAppearance = snapshot.appearance;
+        lastDirectory = snapshot.directory;
         lastInboxHandle = snapshot.handle;
         boolean resumed = pendingThread == null && retainedInbox != null && controller.restoreState(retainedInbox);
         retainedInbox = null;
@@ -535,6 +536,10 @@ public final class WebSessionStatusActivity extends Activity {
         // A send in flight is answered through the status; look every poll, it costs one small JSON read.
         inboxView.refreshSend();
         boolean reconnect = lastInboxHandle != snapshot.handle;
+        if (reconnect || lastDirectory != snapshot.directory) {
+            lastDirectory = snapshot.directory;
+            inboxView.refreshHeading();
+        }
         if (reconnect || lastAppearance != snapshot.appearance) {
             lastAppearance = snapshot.appearance;
             lastInboxHandle = snapshot.handle;

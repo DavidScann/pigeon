@@ -31,7 +31,7 @@ final class MessengerSyncState {
         final String status;
         /** Computed once by the service worker and reused on the UI thread. */
         final String inboxSignature;
-        final long appearance;
+        final long appearance, directory;
         private final boolean gatewayLive, encryptedOnline;
         /** True when this phone's key for encrypted chats could not be opened. */
         final boolean e2eeKeyUnavailable;
@@ -45,6 +45,7 @@ final class MessengerSyncState {
             JSONObject sealed = parsed == null ? null : parsed.optJSONObject("e2ee");
             this.inboxSignature = signature(parsed);
             this.appearance = parsed == null ? 0 : parsed.optLong("appearance");
+            this.directory = parsed == null ? 0 : parsed.optLong("directory");
             this.gatewayLive = parsed != null && "live".equals(parsed.optString("phase"));
             this.encryptedOnline = sealed != null && "online".equals(sealed.optString("phase"));
             this.e2eeKeyUnavailable = e2eeKeyUnavailable;

@@ -66,6 +66,19 @@ final class AvatarDisk {
         }
     }
 
+    /** Clear a retired version only. No old callback can erase a newer file. */
+    void forget(String thread, long version) {
+        if (dir == null || version <= 0) return;
+        File file = new File(dir,ChatMedia.avatarKey(thread));
+        synchronized (LOCK) {
+            if (!current() || !file.isFile()) return;
+            try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
+                if (in.readInt()!=MAGIC || in.readLong()!=version) return;
+            } catch (IOException missing) { return; }
+            if (file.delete()) ++written;
+        }
+    }
+
     boolean write(String thread, long version, byte[] jpeg) {
         if (dir == null || version <= 0 || jpeg == null || jpeg.length == 0 || jpeg.length > MAX_IMAGE_BYTES) return false;
         File file = new File(dir, ChatMedia.avatarKey(thread));

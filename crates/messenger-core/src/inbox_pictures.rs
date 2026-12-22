@@ -170,3 +170,25 @@ impl InboxStore {
         Ok(peers)
     }
 }
+
+impl InboxStore {
+    /// Clear a particular chat picture. Several contacts and threads can
+    /// share the same URL, so this differs from retiring an expired URL.
+    pub fn clear_thread_pictures(&mut self, account:&str, threads:&[String]) -> Result<usize,StorageError> {
+        if account!=self.account { return Err(error("owner_mismatch","Inbox belongs to another account")); }
+        if threads.len()>MAX_PICTURE_UPDATES { return Err(error("input_invalid","Too many picture updates")); }
+        let tx=self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        read_progress(&tx,account)?;
+        if !exact(&tx)? { return Err(error("schema_unsupported","Inbox pictures are unavailable")); }
+        let mut removed=0;
+        {
+            let mut clear=tx.prepare("DELETE FROM inbox_pictures WHERE kind=0 AND id=?1")?;
+            for id in threads {
+                valid_id(id)?;
+                removed+=clear.execute([id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+}

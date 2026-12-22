@@ -52,7 +52,7 @@ pub use records::{
     MessageSource, RangeSource, ReactionAction, ReactionUpdate, TypingIndicator, ReadReceipt, Record, RecordError, SendConfirmation, SendFailure,
     SyncFailure, SyncTransactionEnd, SyncTransactionStart, TaskError, TaskFailure, TaskSignal,
     Thread, ThreadEncryption, ThreadIdentity, ThreadParticipant, ThreadRead, ThreadSnippet,
-    ThreadSource, ThreadType,
+    ThreadSource, ThreadType, ThreadUpdate,
     ThreadsRange, ThreadsRangeQuery, UnsentMessage, procedure, records,
 };
 pub use value::{Value, ValueKind};

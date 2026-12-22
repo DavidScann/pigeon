@@ -488,6 +488,9 @@ final class NativeInbox {
         return task;
     }
 
+    /** Worker-only title check. Null indicates a failed read. */
+    static native String chatHeadingNative(String path, String account, String thread);
+
     static final class Reaction {
         final String sender, name, emoji;
         Reaction(String sender, String name, String emoji) {

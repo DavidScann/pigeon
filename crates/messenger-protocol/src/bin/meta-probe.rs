@@ -272,6 +272,7 @@ fn kind_name(record: &Record) -> &'static str {
         Record::Thread(_) => "thread",
         Record::ThreadVerified(_) => "thread_verified",
         Record::ThreadSnippet(_) => "thread_snippet",
+        Record::ThreadUpdate(_) => "thread_update",
         Record::ThreadDeleted { .. } => "thread_deleted",
         Record::ThreadMovedToEncrypted { .. } => "thread_moved_to_encrypted",
         Record::Message(_) => "message",

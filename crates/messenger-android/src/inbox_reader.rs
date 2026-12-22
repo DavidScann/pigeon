@@ -406,6 +406,21 @@ mod android {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_chatHeadingNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>, thread: JString<'_>,
+    ) -> jni::sys::jstring {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let thread = identifier(&mut env, &thread).ok()?;
+            let title = READER.with_borrow_mut(|reader| {
+                reader.chat_heading(Path::new(&path), &account, &thread)
+            }).ok()?.unwrap_or(thread);
+            Some(env.new_string(title).ok()?.into_raw())
+        })).ok().flatten().unwrap_or(ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_reactionPeopleNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>,
         thread: JString<'_>, id: JString<'_>, after: JString<'_>,

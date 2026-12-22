@@ -9,6 +9,7 @@
 pub(crate) mod activity;
 mod plain;
 mod attachments;
+mod appearance;
 mod routes;
 mod removals;
 use plain::Outgoing;
@@ -20,7 +21,7 @@ use messenger_core::sqlite::inbox::{
 };
 use messenger_protocol::{
     connector::{Connector, ConnectorError, ConnectorEvent, ReqwestHttp, TungsteniteTransport, fetch_bootstrap},
-    lightspeed::{Record, ThreadSource},
+    lightspeed::{Record, ThreadSource, ThreadUpdate},
     web_session::{WebHost, WebSessionCookies},
 };
 use std::{
@@ -76,6 +77,7 @@ pub(crate) struct Status {
     messages: u64,
     changes: u64,
     appearance: u64,
+    directory: u64,
     databases_synced: u64,
     protocol_errors: u64,
     /// Distinct connector error details. These name protocol fields and numbers, never content.
@@ -88,7 +90,7 @@ pub(crate) struct Status {
 
 impl Status {
     pub(crate) fn new() -> Self {
-        Self { phase: Phase::Starting, error: None, permanent: false, threads: 0, encrypted_threads: 0, messages: 0, changes: 0, appearance: 0,
+        Self { phase: Phase::Starting, error: None, permanent: false, threads: 0, encrypted_threads: 0, messages: 0, changes: 0, appearance: 0, directory: 0,
             databases_synced: 0, protocol_errors: 0, error_details: Vec::new(), synced_databases: Vec::new(),
             sends: BTreeMap::new(), e2ee: E2eeStatus::new() }
     }
@@ -105,7 +107,7 @@ impl Status {
         serde_json::json!({
             "phase": self.phase.name(), "error": self.error, "permanent": self.permanent,
             "threads": self.threads, "encrypted_threads": self.encrypted_threads, "messages": self.messages,
-            "changes": self.changes, "appearance": self.appearance, "databases_synced": self.databases_synced, "protocol_errors": self.protocol_errors,
+            "changes": self.changes, "appearance": self.appearance, "directory": self.directory, "databases_synced": self.databases_synced, "protocol_errors": self.protocol_errors,
             "error_details": self.error_details, "synced_databases": self.synced_databases, "sends": sends,
             "e2ee": self.e2ee.to_value(),
         }).to_string()
@@ -149,6 +151,7 @@ struct Pictures {
     /// Links learned since the last store write, and links to delete from the store.
     learned: BTreeMap<(bool, i64), PictureUpdate>,
     forgotten: Vec<String>,
+    cleared: HashSet<i64>,
 }
 
 const PICTURE_LIMIT: usize = 2000;
@@ -157,13 +160,26 @@ const MAX_DEAD_LINKS: usize = 4096;
 impl Pictures {
     fn update(&mut self, records: &[Record]) {
         for record in records {
+            let valid = |s: &&str| !s.chars().any(char::is_control)
+                && messenger_e2ee::media::avatar_url(s).is_some() && !self.dead.contains(*s);
             let (kind,map,id,raw) = match record {
+                Record::ThreadUpdate(ThreadUpdate::Image {thread_key,url,fallback}) if *thread_key>0 => {
+                    let raw=url.as_deref().filter(valid).or_else(||fallback.as_deref().filter(valid));
+                    if raw.is_none() && url.as_deref()==Some("") && fallback.as_deref().is_none_or(str::is_empty) {
+                        self.threads.remove(thread_key);
+                        self.learned.remove(&(true,*thread_key));
+                        self.cleared.insert(*thread_key);
+                        continue;
+                    }
+                    (PictureOwner::Thread,&mut self.threads,*thread_key,raw)
+                }
                 Record::Thread(t) => (PictureOwner::Thread,&mut self.threads,t.thread_key,t.picture_url.as_deref()),
                 Record::Contact(c) => (PictureOwner::Contact,&mut self.contacts,c.contact_id,c.profile_picture_url.as_deref()),
                 _=>continue,
             };
-            if let Some(url) = raw.filter(|s| messenger_e2ee::media::avatar_url(s).is_some() && !self.dead.contains(*s)) {
+            if let Some(url) = raw.filter(valid) {
                 if id>0 && (map.len()<PICTURE_LIMIT || map.contains_key(&id)) && map.get(&id).map(String::as_str)!=Some(url) {
+                    if kind==PictureOwner::Thread { self.cleared.remove(&id); }
                     map.insert(id,url.to_owned());
                     self.learned.insert((kind == PictureOwner::Thread, id), PictureUpdate { owner: kind, id: id.to_string(), url: url.to_owned() });
                 }
@@ -235,9 +251,14 @@ impl Pictures {
 
 /// Best effort: a failed picture write never ends the sync.
 fn save_pictures(shared: &Shared, store: &mut InboxStore, account: &str) {
-    let (learned,forgotten) = lock(&shared.pictures).take_pending();
-    if learned.is_empty() && forgotten.is_empty() { return; }
+    let ((learned,forgotten),cleared) = {
+        let mut pictures = lock(&shared.pictures);
+        (pictures.take_pending(),std::mem::take(&mut pictures.cleared))
+    };
+    if learned.is_empty() && forgotten.is_empty() && cleared.is_empty() { return; }
     let _writer = inbox_write_lock();
+    let ids:Vec<_>=cleared.into_iter().map(|id|id.to_string()).collect();
+    for chunk in ids.chunks(MAX_PICTURE_UPDATES) { let _ = store.clear_thread_pictures(account,chunk); }
     for chunk in learned.chunks(MAX_PICTURE_UPDATES) { let _ = store.upsert_pictures(account,chunk); }
     if !forgotten.is_empty() { let _ = store.forget_pictures(account,&forgotten); }
 }
@@ -368,9 +389,10 @@ impl Shared {
         let mut changed = {
             let mut pictures = lock(&self.pictures);
             pictures.update(records);
-            !pictures.learned.is_empty()
+            !pictures.learned.is_empty() || !pictures.cleared.is_empty()
         };
         if metadata_changed {
+            lock(&self.status).directory += 1;
             let mut touched: HashSet<&str> = threads.iter().map(|t| t.thread_id.as_str()).collect();
             for p in &directory.participants {
                 let id = match p {

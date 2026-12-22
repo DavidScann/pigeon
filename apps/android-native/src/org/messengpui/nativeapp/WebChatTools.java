@@ -88,7 +88,7 @@ final class WebChatTools implements NativeInboxView.Features {
             public String read() { return stickerPrefs == null ? null : stickerPrefs.getString("recent", null); }
             public void write(String value) { if (stickerPrefs != null) stickerPrefs.edit().putString("recent", value).apply(); }
         });
-        media = new ChatMedia(activity, account, this::handle, source);
+        media = new ChatMedia(activity, account, source);
         drafts = new NativeChatDrafts(activity, account);
     }
 
@@ -353,6 +353,19 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void avatar(TextView view, String thread) { media.avatar(view, thread); }
+
+    @Override public void chatHeading(String thread, java.util.function.Consumer<String> ready) {
+        if (disposed || thread == null || MessengerSyncState.signingOut) return;
+        try {
+            NativeInbox.execute(() -> {
+                String path = new File(activity.getNoBackupFilesDir(),"web-inbox-" + account + ".sqlite").getPath();
+                String title = NativeInbox.locked(() -> NativeInbox.chatHeadingNative(path,account,thread), null, null);
+                activity.runOnUiThread(() -> {
+                    if (!disposed && !MessengerSyncState.signingOut) ready.accept(title);
+                });
+            });
+        } catch (RejectedExecutionException busy) { /* Keep the current title. */ }
+    }
 
     @Override public void headerAvatar(TextView title, String thread) { media.headerAvatar(title, thread); }
     @Override public void invalidateAvatars() { media.invalidateAvatars(); }
@@ -801,6 +814,8 @@ final class WebChatTools implements NativeInboxView.Features {
      * file worker, and only the selected item is downloaded. */
     interface MediaSource {
         long session();
+        long avatarVersion(long session, String thread);
+        byte[] avatar(long session, String thread);
         long stamp(long session, NativeInbox.Message row);
         NativeWebSession.Part[] parts(long session, NativeInbox.Message row);
         byte[] load(long session, NativeInbox.Message row, long token);
@@ -810,6 +825,10 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private final class SessionMedia implements MediaSource {
         public long session() { return handle(); }
+        public long avatarVersion(long s, String thread) {
+            return NativeWebSession.avatarVersionNative(s,thread);
+        }
+        public byte[] avatar(long s, String thread) { return NativeWebSession.mediaNative(s,thread,null); }
         public long stamp(long s, NativeInbox.Message row) {
             return NativeWebSession.mediaStampNative(s, row.threadId, row.id);
         }

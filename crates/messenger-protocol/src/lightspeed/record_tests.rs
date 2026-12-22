@@ -883,6 +883,19 @@ fn task_outcome_signals() {
 }
 
 #[test]
+fn thread_updates_distinguish_a_clear_from_a_missing_column_and_hide_values() {
+    for (value,expected) in [(json!("Travel"),Some("Travel")),(Json::Null,Some("")),(json!([9]),None),(int(5),None)] {
+        let name=one("syncUpdateThreadName",vec![value.clone(),int(THREAD)]).unwrap();
+        assert!(!format!("{name:?}").contains("Travel"));
+        assert!(matches!(name,Record::ThreadUpdate(ThreadUpdate::Name{thread_key:THREAD, name}) if name.as_deref()==expected));
+        let image=one("setThreadImageURL",vec![int(THREAD),value,json!("private-fallback")]).unwrap();
+        assert!(!format!("{image:?}").contains("private-fallback"));
+        assert!(matches!(image, Record::ThreadUpdate(ThreadUpdate::Image{thread_key:THREAD,url,fallback})
+            if url.as_deref()==expected && fallback.as_deref()==Some("private-fallback")));
+    }
+}
+
+#[test]
 fn unknown_procedures_are_kept_whole() {
     let record = one("setRegionHint", vec![int(0), json!("synthetic-region")]).unwrap();
     let Record::Unhandled { name, args } = record else {

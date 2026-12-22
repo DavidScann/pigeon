@@ -14,6 +14,10 @@ public final class NativeInboxStateTest {
         String database = new java.io.File(args[0]).getPath();
         String account = "7", thread = "state-thread";
 
+        check("Team".equals(NativeInbox.chatHeadingNative(database,account,thread)), "explicitly named header");
+        check("Ada".equals(NativeInbox.chatHeadingNative(database,account,"other")), "header derives the private contact name");
+        check("unknown".equals(NativeInbox.chatHeadingNative(database,account,"unknown")), "missing heading falls back to ID");
+        check(NativeInbox.chatHeadingNative(database,"99",thread)==null, "never expose another account's heading");
         check(NativeWebSession.routeRevisionNative(0, thread) < 0, "no route watch on a stopped session");
         check(NativeWebSession.quickEmojiNative(0,thread)==null,"no chat emoji on a stopped session");
         check(NativeWebSession.avatarVersionNative(0, thread) == 0, "no picture stamp on a stopped session");

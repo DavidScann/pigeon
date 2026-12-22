@@ -368,3 +368,42 @@ fn name_of(connection: &Connection, contact_id: &str) -> Result<Option<String>, 
         .query_row([contact_id], |r| r.get(0)).optional()?;
     Ok(name.flatten().filter(|name| !name.is_empty() && name.len() <= MAX_NAME_BYTES))
 }
+
+impl InboxStore {
+    /// A dedicated rename never changes the chat's position, unread count,
+    /// participants or encryption. Empty names restore the derived title.
+    pub fn rename_threads(&mut self, account:&str, updates:&[(String,Option<String>)]) -> Result<usize,StorageError> {
+        if account!=self.account {return Err(error("owner_mismatch","Inbox belongs to another account"));}
+        if updates.len()>MAX_DIRECTORY_UPDATES {return Err(error("input_invalid","Too many chat renames"));}
+        let tx=self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        read_progress(&tx,account)?;
+        if super::threads_schema(&tx)?.is_none() {return Err(error("schema_unsupported","Inbox threads unavailable"));}
+        let mut changed=0;
+        {
+            let mut rename=tx.prepare("UPDATE inbox_threads SET name=?2 WHERE thread_id=?1 AND name IS NOT ?2")?;
+            for (thread,name) in updates {
+                valid_id(thread)?;
+                let label=usable_name(name)?;
+                changed+=rename.execute(params![thread,label])?;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+}
+
+impl InboxReader {
+    /// Recheck a single visible heading, including for a notification or
+    /// search hit that opened a chat outside the current list page.
+    pub fn chat_heading(&mut self,path:&std::path::Path,account:&str,thread:&str)->Result<Option<String>,StorageError>{
+        valid_id(thread)?;
+        self.read_checked(path,account,|tx|{
+            read_progress(tx,account)?;
+            if super::threads_schema(tx)?.is_none() {return Ok(None);}
+            let Some(meta)=super::read_thread(tx,thread)? else {return Ok(None);};
+            if let Some(name)=meta.name.filter(|n|!n.trim().is_empty()) {return Ok(Some(name));}
+            if available(tx)? {return InboxStore::derived_thread_name(tx,account,thread);}
+            Ok(None)
+        })
+    }
+}
