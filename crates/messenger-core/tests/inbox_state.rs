@@ -622,3 +622,28 @@ fn a_one_to_one_chat_has_no_group_readers() {
     assert_eq!(store.note_group_reads(ME, &[read]).unwrap(), 0);
     assert_eq!(store.message_detail("m").unwrap().seen_by, None);
 }
+
+#[test]
+fn a_quoted_original_names_its_sender_by_nickname_then_saved_name() {
+    use messenger_core::sqlite::inbox::{ContactName, ParticipantChange, ReplyLink};
+    let db = Database::new();
+    let mut store = db.open();
+    add(&mut store, &[message("one","ada","first",1000), message("two","bo","second",1001), message("three","cy","third",1002),
+        message("r1","me","a",2000), message("r2","me","b",2001), message("r3","me","c",2002), message("r4","me","d",2003)]);
+    let link = |id:&str,target:&str| ReplyLink {thread_id:THREAD.into(),message_id:id.into(),target_id:target.into()};
+    store.link_replies(ME,&[link("r1","one"),link("r2","two"),link("r3","three"),link("r4","one")]).unwrap();
+    let ids = ["r1","r2","r3","r4"];
+    // Nobody is known yet: the ID stays, and no name is made up.
+    assert!(detail(&db.path(),&ids).values().all(|d| d.reply.as_ref().unwrap().sender_name.is_none()));
+    let named = |id:&str,name:&str| ContactName {contact_id:id.into(),name:Some(name.into())};
+    store.upsert_contacts(ME,&[named("ada","Ada"),named("bo","Bo")]).unwrap();
+    let join = |id:&str| ParticipantChange::Add {thread_id:THREAD.into(),contact_id:id.into()};
+    store.apply_participants(ME,&[join("ada"),join("bo"),
+        ParticipantChange::Nickname {thread_id:THREAD.into(),contact_id:"bo".into(),name:Some("Captain".into())}]).unwrap();
+    let shown = detail(&db.path(),&ids);
+    let name = |id:&str| shown[id].reply.as_ref().unwrap().sender_name.clone();
+    assert_eq!(name("r1").as_deref(),Some("Ada"));
+    assert_eq!(name("r2").as_deref(),Some("Captain"));
+    assert_eq!(name("r3"),None);
+    assert_eq!(name("r4").as_deref(),Some("Ada"));
+}

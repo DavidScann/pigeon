@@ -221,6 +221,24 @@ impl Pictures {
         self.threads.get(&id).or_else(|| self.contacts.get(self.other.get(&id)?))
     }
 
+    /// One person's picture, for the messages they sent. A one-to-one chat's picture is that
+    /// person's too: an unencrypted chat is named by their ID, an encrypted one by its own.
+    fn person(&self, id: i64) -> Option<&String> {
+        self.contacts.get(&id).or_else(|| self.threads.get(&id)).or_else(|| {
+            self.other.iter().filter(|(_, peer)| **peer == id).find_map(|(thread, _)| self.threads.get(thread))
+        })
+    }
+
+    /// The link Java means by `key`: a conversation's ID, or "c:" and a contact's ID. No database read:
+    /// the links a session knows are in memory.
+    #[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
+    fn named(&self, key: &str) -> Option<&String> {
+        match key.strip_prefix("c:") {
+            Some(contact) => self.person(plain::key(contact)?),
+            None => self.url(plain::key(key)?),
+        }
+    }
+
     /// Refresh the peer mapping from the final database state. Never use the
     /// first participant in a partial group as the group's picture.
     fn replace_peers(&mut self, threads: &[String], peers: &[Option<String>]) -> bool {
@@ -238,11 +256,11 @@ impl Pictures {
     }
 
     /// Stable cache generation across reconnects. No URL leaves the native
-    /// layer. A zero stamp means that this conversation has no picture.
+    /// layer. A zero stamp means that this conversation or person has no picture.
     #[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
-    fn version(&self, id: i64) -> i64 {
+    fn version(&self, key: &str) -> i64 {
         use sha2::{Digest, Sha256};
-        let Some(url) = self.url(id) else { return 0 };
+        let Some(url) = self.named(key) else { return 0 };
         let hash = Sha256::digest(url.as_bytes());
         (i64::from_be_bytes(hash[..8].try_into().unwrap()) & i64::MAX).max(1)
     }
@@ -1020,11 +1038,10 @@ mod jni_boundary {
             let thread = crate::inbox_jni::identifier(&mut env,&thread).ok()?;
             let bytes = if id.is_null() {
                 if sticker || token.is_some() { return None; }
-                let thread = super::plain::key(&thread)?;
-                let url = super::lock(&shared.pictures).url(thread)?.clone();
+                let url = super::lock(&shared.pictures).named(&thread)?.clone();
                 match messenger_e2ee::media::avatar_fetch(&url) {
                     messenger_e2ee::media::Fetched::Image(bytes) => {
-                        if super::lock(&shared.pictures).url(thread) != Some(&url) { return None; }
+                        if super::lock(&shared.pictures).named(&thread) != Some(&url) { return None; }
                         Zeroizing::new(bytes)
                     }
                     messenger_e2ee::media::Fetched::Expired => {
@@ -1058,8 +1075,8 @@ mod jni_boundary {
     ) -> jlong {
         catch_unwind(AssertUnwindSafe(|| {
             let shared = super::session(handle as u64)?;
-            let thread = super::plain::key(&crate::inbox_jni::identifier(&mut env, &thread).ok()?)?;
-            Some(super::lock(&shared.pictures).version(thread))
+            let key = crate::inbox_jni::identifier(&mut env, &thread).ok()?;
+            Some(super::lock(&shared.pictures).version(&key))
         })).ok().flatten().unwrap_or(0)
     }
 
@@ -2152,7 +2169,7 @@ mod tests {
         let account = "7";
         let mut store = InboxStore::open(&path.join("db"),account).unwrap();
         let shared = Shared::new(false);
-        let version = |id| lock(&shared.pictures).version(id);
+        let version = |id: i64| lock(&shared.pictures).version(&id.to_string());
         let change = || lock(&shared.status).appearance;
         let mut update = |records: &[Record]| {
             let (threads, _) = map_records(records);
@@ -2188,10 +2205,40 @@ mod tests {
         assert_eq!(version(17), second);
         let mut restarted = Pictures::default();
         restarted.load(store.stored_pictures(account).unwrap());
-        assert_eq!(restarted.version(17), second);
-        assert_eq!(restarted.version(8), 0);
+        assert_eq!(restarted.version("17"), second);
+        assert_eq!(restarted.version("8"), 0);
         drop(store);
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn a_sender_is_found_by_contact_id_and_in_their_one_to_one_chats() {
+        let link = |name: &str| format!("https://scontent-a.xx.fbcdn.net/{name}.jpg");
+        let mut pictures = Pictures::default();
+        pictures.contacts.insert(9, link("morgan"));
+        pictures.threads.insert(9, link("plain chat with morgan"));
+        pictures.threads.insert(8, link("plain chat with ada"));
+        // Encrypted one-to-ones have their own IDs; a group has no single peer.
+        pictures.threads.insert(500, link("sealed chat with sam"));
+        pictures.threads.insert(600, link("group"));
+        pictures.other.insert(500, 10);
+        let named = |key: &str| pictures.named(key).cloned();
+        assert_eq!(named("c:9"), Some(link("morgan")));
+        assert_eq!(named("c:8"), Some(link("plain chat with ada")));
+        assert_eq!(named("c:10"), Some(link("sealed chat with sam")));
+        assert_eq!(named("9"), Some(link("plain chat with morgan")));
+        assert_eq!(named("600"), Some(link("group")));
+        for unknown in ["c:11", "c:600x", "c:-1", "c:", "c:09", "d:9"] {
+            assert_eq!(named(unknown), None, "{unknown}");
+            assert_eq!(pictures.version(unknown), 0);
+        }
+        // Each person has a stamp of their own, and the same link always has the same one.
+        assert!(pictures.version("c:9") > 0);
+        assert_ne!(pictures.version("c:9"), pictures.version("c:8"));
+        assert_eq!(pictures.version("c:9"), pictures.version("c:9"));
+        // A link the CDN refused is gone for the person too.
+        pictures.expire(&link("morgan"));
+        assert_eq!(pictures.named("c:9").cloned(), Some(link("plain chat with morgan")));
     }
 
     #[test]

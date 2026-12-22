@@ -32,13 +32,19 @@ pub(crate) fn reply<'local>(
     let id = env.auto_local(env.new_string(&target.message_id)?);
     let sender = env.auto_local(env.new_string(&target.sender_id)?);
     let excerpt = env.auto_local(env.new_string(&target.excerpt)?);
+    let name: JObject = match &target.sender_name {
+        Some(name) => env.new_string(name)?.into(),
+        None => JObject::null(),
+    };
+    let name = env.auto_local(name);
     env.new_object(
         "org/messengpui/nativeapp/NativeInboxCompose$Reply",
-        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
         &[
             JValue::Object(&id),
             JValue::Object(&sender),
             JValue::Object(&excerpt),
+            JValue::Object(&name),
         ],
     )
 }
