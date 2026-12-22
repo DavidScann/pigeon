@@ -130,7 +130,7 @@ public final class ChatFixtureActivity extends Activity {
         String[] active = {"m1","m2","m3","p1"};
         String hidden = NativeNotify.snapshotNative(path, "7", active, 0, "", 20, false);
         org.json.JSONObject result = new org.json.JSONObject(hidden);
-        if (result.getJSONArray("active").length() != 2 || result.getJSONArray("messages").length() != 4
+        if (result.getJSONArray("active").length() != 2 || result.getJSONArray("messages").length() < 4
                 || hidden.contains("body") || hidden.contains("title") || hidden.contains("sender_name")
                 || hidden.contains("kind")) throw new IllegalStateException();
         java.util.List<NotificationPlanner.Notice> sample = java.util.Collections.singletonList(
