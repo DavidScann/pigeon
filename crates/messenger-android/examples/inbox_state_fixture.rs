@@ -1,6 +1,6 @@
 //! Synthetic, offline fixture for the Java/JNI test of edited, unsent, attachment and reacted messages.
 
-use messenger_core::sqlite::inbox::{ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MessageKind, ParticipantChange, Receipt, ReplyLink, ThreadFolder, ThreadMeta};
+use messenger_core::sqlite::inbox::{ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageKind, MessageMentions, ParticipantChange, Receipt, ReplyLink, ThreadFolder, ThreadMeta};
 use std::error::Error;
 
 const ACCOUNT: &str = "7";
@@ -91,7 +91,7 @@ fn add_events(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     let row = |id: &str, sender: &str, body: &str, minute: u64| InboxMessage {
         id: id.into(), thread_id: CHAT.into(), sender_id: sender.into(), body: body.into(), timestamp_ms: START + minute * 60_000,
     };
-    let messages = vec![row("e2", "9", "synthetic hello", 1), row("e3", "8", "synthetic answer", 2)];
+    let messages = vec![row("e2", "9", "synthetic hello", 1), row("e3", "8", "@Captain synthetic answer", 2)];
     store.apply_batch(&InboxBatch {
         account: ACCOUNT.into(),
         expected_checkpoint: Some("shared-1".into()),
@@ -105,6 +105,8 @@ fn add_events(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     let join = |id: &str| ParticipantChange::Add { thread_id: CHAT.into(), contact_id: id.into() };
     store.apply_participants(ACCOUNT, &[join(ACCOUNT), join("8"), join("9"),
         ParticipantChange::Nickname { thread_id: CHAT.into(), contact_id: "9".into(), name: Some("Captain".into()) }])?;
+    store.store_mentions(ACCOUNT, &[MessageMentions { thread_id: CHAT.into(), message_id: "e3".into(),
+        spans: vec![MentionSpan { offset: 0, length: 8, target: "9".into() }] }])?;
     store.store_events(ACCOUNT, &[
         row("e1", "8", "Ada created the group.", 0),
         row("e4", "8", "Ada named the group Group events and changed the theme to a synthetic color with a long name.", 3),
