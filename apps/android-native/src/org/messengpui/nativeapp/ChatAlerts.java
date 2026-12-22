@@ -12,6 +12,10 @@ final class ChatAlerts {
     static final String[] LABELS = {"15 minutes", "1 hour", "8 hours", "24 hours", "Until I turn them back on"};
     private static final String HIDE = "hide_previews";
     private final SharedPreferences preferences;
+    private AccountMute accountMute;
+
+    /** The mute set on the account, which applies to message notifications besides the one on this device. */
+    interface AccountMute { boolean muted(String thread); }
 
     ChatAlerts(Context context, String account) {
         this.preferences = context.getSharedPreferences(file(account), Context.MODE_PRIVATE);
@@ -34,6 +38,14 @@ final class ChatAlerts {
 
     static boolean silent(long until, long now) {
         return until == ALWAYS || until > now && now >= 0;
+    }
+
+    void accountMute(AccountMute source) { accountMute = source; }
+
+    /** Reads the inbox. False when unknown, so a failed read never hides a message. */
+    boolean accountMuted(String thread) {
+        try { return accountMute != null && accountMute.muted(thread); }
+        catch (RuntimeException | LinkageError unavailable) { return false; }
     }
 
     boolean muted(String thread) {

@@ -20,6 +20,8 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/AttachmentInput.java" "$web_repo/tests/web-session-host/AttachmentInputTest.java" \
     "$web_src/NativePeople.java" "$web_src/NewMessage.java" "$web_src/NewMessageFlow.java" \
     "$web_repo/tests/web-session-host/NewMessageFlowTest.java" \
+    "$web_src/NativeChatManager.java" "$web_src/ChatManageFlow.java" "$web_src/ChatManager.java" \
+    "$web_repo/tests/web-session-host/ChatManageFlowTest.java" \
     "$web_src/VoiceRecorder.java" "$web_src/CameraCapture.java" "$web_src/CaptureProvider.java" \
     "$web_repo/tests/web-session-host/WebSessionCookiesTest.java" \
     "$web_repo/tests/web-session-host/WebInboxTextTest.java" \
@@ -64,3 +66,4 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AvatarDiskTe
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ActiveNoticesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatAlertsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NewMessageFlowTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatManageFlowTest

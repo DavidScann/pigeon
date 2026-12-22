@@ -1,0 +1,467 @@
+package org.messengpui.nativeapp;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.Context;
+import android.graphics.Outline;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.view.Window;
+import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.LongConsumer;
+
+/**
+ * The dialogs for renaming, muting, leaving, deleting and creating chats, and the members screen. One
+ * instance per inbox screen. Names are never logged or saved here.
+ */
+final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
+    private final Activity activity;
+    private final String account, path;
+    private final Palette palette;
+    private final BiConsumer<TextView, String> avatar;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ChatManageFlow flow;
+    /** Chats whose deletion this screen has seen confirmed. */
+    private final Set<String> deleted = new HashSet<>();
+    private final List<ChatManageFlow.Member> members = new ArrayList<>();
+    private AlertDialog question;
+    private Dialog memberScreen, picker;
+    private BaseAdapter memberAdapter;
+    private String memberThread;
+    private Consumer<String> openGroup;
+    private Runnable changed;
+    private long requestedOn;
+    private boolean disposed;
+
+    ChatManager(Activity activity, String account, Palette palette, BiConsumer<TextView, String> avatar) {
+        this.activity = activity;
+        this.account = account;
+        this.palette = palette;
+        this.avatar = avatar;
+        this.path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
+        this.flow = new ChatManageFlow(this, new NewMessageFlow.Timer() {
+            public long now() { return SystemClock.elapsedRealtime(); }
+            public void post(Runnable task, long delayMs) { main.postDelayed(task, delayMs); }
+            public void cancel(Runnable task) { main.removeCallbacks(task); }
+        }, this);
+    }
+
+    void dispose() {
+        disposed = true;
+        flow.close();
+        dismiss(question);
+        dismiss(memberScreen);
+        dismiss(picker);
+        worker.shutdownNow();
+    }
+
+    private static void dismiss(Dialog dialog) {
+        if (dialog != null && dialog.isShowing()) dialog.dismiss();
+    }
+
+    private boolean usable() {
+        return !disposed && !activity.isFinishing() && !activity.isDestroyed() && !MessengerSyncState.signingOut;
+    }
+
+    boolean deleted(String thread) { return deleted.contains(thread); }
+
+    private <T> void background(Callable<T> work, T fallback, Consumer<T> done) {
+        try {
+            worker.execute(() -> {
+                T value;
+                try {
+                    value = work.call();
+                } catch (Exception | LinkageError unavailable) {
+                    value = fallback;
+                }
+                T result = value;
+                main.post(() -> { if (usable()) done.accept(result); });
+            });
+        } catch (RejectedExecutionException closing) {
+            // The screen is gone.
+        }
+    }
+
+    /** The saved chat, or null when it cannot be read. */
+    void load(String thread, Consumer<ChatManageFlow.Chat> done) {
+        background(() -> ChatManageFlow.Chat.parse(NativeChatManager.infoNative(path, account, thread)),
+                null, chat -> {
+                    // A deleted chat that a new message brought back is a chat again.
+                    if (chat != null) deleted.remove(thread);
+                    done.accept(chat);
+                });
+    }
+
+    private void ask(AlertDialog next) {
+        dismiss(question);
+        if (!usable()) return;
+        question = next;
+        next.show();
+    }
+
+    /** The text of one chat option. */
+    String label(ChatManageFlow.Option option, ChatManageFlow.Chat chat) {
+        switch (option) {
+            case MEMBERS: return "Members";
+            case RENAME: return "Rename group";
+            case MUTE: return chat.mutedAt(System.currentTimeMillis())
+                    ? "Muted on your account (all devices) · change"
+                    : "Mute on your account (all devices)";
+            case LEAVE: return "Leave group";
+            default: return "Delete chat";
+        }
+    }
+
+    /** {@code refresh} redraws the open chat, and leaves it once it has been deleted. */
+    void choose(ChatManageFlow.Option option, String thread, ChatManageFlow.Chat chat, Runnable refresh) {
+        if (!usable()) return;
+        changed = refresh;
+        switch (option) {
+            case MEMBERS:
+                showMembers(thread, chat);
+                break;
+            case RENAME:
+                rename(thread, chat.name);
+                break;
+            case MUTE:
+                mute(thread, chat);
+                break;
+            case LEAVE:
+                flow.start(ChatManageFlow.Command.leave(thread), null);
+                break;
+            default:
+                flow.start(ChatManageFlow.Command.delete(thread, chat.inGroup()), null);
+        }
+    }
+
+    private void rename(String thread, String current) {
+        EditText name = new EditText(activity);
+        name.setSingleLine(true);
+        name.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        name.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(ChatManageFlow.MAX_NAME) });
+        name.setContentDescription("Group name");
+        name.setSaveEnabled(false);
+        name.setText(current);
+        AlertDialog input = new AlertDialog.Builder(activity).setTitle("Group name").setView(name)
+                .setPositiveButton("Next", (d, which) -> {
+                    String next = name.getText().toString().trim();
+                    if (usable() && !next.isEmpty()) flow.start(ChatManageFlow.Command.rename(thread, next), null);
+                })
+                .setNegativeButton("Cancel", null).create();
+        ask(input);
+        Button next = input.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (next == null) return;
+        next.setEnabled(!current.trim().isEmpty());
+        name.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(Editable value) {
+                next.setEnabled(!value.toString().trim().isEmpty());
+            }
+        });
+    }
+
+    private void mute(String thread, ChatManageFlow.Chat chat) {
+        List<String> labels = new ArrayList<>();
+        List<Long> durations = new ArrayList<>();
+        if (chat.mutedAt(System.currentTimeMillis())) {
+            labels.add("Turn notifications back on");
+            durations.add(0L);
+        }
+        for (int i = 0; i < ChatAlerts.DURATIONS.length; i++) {
+            labels.add(ChatAlerts.LABELS[i]);
+            durations.add(ChatAlerts.DURATIONS[i]);
+        }
+        ask(new AlertDialog.Builder(activity).setTitle("Mute on your account, on all devices")
+                .setItems(labels.toArray(new String[0]), (d, index) -> {
+                    if (!usable()) return;
+                    long duration = durations.get(index);
+                    long until = duration == 0 ? ChatManageFlow.MUTE_OFF
+                            : duration == ChatAlerts.ALWAYS ? ChatManageFlow.MUTE_UNTIL_OFF
+                            : ChatAlerts.until(System.currentTimeMillis(), duration);
+                    flow.start(ChatManageFlow.Command.mute(thread, until), null);
+                })
+                .setNegativeButton("Cancel", null).create());
+    }
+
+    private int dp(int n) { return Math.round(activity.getResources().getDisplayMetrics().density * n); }
+
+    private TextView text(String value, int size, int color) {
+        TextView view = new TextView(activity);
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        return view;
+    }
+
+    private TextView action(String label, String spoken, int color, Runnable run) {
+        TextView view = new TextView(activity) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+        };
+        view.setText(label);
+        view.setTextSize(15);
+        view.setTextColor(color);
+        view.setGravity(Gravity.CENTER);
+        view.setMinWidth(dp(48));
+        view.setMinHeight(dp(48));
+        view.setPadding(dp(12), 0, dp(12), 0);
+        view.setContentDescription(spoken);
+        view.setFocusable(true);
+        view.setOnClickListener(v -> { if (usable()) run.run(); });
+        return view;
+    }
+
+    private String shown(ChatManageFlow.Member member) {
+        return member.id.equals(account) ? "You" : member.name.isEmpty() ? "Name not saved yet" : member.name;
+    }
+
+    private void showMembers(String thread, ChatManageFlow.Chat chat) {
+        dismiss(memberScreen);
+        memberThread = thread;
+        members.clear();
+        members.addAll(chat.members);
+        Dialog screen = new Dialog(activity, palette.dark ? android.R.style.Theme_Material_NoActionBar
+                : android.R.style.Theme_Material_Light_NoActionBar);
+        LinearLayout column = new LinearLayout(activity);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setBackgroundColor(palette.background);
+        LinearLayout header = new LinearLayout(activity);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(action("✕", "Close members", palette.link, screen::dismiss),
+                new LinearLayout.LayoutParams(dp(56), dp(56)));
+        TextView title = text("Members", 21, palette.ink);
+        title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(action("Add people", "Add people to this group", palette.link, () -> addPeople(thread)));
+        column.addView(header);
+
+        memberAdapter = new BaseAdapter() {
+            @Override public int getCount() { return members.size(); }
+            @Override public Object getItem(int i) { return members.get(i); }
+            @Override public long getItemId(int i) { return i; }
+            @Override public boolean areAllItemsEnabled() { return false; }
+            @Override public boolean isEnabled(int i) { return false; }
+            @Override public View getView(int i, View recycled, ViewGroup parent) {
+                return memberRow(members.get(i), recycled);
+            }
+        };
+        ListView list = new ListView(activity);
+        list.setDivider(new ColorDrawable(palette.divider));
+        list.setDividerHeight(1);
+        list.setAdapter(memberAdapter);
+        column.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        screen.setContentView(column);
+        Window window = screen.getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(palette.background));
+        memberScreen = screen;
+        screen.show();
+        window.setLayout(-1, -1);
+    }
+
+    private View memberRow(ChatManageFlow.Member member, View recycled) {
+        LinearLayout row = recycled instanceof LinearLayout ? (LinearLayout) recycled : null;
+        if (row == null) {
+            row = new LinearLayout(activity);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(16), dp(4), dp(8), dp(4));
+            row.setMinimumHeight(dp(56));
+            TextView circle = text("", 15, palette.ink);
+            circle.setGravity(Gravity.CENTER);
+            circle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            circle.setOutlineProvider(new ViewOutlineProvider() {
+                @Override public void getOutline(View view, Outline outline) {
+                    outline.setOval(0, 0, view.getWidth(), view.getHeight());
+                }
+            });
+            circle.setClipToOutline(true);
+            row.addView(circle, new LinearLayout.LayoutParams(dp(40), dp(40)));
+            TextView name = text("", 16, palette.ink);
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            name.setPadding(dp(12), 0, 0, 0);
+            row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+            row.addView(action("Remove", "Remove", palette.danger, () -> {}));
+        }
+        TextView circle = (TextView) row.getChildAt(0);
+        GradientDrawable oval = new GradientDrawable();
+        oval.setShape(GradientDrawable.OVAL);
+        oval.setColor(palette.surface);
+        circle.setBackground(oval);
+        circle.setText(NewMessageFlow.initials(member.name));
+        avatar.accept(circle, member.id);
+        ((TextView) row.getChildAt(1)).setText(shown(member));
+        View remove = row.getChildAt(2);
+        remove.setVisibility(member.id.equals(account) ? View.GONE : View.VISIBLE);
+        remove.setContentDescription("Remove " + shown(member));
+        String thread = memberThread;
+        remove.setOnClickListener(v -> {
+            if (usable()) flow.start(ChatManageFlow.Command.remove(thread, member.id,
+                    member.name.isEmpty() ? "this person" : member.name), null);
+        });
+        return row;
+    }
+
+    private void addPeople(String thread) {
+        Set<String> excluded = new HashSet<>();
+        excluded.add(account);
+        for (ChatManageFlow.Member member : members) excluded.add(member.id);
+        dismiss(picker);
+        picker = NewMessage.pick(activity, account, new NewMessage.Pick("Add people", "Add", 1, excluded,
+                (people, close) -> {
+                    List<String> ids = new ArrayList<>();
+                    for (NewMessageFlow.Person person : people) ids.add(person.userId);
+                    flow.start(ChatManageFlow.Command.add(thread, ids), close);
+                }));
+    }
+
+    void newGroup(Consumer<String> open) {
+        if (!usable()) return;
+        openGroup = open;
+        Set<String> excluded = new HashSet<>();
+        excluded.add(account);
+        dismiss(picker);
+        picker = NewMessage.pick(activity, account, new NewMessage.Pick("New group", "Create group", 2, excluded,
+                (people, close) -> {
+                    List<String> ids = new ArrayList<>(), names = new ArrayList<>();
+                    for (NewMessageFlow.Person person : people) {
+                        ids.add(person.userId);
+                        names.add(person.name);
+                    }
+                    flow.start(ChatManageFlow.Command.create(ids, names), close);
+                }));
+    }
+
+    // ChatManageFlow.Screen
+
+    @Override public void confirm(ChatManageFlow.Command command, Runnable yes, Runnable no) {
+        if (!usable()) {
+            no.run();
+            return;
+        }
+        AlertDialog next = new AlertDialog.Builder(activity)
+                .setTitle(command.title)
+                .setMessage(command.message)
+                .setPositiveButton(command.button, (d, which) -> yes.run())
+                .setNegativeButton("Cancel", null)
+                .create();
+        next.setOnDismissListener(d -> no.run());
+        ask(next);
+    }
+
+    @Override public void status(String text) {
+        if (usable()) Toast.makeText(activity, text, Toast.LENGTH_LONG).show();
+    }
+
+    @Override public void finished(ChatManageFlow.Command command, ChatManageFlow.Outcome outcome, String opened) {
+        if (!usable()) return;
+        boolean done = outcome == ChatManageFlow.Outcome.DONE;
+        if (done) {
+            status(ChatManageFlow.DONE);
+        } else {
+            ask(new AlertDialog.Builder(activity)
+                    .setTitle(outcome == ChatManageFlow.Outcome.FAILED ? "Not changed" : "Not confirmed")
+                    .setMessage(ChatManageFlow.text(outcome))
+                    .setPositiveButton("OK", null).create());
+        }
+        if (done && command.action == ChatManageFlow.CREATE) {
+            if (opened != null && openGroup != null) openGroup.accept(opened);
+            else status("The group will appear in Chats.");
+            return;
+        }
+        if (done && command.action == ChatManageFlow.MUTE && command.muteUntil != ChatManageFlow.MUTE_OFF)
+            MessageNotifier.cancelMessages(activity, command.thread);
+        if (done && command.action == ChatManageFlow.DELETE) {
+            deleted.add(command.thread);
+            MessageNotifier.cancelThread(activity, command.thread);
+        }
+        if (memberScreen != null && memberScreen.isShowing() && command.thread.equals(memberThread)) {
+            String thread = memberThread;
+            load(thread, chat -> {
+                if (chat == null || !chat.inGroup()) {
+                    dismiss(memberScreen);
+                    return;
+                }
+                members.clear();
+                members.addAll(chat.members);
+                memberAdapter.notifyDataSetChanged();
+            });
+        }
+        if (done && changed != null) changed.run();
+    }
+
+    // ChatManageFlow.Port
+
+    private long handle() {
+        MessengerSyncState.Snapshot now = MessengerSyncState.get();
+        return !MessengerSyncState.signingOut && account.equals(now.account) ? now.handle : 0;
+    }
+
+    @Override public boolean online() {
+        return handle() != 0 && MessengerSyncState.get().canSend(NativeSendFlow.Kind.PLAIN);
+    }
+
+    @Override public boolean sendingAllowed() {
+        return NativeSendSetting.allowed(NativeSendSetting.of(activity.getSharedPreferences(
+                MessengerSyncService.PREFERENCES, Context.MODE_PRIVATE)), account);
+    }
+
+    @Override public void request(ChatManageFlow.Command command, LongConsumer done) {
+        long session = handle();
+        requestedOn = session;
+        if (session == 0) {
+            done.accept(0);
+            return;
+        }
+        background(() -> NativeChatManager.requestNative(session, command.action, command.thread, command.name,
+                command.ids, command.muteUntil), 0L, done::accept);
+    }
+
+    /** Request numbers restart with each session, so a state is only read from the one that was asked. */
+    @Override public String state(long request) {
+        if (requestedOn == 0 || handle() != requestedOn) return "absent";
+        try { return NativeChatManager.stateNative(requestedOn, request); }
+        catch (RuntimeException | LinkageError unavailable) { return "absent"; }
+    }
+
+    @Override public String created(long request) {
+        if (requestedOn == 0 || handle() != requestedOn) return null;
+        try { return NativeChatManager.createdNative(requestedOn, request); }
+        catch (RuntimeException | LinkageError unavailable) { return null; }
+    }
+
+    @Override public void saved(String thread, Consumer<Boolean> done) {
+        background(() -> NativeChatManager.infoNative(path, account, thread) != null, false, done);
+    }
+}

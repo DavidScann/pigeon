@@ -1,0 +1,29 @@
+package org.messengpui.nativeapp;
+
+/** Chat management on the running web session, for unencrypted chats only. See {@code ChatManager}. */
+final class NativeChatManager {
+    static {
+        System.loadLibrary("messenger_android");
+    }
+
+    private NativeChatManager() {}
+
+    /**
+     * The saved chat, or null: encrypted ("0"/"1"), kind, member, listed, name, account mute, then an ID and
+     * a name for each member. Reads the inbox: call off the main thread.
+     */
+    static native String[] infoNative(String inboxPath, String account, String thread);
+
+    /** Whether the account-wide mute applies now. Reads the inbox. */
+    static native boolean mutedNative(String inboxPath, String account, String thread);
+
+    /** A request number, or 0 when nothing was queued. Reads the inbox: call off the main thread. */
+    static native long requestNative(long handle, int action, String thread, String name, String[] ids,
+            long muteUntil);
+
+    /** "queued", "sent", "done", "failed", "unknown" or "absent". */
+    static native String stateNative(long handle, long request);
+
+    /** The new group's chat ID, or null. */
+    static native String createdNative(long handle, long request);
+}

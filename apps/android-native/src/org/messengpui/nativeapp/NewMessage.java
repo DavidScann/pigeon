@@ -7,6 +7,7 @@ import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -22,6 +23,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.BaseAdapter;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -30,15 +32,19 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
  * The full-screen "New message" search. Server people are shown with initials only: their pictures are never
  * requested. Names and queries are never logged or saved by this screen.
+ *
+ * <p>The same search also picks several people, for a new group or for adding to one.
  */
 final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
     private static final String MORE = "More people";
@@ -47,11 +53,16 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
     private final String account, path;
     private final Palette palette;
     private final Consumer<String> open;
+    /** Null unless a single chat is being started and a group can be started instead. */
+    private final Runnable newGroup;
+    /** Null unless several people are being picked. */
+    private final Pick pick;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final NewMessageFlow flow;
-    /** People, with a null for the "More people" heading. */
-    private final List<NewMessageFlow.Person> rows = new ArrayList<>();
+    /** People, with headings as strings. */
+    private final List<Object> rows = new ArrayList<>();
+    private Button submit;
     private Dialog dialog;
     private AlertDialog question;
     private EditText query;
@@ -59,7 +70,26 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
     private BaseAdapter adapter;
     private long searchedOn, createdOn;
 
-    private NewMessage(Activity activity, String account, Consumer<String> open) {
+    /** A search that picks several people. {@code chosen} closes the screen by running its argument. */
+    static final class Pick {
+        final String title, button;
+        final int min;
+        final Set<String> excluded;
+        final BiConsumer<List<NewMessageFlow.Person>, Runnable> chosen;
+
+        Pick(String title, String button, int min, Set<String> excluded,
+                BiConsumer<List<NewMessageFlow.Person>, Runnable> chosen) {
+            this.title = title;
+            this.button = button;
+            this.min = min;
+            this.excluded = excluded;
+            this.chosen = chosen;
+        }
+    }
+
+    private NewMessage(Activity activity, String account, Consumer<String> open, Runnable newGroup, Pick pick) {
+        this.newGroup = newGroup;
+        this.pick = pick;
         this.activity = activity;
         this.account = account;
         this.open = open;
@@ -69,11 +99,17 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
             public long now() { return SystemClock.elapsedRealtime(); }
             public void post(Runnable task, long delayMs) { main.postDelayed(task, delayMs); }
             public void cancel(Runnable task) { main.removeCallbacks(task); }
-        }, this);
+        }, this, pick == null ? null : pick.excluded);
     }
 
-    static Dialog show(Activity activity, String account, Consumer<String> open) {
-        NewMessage screen = new NewMessage(activity, account, open);
+    static Dialog show(Activity activity, String account, Consumer<String> open, Runnable newGroup) {
+        NewMessage screen = new NewMessage(activity, account, open, newGroup, null);
+        screen.create();
+        return screen.dialog;
+    }
+
+    static Dialog pick(Activity activity, String account, Pick pick) {
+        NewMessage screen = new NewMessage(activity, account, null, null, pick);
         screen.create();
         return screen.dialog;
     }
@@ -104,11 +140,11 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         close.setTextSize(20);
         close.setTextColor(palette.link);
         close.setGravity(Gravity.CENTER);
-        close.setContentDescription("Close new message");
+        close.setContentDescription(pick == null ? "Close new message" : "Close " + pick.title);
         close.setFocusable(true);
         close.setOnClickListener(v -> dialog.dismiss());
         header.addView(close, new LinearLayout.LayoutParams(dp(56), dp(56)));
-        TextView title = text("New message", 21, palette.ink);
+        TextView title = text(pick == null ? "New message" : pick.title, 21, palette.ink);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         column.addView(header);
@@ -132,6 +168,23 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         });
         column.addView(query, new LinearLayout.LayoutParams(-1, -2));
 
+        if (newGroup != null) {
+            TextView group = new TextView(activity) {
+                @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+            };
+            group.setText("New group");
+            group.setTextSize(16);
+            group.setTextColor(palette.link);
+            group.setGravity(Gravity.CENTER_VERTICAL);
+            group.setPadding(dp(16), 0, dp(16), 0);
+            group.setFocusable(true);
+            group.setOnClickListener(v -> {
+                dialog.dismiss();
+                newGroup.run();
+            });
+            column.addView(group, new LinearLayout.LayoutParams(-1, dp(56)));
+        }
+
         status = text("", 14, palette.muted);
         status.setPadding(dp(16), dp(8), dp(16), dp(8));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -142,12 +195,13 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
             @Override public Object getItem(int i) { return rows.get(i); }
             @Override public long getItemId(int i) { return i; }
             @Override public int getViewTypeCount() { return 2; }
-            @Override public int getItemViewType(int i) { return rows.get(i) == null ? 1 : 0; }
+            @Override public int getItemViewType(int i) { return rows.get(i) instanceof String ? 1 : 0; }
             @Override public boolean areAllItemsEnabled() { return false; }
-            @Override public boolean isEnabled(int i) { return rows.get(i) != null; }
+            @Override public boolean isEnabled(int i) { return !(rows.get(i) instanceof String); }
             @Override public View getView(int i, View recycled, ViewGroup parent) {
-                NewMessageFlow.Person person = rows.get(i);
-                return person == null ? heading(recycled) : row(person, recycled);
+                Object item = rows.get(i);
+                return item instanceof String ? heading((String) item, recycled)
+                        : row((NewMessageFlow.Person) item, recycled);
             }
         };
         ListView list = new ListView(activity);
@@ -156,10 +210,23 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         list.setAdapter(adapter);
         list.setOnItemClickListener((parent, view, index, id) -> {
             // A row recycled since it was drawn must not pick someone else.
-            if (index >= 0 && index < rows.size() && rows.get(index) != null && view.getTag() == rows.get(index))
-                flow.pick(rows.get(index));
+            if (index >= 0 && index < rows.size() && rows.get(index) instanceof NewMessageFlow.Person
+                    && view.getTag() == rows.get(index))
+                flow.pick((NewMessageFlow.Person) rows.get(index));
         });
         column.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (pick != null) {
+            submit = new Button(activity);
+            submit.setAllCaps(false);
+            submit.setText(pick.button);
+            submit.setMinHeight(dp(56));
+            submit.setEnabled(false);
+            submit.setOnClickListener(v -> {
+                List<NewMessageFlow.Person> chosen = flow.chosen();
+                if (usable() && chosen.size() >= pick.min) pick.chosen.accept(chosen, () -> dialog.dismiss());
+            });
+            column.addView(submit, new LinearLayout.LayoutParams(-1, -2));
+        }
 
         dialog.setContentView(column);
         dialog.setOnDismissListener(d -> {
@@ -177,12 +244,15 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         query.requestFocus();
     }
 
-    private View heading(View recycled) {
-        if (recycled != null) return recycled;
-        TextView heading = text(MORE, 13, palette.muted);
+    private View heading(String label, View recycled) {
+        if (recycled instanceof TextView) {
+            ((TextView) recycled).setText(label);
+            return recycled;
+        }
+        TextView heading = text(label, 13, palette.muted);
         heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         heading.setPadding(dp(16), dp(16), dp(16), dp(6));
-        heading.setAccessibilityHeading(true);
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         return heading;
     }
 
@@ -211,6 +281,9 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
                 words.addView(line);
             }
             row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView mark = text("✓", 18, palette.link);
+            mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            row.addView(mark);
         }
         ((TextView) row.getChildAt(0)).setText(NewMessageFlow.initials(person.name));
         LinearLayout words = (LinearLayout) row.getChildAt(1);
@@ -218,7 +291,12 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         TextView context = (TextView) words.getChildAt(1);
         context.setText(person.context);
         context.setVisibility(person.context.isEmpty() ? View.GONE : View.VISIBLE);
-        row.setContentDescription(person.context.isEmpty() ? person.name : person.name + ", " + person.context);
+        String spoken = person.context.isEmpty() ? person.name : person.name + ", " + person.context;
+        boolean chosen = false;
+        for (NewMessageFlow.Person other : flow.chosen()) chosen |= other.userId.equals(person.userId);
+        row.getChildAt(2).setVisibility(chosen ? View.VISIBLE : View.GONE);
+        if (pick != null) spoken += chosen ? ", selected" : ", not selected";
+        row.setContentDescription(spoken);
         row.setTag(person);
         return row;
     }
@@ -228,10 +306,16 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
     @Override public void show(List<NewMessageFlow.Person> saved, List<NewMessageFlow.Person> more,
             String message, boolean busy) {
         rows.clear();
+        if (pick != null && !saved.isEmpty()) rows.add("Selected");
         rows.addAll(saved);
         if (!more.isEmpty()) {
-            rows.add(null);
+            rows.add(pick == null ? MORE : "People");
             rows.addAll(more);
+        }
+        if (submit != null) {
+            int count = saved.size();
+            submit.setEnabled(count >= pick.min);
+            submit.setText(count == 0 ? pick.button : pick.button + " (" + count + ")");
         }
         adapter.notifyDataSetChanged();
         status.setText(message);

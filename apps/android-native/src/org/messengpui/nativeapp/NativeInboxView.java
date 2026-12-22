@@ -40,6 +40,8 @@ final class NativeInboxView {
         default boolean hasFolders() { return false; }
         /** Shows the folder menu and hands back the list picked. */
         default void folders(java.util.function.Consumer<NativeInboxController.ThreadList> open) {}
+        /** Whether this chat has been deleted from the account since it was opened. */
+        default boolean removed(String thread) { return false; }
         void avatar(TextView view, String thread);
         /** Puts the conversation picture next to {@code title}; a null thread removes it. */
         default void headerAvatar(TextView title, String thread) {}
@@ -160,6 +162,11 @@ final class NativeInboxView {
                     String thread = displayed.selectedThreadId;
                     features.options(thread, () -> {
                         if (!current() || displayed.screen != Screen.HISTORY || !thread.equals(displayed.selectedThreadId)) return;
+                        if (features.removed(thread)) {
+                            controller.showThreads();
+                            controller.refreshThreads();
+                            return;
+                        }
                         applyTheme(thread);
                         showBanner();
                     });

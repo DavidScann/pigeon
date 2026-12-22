@@ -1,0 +1,294 @@
+package org.messengpui.nativeapp;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.LongConsumer;
+
+/**
+ * Which chat management choices apply, what each one asks first, and one command at a time from the
+ * question to its outcome. No Android types, so a host test can drive it. All calls, including every
+ * callback, happen on one thread.
+ *
+ * <p>The server requests behind these commands are unverified against a live account.
+ */
+final class ChatManageFlow {
+    /** Matches the numbers in {@code web_connector/manage.rs}. */
+    static final int RENAME = 1, ADD = 2, REMOVE = 3, LEAVE = 4, DELETE = 5, MUTE = 6, CREATE = 7;
+    static final long POLL_MS = 300, TIMEOUT_MS = 60_000, SAVED_TIMEOUT_MS = 15_000;
+    static final long MUTE_UNTIL_OFF = -1, MUTE_OFF = 0;
+    static final int MAX_NAME = 100;
+
+    static final String SENDING_OFF = "Nothing was sent. Turn on Allow sending on the Status screen first.";
+    static final String OFFLINE = "Nothing was sent. You are offline.";
+    static final String REFUSED = "Nothing was sent. This change cannot be made right now.";
+    static final String BUSY = "Still waiting for the last change.";
+    static final String SENDING = "Sending to Messenger…";
+    static final String DONE = "Done.";
+    static final String FAILED = "Failed. The change was not made.";
+    static final String UNKNOWN = "Unknown: Messenger has not confirmed this change. It may or may not have "
+            + "happened. It will not be sent again; check the chat before trying again.";
+
+    enum Outcome { DONE, FAILED, UNKNOWN }
+
+    static final class Member {
+        final String id, name;
+
+        Member(String id, String name) {
+            this.id = id;
+            this.name = name;
+        }
+    }
+
+    /** One saved chat, as {@code NativeChatManager.infoNative} lays it out. */
+    static final class Chat {
+        final boolean encrypted, member, listed;
+        final int kind;
+        final String name;
+        final long muteUntil;
+        final List<Member> members;
+
+        private Chat(String[] v, int kind, long muteUntil, List<Member> members) {
+            this.encrypted = !"0".equals(v[0]);
+            this.kind = kind;
+            this.member = "1".equals(v[2]);
+            this.listed = "1".equals(v[3]);
+            this.name = v[4];
+            this.muteUntil = muteUntil;
+            this.members = members;
+        }
+
+        static Chat parse(String[] v) {
+            if (v == null || v.length < 6 || v.length % 2 != 0) return null;
+            try {
+                List<Member> members = new ArrayList<>();
+                for (int i = 6; i < v.length; i += 2) members.add(new Member(v[i], v[i + 1]));
+                return new Chat(v, Integer.parseInt(v[1]), Long.parseLong(v[5]),
+                        Collections.unmodifiableList(members));
+            } catch (NumberFormatException malformed) {
+                return null;
+            }
+        }
+
+        /** A one-to-one (1) or group (2) without encryption. Nothing here applies to any other chat. */
+        boolean plain() { return !encrypted && (kind == 1 || kind == 2); }
+
+        /** A plain group the account is in. */
+        boolean inGroup() { return plain() && kind == 2 && member; }
+
+        boolean mutedAt(long now) { return muteUntil == MUTE_UNTIL_OFF || muteUntil > now; }
+    }
+
+    enum Option { MEMBERS, RENAME, MUTE, LEAVE, DELETE }
+
+    static List<Option> options(Chat chat) {
+        List<Option> out = new ArrayList<>();
+        if (chat == null || !chat.plain()) return out;
+        if (chat.inGroup()) {
+            out.add(Option.MEMBERS);
+            out.add(Option.RENAME);
+        }
+        // A one-to-one may be saved without its member list.
+        if (chat.member || chat.kind == 1 && !chat.listed) out.add(Option.MUTE);
+        if (chat.inGroup()) out.add(Option.LEAVE);
+        out.add(Option.DELETE);
+        return out;
+    }
+
+    /** What to send, and the question asked first. A null title sends without asking. */
+    static final class Command {
+        final int action;
+        final String thread, name, title, message, button;
+        final String[] ids;
+        final long muteUntil;
+
+        private Command(int action, String thread, String name, String[] ids, long muteUntil, String title,
+                String message, String button) {
+            this.action = action;
+            this.thread = thread;
+            this.name = name;
+            this.ids = ids;
+            this.muteUntil = muteUntil;
+            this.title = title;
+            this.message = message;
+            this.button = button;
+        }
+
+        private static Command of(int action, String thread, String name, String[] ids, long muteUntil) {
+            return new Command(action, thread, name, ids, muteUntil, null, null, null);
+        }
+
+        private Command asking(String title, String message, String button) {
+            return new Command(action, thread, name, ids, muteUntil, title, message, button);
+        }
+
+        static Command rename(String thread, String name) {
+            return of(RENAME, thread, name, new String[0], 0).asking("Rename group?",
+                    "Everyone in the group will see the new name “" + name + "”.", "Rename");
+        }
+
+        static Command add(String thread, List<String> ids) {
+            return of(ADD, thread, "", ids.toArray(new String[0]), 0);
+        }
+
+        static Command remove(String thread, String id, String who) {
+            return of(REMOVE, thread, "", new String[]{ id }, 0).asking("Remove " + who + "?",
+                    "They stop receiving messages from this group, and the group can see that you removed them. "
+                            + "Adding them again does not undo that.", "Remove");
+        }
+
+        static Command leave(String thread) {
+            return of(LEAVE, thread, "", new String[0], 0).asking("Leave this group?",
+                    "Everyone in it can see that you left. You stop receiving its messages, and you cannot "
+                            + "return unless someone in the group adds you. The chat stays in your list.", "Leave");
+        }
+
+        static Command delete(String thread, boolean stillInGroup) {
+            String message = "This removes the chat and its history from your account on all your devices. "
+                    + "It cannot be undone. Other people keep their copy.";
+            if (stillInGroup) message += " It does not leave the group: you stay a member and a new message "
+                    + "can bring the chat back. To leave, use Leave group first.";
+            return of(DELETE, thread, "", new String[0], 0).asking("Delete this chat?", message, "Delete");
+        }
+
+        static Command mute(String thread, long until) {
+            return of(MUTE, thread, "", new String[0], until);
+        }
+
+        static Command create(List<String> ids, List<String> names) {
+            return of(CREATE, "", "", ids.toArray(new String[0]), 0).asking("Create this group?",
+                    "A new group with you and " + String.join(", ", names) + ". They will see it. No message "
+                            + "is sent. You can leave it later, but you cannot undo creating it.", "Create group");
+        }
+    }
+
+    interface Port {
+        boolean online();
+        boolean sendingAllowed();
+        /** Queues off the main thread, then delivers a request number, or 0 when nothing was queued. */
+        void request(Command command, LongConsumer done);
+        String state(long request);
+        String created(long request);
+        /** Whether a new group's chat has been saved. */
+        void saved(String thread, Consumer<Boolean> done);
+    }
+
+    interface Screen {
+        /** Ask before sending; exactly one of the two runs, also when the question cannot be shown. */
+        void confirm(Command command, Runnable yes, Runnable no);
+        /** A short notice while nothing has an outcome yet. */
+        void status(String text);
+        /** {@code opened} is a new group's saved chat, else null. */
+        void finished(Command command, Outcome outcome, String opened);
+    }
+
+    private final Port port;
+    private final NewMessageFlow.Timer timer;
+    private final Screen screen;
+    private Runnable poll;
+    private boolean busy, closed;
+
+    ChatManageFlow(Port port, NewMessageFlow.Timer timer, Screen screen) {
+        this.port = port;
+        this.timer = timer;
+        this.screen = screen;
+    }
+
+    static String text(Outcome outcome) {
+        return outcome == Outcome.DONE ? DONE : outcome == Outcome.FAILED ? FAILED : UNKNOWN;
+    }
+
+    private boolean ready() {
+        String refusal = !port.sendingAllowed() ? SENDING_OFF : !port.online() ? OFFLINE : null;
+        if (refusal != null) screen.status(refusal);
+        return refusal == null;
+    }
+
+    /** {@code queued} runs once the command has been accepted, for a screen that should then close. */
+    void start(Command command, Runnable queued) {
+        if (closed) return;
+        if (busy) {
+            screen.status(BUSY);
+            return;
+        }
+        if (!ready()) return;
+        busy = true;
+        if (command.title == null) {
+            send(command, queued);
+            return;
+        }
+        boolean[] answered = { false };
+        screen.confirm(command, () -> {
+            if (answered[0] || closed) return;
+            answered[0] = true;
+            send(command, queued);
+        }, () -> {
+            if (answered[0]) return;
+            answered[0] = true;
+            busy = false;
+        });
+    }
+
+    private void send(Command command, Runnable queued) {
+        // The switch or the connection may have changed while the question was open.
+        if (!ready()) {
+            busy = false;
+            return;
+        }
+        port.request(command, request -> {
+            if (closed) return;
+            if (request == 0) {
+                busy = false;
+                screen.status(REFUSED);
+                return;
+            }
+            if (queued != null) queued.run();
+            screen.status(SENDING);
+            await(command, request, timer.now() + TIMEOUT_MS);
+        });
+    }
+
+    private void await(Command command, long request, long deadline) {
+        poll = () -> {
+            if (closed) return;
+            String state = port.state(request);
+            if (("queued".equals(state) || "sent".equals(state)) && timer.now() < deadline) {
+                timer.post(poll, POLL_MS);
+                return;
+            }
+            // "absent" means the session that took the command is gone, so its fate is not known.
+            Outcome outcome = "done".equals(state) ? Outcome.DONE
+                    : "failed".equals(state) ? Outcome.FAILED : Outcome.UNKNOWN;
+            String created = outcome == Outcome.DONE && command.action == CREATE ? port.created(request) : null;
+            if (created != null) awaitSaved(command, created, timer.now() + SAVED_TIMEOUT_MS);
+            else finish(command, outcome, null);
+        };
+        timer.post(poll, POLL_MS);
+    }
+
+    private void awaitSaved(Command command, String thread, long deadline) {
+        port.saved(thread, saved -> {
+            if (closed) return;
+            if (saved) {
+                finish(command, Outcome.DONE, thread);
+            } else if (timer.now() >= deadline) {
+                finish(command, Outcome.DONE, null);
+            } else {
+                poll = () -> awaitSaved(command, thread, deadline);
+                timer.post(poll, POLL_MS);
+            }
+        });
+    }
+
+    private void finish(Command command, Outcome outcome, String opened) {
+        busy = false;
+        screen.finished(command, outcome, opened);
+    }
+
+    void close() {
+        closed = true;
+        if (poll != null) timer.cancel(poll);
+        poll = null;
+    }
+}

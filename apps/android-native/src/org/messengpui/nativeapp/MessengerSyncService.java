@@ -208,6 +208,8 @@ public final class MessengerSyncService extends Service {
         }
         if (!owner.equals(account)) {
             alerts = new ChatAlerts(this,owner);
+            final String who = owner;
+            alerts.accountMute(thread -> inboxPath != null && NativeChatManager.mutedNative(inboxPath, who, thread));
             MessageNotifier.bind(this, owner);
             NotificationPlanner.Cursor saved = storedCursor(owner);
             planner = new NotificationPlanner(owner, startedAtMs, saved);

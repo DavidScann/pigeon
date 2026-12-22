@@ -239,6 +239,9 @@ final class MessageNotifier {
         boolean previews = alerts.previews();
         List<ActiveNotices.Update> changes = snapshot.reconcile(previews ? refreshed : ActiveNotices.privateLines(refreshed));
         if (changes.isEmpty()) return;
+        java.util.Set<String> silenced = new java.util.HashSet<>();
+        for (ActiveNotices.Update change : changes)
+            if (alerts.accountMuted(change.thread)) silenced.add(change.thread);
         synchronized (RECENT) {
             NotificationManager manager = context.getSystemService(NotificationManager.class);
             if (manager == null || MessengerSyncState.signingOut || !RECENT.belongsTo(account) || previews != alerts.previews()) return;
@@ -248,7 +251,8 @@ final class MessageNotifier {
                 String thread = change.thread;
                 if (!current.contains(thread)) { RECENT.remove(thread); continue; }
                 if (!RECENT.apply(change)) continue;
-                if (change.next.isEmpty() || thread.equals(MessengerSyncState.openThread) || alerts.muted(thread)) {
+                if (change.next.isEmpty() || thread.equals(MessengerSyncState.openThread) || alerts.muted(thread)
+                        || silenced.contains(thread)) {
                     RECENT.remove(thread);
                     manager.cancel(TAG_PREFIX+thread, THREAD_ID);
                 } else publish(context, manager, change.next, true, previews);
@@ -271,6 +275,7 @@ final class MessageNotifier {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null || conversation.isEmpty()) return;
         String thread = conversation.get(0).threadId;
+        if (alerts.accountMuted(thread)) return;
         synchronized (RECENT) {
             if (MessengerSyncState.signingOut || !RECENT.belongsTo(account) || thread.equals(MessengerSyncState.openThread)
                     || alerts.muted(thread)) return;

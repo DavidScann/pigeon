@@ -44,6 +44,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private AlertDialog dialog;
     private AlertDialog playback;
     private android.app.Dialog composer;
+    private final ChatManager manager;
     private volatile long mediaGeneration;
     private final MediaSource source;
     private NativeSendBar target;
@@ -91,6 +92,7 @@ final class WebChatTools implements NativeInboxView.Features {
         });
         media = new ChatMedia(activity, account, source);
         drafts = new NativeChatDrafts(activity, account);
+        manager = new ChatManager(activity, account, palette, media::avatar);
     }
 
     long handle() {
@@ -119,6 +121,7 @@ final class WebChatTools implements NativeInboxView.Features {
         disposed = true;
         if (dialog != null) dialog.dismiss();
         if (composer != null) composer.dismiss();
+        manager.dispose();
         closeTray();
         discardVoiceNote();
         media.dispose();
@@ -141,7 +144,8 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void compose(java.util.function.Consumer<String> open) {
         if (disposed || activity.isFinishing() || activity.isDestroyed() || MessengerSyncState.signingOut
                 || composer != null && composer.isShowing()) return;
-        composer = NewMessage.show(activity, account, thread -> { if (!disposed) open.accept(thread); });
+        java.util.function.Consumer<String> opened = thread -> { if (!disposed) open.accept(thread); };
+        composer = NewMessage.show(activity, account, opened, () -> manager.newGroup(opened));
     }
 
     @Override public boolean hasFolders() { return true; }
@@ -155,6 +159,8 @@ final class WebChatTools implements NativeInboxView.Features {
             if (!disposed && !MessengerSyncState.signingOut) open.accept(lists[index]);
         }).create());
     }
+
+    @Override public boolean removed(String thread) { return manager.deleted(thread); }
 
     @Override public ChatDrafts drafts() { return drafts; }
 
@@ -190,26 +196,41 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void options(String thread, Runnable refresh) {
         if (thread == null) return;
+        manager.load(thread, chat -> { if (!disposed) options(thread, chat, refresh); });
+    }
+
+    /** {@code chat} adds the account-wide choices that apply; an encrypted or unreadable chat adds none. */
+    private void options(String thread, ChatManageFlow.Chat chat, Runnable refresh) {
         boolean muted = alerts.muted(thread);
+        java.util.List<String> labels = new ArrayList<>();
+        java.util.List<Runnable> actions = new ArrayList<>();
+        labels.add("Chat color (this device only)");
+        actions.add(() -> chooseColor(thread,refresh));
+        labels.add(muted ? "Unmute messages on this device" : "Mute messages on this device");
+        actions.add(() -> {
+            if (muted) {
+                alerts.mute(thread,0);
+                note("Message notifications are on");
+                refresh.run();
+            } else chooseMute(thread,refresh);
+        });
+        labels.add("Quick emoji · " + quickEmoji(thread));
+        actions.add(() -> chooseQuickEmoji(thread,refresh));
+        labels.add("Open Meta’s Messenger for calls");
+        actions.add(() -> {
+            Intent intent = MessageNotifier.official(activity);
+            if (intent == null) note("Use Messenger on another device for calls");
+            else try { activity.startActivity(intent); }
+            catch (RuntimeException unavailable) { note("Could not open Messenger"); }
+        });
+        for (ChatManageFlow.Option option : ChatManageFlow.options(chat)) {
+            labels.add(manager.label(option, chat));
+            actions.add(() -> manager.choose(option, thread, chat, refresh));
+        }
         show(new AlertDialog.Builder(activity).setTitle("Chat options")
-                .setItems(new String[]{"Chat color (this device only)",
-                        muted ? "Unmute messages on this device" : "Mute messages on this device",
-                        "Quick emoji · " + quickEmoji(thread), "Open Meta’s Messenger for calls"}, (d,index) -> {
+                .setItems(labels.toArray(new String[0]), (d,index) -> {
                     if (disposed || MessengerSyncState.signingOut) return;
-                    if (index == 0) chooseColor(thread,refresh);
-                    else if (index == 1) {
-                        if (muted) {
-                            alerts.mute(thread,0);
-                            note("Message notifications are on");
-                            refresh.run();
-                        } else chooseMute(thread,refresh);
-                    } else if (index == 2) chooseQuickEmoji(thread,refresh);
-                    else {
-                        Intent intent = MessageNotifier.official(activity);
-                        if (intent == null) note("Use Messenger on another device for calls");
-                        else try { activity.startActivity(intent); }
-                        catch (RuntimeException unavailable) { note("Could not open Messenger"); }
-                    }
+                    actions.get(index).run();
                 }).setNegativeButton("Cancel",null).create());
     }
 

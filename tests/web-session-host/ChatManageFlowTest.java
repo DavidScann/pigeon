@@ -1,0 +1,248 @@
+package org.messengpui.nativeapp;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.LongConsumer;
+
+/** Chat management: what is offered, what is asked, the sending switch, outcomes, and one command at a time. */
+public final class ChatManageFlowTest {
+    private static int checks;
+
+    private static void check(boolean condition, String label) {
+        if (!condition) throw new AssertionError(label);
+        checks++;
+    }
+
+    private static final class Harness implements ChatManageFlow.Port, NewMessageFlow.Timer, ChatManageFlow.Screen {
+        private static final class Task {
+            final Runnable run;
+            final long at;
+            Task(Runnable run, long at) { this.run = run; this.at = at; }
+        }
+
+        final List<Task> tasks = new ArrayList<>();
+        final List<ChatManageFlow.Command> sent = new ArrayList<>();
+        final List<String> statuses = new ArrayList<>(), opened = new ArrayList<>();
+        final List<ChatManageFlow.Outcome> outcomes = new ArrayList<>();
+        long now, number = 1;
+        boolean online = true, sending = true, saved;
+        String state = "sent", created;
+        int questions, closed;
+        Runnable yes, no;
+        LongConsumer pending;
+        final ChatManageFlow flow = new ChatManageFlow(this, this, this);
+
+        public long now() { return now; }
+        public void post(Runnable task, long delay) { tasks.add(new Task(task, now + delay)); }
+        public void cancel(Runnable task) { tasks.removeIf(t -> t.run == task); }
+
+        void advance(long ms) {
+            long until = now + ms;
+            while (true) {
+                Task next = null;
+                for (Task t : tasks) if (t.at <= until && (next == null || t.at < next.at)) next = t;
+                if (next == null) break;
+                tasks.remove(next);
+                now = next.at;
+                next.run.run();
+            }
+            now = until;
+        }
+
+        public boolean online() { return online; }
+        public boolean sendingAllowed() { return sending; }
+        public void request(ChatManageFlow.Command command, LongConsumer done) {
+            sent.add(command);
+            pending = done;
+        }
+        public String state(long request) { return state; }
+        public String created(long request) { return created; }
+        public void saved(String thread, Consumer<Boolean> done) { done.accept(saved); }
+        public void confirm(ChatManageFlow.Command command, Runnable yes, Runnable no) {
+            questions++;
+            this.yes = yes;
+            this.no = no;
+        }
+        public void status(String text) { statuses.add(text); }
+        public void finished(ChatManageFlow.Command command, ChatManageFlow.Outcome outcome, String chat) {
+            outcomes.add(outcome);
+            opened.add(chat);
+        }
+
+        String last() { return statuses.isEmpty() ? null : statuses.get(statuses.size() - 1); }
+        void start(ChatManageFlow.Command command) { flow.start(command, () -> closed++); }
+        /** Say yes to the question, if any, and let the session take the command. */
+        void accept() {
+            if (yes != null) yes.run();
+            pending.accept(number);
+        }
+    }
+
+    private static String[] chat(String encrypted, String kind, String member, String listed) {
+        return new String[]{ encrypted, kind, member, listed, "Synthetic", "0", "7", "", "8", "Sam Sample" };
+    }
+
+    private static List<ChatManageFlow.Option> options(String encrypted, String kind, String member, String listed) {
+        return ChatManageFlow.options(ChatManageFlow.Chat.parse(chat(encrypted, kind, member, listed)));
+    }
+
+    private static List<ChatManageFlow.Command> asked() {
+        return Arrays.asList(
+                ChatManageFlow.Command.rename("42", "Trip"),
+                ChatManageFlow.Command.remove("42", "8", "Sam"),
+                ChatManageFlow.Command.leave("42"),
+                ChatManageFlow.Command.delete("42", true),
+                ChatManageFlow.Command.create(Arrays.asList("8", "9"), Arrays.asList("Sam", "Alex")));
+    }
+
+    private static void whatIsOffered() {
+        for (String kind : new String[]{ "1", "2", "15", "16" })
+            check(options("1", kind, "1", "1").isEmpty(), "an encrypted chat offers nothing");
+        check(options("0", "3", "1", "1").isEmpty() && ChatManageFlow.options(null).isEmpty(), "unknown kinds");
+        check(options("0", "2", "1", "1").equals(Arrays.asList(ChatManageFlow.Option.values())), "a group");
+        check(options("0", "2", "0", "1").equals(Arrays.asList(ChatManageFlow.Option.DELETE)), "a left group");
+        check(options("0", "1", "1", "1").equals(
+                Arrays.asList(ChatManageFlow.Option.MUTE, ChatManageFlow.Option.DELETE)), "one-to-one");
+        check(options("0", "1", "0", "0").contains(ChatManageFlow.Option.MUTE), "no saved member list");
+        ChatManageFlow.Chat parsed = ChatManageFlow.Chat.parse(chat("0", "2", "1", "1"));
+        check(parsed.members.size() == 2 && "Sam Sample".equals(parsed.members.get(1).name), "members");
+        check(!parsed.mutedAt(1), "not muted");
+        check(ChatManageFlow.Chat.parse(null) == null && ChatManageFlow.Chat.parse(new String[]{ "0" }) == null
+                && ChatManageFlow.Chat.parse(new String[]{ "0", "x", "1", "1", "", "0" }) == null, "malformed");
+    }
+
+    private static void eachAsksFirstAndSaysWhatOthersSee() {
+        for (ChatManageFlow.Command command : asked()) {
+            Harness h = new Harness();
+            h.start(command);
+            check(h.questions == 1 && h.sent.isEmpty() && command.title != null, "asks first");
+            h.no.run();
+            h.yes.run();
+            check(h.sent.isEmpty() && h.tasks.isEmpty(), "cancel sends nothing");
+            h.start(command);
+            h.accept();
+            check(h.sent.size() == 1 && h.closed == 1, "sent after yes");
+        }
+        List<ChatManageFlow.Command> all = asked();
+        check(all.get(0).message.contains("Everyone") && all.get(1).message.contains("can see"), "visible");
+        check(all.get(3).message.contains("cannot be undone")
+                && all.get(3).message.contains("does not leave"), "delete is not leave");
+        check(!ChatManageFlow.Command.delete("8", false).message.contains("leave"), "one-to-one delete");
+        check(all.get(4).message.contains("Sam, Alex") && all.get(4).message.contains("cannot undo"), "create");
+        Harness h = new Harness();
+        h.start(ChatManageFlow.Command.mute("8", ChatManageFlow.MUTE_UNTIL_OFF));
+        check(h.questions == 0 && h.sent.size() == 1, "a mute choice is its own confirmation");
+    }
+
+    private static void sendingOffOrOfflineSendsNothing() {
+        for (ChatManageFlow.Command command : asked()) {
+            Harness h = new Harness();
+            h.sending = false;
+            h.start(command);
+            check(h.questions == 0 && h.sent.isEmpty()
+                    && ChatManageFlow.SENDING_OFF.equals(h.last()), "sending off");
+
+            Harness flipped = new Harness();
+            flipped.start(command);
+            flipped.sending = false;
+            flipped.yes.run();
+            flipped.no.run();
+            check(flipped.sent.isEmpty() && ChatManageFlow.SENDING_OFF.equals(flipped.last()), "off while asking");
+            flipped.sending = true;
+            flipped.online = false;
+            flipped.start(command);
+            check(flipped.sent.isEmpty() && ChatManageFlow.OFFLINE.equals(flipped.last()), "offline, not stuck");
+        }
+    }
+
+    private static void doubleTapsSendOnce() {
+        Harness h = new Harness();
+        ChatManageFlow.Command command = ChatManageFlow.Command.leave("42");
+        h.start(command);
+        h.start(command);
+        check(h.questions == 1 && ChatManageFlow.BUSY.equals(h.last()), "one question");
+        h.yes.run();
+        h.yes.run();
+        h.start(command);
+        check(h.sent.size() == 1, "one request while queueing");
+        h.pending.accept(1);
+        h.start(command);
+        check(h.sent.size() == 1, "one request while waiting");
+        h.state = "done";
+        h.advance(ChatManageFlow.POLL_MS);
+        h.start(command);
+        check(h.questions == 2, "free again after the outcome");
+
+        Harness refused = new Harness();
+        refused.start(command);
+        refused.yes.run();
+        refused.pending.accept(0);
+        check(ChatManageFlow.REFUSED.equals(refused.last()) && refused.closed == 0 && refused.tasks.isEmpty(),
+                "nothing queued");
+        refused.start(command);
+        check(refused.questions == 2, "free again after a refusal");
+    }
+
+    private static ChatManageFlow.Outcome outcomeOf(String state, long wait) {
+        Harness h = new Harness();
+        h.start(ChatManageFlow.Command.mute("8", 0));
+        h.accept();
+        h.state = state;
+        h.advance(wait);
+        check(h.sent.size() == 1, "never sent again");
+        return h.outcomes.isEmpty() ? null : h.outcomes.get(0);
+    }
+
+    private static void outcomes() {
+        check(outcomeOf("done", 300) == ChatManageFlow.Outcome.DONE, "done");
+        check(outcomeOf("failed", 300) == ChatManageFlow.Outcome.FAILED, "failed");
+        check(outcomeOf("unknown", 300) == ChatManageFlow.Outcome.UNKNOWN, "unknown");
+        check(outcomeOf("absent", 300) == ChatManageFlow.Outcome.UNKNOWN, "a lost session is unknown");
+        check(outcomeOf("sent", 59_000) == null, "still waiting");
+        check(outcomeOf("sent", 61_000) == ChatManageFlow.Outcome.UNKNOWN, "a timeout is unknown");
+        check(ChatManageFlow.text(ChatManageFlow.Outcome.UNKNOWN).startsWith("Unknown")
+                && !ChatManageFlow.text(ChatManageFlow.Outcome.UNKNOWN).contains("Failed"), "said as unknown");
+    }
+
+    private static void newGroupOpensOnceSaved() {
+        ChatManageFlow.Command create = asked().get(4);
+        Harness h = new Harness();
+        h.start(create);
+        h.accept();
+        h.state = "done";
+        h.created = "555";
+        h.advance(300);
+        check(h.outcomes.isEmpty(), "waits for the chat row");
+        h.saved = true;
+        h.advance(300);
+        check(h.opened.equals(Arrays.asList("555")) && h.tasks.isEmpty(), "opens it");
+
+        Harness late = new Harness();
+        late.start(create);
+        late.accept();
+        late.state = "done";
+        late.created = "555";
+        late.advance(20_000);
+        check(late.outcomes.equals(Arrays.asList(ChatManageFlow.Outcome.DONE)) && late.opened.get(0) == null,
+                "done without a row");
+
+        Harness closed = new Harness();
+        closed.start(create);
+        closed.accept();
+        closed.flow.close();
+        closed.advance(70_000);
+        check(closed.outcomes.isEmpty() && closed.tasks.isEmpty(), "nothing after closing");
+    }
+
+    public static void main(String[] args) {
+        whatIsOffered();
+        eachAsksFirstAndSaysWhatOthersSee();
+        sendingOffOrOfflineSendsNothing();
+        doubleTapsSendOnce();
+        outcomes();
+        newGroupOpensOnceSaved();
+        System.out.println("ChatManageFlowTest ok (" + checks + " checks)");
+    }
+}

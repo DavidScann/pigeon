@@ -33,7 +33,12 @@ public final class NewMessageFlowTest {
         boolean busy;
         int questions;
         Runnable yes, no;
-        final NewMessageFlow flow = new NewMessageFlow(this, this, this);
+        final NewMessageFlow flow;
+
+        Harness() { flow = new NewMessageFlow(this, this, this); }
+        Harness(String... excluded) {
+            flow = new NewMessageFlow(this, this, this, new java.util.HashSet<>(Arrays.asList(excluded)));
+        }
 
         public long now() { return now; }
         public void post(Runnable task, long delay) { tasks.add(new Task(task, now + delay)); }
@@ -216,7 +221,41 @@ public final class NewMessageFlowTest {
         check(!rejected.busy && NewMessageFlow.REJECTED.equals(rejected.status), "failed");
     }
 
+    private static void pickingSeveral() {
+        Harness h = new Harness("7", "8");
+        h.flow.start();
+        h.flow.query("sam");
+        h.advance(300);
+        check(h.localReads.isEmpty(), "saved chats are not people to pick");
+        h.results.set(0, new String[]{ "done",
+                "7", "Self", "", "", "8", "Member", "", "", "202", "Sam", "", "202", "203", "Alex", "", "" });
+        h.advance(200);
+        check(h.saved.isEmpty() && h.more.size() == 2, "members and self are left out");
+        NewMessageFlow.Person sam = h.more.get(0);
+        h.flow.pick(sam);
+        check(h.saved.size() == 1 && h.more.size() == 1 && h.opened.isEmpty(), "a saved chat is picked, not opened");
+        h.flow.query("alex");
+        check(h.saved.size() == 1 && h.more.isEmpty(), "picks survive a new search");
+        h.advance(300);
+        h.results.set(1, new String[]{ "done", "203", "Alex", "", "" });
+        h.advance(200);
+        h.flow.pick(h.more.get(0));
+        check(h.flow.chosen().size() == 2 && h.questions == 0 && h.creates.isEmpty(), "two picked");
+        h.flow.pick(sam);
+        check(h.flow.chosen().size() == 1 && "203".equals(h.flow.chosen().get(0).userId), "picking again drops");
+        for (int i = 0; i < 60; i++) h.flow.pick(new NewMessageFlow.Person("9" + i, "P", "", null));
+        check(h.flow.chosen().size() == NewMessageFlow.MAX_CHOSEN
+                && NewMessageFlow.TOO_MANY.equals(h.status), "bounded");
+
+        Harness offline = new Harness("7");
+        offline.online = false;
+        offline.flow.query("sam");
+        offline.advance(300);
+        check(offline.searches.isEmpty() && NewMessageFlow.PICK_OFFLINE.equals(offline.status), "offline");
+    }
+
     public static void main(String[] args) {
+        pickingSeveral();
         debounceAndStaleAnswers();
         dedupeAndFailures();
         sendingOffCreatesNothing();

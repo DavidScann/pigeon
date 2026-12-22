@@ -3,7 +3,9 @@ package org.messengpui.nativeapp;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -11,10 +13,16 @@ import java.util.function.Consumer;
  * The state of one "New message" screen: saved chats first, then the server's people, then opening or
  * creating the chat that was picked. No Android types, so a host test can drive it. All calls, including
  * every callback, happen on one thread.
+ *
+ * <p>Given a set of people to leave out, it picks several instead: only server people are listed, a pick
+ * toggles, and nothing is created or opened here.
  */
 final class NewMessageFlow {
     static final long DEBOUNCE_MS = 300, RESULT_POLL_MS = 200, SEARCH_TIMEOUT_MS = 10_000;
     static final long APPEAR_POLL_MS = 500, APPEAR_TIMEOUT_MS = 15_000;
+    static final int MAX_CHOSEN = 50;
+    static final String PICK_OFFLINE = "Offline. People can only be picked while connected.";
+    static final String TOO_MANY = "No more people can be picked.";
 
     static final String HINT = "Type a name to find people.";
     static final String SEARCHING = "Searching…";
@@ -74,6 +82,9 @@ final class NewMessageFlow {
     private final Timer timer;
     private final Screen screen;
     private final Runnable debounced = this::search;
+    /** Null unless several people are being picked. */
+    private final Set<String> excluded;
+    private final Map<String, Person> chosen = new LinkedHashMap<>();
     private Runnable poll, appear;
     private List<Person> saved = Collections.emptyList(), found = Collections.emptyList();
     private Server server = Server.NONE;
@@ -82,6 +93,11 @@ final class NewMessageFlow {
     private long generation, search;
 
     NewMessageFlow(Port port, Timer timer, Screen screen) {
+        this(port, timer, screen, null);
+    }
+
+    NewMessageFlow(Port port, Timer timer, Screen screen, Set<String> excluded) {
+        this.excluded = excluded;
         this.port = port;
         this.timer = timer;
         this.screen = screen;
@@ -90,6 +106,10 @@ final class NewMessageFlow {
     void start() {
         render();
     }
+
+    boolean picking() { return excluded != null; }
+
+    List<Person> chosen() { return new ArrayList<>(chosen.values()); }
 
     void query(String text) {
         String next = text == null ? "" : text.trim();
@@ -117,12 +137,16 @@ final class NewMessageFlow {
             server = search == 0 ? Server.FAILED : Server.PENDING;
             if (search != 0) awaitResult(version, search, timer.now() + SEARCH_TIMEOUT_MS);
         }
-        port.savedChats(term, rows -> {
-            if (closed || version != generation) return;
-            saved = rows;
+        if (picking()) {
             savedDone = true;
-            render();
-        });
+        } else {
+            port.savedChats(term, rows -> {
+                if (closed || version != generation) return;
+                saved = rows;
+                savedDone = true;
+                render();
+            });
+        }
         render();
     }
 
@@ -155,6 +179,7 @@ final class NewMessageFlow {
         for (Person row : saved) listed.add(row.thread);
         List<Person> out = new ArrayList<>();
         for (Person person : found) {
+            if (picking() && (excluded.contains(person.userId) || chosen.containsKey(person.userId))) continue;
             if (!listed.contains(person.userId) && (person.thread == null || !listed.contains(person.thread)))
                 out.add(person);
         }
@@ -164,14 +189,15 @@ final class NewMessageFlow {
     private void render() {
         if (closed) return;
         List<Person> more = more();
+        List<Person> first = picking() ? chosen() : saved;
         String status;
         if (notice != null) status = notice;
         else if (term.isEmpty()) status = HINT;
-        else if (server == Server.OFFLINE) status = OFFLINE;
+        else if (server == Server.OFFLINE) status = picking() ? PICK_OFFLINE : OFFLINE;
         else if (server == Server.FAILED) status = FAILED;
         else if (server != Server.DONE || !savedDone) status = SEARCHING;
         else status = saved.isEmpty() && more.isEmpty() ? NONE : "";
-        screen.show(saved, more, status, busy);
+        screen.show(first, more, status, busy);
     }
 
     private void settle(String message) {
@@ -182,6 +208,10 @@ final class NewMessageFlow {
 
     void pick(Person person) {
         if (closed || busy || person == null) return;
+        if (picking()) {
+            toggle(person);
+            return;
+        }
         if (person.thread != null) {
             open(person.thread);
             return;
@@ -208,6 +238,16 @@ final class NewMessageFlow {
                 });
             }
         });
+    }
+
+    private void toggle(Person person) {
+        if (person.userId == null || excluded.contains(person.userId)) return;
+        notice = null;
+        if (chosen.remove(person.userId) == null) {
+            if (chosen.size() >= MAX_CHOSEN) notice = TOO_MANY;
+            else chosen.put(person.userId, person);
+        }
+        render();
     }
 
     private void create(long from, String userId) {
