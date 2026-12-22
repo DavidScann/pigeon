@@ -324,6 +324,13 @@ public final class JumpInChatTest {
             ((TextView) chat.row("far").getChildAt(4)).performLongClick();
             chat.h.tap("❤️");
             check(chat.session.sent.equals(Arrays.asList(THREAD + "|react|far|❤️")), "and reacts: " + chat.session.sent);
+            // The request is answered, so that a further one would be allowed.
+            chat.session.outcomes.put(1L, new NativeSendFlow.Outcome("unconfirmed", "timed_out", 0));
+            chat.h.view.refreshSend();
+            ((TextView) chat.row("far").getChildAt(4)).performLongClick();
+            check(chat.h.button("Reply") != null && chat.h.button("❤️") != null, "offered again");
+            chat.h.view.back();
+            chat.settle();
 
             // The message is gone: the window ends, and its rows offer nothing that reaches the server.
             chat.change();
