@@ -31,6 +31,7 @@ final class ChatPlayer extends LinearLayout {
     private boolean starts, visible;
     /** Where to go once it can be seen, or -1. A paused one shows that frame. */
     private int resumeAt = -1;
+    private static final int LAST_PICTURE_MS = 250;
     private boolean still;
     private Runnable firstFrame = () -> {};
     private int duration;
@@ -170,7 +171,8 @@ final class ChatPlayer extends LinearLayout {
             resumeAt = -1;
             finished = !starts && !loop && duration > 0 && at >= duration;
             still = !starts;
-            player.seekTo(at, MediaPlayer.SEEK_CLOSEST);
+            // Past its last picture a seek draws nothing, so one that had ended goes to just before it.
+            player.seekTo(finished ? Math.max(0, duration - LAST_PICTURE_MS) : at, MediaPlayer.SEEK_CLOSEST);
             update(at);
             if (finished) toggle.setText("Replay");
         }
