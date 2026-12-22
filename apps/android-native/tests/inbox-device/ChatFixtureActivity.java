@@ -302,7 +302,9 @@ public final class ChatFixtureActivity extends Activity {
             } catch (Exception failed) { return null; }
         }
         public long avatarVersion(long s,String thread) {
-            return "state-thread".equals(thread) ? 15 : "other".equals(thread) ? 16 : 0;
+            // "c:" and an ID is a person: Robin and Jules of the "look" group have a picture, Kim has none.
+            return "state-thread".equals(thread) || "c:21".equals(thread) ? 15
+                    : "other".equals(thread) || "c:22".equals(thread) ? 16 : 0;
         }
         public byte[] avatar(long s,String thread) {
             long version = avatarVersion(s,thread);
@@ -450,7 +452,7 @@ public final class ChatFixtureActivity extends Activity {
         NativeSendFlow.Sender stub = new NativeSendFlow.Sender() {
             @Override public boolean allowed() { return true; }
             @Override public void checkThread(String thread, Consumer<NativeSendFlow.Kind> done) {
-                done.accept("state-thread".equals(thread) || "group".equals(thread) || "vanishing".equals(thread)
+                done.accept("state-thread".equals(thread) || "group".equals(thread) || "look".equals(thread) || "vanishing".equals(thread)
                         || "shared-media".equals(thread) || thread.startsWith("sharp") || "702".equals(thread) ? NativeSendFlow.Kind.ENCRYPTED
                         : "asks".equals(thread) ? NativeSendFlow.Kind.REQUEST : "junk".equals(thread) ? NativeSendFlow.Kind.SPAM
                         : NativeSendFlow.Kind.PLAIN);

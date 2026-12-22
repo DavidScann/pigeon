@@ -74,6 +74,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         add_vanishing(&mut store)?;
         add_cards(&mut store)?;
         add_sharp(&mut store)?;
+        add_conversation_look(&mut store)?;
     }
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
         thread_id: "group".into(), name: Some("Group".into()), kind: 16, encrypted: true,
@@ -84,6 +85,62 @@ fn main() -> Result<(), Box<dyn Error>> {
     let read = |id:&str,at| GroupRead {thread:"group".into(),contact:id.into(),through_ms:at};
     store.note_group_reads(ACCOUNT,&[read("9",100),read("10",101)])?;
     store.note_seen(ACCOUNT,Receipt::Plain {thread:"other",contact:"8",through_ms:4000})?;
+    Ok(())
+}
+
+/// The newest chat, for looking at rows: an encrypted group of several people, two with a picture (the
+/// activity serves them for contacts 21 and 22) and one without, with runs, replies, reactions and unsent
+/// messages.
+fn add_conversation_look(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
+    const CHAT: &str = "look";
+    const START: u64 = 1_766_500_000_000;
+    let row = |id: &str, sender: &str, body: &str, minute: u64| InboxMessage {
+        id: id.into(), thread_id: CHAT.into(), sender_id: sender.into(), body: body.into(), timestamp_ms: START + minute * 60_000,
+    };
+    let messages = vec![
+        row("k1", "21", "synthetic first of a run", 0),
+        row("k2", "21", "synthetic second of a run, long enough to wrap onto another line on a narrow screen", 1),
+        row("k3", "21", "synthetic last of a run", 2),
+        row("k4", "22", "synthetic from someone with another picture", 3),
+        row("k5", "23", "synthetic from someone with no picture", 4),
+        row("k6", ACCOUNT, "synthetic message of mine", 5),
+        row("k7", ACCOUNT, "synthetic answer to myself", 6),
+        row("k8", "21", "synthetic answer to you", 7),
+        row("k9", "22", "synthetic answer to another person", 8),
+        row("k10", "23", "synthetic unsent by them", 9),
+        row("k11", ACCOUNT, "synthetic unsent by me", 10),
+        row("k12", "22", "synthetic answer to an unsent message", 11),
+        row("k13", "21", "synthetic answer to a message that is not here", 12),
+        row("k14", "23", "synthetic answer to themself", 13),
+        row("k15", "23", "synthetic many reactions", 14),
+    ];
+    store.apply_batch(&InboxBatch {
+        account: ACCOUNT.into(),
+        expected_checkpoint: store.checkpoint()?,
+        next_checkpoint: "look-1".into(),
+        messages,
+    })?;
+    store.upsert_contacts(ACCOUNT, &[
+        ContactName { contact_id: "21".into(), name: Some("Robin".into()) },
+        ContactName { contact_id: "22".into(), name: Some("Jules".into()) },
+        ContactName { contact_id: "23".into(), name: Some("Kim".into()) },
+    ])?;
+    store.upsert_threads(ACCOUNT, &[ThreadMeta {
+        thread_id: CHAT.into(), name: Some("Look check".into()), kind: 16, encrypted: true,
+        last_activity_ms: START + 14 * 60_000, unread_count: Some(0), has_messages: false,
+    }])?;
+    let join = |id: &str| ParticipantChange::Add { thread_id: CHAT.into(), contact_id: id.into() };
+    store.apply_participants(ACCOUNT, &[join(ACCOUNT), join("21"), join("22"), join("23")])?;
+    let reply = |from: &str, to: &str| ReplyLink { thread_id: CHAT.into(), message_id: from.into(), target_id: to.into() };
+    store.link_replies(ACCOUNT, &[reply("k7", "k6"), reply("k8", "k6"), reply("k9", "k2"), reply("k12", "k10"),
+        reply("k13", "k-absent"), reply("k14", "k5")])?;
+    store.apply_unsend(ACCOUNT, "k10", "23")?;
+    store.apply_unsend(ACCOUNT, "k11", ACCOUNT)?;
+    let reactions = [("21", "👍"), ("22", "❤️"), ("23", "😂"), (ACCOUNT, "😮"), ("24", "😢"), ("25", "😡"), ("26", "👍")];
+    for (at, (who, emoji)) in reactions.into_iter().enumerate() {
+        store.apply_reaction(ACCOUNT, "k15", who, emoji, START + 900_000 + at as u64)?;
+    }
+    store.apply_reaction(ACCOUNT, "k6", "21", "❤️", START + 901_000)?;
     Ok(())
 }
 
