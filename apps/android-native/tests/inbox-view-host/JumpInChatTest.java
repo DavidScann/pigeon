@@ -26,6 +26,7 @@ public final class JumpInChatTest {
         removedAnimationsOnlyLight();
         loadedPinStaysAndOlderPagingGoesOn();
         aWindowLooksLikeTheChat();
+        aPinWindowGoesBackToWhereTheReaderWas();
         aWindowFollowsChangesAndGuardsItsRows();
         theNewestEndOfAWindowIsTheChat();
         sendingReturnsToTheNewest();
@@ -65,6 +66,10 @@ public final class JumpInChatTest {
         final NativeInboxViewTest.ScriptedSender session = new NativeInboxViewTest.ScriptedSender();
         final List<String> did = new ArrayList<>();
         Consumer<NativeInbox.Message> showInChat;
+        /** How many times the newest message had been reported as seen when a window was opened. */
+        long seen;
+
+        long reported() { return did.stream().filter(one -> one.startsWith("viewed")).count(); }
         final NativeInboxViewTest.Inbox h;
 
         Chat(NativeSendFlow.Kind kind, NativeInbox.Page newest) {
@@ -232,6 +237,7 @@ public final class JumpInChatTest {
         NativeInbox.Message far = said("far", "peer", 100);
         NativeInbox.Message[] newest = run(30, far);
         Chat chat = new Chat(kind, page(OLDER_CURSOR, null, newest));
+        chat.seen = chat.reported();
         chat.quote("m30");
         check(chat.state().selectedMessageId.equals("far") && chat.h.worker.size() == 1, "a window is read");
         NativeInbox.Message[] rows = around.length > 0 ? around : new NativeInbox.Message[] {
@@ -267,11 +273,28 @@ public final class JumpInChatTest {
             check(!chat.lit("far"), "the light goes out");
             chat.settle();
             check(!chat.lit("far"), "and is not lit again");
-            check(chat.did.stream().noneMatch(one -> one.equals("viewed far")), "nothing is marked read: " + chat.did);
+            check(chat.reported() == chat.seen, "nothing is marked read: " + chat.did);
             chat.h.view.back();
             chat.settle();
             check(chat.state().selectedMessageId == null && chat.state().screen == NativeInboxController.Screen.HISTORY
                     && chat.h.adapter.find("m30") >= 0 && chat.h.worker.isEmpty(), "Back returns to where the reader was");
+        }
+    }
+
+    private static void aPinWindowGoesBackToWhereTheReaderWas() {
+        try (Chat chat = new Chat(NativeSendFlow.Kind.PLAIN, page(null, null, run(30, null)))) {
+            chat.scrollTo("m5");
+            chat.showInChat.accept(said("far", "peer", 100));
+            chat.h.drain();
+            chat.h.complete(THREAD, null, page(null, NEWER_CURSOR, said("far", "peer", 100)));
+            chat.settle();
+            chat.h.complete(THREAD, NEWER_CURSOR, page(null, NEWEST_CURSOR, later()));
+            chat.settle();
+            check("far".equals(chat.state().selectedMessageId) && chat.lit("far"), "a window for an unloaded pin");
+            chat.h.view.back();
+            chat.settle();
+            check(chat.state().selectedMessageId == null && chat.h.worker.isEmpty()
+                    && chat.h.rows.getFirstVisiblePosition() == chat.at("m5"), "Back is where the reader was");
         }
     }
 
@@ -308,13 +331,11 @@ public final class JumpInChatTest {
             chat.settle();
             check(chat.state().active().error != NativeInbox.Error.NONE && chat.h.retry.getVisibility() == View.VISIBLE,
                     "it says so");
-            if (chat.h.adapter.find("far") >= 0) {
-                ((TextView) chat.row("far").getChildAt(4)).performLongClick();
-                check(chat.h.button("Reply") == null && chat.h.button("Pin") == null && chat.h.button("Remove") == null,
-                        "nothing is offered on rows that may be gone");
-            }
-            check(chat.session.sent.size() == 1 && chat.did.stream().noneMatch(one -> one.startsWith("viewed far")),
-                    "nothing more left the device");
+            ((TextView) chat.row("far").getChildAt(4)).performLongClick();
+            check(chat.h.button("Reply") == null && chat.h.button("Edit") == null && chat.h.button("❤️") == null
+                    && chat.h.button("Pin") == null && chat.h.button("Remove") == null,
+                    "nothing is offered on rows that may be gone");
+            check(chat.session.sent.size() == 1 && chat.reported() == chat.seen, "nothing more left the device");
         }
     }
 
