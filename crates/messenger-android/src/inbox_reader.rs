@@ -554,6 +554,21 @@ mod android {
         })).ok().flatten().unwrap_or(ptr::null_mut())
     }
 
+    /// The account holder's own saved name, or null. Reads only what is saved on this device.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativePeople_ownNameNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>,
+    ) -> jni::sys::jstring {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let name = READER.with_borrow_mut(|reader| {
+                reader.account_name(Path::new(&path), &account).ok()
+            })??;
+            Some(env.new_string(name).ok()?.into_raw())
+        })).ok().flatten().unwrap_or(ptr::null_mut())
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_chatHeadingNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>, thread: JString<'_>,

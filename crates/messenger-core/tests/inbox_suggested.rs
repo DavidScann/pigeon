@@ -182,3 +182,19 @@ fn members_past_the_bound_of_a_group_are_not_looked_at() {
     chat(&mut store, "g", 2, 5, &members);
     assert!(db.ids(true).is_empty());
 }
+
+#[test]
+fn the_account_s_own_name_is_read_only_when_it_is_a_name() {
+    let db = Database::new();
+    let mut store = db.open();
+    let own = || InboxReader::default().account_name(&db.path(), ME).unwrap();
+    assert_eq!(own(), None);
+    names(&mut store, &[("200", "Someone Else")]);
+    assert_eq!(own(), None);
+    for number in [ME, "4471"] {
+        names(&mut store, &[(ME, number)]);
+        assert_eq!(own(), None, "a number is not a name");
+    }
+    names(&mut store, &[(ME, "My Own Name")]);
+    assert_eq!(own().as_deref(), Some("My Own Name"));
+}

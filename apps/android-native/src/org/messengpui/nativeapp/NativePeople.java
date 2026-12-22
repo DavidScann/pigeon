@@ -32,4 +32,7 @@ final class NativePeople {
      * Never asks the server. Reads the inbox: call off the main thread.
      */
     static native String[] suggestedNative(String inboxPath, String account, boolean groupMembers, int limit);
+
+    /** The account's own saved name, or null. Never a number. Reads the inbox: call off the main thread. */
+    static native String ownNameNative(String inboxPath, String account);
 }
