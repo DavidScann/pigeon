@@ -27,7 +27,7 @@ final class ComposerPanel extends LinearLayout {
         void watch(View anchor, Runnable changed);
         int screenHeight();
         boolean landscape();
-        /** True when typing needs no keyboard on screen, so none will arrive. */
+        /** True when typing needs no keyboard on screen. One may still arrive. */
         boolean hardwareKeyboard();
         /** The keyboard's height last seen in this orientation, or 0. */
         int remembered(boolean landscape);
@@ -37,6 +37,8 @@ final class ComposerPanel extends LinearLayout {
         void used(String emoji);
         /** Offers the skin tones of one emoji and hands back the one picked. */
         void tones(String[] choices, Consumer<String> chosen);
+        /** Draws the search key, which is on the bar by then. */
+        default void styleSearch(TextView search) {}
         /**
          * Puts the chat's recent and favorite stickers in {@code into}; a pick is confirmed before anything is
          * sent. Returns what stops the loading and lets go of the pictures.
@@ -103,7 +105,9 @@ final class ComposerPanel extends LinearLayout {
     }
 
     ComposerPanelState.Keys toKeyboard() {
-        ComposerPanelState.Keys wanted = state.toKeyboard(host.hardwareKeyboard());
+        // Both kinds of keyboard can be in use. One that has been on this screen before is waited for.
+        ComposerPanelState.Keys wanted = state.toKeyboard(
+                host.hardwareKeyboard() && host.remembered(host.landscape()) == 0);
         if (state.returning()) postDelayed(waited, ComposerPanelState.RETURN_MS);
         sync();
         return wanted;
@@ -205,6 +209,7 @@ final class ComposerPanel extends LinearLayout {
         search = tool("\uD83D\uDD0D", "Search emoji");
         search.setOnClickListener(v -> keys.search());
         top.addView(search, new LayoutParams(dp(56), dp(48)));
+        host.styleSearch(search);
         emojiTab = tool("Emoji", "Emoji");
         emojiTab.setOnClickListener(v -> show(ComposerPanelState.Tab.EMOJI));
         top.addView(emojiTab, new LayoutParams(0, dp(48), 1));
@@ -255,6 +260,8 @@ final class ComposerPanel extends LinearLayout {
             @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
         };
         cell.setTextSize(26);
+        // Emoji take the text color's opacity, and the theme's own is half see-through.
+        cell.setTextColor(palette.ink);
         cell.setGravity(Gravity.CENTER);
         cell.setMinHeight(dp(48));
         cell.setText(emoji);

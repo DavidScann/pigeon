@@ -170,8 +170,20 @@ public final class ComposerTest {
         c.screen.keyboard = 0;
         c.screen.moved.run();
 
-        // With a hardware keyboard nothing will arrive, so the panel closes at once.
+        // With a hardware keyboard one on the screen may still come, if it has been there before.
         c.screen.hardware = true;
+        int seen = c.screen.sizes[0];
+        c.emojis.performClick();
+        c.emojis.performClick();
+        check(seen > 0 && c.panelShows(), "a keyboard seen before is waited for");
+        c.screen.keyboard = seen;
+        c.screen.moved.run();
+        check(!c.panelShows(), "and takes the panel's place");
+        c.screen.keyboard = 0;
+        c.screen.moved.run();
+
+        // Where none was ever seen, the panel closes at once.
+        c.screen.sizes[0] = 0;
         c.emojis.performClick();
         c.emojis.performClick();
         check(!c.panelShows(), "closed without waiting");

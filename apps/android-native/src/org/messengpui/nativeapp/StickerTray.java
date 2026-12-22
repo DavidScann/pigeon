@@ -43,6 +43,7 @@ final class StickerTray {
 
     private static final int EDGE_DP = 84;
     private final Activity activity;
+    private final Palette palette;
     private final Host host;
     private final ThreadPoolExecutor loader = new ThreadPoolExecutor(2, 2, 5, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(48), new ThreadPoolExecutor.AbortPolicy());
@@ -73,8 +74,9 @@ final class StickerTray {
     private final java.util.Map<ImageView,String> bound = new java.util.WeakHashMap<>();
     private volatile boolean closed;
 
-    StickerTray(Activity activity, Host host) {
+    StickerTray(Activity activity, Palette palette, Host host) {
         this.activity = activity;
+        this.palette = palette;
         this.host = host;
         loader.allowCoreThreadTimeOut(true);
         selection.allowCoreThreadTimeOut(true);
@@ -90,6 +92,7 @@ final class StickerTray {
             android.widget.TextView none = new android.widget.TextView(activity);
             none.setPadding(dp(18), dp(12), dp(18), dp(12));
             none.setGravity(android.view.Gravity.CENTER);
+            none.setTextColor(palette.muted);
             none.setText(host.catalogOnly() ? "Recent Messenger stickers from chats without end-to-end encryption appear here."
                     : "Stickers you send or receive appear here.");
             return none;
@@ -101,11 +104,16 @@ final class StickerTray {
         android.widget.Button recent = new android.widget.Button(activity), pinned = new android.widget.Button(activity);
         recent.setText("Recent");
         pinned.setText("Favorites");
+        for (android.widget.Button tab : new android.widget.Button[]{recent, pinned}) {
+            tab.setAllCaps(false);
+            tab.setStateListAnimator(null);
+        }
         tabs.addView(recent, new android.widget.LinearLayout.LayoutParams(0, dp(48),1));
         tabs.addView(pinned, new android.widget.LinearLayout.LayoutParams(0, dp(48),1));
         column.addView(tabs);
         android.widget.TextView hint = new android.widget.TextView(activity);
         hint.setPadding(dp(18), dp(6), dp(18), dp(6));
+        hint.setTextColor(palette.muted);
         hint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         column.addView(hint);
         GridView grid = new GridView(activity);
@@ -150,6 +158,11 @@ final class StickerTray {
             entries.addAll(favorites.tab(eligible, favoritesOnly[0]));
             recent.setEnabled(favoritesOnly[0]);
             pinned.setEnabled(!favoritesOnly[0]);
+            for (android.widget.Button tab : new android.widget.Button[]{recent, pinned}) {
+                // The tab on show is the disabled one.
+                tab.setTextColor(tab.isEnabled() ? palette.muted : palette.ink);
+                tab.setBackgroundColor(tab.isEnabled() ? 0 : palette.surface);
+            }
             hint.setText(entries.isEmpty() ? "Hold a recent sticker to add it to Favorites."
                     : favoritesOnly[0] ? "Hold a sticker to remove it from Favorites." : "Hold a sticker to add or remove a favorite.");
             adapter.notifyDataSetChanged();

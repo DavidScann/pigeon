@@ -100,6 +100,8 @@ final class EmojiPicker {
             @Override public View getView(int i, View recycled, ViewGroup parent) {
                 TextView cell = recycled == null ? new TextView(activity) : (TextView) recycled;
                 cell.setTextSize(26);
+                // Emoji take the text color's opacity, and the theme's own is half see-through.
+                cell.setTextColor(palette.ink);
                 cell.setHeight(dp(48));
                 cell.setGravity(Gravity.CENTER);
                 cell.setText(shown[i]);

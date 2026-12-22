@@ -940,6 +940,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     closeSheet();
                     if (bar.acceptsFile(thread, opened)) attach(thread, bar, opened, kind);
                 }));
+        FullScreen.underNavigation(sheet.getWindow(), colors);
     }
 
     private void closeSheet() {
@@ -1187,7 +1188,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private void showStickers(String thread, NativeSendBar bar, long generation, long session,
             java.util.Map<StickerRecents.Entry,Long> eligible, LinearLayout into) {
         boolean catalog = !bar.encrypted();
-        StickerTray opened = new StickerTray(activity, new StickerTray.Host() {
+        StickerTray opened = new StickerTray(activity, palette, new StickerTray.Host() {
             public long handle() { return !disposed && session == source.session() ? session : 0; }
             public void note(String text) { WebChatTools.this.note(text); }
             public boolean catalogOnly() { return catalog; }
@@ -1238,6 +1239,9 @@ final class WebChatTools implements NativeInboxView.Features {
             }
             @Override public void tones(String[] choices, Consumer<String> chosen) {
                 show(EmojiPicker.tones(activity, choices, chosen::accept));
+            }
+            @Override public void styleSearch(TextView search) {
+                ChatHeaderIcon.apply(search, ChatHeaderIcon.Icon.FIND, dp(48));
             }
             @Override public Runnable stickers(String thread, NativeSendBar bar, long generation, LinearLayout into) {
                 return WebChatTools.this.stickers(thread, bar, generation, into);

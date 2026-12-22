@@ -1,8 +1,11 @@
 package org.messengpui.nativeapp;
 
+import android.graphics.Insets;
 import android.graphics.drawable.ColorDrawable;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 
 /** Makes a full-screen dialog look like a screen of the app: its colors under the system bars, nothing dimmed. */
@@ -25,5 +28,23 @@ final class FullScreen {
         int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         int now = decor.getSystemUiVisibility();
         decor.setSystemUiVisibility(palette.dark ? now & ~light : now | light);
+    }
+
+    /** Lets a sheet at the bottom edge fill the space behind the navigation bar, with its rows kept clear of it. */
+    static void underNavigation(Window window, Palette palette) {
+        if (android.os.Build.VERSION.SDK_INT < 30) return;
+        WindowManager.LayoutParams attributes = window.getAttributes();
+        attributes.setFitInsetsTypes(WindowInsets.Type.statusBars());
+        window.setAttributes(attributes);
+        View decor = window.getDecorView();
+        decor.setOnApplyWindowInsetsListener((view, insets) -> {
+            Insets bars = insets.getInsets(WindowInsets.Type.navigationBars() | WindowInsets.Type.displayCutout());
+            view.setPadding(bars.left, 0, bars.right, bars.bottom);
+            return WindowInsets.CONSUMED;
+        });
+        window.getInsetsController().setSystemBarsAppearance(
+                palette.dark ? 0 : WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        decor.requestApplyInsets();
     }
 }
