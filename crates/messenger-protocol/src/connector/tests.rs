@@ -1438,6 +1438,46 @@ fn removing_a_message_is_one_task_and_only_a_completed_task_confirms_the_answer(
 }
 
 #[test]
+fn pin_and_unpin_are_one_task_each_answered_by_its_completion() {
+    let mut h = harness();
+    let tasks: Vec<i64> = [true, false]
+        .into_iter()
+        .map(|pinned| h.connector.pin_message(THREAD, SERVER_MESSAGE_ID, pinned).unwrap())
+        .collect();
+    let frames = h.wire.take_sent();
+    let sent: Vec<Value> =
+        frames.iter().filter(|f| matches!(f, Frame::Data(_))).map(request_json).collect();
+    assert_eq!(sent.len(), 2);
+    for (request, state) in sent.iter().zip([1, 0]) {
+        let batch: Value = serde_json::from_str(request["payload"].as_str().unwrap()).unwrap();
+        let task = &batch["tasks"][0];
+        assert_eq!(task["label"], "751");
+        assert_eq!(task["queue_name"], "set_pinned_message_search");
+        assert_eq!(
+            serde_json::from_str::<Value>(task["payload"].as_str().unwrap()).unwrap(),
+            json!({"thread_key":THREAD,"message_id":SERVER_MESSAGE_ID,"pinned_message_state":state})
+        );
+    }
+    let completion = |id: i64, ok: bool| {
+        call("mailboxTaskCompletionApiOnTaskCompletion", vec![int(id), json!(ok)])
+    };
+    answer(&h.wire, StreamId(0), Some(1), vec![completion(tasks[0], true)]);
+    answer(&h.wire, StreamId(1), Some(2), vec![completion(tasks[1], false)]);
+    let outcomes: Vec<_> = h
+        .poll(1)
+        .into_iter()
+        .filter_map(|e| match e {
+            ConnectorEvent::ManageResult { task_id, outcome, .. } => Some((task_id, outcome)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outcomes, [(tasks[0], ChatOutcome::Confirmed), (tasks[1], ChatOutcome::Rejected)]);
+    assert!(!h.wire.take_sent().iter().any(|f| matches!(f, Frame::Data(_))));
+    assert!(h.connector.pin_message(THREAD, "", true).is_err());
+    assert!(h.connector.pin_message(0, SERVER_MESSAGE_ID, true).is_err());
+}
+
+#[test]
 fn a_chat_that_cut_over_to_encryption_takes_no_removal_task() {
     let mut h = harness();
     let pending = h

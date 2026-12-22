@@ -29,6 +29,8 @@
 //! | `deleteThenInsertMessage` | [`UnsentMessage`] when 17 is set, else [`Message`] | as above, plus 18 unsent time |
 //! | `editMessage` | [`MessageEdit`] | 0 message ID, 2 replacement, 3 edit count |
 //! | `deleteMessage` | [`DeletedMessage`] | 0 thread, 1 message ID |
+//! | `setPinnedMessage` | [`PinnedMessage`] | 0 thread, 1 message ID, 2 pinned time; 3 (authority) is not read |
+//! | `clearPinnedMessages` | `PinsCleared` | 0 thread |
 //! | `insertAttachment` | [`AttachmentRef`] | 32 thread, 37 message ID |
 //! | `insertBlobAttachment` | [`AttachmentRef`] | 27 thread, 32 message ID |
 //! | `insertStickerAttachment` | [`AttachmentRef`] | 14 thread, 18 message ID |
@@ -66,6 +68,9 @@
 //! | `handleFailedTask` | [`TaskFailure`] | 0 task ID, 1 otid, 2 message |
 //! | `issueNewError` | [`TaskError`] | 0 task ID, 1 code, 2 title, 3 message |
 //!
+//! The two pinned message procedures come from one public source and are unverified on a live
+//! account. A call whose columns do not check out stays [`Record::Unhandled`].
+//!
 //! `Thread::mute_expire_time_ms` is a tail field read at 14 of both thread rows. It and the mute
 //! procedure's positions come from the same public definitions and are unverified on a live account.
 //! A `updateThreadMuteSetting` call whose columns do not check out stays [`Record::Unhandled`], and a
@@ -96,6 +101,8 @@ pub mod procedure {
     pub const DELETE_THEN_INSERT_MESSAGE: &str = "deleteThenInsertMessage";
     pub const EDIT_MESSAGE: &str = "editMessage";
     pub const DELETE_MESSAGE: &str = "deleteMessage";
+    pub const SET_PINNED_MESSAGE: &str = "setPinnedMessage";
+    pub const CLEAR_PINNED_MESSAGES: &str = "clearPinnedMessages";
     pub const INSERT_ATTACHMENT: &str = "insertAttachment";
     pub const INSERT_BLOB_ATTACHMENT: &str = "insertBlobAttachment";
     pub const INSERT_STICKER_ATTACHMENT: &str = "insertStickerAttachment";
@@ -391,6 +398,15 @@ pub struct DeletedMessage {
     pub message_id: String,
 }
 
+/// `setPinnedMessage`: a message everyone in the chat sees as pinned. The time's unit is not
+/// verified, so it only orders the chat's pins.
+#[derive(Clone, PartialEq)]
+pub struct PinnedMessage {
+    pub thread_key: i64,
+    pub message_id: String,
+    pub pinned_at: i64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttachmentKind {
     Generic,
@@ -418,6 +434,8 @@ pub struct AttachmentRef {
 
 /// Longest card column read, in bytes.
 const MAX_CARD_FIELD_BYTES: usize = 8_192;
+/// Longest message ID a pinned message row may carry.
+const MAX_PINNED_ID: usize = 512;
 
 /// The card columns of a shared link or post, as sent. See [`crate::link_card`] for what of it
 /// may be shown or opened. The claimed source column is not read: the shown host comes from the
@@ -747,6 +765,11 @@ pub enum Record {
     MessageEdited(MessageEdit),
     MessageUnsent(UnsentMessage),
     MessageDeleted(DeletedMessage),
+    MessagePinned(PinnedMessage),
+    /// The chat's pinned messages are forgotten; the ones that stay are set again after it.
+    PinsCleared {
+        thread_key: i64,
+    },
     Attachment(AttachmentRef),
     /// A button of an attachment. It can hold the address a card opens.
     AttachmentCta(AttachmentCta),
@@ -1138,6 +1161,25 @@ impl Record {
                     title: a.opt_string(2)?,
                     message: a.opt_string(3)?,
                 }))
+            }
+            // Lenient on purpose, like the mute row below.
+            p::SET_PINNED_MESSAGE
+                if matches!((values.first(), values.get(1), values.get(2)),
+                    (Some(Value::I64(thread)), Some(Value::String(id)), Some(Value::I64(at)))
+                        if *thread > 0 && *at >= 0 && !id.trim().is_empty() && id.len() <= MAX_PINNED_ID
+                            && !id.chars().any(char::is_control)) =>
+            {
+                let a = Args::new(p::SET_PINNED_MESSAGE, values, 3)?;
+                Record::MessagePinned(PinnedMessage {
+                    thread_key: a.i64(0)?,
+                    message_id: a.string(1)?,
+                    pinned_at: a.i64(2)?,
+                })
+            }
+            p::CLEAR_PINNED_MESSAGES
+                if matches!(values.first(), Some(Value::I64(thread)) if *thread > 0) =>
+            {
+                Record::PinsCleared { thread_key: Args::new(p::CLEAR_PINNED_MESSAGES, values, 1)?.i64(0)? }
             }
             // Lenient as well: a card without its button is still a card.
             p::INSERT_ATTACHMENT_CTA
@@ -1554,6 +1596,12 @@ impl fmt::Debug for UnsentMessage {
             .field("message_id", &id(&self.message_id))
             .field("unsent_at_ms", &self.unsent_at_ms)
             .finish()
+    }
+}
+
+impl fmt::Debug for PinnedMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PinnedMessage").finish_non_exhaustive()
     }
 }
 

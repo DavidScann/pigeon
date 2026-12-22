@@ -20,6 +20,7 @@
 //! | `130` | the new thread ID | create a group |
 //! | `66` | `message_request` | accept a message request |
 //! | `155` | `155` | remove one message for this account only |
+//! | `751` | `set_pinned_message_search` | pin or unpin a message for everyone |
 //! | `334` | `native_sync_block` | block or unblock a person |
 
 use super::{
@@ -42,6 +43,8 @@ pub const LABEL_DELETE_THREAD: &str = "146";
 pub const LABEL_ACCEPT_REQUEST: &str = "66";
 pub const LABEL_BLOCK_USER: &str = "334";
 pub const LABEL_REMOVE_MESSAGE: &str = "155";
+pub const LABEL_PIN_MESSAGE: &str = "751";
+const PIN_QUEUE: &str = "set_pinned_message_search";
 const ACCEPT_QUEUE: &str = "message_request";
 const NICKNAME_QUEUE: &str = "thread_participant_nickname";
 const BLOCK_QUEUE: &str = "native_sync_block";
@@ -193,6 +196,13 @@ pub struct RemoveMessage<'a> {
     pub message_id: &'a str,
 }
 
+/// Pin or unpin one message of a plain chat for everyone in it (label 751).
+pub struct PinMessage<'a> {
+    pub thread_key: i64,
+    pub message_id: &'a str,
+    pub pinned: bool,
+}
+
 /// Create a group (label 130).
 pub struct CreateGroup<'a> {
     /// The other members. The account is not listed.
@@ -232,6 +242,7 @@ redacted!(
     MuteThread => "MuteThread",
     CreateGroup<'_> => "CreateGroup",
     RemoveMessage<'_> => "RemoveMessage",
+    PinMessage<'_> => "PinMessage",
 );
 
 impl Task for RenameThread<'_> {
@@ -452,6 +463,26 @@ impl Task for RemoveMessage<'_> {
         Ok(JsonObject::new()
             .int("thread_key", self.thread_key)
             .string("message_id", self.message_id)
+            .finish())
+    }
+}
+
+impl Task for PinMessage<'_> {
+    fn label(&self) -> &'static str {
+        LABEL_PIN_MESSAGE
+    }
+
+    fn queue_name(&self) -> String {
+        PIN_QUEUE.to_owned()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread(self.thread_key)?;
+        check_message_id(self.message_id)?;
+        Ok(JsonObject::new()
+            .int("thread_key", self.thread_key)
+            .string("message_id", self.message_id)
+            .int("pinned_message_state", i64::from(self.pinned))
             .finish())
     }
 }
@@ -725,6 +756,28 @@ mod tests {
         }
         let shown = format!("{:?}", task(THREAD, A));
         assert!(!shown.contains("8000000") && !shown.contains("9000000"), "{shown}");
+    }
+
+    #[test]
+    fn gateway_pin_message_exact_json() {
+        let task = |thread_key, message_id, pinned| PinMessage { thread_key, message_id, pinned };
+        for (pinned, state) in [(true, 1), (false, 0)] {
+            assert_eq!(
+                parts(&task(THREAD, "mid.$synthetic\"1", pinned)),
+                (
+                    "751",
+                    "set_pinned_message_search".into(),
+                    format!(
+                        r#"{{"thread_key":800000000000001,"message_id":"mid.$synthetic\"1","pinned_message_state":{state}}}"#
+                    )
+                )
+            );
+        }
+        for (thread_key, message_id) in [(0, "mid"), (-1, "mid"), (THREAD, ""), (THREAD, "a\n")] {
+            assert!(task(thread_key, message_id, true).payload().is_err());
+        }
+        let shown = format!("{:?}", task(THREAD, "mid.$secret", true));
+        assert!(!shown.contains("8000000") && !shown.contains("secret"), "{shown}");
     }
 
     #[test]

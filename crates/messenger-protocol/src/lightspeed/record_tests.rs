@@ -441,6 +441,45 @@ fn delete_then_insert_message_reports_an_unsend() {
 }
 
 #[test]
+fn pinned_message_rows_are_strict_and_bounded() {
+    let Record::MessagePinned(pin) =
+        one("setPinnedMessage", vec![int(THREAD), json!(MID), int(1_700), int(2)]).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!((pin.thread_key, pin.message_id.as_str(), pin.pinned_at), (THREAD, MID, 1_700));
+    assert!(!format!("{pin:?}").contains(MID));
+    assert!(matches!(
+        one("clearPinnedMessages", vec![int(THREAD)]).unwrap(),
+        Record::PinsCleared { thread_key: THREAD }
+    ));
+    // The authority column is not read, so a row without it still counts.
+    assert!(matches!(
+        one("setPinnedMessage", vec![int(THREAD), json!(MID), int(0)]).unwrap(),
+        Record::MessagePinned(_)
+    ));
+    let long = "m".repeat(513);
+    for args in [
+        vec![int(0), json!(MID), int(1)],
+        vec![json!(THREAD.to_string()), json!(MID), int(1)],
+        vec![int(THREAD), json!(""), int(1)],
+        vec![int(THREAD), json!("  "), int(1)],
+        vec![int(THREAD), json!("a\n"), int(1)],
+        vec![int(THREAD), json!(long), int(1)],
+        vec![int(THREAD), int(7), int(1)],
+        vec![int(THREAD), json!(MID), int(-1)],
+        vec![int(THREAD), json!(MID), json!("1")],
+        vec![int(THREAD), json!(MID)],
+        vec![],
+    ] {
+        assert!(matches!(one("setPinnedMessage", args).unwrap(), Record::Unhandled { .. }));
+    }
+    for args in [vec![], vec![int(0)], vec![json!("4")]] {
+        assert!(matches!(one("clearPinnedMessages", args).unwrap(), Record::Unhandled { .. }));
+    }
+}
+
+#[test]
 fn delete_message_names_thread_and_message() {
     let Record::MessageDeleted(deleted) =
         one("deleteMessage", vec![int(THREAD), json!(MID)]).unwrap()

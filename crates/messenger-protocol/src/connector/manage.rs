@@ -1,5 +1,6 @@
 //! Chat management on an open connection: rename, members, quick emoji, group
-//! photo, theme, delete, mute, new groups, accepting a message request and blocking a person.
+//! photo, theme, delete, mute, new groups, pinned messages, accepting a message request and
+//! blocking a person.
 //!
 //! **Unverified on a live account.** Each request is one task on its own
 //! one-off stream, sent at most once and never retried. The queues and labels
@@ -13,7 +14,7 @@ use crate::{
     gateway::{
         ids::new_uuid_v4,
         manage::{
-            AcceptMessageRequest, AddParticipants, CreateGroup, DeleteThread, MuteThread,
+            AcceptMessageRequest, AddParticipants, CreateGroup, DeleteThread, MuteThread, PinMessage,
             RemoveMessage, RemoveParticipant, RenameThread, SetNickname, SetQuickEmoji,
             SetThreadImage, SetThreadTheme, SetUserBlock,
         },
@@ -139,6 +140,23 @@ impl Connector {
             message_id,
         };
         self.open_task(&task, PendingKind::Removal)
+    }
+
+    /// Pin or unpin one message for everyone in a plain chat. Has a server effect. The caller
+    /// checks that the message belongs to the thread; this refuses encrypted threads it knows.
+    pub fn pin_message(
+        &mut self,
+        thread_key: i64,
+        message_id: &str,
+        pinned: bool,
+    ) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        let task = PinMessage {
+            thread_key,
+            message_id,
+            pinned,
+        };
+        self.open_task(&task, PendingKind::Manage { thread_key })
     }
 
     /// Set the account-wide mute. See [`crate::gateway::manage::MuteThread`].
