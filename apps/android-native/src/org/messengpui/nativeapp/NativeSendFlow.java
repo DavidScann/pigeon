@@ -112,7 +112,7 @@ final class NativeSendFlow {
         private long request, route;
         private String thread, line = "", pendingText, reply;
         private Kind kind;
-        private boolean unknown;
+        private boolean unknown, confirmed;
     }
 
     private final Sender sender;
@@ -191,6 +191,9 @@ final class NativeSendFlow {
 
     /** True while the last outcome shown is "not confirmed", which is never resolved by sending again. */
     boolean unknown() { return tracked.unknown && threadId != null && threadId.equals(tracked.thread); }
+
+    /** True when the last request ended with the server accepting it. */
+    boolean confirmed() { return tracked.confirmed && threadId != null && threadId.equals(tracked.thread); }
 
     /** Text to put back in the box after a request that provably never left, once. Null otherwise. */
     String takeRestore() {
@@ -327,7 +330,7 @@ final class NativeSendFlow {
 
     private boolean accepted(long id, String text, String reply) {
         tracked.thread = threadId;
-        tracked.unknown = false;
+        tracked.unknown = tracked.confirmed = false;
         if (id == 0) {
             restore = text;
             restoreReply = reply;
@@ -375,6 +378,7 @@ final class NativeSendFlow {
     private void finish(String state, String reason, long code) {
         tracked.line = NativeE2eeText.sendState(state, reason, code);
         tracked.unknown = "unconfirmed".equals(state);
+        tracked.confirmed = "confirmed".equals(state);
         tracked.request = 0;
         tracked.pendingText = tracked.reply = null;
         fire();

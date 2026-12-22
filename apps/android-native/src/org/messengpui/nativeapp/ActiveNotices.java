@@ -3,6 +3,7 @@ package org.messengpui.nativeapp;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,15 +11,40 @@ import java.util.Objects;
 import org.messengpui.nativeapp.NotificationPlanner.Notice;
 
 /** Reconcile just the lines still posted for each chat. Older rows outside the
- * notification are never pulled back in when a line is read or withdrawn. */
+ * notification are never pulled back in when a line is read or withdrawn.
+ * A chat also keeps what was replied from its notification, apart from the
+ * received lines: those are rechecked against the inbox, replies are not. */
 final class ActiveNotices {
-    // Leave space for the sync status, one ringing call and recent misses.
-    static final int LINES = 6, CHATS = 44, MISSED = 4;
+    // Leave space for the sync status, the group summary, one ringing call and recent misses.
+    static final int LINES = 6, CHATS = 43, MISSED = 4;
     private final Map<String,List<Notice>> shown = new LinkedHashMap<>();
     // One token per fresh post. Quiet edits retain it so a delayed swipe
     // also removes an edit racing that swipe, but never a newer message.
     private final Map<String,String> dismissals = new LinkedHashMap<>();
+    private final Map<String,Answer> answers = new HashMap<>();
     private String owner;
+
+    /** A reply that is on its way, or one that did not arrive. A confirmed one becomes a line. */
+    static final class Reply {
+        final ReplyOutbox.Result result;
+        /** Null when previews are hidden or the text is no longer known. */
+        final String text, title;
+        final long atMs;
+        Reply(ReplyOutbox.Result result, String text, String title, long atMs) {
+            this.result = result;
+            this.text = text;
+            this.title = title;
+            this.atMs = atMs;
+        }
+    }
+
+    private static final class Answer {
+        Reply reply;
+        final List<Notice> sent = new ArrayList<>();
+        /** The unused identity of the Reply action, minted when one is shown. */
+        String token;
+        boolean offered;
+    }
 
     static final class Update {
         final String thread;
@@ -74,6 +100,7 @@ final class ActiveNotices {
         boolean changed = owner != null;
         shown.clear();
         dismissals.clear();
+        answers.clear();
         owner = account;
         return changed;
     }
@@ -82,8 +109,10 @@ final class ActiveNotices {
     boolean tracks(String thread) { return shown.containsKey(thread); }
     boolean empty() { return shown.isEmpty(); }
     java.util.Set<String> threads() { return new java.util.HashSet<>(shown.keySet()); }
-    void clear() { owner = null; shown.clear(); dismissals.clear(); }
-    void remove(String thread) { shown.remove(thread); dismissals.remove(thread); }
+    void clear() { owner = null; shown.clear(); dismissals.clear(); answers.clear(); }
+    void remove(String thread) { shown.remove(thread); dismissals.remove(thread); answers.remove(thread); }
+    boolean bound() { return owner != null; }
+    String owner() { return owner; }
     String token(String thread) { return dismissals.get(thread); }
 
     String dismiss(String token) {
@@ -107,12 +136,14 @@ final class ActiveNotices {
     Snapshot snapshot(java.util.Set<String> active) {
         shown.keySet().retainAll(active);
         dismissals.keySet().retainAll(shown.keySet());
+        answers.keySet().retainAll(shown.keySet());
         return new Snapshot(new LinkedHashMap<>(shown));
     }
 
     boolean apply(Update change) {
         if (shown.get(change.thread) != change.previous) return false;
-        if (change.next.isEmpty()) remove(change.thread);
+        // Reading the received lines must not hide that a reply did not arrive.
+        if (change.next.isEmpty() && reply(change.thread) == null) remove(change.thread);
         else shown.put(change.thread, change.next);
         return true;
     }
@@ -123,6 +154,7 @@ final class ActiveNotices {
 
     List<Notice> append(String thread, List<Notice> fresh, boolean active) {
         List<Notice> old = shown.get(thread);
+        Answer kept = active ? answers.get(thread) : null;
         remove(thread);
         Map<String, Notice> seen = new LinkedHashMap<>();
         if (active && old!=null) for (Notice n : old) seen.put(n.id, n);
@@ -138,7 +170,95 @@ final class ActiveNotices {
             if (oldest != null) remove(oldest);
             shown.put(thread,result);
             dismissals.put(thread, java.util.UUID.randomUUID().toString());
+            if (kept != null) answers.put(thread, kept);
         }
         return result;
+    }
+
+    // ---- replies -------------------------------------------------------------------------------
+
+    Reply reply(String thread) {
+        Answer answer = answers.get(thread);
+        return answer == null ? null : answer.reply;
+    }
+
+    /** Puts a reply's progress on the chat. A chat no longer tracked starts over with no lines;
+     * the caller makes room for it first, as for a new post. */
+    void reply(String thread, ReplyOutbox.Result result, String text, long atMs) {
+        List<Notice> lines = shown.get(thread);
+        if (lines == null) {
+            String oldest = oldestToEvict(thread);
+            if (oldest != null) remove(oldest);
+            shown.put(thread, Collections.<Notice>emptyList());
+            dismissals.put(thread, java.util.UUID.randomUUID().toString());
+            lines = shown.get(thread);
+        }
+        Answer answer = answer(thread);
+        String title = answer.reply == null ? null : answer.reply.title;
+        if (!lines.isEmpty()) {
+            Notice newest = lines.get(lines.size()-1);
+            title = newest.title != null ? newest.title : newest.senderName;
+        }
+        answer.reply = new Reply(result, text, title, atMs);
+    }
+
+    /** The server confirmed a reply: it joins the conversation as the person's own line. */
+    void sent(String thread, String id, String text, long atMs) {
+        if (!shown.containsKey(thread)) return;
+        Answer answer = answer(thread);
+        answer.reply = null;
+        // Previews are hidden: there are no words to add.
+        if (text == null) return;
+        answer.sent.add(new Notice(id, thread, owner, text, atMs, null, null));
+        while (answer.sent.size() > LINES) answer.sent.remove(0);
+    }
+
+    /** Received lines and confirmed replies, oldest first. */
+    List<Notice> lines(String thread) {
+        List<Notice> result = new ArrayList<>();
+        List<Notice> received = shown.get(thread);
+        if (received != null) result.addAll(received);
+        Answer answer = answers.get(thread);
+        if (answer != null) result.addAll(answer.sent);
+        result.sort(Comparator.comparing(Notice::position));
+        if (result.size() > LINES) result.subList(0, result.size()-LINES).clear();
+        return result;
+    }
+
+    /** The newest received message the notification shows. Mark as read stops there. */
+    String newestReceived(String thread) {
+        List<Notice> received = shown.get(thread);
+        return received == null || received.isEmpty() ? null : received.get(received.size()-1).id;
+    }
+
+    /** Records whether this chat can be replied to. True when the Reply action appears or goes. */
+    boolean offer(String thread, boolean replyable) {
+        if (!shown.containsKey(thread)) return false;
+        Answer answer = answer(thread);
+        boolean changed = answer.offered != replyable;
+        answer.offered = replyable;
+        return changed;
+    }
+
+    /** The identity for a Reply action, or null when none is shown: the chat cannot be written to,
+     * a reply is still on its way, or nobody knows whether the last one arrived. */
+    String replyToken(String thread) {
+        Answer answer = answers.get(thread);
+        if (answer == null || !answer.offered
+                || answer.reply != null && answer.reply.result != ReplyOutbox.Result.FAILED) return null;
+        if (answer.token == null) answer.token = java.util.UUID.randomUUID().toString();
+        return answer.token;
+    }
+
+    /** A Reply action is used once. The next one gets a new identity. */
+    void used(String thread, String token) {
+        Answer answer = answers.get(thread);
+        if (answer != null && token != null && token.equals(answer.token)) answer.token = null;
+    }
+
+    private Answer answer(String thread) {
+        Answer answer = answers.get(thread);
+        if (answer == null) answers.put(thread, answer = new Answer());
+        return answer;
     }
 }

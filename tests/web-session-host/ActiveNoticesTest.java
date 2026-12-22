@@ -22,6 +22,148 @@ public final class ActiveNoticesTest {
         return current.snapshot(new HashSet<>(Arrays.asList(threads)));
     }
 
+    private static ActiveNotices owned(String... threads) {
+        ActiveNotices current = new ActiveNotices();
+        current.switchOwner("account");
+        int n = 0;
+        for (String thread : threads)
+            current.append(thread, Collections.singletonList(notice(++n, thread, "from " + thread)), false);
+        return current;
+    }
+
+    private static List<String> bodies(List<Notice> lines) {
+        List<String> bodies = new ArrayList<>();
+        for (Notice line : lines) bodies.add(line.body);
+        return bodies;
+    }
+
+    /** Each chat has its own notification; a swipe or a read touches that one only. */
+    private static void perChat() {
+        ActiveNotices current = owned("a","b");
+        check(current.threads().size()==2 && !current.token("a").equals(current.token("b")), "one per chat");
+        current.offer("b",true);
+        current.reply("b",ReplyOutbox.Result.FAILED,"kept",500);
+        String reply = current.replyToken("b");
+        check("a".equals(current.dismiss(current.token("a"))), "dismiss a");
+        check(!current.tracks("a") && current.tracks("b") && !current.empty(), "b and its summary stay");
+        check(bodies(current.lines("b")).equals(Collections.singletonList("from b"))
+                && current.reply("b")!=null && reply.equals(current.replyToken("b")), "b is untouched");
+        current.remove("b");
+        check(current.empty() && current.reply("b")==null && current.lines("b").isEmpty()
+                && current.replyToken("b")==null, "the last chat takes the summary with it");
+    }
+
+    private static void bound() {
+        ActiveNotices current = new ActiveNotices();
+        current.switchOwner("account");
+        for (int i=0; i<ActiveNotices.CHATS; i++) current.append("t"+i,Collections.singletonList(notice(i,"t"+i,"x")),false);
+        current.append("t0",Collections.singletonList(notice(100,"t0","x")),true);
+        check(current.threads().size()==ActiveNotices.CHATS && "t1".equals(current.oldestToEvict("new")),
+                "the chat posted to longest ago is next");
+        current.reply("new",ReplyOutbox.Result.UNKNOWN,"late",1);
+        check(current.threads().size()==ActiveNotices.CHATS && !current.tracks("t1") && current.tracks("t0"),
+                "a reply notice keeps the bound");
+    }
+
+    private static void replies() {
+        ActiveNotices current = owned("a");
+        check(current.replyToken("a")==null, "no Reply before the chat is known to be writable");
+        check(current.offer("a",true) && !current.offer("a",true), "only a change needs a repost");
+        String first = current.replyToken("a");
+        check(first!=null && first.equals(current.replyToken("a")), "a quiet repost keeps the action");
+        current.used("a","other");
+        check(first.equals(current.replyToken("a")), "an unrelated token changes nothing");
+        current.used("a",first);
+        String second = current.replyToken("a");
+        check(second!=null && !second.equals(first), "a used action is replaced");
+        check(current.offer("a",false) && current.replyToken("a")==null, "switched off");
+        current.offer("a",true);
+
+        current.reply("a",ReplyOutbox.Result.SENDING,"mine",200);
+        check(current.replyToken("a")==null, "no second reply while one is on its way");
+        check(posted(current,"a").ids().equals(Collections.singletonList("m1")), "a reply is not rechecked");
+        current.sent("a","reply:x","mine",200);
+        check(current.reply("a")==null && current.replyToken("a")!=null
+                && bodies(current.lines("a")).equals(Arrays.asList("from a","mine")), "a confirmed reply is a line");
+        current.append("a",Collections.singletonList(notice(150,"a","later")),true);
+        check(bodies(current.lines("a")).equals(Arrays.asList("from a","mine","later")), "in order after a new post");
+
+        current.reply("a",ReplyOutbox.Result.UNKNOWN,"maybe",300);
+        check(current.replyToken("a")==null, "no Reply until someone checks an unknown one");
+        current.reply("a",ReplyOutbox.Result.FAILED,"again",400);
+        check(current.replyToken("a")!=null, "a failed one can be typed again");
+
+        List<ActiveNotices.Update> read = posted(current,"a").reconcile(Collections.emptyList());
+        check(read.size()==1 && current.apply(read.get(0)), "both lines were read");
+        check(current.tracks("a") && "again".equals(current.reply("a").text)
+                && "Title".equals(current.reply("a").title), "the failure and its chat stay");
+        check(posted(current,"a").reconcile(Collections.emptyList()).isEmpty(), "nothing left to recheck");
+
+        ActiveNotices quiet = owned("a");
+        quiet.sent("a","reply:y","mine",200);
+        check(quiet.apply(posted(quiet,"a").reconcile(Collections.emptyList()).get(0)) && !quiet.tracks("a"),
+                "reading removes a chat with only confirmed replies");
+        quiet.sent("a","reply:z","mine",300);
+        check(quiet.empty(), "and a confirmation does not bring it back");
+
+        ActiveNotices swiped = owned("a");
+        swiped.reply("a",ReplyOutbox.Result.FAILED,"old",200);
+        swiped.append("a",Collections.singletonList(notice(9,"a","new")),false);
+        check(swiped.reply("a")==null, "a swipe takes the reply with the lines");
+    }
+
+    private static void readMark() {
+        ActiveNotices current = owned("a");
+        current.append("a",Collections.singletonList(notice(2,"a","second")),true);
+        String shown = current.newestReceived("a");
+        check("m2".equals(shown), "stops at the newest line shown");
+        current.sent("a","reply:x","mine",900);
+        check("m2".equals(current.newestReceived("a")), "never at a reply");
+        current.append("a",Collections.singletonList(notice(3,"a","third")),true);
+        check("m3".equals(current.newestReceived("a")) && "m2".equals(shown), "an older action keeps its own stop");
+        current.reply("b",ReplyOutbox.Result.FAILED,"only",1);
+        check(current.newestReceived("b")==null, "a notice with no received line marks nothing");
+    }
+
+    private static String everything(NoticeContent content) {
+        StringBuilder all = new StringBuilder(content.title).append('|').append(content.text);
+        for (NoticeContent.Line line : content.lines) all.append('|').append(line.sender).append('|').append(line.text);
+        return all.toString();
+    }
+
+    private static void content() {
+        Notice received = new Notice("m1","a","sender","secret words",100,"Secret title","Secret name");
+        Notice own = new Notice("reply:x","a","account","secret answer",200,null,null);
+        ActiveNotices.Reply failed = new ActiveNotices.Reply(ReplyOutbox.Result.FAILED,"secret typed","Secret title",300);
+        for (ActiveNotices.Reply reply : new ActiveNotices.Reply[]{null,failed}) {
+            NoticeContent hidden = NoticeContent.of(Arrays.asList(received,own),reply,"account",false);
+            check(hidden.hidden && hidden.lines.isEmpty() && !everything(hidden).toLowerCase().contains("secret"),
+                    "hidden previews hold no name, text or reply");
+        }
+        check(NoticeContent.of(Collections.emptyList(),failed,"account",false).text.equals(NoticeContent.FAILED),
+                "a hidden failure still says so");
+
+        NoticeContent open = NoticeContent.of(Arrays.asList(received,own),null,"account",true);
+        check(open.title.equals("Secret title") && open.lines.get(1).sender==null
+                && open.text.equals("You: secret answer"), "own lines are the person's");
+        for (ReplyOutbox.Result result : new ReplyOutbox.Result[]{
+                ReplyOutbox.Result.SENDING,ReplyOutbox.Result.FAILED,ReplyOutbox.Result.UNKNOWN}) {
+            NoticeContent shown = NoticeContent.of(Collections.singletonList(received),
+                    new ActiveNotices.Reply(result,"typed",null,300),"account",true);
+            NoticeContent.Line last = shown.lines.get(shown.lines.size()-1);
+            String status = result==ReplyOutbox.Result.SENDING ? "Sending"
+                    : result==ReplyOutbox.Result.FAILED ? "Not sent. Open the chat" : "Not confirmed. Open the chat";
+            check(last.sender==null && last.text.startsWith(status) && last.text.endsWith("\ntyped")
+                    && shown.text.equals(last.text), "the reply and what became of it: "+result);
+        }
+        List<Notice> six = new ArrayList<>();
+        for (int i=0; i<6; i++) six.add(notice(i,"a","x"+i));
+        NoticeContent full = NoticeContent.of(six,failed,"account",true);
+        check(full.lines.size()==ActiveNotices.LINES && full.lines.get(0).text.equals("x1"), "six lines with the reply");
+        NoticeContent alone = NoticeContent.of(Collections.emptyList(),failed,"account",true);
+        check(alone.title.equals("Secret title") && alone.lines.size()==1, "a reply alone keeps the chat's title");
+    }
+
     public static void main(String[] args) {
         ActiveNotices current = new ActiveNotices();
         current.switchOwner("account");
@@ -98,7 +240,12 @@ public final class ActiveNoticesTest {
         current.switchOwner("another-owner");
         current.append("a",Collections.singletonList(a),false);
         check(current.dismiss(previousOwner)==null && current.tracks("a"), "owner change isolates dismissals");
-        check(ActiveNotices.CHATS+ActiveNotices.MISSED+2<=50, "budget includes sync and ring");
+        check(ActiveNotices.CHATS+ActiveNotices.MISSED+3<=50, "budget includes sync, summary and ring");
+        perChat();
+        bound();
+        replies();
+        readMark();
+        content();
         System.out.println("ActiveNoticesTest passed " + checks + " checks");
     }
 }
