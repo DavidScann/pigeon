@@ -39,6 +39,9 @@
              capture intent's URI-permission flag, the same pattern FileProvider uses. -->
         <provider android:name=".CaptureProvider" android:authorities="org.messengpui.nativeapp.capture"
             android:exported="false" android:grantUriPermissions="true" />
+        <!-- The one attachment being shared to another app. Not exported; only the share's read grant opens it. -->
+        <provider android:name=".SharedFileProvider" android:authorities="org.messengpui.nativeapp.share"
+            android:exported="false" android:grantUriPermissions="true" />
         <receiver android:name=".MessageDismissReceiver" android:exported="false" />
         <receiver android:name=".MessageActionReceiver" android:exported="false" />
         <receiver android:name=".SyncRestartReceiver" android:exported="true">

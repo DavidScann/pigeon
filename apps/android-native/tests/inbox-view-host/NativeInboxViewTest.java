@@ -2368,6 +2368,7 @@ public final class NativeInboxViewTest {
             public CharSequence links(String text) { return "~" + text; }
             public boolean openLink(TextView message, float x, float y) { return link[0]; }
             public void copy(String text) { copied.add(text); }
+            public void shareText(String text) { copied.add("shared " + text); }
             public boolean canForward(NativeInbox.Message row) { return !"fixed".equals(row.id); }
             public void forward(NativeInbox.Message row) { forwarded.add(row.id); }
             public boolean supportsRemoval() { return support[0]; }
@@ -2414,13 +2415,17 @@ public final class NativeInboxViewTest {
             body.performLongClick();
             check(options.getVisibility() == View.VISIBLE && options.getChildCount() == 2, "actions before the route is known");
             LinearLayout actions = (LinearLayout) options.getChildAt(1);
-            check(actions.getChildCount() == 2, "copy and forward only");
+            check(actions.getChildCount() == 3, "copy, share and forward only");
             ((TextView) actions.getChildAt(0)).performClick();
             check(options.getVisibility() == View.GONE && "my text".equals(copied.poll()) && copied.isEmpty(), "copied once");
             ((TextView) actions.getChildAt(0)).performClick();
             check(copied.isEmpty(), "a closed panel does nothing");
             body.performLongClick();
             ((TextView) ((LinearLayout) options.getChildAt(1)).getChildAt(1)).performClick();
+            check("shared my text".equals(copied.poll()) && copied.isEmpty() && options.getVisibility() == View.GONE,
+                    "shared once");
+            body.performLongClick();
+            ((TextView) ((LinearLayout) options.getChildAt(1)).getChildAt(2)).performClick();
             check("own-mid".equals(forwarded.poll()) && options.getVisibility() == View.GONE, "forwarded");
             support[0] = true;
             ((TextView) h.row(0, null).getChildAt(3)).performLongClick();
@@ -2450,13 +2455,13 @@ public final class NativeInboxViewTest {
             check(options.getVisibility() == View.GONE, "stale actions go away");
             body.performLongClick();
             actions = (LinearLayout) options.getChildAt(3);
-            check(actions.getChildCount() == 4, "copy, forward, edit and unsend");
-            TextView unsend = (TextView) actions.getChildAt(3);
+            check(actions.getChildCount() == 5, "copy, share, forward, edit and unsend");
+            TextView unsend = (TextView) actions.getChildAt(4);
             unsend.performClick();
             scopes.remove().accept(2);
             check(options.getChildCount() == 4, "a late choice cannot appear beside confirm unsend");
             check("Confirm unsend".contentEquals(unsend.getText()) && actions.getChildAt(0).getVisibility() == View.GONE
-                    && actions.getChildAt(2).getVisibility() == View.GONE && session.sent.isEmpty(), "only the question is left");
+                    && actions.getChildAt(3).getVisibility() == View.GONE && session.sent.isEmpty(), "only the question is left");
         }
     }
 

@@ -80,6 +80,9 @@ final class WebChatTools implements NativeInboxView.Features {
     private ForwardSheet forwarding;
     private NativeInbox.Message shareFirst;
 
+    private SharedMediaScreen sharedMedia;
+    private java.util.function.Consumer<NativeInbox.Message> showInChat;
+
     WebChatTools(Activity activity, String account, java.util.function.Supplier<NativeSendFlow.Sender> senders) {
         this(activity, account, null, senders);
     }
@@ -132,6 +135,7 @@ final class WebChatTools implements NativeInboxView.Features {
         if (dialog != null) dialog.dismiss();
         if (composer != null) composer.dismiss();
         if (forwarding != null) forwarding.close();
+        if (sharedMedia != null) sharedMedia.dismiss();
         manager.dispose();
         closeTray();
         discardVoiceNote();
@@ -205,6 +209,52 @@ final class WebChatTools implements NativeInboxView.Features {
         catch (RuntimeException refused) { note("Could not copy"); return; }
         // Android 13 and later show their own confirmation.
         if (Build.VERSION.SDK_INT < 33) note("Copied");
+    }
+
+    @Override public void shareText(String text) {
+        try { ViewerActions.shareText(activity, text); }
+        catch (RuntimeException refused) { note("Could not share"); }
+    }
+
+    /** The viewer wipes its bytes when it closes, so the worker gets its own copy. */
+    private void saveToGallery(byte[] data, AttachmentExport copy) {
+        byte[] bytes = data.clone();
+        String name = copy.galleryName(System.currentTimeMillis(), java.util.TimeZone.getDefault());
+        android.content.ContentResolver resolver = activity.getContentResolver();
+        try {
+            files.execute(() -> {
+                boolean saved;
+                try { saved = ViewerActions.saveToGallery(resolver, bytes, name, copy.mime); }
+                finally { Arrays.fill(bytes, (byte)0); }
+                activity.runOnUiThread(() -> note(saved ? "Saved to gallery" : "Could not save to gallery"));
+            });
+        } catch (RejectedExecutionException closing) { Arrays.fill(bytes, (byte)0); }
+    }
+
+    private void shareFile(byte[] data, AttachmentExport copy) {
+        byte[] bytes = data.clone();
+        Context app = activity.getApplicationContext();
+        try {
+            files.execute(() -> {
+                Uri uri = null;
+                try { uri = SharedFileProvider.publish(app, bytes, copy.name, copy.mime); }
+                catch (IOException | RuntimeException failed) { /* Told below. */ }
+                finally { Arrays.fill(bytes, (byte)0); }
+                Uri ready = uri;
+                activity.runOnUiThread(() -> {
+                    if (ready == null) { note("Could not share file"); return; }
+                    if (disposed || activity.isFinishing() || activity.isDestroyed() || MessengerSyncState.signingOut) {
+                        SharedFileProvider.clear(app);
+                        return;
+                    }
+                    try { ViewerActions.shareFile(activity, ready, copy.mime, copy.name); }
+                    catch (RuntimeException refused) {
+                        SharedFileProvider.clear(app);
+                        note("Could not share file");
+                    }
+                });
+            });
+        } catch (RejectedExecutionException closing) { Arrays.fill(bytes, (byte)0); }
     }
 
     @Override public boolean canForward(NativeInbox.Message row) {
@@ -443,6 +493,30 @@ final class WebChatTools implements NativeInboxView.Features {
         if (!disposed) manager.heldActions(thread, column, refresh);
     }
 
+    @Override public void jumps(java.util.function.Consumer<NativeInbox.Message> open) { showInChat = open; }
+
+    private void sharedMedia(String thread) {
+        if (disposed || activity.isFinishing() || activity.isDestroyed() || MessengerSyncState.signingOut
+                || sharedMedia != null) return;
+        sharedMedia = new SharedMediaScreen(activity, account, thread, palette, new SharedMediaScreen.Host() {
+            public long handle() { return source.session(); }
+            public long stamp(NativeInbox.Message row) { return mediaStamp(row); }
+            public <V extends ImageView & ChatMedia.Tile> boolean tile(V view, NativeInbox.Message row, long stamp) {
+                return media.tile(view, row, stamp);
+            }
+            public void drop(ImageView view) { media.drop(view); }
+            public NativeWebSession.Part[] parts(long session, NativeInbox.Message row) {
+                return source.parts(session, row);
+            }
+            public long size(long session, NativeInbox.Message row) { return source.size(session, row); }
+            public void open(NativeInbox.Message row) { openMedia(row); }
+            public void showInChat(NativeInbox.Message row) {
+                if (!disposed && showInChat != null) showInChat.accept(row);
+            }
+        }, () -> sharedMedia = null);
+        sharedMedia.show();
+    }
+
     @Override public void options(String thread, Runnable refresh) {
         if (thread == null) return;
         manager.load(thread, chat -> { if (!disposed) options(thread, chat, refresh); });
@@ -453,6 +527,8 @@ final class WebChatTools implements NativeInboxView.Features {
         boolean muted = alerts.muted(thread);
         java.util.List<String> labels = new ArrayList<>();
         java.util.List<Runnable> actions = new ArrayList<>();
+        labels.add("Media, files and links");
+        actions.add(() -> sharedMedia(thread));
         labels.add("Chat color (this device only)");
         actions.add(() -> chooseColor(thread,refresh));
         labels.add(muted ? "Unmute messages on this device" : "Mute messages on this device");
@@ -1178,6 +1254,8 @@ final class WebChatTools implements NativeInboxView.Features {
         byte[] load(long session, NativeInbox.Message row, long token);
         byte[] preview(long session, NativeInbox.Message row, long token);
         boolean loop(long session, NativeInbox.Message row);
+        /** The stated size of the attachment, or 0 when unknown. */
+        default long size(long session, NativeInbox.Message row) { return 0; }
     }
 
     private final class SessionMedia implements MediaSource {
@@ -1207,6 +1285,9 @@ final class WebChatTools implements NativeInboxView.Features {
         }
         public boolean loop(long s, NativeInbox.Message row) {
             return NativeWebSession.gifNative(s, row.threadId, row.id);
+        }
+        @Override public long size(long s, NativeInbox.Message row) {
+            return NativeGallery.sizeNative(s, row.threadId, row.id);
         }
     }
 
@@ -1326,8 +1407,9 @@ final class WebChatTools implements NativeInboxView.Features {
                                 .addCategory(Intent.CATEGORY_OPENABLE).setType(copy.mime)
                                 .putExtra(Intent.EXTRA_TITLE,copy.name), EXPORT);
                     } catch (RuntimeException e) { exporting = null; note("Could not open file picker"); }
-                });
+                }).setNeutralButton("Share", (d,w) -> shareFile(data, copy));
         Runnable release = () -> {};
+        View content = null;
         if (image != null) {
             ImageView view = new ImageView(activity);
             view.setAdjustViewBounds(true);
@@ -1347,15 +1429,27 @@ final class WebChatTools implements NativeInboxView.Features {
                     else { animation.start(); toggle.setText("Pause"); }
                 });
                 review.addView(toggle);
-                builder.setView(review);
+                content = review;
                 animation.start();
                 release = animation::stop;
-            } else builder.setView(view);
+            } else content = view;
         } else if (part.kind == NativeInbox.KIND_VIDEO || part.kind == NativeInbox.KIND_AUDIO || part.kind == NativeInbox.KIND_VOICE) {
             ChatPlayer player = new ChatPlayer(activity,data,part.kind == NativeInbox.KIND_VIDEO,loop);
-            builder.setView(player);
+            content = player;
             release = player::release;
         } else builder.setMessage(android.text.format.Formatter.formatFileSize(activity,data.length));
+        if (ViewerActions.galleryAllowed(Build.VERSION.SDK_INT, part.kind, copy.mime)) {
+            // Above the picture, so a tall one can't push it off the dialog.
+            LinearLayout column = new LinearLayout(activity);
+            column.setOrientation(LinearLayout.VERTICAL);
+            Button gallery = new Button(activity);
+            gallery.setText("Save to gallery");
+            gallery.setOnClickListener(v -> saveToGallery(data, copy));
+            column.addView(gallery);
+            if (content != null) column.addView(content);
+            content = column;
+        }
+        if (content != null) builder.setView(content);
         AlertDialog viewer = builder.create();
         Runnable cleanup = release;
         playback = viewer;

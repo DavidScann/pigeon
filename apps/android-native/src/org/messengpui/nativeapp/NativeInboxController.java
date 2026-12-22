@@ -818,6 +818,16 @@ final class NativeInboxController implements AutoCloseable {
         });
     }
 
+    /** Opens a chat at one saved message, as a search result does. */
+    void showMessage(String threadId, String messageId) {
+        change(() -> {
+            if (threadId == null || messageId == null || editor != null && !editor.canLeave()) return Change.IGNORE;
+            if (replyOrigin != null) restoreReplyLocked();
+            if (origin != null) restoreOriginLocked();
+            return openLocked(threadId, messageId, false);
+        });
+    }
+
     void showLatest() {
         change(() -> screen == Screen.HISTORY && historyMessageId != null && replyOrigin == null
                 ? openLocked(historyThreadId, null, returnToSearch) : Change.IGNORE);

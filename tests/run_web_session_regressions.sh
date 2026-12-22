@@ -28,6 +28,9 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/ForwardFlow.java" "$web_src/ForwardSheet.java" "$web_src/FullScreen.java" "$web_repo/tests/web-session-host/ForwardFlowTest.java" \
     "$web_src/ChatLinks.java" "$web_repo/tests/web-session-host/ChatLinksTest.java" \
     "$web_src/VoiceRecorder.java" "$web_src/CameraCapture.java" "$web_src/CaptureProvider.java" \
+    "$web_src/SharedMedia.java" "$web_src/SharedMediaScreen.java" "$web_src/ShareOut.java" "$web_src/SharedFileProvider.java" \
+    "$web_src/ViewerActions.java" "$web_repo/tests/web-session-host/SharedMediaTest.java" \
+    "$web_repo/tests/web-session-host/ShareOutTest.java" \
     "$web_repo/tests/web-session-host/WebSessionCookiesTest.java" \
     "$web_repo/tests/web-session-host/WebInboxTextTest.java" \
     "$web_repo/tests/web-session-host/E2eeKeyNamespaceTest.java" \
@@ -65,6 +68,8 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatMediaTes
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.EmojiTextTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VoiceRecorderTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CameraCaptureTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.SharedMediaTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ShareOutTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AttachmentInputTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeChatDraftsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AttachmentExportTest

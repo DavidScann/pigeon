@@ -286,6 +286,12 @@ final class NativeInbox {
             this.senderName = senderName;
         }
 
+        /** A row of the shared media screen: what the viewer and the jump to it need. */
+        Message(String id, String threadId, String senderId, String body, long timestampMs, int kind) {
+            this(id, threadId, senderId, body, timestampMs, null, Activity.EMPTY, null, false, -1, null, false,
+                    kind, false, false, null);
+        }
+
         /** The sender's name when known, else the numeric sender ID. */
         String sender() {
             String name = senderName == null ? "" : senderName.trim();

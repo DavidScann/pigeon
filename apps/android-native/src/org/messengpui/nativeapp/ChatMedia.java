@@ -224,6 +224,95 @@ final class ChatMedia {
         AvatarDisk.clear(context.getCacheDir(), account);
     }
 
+    // ---- shared media grid --------------------------------------------------------------------
+
+    /** A square cell that keeps its own size, unlike a chat row. */
+    interface Tile {}
+
+    /**
+     * A grid cell's thumbnail, from the same caches, workers and limits as chat previews. The full file is never
+     * fetched here: a photo without a small version keeps the picture mark. False when the workers are busy,
+     * so the caller can bind again shortly.
+     */
+    <V extends ImageView & Tile> boolean tile(V view, NativeInbox.Message row, long stamp) {
+        return bindTile(view, row, stamp);
+    }
+
+    private boolean bindTile(ImageView view, NativeInbox.Message row, long stamp) {
+        long handle = source.session();
+        long token = stamp >>> 6;
+        String key = row.threadId + "\n" + row.id + (token == 0 ? "" : "\n" + handle + "/" + token);
+        if (!key.equals(shown.get(view))) drop(view);
+        if (disposed || row.unsent) return true;
+        // A tile's requests and failures are its own: a chat row may still load the full picture.
+        String job = key + "\ntile";
+        Sized cached = previews.get(key);
+        if (cached == null) cached = previews.get(job);
+        if (cached == null) cached = thumbnails.get(key);
+        view.setTag(key);
+        shown.put(view, key);
+        visible.add(key);
+        view.setForeground(row.kind == NativeInbox.KIND_VIDEO ? new PlayMark() : null);
+        if (cached != null) {
+            view.setImageBitmap(cached.bitmap);
+            return true;
+        }
+        view.setImageDrawable(new PictureMark(palette.muted));
+        if (handle == 0 || !retryAllowed(failedAt.get(job), System.currentTimeMillis()) || !loadingPreviews.add(job))
+            return true;
+        try {
+            (token == 0 ? local : loader).execute(() -> {
+                Bitmap decoded = null;
+                byte[] jpeg = null;
+                boolean tried = false;
+                try {
+                    if (current(handle, key)) {
+                        tried = true;
+                        jpeg = source.preview(handle, row, token);
+                        if (jpeg != null) decoded = WebChatTools.sample(jpeg, THUMBNAIL_EDGE);
+                    }
+                } catch (RuntimeException | UnsatisfiedLinkError | OutOfMemoryError ignored) {
+                } finally { if (jpeg != null) Arrays.fill(jpeg, (byte)0); }
+                Bitmap result = decoded;
+                boolean asked = tried;
+                activity.runOnUiThread(() -> tileLoaded(handle, row, stamp, key, job, asked, result));
+            });
+        } catch (RejectedExecutionException full) {
+            loadingPreviews.remove(job);
+            return false;
+        }
+        return true;
+    }
+
+    private void tileLoaded(long handle, NativeInbox.Message row, long stamp, String key, String job, boolean asked,
+            Bitmap result) {
+        loadingPreviews.remove(job);
+        if (!current(handle, key)) return;
+        java.util.List<ImageView> cells = new java.util.ArrayList<>();
+        for (Map.Entry<ImageView, String> entry : shown.entrySet()) {
+            ImageView cell = entry.getKey();
+            if (cell instanceof Tile && key.equals(entry.getValue())) cells.add(cell);
+        }
+        if (!asked) {
+            // Skipped while scrolled away, and back since.
+            for (ImageView cell : cells) bindTile(cell, row, stamp);
+        } else if (result == null) {
+            failedAt.put(job, System.currentTimeMillis());
+        } else {
+            failedAt.remove(job);
+            // A plain still is larger than an embedded thumbnail; keep it apart from the chat's full picture.
+            if (stamp >>> 6 == 0) thumbnails.put(key, new Sized(result));
+            else previews.put(job, new Sized(result));
+            for (ImageView cell : cells) cell.setImageBitmap(result);
+        }
+    }
+
+    /** Forgets a view that shows something else now, so queued work for it is skipped. */
+    void drop(ImageView view) {
+        String old = shown.remove(view);
+        if (old != null && !shown.containsValue(old)) visible.remove(old);
+    }
+
     // ---- inline previews ----------------------------------------------------------------------
 
     /** Bind only a cache hit or a placeholder. An unavailable image uses the ordinary
@@ -300,7 +389,7 @@ final class ChatMedia {
             ImageView view = entry.getKey();
             if (view != null && key.equals(entry.getValue()) && key.equals(view.getTag())) {
                 view.setImageBitmap(bitmap);
-                style(view, row.kind, sized, dp(PHOTO_WIDTH_DP));
+                if (!(view instanceof Tile)) style(view, row.kind, sized, dp(PHOTO_WIDTH_DP));
             }
         }
     }

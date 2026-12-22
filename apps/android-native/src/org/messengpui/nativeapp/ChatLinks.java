@@ -37,6 +37,34 @@ final class ChatLinks {
         return value.startsWith("http://") || value.startsWith("https://") || value.startsWith("mailto:");
     }
 
+    /** The web addresses in a text, in reading order and once each, as chat text marks them. Any thread. */
+    static java.util.List<String> web(String text) {
+        java.util.List<String> found = new java.util.ArrayList<>();
+        if (text == null || !possible(text)) return found;
+        Spannable marked = new SpannableString(text);
+        if (!Linkify.addLinks(marked, Linkify.WEB_URLS)) return found;
+        URLSpan[] spans = marked.getSpans(0, marked.length(), URLSpan.class);
+        java.util.Arrays.sort(spans, (a, b) -> marked.getSpanStart(a) - marked.getSpanStart(b));
+        for (URLSpan span : spans) {
+            String url = span.getURL();
+            if (allowed(url) && !url.trim().toLowerCase(java.util.Locale.ROOT).startsWith("mailto:")
+                    && !found.contains(url)) found.add(url);
+        }
+        return found;
+    }
+
+    /** Hands an allowed address to another app. */
+    static void open(Context context, String url) {
+        if (!allowed(url)) return;
+        Uri uri = Uri.parse(url);
+        Intent open = "mailto".equals(uri.getScheme()) ? new Intent(Intent.ACTION_SENDTO, uri)
+                : new Intent(Intent.ACTION_VIEW, uri.normalizeScheme()).addCategory(Intent.CATEGORY_BROWSABLE);
+        try { context.startActivity(open); }
+        catch (ActivityNotFoundException | SecurityException unavailable) {
+            Toast.makeText(context, "No app can open this link", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     static CharSequence mark(String text) {
         if (!possible(text)) return text;
         Spannable marked = new SpannableString(text);
@@ -72,15 +100,6 @@ final class ChatLinks {
 
         @Override public void updateDrawState(TextPaint paint) { paint.setUnderlineText(true); }
 
-        @Override public void onClick(View view) {
-            Context context = view.getContext();
-            Uri uri = Uri.parse(url);
-            Intent open = "mailto".equals(uri.getScheme()) ? new Intent(Intent.ACTION_SENDTO, uri)
-                    : new Intent(Intent.ACTION_VIEW, uri.normalizeScheme()).addCategory(Intent.CATEGORY_BROWSABLE);
-            try { context.startActivity(open); }
-            catch (ActivityNotFoundException | SecurityException unavailable) {
-                Toast.makeText(context, "No app can open this link", Toast.LENGTH_SHORT).show();
-            }
-        }
+        @Override public void onClick(View view) { open(view.getContext(), url); }
     }
 }

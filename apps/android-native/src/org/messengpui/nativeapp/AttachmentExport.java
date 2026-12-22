@@ -38,6 +38,15 @@ final class AttachmentExport {
         return clean.isEmpty() ? "Attachment" : clean;
     }
 
+    /** A gallery refuses many files of one name, so the time joins it: {@code Photo 20261222-153012-045.jpg}. */
+    String galleryName(long now, java.util.TimeZone zone) {
+        java.text.SimpleDateFormat stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss-SSS", java.util.Locale.US);
+        stamp.setTimeZone(zone);
+        int dot = name.lastIndexOf('.');
+        String base = dot < 0 ? name : name.substring(0, dot), extension = dot < 0 ? "" : name.substring(dot);
+        return cleanName(base + " " + stamp.format(new java.util.Date(now)) + extension);
+    }
+
     static String filename(NativeWebSession.Part part, String body) {
         // Encrypted documents store their name in the message body. A plain
         // caption can contain unrelated private text, even for a single file.

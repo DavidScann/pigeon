@@ -433,6 +433,7 @@ public final class WebSessionStatusActivity extends Activity {
                     String stickers = StickerRecents.preferencesName(owner);
                     if (stickers != null) app.getSharedPreferences(stickers, MODE_PRIVATE).edit().clear().apply();
                     ChatMedia.clearAvatars(app, owner);
+                    SharedFileProvider.clear(app);
                     new ChatAlerts(app, owner).clear();
                     app.getSharedPreferences(EmojiPicker.storeName(owner), MODE_PRIVATE).edit().clear().apply();
                     SharedPreferences.Editor forget = app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE).edit()

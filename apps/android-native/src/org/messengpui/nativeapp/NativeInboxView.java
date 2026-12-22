@@ -64,6 +64,10 @@ final class NativeInboxView {
         default boolean openLink(TextView message, float x, float y) { return false; }
         /** Puts message text on the clipboard. */
         default void copy(String text) {}
+        /** Offers message text to another app. */
+        default void shareText(String text) {}
+        /** Hands over the way to open a chat at one of its messages. */
+        default void jumps(java.util.function.Consumer<NativeInbox.Message> showInChat) {}
         /** Whether a copy of this message can go to another chat. */
         default boolean canForward(NativeInbox.Message row) { return false; }
         default void forward(NativeInbox.Message row) {}
@@ -142,6 +146,7 @@ final class NativeInboxView {
     NativeInboxView(Context context, LinearLayout root, NativeInboxController controller,
             float density, Runnable onExit, Features features) {
         this.features = features;
+        if (features != null) features.jumps(this::showInChat);
         this.palette = features == null ? Palette.LIGHT : features.palette();
         this.context = context;
         this.controller = controller;
@@ -684,6 +689,15 @@ final class NativeInboxView {
         } else controller.changeActivity(displayed, head, NativeInboxActivity.MARK_READ);
     }
 
+    /** From the shared media screen: the same place a search result opens. */
+    private void showInChat(NativeInbox.Message row) {
+        if (!current()) return;
+        hideKeyboard();
+        if (composer != null && composer.current()) composer.flush();
+        saveViewport();
+        controller.showMessage(row.threadId, row.id);
+    }
+
     private void openReply(Reply target) {
         if (readOnly) {
             if (!current() || choosing != null || displayed.loading || displayed.selectedMessageId != null) return;
@@ -844,6 +858,11 @@ final class NativeInboxView {
                 dismissOptions();
                 features.copy(message.body);
             }));
+            if (NativeInboxController.hasQueryText(message.body)) row.addView(action("Share", () -> {
+                if (generation != optionGeneration || choosing != message || !current()) return;
+                dismissOptions();
+                features.shareText(message.body);
+            }));
             if (features.canForward(message)) row.addView(action("Forward", () -> {
                 if (generation != optionGeneration || choosing != message || !current()) return;
                 dismissOptions();
@@ -851,6 +870,9 @@ final class NativeInboxView {
             }));
         }
         addOwnActions(row, message, generation);
+        // Five actions have to fit a narrow phone.
+        if (row.getChildCount() > 4) for (int i = 0; i < row.getChildCount(); i++)
+            row.getChildAt(i).setPadding(dp(8), dp(15), dp(8), dp(15));
         if (row.getChildCount() > 0) options.addView(row);
     }
 
