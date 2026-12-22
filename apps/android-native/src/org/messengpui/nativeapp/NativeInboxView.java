@@ -636,7 +636,7 @@ final class NativeInboxView {
             if (generation == optionGeneration && current()) dismissOptions();
         }));
         options.addView(top);
-        String name = match.senderName == null ? "Unknown sender" : match.senderName;
+        String name = match.senderName == null ? NativeInbox.Message.NAMELESS : match.senderName;
         String sent = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
                 .format(new Date(match.timestampMs));
         String[] lines = {name + " · " + sent, match.body,

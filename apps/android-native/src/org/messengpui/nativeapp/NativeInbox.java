@@ -310,8 +310,19 @@ final class NativeInbox {
 
         /** The sender's name when known, else the numeric sender ID. */
         String sender() {
-            String name = senderName == null ? "" : senderName.trim();
-            return name.isEmpty() ? senderId : name;
+            return personName(senderName, senderId);
+        }
+
+        /** For a person whose name is not saved. The wording is in the reference app. */
+        static final String NAMELESS = "Facebook user";
+
+        /** A name to show for a person. An account number is never one; the local demo's IDs are words, and are. */
+        static String personName(String name, String id) {
+            String known = name == null ? "" : name.trim();
+            if (!known.isEmpty()) return known;
+            boolean number = true;
+            for (int i = 0; i < id.length() && number; i++) number = id.charAt(i) >= '0' && id.charAt(i) <= '9';
+            return number ? NAMELESS : id;
         }
 
         /**
@@ -590,7 +601,7 @@ final class NativeInbox {
             this.emoji = emoji;
         }
         String label(String owner) {
-            String who = sender.equals(owner) ? "You" : name == null || name.trim().isEmpty() ? sender : name.trim();
+            String who = sender.equals(owner) ? "You" : Message.personName(name, sender);
             return emoji + "  " + who;
         }
     }

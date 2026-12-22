@@ -25,12 +25,14 @@ public final class WebInboxTextTest {
         NativeInbox.Message plain = new NativeInbox.Message("m", "t", "s", "b", 5L);
         if (plain.title != null || plain.encrypted || plain.unread != -1) throw new AssertionError("defaults");
 
-        // A history row shows the saved contact name, and the numeric ID only when none is known.
+        // A history row shows the saved contact name, and never the account number when none is known.
         NativeInbox.Message named = new NativeInbox.Message("m", "t", "200", "b", 5L, null, null, null, false, -1,
                 "Ada Synthetic");
         eq("Ada Synthetic", named.sender());
+        eq("👍  Facebook user", new NativeInbox.Reaction("24", " ", "👍").label("7"));
+        eq("👍  You", new NativeInbox.Reaction("7", null, "👍").label("7"));
         eq("s", plain.sender());
-        eq("200", new NativeInbox.Message("m", "t", "200", "b", 5L, null, null, null, false, -1, "  ").sender());
+        eq("Facebook user", new NativeInbox.Message("m", "t", "200", "b", 5L, null, null, null, false, -1, "  ").sender());
         eq("Ada Synthetic", named.with(null, NativeInbox.Activity.EMPTY).sender());
         NativeInbox.Message sealed = new NativeInbox.Message("1", "1", "8", "Dinner\n   tonight?", 1_000L,
                 null, null, "Team", true, 2, "Ada", true, NativeInbox.KIND_TEXT, true, false, null);
