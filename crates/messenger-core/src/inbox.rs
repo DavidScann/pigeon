@@ -854,7 +854,9 @@ impl InboxStore {
                 return Err(error("checkpoint_conflict", "Checkpoint replay differs from the committed batch"));
             }
             for message in &batch.messages {
-                if !already_stored(&tx, message)? { return Err(message_conflict()); }
+                if !removals::removed_here(&tx, &message.id)? && !already_stored(&tx, message)? {
+                    return Err(message_conflict());
+                }
             }
             return Ok(BatchCommit { disposition: BatchDisposition::AlreadyApplied, revision: revision as u64, inserted: 0, checkpoint: batch.next_checkpoint.clone() });
         }
@@ -988,7 +990,7 @@ fn validate_message(m: &InboxMessage) -> Result<(), StorageError> {
 }
 
 fn insert_message(connection: &Connection, message: &InboxMessage) -> Result<bool, StorageError> {
-    if already_stored(connection, message)? { return Ok(false); }
+    if removals::removed_here(connection, &message.id)? || already_stored(connection, message)? { return Ok(false); }
     let inserted = connection.prepare_cached(
         "INSERT INTO inbox_messages(rowid,id,thread_id,sender_id,body,timestamp_ms)
          VALUES((SELECT max(coalesce(max(rowid),0),coalesce((SELECT last_row FROM inbox_message_floor WHERE singleton=1),0))+1

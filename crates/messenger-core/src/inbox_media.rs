@@ -132,9 +132,13 @@ impl InboxStore {
                     }
                     None => {
                         if let Some(m) = item.original {
-                            super::insert_message(&tx, m)?;
-                            mark.execute(params![item.id, item.kind.code()])?;
-                            MediaOutcome::Inserted
+                            // Not stored means this device removed it.
+                            if super::insert_message(&tx, m)? {
+                                mark.execute(params![item.id, item.kind.code()])?;
+                                MediaOutcome::Inserted
+                            } else {
+                                MediaOutcome::Refused
+                            }
                         } else {
                             MediaOutcome::Pending
                         }

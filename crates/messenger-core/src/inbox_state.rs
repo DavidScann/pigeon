@@ -251,6 +251,14 @@ fn validate_change(change: &InboxChange) -> Result<(), StorageError> {
 }
 
 fn apply_one(tx: &Transaction<'_>, change: &InboxChange) -> Result<ChangeOutcome, StorageError> {
+    // A change to a message this device removed is finished with, not missing its target.
+    if let InboxChange::Edit { message_id, .. } | InboxChange::Unsend { message_id, .. }
+        | InboxChange::Reaction { message_id, .. } = change
+    {
+        if super::removals::removed_here(tx, message_id)? {
+            return Ok(ChangeOutcome::Unchanged);
+        }
+    }
     match change {
         InboxChange::Attachment { message, kind } => {
             if !insert_message(tx, message)? {
