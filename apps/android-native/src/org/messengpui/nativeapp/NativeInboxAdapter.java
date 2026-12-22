@@ -535,7 +535,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             identity.setVisibility(heading.isEmpty() ? View.GONE : View.VISIBLE);
             identity.setText(heading);
             identity.setTextColor(selected ? palette.linkStrong : palette.muted);
-            bindQuote(reference, (found.isEmpty() ? "" : found + ". ") + answered);
+            bindQuote(message, reference, (found.isEmpty() ? "" : found + ". ") + answered);
             int ground = selected ? palette.selection : palette.background;
             container.setBackgroundColor(ground);
             // Received messages of the signed-in chat keep room for the sender's picture.
@@ -613,7 +613,13 @@ final class NativeInboxAdapter extends BaseAdapter {
             reactions.setOnClickListener(!inspect ? null : v -> {
                 if (reactionBinding == generation && features != null) features.showReactions(message);
             });
+            reactions.setOnLongClickListener(!inspect ? null : v -> {
+                if (reactionBinding != generation) return false;
+                actions.accept(message);
+                return true;
+            });
             reactions.setClickable(inspect);
+            reactions.setLongClickable(inspect);
             reactions.setFocusable(inspect);
             String seenLine = !own || message.unsent ? null : message.seenBy != null ? message.seenBy : message.seen ? "Seen"
                     : detailed ? "Sent" : null;
@@ -661,7 +667,7 @@ final class NativeInboxAdapter extends BaseAdapter {
          * The quoted text, which opens the original. A missing or unsent original has none, since the store
          * gives no reply for it. {@code line} is what the heading above says.
          */
-        private void bindQuote(Reply reference, String line) {
+        private void bindQuote(NativeInbox.Message message, Reply reference, String line) {
             String excerpt = reference == null ? "" : reference.excerpt.isEmpty() ? "Attachment"
                     : reference.excerpt.replace('\n', ' ');
             quote.setVisibility(reference == null ? View.GONE : View.VISIBLE);
@@ -671,13 +677,23 @@ final class NativeInboxAdapter extends BaseAdapter {
             View.OnClickListener show = !canOpen ? null : v -> {
                 if (bound == generation) openReply.accept(reference);
             };
+            // They take the press the row would get, and a long one is about the reply, not what it quotes.
+            View.OnLongClickListener hold = !canOpen ? null : v -> {
+                if (bound != generation) return false;
+                actions.accept(message);
+                return true;
+            };
             quote.setOnClickListener(show);
+            quote.setOnLongClickListener(hold);
+            quote.setLongClickable(canOpen);
             quote.setClickable(canOpen);
             quote.setFocusable(canOpen);
             quote.setContentDescription(reference == null ? null
                     : (canOpen ? "Open original message. " : "Reply. ") + line + ". " + excerpt);
             // The heading is a second place to tap. TalkBack reads it with the quote instead.
             identity.setOnClickListener(show);
+            identity.setOnLongClickListener(hold);
+            identity.setLongClickable(canOpen);
             identity.setClickable(canOpen);
             identity.setFocusable(false);
             identity.setImportantForAccessibility(reference == null ? View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
