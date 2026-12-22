@@ -39,6 +39,8 @@ final class MessageOverlayViewTest {
         accessibility();
         largeText();
         unsendQuestion();
+        besideTheCutout();
+        rightToLeft();
     }
 
     private static NativeInbox.Message text(String id, String sender, String body, long at) {
@@ -455,6 +457,53 @@ final class MessageOverlayViewTest {
         } finally {
             screen.fontScale = scale;
             screen.screenWidthDp = width;
+        }
+    }
+
+    private static void besideTheCutout() {
+        Configuration screen = Configuration.current;
+        int width = screen.screenWidthDp;
+        screen.screenWidthDp = 800;
+        try (Chat chat = new Chat(Kind.PLAIN, MINE, MIDDLE)) {
+            chat.h.rootView.setPadding(80, 24, 30, 40);
+            LinearLayout row = chat.onScreen(1);
+            TextView body = Chat.body(row);
+            body.layout(0, 0, 240, 90);
+            chat.hold(1);
+            chat.lay(800, 360);
+            ViewGroup bar = chat.h.bar();
+            View panel = chat.h.overlay().getChildAt(3);
+            check(panel.getPaddingLeft() == 80 && panel.getPaddingRight() == 30 && panel.getPaddingBottom() == 40,
+                    "the bar's buttons keep clear of the cutout and system bars");
+            check(panel.getRight() == 800 && panel.getBottom() == 360, "its colour still reaches the edges");
+            check(bar.getChildCount() > 0, "with its buttons");
+            View pill = chat.h.pill();
+            check(pill.getLeft() >= 88 && pill.getRight() <= 762 && pill.getTop() >= 32,
+                    "the pill too: " + pill.getLeft() + "," + pill.getTop() + " to " + pill.getRight());
+        } finally {
+            screen.screenWidthDp = width;
+        }
+    }
+
+    private static void rightToLeft() {
+        Configuration screen = Configuration.current;
+        int direction = screen.layoutDirection;
+        for (int way : new int[] {0, View.LAYOUT_DIRECTION_RTL}) {
+            screen.layoutDirection = way;
+            try (Chat chat = new Chat(Kind.PLAIN, MINE, MIDDLE)) {
+                chat.hold(1);
+                for (String label : new String[] {"Reply", "Forward", "Copy"}) {
+                    Canvas canvas = new Canvas();
+                    chat.h.button(label).getCompoundDrawablesRelative()[1].draw(canvas);
+                    // Forward is Reply's arrow mirrored, and right-to-left mirrors both once more.
+                    int turns = label.equals("Copy") ? 0 : (way == View.LAYOUT_DIRECTION_RTL ? 1 : 0)
+                            + (label.equals("Forward") ? 1 : 0);
+                    check(canvas.drawn.toString().split("mirror;", -1).length - 1 == turns,
+                            "arrows turn with the layout: " + label);
+                }
+            } finally {
+                screen.layoutDirection = direction;
+            }
         }
     }
 
