@@ -153,7 +153,7 @@ impl InboxReader {
         limit: usize,
     ) -> Result<ConversationPage, StorageError> {
         check_cursor(request, cursor)?;
-        let (received, names, details): (InboxPage, _, HashMap<String, super::MessageDetail>) = self.read_checked(path, account, |tx| {
+        let (received, names, details, bodies): (InboxPage, _, HashMap<String, super::MessageDetail>, HashMap<String, String>) = self.read_checked(path, account, |tx| {
             let page = super::InboxStore::rows_in_transaction(tx, account, request, cursor, limit, true)?;
             let ids: Vec<String> = page.messages.iter().map(|m| m.id.clone()).collect();
             // An unavailable optional table leaves its own projection empty,
@@ -178,11 +178,33 @@ impl InboxReader {
                 details.insert(id.to_owned(), super::MessageDetail { event: true, ..Default::default() });
             }
             drop(known);
-            Ok((page, names, details))
+            // Mentions decorate a message; a stored identifier in its text is shown as a name.
+            let mut bodies = HashMap::<String, String>::new();
+            for m in &page.messages {
+                if details.get(&m.id).is_some_and(|detail| detail.event || detail.unsent) {
+                    continue;
+                }
+                let shown = super::mentions::present(tx, account, &m.thread_id, &m.id, &m.body)
+                    .unwrap_or_default();
+                if let Some(shown) = shown.filter(|shown| !shown.spans.is_empty()) {
+                    details.entry(m.id.clone()).or_default().mentions = shown.spans;
+                    if let Some(body) = shown.body {
+                        bodies.insert(m.id.clone(), body);
+                    }
+                }
+            }
+            Ok((page, names, details, bodies))
         })?;
         let events: HashSet<String> = details.iter().filter(|(_, detail)| detail.event).map(|(id, _)| id.clone()).collect();
+        let mut page = Self::with_companions(path, account, request, cursor, received, &events);
+        // Only the shown copy changes, after local activity was matched against the saved text.
+        for message in &mut page.received.messages {
+            if let Some(body) = bodies.get(&message.id) {
+                message.body.clone_from(body);
+            }
+        }
         Ok(ConversationPage {
-            page: Self::with_companions(path, account, request, cursor, received, &events),
+            page,
             names,
             details,
         })

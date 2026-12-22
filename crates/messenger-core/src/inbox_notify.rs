@@ -286,6 +286,16 @@ impl InboxStore {
             };
             row.title = value.0.clone();
             row.encrypted = value.1;
+            let shown = super::mentions::present(tx, account, &row.thread_id, &row.id, &row.body)
+                .unwrap_or_default();
+            if let Some(shown) = shown {
+                if let Some(body) = shown.body {
+                    row.body = body;
+                }
+                if shown.names_viewer && !row.body.is_empty() {
+                    row.body = format!("Mentioned you: {}", row.body);
+                }
+            }
             row.sender_name = match names.entry((row.thread_id.clone(), row.sender_id.clone())) {
                 std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
                 std::collections::hash_map::Entry::Vacant(entry) => {

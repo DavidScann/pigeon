@@ -98,6 +98,9 @@ pub use theme_choices::MAX_THEME_CHOICES;
 mod nicknames;
 #[path = "inbox_events.rs"]
 mod events;
+#[path = "inbox_mentions.rs"]
+mod mentions;
+pub use mentions::{MAX_MENTION_UPDATES, MAX_MENTIONS, MentionSpan, MessageMentions};
 pub use events::MAX_EVENTS;
 pub use themes::{MAX_THEME_ROWS, MAX_THEME_UPDATES, ThemeUpdate};
 
@@ -347,6 +350,7 @@ impl InboxStore {
             blocks::migrate(&tx)?;
             nicknames::migrate(&tx)?;
             events::migrate(&tx)?;
+            mentions::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -424,6 +428,7 @@ impl InboxStore {
         blocks::migrate(&tx)?;
         nicknames::migrate(&tx)?;
         events::migrate(&tx)?;
+        mentions::migrate(&tx)?;
         tx.commit()?;
         Ok(())
     }

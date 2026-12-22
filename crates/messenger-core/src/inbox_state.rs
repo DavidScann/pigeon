@@ -136,6 +136,8 @@ pub struct MessageDetail {
     pub seen_by: Option<String>,
     /// An event line of the chat, not a message. It can only be shown.
     pub event: bool,
+    /// Mentions to emphasise in the shown body: offset and length in UTF-16 units.
+    pub mentions: Vec<(u32, u32)>,
 }
 
 impl MessageDetail {
