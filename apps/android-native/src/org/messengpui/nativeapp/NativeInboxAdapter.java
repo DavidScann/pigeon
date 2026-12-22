@@ -55,6 +55,7 @@ final class NativeInboxAdapter extends BaseAdapter {
     private BooleanSupplier showDraft;
     private ToLongFunction<NativeInbox.Message> replyGeneration;
     private Consumer<NativeInbox.Message> reply;
+    private final java.util.EnumMap<RowTime.Kind, DateFormat> rowTimes = new java.util.EnumMap<>(RowTime.Kind.class);
     private static final int[] AVATAR_COLORS = {0xff195fa5, 0xff7251a3, 0xff08756a, 0xffa04160, 0xffa44f22};
     NativeInboxView.Features features;
     /** Set by the view before the first row is built. */
@@ -713,15 +714,24 @@ final class NativeInboxAdapter extends BaseAdapter {
         return kind == NativeInbox.KIND_STICKER ? "Sticker" : kind == NativeInbox.KIND_VIDEO ? "Video or GIF" : "Photo";
     }
 
-    /** In the device's locale, with its 12 or 24 hour setting. Read on each bind, so a change shows. */
+    /**
+     * In the device's locale, with its 12 or 24 hour setting. Building a format is too slow for every
+     * row of a scroll, so each is kept until {@link #forgetRowTimes}.
+     */
     private String formatRowTime(RowTime.Kind kind, long timestampMs) {
-        Date date = new Date(timestampMs);
-        if (kind == RowTime.Kind.TIME) return android.text.format.DateFormat.getTimeFormat(context).format(date);
-        Locale locale = Locale.getDefault();
-        String skeleton = kind == RowTime.Kind.WEEKDAY ? "EEE" : kind == RowTime.Kind.MONTH_DAY ? "MMMd" : "yMMMd";
-        return new SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton), locale)
-                .format(date);
+        DateFormat format = rowTimes.get(kind);
+        if (format == null) {
+            Locale locale = Locale.getDefault();
+            String skeleton = kind == RowTime.Kind.WEEKDAY ? "EEE" : kind == RowTime.Kind.MONTH_DAY ? "MMMd" : "yMMMd";
+            format = kind == RowTime.Kind.TIME ? android.text.format.DateFormat.getTimeFormat(context)
+                    : new SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton), locale);
+            rowTimes.put(kind, format);
+        }
+        return format.format(new Date(timestampMs));
     }
+
+    /** For a new day or a resumed screen, where the hour setting, time zone or locale can have changed. */
+    void forgetRowTimes() { rowTimes.clear(); }
 
     /** The signed-in inbox has separate recycled rows from the local demo and search results. */
     private final class WebRow {

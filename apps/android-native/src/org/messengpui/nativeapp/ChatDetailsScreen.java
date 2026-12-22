@@ -63,6 +63,8 @@ final class ChatDetailsScreen {
     private String name = "", drawn;
     /** Whether the chat has been read once, so that losing it means it was removed. */
     private boolean known;
+    /** Whether the last read found nothing. One failed read also looks like that, so a second one decides. */
+    private boolean missing;
     private boolean done;
 
     ChatDetailsScreen(Activity activity, String account, Palette palette, Host host, Runnable closed) {
@@ -174,9 +176,15 @@ final class ChatDetailsScreen {
         host.chat(read -> {
             if (done) return;
             if (read == null && known) {
-                dismiss();
+                if (missing) {
+                    dismiss();
+                    return;
+                }
+                missing = true;
+                later();
                 return;
             }
+            missing = false;
             chat = read;
             known |= read != null;
             render();

@@ -414,6 +414,7 @@ final class NativeInboxView {
      */
     void refreshTimes() {
         if (disposed || !readOnly) return;
+        adapter.forgetRowTimes();
         if (displayed != null && displayed.screen == Screen.THREADS) adapter.notifyDataSetChanged();
         header.removeCallbacks(dayTurn);
         header.postDelayed(dayTurn, RowTime.untilNextDay(System.currentTimeMillis(), java.time.ZoneId.systemDefault()));
