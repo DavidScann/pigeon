@@ -119,6 +119,8 @@ final class MediaViewer {
     private ProgressBar spinner;
     private ChatPlayer player;
     private boolean done, bars = true;
+    /** Made at the first zoom. */
+    private ViewerSharpener sharpener;
     /** The viewer itself opened another screen, so a pause is not the person leaving. */
     private boolean leaving;
 
@@ -173,6 +175,8 @@ final class MediaViewer {
         newerThumbnail = new Thumbnail(context);
         stage = new MediaStage(context, olderThumbnail, newerThumbnail, new MediaStage.Listener() {
             public void tapped() { toggleBars(); }
+            public void touched() { if (sharpener != null) sharpener.touched(); }
+            public void settled() { rested(); }
             public boolean has(int step) { return album.has(step); }
             public void dragStarted() {
                 neighbour(olderThumbnail, ViewerMath.OLDER);
@@ -315,6 +319,7 @@ final class MediaViewer {
         if (done) return;
         done = true;
         load.close();
+        if (sharpener != null) sharpener.close();
         if (changes != null) changes.remove(changed);
         main.removeCallbacks(check);
         if (stage != null) {
@@ -344,6 +349,17 @@ final class MediaViewer {
         bottom.setVisibility(shown);
         Window window = dialog.getWindow();
         if (window != null) systemBars(window);
+    }
+
+    /** The picture rests: a zoomed one may need sharper pixels. */
+    private void rested() {
+        if (done) return;
+        if (sharpener == null) {
+            if (!stage.picture.zoom.zoomed()) return;
+            sharpener = new ViewerSharpener(activity, stage.picture);
+        }
+        Shown shown = load.held();
+        sharpener.settled(shown == null ? null : shown.data);
     }
 
     // ---- the entry on screen ---------------------------------------------------------------------
@@ -461,6 +477,7 @@ final class MediaViewer {
                 animation.start();
             }
             shown.detach = () -> {
+                if (sharpener != null) sharpener.release();
                 if (animation != null) animation.stop();
                 stage.picture.set(null);
                 stage.zoomable(false);

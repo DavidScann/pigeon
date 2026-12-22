@@ -4,7 +4,11 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Matrix;
+import android.graphics.Paint;
 import android.graphics.drawable.Animatable;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
@@ -24,6 +28,10 @@ import android.widget.FrameLayout;
 final class MediaStage extends FrameLayout {
     interface Listener {
         void tapped();
+        /** A finger came down. */
+        void touched();
+        /** The fingers left, or the view changed size: the picture rests where it is. */
+        void settled();
         boolean has(int step);
         /** A drag began: the neighbours should show their thumbnails. */
         void dragStarted();
@@ -105,6 +113,11 @@ final class MediaStage extends FrameLayout {
     /** A sideways drag is showing the neighbours. */
     boolean dragging() { return axis == ViewerMath.SIDEWAYS; }
 
+    @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+        // Not during the layout pass: the picture has not taken its new size yet.
+        post(listener::settled);
+    }
+
     private boolean rtl() { return getLayoutDirection() == LAYOUT_DIRECTION_RTL; }
 
     @Override public boolean onInterceptTouchEvent(MotionEvent event) { return true; }
@@ -124,6 +137,7 @@ final class MediaStage extends FrameLayout {
         x /= Math.max(1, counted);
         y /= Math.max(1, counted);
         if (action == MotionEvent.ACTION_DOWN) {
+            listener.touched();
             spent = false;
             axis = ViewerMath.UNDECIDED;
             downX = x;
@@ -158,10 +172,12 @@ final class MediaStage extends FrameLayout {
             case MotionEvent.ACTION_UP:
                 if (!spent && axis != ViewerMath.UNDECIDED) released(x - downX, y - downY);
                 recycle();
+                listener.settled();
                 break;
             case MotionEvent.ACTION_CANCEL:
                 snapBack();
                 recycle();
+                listener.settled();
                 break;
             default:
                 break;
@@ -302,6 +318,10 @@ final class MediaStage extends FrameLayout {
     static final class Picture extends View {
         final ViewerMath.Zoom zoom = new ViewerMath.Zoom();
         private Drawable drawable;
+        /** A sharper part of the drawable, laid over it. Owned by {@link ViewerSharpener}. */
+        private Bitmap sharp;
+        private Matrix sharpAt;
+        private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
 
         Picture(Context context) {
             super(context);
@@ -315,6 +335,7 @@ final class MediaStage extends FrameLayout {
                 unscheduleDrawable(drawable);
             }
             drawable = next;
+            sharp = null;
             // The Android 8 GIF drawing works only on a software surface.
             setLayerType(next instanceof LegacyGif ? LAYER_TYPE_SOFTWARE : LAYER_TYPE_NONE, null);
             if (next != null) {
@@ -323,6 +344,14 @@ final class MediaStage extends FrameLayout {
             }
             zoom.reset();
             measureZoom();
+            invalidate();
+        }
+
+        Drawable drawable() { return drawable; }
+
+        void sharpen(Bitmap part, Matrix at) {
+            sharp = part;
+            sharpAt = at;
             invalidate();
         }
 
@@ -339,6 +368,17 @@ final class MediaStage extends FrameLayout {
             canvas.translate(zoom.left(), zoom.top());
             canvas.scale(zoom.drawScale(), zoom.drawScale());
             drawable.draw(canvas);
+            if (sharp != null && !sharp.isRecycled()) {
+                if (sharp.hasAlpha()) {
+                    // Over black, as the base is, so see-through parts are not drawn twice.
+                    canvas.save();
+                    canvas.concat(sharpAt);
+                    paint.setColor(Color.BLACK);
+                    canvas.drawRect(0, 0, sharp.getWidth(), sharp.getHeight(), paint);
+                    canvas.restore();
+                }
+                canvas.drawBitmap(sharp, sharpAt, paint);
+            }
             canvas.restore();
         }
 

@@ -75,6 +75,15 @@ final class MediaLoad<R extends MediaLoad.Resource> {
 
     R held() { return held; }
 
+    /** Drops whatever is still on its way, and keeps what is held. */
+    void cancel() {
+        synchronized (this) {
+            ++ticket;
+            if (pending != null) pending.release();
+            pending = null;
+        }
+    }
+
     void release() {
         synchronized (this) {
             ++ticket;
