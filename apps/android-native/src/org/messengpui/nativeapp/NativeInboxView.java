@@ -598,15 +598,16 @@ final class NativeInboxView {
                 chatVideo.setVisibility(history ? View.VISIBLE : View.GONE);
             }
             heading.setTextSize(history || scoped ? 18 : 21);
-            NativeInbox.Message thread = readOnly && history ? threadRow(state) : null;
-            String chatTitle = thread == null ? state.selectedThreadId : NativeWebInbox.title(thread);
+            NativeInbox.Message thread = readOnly && (history || scoped) ? threadRow(state) : null;
+            String chatTitle = thread != null ? NativeWebInbox.title(thread)
+                    : scoped ? state.searchThreadId : state.selectedThreadId;
             readOnlyLabel = thread != null && thread.encrypted ? "End-to-end encrypted · Read-only"
                     : NativeWebInbox.READ_ONLY_NOTICE;
-            heading.setText(scoped ? state.searchThreadId : searching ? "Messages"
-                    : history ? chatTitle : folder ? state.list.title : readOnly ? "Chats" : "Local inbox");
+            heading.setText(scoped || history ? chatTitle : searching ? "Messages"
+                    : folder ? state.list.title : readOnly ? "Chats" : "Local inbox");
             if (features != null) features.headerAvatar(heading, history && !scoped ? state.selectedThreadId : null);
             ++headingGeneration;
-            if (readOnly && history) refreshHeading();
+            if (readOnly && (history || scoped)) refreshHeading();
             showAction(messages, chats);
             if (compose != null) showAction(compose, chats);
             if (folders != null) showAction(folders, chats);
@@ -639,7 +640,8 @@ final class NativeInboxView {
                 updatingSearch = false;
             }
         }
-        baseBanner = readOnly ? (history ? readOnlyLabel : "Messages saved on this device")
+        baseBanner = readOnly ? (history ? readOnlyLabel
+                : serverSearchable(state) ? "Messages on this phone and on Messenger" : "Messages saved on this device")
                 : "Offline · No Messenger connection";
         if (pane.newerCount > 0) {
             baseBanner = (readOnly ? "" : "Offline · ") + pane.newerCount
@@ -817,21 +819,27 @@ final class NativeInboxView {
     /** A search hit or notification can open a chat beyond the list page.
      * A newer lookup, navigation or sign-out retires the old callback. */
     void refreshHeading() {
-        if (disposed || features == null || displayed == null || displayed.screen != Screen.HISTORY) return;
-        String thread = displayed.selectedThreadId;
+        if (disposed || features == null || displayed == null) return;
+        String thread = titledThread(displayed);
+        if (thread == null) return;
         long generation = ++headingGeneration;
         features.chatHeading(thread, title -> {
-            if (!disposed && generation == headingGeneration && displayed.screen == Screen.HISTORY
-                    && thread.equals(displayed.selectedThreadId) && title != null && !title.trim().isEmpty()
+            if (!disposed && generation == headingGeneration && thread.equals(titledThread(displayed)) && title != null && !title.trim().isEmpty()
                     && !title.contentEquals(heading.getText())) {
                 heading.setText(title);
             }
         });
     }
 
+    /** The chat whose name is the heading: the open one, or the one being searched. */
+    private static String titledThread(State state) {
+        return state.screen == Screen.HISTORY ? state.selectedThreadId
+                : state.screen == Screen.SEARCH ? state.searchThreadId : null;
+    }
+
     private static NativeInbox.Message threadRow(State state) {
         for (NativeInbox.Message row : state.threads.rows) {
-            if (row.threadId.equals(state.selectedThreadId)) return row;
+            if (row.threadId.equals(titledThread(state))) return row;
         }
         return null;
     }

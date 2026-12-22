@@ -212,6 +212,8 @@ final class NativeInbox {
         static final int SAVED_ROW = 0, MATCH_SAVED = 1, MATCH_ELSEWHERE = 2;
         /** One of those. A server match's body is a snippet, not the message. Set once by {@link ServerSearch}. */
         int serverMatch;
+        /** The chat's title on a match from the search of all chats, or null. Set once by the reader. */
+        String chat;
 
         Message(String id, String threadId, String senderId, String body, long timestampMs) {
             this(id, threadId, senderId, body, timestampMs, null);
@@ -349,6 +351,7 @@ final class NativeInbox {
             copy.poll = poll;
             copy.card = card;
             copy.serverMatch = serverMatch;
+            copy.chat = chat;
             return copy;
         }
     }
@@ -449,7 +452,17 @@ final class NativeInbox {
                 || query == null || query.isEmpty() || query.length() > MAX_QUERY_CHARS) {
             return completed(Page.failure(Error.INVALID_REQUEST));
         }
-        return submit(() -> searchMessagesNative(path, account, query, cursor, limit));
+        return submit(() -> {
+            Page page = searchMessagesNative(path, account, query, cursor, limit);
+            if (page == null) return null;
+            java.util.Map<String, String> titles = new java.util.HashMap<>();
+            for (Message row : page.messages) {
+                if (!titles.containsKey(row.threadId))
+                    titles.put(row.threadId, chatHeadingNative(path, account, row.threadId));
+                row.chat = titles.get(row.threadId);
+            }
+            return page;
+        });
     }
 
     /** Search one exact conversation without needing to load its history pages. */

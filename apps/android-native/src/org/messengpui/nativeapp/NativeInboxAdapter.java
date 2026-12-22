@@ -224,6 +224,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             if (message.senderName != null) identity += " · " + message.senderName;
             if (elsewhere) identity += " · " + time.format(new Date(message.timestampMs)) + " · Not on this phone";
         } else if (result && !message.threadId.equals(message.senderId)) identity += " · " + message.sender();
+        if (result && fromOwner != null) identity = foundIn(message);
         boolean unread = !result && message.activity.read == NativeInbox.Activity.UNREAD;
         row.identity.setText(unread ? "●  " + identity : identity);
         row.identity.setTextColor(unread ? palette.linkStrong : palette.ink);
@@ -232,7 +233,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         row.body.setTextColor(!showLocal ? palette.secondary
                 : local.draft ? palette.danger : palette.linkStrong);
         row.container.setContentDescription((elsewhere ? "Show matching text from "
-                : result ? "Open matching message in " : "Open local conversation ") + identity + (unread ? ". Unread. " : ". ") + displayed);
+                : result ? fromOwner == null ? "Open matching message in " : "Open matching message from " : "Open local conversation ") + identity + (unread ? ". Unread. " : ". ") + displayed);
         // ListView can still dispatch a click from an old child before the next layout.
         long bound = generation;
         row.container.setOnClickListener(view -> {
@@ -245,6 +246,18 @@ final class NativeInboxAdapter extends BaseAdapter {
         });
         row.container.setLongClickable(!result);
         return row.container;
+    }
+
+    /** Names and a time over a signed-in match: the chat only in the search of all chats, and never an ID. */
+    private String foundIn(NativeInbox.Message message) {
+        String chat = message.chat == null || message.chat.equals(message.threadId) ? "" : message.chat.trim();
+        String name = mine(message) ? "You" : message.senderName == null ? "" : message.senderName.trim();
+        StringBuilder text = new StringBuilder(chat);
+        for (String part : new String[] {name.equals(chat) ? "" : name, time.format(new Date(message.timestampMs)),
+                message.serverMatch == NativeInbox.Message.MATCH_ELSEWHERE ? "Not on this phone" : ""}) {
+            if (!part.isEmpty()) text.append(text.length() == 0 ? "" : " · ").append(part);
+        }
+        return text.toString();
     }
 
     private static String localText(NativeInbox.Preview local) {
