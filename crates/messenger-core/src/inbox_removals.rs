@@ -5,7 +5,7 @@
 //! removed ID so later inserts stay above every existing pagination ceiling.
 
 use super::{
-    InboxStore, MAX_CHANGES, StorageError, directory, error, folders, history, pictures, read_progress, receipts,
+    InboxStore, MAX_CHANGES, StorageError, directory, error, folders, history, manage, pictures, read_progress, receipts,
     state, themes, valid_id, withdrawals,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -95,6 +95,7 @@ impl InboxStore {
             || !directory::available(&tx)?
             || !receipts::available(&tx)?
             || !folders::available(&tx)?
+            || !state::exact(&tx, "inbox_mutes", manage::MUTES_TABLE)?
         {
             return Err(error(
                 "schema_unsupported",
@@ -195,6 +196,7 @@ impl InboxStore {
                     "DELETE FROM inbox_quick_emoji WHERE thread_id=?1",
                     "DELETE FROM inbox_history_spans WHERE thread_id=?1",
                     "DELETE FROM inbox_folders WHERE thread_id=?1",
+                    "DELETE FROM inbox_mutes WHERE thread_id=?1",
                     "DELETE FROM inbox_threads WHERE thread_id=?1",
                 ] {
                     tx.execute(sql, [thread])?;

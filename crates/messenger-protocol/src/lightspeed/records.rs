@@ -47,6 +47,7 @@
 //! | `updateReadReceipt` | [`ReadReceipt`] | 0 watermark, 1 thread, 2 contact, 3 action time (tail) |
 //! | `markThreadRead` | [`ThreadRead`] | 0 watermark, 1 thread |
 //! | `markThreadReadV2` | [`ThreadRead`] | 0 thread, 1 watermark |
+//! | `updateThreadMuteSetting` | `ThreadMute` | 0 thread, 1 mute expiry (ms; negative until turned off) |
 //! | `executeFirstBlockForSyncTransaction` | [`SyncTransactionStart`] | 0 database, 1 epoch, 2 current cursor, 3 next cursor, 4 status, 5 send params, 6 min sync time, 7 can ignore time, 8 channel |
 //! | `executeFirstBlockForSyncTransactionV4` | [`SyncTransactionStart`] | as above with 4 sequence ID, and 5 to 9 shifted by one |
 //! | `executeFinallyBlockForSyncTransaction` | [`SyncTransactionEnd`] | 0 flush flag, 1 database, 2 epoch |
@@ -61,6 +62,11 @@
 //! | `mailboxTaskCompletionApiOnTaskCompletion` | [`TaskSignal`] | 0 task ID, 1 success |
 //! | `handleFailedTask` | [`TaskFailure`] | 0 task ID, 1 otid, 2 message |
 //! | `issueNewError` | [`TaskError`] | 0 task ID, 1 code, 2 title, 3 message |
+//!
+//! `Thread::mute_expire_time_ms` is a tail field read at 14 of both thread rows. It and the mute
+//! procedure's positions come from the same public definitions and are unverified on a live account.
+//! A `updateThreadMuteSetting` call whose columns do not check out stays [`Record::Unhandled`], and a
+//! non-integer mute column reads as absent, so neither can stop a sync.
 
 use super::decode::{LightSpeedResponse, ProcedureCall};
 use super::value::{ByteLen, Value, ValueKind};
@@ -104,6 +110,7 @@ pub mod procedure {
     pub const UPDATE_READ_RECEIPT: &str = "updateReadReceipt";
     pub const MARK_THREAD_READ: &str = "markThreadRead";
     pub const MARK_THREAD_READ_V2: &str = "markThreadReadV2";
+    pub const UPDATE_THREAD_MUTE: &str = "updateThreadMuteSetting";
     pub const EXECUTE_FIRST_BLOCK: &str = "executeFirstBlockForSyncTransaction";
     pub const EXECUTE_FIRST_BLOCK_V4: &str = "executeFirstBlockForSyncTransactionV4";
     pub const EXECUTE_FINALLY_BLOCK: &str = "executeFinallyBlockForSyncTransaction";
@@ -120,7 +127,8 @@ pub mod procedure {
     pub const HANDLE_FAILED_TASK: &str = "handleFailedTask";
     pub const ISSUE_NEW_ERROR: &str = "issueNewError";
 
-    /// Every name above.
+    /// Every name above whose mapping is strict. `updateThreadMuteSetting` is left out: an
+    /// unexpected shape of it stays unhandled.
     pub const TYPED: &[&str] = &[
         DELETE_THEN_INSERT_THREAD,
         UPDATE_OR_INSERT_THREAD,
@@ -268,6 +276,9 @@ pub struct Thread {
     pub outgoing_bubble_color: Option<i64>,
     /// Missing or unrecognized, explicitly cleared, or supplied in a thread row.
     pub custom_emoji: Option<Option<String>>,
+    /// The account-wide mute: negative until turned off, 0 not muted, else a Unix time in ms.
+    /// Absent when the column is missing, null or not an integer.
+    pub mute_expire_time_ms: Option<i64>,
 }
 
 impl Thread {
@@ -602,6 +613,20 @@ pub enum TaskSignal {
     Error(TaskError),
 }
 
+/// `updateThreadMuteSetting`: the account-wide mute changed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ThreadMute {
+    pub thread_key: i64,
+    /// Negative until turned off, 0 not muted, else a Unix time in ms.
+    pub expire_time_ms: i64,
+}
+
+impl fmt::Debug for ThreadMute {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ThreadMute").finish_non_exhaustive()
+    }
+}
+
 /// An explicit update differs from a sparse thread row. An empty value
 /// clears that field. A missing or malformed column leaves it alone.
 #[derive(Clone, PartialEq)]
@@ -660,6 +685,7 @@ pub enum Record {
     Typing(TypingIndicator),
     ReadReceipt(ReadReceipt),
     ThreadRead(ThreadRead),
+    ThreadMute(ThreadMute),
     SyncStart(SyncTransactionStart),
     SyncEnd(SyncTransactionEnd),
     SyncFailed(SyncFailure),
@@ -1028,6 +1054,15 @@ impl Record {
                     message: a.opt_string(3)?,
                 }))
             }
+            // Lenient on purpose: an unexpected shape stays unhandled instead of rejecting a response.
+            p::UPDATE_THREAD_MUTE if matches!((values.first(), values.get(1)), (Some(Value::I64(key)), Some(Value::I64(_))) if *key > 0) =>
+            {
+                let a = Args::new(p::UPDATE_THREAD_MUTE, values, 2)?;
+                Record::ThreadMute(ThreadMute {
+                    thread_key: a.i64(0)?,
+                    expire_time_ms: a.i64(1)?,
+                })
+            }
             _ => Record::Unhandled {
                 name: call.name.clone(),
                 args: call.args.clone(),
@@ -1099,6 +1134,7 @@ fn thread(
                 ThreadSource::UpdateOrInsert => 37,
             })
             .unwrap_or(None),
+        mute_expire_time_ms: a.opt_i64(14).unwrap_or(None),
     })
 }
 

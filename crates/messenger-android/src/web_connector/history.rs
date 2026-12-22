@@ -170,10 +170,6 @@ impl List {
 }
 
 impl Shared {
-    fn online(&self) -> bool {
-        !self.stop.load(Ordering::Acquire) && lock(&self.status).phase == Phase::Live
-    }
-
     fn history_changed(&self) {
         lock(&self.status).history += 1;
     }
@@ -181,7 +177,7 @@ impl Shared {
     /// Ask for messages before `shown_ms`, the oldest one on screen, or 0 when
     /// every stored one is shown.
     pub(crate) fn ask_older(&self, thread: &str, shown_ms: i64, now: Instant) -> Older {
-        let Some(thread) = plain::key(thread).filter(|_| self.online()) else {
+        let Some(thread) = plain::key(thread).filter(|_| self.live()) else {
             return Older::Unavailable;
         };
         let mut history = lock(&self.history);
@@ -220,7 +216,7 @@ impl Shared {
     /// Ask for chats last active before `shown_ms`, that of the last one on
     /// screen, or 0 when every stored one is shown.
     pub(crate) fn ask_older_chats(&self, shown_ms: i64, now: Instant) -> Older {
-        if !self.online() {
+        if !self.live() {
             return Older::Unavailable;
         }
         let list = &mut lock(&self.history).list;
@@ -266,7 +262,7 @@ impl Shared {
             };
             let done = |older| Stage::Done(older, now);
             let stage = match from {
-                Ok(OlderHistory::Before { timestamp_ms, id }) if self.online() => {
+                Ok(OlderHistory::Before { timestamp_ms, id }) if self.live() => {
                     match gateway.messages(thread, timestamp_ms, &id) {
                         Some(task) => Stage::Waiting {
                             task,
@@ -299,7 +295,7 @@ impl Shared {
     }
 
     fn dispatch_list(&self, gateway: &mut impl HistoryGateway, now: Instant) -> bool {
-        let online = self.online();
+        let online = self.live();
         let list = &mut lock(&self.history).list;
         let mut ended = false;
         for folder in list.folders.values_mut() {

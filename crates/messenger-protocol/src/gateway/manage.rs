@@ -1,0 +1,464 @@
+//! Tasks that manage an unencrypted chat: rename, members, delete, mute and
+//! new groups.
+//!
+//! **Unverified on a live account.** Labels, queue names and payload keys are
+//! wire facts read from public protocol sources. None has crossed the wire
+//! from this project.
+//!
+//! | Label | Queue | Purpose |
+//! | --- | --- | --- |
+//! | `32` | the thread key | rename a group |
+//! | `23` | the thread key | add members |
+//! | `140` | `remove_participant_v2` | remove a member, or leave |
+//! | `146` | the thread key | delete the chat from this account |
+//! | `144` | the thread key | mute on the account |
+//! | `130` | the new thread ID | create a group |
+
+use super::{
+    json::{JsonObject, push_string},
+    request::RequestError,
+    task::Task,
+};
+use std::fmt;
+
+pub const LABEL_ADD_PARTICIPANTS: &str = "23";
+pub const LABEL_RENAME_THREAD: &str = "32";
+pub const LABEL_CREATE_GROUP: &str = "130";
+pub const LABEL_REMOVE_PARTICIPANT: &str = "140";
+pub const LABEL_MUTE_THREAD: &str = "144";
+pub const LABEL_DELETE_THREAD: &str = "146";
+const REMOVE_PARTICIPANT_QUEUE: &str = "remove_participant_v2";
+/// The group's first "message" type in the create task.
+const GROUP_SEND_TYPE: i64 = 8;
+
+/// Local caps, not protocol limits.
+pub const MAX_GROUP_NAME_CHARS: usize = 100;
+pub const MAX_ADDED_MEMBERS: usize = 50;
+/// A group needs this many people besides the account.
+pub const MIN_GROUP_OTHERS: usize = 2;
+/// Mute until turned off.
+pub const MUTE_UNTIL_OFF: i64 = -1;
+/// Not muted.
+pub const MUTE_OFF: i64 = 0;
+
+/// Not blank, short, and free of control characters.
+pub fn valid_group_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.chars().count() <= MAX_GROUP_NAME_CHARS
+        && !name.chars().any(char::is_control)
+}
+
+/// `-1`, `0`, or a positive Unix time in milliseconds.
+pub fn valid_mute(expire_time_ms: i64) -> bool {
+    expire_time_ms >= MUTE_UNTIL_OFF
+}
+
+/// Between `min` and [`MAX_ADDED_MEMBERS`] positive, distinct IDs.
+pub fn valid_members(ids: &[i64], min: usize) -> bool {
+    (min..=MAX_ADDED_MEMBERS).contains(&ids.len())
+        && ids
+            .iter()
+            .enumerate()
+            .all(|(index, id)| *id > 0 && !ids[..index].contains(id))
+}
+
+fn check_thread(key: i64) -> Result<(), RequestError> {
+    if key <= 0 {
+        return Err(RequestError::InvalidThreadKey);
+    }
+    Ok(())
+}
+
+fn id_list(ids: &[i64]) -> String {
+    let ids: Vec<_> = ids.iter().map(i64::to_string).collect();
+    format!("[{}]", ids.join(","))
+}
+
+/// Names and IDs are private, so no task shows them.
+macro_rules! redacted {
+    ($($name:ty => $label:literal),* $(,)?) => {$(
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct($label).finish_non_exhaustive()
+            }
+        }
+    )*};
+}
+
+/// Rename a group (label 32).
+pub struct RenameThread<'a> {
+    pub thread_key: i64,
+    pub name: &'a str,
+}
+
+/// Add people to a group (label 23).
+pub struct AddParticipants<'a> {
+    pub thread_key: i64,
+    pub contact_ids: &'a [i64],
+}
+
+/// Remove one member, or leave when `contact_id` is the account (label 140).
+pub struct RemoveParticipant {
+    pub thread_key: i64,
+    pub contact_id: i64,
+}
+
+/// Delete the account's copy of a chat (label 146). Does not leave a group.
+pub struct DeleteThread {
+    pub thread_key: i64,
+}
+
+/// Set the account-wide mute (label 144).
+pub struct MuteThread {
+    pub thread_key: i64,
+    /// [`MUTE_UNTIL_OFF`], [`MUTE_OFF`], or a Unix time in milliseconds.
+    pub expire_time_ms: i64,
+}
+
+/// Create a group (label 130).
+pub struct CreateGroup<'a> {
+    /// The other members. The account is not listed.
+    pub participants: &'a [i64],
+    /// A fresh ID from [`super::ids::TimeIdGenerator`].
+    pub thread_id: i64,
+    /// A second fresh ID from the same generator.
+    pub otid: i64,
+}
+
+redacted!(
+    RenameThread<'_> => "RenameThread",
+    AddParticipants<'_> => "AddParticipants",
+    RemoveParticipant => "RemoveParticipant",
+    DeleteThread => "DeleteThread",
+    MuteThread => "MuteThread",
+    CreateGroup<'_> => "CreateGroup",
+);
+
+impl Task for RenameThread<'_> {
+    fn label(&self) -> &'static str {
+        LABEL_RENAME_THREAD
+    }
+
+    fn queue_name(&self) -> String {
+        self.thread_key.to_string()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread(self.thread_key)?;
+        if !valid_group_name(self.name) {
+            return Err(RequestError::InvalidField("thread_name"));
+        }
+        let mut name = String::new();
+        push_string(&mut name, self.name);
+        Ok(JsonObject::new()
+            .int("thread_key", self.thread_key)
+            .raw("thread_name", &name)
+            .int("sync_group", 1)
+            .finish())
+    }
+}
+
+impl Task for AddParticipants<'_> {
+    fn label(&self) -> &'static str {
+        LABEL_ADD_PARTICIPANTS
+    }
+
+    fn queue_name(&self) -> String {
+        self.thread_key.to_string()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread(self.thread_key)?;
+        if !valid_members(self.contact_ids, 1) {
+            return Err(RequestError::InvalidField("contact_ids"));
+        }
+        Ok(JsonObject::new()
+            .int("thread_key", self.thread_key)
+            .raw("contact_ids", &id_list(self.contact_ids))
+            .int("sync_group", 1)
+            .finish())
+    }
+}
+
+impl Task for RemoveParticipant {
+    fn label(&self) -> &'static str {
+        LABEL_REMOVE_PARTICIPANT
+    }
+
+    fn queue_name(&self) -> String {
+        REMOVE_PARTICIPANT_QUEUE.to_owned()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread(self.thread_key)?;
+        if self.contact_id <= 0 {
+            return Err(RequestError::InvalidField("contact_id"));
+        }
+        Ok(JsonObject::new()
+            .int("thread_id", self.thread_key)
+            .int("contact_id", self.contact_id)
+            .finish())
+    }
+}
+
+impl Task for DeleteThread {
+    fn label(&self) -> &'static str {
+        LABEL_DELETE_THREAD
+    }
+
+    fn queue_name(&self) -> String {
+        self.thread_key.to_string()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread(self.thread_key)?;
+        Ok(JsonObject::new()
+            .int("thread_key", self.thread_key)
+            .int("remove_type", 0)
+            .int("sync_group", 1)
+            .finish())
+    }
+}
+
+impl Task for MuteThread {
+    fn label(&self) -> &'static str {
+        LABEL_MUTE_THREAD
+    }
+
+    fn queue_name(&self) -> String {
+        self.thread_key.to_string()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread(self.thread_key)?;
+        if !valid_mute(self.expire_time_ms) {
+            return Err(RequestError::InvalidField("mute_expire_time_ms"));
+        }
+        Ok(JsonObject::new()
+            .int("thread_key", self.thread_key)
+            .int("mailbox_type", 0)
+            .int("mute_expire_time_ms", self.expire_time_ms)
+            .int("sync_group", 1)
+            .finish())
+    }
+}
+
+impl Task for CreateGroup<'_> {
+    fn label(&self) -> &'static str {
+        LABEL_CREATE_GROUP
+    }
+
+    fn queue_name(&self) -> String {
+        self.thread_id.to_string()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        check_thread(self.thread_id)?;
+        if !valid_members(self.participants, MIN_GROUP_OTHERS) {
+            return Err(RequestError::InvalidField("participants"));
+        }
+        if self.otid <= 0 {
+            return Err(RequestError::InvalidField("otid"));
+        }
+        let send = JsonObject::new()
+            .int("thread_id", self.thread_id)
+            .string("otid", &self.otid.to_string())
+            .int("source", 0)
+            .int("send_type", GROUP_SEND_TYPE)
+            .finish();
+        Ok(JsonObject::new()
+            .raw("participants", &id_list(self.participants))
+            .raw("send_payload", &send)
+            .finish())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::task::TaskBatch;
+
+    // Synthetic values only.
+    const THREAD: i64 = 800_000_000_000_001;
+    const A: i64 = 900_000_000_000_007;
+    const B: i64 = 900_000_000_000_008;
+
+    fn parts(task: &dyn Task) -> (&'static str, String, String) {
+        (task.label(), task.queue_name(), task.payload().unwrap())
+    }
+
+    #[test]
+    fn gateway_manage_tasks_exact_json() {
+        let thread = THREAD.to_string();
+        assert_eq!(
+            parts(&RenameThread {
+                thread_key: THREAD,
+                name: "Trip \"A\""
+            }),
+            (
+                "32",
+                thread.clone(),
+                r#"{"thread_key":800000000000001,"thread_name":"Trip \"A\"","sync_group":1}"#
+                    .into()
+            )
+        );
+        assert_eq!(
+            parts(&AddParticipants {
+                thread_key: THREAD,
+                contact_ids: &[A, B]
+            }),
+            (
+                "23",
+                thread.clone(),
+                concat!(
+                    r#"{"thread_key":800000000000001,"#,
+                    r#""contact_ids":[900000000000007,900000000000008],"sync_group":1}"#
+                )
+                .into()
+            )
+        );
+        assert_eq!(
+            parts(&RemoveParticipant {
+                thread_key: THREAD,
+                contact_id: A
+            }),
+            (
+                "140",
+                "remove_participant_v2".into(),
+                r#"{"thread_id":800000000000001,"contact_id":900000000000007}"#.into()
+            )
+        );
+        assert_eq!(
+            parts(&DeleteThread { thread_key: THREAD }),
+            (
+                "146",
+                thread.clone(),
+                r#"{"thread_key":800000000000001,"remove_type":0,"sync_group":1}"#.into()
+            )
+        );
+        for (expire, wire) in [(-1, "-1"), (0, "0"), (1_797_638_400_000, "1797638400000")] {
+            assert_eq!(
+                parts(&MuteThread {
+                    thread_key: THREAD,
+                    expire_time_ms: expire
+                }),
+                (
+                    "144",
+                    thread.clone(),
+                    format!(
+                        r#"{{"thread_key":800000000000001,"mailbox_type":0,"mute_expire_time_ms":{wire},"sync_group":1}}"#
+                    )
+                )
+            );
+        }
+        assert_eq!(
+            parts(&CreateGroup {
+                participants: &[A, B],
+                thread_id: 7_539_841_931_673_600_042,
+                otid: 7_539_841_931_673_604_138,
+            }),
+            (
+                "130",
+                "7539841931673600042".into(),
+                concat!(
+                    r#"{"participants":[900000000000007,900000000000008],"#,
+                    r#""send_payload":{"thread_id":7539841931673600042,"#,
+                    r#""otid":"7539841931673604138","source":0,"send_type":8}}"#
+                )
+                .into()
+            )
+        );
+    }
+
+    #[test]
+    fn gateway_manage_tasks_bound_names_members_and_ids() {
+        let rename = |key, name: &str| {
+            RenameThread {
+                thread_key: key,
+                name,
+            }
+            .payload()
+        };
+        let long = "é".repeat(MAX_GROUP_NAME_CHARS);
+        assert!(rename(1, &long).is_ok());
+        for bad in ["", "  ", "a\nb", "a\u{0}", &(long.clone() + "é")] {
+            assert!(rename(1, bad).is_err(), "{bad:?}");
+        }
+        assert!(rename(0, "a").is_err());
+
+        let many: Vec<i64> = (1..=MAX_ADDED_MEMBERS as i64 + 1).collect();
+        assert!(valid_members(&many[..MAX_ADDED_MEMBERS], 1));
+        for bad in [&[][..], &[0], &[-1], &[5, 5], &many] {
+            let task = AddParticipants {
+                thread_key: 1,
+                contact_ids: bad,
+            };
+            assert!(task.payload().is_err(), "{}", bad.len());
+        }
+        let group = |participants: &[i64], thread_id, otid| {
+            CreateGroup {
+                participants,
+                thread_id,
+                otid,
+            }
+            .payload()
+        };
+        assert!(group(&[1, 2], 3, 4).is_ok());
+        assert!(group(&[1], 3, 4).is_err());
+        assert!(group(&[1, 1], 3, 4).is_err());
+        assert!(group(&[1, 2], 0, 4).is_err());
+        assert!(group(&[1, 2], 3, 0).is_err());
+        assert!(
+            RemoveParticipant {
+                thread_key: 1,
+                contact_id: 0
+            }
+            .payload()
+            .is_err()
+        );
+        assert!(DeleteThread { thread_key: -1 }.payload().is_err());
+        assert!(
+            MuteThread {
+                thread_key: 1,
+                expire_time_ms: -2
+            }
+            .payload()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn gateway_manage_tasks_keep_names_and_ids_out_of_debug() {
+        let rename = RenameThread {
+            thread_key: THREAD,
+            name: "Secret plan",
+        };
+        let group = CreateGroup {
+            participants: &[A, B],
+            thread_id: THREAD,
+            otid: THREAD,
+        };
+        let mut batch = TaskBatch::new();
+        batch.push(&rename, 0).unwrap();
+        batch.push(&group, 1).unwrap();
+        let shown = format!(
+            "{rename:?} {group:?} {batch:?} {:?} {:?} {:?} {:?}",
+            AddParticipants {
+                thread_key: THREAD,
+                contact_ids: &[A]
+            },
+            RemoveParticipant {
+                thread_key: THREAD,
+                contact_id: A
+            },
+            DeleteThread { thread_key: THREAD },
+            MuteThread {
+                thread_key: THREAD,
+                expire_time_ms: 0
+            },
+        );
+        for private in ["Secret", "8000000", "9000000"] {
+            assert!(!shown.contains(private), "{private}");
+        }
+    }
+}

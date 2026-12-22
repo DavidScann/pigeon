@@ -14,6 +14,7 @@
 mod core;
 mod history;
 mod http;
+mod manage;
 mod people;
 mod transport;
 
@@ -22,6 +23,7 @@ mod tests;
 
 pub use self::core::{Connector, ConnectorError, ConnectorEvent, ReactionOutcome};
 pub use self::people::ChatOutcome;
+pub use self::manage::replaced_thread;
 pub use self::http::{
     Bootstrap, Http, HttpError, HttpResponse, MAX_BODY_BYTES, ReqwestHttp, fetch_bootstrap,
 };

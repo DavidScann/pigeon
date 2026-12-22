@@ -116,7 +116,7 @@ pub(crate) fn existing_chat(store: &InboxStore, account: &str, user: &str) -> Op
 }
 
 impl Shared {
-    fn live(&self) -> bool {
+    pub(super) fn live(&self) -> bool {
         !self.stop.load(Ordering::Acquire) && lock(&self.status).phase == Phase::Live
     }
 

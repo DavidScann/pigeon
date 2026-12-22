@@ -1,0 +1,338 @@
+//! What chat management reads from the inbox, and the account-wide mute.
+//!
+//! `inbox_mutes` holds the mute the server reported for a thread. It only
+//! quiets message notifications. It is separate from the on-device mute and
+//! is never consulted for calls. Names are personal data: nothing here logs
+//! or formats one outside a result value.
+
+use super::{
+    InboxReader, InboxStore, StorageError, directory, error, read_progress, read_thread, state,
+    threads_schema, valid_id,
+};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use std::{fmt, path::Path};
+
+pub(super) const MUTES_TABLE: &str = "CREATE TABLE inbox_mutes(thread_id TEXT NOT NULL PRIMARY KEY,until_ms INTEGER NOT NULL CHECK(until_ms=-1 OR until_ms>0)) STRICT";
+
+/// Most rows accepted by one call.
+pub const MAX_MUTE_UPDATES: usize = 1_000;
+const MAX_MUTE_ROWS: i64 = 10_000;
+/// Most members listed for one chat.
+pub const MAX_LISTED_MEMBERS: i64 = 500;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChatMember {
+    pub contact_id: String,
+    pub name: Option<String>,
+}
+
+/// One saved chat, as chat management needs it. `Debug` shows no names or IDs.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChatInfo {
+    pub kind: i64,
+    pub encrypted: bool,
+    /// The account is listed among the participants.
+    pub member: bool,
+    /// The participant list has any row at all.
+    pub listed: bool,
+    /// The name the server saved, if any.
+    pub name: Option<String>,
+    /// Sorted by name, unnamed last, at most [`MAX_LISTED_MEMBERS`].
+    pub members: Vec<ChatMember>,
+    /// The account-wide mute: -1 until turned off, 0 none, else a Unix time in ms.
+    pub mute_until_ms: i64,
+}
+
+impl fmt::Debug for ChatInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChatInfo")
+            .field("kind", &self.kind)
+            .field("encrypted", &self.encrypted)
+            .field("member", &self.member)
+            .field("members", &self.members.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether a stored mute still applies at `now_ms`.
+pub fn muted_at(until_ms: i64, now_ms: i64) -> bool {
+    until_ms < 0 || until_ms > now_ms
+}
+
+pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
+    if !state::exact(tx, "inbox_mutes", MUTES_TABLE)? {
+        tx.execute_batch(MUTES_TABLE)?;
+    }
+    Ok(())
+}
+
+fn mute_of(tx: &Transaction<'_>, thread: &str) -> Result<i64, StorageError> {
+    if !state::exact(tx, "inbox_mutes", MUTES_TABLE)? {
+        return Ok(0);
+    }
+    Ok(tx
+        .prepare_cached("SELECT until_ms FROM inbox_mutes WHERE thread_id=?1")?
+        .query_row([thread], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0))
+}
+
+fn info_in_transaction(
+    tx: &Transaction<'_>,
+    account: &str,
+    thread: &str,
+) -> Result<Option<ChatInfo>, StorageError> {
+    valid_id(thread)?;
+    read_progress(tx, account)?;
+    if threads_schema(tx)?.is_none() || !directory::available(tx)? {
+        return Ok(None);
+    }
+    let Some(meta) = read_thread(tx, thread)? else {
+        return Ok(None);
+    };
+    let (rows, ours): (i64, i64) = tx.query_row(
+        "SELECT count(*), coalesce(sum(contact_id=?2),0) FROM inbox_participants WHERE thread_id=?1",
+        [thread, account],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let members = {
+        let mut statement = tx.prepare(
+            "SELECT p.contact_id, c.name FROM inbox_participants p
+             LEFT JOIN inbox_contacts c ON c.contact_id=p.contact_id
+             WHERE p.thread_id=?1
+             ORDER BY c.name IS NULL, c.name COLLATE NOCASE, p.contact_id LIMIT ?2",
+        )?;
+        statement
+            .query_map(params![thread, MAX_LISTED_MEMBERS], |r| {
+                Ok(ChatMember {
+                    contact_id: r.get(0)?,
+                    name: r.get(1)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    Ok(Some(ChatInfo {
+        kind: meta.kind,
+        encrypted: meta.encrypted,
+        member: ours > 0,
+        listed: rows > 0,
+        name: meta.name.filter(|name| !name.trim().is_empty()),
+        members,
+        mute_until_ms: mute_of(tx, thread)?,
+    }))
+}
+
+impl InboxStore {
+    /// Record mutes in order, the last per thread wins. 0 clears, any negative
+    /// value means until turned off. Returns how many rows changed.
+    pub fn apply_mutes(
+        &mut self,
+        account: &str,
+        updates: &[(String, i64)],
+    ) -> Result<usize, StorageError> {
+        if account != self.account {
+            return Err(error("owner_mismatch", "Inbox belongs to another account"));
+        }
+        if updates.len() > MAX_MUTE_UPDATES {
+            return Err(error("input_invalid", "Too many chat mute updates"));
+        }
+        for (thread, _) in updates {
+            valid_id(thread)?;
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        read_progress(&tx, account)?;
+        if !state::exact(&tx, "inbox_mutes", MUTES_TABLE)? {
+            return Err(error("schema_unsupported", "Chat mutes unavailable"));
+        }
+        let mut count: i64 = tx.query_row("SELECT count(*) FROM inbox_mutes", [], |r| r.get(0))?;
+        let mut changed = 0;
+        for (thread, until) in updates {
+            let until = (*until).max(-1);
+            if until == 0 {
+                let removed = tx.execute("DELETE FROM inbox_mutes WHERE thread_id=?1", [thread])?;
+                count -= removed as i64;
+                changed += removed;
+                continue;
+            }
+            let updated = tx.execute(
+                "UPDATE inbox_mutes SET until_ms=?2 WHERE thread_id=?1 AND until_ms<>?2",
+                params![thread, until],
+            )?;
+            changed += updated;
+            if updated == 0 && count < MAX_MUTE_ROWS {
+                let inserted = tx.execute(
+                    "INSERT OR IGNORE INTO inbox_mutes(thread_id,until_ms) VALUES(?1,?2)",
+                    params![thread, until],
+                )?;
+                count += inserted as i64;
+                changed += inserted;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// `None` for a thread that is not saved here.
+    pub fn chat_info(&self, account: &str, thread: &str) -> Result<Option<ChatInfo>, StorageError> {
+        if account != self.account {
+            return Err(error("owner_mismatch", "Inbox belongs to another account"));
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        let found = info_in_transaction(&tx, account, thread)?;
+        tx.commit()?;
+        Ok(found)
+    }
+}
+
+impl InboxReader {
+    /// [`InboxStore::chat_info`] through the reader's integrity watch.
+    pub fn chat_info(
+        &mut self,
+        path: &Path,
+        account: &str,
+        thread: &str,
+    ) -> Result<Option<ChatInfo>, StorageError> {
+        self.read_checked(path, account, |tx| info_in_transaction(tx, account, thread))
+    }
+
+    /// Whether the account-wide mute applies to this thread's messages now.
+    pub fn account_muted(
+        &mut self,
+        path: &Path,
+        account: &str,
+        thread: &str,
+        now_ms: i64,
+    ) -> Result<bool, StorageError> {
+        valid_id(thread)?;
+        self.read_checked(path, account, |tx| {
+            read_progress(tx, account)?;
+            Ok(muted_at(mute_of(tx, thread)?, now_ms))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sqlite::inbox::{ContactName, ParticipantChange, PlainRemoval, ThreadMeta};
+
+    struct Dir(std::path::PathBuf);
+    impl Dir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("messengpui-manage-{label}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn group(id: &str) -> ThreadMeta {
+        ThreadMeta {
+            thread_id: id.into(),
+            name: None,
+            kind: 2,
+            encrypted: false,
+            last_activity_ms: 10,
+            unread_count: None,
+            has_messages: false,
+        }
+    }
+
+    fn add(contact: &str) -> ParticipantChange {
+        ParticipantChange::Add {
+            thread_id: "42".into(),
+            contact_id: contact.into(),
+        }
+    }
+
+    #[test]
+    fn chat_info_lists_members_by_name_and_hides_them_from_debug() {
+        let dir = Dir::new("info");
+        let db = dir.0.join("db");
+        let mut store = InboxStore::open(&db, "1").unwrap();
+        assert_eq!(store.chat_info("1", "42").unwrap(), None);
+        store.upsert_threads("1", &[group("42")]).unwrap();
+        let empty = store.chat_info("1", "42").unwrap().unwrap();
+        assert!(!empty.listed && !empty.member);
+        store
+            .upsert_contacts(
+                "1",
+                &[ContactName {
+                    contact_id: "8".into(),
+                    name: Some("Synthetic Ann".into()),
+                }],
+            )
+            .unwrap();
+        store
+            .apply_participants("1", &[add("9"), add("8"), add("1")])
+            .unwrap();
+        let info = InboxReader::default()
+            .chat_info(&db, "1", "42")
+            .unwrap()
+            .unwrap();
+        assert_eq!((info.kind, info.encrypted, info.member), (2, false, true));
+        let order: Vec<_> = info.members.iter().map(|m| m.contact_id.as_str()).collect();
+        assert_eq!(order, ["8", "1", "9"]);
+        assert!(!format!("{info:?}").contains("Synthetic"));
+        assert!(store.chat_info("2", "42").is_err());
+    }
+
+    #[test]
+    fn mutes_persist_expire_and_leave_with_a_deleted_chat() {
+        let dir = Dir::new("mute");
+        let db = dir.0.join("db");
+        let mut store = InboxStore::open(&db, "1").unwrap();
+        store.upsert_threads("1", &[group("42")]).unwrap();
+        let set = |store: &mut InboxStore, until| {
+            store.apply_mutes("1", &[("42".to_owned(), until)]).unwrap()
+        };
+        assert_eq!(set(&mut store, 0), 0);
+        assert_eq!(set(&mut store, 1_000), 1);
+        assert_eq!(set(&mut store, 1_000), 0);
+        let mut reader = InboxReader::default();
+        let mut muted = |now| reader.account_muted(&db, "1", "42", now).unwrap();
+        assert!(muted(999));
+        assert!(!muted(1_000));
+        assert_eq!(set(&mut store, -5), 1);
+        assert!(muted(i64::MAX));
+        assert_eq!(
+            store.chat_info("1", "42").unwrap().unwrap().mute_until_ms,
+            -1
+        );
+        assert_eq!(set(&mut store, 0), 1);
+        assert!(!muted(0));
+        set(&mut store, -1);
+        store
+            .remove_plain("1", &[PlainRemoval::Thread { thread: "42" }])
+            .unwrap();
+        assert!(!muted(0));
+        // A store reopened after a restart keeps working.
+        drop(store);
+        InboxStore::open(&db, "1").unwrap();
+    }
+
+    #[test]
+    fn a_foreign_mute_table_is_refused() {
+        let dir = Dir::new("foreign");
+        let db = dir.0.join("db");
+        drop(InboxStore::open(&db, "1").unwrap());
+        let raw = rusqlite::Connection::open(&db).unwrap();
+        raw.execute_batch("DROP TABLE inbox_mutes; CREATE TABLE inbox_mutes(thread_id TEXT)")
+            .unwrap();
+        drop(raw);
+        assert!(InboxStore::open(&db, "1").is_err());
+        assert!(
+            InboxReader::default()
+                .account_muted(&db, "1", "42", 0)
+                .is_err()
+        );
+    }
+}

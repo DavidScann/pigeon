@@ -1,0 +1,699 @@
+//! Chat management on the running session: rename, members, leave, delete,
+//! account-wide mute and new groups. Unencrypted chats only.
+//!
+//! **Unverified on a live account.** Java queues one command here; only the
+//! socket thread sends it. Names and IDs stay out of the status JSON, logs and
+//! `Debug`.
+//!
+//! - Every command has a server effect. It needs "Allow sending" when it is
+//!   queued and again before it leaves, and the saved inbox must still show a
+//!   plain chat of the right type that the account is in.
+//! - One command is in flight at a time. It leaves at most once and is never
+//!   retried. It ends `done`, `failed` or `unknown`; `unknown` means it may
+//!   have happened.
+//! - Nothing is changed locally on the strength of a request. The inbox moves
+//!   only when the server's own rows arrive.
+
+use super::*;
+use messenger_core::sqlite::inbox::{ChatInfo, InboxReader, MAX_MUTE_UPDATES};
+use messenger_protocol::{
+    connector::{ChatOutcome, replaced_thread},
+    gateway::manage::{MIN_GROUP_OTHERS, valid_group_name, valid_members, valid_mute},
+};
+
+const MAX_WAIT: Duration = Duration::from_secs(45);
+/// How long to wait for the server's row after an answer that says neither
+/// success nor failure.
+const ANSWERED_WAIT: Duration = Duration::from_secs(10);
+/// Member sets whose group may already exist. When full, no more groups are
+/// requested in this session.
+const MAX_UNRESOLVED: usize = 64;
+
+#[derive(Clone)]
+pub(crate) enum Action {
+    Rename(Zeroizing<String>),
+    Add(Vec<i64>),
+    Remove(i64),
+    Leave,
+    Delete,
+    /// -1 until turned off, 0 off, else a Unix time in ms.
+    Mute(i64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Queued,
+    Sent(Instant),
+    Done,
+    Failed,
+    Unknown,
+}
+
+impl Stage {
+    fn active(self) -> bool {
+        matches!(self, Self::Queued | Self::Sent(_))
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Sent(_) => "sent",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Target {
+    Chat {
+        key: i64,
+        action: Action,
+    },
+    /// The other members, sorted.
+    Group(Vec<i64>),
+}
+
+struct Command {
+    id: u64,
+    target: Target,
+    stage: Stage,
+    task: Option<i64>,
+    /// The new group's temporary key.
+    temporary: Option<i64>,
+    /// The new group's real key, once the server names it.
+    created: Option<i64>,
+    /// People still to appear in the group before an add counts as done.
+    awaiting: Vec<i64>,
+}
+
+#[derive(Default)]
+pub(crate) struct Requests {
+    command: Option<Command>,
+    unresolved: HashSet<Vec<i64>>,
+}
+
+impl Requests {
+    fn busy(&self) -> bool {
+        self.command.as_ref().is_some_and(|c| c.stage.active())
+    }
+}
+
+trait ManageGateway {
+    fn rename(&mut self, key: i64, name: &str) -> Option<i64>;
+    fn add(&mut self, key: i64, ids: &[i64]) -> Option<i64>;
+    fn remove(&mut self, key: i64, contact: i64) -> Option<i64>;
+    fn delete(&mut self, key: i64) -> Option<i64>;
+    fn mute(&mut self, key: i64, expire: i64) -> Option<i64>;
+    /// The task ID and the temporary thread key.
+    fn create(&mut self, ids: &[i64]) -> Option<(i64, i64)>;
+}
+
+impl ManageGateway for Connector {
+    fn rename(&mut self, key: i64, name: &str) -> Option<i64> {
+        self.rename_thread(key, name).ok()
+    }
+    fn add(&mut self, key: i64, ids: &[i64]) -> Option<i64> {
+        self.add_participants(key, ids).ok()
+    }
+    fn remove(&mut self, key: i64, contact: i64) -> Option<i64> {
+        self.remove_participant(key, contact).ok()
+    }
+    fn delete(&mut self, key: i64) -> Option<i64> {
+        self.delete_thread(key).ok()
+    }
+    fn mute(&mut self, key: i64, expire: i64) -> Option<i64> {
+        self.mute_thread(key, expire).ok()
+    }
+    fn create(&mut self, ids: &[i64]) -> Option<(i64, i64)> {
+        self.create_group(ids).ok()
+    }
+}
+
+/// Whether the saved chat allows this action. An encrypted chat allows none.
+/// Deleting does not require membership, so a group can be deleted after it
+/// was left.
+fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
+    if info.encrypted || !matches!(info.kind, 1 | 2) {
+        return false;
+    }
+    let group = info.kind == 2;
+    let own_group = group && info.member;
+    // A one-to-one chat may be saved before its participant rows.
+    let inside = info.member || (!group && !info.listed);
+    let other = |id: i64| id.to_string() != account;
+    match action {
+        Action::Rename(_) | Action::Leave => own_group,
+        Action::Add(ids) => own_group && ids.iter().all(|id| other(*id)),
+        Action::Remove(id) => {
+            own_group
+                && other(*id)
+                && info
+                    .members
+                    .iter()
+                    .any(|member| member.contact_id == id.to_string())
+        }
+        Action::Delete => true,
+        Action::Mute(_) => inside,
+    }
+}
+
+fn valid_input(action: &Action) -> bool {
+    match action {
+        Action::Rename(name) => valid_group_name(name),
+        Action::Add(ids) => valid_members(ids, 1),
+        Action::Remove(id) => *id > 0,
+        Action::Mute(expire) => valid_mute(*expire),
+        Action::Leave | Action::Delete => true,
+    }
+}
+
+/// Server rows that show a sent command took effect. Returns true when they do.
+fn confirmed_by(command: &mut Command, account: i64, records: &[Record]) -> bool {
+    let Target::Chat { key, action } = &command.target else {
+        let Some(temporary) = command.temporary else {
+            return false;
+        };
+        let real = replaced_thread(records, temporary).or_else(|| {
+            records
+                .iter()
+                .any(|r| matches!(r, Record::Thread(t) if t.thread_key == temporary))
+                .then_some(temporary)
+        });
+        command.created = command.created.or(real);
+        return command.created.is_some();
+    };
+    let key = *key;
+    let removed = |contact: i64| {
+        records.iter().any(|r| {
+            matches!(r, Record::ParticipantRemoved { thread_key, contact_id }
+                if *thread_key == key && *contact_id == contact)
+        })
+    };
+    match action {
+        Action::Rename(name) => records.iter().any(|r| match r {
+            Record::ThreadUpdate(ThreadUpdate::Name {
+                thread_key,
+                name: Some(saved),
+            }) => *thread_key == key && saved.as_str() == name.as_str(),
+            Record::Thread(t) => t.thread_key == key && t.name.as_deref() == Some(name.as_str()),
+            _ => false,
+        }),
+        Action::Add(_) => {
+            for record in records {
+                if let Record::ParticipantAdded(added) = record
+                    && added.thread_key == key
+                {
+                    command.awaiting.retain(|id| *id != added.contact_id);
+                }
+            }
+            command.awaiting.is_empty()
+        }
+        Action::Remove(contact) => removed(*contact),
+        Action::Leave => removed(account),
+        Action::Delete => records
+            .iter()
+            .any(|r| matches!(r, Record::ThreadDeleted { thread_key } if *thread_key == key)),
+        Action::Mute(expire) => records.iter().any(|r| {
+            let saved = match r {
+                Record::ThreadMute(mute) if mute.thread_key == key => Some(mute.expire_time_ms),
+                Record::Thread(t) if t.thread_key == key => t.mute_expire_time_ms,
+                _ => None,
+            };
+            saved.is_some_and(|saved| saved.max(-1) == *expire)
+        }),
+    }
+}
+
+/// Store the account-wide mutes the server reported, in record order.
+pub(super) fn apply_mutes(
+    store: &mut InboxStore,
+    account: &str,
+    records: &[Record],
+) -> Result<usize, (&'static str, &'static str)> {
+    let mut updates: Vec<(String, i64)> = Vec::new();
+    for record in records {
+        match record {
+            Record::Thread(t) if t.thread_key > 0 => {
+                if let Some(until) = t.mute_expire_time_ms {
+                    updates.push((t.thread_key.to_string(), until));
+                }
+            }
+            Record::ThreadMute(mute) => {
+                updates.push((mute.thread_key.to_string(), mute.expire_time_ms));
+            }
+            Record::ThreadDeleted { thread_key } => {
+                let gone = thread_key.to_string();
+                updates.retain(|(thread, _)| *thread != gone);
+            }
+            _ => {}
+        }
+    }
+    if updates.is_empty() {
+        return Ok(0);
+    }
+    let _writer = inbox_write_lock();
+    let mut changed = 0;
+    for chunk in updates.chunks(MAX_MUTE_UPDATES) {
+        changed += store
+            .apply_mutes(account, chunk)
+            .map_err(|e| ("mutes", e.code()))?;
+    }
+    Ok(changed)
+}
+
+/// The saved chat behind a queue request. Reads the inbox; off the main thread.
+fn saved_chat(path: &std::path::Path, account: &str, thread: &str) -> Option<ChatInfo> {
+    thread_local! {
+        static READER: std::cell::RefCell<InboxReader> =
+            std::cell::RefCell::new(InboxReader::default());
+    }
+    let _writer = inbox_write_lock();
+    READER
+        .with(|reader| reader.borrow_mut().chat_info(path, account, thread))
+        .ok()
+        .flatten()
+}
+
+impl Shared {
+    /// Queue one action on a saved chat. `None` when nothing was queued:
+    /// sending is off, the session is not live, another command is running,
+    /// the input is unusable or the saved chat does not allow it.
+    pub(crate) fn queue_manage(&self, thread: &str, action: Action) -> Option<u64> {
+        if !self.sending_allowed() || !self.live() || !valid_input(&action) {
+            return None;
+        }
+        let key = plain::key(thread)?;
+        let (path, account) = self.inbox.get()?;
+        if !permitted(&saved_chat(path, account, thread)?, account, &action) {
+            return None;
+        }
+        let awaiting = match &action {
+            Action::Add(ids) => ids.clone(),
+            _ => Vec::new(),
+        };
+        self.queue(Target::Chat { key, action }, awaiting, Stage::Queued)
+    }
+
+    /// Queue a new group with these people. A set whose earlier request has an
+    /// unknown outcome gets an `unknown` command that sends nothing.
+    pub(crate) fn queue_group(&self, mut others: Vec<i64>) -> Option<u64> {
+        if !self.sending_allowed() || !self.live() || !valid_members(&others, MIN_GROUP_OTHERS) {
+            return None;
+        }
+        let (_, account) = self.inbox.get()?;
+        if others.iter().any(|id| id.to_string() == *account) {
+            return None;
+        }
+        others.sort_unstable();
+        let stage = {
+            let requests = lock(&self.manage);
+            if requests.unresolved.contains(&others) {
+                Stage::Unknown
+            } else if requests.unresolved.len() >= MAX_UNRESOLVED {
+                return None;
+            } else {
+                Stage::Queued
+            }
+        };
+        self.queue(Target::Group(others), Vec::new(), stage)
+    }
+
+    fn queue(&self, target: Target, awaiting: Vec<i64>, stage: Stage) -> Option<u64> {
+        let mut requests = lock(&self.manage);
+        if requests.busy() {
+            return None;
+        }
+        let id = self.next_request.fetch_add(1, Ordering::Relaxed);
+        requests.command = Some(Command {
+            id,
+            target,
+            stage,
+            task: None,
+            temporary: None,
+            created: None,
+            awaiting,
+        });
+        Some(id)
+    }
+
+    /// `queued`, `sent`, `done`, `failed`, `unknown`, or `absent`.
+    #[cfg_attr(
+        not(any(target_os = "android", feature = "host-jni", test)),
+        allow(dead_code)
+    )]
+    pub(crate) fn manage_state(&self, request: u64) -> &'static str {
+        lock(&self.manage)
+            .command
+            .as_ref()
+            .filter(|c| c.id == request)
+            .map_or("absent", |c| c.stage.name())
+    }
+
+    /// The thread key of the group this request made, when known.
+    #[cfg_attr(
+        not(any(target_os = "android", feature = "host-jni", test)),
+        allow(dead_code)
+    )]
+    pub(crate) fn created_group(&self, request: u64) -> Option<String> {
+        lock(&self.manage)
+            .command
+            .as_ref()
+            .filter(|c| c.id == request)
+            .and_then(|c| c.created)
+            .map(|key| key.to_string())
+    }
+
+    pub(super) fn drain_manage(
+        self: &Arc<Self>,
+        connector: &mut Connector,
+        store: &InboxStore,
+        account: &str,
+    ) {
+        let plain = |connector: &Connector, key| connector.allows_plain(key);
+        self.dispatch_manage(connector, plain, store, account, Instant::now());
+    }
+
+    fn dispatch_manage<G: ManageGateway>(
+        &self,
+        gateway: &mut G,
+        allows_plain: impl Fn(&G, i64) -> bool,
+        store: &InboxStore,
+        account: &str,
+        now: Instant,
+    ) {
+        // Take the work, then check and send without holding the lock Java reads through.
+        let (id, target) = {
+            let mut requests = lock(&self.manage);
+            let Some(command) = requests.command.as_mut() else {
+                return;
+            };
+            match command.stage {
+                Stage::Sent(until) if now >= until => {
+                    command.stage = Stage::Unknown;
+                    if let Target::Group(others) = &command.target {
+                        let others = others.clone();
+                        requests.unresolved.insert(others);
+                    }
+                    return;
+                }
+                Stage::Queued => (command.id, command.target.clone()),
+                _ => return,
+            }
+        };
+        let allowed = self.sending_allowed() && self.live();
+        let mut temporary = None;
+        let task = match &target {
+            _ if !allowed => None,
+            Target::Chat { key, action } => {
+                let key = *key;
+                let ok = allows_plain(gateway, key)
+                    && store
+                        .chat_info(account, &key.to_string())
+                        .ok()
+                        .flatten()
+                        .is_some_and(|info| permitted(&info, account, action));
+                match action {
+                    _ if !ok => None,
+                    Action::Rename(name) => gateway.rename(key, name),
+                    Action::Add(ids) => gateway.add(key, ids),
+                    Action::Remove(contact) => gateway.remove(key, *contact),
+                    Action::Leave => plain::key(account).and_then(|own| gateway.remove(key, own)),
+                    Action::Delete => gateway.delete(key),
+                    Action::Mute(expire) => gateway.mute(key, *expire),
+                }
+            }
+            Target::Group(others) => gateway.create(others).map(|(task, key)| {
+                temporary = Some(key);
+                task
+            }),
+        };
+        let mut requests = lock(&self.manage);
+        if let Some(command) = requests.command.as_mut().filter(|c| c.id == id) {
+            command.task = task;
+            command.temporary = temporary;
+            command.stage = match task {
+                Some(_) => Stage::Sent(now + MAX_WAIT),
+                None => Stage::Failed,
+            };
+        }
+    }
+
+    /// Call after the rows were saved, so `done` implies the inbox shows them.
+    pub(super) fn observe_manage(&self, account: &str, records: &[Record]) {
+        let Some(own) = plain::key(account) else {
+            return;
+        };
+        let mut requests = lock(&self.manage);
+        let Some(command) = requests.command.as_mut() else {
+            return;
+        };
+        if !matches!(command.stage, Stage::Sent(_)) || !confirmed_by(command, own, records) {
+            return;
+        }
+        command.stage = Stage::Done;
+    }
+
+    pub(super) fn manage_answered(
+        &self,
+        task: i64,
+        outcome: ChatOutcome,
+        created: Option<i64>,
+        now: Instant,
+    ) {
+        let mut requests = lock(&self.manage);
+        let Some(command) = requests.command.as_mut().filter(|c| c.task == Some(task)) else {
+            return;
+        };
+        command.created = command.created.or(created);
+        let Stage::Sent(until) = command.stage else {
+            return;
+        };
+        command.stage = match outcome {
+            ChatOutcome::Confirmed => Stage::Done,
+            ChatOutcome::Rejected => Stage::Failed,
+            ChatOutcome::Answered => Stage::Sent(until.min(now + ANSWERED_WAIT)),
+            ChatOutcome::Unanswered => Stage::Unknown,
+        };
+        if command.stage == Stage::Unknown
+            && let Target::Group(others) = &command.target
+        {
+            let others = others.clone();
+            requests.unresolved.insert(others);
+        }
+    }
+
+    /// The session ended: what never left failed, what left is unknown.
+    pub(super) fn finish_manage(&self) {
+        if let Some(command) = lock(&self.manage).command.as_mut() {
+            command.stage = match command.stage {
+                Stage::Queued => Stage::Failed,
+                Stage::Sent(_) => Stage::Unknown,
+                stage => stage,
+            };
+        }
+    }
+}
+
+#[cfg(any(target_os = "android", feature = "host-jni"))]
+mod jni_boundary {
+    use super::Action;
+    use crate::inbox_jni::{READER, identifier, read_path, read_text};
+    use jni::{
+        JNIEnv,
+        objects::{JClass, JObject, JObjectArray, JString},
+        sys::{JNI_FALSE, jboolean, jint, jlong, jobjectArray, jstring},
+    };
+    use std::{
+        panic::{AssertUnwindSafe, catch_unwind},
+        path::Path,
+        ptr,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    use zeroize::Zeroizing;
+
+    const RENAME: jint = 1;
+    const ADD: jint = 2;
+    const REMOVE: jint = 3;
+    const LEAVE: jint = 4;
+    const DELETE: jint = 5;
+    const MUTE: jint = 6;
+    const CREATE: jint = 7;
+    /// Longest ID list accepted from Java.
+    const MAX_IDS: i32 = 64;
+
+    fn keys(env: &mut JNIEnv<'_>, ids: &JObjectArray<'_>) -> Option<Vec<i64>> {
+        if ids.is_null() {
+            return Some(Vec::new());
+        }
+        let count = env.get_array_length(ids).ok()?;
+        if count > MAX_IDS {
+            return None;
+        }
+        let mut keys = Vec::with_capacity(count as usize);
+        for index in 0..count {
+            let item = JString::from(env.get_object_array_element(ids, index).ok()?);
+            keys.push(super::super::plain::key(&identifier(env, &item).ok()?)?);
+            env.delete_local_ref(item).ok()?;
+        }
+        Some(keys)
+    }
+
+    fn strings(env: &mut JNIEnv<'_>, values: &[String]) -> Option<jobjectArray> {
+        let array = env
+            .new_object_array(values.len() as i32, "java/lang/String", JObject::null())
+            .ok()?;
+        for (index, value) in values.iter().enumerate() {
+            let text = env.auto_local(env.new_string(value).ok()?);
+            env.set_object_array_element(&array, index as i32, &text)
+                .ok()?;
+        }
+        Some(array.into_raw())
+    }
+
+    fn string(env: &JNIEnv<'_>, value: &str) -> jstring {
+        env.new_string(value)
+            .map(|value| value.into_raw())
+            .unwrap_or(ptr::null_mut())
+    }
+
+    /// The saved chat: encrypted, kind, member, listed, name, mute, then an ID
+    /// and a name for each member. Null when unknown or unreadable. Reads the
+    /// inbox; call off the main thread.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_infoNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        inbox: JString<'_>,
+        account: JString<'_>,
+        thread: JString<'_>,
+    ) -> jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &inbox).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let thread = identifier(&mut env, &thread).ok()?;
+            let info = {
+                let _writer = super::super::inbox_write_lock();
+                READER
+                    .with_borrow_mut(|r| r.chat_info(Path::new(&path), &account, &thread))
+                    .ok()??
+            };
+            let flag = |on: bool| if on { "1" } else { "0" }.to_owned();
+            let mut values = vec![
+                flag(info.encrypted),
+                info.kind.to_string(),
+                flag(info.member),
+                flag(info.listed),
+                info.name.unwrap_or_default(),
+                info.mute_until_ms.to_string(),
+            ];
+            for member in info.members {
+                values.push(member.contact_id);
+                values.push(member.name.unwrap_or_default());
+            }
+            strings(&mut env, &values)
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(ptr::null_mut())
+    }
+
+    /// Whether the account-wide mute applies now. False when it cannot be read.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_mutedNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        inbox: JString<'_>,
+        account: JString<'_>,
+        thread: JString<'_>,
+    ) -> jboolean {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &inbox).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let thread = identifier(&mut env, &thread).ok()?;
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+            let now = i64::try_from(now.as_millis()).ok()?;
+            READER
+                .with_borrow_mut(|r| r.account_muted(Path::new(&path), &account, &thread, now))
+                .ok()
+        }))
+        .ok()
+        .flatten()
+        .map_or(JNI_FALSE, |muted| muted as jboolean)
+    }
+
+    /// Returns a request number, or 0 when nothing was queued. Reads the inbox;
+    /// call off the main thread.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_requestNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        action: jint,
+        thread: JString<'_>,
+        name: JString<'_>,
+        ids: JObjectArray<'_>,
+        mute_until: jlong,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::super::session(handle as u64)?;
+            let ids = keys(&mut env, &ids)?;
+            if action == CREATE {
+                return shared.queue_group(ids);
+            }
+            let thread = identifier(&mut env, &thread).ok()?;
+            let action = match action {
+                RENAME => Action::Rename(Zeroizing::new(read_text(&mut env, &name, 512).ok()?)),
+                ADD => Action::Add(ids),
+                REMOVE => match ids.as_slice() {
+                    [id] => Action::Remove(*id),
+                    _ => return None,
+                },
+                LEAVE => Action::Leave,
+                DELETE => Action::Delete,
+                MUTE => Action::Mute(mute_until),
+                _ => return None,
+            };
+            shared.queue_manage(&thread, action)
+        }))
+        .ok()
+        .flatten()
+        .map_or(0, |id| id as jlong)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_stateNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        request: jlong,
+    ) -> jstring {
+        let state = catch_unwind(|| {
+            super::super::session(handle as u64).map(|s| s.manage_state(request as u64))
+        })
+        .ok()
+        .flatten()
+        .unwrap_or("absent");
+        string(&env, state)
+    }
+
+    /// The new group's chat ID, or null while unknown.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_createdNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        request: jlong,
+    ) -> jstring {
+        catch_unwind(|| {
+            super::super::session(handle as u64).and_then(|s| s.created_group(request as u64))
+        })
+        .ok()
+        .flatten()
+        .map_or(ptr::null_mut(), |key| string(&env, &key))
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,148 @@
+//! Chat management on an open connection: rename, members, delete, mute and
+//! new groups.
+//!
+//! **Unverified on a live account.** Each request is one task on its own
+//! one-off stream, sent at most once and never retried. The queues and labels
+//! are listed in [`crate::gateway::manage`].
+
+use super::{
+    core::{Connector, ConnectorError, ConnectorEvent, PendingKind},
+    people::{ChatOutcome, failed},
+};
+use crate::{
+    gateway::manage::{
+        AddParticipants, CreateGroup, DeleteThread, MuteThread, RemoveParticipant, RenameThread,
+    },
+    lightspeed::{Record, TaskSignal, Value},
+};
+
+/// The procedure that maps a new group's temporary key to its real one.
+const REPLACE_OPTIMISTIC_THREAD: &str = "replaceOptimisticThread";
+
+impl Connector {
+    /// Rename a group. Has a server effect. The caller checks that the thread
+    /// is a group the account is in; this refuses encrypted threads it knows.
+    pub fn rename_thread(&mut self, thread_key: i64, name: &str) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        self.open_task(
+            &RenameThread { thread_key, name },
+            PendingKind::Manage { thread_key },
+        )
+    }
+
+    pub fn add_participants(
+        &mut self,
+        thread_key: i64,
+        contact_ids: &[i64],
+    ) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        let task = AddParticipants {
+            thread_key,
+            contact_ids,
+        };
+        self.open_task(&task, PendingKind::Manage { thread_key })
+    }
+
+    /// Remove a member, or leave when `contact_id` is the account.
+    pub fn remove_participant(
+        &mut self,
+        thread_key: i64,
+        contact_id: i64,
+    ) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        let task = RemoveParticipant {
+            thread_key,
+            contact_id,
+        };
+        self.open_task(&task, PendingKind::Manage { thread_key })
+    }
+
+    /// Delete the account's copy of a chat. It does not leave a group.
+    pub fn delete_thread(&mut self, thread_key: i64) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        self.open_task(
+            &DeleteThread { thread_key },
+            PendingKind::Manage { thread_key },
+        )
+    }
+
+    /// Set the account-wide mute. See [`crate::gateway::manage::MuteThread`].
+    pub fn mute_thread(
+        &mut self,
+        thread_key: i64,
+        expire_time_ms: i64,
+    ) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        let task = MuteThread {
+            thread_key,
+            expire_time_ms,
+        };
+        self.open_task(&task, PendingKind::Manage { thread_key })
+    }
+
+    /// Create a group with these people. Returns the task ID and the temporary
+    /// thread key the server is asked to replace.
+    pub fn create_group(&mut self, participants: &[i64]) -> Result<(i64, i64), ConnectorError> {
+        let mut next = || self.time_ids.next_now().map_err(|_| ConnectorError::Clock);
+        let (thread_id, otid) = (next()?, next()?);
+        let task = CreateGroup {
+            participants,
+            thread_id,
+            otid,
+        };
+        let task_id = self.open_task(
+            &task,
+            PendingKind::Manage {
+                thread_key: thread_id,
+            },
+        )?;
+        Ok((task_id, thread_id))
+    }
+}
+
+/// The real key of a group created under `temporary`, when the records say.
+pub fn replaced_thread(records: &[Record], temporary: i64) -> Option<i64> {
+    records.iter().find_map(|record| match record {
+        Record::Unhandled { name, args } if name == REPLACE_OPTIMISTIC_THREAD => {
+            match (args.first(), args.get(1)) {
+                (Some(Value::I64(old)), Some(Value::I64(real)))
+                    if *old == temporary && *real > 0 =>
+                {
+                    Some(*real)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+}
+
+pub(super) fn answered(
+    task_id: i64,
+    thread_key: i64,
+    records: Option<&[Record]>,
+) -> ConnectorEvent {
+    let mut real = None;
+    let outcome = match records {
+        None => ChatOutcome::Unanswered,
+        Some(records) if failed(task_id, records) => ChatOutcome::Rejected,
+        Some(records) => {
+            real = replaced_thread(records, thread_key);
+            let done = real.is_some()
+                || records.iter().any(|record| {
+                    matches!(record, Record::Task(TaskSignal::Completed { task_id: id, success })
+                        if *id == task_id && *success)
+                });
+            if done {
+                ChatOutcome::Confirmed
+            } else {
+                ChatOutcome::Answered
+            }
+        }
+    };
+    ConnectorEvent::ManageResult {
+        task_id,
+        outcome,
+        created: real,
+    }
+}

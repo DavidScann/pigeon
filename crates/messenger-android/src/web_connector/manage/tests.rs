@@ -1,0 +1,487 @@
+//! Synthetic IDs and names only.
+
+use super::*;
+use messenger_core::sqlite::inbox::ParticipantChange;
+use messenger_protocol::lightspeed::{ThreadMute, ThreadParticipant, Value};
+
+const OWN: &str = "7";
+const GROUP: i64 = 42;
+const DIRECT: i64 = 8;
+const SECRET: i64 = 43;
+
+#[derive(Default)]
+struct Fake {
+    sent: Vec<String>,
+    refuse: bool,
+    encrypted: Vec<i64>,
+}
+
+impl Fake {
+    fn task(&mut self, what: String) -> Option<i64> {
+        if self.refuse {
+            return None;
+        }
+        self.sent.push(what);
+        Some(self.sent.len() as i64 - 1)
+    }
+}
+
+impl ManageGateway for Fake {
+    fn rename(&mut self, key: i64, name: &str) -> Option<i64> {
+        self.task(format!("rename {key} {name}"))
+    }
+    fn add(&mut self, key: i64, ids: &[i64]) -> Option<i64> {
+        self.task(format!("add {key} {ids:?}"))
+    }
+    fn remove(&mut self, key: i64, contact: i64) -> Option<i64> {
+        self.task(format!("remove {key} {contact}"))
+    }
+    fn delete(&mut self, key: i64) -> Option<i64> {
+        self.task(format!("delete {key}"))
+    }
+    fn mute(&mut self, key: i64, expire: i64) -> Option<i64> {
+        self.task(format!("mute {key} {expire}"))
+    }
+    fn create(&mut self, ids: &[i64]) -> Option<(i64, i64)> {
+        self.task(format!("create {ids:?}"))
+            .map(|task| (task, 1_000 + task))
+    }
+}
+
+struct Fixture {
+    root: std::path::PathBuf,
+    store: InboxStore,
+    shared: Shared,
+    gateway: Fake,
+    now: Instant,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn thread(id: i64, kind: i64) -> ThreadMeta {
+    ThreadMeta {
+        thread_id: id.to_string(),
+        name: Some("Synthetic".into()),
+        kind,
+        encrypted: kind == 16,
+        last_activity_ms: 10,
+        unread_count: None,
+        has_messages: false,
+    }
+}
+
+fn member(thread: i64, contact: i64) -> ParticipantChange {
+    ParticipantChange::Add {
+        thread_id: thread.to_string(),
+        contact_id: contact.to_string(),
+    }
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root =
+            std::env::temp_dir().join(format!("messengpui-manage-{}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("db");
+        let mut store = InboxStore::open(&path, OWN).unwrap();
+        store
+            .upsert_threads(
+                OWN,
+                &[thread(GROUP, 2), thread(DIRECT, 1), thread(SECRET, 16)],
+            )
+            .unwrap();
+        store
+            .apply_participants(
+                OWN,
+                &[
+                    member(GROUP, 7),
+                    member(GROUP, 8),
+                    member(GROUP, 9),
+                    member(DIRECT, 7),
+                    member(DIRECT, 8),
+                    member(SECRET, 7),
+                    member(SECRET, 8),
+                ],
+            )
+            .unwrap();
+        let shared = Shared::new(true);
+        lock(&shared.status).phase = Phase::Live;
+        shared.inbox.set((path, OWN.into())).unwrap();
+        Self {
+            root,
+            store,
+            shared,
+            gateway: Fake::default(),
+            now: Instant::now(),
+        }
+    }
+
+    fn queue(&self, thread: i64, action: Action) -> Option<u64> {
+        self.shared.queue_manage(&thread.to_string(), action)
+    }
+
+    fn dispatch(&mut self, seconds: u64) {
+        let plain = |gateway: &Fake, key| !gateway.encrypted.contains(&key);
+        self.shared.dispatch_manage(
+            &mut self.gateway,
+            plain,
+            &self.store,
+            OWN,
+            self.now + Duration::from_secs(seconds),
+        );
+    }
+
+    fn state(&self, request: u64) -> &'static str {
+        self.shared.manage_state(request)
+    }
+
+    fn sent(&mut self, thread: i64, action: Action) -> u64 {
+        let request = self.queue(thread, action).unwrap();
+        self.dispatch(0);
+        assert_eq!(self.state(request), "sent");
+        request
+    }
+
+    fn observe(&self, records: &[Record]) {
+        self.shared.observe_manage(OWN, records);
+    }
+
+    fn last_task(&self) -> i64 {
+        self.gateway.sent.len() as i64 - 1
+    }
+
+    fn answer(&self, outcome: ChatOutcome) {
+        self.shared
+            .manage_answered(self.last_task(), outcome, None, self.now);
+    }
+}
+
+fn name(value: &str) -> Action {
+    Action::Rename(Zeroizing::new(value.into()))
+}
+
+fn every_action() -> Vec<Action> {
+    vec![
+        name("New"),
+        Action::Add(vec![11]),
+        Action::Remove(8),
+        Action::Leave,
+        Action::Delete,
+        Action::Mute(-1),
+    ]
+}
+
+#[test]
+fn nothing_is_queued_for_an_encrypted_or_unknown_chat() {
+    let mut f = Fixture::new();
+    for action in every_action() {
+        assert_eq!(f.queue(SECRET, action.clone()), None);
+        assert_eq!(f.queue(999, action), None);
+    }
+    assert!(lock(&f.shared.manage).command.is_none());
+    f.dispatch(0);
+    assert!(f.gateway.sent.is_empty());
+}
+
+#[test]
+fn queueing_needs_sending_a_live_session_and_a_fitting_chat() {
+    let f = Fixture::new();
+    f.shared.set_sending_allowed(false);
+    for action in every_action() {
+        assert_eq!(f.queue(GROUP, action), None);
+    }
+    assert_eq!(f.shared.queue_group(vec![8, 9]), None);
+    f.shared.set_sending_allowed(true);
+    lock(&f.shared.status).phase = Phase::Syncing;
+    assert_eq!(f.queue(GROUP, Action::Delete), None);
+    lock(&f.shared.status).phase = Phase::Live;
+    for action in [
+        name("x"),
+        Action::Add(vec![11]),
+        Action::Leave,
+        Action::Remove(8),
+    ] {
+        assert_eq!(f.queue(DIRECT, action), None, "a one-to-one is not a group");
+    }
+    assert_eq!(
+        f.queue(GROUP, Action::Remove(7)),
+        None,
+        "leaving is its own action"
+    );
+    assert_eq!(f.queue(GROUP, Action::Remove(99)), None);
+    assert_eq!(f.queue(GROUP, Action::Add(vec![7])), None);
+    assert_eq!(f.queue(GROUP, Action::Add(vec![11, 11])), None);
+    assert_eq!(f.queue(GROUP, name("  ")), None);
+    assert_eq!(f.queue(GROUP, Action::Mute(-2)), None);
+    assert_eq!(f.shared.queue_group(vec![8]), None);
+    assert_eq!(f.shared.queue_group(vec![7, 8]), None);
+    let first = f.queue(GROUP, name("x")).unwrap();
+    assert_eq!(f.queue(GROUP, name("x")), None, "one at a time");
+    assert_eq!(f.shared.queue_group(vec![8, 9]), None);
+    assert_eq!(f.state(first), "queued");
+}
+
+#[test]
+fn a_left_group_can_still_be_deleted_but_not_changed() {
+    let mut f = Fixture::new();
+    f.store
+        .apply_participants(
+            OWN,
+            &[ParticipantChange::Remove {
+                thread_id: GROUP.to_string(),
+                contact_id: OWN.into(),
+            }],
+        )
+        .unwrap();
+    for action in [
+        name("x"),
+        Action::Leave,
+        Action::Mute(0),
+        Action::Add(vec![11]),
+    ] {
+        assert_eq!(f.queue(GROUP, action), None);
+    }
+    f.sent(GROUP, Action::Delete);
+    assert_eq!(f.gateway.sent, ["delete 42"]);
+}
+
+#[test]
+fn each_command_leaves_once() {
+    let mut f = Fixture::new();
+    for (chat, action, wire) in [
+        (GROUP, name("New"), "rename 42 New"),
+        (GROUP, Action::Add(vec![11, 12]), "add 42 [11, 12]"),
+        (GROUP, Action::Remove(8), "remove 42 8"),
+        (GROUP, Action::Leave, "remove 42 7"),
+        (DIRECT, Action::Delete, "delete 8"),
+        (DIRECT, Action::Mute(-1), "mute 8 -1"),
+    ] {
+        f.gateway.sent.clear();
+        let request = f.sent(chat, action);
+        f.dispatch(1);
+        f.dispatch(2);
+        assert_eq!(f.gateway.sent, [wire]);
+        f.answer(ChatOutcome::Confirmed);
+        assert_eq!(f.state(request), "done");
+        f.dispatch(100);
+        assert_eq!(f.state(request), "done");
+        assert_eq!(f.gateway.sent.len(), 1);
+    }
+}
+
+#[test]
+fn the_switch_and_the_saved_chat_are_checked_again_before_leaving() {
+    let mut f = Fixture::new();
+    let off = f.queue(GROUP, name("x")).unwrap();
+    f.shared.set_sending_allowed(false);
+    f.dispatch(0);
+    assert_eq!(f.state(off), "failed");
+    f.shared.set_sending_allowed(true);
+
+    let left = f.queue(GROUP, name("x")).unwrap();
+    f.store
+        .apply_participants(
+            OWN,
+            &[ParticipantChange::Remove {
+                thread_id: GROUP.to_string(),
+                contact_id: OWN.into(),
+            }],
+        )
+        .unwrap();
+    f.dispatch(0);
+    assert_eq!(f.state(left), "failed");
+
+    let cut = f.queue(DIRECT, Action::Mute(0)).unwrap();
+    f.gateway.encrypted.push(DIRECT);
+    f.dispatch(0);
+    assert_eq!(f.state(cut), "failed");
+
+    let moved = f.queue(DIRECT, Action::Delete);
+    assert!(moved.is_some());
+    f.store.upsert_threads(OWN, &[thread(DIRECT, 16)]).unwrap();
+    f.gateway.encrypted.clear();
+    f.dispatch(0);
+    assert_eq!(f.state(moved.unwrap()), "failed");
+    assert!(f.gateway.sent.is_empty());
+
+    f.gateway.refuse = true;
+    let refused = f.queue(GROUP, Action::Delete).unwrap();
+    f.dispatch(0);
+    assert_eq!(f.state(refused), "failed");
+}
+
+#[test]
+fn outcomes_end_done_failed_or_unknown() {
+    let mut f = Fixture::new();
+    let rejected = f.sent(GROUP, name("x"));
+    f.answer(ChatOutcome::Rejected);
+    assert_eq!(f.state(rejected), "failed");
+
+    let silent = f.sent(GROUP, name("x"));
+    f.answer(ChatOutcome::Unanswered);
+    assert_eq!(f.state(silent), "unknown");
+
+    let vague = f.sent(GROUP, name("x"));
+    f.answer(ChatOutcome::Answered);
+    f.dispatch(9);
+    assert_eq!(f.state(vague), "sent");
+    f.dispatch(10);
+    assert_eq!(f.state(vague), "unknown");
+
+    let quiet = f.sent(GROUP, name("x"));
+    f.dispatch(44);
+    assert_eq!(f.state(quiet), "sent");
+    f.dispatch(45);
+    assert_eq!(f.state(quiet), "unknown");
+    assert_eq!(f.gateway.sent.len(), 4, "nothing was retried");
+
+    let waiting = f.queue(GROUP, name("x")).unwrap();
+    f.shared.finish_manage();
+    assert_eq!(f.state(waiting), "failed");
+    let flying = f.sent(GROUP, name("x"));
+    f.shared.finish_manage();
+    assert_eq!(f.state(flying), "unknown");
+    f.dispatch(1);
+    assert_eq!(f.gateway.sent.len(), 5);
+    assert_eq!(f.state(flying + 1), "absent");
+}
+
+#[test]
+fn the_servers_rows_confirm_the_matching_command_only() {
+    let mut f = Fixture::new();
+    let added = |thread_key, contact_id| {
+        Record::ParticipantAdded(ThreadParticipant {
+            thread_key,
+            contact_id,
+            nickname: None,
+            is_admin: false,
+        })
+    };
+    let removed = |contact_id| Record::ParticipantRemoved {
+        thread_key: GROUP,
+        contact_id,
+    };
+    let renamed = |value: &str| {
+        Record::ThreadUpdate(ThreadUpdate::Name {
+            thread_key: GROUP,
+            name: Some(value.into()),
+        })
+    };
+    let muted = |thread_key, expire_time_ms| {
+        Record::ThreadMute(ThreadMute {
+            thread_key,
+            expire_time_ms,
+        })
+    };
+
+    let request = f.sent(GROUP, name("New"));
+    f.observe(&[renamed("Other")]);
+    assert_eq!(f.state(request), "sent");
+    f.observe(&[renamed("New")]);
+    assert_eq!(f.state(request), "done");
+
+    let request = f.sent(GROUP, Action::Add(vec![11, 12]));
+    f.observe(&[added(GROUP, 11), added(DIRECT, 12)]);
+    assert_eq!(f.state(request), "sent");
+    f.observe(&[added(GROUP, 12)]);
+    assert_eq!(f.state(request), "done");
+
+    let request = f.sent(GROUP, Action::Remove(8));
+    f.observe(&[removed(9)]);
+    assert_eq!(f.state(request), "sent");
+    f.observe(&[removed(8)]);
+    assert_eq!(f.state(request), "done");
+
+    let request = f.sent(GROUP, Action::Leave);
+    f.observe(&[removed(7)]);
+    assert_eq!(f.state(request), "done");
+
+    let request = f.sent(DIRECT, Action::Mute(-1));
+    f.observe(&[muted(GROUP, -1), muted(DIRECT, 0)]);
+    assert_eq!(f.state(request), "sent");
+    f.observe(&[muted(DIRECT, -1)]);
+    assert_eq!(f.state(request), "done");
+
+    let request = f.sent(DIRECT, Action::Delete);
+    f.observe(&[Record::ThreadDeleted { thread_key: DIRECT }]);
+    assert_eq!(f.state(request), "done");
+    // A later answer cannot move a settled command.
+    f.answer(ChatOutcome::Rejected);
+    assert_eq!(f.state(request), "done");
+}
+
+#[test]
+fn a_new_group_reports_its_key_and_is_not_requested_twice_while_unknown() {
+    let mut f = Fixture::new();
+    let first = f.shared.queue_group(vec![9, 8]).unwrap();
+    f.dispatch(0);
+    assert_eq!(f.gateway.sent, ["create [8, 9]"]);
+    assert_eq!(f.shared.created_group(first), None);
+    f.observe(&[Record::Unhandled {
+        name: "replaceOptimisticThread".into(),
+        args: vec![Value::I64(1_000), Value::I64(555)],
+    }]);
+    assert_eq!(f.state(first), "done");
+    assert_eq!(f.shared.created_group(first).as_deref(), Some("555"));
+
+    let second = f.shared.queue_group(vec![8, 9]).unwrap();
+    f.dispatch(0);
+    f.answer(ChatOutcome::Unanswered);
+    assert_eq!(f.state(second), "unknown");
+    let again = f.shared.queue_group(vec![9, 8]).unwrap();
+    assert_eq!(f.state(again), "unknown");
+    f.dispatch(0);
+    assert_eq!(f.gateway.sent.len(), 2);
+    let other = f.shared.queue_group(vec![8, 10]).unwrap();
+    assert_eq!(f.state(other), "queued");
+    f.dispatch(0);
+    f.shared
+        .manage_answered(2, ChatOutcome::Confirmed, Some(777), f.now);
+    assert_eq!(f.shared.created_group(other).as_deref(), Some("777"));
+}
+
+#[test]
+fn the_status_json_carries_no_name_or_id() {
+    let mut f = Fixture::new();
+    f.sent(GROUP, name("Secret plan"));
+    let status = f.shared.status_json();
+    assert!(!status.contains("Secret") && !status.contains("\"42\""));
+}
+
+#[test]
+fn server_mutes_are_saved_from_both_row_kinds_and_dropped_with_the_chat() {
+    let mut f = Fixture::new();
+    let row = |key, mute| {
+        let Record::Thread(mut t) = crate::web_connector::tests::thread(key, 2, "x") else {
+            unreachable!()
+        };
+        t.mute_expire_time_ms = mute;
+        Record::Thread(t)
+    };
+    let setting = Record::ThreadMute(ThreadMute {
+        thread_key: DIRECT,
+        expire_time_ms: -1,
+    });
+    let until = |f: &Fixture, key: i64| {
+        f.store
+            .chat_info(OWN, &key.to_string())
+            .unwrap()
+            .unwrap()
+            .mute_until_ms
+    };
+    apply_mutes(&mut f.store, OWN, &[row(GROUP, Some(5_000)), setting]).unwrap();
+    assert_eq!((until(&f, GROUP), until(&f, DIRECT)), (5_000, -1));
+    apply_mutes(&mut f.store, OWN, &[row(GROUP, None)]).unwrap();
+    assert_eq!(until(&f, GROUP), 5_000, "an absent column says nothing");
+    apply_mutes(&mut f.store, OWN, &[row(GROUP, Some(0))]).unwrap();
+    assert_eq!(until(&f, GROUP), 0);
+    let deleted = [
+        row(GROUP, Some(-1)),
+        Record::ThreadDeleted { thread_key: GROUP },
+    ];
+    assert_eq!(apply_mutes(&mut f.store, OWN, &deleted), Ok(0));
+}

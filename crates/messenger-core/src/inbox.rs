@@ -53,6 +53,10 @@ pub use media::{MediaOutcome, PlainMedia};
 mod reactions;
 pub use reactions::{ReactionPerson, REACTION_PAGE};
 
+#[path = "inbox_manage.rs"]
+mod manage;
+pub use manage::{ChatInfo, ChatMember, MAX_LISTED_MEMBERS, MAX_MUTE_UPDATES, muted_at};
+
 #[path = "inbox_directory.rs"]
 mod directory;
 pub use directory::{CallTarget, ContactName, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPDATES, MAX_NAME_LOOKUPS, ParticipantChange, ThreadPeer, ThreadRoute};
@@ -322,6 +326,7 @@ impl InboxStore {
             receipts::migrate(&tx)?;
             history::migrate(&tx)?;
             folders::migrate(&tx)?;
+            manage::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -394,6 +399,7 @@ impl InboxStore {
         receipts::migrate(&tx)?;
         history::migrate(&tx)?;
         folders::migrate(&tx)?;
+        manage::migrate(&tx)?;
         tx.commit()?;
         Ok(())
     }

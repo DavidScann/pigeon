@@ -1628,3 +1628,107 @@ fn history_is_not_asked_for_without_a_reference_or_a_plain_chat() {
     assert!(h.connector.fetch_older_messages(-3, 5, "m").is_err());
     assert!(h.wire.take_sent().iter().all(|f| !matches!(f, Frame::Data(_))));
 }
+
+#[test]
+fn connector_manage_requests_send_one_task_and_report_the_answer() {
+    const GROUP: i64 = 300_000_000_000_001;
+    type Send = fn(&mut Connector) -> Result<i64, ConnectorError>;
+    let sends: [(&str, Send); 5] = [
+        ("32", |c| c.rename_thread(GROUP, "Synthetic")),
+        ("23", |c| c.add_participants(GROUP, &[PERSON])),
+        ("140", |c| c.remove_participant(GROUP, PERSON)),
+        ("146", |c| c.delete_thread(GROUP)),
+        ("144", |c| c.mute_thread(GROUP, -1)),
+    ];
+    let completion = |success: bool| {
+        call(
+            "mailboxTaskCompletionApiOnTaskCompletion",
+            vec![int(0), json!(success)],
+        )
+    };
+    for (label, send) in sends {
+        for (calls, outcome) in [
+            (vec![completion(true)], ChatOutcome::Confirmed),
+            (vec![completion(false)], ChatOutcome::Rejected),
+            (
+                vec![call("removeTask", vec![int(0)])],
+                ChatOutcome::Answered,
+            ),
+        ] {
+            let mut h = harness();
+            let task_id = send(&mut h.connector).unwrap();
+            assert_eq!(sent_task(&h)["label"], label);
+            let events = task_answer(&mut h, 0, 1, calls);
+            assert!(
+                events.contains(&ConnectorEvent::ManageResult {
+                    task_id,
+                    outcome,
+                    created: None
+                }),
+                "{label} {events:?}"
+            );
+        }
+        // An answer for another request says nothing about this one.
+        let mut h = harness();
+        let task_id = send(&mut h.connector).unwrap();
+        h.wire.take_sent();
+        let events = task_answer(&mut h, 0, 9, vec![completion(true)]);
+        assert!(events.contains(&ConnectorEvent::ManageResult {
+            task_id,
+            outcome: ChatOutcome::Unanswered,
+            created: None
+        }));
+    }
+}
+
+#[test]
+fn connector_manage_requests_refuse_encrypted_threads_and_bad_input() {
+    const GROUP: i64 = 300_000_000_000_001;
+    let mut h = harness();
+    h.connector.create_thread(PERSON).unwrap();
+    task_answer(
+        &mut h,
+        0,
+        1,
+        vec![thread_call(GROUP, 16, "Synthetic encrypted")],
+    );
+    h.wire.take_sent();
+    assert!(h.connector.rename_thread(GROUP, "x").is_err());
+    assert!(h.connector.add_participants(GROUP, &[PERSON]).is_err());
+    assert!(h.connector.remove_participant(GROUP, PERSON).is_err());
+    assert!(h.connector.delete_thread(GROUP).is_err());
+    assert!(h.connector.mute_thread(GROUP, 0).is_err());
+    assert!(h.connector.rename_thread(1, " ").is_err());
+    assert!(h.connector.create_group(&[PERSON]).is_err());
+    assert!(h.wire.take_sent().is_empty());
+}
+
+#[test]
+fn connector_create_group_reports_the_real_thread_key() {
+    let mut h = harness();
+    let (task_id, temporary) = h.connector.create_group(&[PERSON, PERSON + 1]).unwrap();
+    let task = sent_task(&h);
+    assert_eq!(task["label"], "130");
+    assert_eq!(task["queue_name"], temporary.to_string());
+    let payload: Value = serde_json::from_str(task["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["send_payload"]["thread_id"], temporary);
+    assert_ne!(payload["send_payload"]["otid"], temporary.to_string());
+    let events = task_answer(
+        &mut h,
+        0,
+        1,
+        vec![call(
+            "replaceOptimisticThread",
+            vec![int(temporary), int(555)],
+        )],
+    );
+    assert!(
+        events.contains(&ConnectorEvent::ManageResult {
+            task_id,
+            outcome: ChatOutcome::Confirmed,
+            created: Some(555)
+        }),
+        "{events:?}"
+    );
+    assert!(!format!("{events:?}").contains("555"));
+}

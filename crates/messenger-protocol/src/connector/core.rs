@@ -161,6 +161,14 @@ pub enum ConnectorEvent {
     /// themselves arrive as [`ConnectorEvent::Records`], before this event or
     /// on a later sync push.
     HistoryAnswered { task_id: i64, accepted: bool },
+    /// The answer to one chat-management request. See [`Connector::rename_thread`] and its
+    /// neighbours.
+    ManageResult {
+        task_id: i64,
+        outcome: super::people::ChatOutcome,
+        /// The real key of a newly created group, when the answer names it.
+        created: Option<i64>,
+    },
 }
 
 impl fmt::Debug for ConnectorEvent {
@@ -207,6 +215,9 @@ impl fmt::Debug for ConnectorEvent {
             Self::ChatRequest { outcome, .. } => {
                 f.debug_tuple("ChatRequest").field(outcome).finish()
             }
+            Self::ManageResult { outcome, .. } => {
+                f.debug_tuple("ManageResult").field(outcome).finish()
+            }
         }
     }
 }
@@ -226,6 +237,10 @@ pub(super) enum PendingKind {
         user_id: i64,
     },
     History,
+    /// `thread_key` is the temporary key for a new group.
+    Manage {
+        thread_key: i64,
+    },
     Other,
 }
 
@@ -838,6 +853,15 @@ impl Connector {
                         task_id,
                         accepted: false,
                     }),
+                    Some(Pending {
+                        kind: PendingKind::Manage { .. },
+                        task_id,
+                        ..
+                    }) => out.push(ConnectorEvent::ManageResult {
+                        task_id,
+                        outcome: super::people::ChatOutcome::Unanswered,
+                        created: None,
+                    }),
                     Some(_) => out.push(error_event("task stream", &error)),
                     None => out.push(error_event("stream", &error)),
                 },
@@ -880,6 +904,7 @@ impl Connector {
                         PendingKind::Reaction { .. }
                             | PendingKind::Modification
                             | PendingKind::Chat { .. }
+                            | PendingKind::Manage { .. }
                     ))
                 && !envelope.answers(p.request_id)
             {
@@ -934,6 +959,9 @@ impl Connector {
                 Some(super::people::answered(p.task_id, user_id, answered))
             }
             PendingKind::History => Some(super::history::answered(p.task_id, answered)),
+            PendingKind::Manage { thread_key } => {
+                Some(super::manage::answered(p.task_id, thread_key, answered))
+            }
             _ => None,
         });
         match decoded {

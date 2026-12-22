@@ -1354,3 +1354,52 @@ fn edits_have_a_monotonic_count_and_redacted_replacement() {
         assert_eq!(m.edit_count,Some(3));
     }
 }
+
+#[test]
+fn thread_mute_setting_is_typed_only_when_its_columns_check_out() {
+    let name = "updateThreadMuteSetting";
+    for expire in [-1, 0, T0] {
+        let record = one(name, vec![int(THREAD), int(expire), json!([9])]).unwrap();
+        assert_eq!(
+            record,
+            Record::ThreadMute(ThreadMute {
+                thread_key: THREAD,
+                expire_time_ms: expire
+            })
+        );
+        assert!(!format!("{record:?}").contains(&THREAD.to_string()));
+    }
+    for args in [
+        vec![],
+        vec![int(THREAD)],
+        vec![int(0), int(-1)],
+        vec![json!("1"), int(-1)],
+        vec![int(THREAD), json!([9])],
+    ] {
+        assert!(
+            matches!(one(name, args), Ok(Record::Unhandled { .. })),
+            "a different shape must not stop a sync"
+        );
+    }
+}
+
+#[test]
+fn thread_rows_read_the_mute_column_and_ignore_a_wrong_one() {
+    let mute = |name: &str, len: usize, value: Option<Json>| {
+        let mut args = thread_row(len, None);
+        if let Some(value) = value {
+            args[14] = value;
+        }
+        match one(name, args).unwrap() {
+            Record::Thread(thread) => thread.mute_expire_time_ms,
+            other => panic!("{other:?}"),
+        }
+    };
+    for (name, len) in [("deleteThenInsertThread", 90), ("updateOrInsertThread", 40)] {
+        assert_eq!(mute(name, len, Some(int(-1))), Some(-1));
+        assert_eq!(mute(name, len, Some(int(0))), Some(0));
+        assert_eq!(mute(name, len, None), None);
+        assert_eq!(mute(name, len, Some(json!("soon"))), None);
+    }
+    assert_eq!(mute("updateOrInsertThread", 11, None), None);
+}
