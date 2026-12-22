@@ -391,7 +391,7 @@ public final class ChatFixtureActivity extends Activity {
             @Override public boolean allowed() { return true; }
             @Override public void checkThread(String thread, Consumer<NativeSendFlow.Kind> done) {
                 done.accept("state-thread".equals(thread) || "group".equals(thread) || "vanishing".equals(thread)
-                        || "shared-media".equals(thread) ? NativeSendFlow.Kind.ENCRYPTED
+                        || "shared-media".equals(thread) || "702".equals(thread) ? NativeSendFlow.Kind.ENCRYPTED
                         : "asks".equals(thread) ? NativeSendFlow.Kind.REQUEST : "junk".equals(thread) ? NativeSendFlow.Kind.SPAM
                         : NativeSendFlow.Kind.PLAIN);
             }

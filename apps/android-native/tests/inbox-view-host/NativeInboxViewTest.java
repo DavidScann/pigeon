@@ -2379,8 +2379,10 @@ public final class NativeInboxViewTest {
             NativeInbox.Message decorated = group.apply(false);
             decorated.mentions = new int[]{0,2};
             decorated.poll = new String[]{"1","q"};
-            check(decorated.with(null,null).mentions != null && decorated.with(null,null).poll != null,
-                    "mentions and a poll survive local projections");
+            decorated.card = new LinkCard("t", "", "https://example.org/", "example.org", false, 1, false);
+            check(decorated.with(null,null).mentions != null && decorated.with(null,null).poll != null
+                    && decorated.with(null,null).card != null,
+                    "mentions, a poll and a card survive local projections");
             check(group.apply(true).seenBy == null, "an unsent message shows no readers");
         } finally { senderForNext=null; featuresForNext=null; }
     }
