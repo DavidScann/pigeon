@@ -331,7 +331,12 @@ final class NativeSendFlow {
 
     /** Whether a reaction can be sent into the open conversation now: a checked chat with nothing in flight. */
     boolean canReact(String target) {
-        return canSend() && threadId.equals(target) && sender != null && sender.allowed();
+        return !sending() && reaches(target);
+    }
+
+    /** Whether {@code target} is the open chat and can be sent into, now or once a send in flight is answered. */
+    boolean reaches(String target) {
+        return online() && threadId.equals(target) && sender != null && sender.allowed();
     }
 
     /**

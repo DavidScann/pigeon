@@ -35,12 +35,14 @@ public final class ComposerTest {
     private static final class Sender implements NativeSendFlow.Sender {
         final List<Consumer<Kind>> checks = new ArrayList<>();
         final List<String> sent = new ArrayList<>();
-        boolean online = true;
+        boolean online = true, answered;
         @Override public boolean allowed() { return true; }
         @Override public boolean online(Kind kind) { return online; }
         @Override public void checkThread(String id, Consumer<Kind> done) { checks.add(done); }
         @Override public long send(String thread, Kind kind, String text) { sent.add(text); return sent.size(); }
-        @Override public NativeSendFlow.Outcome outcome(long request) { return null; }
+        @Override public NativeSendFlow.Outcome outcome(long request) {
+            return answered ? new NativeSendFlow.Outcome("confirmed", null, 0) : null;
+        }
         @Override public boolean live() { return true; }
     }
 
@@ -253,6 +255,14 @@ public final class ComposerTest {
         c.bar.refresh();
         c.input.setText("typing");
         check(c.screen.stickers.size() == 1 && c.screen.stickersClosed == 0, "not read again for the same chat");
+        ((TextView) c.entry.getChildAt(5)).performClick();
+        check(c.sender.sent.size() == 1 && c.screen.stickers.size() == 1 && c.screen.stickersClosed == 0
+                && c.panelShows(), "a send in flight keeps the tray up");
+        check(!c.bar.acceptsFile("100", generation) && c.bar.offersStickers("100", generation),
+                "though nothing more goes out until it is answered");
+        c.sender.answered = true;
+        c.bar.refresh();
+        check(c.bar.acceptsFile("100", generation) && c.screen.stickers.size() == 1, "answered, with the same tray");
 
         c.bar.startReply(new NativeInbox.Message("m1", "100", "1", "hello", 1L));
         check(c.screen.stickersClosed == 1 && c.stickerPage().getChildCount() == 1

@@ -317,7 +317,7 @@ final class NativeSendBar {
         if (panel == null || !panel.open()) return;
         String refusal = editing() || quote != null || recording
                 ? "Stickers can’t be sent while replying, editing or recording."
-                : acceptsFile(thread, generation()) ? null : "Stickers can’t be sent right now.";
+                : offersStickers(thread, generation()) ? null : "Stickers can’t be sent right now.";
         panel.stickers(thread, this, generation(), refusal);
     }
 
@@ -414,6 +414,14 @@ final class NativeSendBar {
 
     boolean acceptsFile(String target, long opened) {
         return ready() && generation() == opened && !editing() && quote == null && !recording && flow.canReact(target);
+    }
+
+    /**
+     * Whether the sticker tray belongs under this chat and composer generation. Unlike {@link #acceptsFile} it
+     * stays true while a send is in flight, so that the tray is not dropped and read again after each one.
+     */
+    boolean offersStickers(String target, long opened) {
+        return ready() && generation() == opened && !editing() && quote == null && !recording && flow.reaches(target);
     }
 
     boolean sendSticker(String target, long opened, String source, String id, long expected) {

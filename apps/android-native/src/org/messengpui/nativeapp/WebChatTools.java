@@ -1174,7 +1174,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     }
                 }
                 activity.runOnUiThread(() -> {
-                    if (gone[0] || disposed || session != source.session() || !bar.acceptsFile(thread,generation)) return;
+                    if (gone[0] || disposed || session != source.session() || !bar.offersStickers(thread,generation)) return;
                     if (refs == null) { status.setText("Couldn’t load stickers"); return; }
                     into.removeAllViews();
                     showStickers(thread, bar, generation, session, eligible, into);
@@ -1257,6 +1257,8 @@ final class WebChatTools implements NativeInboxView.Features {
             Long catalog, StickerTray.Selection selection) {
         if (disposed || !bar.acceptsFile(thread, opened) || (!bar.encrypted() && catalog == null)) {
             selection.clear();
+            if (!disposed && bar.offersStickers(thread, opened) && !bar.acceptsFile(thread, opened))
+                note("Wait for the last send to finish");
             return;
         }
         NativeSendFlow.File file = new NativeSendFlow.File("sticker.webp","image/webp",selection.data,true,
