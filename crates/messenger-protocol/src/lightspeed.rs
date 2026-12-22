@@ -43,6 +43,7 @@ mod decode;
 mod people;
 mod polls;
 mod records;
+mod search;
 mod value;
 
 pub use decode::{
@@ -60,6 +61,9 @@ pub use records::{
 };
 pub use polls::{PollChange, PollRow};
 pub use people::{MAX_PEOPLE, Person, is_search_row, people};
+pub use search::{
+    MAX_MESSAGE_HITS, MessageHit, MessageSearchPage, is_message_search_row, message_search_page,
+};
 pub use value::{Value, ValueKind};
 
 #[cfg(test)]

@@ -17,6 +17,7 @@ mod http;
 mod manage;
 mod people;
 mod polls;
+mod search;
 mod transport;
 
 #[cfg(test)]

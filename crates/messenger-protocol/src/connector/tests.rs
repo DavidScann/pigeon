@@ -17,6 +17,7 @@ use crate::{
     gateway::{
         frame::{DataFrame, Frame, FramePayload, StreamId, decode_frames, encode_frames},
         request::RequestType,
+        search::SearchKind,
     },
     lightspeed::Record,
     web_session::{BootstrapError, CheckpointKind, WebHost, WebSessionCookies},
@@ -1969,4 +1970,133 @@ fn connector_block_and_accept_are_unanswered_after_a_disconnect_and_never_resent
                 .all(|f| !matches!(f, Frame::Data(_)))
         );
     }
+}
+
+fn hit_call(query: &str, thread: i64, id: &str) -> Value {
+    call(
+        "insertMessageSearchResult",
+        row(
+            13,
+            &[
+                (0, json!(query)),
+                (1, int(0)),
+                (2, int(thread)),
+                (5, json!("Synthetic Sender")),
+                (6, json!(id)),
+                (7, int(1_700_000_000_000)),
+                (8, json!("a synthetic snippet")),
+            ],
+        ),
+    )
+}
+
+fn search_status(query: &str, thread: i64, more: bool, cursor: &str) -> Value {
+    call(
+        "updateMessageSearchQueryStatus",
+        vec![
+            json!(query),
+            int(2),
+            int(1),
+            json!(more),
+            json!(cursor),
+            int(thread),
+        ],
+    )
+}
+
+fn found_page(
+    events: &[ConnectorEvent],
+    task: i64,
+) -> Option<Option<crate::lightspeed::MessageSearchPage>> {
+    events.iter().find_map(|event| match event {
+        ConnectorEvent::MessagesFound { task_id, page } if *task_id == task => Some(page.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_message_search_sends_the_task_and_keeps_its_rows_out_of_the_records() {
+    let mut h = harness();
+    let task_id = h
+        .connector
+        .search_messages(THREAD, SearchKind::OneToOne, "synthetic", None)
+        .unwrap();
+    let data: Vec<_> = h
+        .wire
+        .take_sent()
+        .into_iter()
+        .filter(|frame| matches!(frame, Frame::Data(_)))
+        .collect();
+    assert_eq!(data.len(), 1, "one request and nothing else");
+    let body = request_json(&data[0]);
+    let payload: Value = serde_json::from_str(body["payload"].as_str().unwrap()).unwrap();
+    let tasks = payload["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["label"], "107");
+    assert_eq!(tasks[0]["queue_name"], "message_search");
+    // Exact bytes: key order and integer types.
+    assert_eq!(
+        tasks[0]["payload"].as_str().unwrap(),
+        format!(
+            r#"{{"query":"synthetic","type":1,"thread_key":{THREAD},"next_page_cursor":null}}"#
+        )
+    );
+    let events = task_answer(
+        &mut h,
+        0,
+        1,
+        vec![
+            hit_call("synthetic", THREAD, "mid.synthetic.1"),
+            hit_call("synthetic", THREAD + 1, "mid.synthetic.2"),
+            hit_call("other", THREAD, "mid.synthetic.3"),
+            call("insertMessageSearchResult", vec![]),
+            search_status("synthetic", THREAD, true, "next-page"),
+        ],
+    );
+    let page = found_page(&events, task_id).unwrap().unwrap();
+    assert_eq!(page.hits.len(), 1);
+    assert_eq!(page.hits[0].message_id, "mid.synthetic.1");
+    assert_eq!(page.next_cursor.as_deref(), Some("next-page"));
+    assert_eq!((page.unreadable, page.unrelated), (1, 2));
+    for event in &events {
+        if let ConnectorEvent::Records { records, .. } = event {
+            assert!(!format!("{records:?}").contains("MessageSearch"));
+        }
+    }
+    assert!(!format!("{events:?}").contains("synthetic"));
+}
+
+#[test]
+fn the_next_page_carries_its_cursor_and_a_refusal_or_silence_has_no_page() {
+    let mut h = harness();
+    let task_id = h
+        .connector
+        .search_messages(THREAD, SearchKind::Group, "synthetic", Some("next-page"))
+        .unwrap();
+    assert_eq!(
+        sent_task(&h)["payload"].as_str().unwrap(),
+        format!(
+            r#"{{"query":"synthetic","type":2,"thread_key":{THREAD},"next_page_cursor":"next-page"}}"#
+        )
+    );
+    let refused = call(
+        "mailboxTaskCompletionApiOnTaskCompletion",
+        vec![int(task_id), json!(false)],
+    );
+    let events = task_answer(&mut h, 0, 1, vec![refused]);
+    assert_eq!(found_page(&events, task_id), Some(None));
+
+    let mut h = harness();
+    let task_id = h
+        .connector
+        .search_messages(THREAD, SearchKind::Group, "synthetic", None)
+        .unwrap();
+    // The stream never answers: the machine fails it after 5 s.
+    let events = h.poll(6);
+    assert_eq!(found_page(&events, task_id), Some(None));
+    assert!(
+        h.connector
+            .search_messages(THREAD, SearchKind::Group, "a", None)
+            .is_err()
+    );
 }

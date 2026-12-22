@@ -158,6 +158,12 @@ pub enum ConnectorEvent {
         /// Labels of follow-up tasks the server asked for. None is run.
         followups: Vec<i64>,
     },
+    /// The answer to [`Connector::search_messages`]. `None` means the search
+    /// failed or could not be read.
+    MessagesFound {
+        task_id: i64,
+        page: Option<crate::lightspeed::MessageSearchPage>,
+    },
     /// The task from one of the older-history requests finished. The rows
     /// themselves arrive as [`ConnectorEvent::Records`], before this event or
     /// on a later sync push.
@@ -215,6 +221,9 @@ impl fmt::Debug for ConnectorEvent {
                 .debug_struct("PeopleFound")
                 .field("count", &people.as_ref().map(Vec::len))
                 .finish(),
+            Self::MessagesFound { page, .. } => {
+                f.debug_struct("MessagesFound").field("page", page).finish()
+            }
             Self::HistoryAnswered { accepted, .. } => {
                 f.debug_tuple("HistoryAnswered").field(accepted).finish()
             }
@@ -244,6 +253,11 @@ pub(super) enum PendingKind {
     /// One message removed for this account.
     Removal,
     Search,
+    /// Kept to tell this search's rows from any other.
+    MessageSearch {
+        thread_key: i64,
+        query: zeroize::Zeroizing<String>,
+    },
     Chat {
         user_id: i64,
     },
@@ -878,6 +892,14 @@ impl Connector {
                         people: None,
                     }),
                     Some(Pending {
+                        kind: PendingKind::MessageSearch { .. },
+                        task_id,
+                        ..
+                    }) => out.push(ConnectorEvent::MessagesFound {
+                        task_id,
+                        page: None,
+                    }),
+                    Some(Pending {
                         kind: PendingKind::Chat { .. },
                         task_id,
                         ..
@@ -997,6 +1019,10 @@ impl Connector {
         // Read before the records move on; an unreadable answer reads as none.
         let answered = decoded.as_ref().ok().and_then(Option::as_deref);
         let people = pending.and_then(|p| match p.kind {
+            PendingKind::MessageSearch {
+                thread_key,
+                ref query,
+            } => Some(super::search::found(p.task_id, thread_key, query, answered)),
             PendingKind::Removal => Some(super::manage::removal_answered(p.task_id, answered)),
             PendingKind::Search => Some(super::people::found(p.task_id, answered)),
             PendingKind::Chat { user_id } => {
@@ -1014,7 +1040,9 @@ impl Connector {
         match decoded {
             Ok(Some(mut records)) => {
                 // Search rows are names for one screen, not inbox state.
-                records.retain(|record| !lightspeed::is_search_row(record));
+                records.retain(|record| {
+                    !lightspeed::is_search_row(record) && !lightspeed::is_message_search_row(record)
+                });
                 self.handle_records(live, records, now, out)
             }
             Ok(None) => (),

@@ -15,5 +15,6 @@ pub mod people;
 pub mod polls;
 pub mod request;
 pub mod response;
+pub mod search;
 pub mod sync;
 pub mod task;
