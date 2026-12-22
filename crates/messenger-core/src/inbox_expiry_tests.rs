@@ -518,7 +518,7 @@ fn at_the_deadline_a_message_leaves_every_place() {
         }),
         ("draft's quote", |d, r| r.reply_excerpt(&d.path(), ME, CHAT, "photo").unwrap().is_some()),
         ("attachment row", |d, r| r.attachment_kind(&d.path(), ME, CHAT, "photo").unwrap().is_some()),
-        ("reactions", |d, r| !r.reaction_people(&d.path(), ME, CHAT, "photo", None).unwrap().is_empty()),
+        ("reactions", |d, r| !r.reaction_people(&d.path(), ME, CHAT, "photo", None, None).unwrap().is_empty()),
         ("shared media", |d, r| {
             !r.gallery(&d.path(), ME, CHAT, GalleryTab::Media, None, 20).unwrap().items.is_empty()
         }),

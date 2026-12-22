@@ -1,6 +1,6 @@
 //! Chat management on the running session: rename, nicknames, quick emoji, group photo,
-//! theme, members, leave, delete, account-wide mute and new groups for unencrypted chats; accepting a message
-//! request and blocking a person for either kind.
+//! theme, members, leave, delete, account-wide mute, pinned messages and new groups for unencrypted
+//! chats; accepting a message request and blocking a person for either kind.
 //!
 //! **Unverified on a live account.** Java queues one command here; only the
 //! socket thread sends it. Names and IDs stay out of the status JSON, logs and
@@ -14,8 +14,9 @@
 //!   retried. It ends `done`, `failed` or `unknown`; `unknown` means it may
 //!   have happened.
 //! - Nothing is changed locally on the strength of a request. The inbox moves
-//!   when the server's own rows arrive, with one exception: a confirmed accept
-//!   moves the chat to Chats unless a later folder row says otherwise.
+//!   when the server's own rows arrive, with two exceptions: a confirmed accept
+//!   moves the chat to Chats unless a later folder row says otherwise, and a
+//!   confirmed pin or unpin is kept unless a later pin row says otherwise.
 //! - A quick emoji or theme is `done` only when a thread row for the chat
 //!   carries that value; a task answer alone is not enough. A group photo row
 //!   carries a link and no image ID, so it cannot be matched to the upload:
@@ -24,7 +25,9 @@
 //!   route and sending checks run before the upload and again before the task.
 
 use super::*;
-use messenger_core::sqlite::inbox::{ChatInfo, InboxReader, MAX_MUTE_UPDATES, ThreadFolder};
+use messenger_core::sqlite::inbox::{
+    ChatInfo, InboxReader, MAX_MUTE_UPDATES, PinUpdate, ThreadFolder,
+};
 use messenger_protocol::{
     connector::{ChatOutcome, replaced_thread},
     gateway::manage::{MIN_GROUP_OTHERS, valid_group_name, valid_members, valid_mute, valid_nickname},
@@ -47,6 +50,8 @@ const ANSWERED_WAIT: Duration = Duration::from_secs(10);
 /// Member sets whose group may already exist. When full, no more groups are
 /// requested in this session.
 const MAX_UNRESOLVED: usize = 64;
+/// The longest message ID a pin request names.
+const MAX_MESSAGE_ID: usize = 512;
 
 #[derive(Clone)]
 pub(crate) enum Action {
@@ -69,6 +74,11 @@ pub(crate) enum Action {
     /// -1 until turned off, 0 off, else a Unix time in ms.
     Mute(i64),
     Accept,
+    /// Pin or unpin one message for everyone in the chat.
+    Pin {
+        message: String,
+        pinned: bool,
+    },
     /// `contact` is the other person of the chat, filled in when queued.
     Block {
         block: bool,
@@ -134,6 +144,8 @@ struct Command {
     pictured: bool,
     /// The server answered that the photo task succeeded.
     accepted: bool,
+    /// Whether the newest pin row since a pin task left lists the message.
+    listed: Option<bool>,
 }
 
 #[derive(Default)]
@@ -162,6 +174,7 @@ trait ManageGateway {
     fn create(&mut self, ids: &[i64]) -> Option<(i64, i64)>;
     fn accept(&mut self, key: i64, encrypted: bool) -> Option<i64>;
     fn block(&mut self, contact: i64, block: bool) -> Option<i64>;
+    fn pin(&mut self, key: i64, message: &str, pinned: bool) -> Option<i64>;
 }
 
 impl ManageGateway for Connector {
@@ -200,6 +213,9 @@ impl ManageGateway for Connector {
     }
     fn block(&mut self, contact: i64, block: bool) -> Option<i64> {
         self.set_user_block(contact, block).ok()
+    }
+    fn pin(&mut self, key: i64, message: &str, pinned: bool) -> Option<i64> {
+        self.pin_message(key, message, pinned).ok()
     }
 }
 
@@ -254,7 +270,7 @@ fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
                     || info.members.iter().any(|member| member.contact_id == contact.to_string()))
         }
         // A change everyone sees, so not toward a blocked person.
-        Action::QuickEmoji(_) | Action::Theme(_) => inside && !info.blocked,
+        Action::QuickEmoji(_) | Action::Theme(_) | Action::Pin { .. } => inside && !info.blocked,
         Action::Photo => own_group,
         Action::Delete => true,
         Action::Mute(_) => inside,
@@ -273,6 +289,11 @@ fn valid_input(action: &Action) -> bool {
         Action::Photo => true,
         Action::Remove(id) => *id > 0,
         Action::Mute(expire) => valid_mute(*expire),
+        Action::Pin { message, .. } => {
+            !message.is_empty()
+                && message.len() <= MAX_MESSAGE_ID
+                && !message.chars().any(char::is_control)
+        }
         Action::Leave | Action::Delete | Action::Accept | Action::Block { .. } => true,
     }
 }
@@ -373,6 +394,23 @@ fn confirmed_by(command: &mut Command, account: i64, records: &[Record]) -> bool
             matches!(r, Record::UserBlockStatus(row)
                 if row.success && row.contact_id == *contact && row.action == i64::from(*block))
         }),
+        // The rows in order: a clear is normally followed by the current pins.
+        Action::Pin { message, pinned } => {
+            for record in records {
+                match record {
+                    Record::PinsCleared { thread_key } if *thread_key == key => {
+                        command.listed = Some(false);
+                    }
+                    Record::MessagePinned(row)
+                        if row.thread_key == key && row.message_id == *message =>
+                    {
+                        command.listed = Some(true);
+                    }
+                    _ => {}
+                }
+            }
+            command.listed == Some(*pinned)
+        }
     }
 }
 
@@ -411,6 +449,42 @@ pub(super) fn apply_mutes(
             .map_err(|e| ("mutes", e.code()))?;
     }
     Ok(changed)
+}
+
+/// Keep a page's pin rows, in record order and in one transaction, so that a
+/// clear and the pins that follow it are never seen apart.
+pub(super) fn apply_pins(
+    store: &mut InboxStore,
+    account: &str,
+    records: &[Record],
+) -> Result<usize, (&'static str, &'static str)> {
+    let updates: Vec<PinUpdate> = records
+        .iter()
+        .filter_map(|record| match record {
+            Record::MessagePinned(pin) => Some(PinUpdate::Set {
+                thread_id: pin.thread_key.to_string(),
+                message_id: pin.message_id.clone(),
+                pinned_at: pin.pinned_at,
+            }),
+            Record::PinsCleared { thread_key } => Some(PinUpdate::Clear {
+                thread_id: thread_key.to_string(),
+            }),
+            _ => None,
+        })
+        .collect();
+    if updates.is_empty() {
+        return Ok(0);
+    }
+    let _writer = inbox_write_lock();
+    store
+        .store_pins(account, &updates)
+        .map_err(|e| ("pins", e.code()))
+}
+
+/// Whether the saved chat and message allow this pin or unpin. Only a saved,
+/// sent message is pinned; a pin whose message is not saved can be removed.
+fn pin_fits((pinnable, listed): (bool, bool), pin: bool) -> bool {
+    if pin { pinnable && !listed } else { listed }
 }
 
 /// The themes a chooser may offer: the default, then every other theme this account has received.
@@ -525,6 +599,15 @@ impl Shared {
         {
             return None;
         }
+        if let Action::Pin { message, pinned } = &action {
+            let _writer = inbox_write_lock();
+            let state = InboxReader::default()
+                .pin_state(path, account, thread, message)
+                .ok()?;
+            if !pin_fits(state, *pinned) {
+                return None;
+            }
+        }
         let awaiting = match &action {
             Action::Add(ids) => ids.clone(),
             _ => Vec::new(),
@@ -581,6 +664,7 @@ impl Shared {
             upload: None,
             pictured: false,
             accepted: false,
+            listed: None,
         });
         Some(id)
     }
@@ -709,6 +793,15 @@ impl Shared {
                     Action::Leave => plain::key(account).and_then(|own| gateway.remove(key, own)),
                     Action::Delete => gateway.delete(key),
                     Action::Mute(expire) => gateway.mute(key, *expire),
+                    Action::Pin { message, pinned } => {
+                        let thread = key.to_string();
+                        // The route and the message as they are now.
+                        let fits = plain::open_plain_thread(store, account, &thread)
+                            && store
+                                .pin_state(account, &thread, message)
+                                .is_ok_and(|state| pin_fits(state, *pinned));
+                        fits.then(|| gateway.pin(key, message, *pinned)).flatten()
+                    }
                 }
             }
             Target::Group(others) => gateway.create(others).map(|(task, key)| {
@@ -745,7 +838,8 @@ impl Shared {
     }
 
     /// Settle the command an answer belongs to. A confirmed accept moves its
-    /// chat first, so `done` implies the inbox shows it.
+    /// chat and a confirmed pin is kept first, so `done` implies the inbox
+    /// shows it.
     pub(super) fn settle_manage(
         &self,
         store: &mut InboxStore,
@@ -763,6 +857,17 @@ impl Shared {
                 ..Directory::default()
             };
             let changed = self.save_metadata(store, account, &accepted, &[])?;
+            lock(&self.status).changes += changed as u64;
+        }
+        if outcome == ChatOutcome::Confirmed
+            && let Some(update) = self.unlisted_pin(task)
+        {
+            let changed = {
+                let _writer = inbox_write_lock();
+                store
+                    .store_pins(account, &[update])
+                    .map_err(|e| ("pins", e.code()))?
+            };
             lock(&self.status).changes += changed as u64;
         }
         self.manage_answered(task, outcome, created, now);
@@ -783,6 +888,39 @@ impl Shared {
             } => Some(key.to_string()),
             _ => None,
         }
+    }
+
+    /// What a confirmed pin task stands for, when no pin row has said it yet.
+    /// The server's pin time is not known, so this device's is used for ordering.
+    fn unlisted_pin(&self, task: i64) -> Option<PinUpdate> {
+        let requests = lock(&self.manage);
+        let command = requests.command.as_ref().filter(|c| {
+            c.task == Some(task) && matches!(c.stage, Stage::Sent(_)) && c.listed.is_none()
+        })?;
+        let Target::Chat {
+            key,
+            action: Action::Pin { message, pinned },
+        } = &command.target
+        else {
+            return None;
+        };
+        let (thread_id, message_id) = (key.to_string(), message.clone());
+        Some(if *pinned {
+            PinUpdate::Set {
+                thread_id,
+                message_id,
+                pinned_at: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|since| i64::try_from(since.as_millis()).ok())
+                    .unwrap_or(0),
+            }
+        } else {
+            PinUpdate::Remove {
+                thread_id,
+                message_id,
+            }
+        })
     }
 
     fn manage_answered(&self, task: i64, outcome: ChatOutcome, created: Option<i64>, now: Instant) {
@@ -874,6 +1012,9 @@ mod jni_boundary {
     const QUICK_EMOJI: jint = 14;
     /// 15 is a group photo, which comes through `photoNative`.
     const THEME: jint = 16;
+    /// Pin and unpin name their message as the text.
+    const PIN: jint = 17;
+    const UNPIN: jint = 18;
     /// Longest ID list accepted from Java.
     const MAX_IDS: i32 = 64;
 
@@ -1036,6 +1177,10 @@ mod jni_boundary {
                 DELETE => Action::Delete,
                 MUTE => Action::Mute(mute_until),
                 ACCEPT => Action::Accept,
+                PIN | UNPIN => Action::Pin {
+                    message: read_text(&mut env, &name, super::MAX_MESSAGE_ID as i32).ok()?,
+                    pinned: action == PIN,
+                },
                 BLOCK | UNBLOCK => Action::Block {
                     block: action == BLOCK,
                     contact: 0,

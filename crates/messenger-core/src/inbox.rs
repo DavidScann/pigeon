@@ -59,7 +59,7 @@ pub use media::{MediaOutcome, PlainMedia};
 
 #[path = "inbox_reactions.rs"]
 mod reactions;
-pub use reactions::{ReactionPerson, REACTION_PAGE};
+pub use reactions::{ReactionCounts, ReactionPerson, MAX_REACTION_FILTERS, REACTION_PAGE};
 
 #[path = "inbox_manage.rs"]
 mod manage;

@@ -171,6 +171,9 @@ mod android {
             if let Some(poll) = polls.get(&message.id) {
                 attach_poll(env, &item, poll)?;
             }
+            if detail.is_some_and(|d| d.pinned) {
+                env.set_field(&item, "pinned", "Z", JValue::Bool(true.into()))?;
+            }
             // Likewise only a message with a card. The picture's address stays in native code.
             if let Some(card) = detail.and_then(|d| d.card.as_ref()) {
                 let title = env.auto_local(env.new_string(&card.title)?);
@@ -584,10 +587,82 @@ mod android {
         })).ok().flatten().unwrap_or(ptr::null_mut())
     }
 
+    /// The chat's pinned messages, latest pinned first. A pin whose message is not saved here has
+    /// no sender. Null when the inbox cannot be read. Reads only what is saved on this device.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_pinsNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>, thread: JString<'_>,
+    ) -> jni::sys::jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let thread = identifier(&mut env, &thread).ok()?;
+            let pins = READER.with_borrow_mut(|reader| {
+                reader.pins(Path::new(&path), &account, &thread)
+            }).ok()?;
+            let class = env.find_class("org/messengpui/nativeapp/NativeInbox$Message").ok()?;
+            let result = env.new_object_array(pins.len() as i32, &class, JObject::null()).ok()?;
+            let chat = env.auto_local(env.new_string(&thread).ok()?);
+            for (i, pin) in pins.iter().enumerate() {
+                let message = pin.message.as_ref();
+                let id = env.auto_local(env.new_string(&pin.message_id).ok()?);
+                let sender = env.auto_local(env.new_string(message.map_or("", |m| m.sender_id.as_str())).ok()?);
+                let body = env.auto_local(env.new_string(message.map_or("", |m| m.body.as_str())).ok()?);
+                let name: JObject = match message.and_then(|m| m.sender_name.as_deref()) {
+                    Some(text) => env.new_string(text).ok()?.into(),
+                    None => JObject::null(),
+                };
+                let name = env.auto_local(name);
+                let item = env.new_object(&class,
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;Ljava/lang/String;ZILjava/lang/String;ZIZZLjava/lang/String;)V",
+                    &[
+                        JValue::Object(&id), JValue::Object(&chat), JValue::Object(&sender), JValue::Object(&body),
+                        JValue::Long(message.map_or(0, |m| m.timestamp_ms) as jlong),
+                        JValue::Object(&JObject::null()), JValue::Object(&JObject::null()),
+                        JValue::Object(&JObject::null()), JValue::Bool(false.into()), JValue::Int(-1),
+                        JValue::Object(&name), JValue::Bool(true.into()),
+                        JValue::Int(message.map_or(0, |m| m.kind.code() as jint)),
+                        JValue::Bool(false.into()), JValue::Bool(false.into()),
+                        JValue::Object(&JObject::null()),
+                    ]).ok()?;
+                env.set_object_array_element(&result, i as i32, &item).ok()?;
+                env.delete_local_ref(item).ok()?;
+            }
+            Some(result.into_raw())
+        })).ok().flatten().unwrap_or(ptr::null_mut())
+    }
+
+    /// The number of people who reacted, then each emoji and its count, most chosen first. Null when
+    /// the inbox cannot be read.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_reactionCountsNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>,
+        thread: JString<'_>, id: JString<'_>,
+    ) -> jni::sys::jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let thread = identifier(&mut env, &thread).ok()?;
+            let id = identifier(&mut env, &id).ok()?;
+            let counts = READER.with_borrow_mut(|reader| {
+                reader.reaction_counts(Path::new(&path), &account, &thread, &id)
+            }).ok()?;
+            let values: Vec<String> = std::iter::once(counts.total.to_string())
+                .chain(counts.emoji.into_iter().flat_map(|(emoji, n)| [emoji, n.to_string()]))
+                .collect();
+            let result = env.new_object_array(values.len() as i32, "java/lang/String", JObject::null()).ok()?;
+            for (i, value) in values.iter().enumerate() {
+                let text = env.auto_local(env.new_string(value).ok()?);
+                env.set_object_array_element(&result, i as i32, &text).ok()?;
+            }
+            Some(result.into_raw())
+        })).ok().flatten().unwrap_or(ptr::null_mut())
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_reactionPeopleNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>,
-        thread: JString<'_>, id: JString<'_>, after: JString<'_>,
+        thread: JString<'_>, id: JString<'_>, after: JString<'_>, emoji: JString<'_>,
     ) -> jni::sys::jobjectArray {
         catch_unwind(AssertUnwindSafe(|| {
             let path = read_path(&mut env, &path).ok()?;
@@ -595,8 +670,9 @@ mod android {
             let thread = identifier(&mut env, &thread).ok()?;
             let id = identifier(&mut env, &id).ok()?;
             let after = if after.is_null() { None } else { Some(identifier(&mut env, &after).ok()?) };
+            let emoji = if emoji.is_null() { None } else { Some(read_text(&mut env, &emoji, 64).ok()?) };
             let people = READER.with_borrow_mut(|reader| {
-                reader.reaction_people(Path::new(&path), &account, &thread, &id, after.as_deref())
+                reader.reaction_people(Path::new(&path), &account, &thread, &id, after.as_deref(), emoji.as_deref())
             }).ok()?;
             let class = env.find_class("org/messengpui/nativeapp/NativeInbox$Reaction").ok()?;
             let result = env.new_object_array(people.len() as i32, &class, JObject::null()).ok()?;

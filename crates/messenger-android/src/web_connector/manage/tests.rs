@@ -1,8 +1,8 @@
 //! Synthetic IDs and names only.
 
 use super::*;
-use messenger_core::sqlite::inbox::ParticipantChange;
-use messenger_protocol::lightspeed::{ThreadMute, ThreadParticipant, Value};
+use messenger_core::sqlite::inbox::{InboxBatch, InboxMessage, ParticipantChange};
+use messenger_protocol::lightspeed::{PinnedMessage, ThreadMute, ThreadParticipant, Value};
 use std::sync::mpsc;
 
 const OWN: &str = "7";
@@ -66,6 +66,9 @@ impl ManageGateway for Fake {
     }
     fn block(&mut self, contact: i64, block: bool) -> Option<i64> {
         self.task(format!("block {contact} {block}"))
+    }
+    fn pin(&mut self, key: i64, message: &str, pinned: bool) -> Option<i64> {
+        self.task(format!("pin {key} {message} {pinned}"))
     }
 }
 
@@ -1123,4 +1126,147 @@ fn the_default_theme_is_always_offered_once_and_first() {
         offered_themes(vec![(5, -5), (DEFAULT_THEME.0, -9)]),
         [(DEFAULT_THEME.0, -9), (5, -5)]
     );
+}
+
+fn save(f: &mut Fixture, thread: i64, id: &str) {
+    f.store
+        .apply_batch(&InboxBatch {
+            account: OWN.into(),
+            expected_checkpoint: f.store.checkpoint().unwrap(),
+            next_checkpoint: id.into(),
+            messages: vec![InboxMessage {
+                id: id.into(),
+                thread_id: thread.to_string(),
+                sender_id: "8".into(),
+                body: "sample".into(),
+                timestamp_ms: 5,
+            }],
+        })
+        .unwrap();
+}
+
+fn pin(id: &str, pinned: bool) -> Action {
+    Action::Pin {
+        message: id.into(),
+        pinned,
+    }
+}
+
+fn pin_row(thread_key: i64, id: &str) -> Record {
+    Record::MessagePinned(PinnedMessage {
+        thread_key,
+        message_id: id.into(),
+        pinned_at: 9,
+    })
+}
+
+fn listed(f: &Fixture, thread: i64, id: &str) -> bool {
+    f.store
+        .pin_state(OWN, &thread.to_string(), id)
+        .unwrap()
+        .1
+}
+
+#[test]
+fn a_pin_is_for_a_saved_message_of_a_plain_chat_and_leaves_once() {
+    let mut f = Fixture::new();
+    save(&mut f, GROUP, "a");
+    save(&mut f, SECRET, "s");
+    assert!(f.queue(GROUP, pin("missing", true)).is_none());
+    assert!(f.queue(SECRET, pin("s", true)).is_none());
+    assert!(f.queue(DIRECT, pin("a", true)).is_none(), "another chat's message");
+    assert!(f.queue(GROUP, pin("a", false)).is_none(), "nothing to unpin");
+    for bad in ["", "a\n"] {
+        assert!(f.queue(GROUP, pin(bad, true)).is_none());
+    }
+    assert!(f.queue(GROUP, pin(&"a".repeat(513), true)).is_none());
+    f.shared.set_sending_allowed(false);
+    assert!(f.queue(GROUP, pin("a", true)).is_none());
+    f.shared.set_sending_allowed(true);
+
+    let request = f.sent(GROUP, pin("a", true));
+    f.dispatch(1);
+    assert_eq!(f.gateway.sent, ["pin 42 a true"]);
+    assert!(!listed(&f, GROUP, "a"), "nothing is kept on the request alone");
+    f.dispatch(45);
+    assert_eq!(f.state(request), "unknown");
+    assert!(!listed(&f, GROUP, "a"));
+    assert_eq!(f.gateway.sent.len(), 1, "nothing was retried");
+
+    // Checked again as it leaves: the switch, the route and the message.
+    let off = f.queue(GROUP, pin("a", true)).unwrap();
+    f.shared.set_sending_allowed(false);
+    f.dispatch(0);
+    assert_eq!(f.state(off), "failed");
+    f.shared.set_sending_allowed(true);
+    let cut = f.queue(GROUP, pin("a", true)).unwrap();
+    f.gateway.encrypted.push(GROUP);
+    f.dispatch(0);
+    assert_eq!(f.state(cut), "failed");
+    f.gateway.encrypted.clear();
+    let gone = f.queue(GROUP, pin("a", true)).unwrap();
+    f.store.apply_unsend(OWN, "a", "8").unwrap();
+    f.dispatch(0);
+    assert_eq!(f.state(gone), "failed");
+    assert_eq!(f.gateway.sent.len(), 1);
+}
+
+#[test]
+fn a_confirmed_answer_keeps_the_pin_unless_the_rows_say_otherwise() {
+    let mut f = Fixture::new();
+    save(&mut f, GROUP, "a");
+
+    let rejected = f.sent(GROUP, pin("a", true));
+    f.settle(ChatOutcome::Rejected);
+    assert_eq!(f.state(rejected), "failed");
+    assert!(!listed(&f, GROUP, "a"));
+
+    let silent = f.sent(GROUP, pin("a", true));
+    f.settle(ChatOutcome::Unanswered);
+    assert_eq!(f.state(silent), "unknown");
+    assert!(!listed(&f, GROUP, "a"));
+
+    let pinned = f.sent(GROUP, pin("a", true));
+    f.settle(ChatOutcome::Confirmed);
+    assert_eq!(f.state(pinned), "done");
+    assert!(listed(&f, GROUP, "a"));
+    assert!(f.queue(GROUP, pin("a", true)).is_none(), "already pinned");
+
+    let unpinned = f.sent(GROUP, pin("a", false));
+    f.settle(ChatOutcome::Confirmed);
+    assert_eq!(f.state(unpinned), "done");
+    assert!(!listed(&f, GROUP, "a"));
+
+    // A row read after the task left wins over the answer.
+    let contradicted = f.sent(GROUP, pin("a", true));
+    f.observe(&[Record::PinsCleared { thread_key: GROUP }]);
+    assert_eq!(f.state(contradicted), "sent");
+    f.settle(ChatOutcome::Confirmed);
+    assert_eq!(f.state(contradicted), "done");
+    assert!(!listed(&f, GROUP, "a"));
+}
+
+#[test]
+fn only_pin_rows_for_that_message_confirm_a_pin_and_apply_in_order() {
+    let mut f = Fixture::new();
+    save(&mut f, GROUP, "a");
+    let request = f.sent(GROUP, pin("a", true));
+    f.observe(&[pin_row(GROUP, "b"), pin_row(DIRECT, "a")]);
+    assert_eq!(f.state(request), "sent");
+    f.observe(&[Record::PinsCleared { thread_key: GROUP }, pin_row(GROUP, "a")]);
+    assert_eq!(f.state(request), "done");
+
+    let rows = [pin_row(GROUP, "a"), Record::PinsCleared { thread_key: GROUP }];
+    assert_eq!(apply_pins(&mut f.store, OWN, &rows), Ok(0), "set, then cleared");
+    assert!(!listed(&f, GROUP, "a"));
+    let rows = [Record::PinsCleared { thread_key: GROUP }, pin_row(GROUP, "a")];
+    assert_eq!(apply_pins(&mut f.store, OWN, &rows), Ok(1));
+    assert!(listed(&f, GROUP, "a"));
+
+    // An unpin is done once a clear leaves the message out.
+    let request = f.sent(GROUP, pin("a", false));
+    f.observe(&[Record::PinsCleared { thread_key: GROUP }, pin_row(GROUP, "a")]);
+    assert_eq!(f.state(request), "sent");
+    f.observe(&[Record::PinsCleared { thread_key: GROUP }, pin_row(GROUP, "b")]);
+    assert_eq!(f.state(request), "done");
 }

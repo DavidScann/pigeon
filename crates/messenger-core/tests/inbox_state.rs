@@ -468,20 +468,20 @@ fn reaction_people_page_by_sender_and_keep_the_viewers_less_common_choice() {
     assert_eq!(detail.reactions.len(),8);
     assert!(!detail.reaction_summary().contains("🍊"));
     let mut reader=InboxReader::default();
-    let first = reader.reaction_people(&db.path(),ME,THREAD,"a",None).unwrap();
+    let first = reader.reaction_people(&db.path(),ME,THREAD,"a",None,None).unwrap();
     assert_eq!(first.len(),REACTION_PAGE+1);
     let boundary=&first[REACTION_PAGE-1].id;
     react(&mut store,"a",boundary,"",130);
-    let next=reader.reaction_people(&db.path(),ME,THREAD,"a",Some(boundary)).unwrap();
+    let next=reader.reaction_people(&db.path(),ME,THREAD,"a",Some(boundary),None).unwrap();
     assert_eq!(next[0].id,first[REACTION_PAGE].id);
-    let last=reader.reaction_people(&db.path(),ME,THREAD,"a",Some(&next[REACTION_PAGE-1].id)).unwrap();
+    let last=reader.reaction_people(&db.path(),ME,THREAD,"a",Some(&next[REACTION_PAGE-1].id),None).unwrap();
     assert_eq!(last.len(),6);
-    assert!(reader.reaction_people(&db.path(),ME,"wrong","a",None).unwrap().is_empty());
-    assert!(reader.reaction_people(&db.path(),"wrong",THREAD,"a",None).is_err());
+    assert!(reader.reaction_people(&db.path(),ME,"wrong","a",None,None).unwrap().is_empty());
+    assert!(reader.reaction_people(&db.path(),"wrong",THREAD,"a",None,None).is_err());
     react(&mut store,"a",ME,"",140);
     assert!(store.message_detail("a").unwrap().my_reaction.is_none());
     store.apply_unsend(ME,"a","alice").unwrap();
-    assert!(reader.reaction_people(&db.path(),ME,THREAD,"a",None).unwrap().is_empty());
+    assert!(reader.reaction_people(&db.path(),ME,THREAD,"a",None,None).unwrap().is_empty());
 }
 
 #[test]
@@ -646,4 +646,25 @@ fn a_quoted_original_names_its_sender_by_nickname_then_saved_name() {
     assert_eq!(name("r2").as_deref(),Some("Captain"));
     assert_eq!(name("r3"),None);
     assert_eq!(name("r4").as_deref(),Some("Ada"));
+}
+
+#[test]
+fn reaction_counts_and_people_with_one_emoji() {
+    let db = Database::new();
+    let mut store = db.open();
+    add(&mut store, &[message("a", "alice", "fixture", 1)]);
+    for n in 0..5 {
+        react(&mut store, "a", &format!("p{n}"), if n < 2 { "x" } else { "y" }, n);
+    }
+    let mut reader = InboxReader::default();
+    let counts = reader.reaction_counts(&db.path(), ME, THREAD, "a").unwrap();
+    assert_eq!(counts.total, 5);
+    assert_eq!(counts.emoji, [("y".to_string(), 3), ("x".to_string(), 2)]);
+    let only = reader.reaction_people(&db.path(), ME, THREAD, "a", None, Some("x")).unwrap();
+    assert_eq!(only.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p0", "p1"]);
+    let next = reader.reaction_people(&db.path(), ME, THREAD, "a", Some("p0"), Some("x")).unwrap();
+    assert_eq!(next.len(), 1);
+    assert!(reader.reaction_people(&db.path(), ME, THREAD, "a", None, Some("z")).unwrap().is_empty());
+    let other = reader.reaction_counts(&db.path(), ME, "wrong", "a").unwrap();
+    assert!(other.total == 0 && other.emoji.is_empty());
 }

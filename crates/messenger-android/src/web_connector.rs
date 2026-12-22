@@ -858,6 +858,11 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                             if manage::apply_mutes(&mut store,&account,&records).is_err() {
                                 lock(&shared.status).note_error("storage: chat mutes unavailable");
                             }
+                            // Pins only decorate saved messages, so the same.
+                            let pinned = manage::apply_pins(&mut store,&account,&records).unwrap_or_else(|_| {
+                                lock(&shared.status).note_error("storage: pinned messages unavailable");
+                                0
+                            });
                             shared.observe_manage(&account,&records);
                             shared.observe_polls(&store,&account,&records);
                             outbox.observe_modifications(&shared,&store,&account,&records);
@@ -876,7 +881,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                             status.threads = seen_threads.len() as u64;
                             status.encrypted_threads = seen_threads.values().filter(|encrypted| **encrypted).count() as u64;
                             status.messages += inserted as u64;
-                            status.changes += changes as u64;
+                            status.changes += (changes + pinned) as u64;
                         }
                         Err((step, code)) => {
                             connector.disconnect();
