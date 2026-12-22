@@ -83,8 +83,15 @@ final class NativeInboxView {
         default void headerAvatar(TextView title, String thread) {}
         default void chatHeading(String thread, java.util.function.Consumer<String> ready) {}
         default void invalidateAvatars() {}
+        /** Draws the composer's buttons. A button that reads as something else for now is passed as null. */
         default void styleComposer(TextView attach, TextView emojis, TextView mic, TextView send,
                 boolean recording, boolean sendingText, boolean editing) {}
+        /** Draws the arrow that the buttons left of the box fold behind. */
+        default void styleFold(TextView arrow) {}
+        /** Draws the emoji key while it stands for the keyboard. */
+        default void styleKeyboardKey(TextView key) {}
+        /** What the emoji and sticker panel needs; without it the emoji button opens the pop-up. */
+        default ComposerPanel.Host panelHost() { return null; }
         default void styleHeader(TextView back, TextView find, TextView call, TextView video, TextView menu) {}
         /** Draws the chat list's own buttons; either may be null. */
         default void styleListHeader(TextView compose, TextView menu) {}
@@ -1899,7 +1906,7 @@ final class NativeInboxView {
         if (disposed) return;
         hideKeyboard();
         if (dismissOptions()) return;
-        if (sendBar != null && sendBar.cancelMode()) return;
+        if (sendBar != null && (sendBar.closePanel() || sendBar.cancelMode())) return;
         if (composer != null && composer.current()) {
             if (composer.cancelRemoval()) return;
             if (waitForDraft(NativeInboxEditor.Destination.BACK)) return;

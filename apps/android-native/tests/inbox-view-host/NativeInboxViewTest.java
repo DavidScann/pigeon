@@ -4588,6 +4588,7 @@ public final class NativeInboxViewTest {
         eventLines();
         signedInReadActivity();
         messageActions();
+        backClosesThePanelFirst();
         linkCards();
         olderMessagesLoadWhileScrolling();
         holesFillBeforeTheyAreReached();
@@ -4652,5 +4653,39 @@ public final class NativeInboxViewTest {
         rowsNavigationAndRecreation();
         queryAndPagingRaces();
         System.out.println("NativeInboxViewTest: " + assertions + " assertions passed");
+    }
+
+    private static void backClosesThePanelFirst() {
+        ScriptedSender session = new ScriptedSender();
+        senderForNext = session;
+        featuresForNext = new NativeInboxView.Features() {
+            private final ComposerPanel.Host screen = new ComposerTest.Screen();
+            public ComposerPanel.Host panelHost() { return screen; }
+            public void avatar(TextView view, String thread) {}
+            public void openMedia(NativeInbox.Message row) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public int accent(String thread) { return Palette.LIGHT.outgoing; }
+            public void details(String thread, Runnable refresh, Runnable search) {}
+            public void dispose() {}
+        };
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            featuresForNext = null;
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            session.checks.remove(0).accept(Kind.ENCRYPTED);
+            LinearLayout bar = (LinearLayout) h.rootView.getChildAt(7);
+            ((LinearLayout) bar.getChildAt(1)).getChildAt(1).performClick();
+            View panel = bar.getChildAt(2);
+            check(panel.getVisibility() == View.VISIBLE, "the panel is open");
+            h.view.back();
+            h.drain();
+            check(panel.getVisibility() == View.GONE && bar.getVisibility() == View.VISIBLE, "back closes the panel, not the chat");
+            h.view.back();
+            h.drain();
+            check(bar.getVisibility() == View.GONE, "the next back leaves the chat");
+        }
     }
 }

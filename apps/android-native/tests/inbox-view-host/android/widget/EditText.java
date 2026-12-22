@@ -65,6 +65,18 @@ public class EditText extends TextView {
     }
     /** Start and end of each span set since the text last changed. */
     public List<int[]> spansForTest() { return spans; }
+    /** The delete key: the selection, or the character before the cursor. */
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        if (event.getKeyCode() != android.view.KeyEvent.KEYCODE_DEL || event.getAction() != android.view.KeyEvent.ACTION_DOWN)
+            return false;
+        String text = getText().toString();
+        int from = Math.min(selection, end), to = Math.max(selection, end);
+        if (from == to && to > 0) from = text.offsetByCodePoints(to, -1);
+        if (from == to) return true;
+        setText(text.substring(0, from) + text.substring(to));
+        setSelection(from);
+        return true;
+    }
     public void addTextChangedListener(TextWatcher watcher) { if (watcher != null) watchers.add(watcher); }
     @Override public void setText(CharSequence value) {
         CharSequence before = getText();

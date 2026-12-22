@@ -57,7 +57,16 @@ public class View {
         public static int getSize(int spec) { return spec & 0x3fffffff; }
         public static int getMode(int spec) { return spec & 0xc0000000; }
     }
-    protected void onMeasure(int width, int height) { measuredWidthSpec = width; }
+    private int measuredHeightSpec;
+    protected void onMeasure(int width, int height) {
+        measuredWidthSpec = width;
+        measuredHeightSpec = height;
+    }
+    /** Runs a measure pass and reports the height the view's own class settled on. */
+    public int heightForTest() {
+        onMeasure(MeasureSpec.makeMeasureSpec(411, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+        return MeasureSpec.getSize(measuredHeightSpec);
+    }
     /** Runs a measure pass and reports the width the view's own class was given. */
     public int measureForTest(int width, int height) {
         onMeasure(width, height);
@@ -80,6 +89,14 @@ public class View {
         if (task != null) task.run();
         return task != null;
     }
+
+    private boolean selected;
+    private Runnable posted;
+    public void setSelected(boolean value) { selected = value; }
+    public boolean isSelected() { return selected; }
+    public void requestLayout() {}
+    public boolean post(Runnable task) { posted = task; return true; }
+    public void runPosted() { Runnable task = posted; posted = null; if (task != null) task.run(); }
 
     public void setTag(Object value) { tag = value; }
     public Object getTag() { return tag; }

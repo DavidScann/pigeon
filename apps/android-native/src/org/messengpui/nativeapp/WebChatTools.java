@@ -3,10 +3,12 @@ package org.messengpui.nativeapp;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.*;
 import android.graphics.drawable.*;
@@ -24,6 +26,7 @@ import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
+import java.util.function.Consumer;
 
 /** Account-scoped UI for one inbox. No storage permission or persistent plaintext media cache. */
 final class WebChatTools implements NativeInboxView.Features {
@@ -44,6 +47,8 @@ final class WebChatTools implements NativeInboxView.Features {
     private volatile boolean disposed;
     private AlertDialog dialog;
     private AlertDialog playback;
+    /** The attachment sheet, while it is up. */
+    private Dialog sheet;
     private android.app.Dialog composer;
     private final ChatManager manager;
     private final PollActions polls;
@@ -140,6 +145,7 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void dispose() {
         disposed = true;
         if (dialog != null) dialog.dismiss();
+        closeSheet();
         if (composer != null) composer.dismiss();
         if (forwarding != null) forwarding.close();
         if (sharedMedia != null) sharedMedia.dismiss();
@@ -755,8 +761,8 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void styleComposer(TextView attach, TextView emojis, TextView mic, TextView send,
             boolean recording, boolean sendingText, boolean editing) {
         int size = dp(48);
-        ChatHeaderIcon.apply(attach, ChatHeaderIcon.Icon.ATTACH, size);
-        ChatHeaderIcon.apply(emojis, ChatHeaderIcon.Icon.FACE, size);
+        if (attach != null) ChatHeaderIcon.apply(attach, ChatHeaderIcon.Icon.ATTACH, size);
+        if (emojis != null) ChatHeaderIcon.apply(emojis, ChatHeaderIcon.Icon.FACE, size);
         if (recording) {
             // The elapsed time takes the icon's place, and large text needs more than the icon's box.
             ChatHeaderIcon.clear(mic);
@@ -917,21 +923,67 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void pick(String thread, NativeSendBar bar) {
         final long opened = bar.generation();
         if (!bar.acceptsFile(thread, opened)) return;
-        show(new AlertDialog.Builder(activity).setTitle(bar.encrypted() ? "Attach to encrypted chat" : "Attach without end-to-end encryption")
-                .setItems(new String[]{"Photo or GIF", "Video (MP4)", "Sticker file (WebP)", "File", "Camera (photo)", "Camera (video)", "Stickers"}, (d,which) -> {
-                    if (!bar.acceptsFile(thread, opened)) return;
-                    targetGeneration = opened;
-                    targetEncrypted = bar.encrypted();
-                    if (which == 6) { stickers(thread, bar, opened); return; }
-                    if (which == 4 || which == 5) { camera(thread, bar, which == 5); return; }
-                    String type = new String[]{"image/*","video/mp4","image/webp","*/*"}[which];
-                    targetThread = thread;
-                    target = bar;
-                    asSticker = which == 2;
-                    Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type);
-                    try { activity.startActivityForResult(pick, PICK); }
-                    catch (RuntimeException unavailable) { target = null; note("No file picker available"); }
-                }).setNegativeButton("Cancel", null).create());
+        attachSheet(thread, bar, opened, AttachChoices.of(bar.encrypted(),
+                CameraCapture.available(activity, false), CameraCapture.available(activity, true)));
+    }
+
+    /** A sheet for one chat and composer generation. A choice made after either changed does nothing. */
+    private void attachSheet(String thread, NativeSendBar bar, long opened, List<AttachChoices.Choice> choices) {
+        closeSheet();
+        if (disposed || activity.isFinishing() || activity.isDestroyed()) return;
+        Palette colors = palette();
+        float density = activity.getResources().getDisplayMetrics().density;
+        sheet = AttachSheet.show(activity, colors, density, AttachSheet.content(activity, colors, density,
+                AttachChoices.heading(bar.encrypted()), choices,
+                kind -> ChatHeaderIcon.drawable(attachIcon(kind), colors.link),
+                kind -> {
+                    closeSheet();
+                    if (bar.acceptsFile(thread, opened)) attach(thread, bar, opened, kind);
+                }));
+    }
+
+    private void closeSheet() {
+        if (sheet != null) sheet.dismiss();
+        sheet = null;
+    }
+
+    private static ChatHeaderIcon.Icon attachIcon(AttachChoices.Kind kind) {
+        switch (kind) {
+            case CAMERA: case TAKE_PHOTO: return ChatHeaderIcon.Icon.CAMERA;
+            case RECORD_VIDEO: return ChatHeaderIcon.Icon.VIDEO;
+            case PHOTOS: return ChatHeaderIcon.Icon.PHOTOS;
+            case FILES: return ChatHeaderIcon.Icon.FILE;
+            default: return ChatHeaderIcon.Icon.STICKER;
+        }
+    }
+
+    private void attach(String thread, NativeSendBar bar, long opened, AttachChoices.Kind kind) {
+        targetGeneration = opened;
+        targetEncrypted = bar.encrypted();
+        switch (kind) {
+            case STICKERS:
+                bar.showStickers();
+                return;
+            case CAMERA:
+                boolean photo = CameraCapture.available(activity, false), video = CameraCapture.available(activity, true);
+                if (photo && video) attachSheet(thread, bar, opened, AttachChoices.camera(true, true));
+                else camera(thread, bar, video);
+                return;
+            case TAKE_PHOTO:
+            case RECORD_VIDEO:
+                camera(thread, bar, kind == AttachChoices.Kind.RECORD_VIDEO);
+                return;
+            default:
+                targetThread = thread;
+                target = bar;
+                asSticker = kind == AttachChoices.Kind.STICKER_FILE;
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType(AttachChoices.pickerType(kind));
+                String[] types = AttachChoices.pickerTypes(kind);
+                if (types != null) pick.putExtra(Intent.EXTRA_MIME_TYPES, types);
+                try { activity.startActivityForResult(pick, PICK); }
+                catch (RuntimeException unavailable) { target = null; note("No file picker available"); }
+        }
     }
 
     /**
@@ -1090,16 +1142,21 @@ final class WebChatTools implements NativeInboxView.Features {
         tray = null;
     }
 
-    private void stickers(String thread, NativeSendBar bar, long generation) {
+    /** Fills the panel's sticker tab. Returns what cancels the loading and drops the pictures. */
+    private Runnable stickers(String thread, NativeSendBar bar, long generation, LinearLayout into) {
         closeTray();
+        final boolean[] gone = {false};
+        Runnable close = () -> { gone[0] = true; closeTray(); };
+        TextView status = new TextView(activity);
+        status.setGravity(Gravity.CENTER);
+        status.setTextColor(palette().muted);
+        status.setPadding(dp(16), dp(12), dp(16), dp(12));
+        into.addView(status, new LinearLayout.LayoutParams(-1, -2));
         final boolean plain = !bar.encrypted();
         long session = source.session();
-        if (session == 0) { note("Reconnect to use stickers"); return; }
+        if (session == 0) { status.setText("Reconnect to use stickers"); return close; }
         String[] references = favorites.references();
-        AlertDialog waiting = new AlertDialog.Builder(activity).setMessage("Loading stickers…")
-                .setNegativeButton("Cancel",null).create();
-        playback = waiting;
-        show(waiting);
+        status.setText("Loading stickers…");
         try {
             NativeInbox.execute(() -> {
                 String path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
@@ -1117,21 +1174,18 @@ final class WebChatTools implements NativeInboxView.Features {
                     }
                 }
                 activity.runOnUiThread(() -> {
-                    if (playback != waiting || dialog != waiting || !waiting.isShowing()) return;
-                    waiting.dismiss();
-                    if (disposed || session != source.session() || !bar.acceptsFile(thread,generation)) return;
-                    if (refs == null) { note("Couldn’t load stickers"); return; }
-                    showStickers(thread,bar,generation,session,eligible);
+                    if (gone[0] || disposed || session != source.session() || !bar.acceptsFile(thread,generation)) return;
+                    if (refs == null) { status.setText("Couldn’t load stickers"); return; }
+                    into.removeAllViews();
+                    showStickers(thread, bar, generation, session, eligible, into);
                 });
             });
-        } catch (RejectedExecutionException busy) {
-            waiting.dismiss();
-            note("Couldn’t load stickers");
-        }
+        } catch (RejectedExecutionException busy) { status.setText("Couldn’t load stickers"); }
+        return close;
     }
 
     private void showStickers(String thread, NativeSendBar bar, long generation, long session,
-            java.util.Map<StickerRecents.Entry,Long> eligible) {
+            java.util.Map<StickerRecents.Entry,Long> eligible, LinearLayout into) {
         boolean catalog = !bar.encrypted();
         StickerTray opened = new StickerTray(activity, new StickerTray.Host() {
             public long handle() { return !disposed && session == source.session() ? session : 0; }
@@ -1146,14 +1200,57 @@ final class WebChatTools implements NativeInboxView.Features {
             }
         });
         tray = opened;
-        AlertDialog grid = opened.build(eligible, favorites);
-        playback = grid;
-        grid.setOnDismissListener(d -> {
-            if (tray == opened) closeTray();
-            if (dialog == grid) dialog = null;
-            if (playback == grid) playback = null;
-        });
-        show(grid);
+        into.addView(opened.content(eligible, favorites), new LinearLayout.LayoutParams(-1, -1));
+    }
+
+    @Override public ComposerPanel.Host panelHost() {
+        return new ComposerPanel.Host() {
+            private final SharedPreferences sizes = activity.getSharedPreferences("composer-panel", Context.MODE_PRIVATE);
+
+            private SharedPreferences used() {
+                return activity.getSharedPreferences(EmojiPicker.storeName(account), Context.MODE_PRIVATE);
+            }
+            @Override public int keyboard(View anchor) { return ComposerKeyboard.height(anchor); }
+            @Override public void watch(View anchor, Runnable changed) { ComposerKeyboard.watch(anchor, changed); }
+            @Override public int screenHeight() { return activity.getResources().getDisplayMetrics().heightPixels; }
+            @Override public boolean landscape() {
+                return activity.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+            }
+            @Override public boolean hardwareKeyboard() {
+                Configuration now = activity.getResources().getConfiguration();
+                return now.keyboard != Configuration.KEYBOARD_NOKEYS
+                        && now.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES;
+            }
+            @Override public int remembered(boolean landscape) {
+                return sizes.getInt(landscape ? "keyboard-landscape" : "keyboard-portrait", 0);
+            }
+            @Override public void remember(boolean landscape, int px) {
+                sizes.edit().putInt(landscape ? "keyboard-landscape" : "keyboard-portrait", px).apply();
+            }
+            @Override public List<String> recents() {
+                return EmojiText.recents(used().getString(EmojiPicker.KEY, ""));
+            }
+            @Override public void used(String emoji) {
+                if (disposed || MessengerSyncState.signingOut) return;
+                SharedPreferences store = used();
+                store.edit().putString(EmojiPicker.KEY,
+                        EmojiText.pushRecent(store.getString(EmojiPicker.KEY, ""), emoji)).apply();
+            }
+            @Override public void tones(String[] choices, Consumer<String> chosen) {
+                show(EmojiPicker.tones(activity, choices, chosen::accept));
+            }
+            @Override public Runnable stickers(String thread, NativeSendBar bar, long generation, LinearLayout into) {
+                return WebChatTools.this.stickers(thread, bar, generation, into);
+            }
+        };
+    }
+
+    @Override public void styleFold(TextView arrow) {
+        ChatHeaderIcon.apply(arrow, ChatHeaderIcon.Icon.CHEVRON, dp(48));
+    }
+
+    @Override public void styleKeyboardKey(TextView key) {
+        ChatHeaderIcon.apply(key, ChatHeaderIcon.Icon.KEYBOARD, dp(48));
     }
 
     private void confirmSticker(String thread, NativeSendBar bar, long opened, StickerRecents.Entry entry,

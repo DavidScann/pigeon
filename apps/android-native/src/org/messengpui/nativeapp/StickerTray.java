@@ -1,7 +1,6 @@
 package org.messengpui.nativeapp;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.graphics.Bitmap;
 import android.graphics.ImageDecoder;
 import android.graphics.BitmapFactory;
@@ -86,12 +85,14 @@ final class StickerTray {
 
     /** Show saved references first on the favorites tab and newest items in
      * Recent. Only the selected tab is bound to the grid. */
-    AlertDialog build(java.util.Map<StickerRecents.Entry,Long> eligible, StickerRecents favorites) {
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle("Stickers").setNegativeButton("Close", null);
+    View content(java.util.Map<StickerRecents.Entry,Long> eligible, StickerRecents favorites) {
         if (eligible.isEmpty()) {
-            builder.setMessage(host.catalogOnly() ? "Recent Messenger stickers from chats without end-to-end encryption appear here."
+            android.widget.TextView none = new android.widget.TextView(activity);
+            none.setPadding(dp(18), dp(12), dp(18), dp(12));
+            none.setGravity(android.view.Gravity.CENTER);
+            none.setText(host.catalogOnly() ? "Recent Messenger stickers from chats without end-to-end encryption appear here."
                     : "Stickers you send or receive appear here.");
-            return builder.create();
+            return none;
         }
         final List<StickerRecents.Entry> entries = new ArrayList<>();
         android.widget.LinearLayout column = new android.widget.LinearLayout(activity);
@@ -112,7 +113,7 @@ final class StickerTray {
         grid.setNumColumns(GridView.AUTO_FIT);
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         grid.setPadding(dp(8), dp(8), dp(8), dp(8));
-        column.addView(grid,new android.widget.LinearLayout.LayoutParams(-1,dp(280),1));
+        column.addView(grid,new android.widget.LinearLayout.LayoutParams(-1,0,1));
         BaseAdapter adapter = new BaseAdapter() {
             public int getCount() { return entries.size(); }
             public Object getItem(int i) { return entries.get(i); }
@@ -174,8 +175,7 @@ final class StickerTray {
             return true;
         });
         display.run();
-        builder.setView(column);
-        return builder.create();
+        return column;
     }
 
     private final class Star extends Drawable {

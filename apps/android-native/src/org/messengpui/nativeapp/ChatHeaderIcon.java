@@ -13,7 +13,7 @@ import android.widget.TextView;
 /** Small vector actions keep space for names and photos at narrow widths.
  * The accessible button label and click handling belong to the TextView. */
 final class ChatHeaderIcon extends Drawable {
-    enum Icon { BACK, FIND, PHONE, VIDEO, MORE, ATTACH, FACE, MIC, SEND, BELL, BELL_OFF, COMPOSE, MENU }
+    enum Icon { BACK, FIND, PHONE, VIDEO, MORE, ATTACH, FACE, MIC, SEND, BELL, BELL_OFF, COMPOSE, MENU, CHEVRON, KEYBOARD, CAMERA, PHOTOS, FILE, STICKER }
     private final Icon icon;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -98,6 +98,29 @@ final class ChatHeaderIcon extends Drawable {
             path.quadTo(19.5f,20.5f,19.5f,18); path.lineTo(19.5f,13);
             path.moveTo(9,15); path.lineTo(10,11.5f); path.lineTo(18.2f,3.3f);
             path.lineTo(20.7f,5.8f); path.lineTo(12.5f,14); path.close();
+        } else if (icon == Icon.CHEVRON) {
+            path.moveTo(9,5); path.lineTo(16,12); path.lineTo(9,19);
+            setAutoMirrored(true);
+        } else if (icon == Icon.KEYBOARD) {
+            path.addRoundRect(2,5.5f,22,18.5f,2.5f,2.5f, Path.Direction.CW);
+            for (int x=6; x<=18; x+=4) { path.moveTo(x,9.5f); path.lineTo(x+.1f,9.5f); }
+            for (int x=6; x<=18; x+=4) { path.moveTo(x,12.5f); path.lineTo(x+.1f,12.5f); }
+            path.moveTo(8,15.5f); path.lineTo(16,15.5f);
+        } else if (icon == Icon.CAMERA) {
+            path.addRoundRect(2.5f,7,21.5f,20,2.5f,2.5f, Path.Direction.CW);
+            path.moveTo(8,7); path.lineTo(9.5f,4); path.lineTo(14.5f,4); path.lineTo(16,7);
+            path.addCircle(12,13.5f,3.6f, Path.Direction.CW);
+        } else if (icon == Icon.PHOTOS) {
+            path.addRoundRect(3,3,21,21,3,3, Path.Direction.CW);
+            path.moveTo(4,18); path.lineTo(9.5f,12); path.lineTo(14,16.5f); path.lineTo(17,14); path.lineTo(20.5f,17.5f);
+            path.addCircle(15.5f,8.5f,1.6f, Path.Direction.CW);
+        } else if (icon == Icon.FILE) {
+            path.moveTo(5,3); path.lineTo(14,3); path.lineTo(19,8); path.lineTo(19,21); path.lineTo(5,21); path.close();
+            path.moveTo(14,3); path.lineTo(14,8); path.lineTo(19,8);
+        } else if (icon == Icon.STICKER) {
+            path.moveTo(13,3.5f); path.cubicTo(7.5f,3,3,7,3,12); path.cubicTo(3,17,7,21,12,21);
+            path.cubicTo(12,15.5f,15.5f,12,21,12); path.cubicTo(20.6f,7.5f,17.3f,4,13,3.5f);
+            path.moveTo(21,12); path.lineTo(12,21);
         }
     }
 
@@ -124,7 +147,7 @@ final class ChatHeaderIcon extends Drawable {
             canvas.drawCircle(0,0,20,paint);
             paint.setAlpha(alpha);
         }
-        if ((icon == Icon.BACK || icon == Icon.SEND) && getLayoutDirection()==View.LAYOUT_DIRECTION_RTL) canvas.scale(-1,1);
+        if ((icon == Icon.BACK || icon == Icon.SEND || icon == Icon.CHEVRON) && getLayoutDirection()==View.LAYOUT_DIRECTION_RTL) canvas.scale(-1,1);
         canvas.translate(-12,-12);
         if (icon == Icon.FIND) {
             paint.setStyle(Paint.Style.STROKE);
@@ -154,7 +177,7 @@ final class ChatHeaderIcon extends Drawable {
         } else if (icon == Icon.MENU) {
             for (int y=5; y<=19; y+=7) canvas.drawCircle(12,y,2.2f,paint);
         } else {
-            if (icon==Icon.BACK || icon==Icon.BELL || icon==Icon.BELL_OFF || icon==Icon.COMPOSE)
+            if (icon!=Icon.SEND && icon!=Icon.PHONE && icon!=Icon.VIDEO)
                 paint.setStyle(Paint.Style.STROKE);
             canvas.drawPath(path,paint);
         }
