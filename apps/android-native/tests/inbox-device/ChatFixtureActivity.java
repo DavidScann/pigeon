@@ -509,8 +509,17 @@ public final class ChatFixtureActivity extends Activity {
                         : "asks".equals(thread) ? NativeSendFlow.Kind.REQUEST : "junk".equals(thread) ? NativeSendFlow.Kind.SPAM
                         : NativeSendFlow.Kind.PLAIN);
             }
-            @Override public long send(String thread, NativeSendFlow.Kind kind, String text) { return 0; }
-            @Override public NativeSendFlow.Outcome outcome(long request) { return null; }
+            // "Long" takes texts and replies, to see a send return to the newest message. Nothing leaves
+            // the device and nothing is added to the chat.
+            private long taken;
+            private long take(String thread) { return "long".equals(thread) ? ++taken : 0; }
+            @Override public long send(String thread, NativeSendFlow.Kind kind, String text) { return take(thread); }
+            @Override public long reply(String thread, NativeSendFlow.Kind kind, String target, String text) {
+                return take(thread);
+            }
+            @Override public NativeSendFlow.Outcome outcome(long request) {
+                return request > 0 ? new NativeSendFlow.Outcome("confirmed", "not_connected", 0) : null;
+            }
             @Override public boolean live() { return false; }
         };
         NativeInboxController controller = NativeInboxController.forReader(path, "7", new NativeWebInbox.Reader(stub), null);

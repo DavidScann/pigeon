@@ -28,6 +28,8 @@ final class NativeInboxController implements AutoCloseable {
     static final int DEFAULT_PAGE_SIZE = 50;
     /** The most rows the native reader returns at once. */
     private static final int DEEP_PAGE_SIZE = 100;
+    /** How many of its newest rows a window tries to read from again. */
+    private static final int WINDOW_ANCHORS = 8;
 
     enum Screen { THREADS, SEARCH, HISTORY }
 
@@ -163,6 +165,17 @@ final class NativeInboxController implements AutoCloseable {
                 }
             }
             return EMPTY;
+        }
+
+        /** The same rows with the message the pane was opened on at this place among them. */
+        Pane anchoredAt(int index) {
+            return new Pane(rows, nextCursor, newerCursor, index, loaded, error,
+                    retryNewer, retryRefresh, firstVisible, topOffsetPx, generation, paged);
+        }
+
+        int indexOf(String id) {
+            for (int i = 0; i < rows.size(); i++) if (rows.get(i).id.equals(id)) return i;
+            return -1;
         }
 
         Pane withRows(List<NativeInbox.Message> value) {
@@ -405,6 +418,8 @@ final class NativeInboxController implements AutoCloseable {
     // The same editor and its position stay attached to the original history.
     // The quoted source is read-only and can never open a nested quote.
     private Pane replyOrigin;
+    /** A message the reader is removing from a signed-in window, which the window may do without. */
+    private String released;
     private boolean restoreVisibleMatch;
     private NativeInboxEditor editor;
     private HistoryPosition position;
@@ -725,7 +740,7 @@ final class NativeInboxController implements AutoCloseable {
 
     void openReply(State visible, Reply target) {
         change(() -> {
-            if (state != visible || screen != Screen.HISTORY || historyMessageId != null
+            if (state != visible || screen != Screen.HISTORY || historyMessageId != null && !reader.readOnly()
                     || target == null || !history.loaded) return Change.IGNORE;
             if (reader.readOnly()) {
                 boolean visibleQuote = false;
@@ -734,9 +749,12 @@ final class NativeInboxController implements AutoCloseable {
                 }
                 if (!visibleQuote) return Change.IGNORE;
             } else if (editor == null || !editor.ownsReply(target)) return Change.IGNORE;
-            replyOrigin = history;
+            // A quote inside a window moves the window. Back still leads where it did before.
+            if (historyMessageId == null) {
+                replyOrigin = history;
+                history = history.atReply(historyThreadId, target.id, pageSize);
+            } else history = Pane.EMPTY;
             historyMessageId = target.id;
-            history = history.atReply(historyThreadId, target.id, pageSize);
             return navigateLocked(Screen.HISTORY);
         });
     }
@@ -885,8 +903,56 @@ final class NativeInboxController implements AutoCloseable {
             if (threadId == null || messageId == null || editor != null && !editor.canLeave()) return Change.IGNORE;
             if (replyOrigin != null) restoreReplyLocked();
             if (origin != null) restoreOriginLocked();
+            // From the open chat of a signed-in account, Back returns to where the reader was.
+            if (reader.readOnly() && screen == Screen.HISTORY && historyMessageId == null && history.loaded
+                    && threadId.equals(historyThreadId)) {
+                replyOrigin = history;
+                historyMessageId = messageId;
+                history = Pane.EMPTY;
+                return navigateLocked(Screen.HISTORY);
+            }
             return openLocked(threadId, messageId, false);
         });
+    }
+
+    /**
+     * Leaves a window for the newest message of its chat, after a send or on request. In the chat
+     * itself only the saved place is forgotten: scrolling there is the view's part.
+     */
+    void showNewest() {
+        change(() -> {
+            if (screen != Screen.HISTORY) return Change.IGNORE;
+            position = null;
+            if (replyOrigin != null) {
+                restoreReplyLocked();
+                return navigateLocked(Screen.HISTORY);
+            }
+            return historyMessageId == null ? Change.IGNORE
+                    : openLocked(historyThreadId, null, returnToSearch);
+        });
+    }
+
+    /**
+     * A signed-in window that has been read down to the newest message is the chat itself from
+     * there: the same rows, now following changes at their end.
+     */
+    void becomeLive(State visible) {
+        change(() -> {
+            if (visible != state || !reader.readOnly() || screen != Screen.HISTORY || historyMessageId == null
+                    || request != null || !history.loaded || history.newerCursor != null
+                    || history.error != NativeInbox.Error.NONE
+                    || history.generation != changes.revision()) return Change.IGNORE;
+            historyMessageId = null;
+            replyOrigin = null;
+            position = null;
+            history = history.anchoredAt(0);
+            return Change.RENDER;
+        });
+    }
+
+    /** The reader is removing this message: a window opened on it goes on without it. */
+    void release(String messageId) {
+        synchronized (lock) { released = messageId; }
     }
 
     void showLatest() {
@@ -1013,7 +1079,7 @@ final class NativeInboxController implements AutoCloseable {
     void refreshInPlace(State visible, int depth) {
         change(() -> visible == state && request == null && activeLocked().loaded
                 && activeLocked().error == NativeInbox.Error.NONE
-                && (screen != Screen.HISTORY || historyMessageId == null)
+                && (screen != Screen.HISTORY || historyMessageId == null || reader.readOnly())
                 ? Change.REFRESH : Change.IGNORE, null, false, depth);
     }
 
@@ -1131,7 +1197,12 @@ final class NativeInboxController implements AutoCloseable {
                 setPaneLocked(screen, pane);
                 Pane source = result == Change.REFRESH ? Pane.EMPTY : pane;
                 boolean newer = result == Change.READ_NEWER;
-                pending = request = new Request(readLocked(newer, depth), newer ? source.newerCursor
+                boolean window = result == Change.REFRESH && screen == Screen.HISTORY
+                        && historyMessageId != null && reader.readOnly();
+                // A window is read again whole, so that it keeps every row the reader can see.
+                if (window) depth = Math.max(depth, pane.rows.size());
+                pending = request = new Request(window ? windowLocked(depth) : readLocked(newer, depth),
+                        newer ? source.newerCursor
                         : source.nextCursor, result, changes.revision(), stillAtTop, depth);
             }
             state = changed = new State(this);
@@ -1166,6 +1237,35 @@ final class NativeInboxController implements AutoCloseable {
                         : reader.readHistory(file, owner, thread, cursor, size);
             default: throw new AssertionError(screen);
         }
+    }
+
+    /**
+     * Reads a signed-in window again from its newest loaded row, so that it holds the rows as they
+     * are now and a later message is a newer page. The message the window was opened on is looked up
+     * too: once it is gone the read fails, as any read of the window would. A newest row that was
+     * removed gives way to the next one.
+     */
+    private Function<String, Future<NativeInbox.Page>> windowLocked(int depth) {
+        String file = path, owner = account, thread = historyThreadId;
+        String target = historyMessageId.equals(released) ? null : historyMessageId;
+        List<NativeInbox.Message> shown = history.rows;
+        int size = Math.max(pageSize, Math.min(DEEP_PAGE_SIZE, depth));
+        return cursor -> {
+            if (cursor != null) return reader.readHistory(file, owner, thread, cursor, size);
+            FutureTask<NativeInbox.Page> read = new FutureTask<>(() -> {
+                if (target != null) {
+                    NativeInbox.Page found = reader.readFromMessage(file, owner, thread, target, 1).get();
+                    if (!found.isSuccess()) return found;
+                }
+                NativeInbox.Page page = NativeInbox.Page.failure(NativeInbox.Error.READ_FAILED);
+                for (int i = 0; i < Math.min(shown.size(), WINDOW_ANCHORS) && !page.isSuccess(); i++) {
+                    page = reader.readFromMessage(file, owner, thread, shown.get(i).id, size).get();
+                }
+                return page;
+            });
+            read.run();
+            return read;
+        };
     }
 
     private void execute(Request pending, boolean filter) {
@@ -1238,7 +1338,7 @@ final class NativeInboxController implements AutoCloseable {
                     position = null;
                 }
                 if (replyOrigin != null && page.isSuccess()) {
-                    boolean invalid = !source.loaded && (page.messages.isEmpty()
+                    boolean invalid = !source.loaded && !pending.refresh && (page.messages.isEmpty()
                             || !historyMessageId.equals(page.messages.get(0).id));
                     for (NativeInbox.Message row : page.messages) {
                         if (!historyThreadId.equals(row.threadId)) invalid = true;
@@ -1261,6 +1361,9 @@ final class NativeInboxController implements AutoCloseable {
                 Pane result = source;
                 if (page.isSuccess()) {
                     for (NativeInbox.Page each : pages) result = result.merge(each, filter, pending.newer, pending.generation);
+                    if (pending.refresh && screen == Screen.HISTORY && historyMessageId != null) {
+                        result = result.anchoredAt(Math.max(0, result.indexOf(historyMessageId)));
+                    }
                 } else result = activeLocked().withError(page.error, pending.newer, pending.refresh);
                 setPaneLocked(screen, result);
                 return Change.RENDER;

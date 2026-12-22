@@ -181,8 +181,7 @@ final class ReactionSheet {
         row.setFocusable(true);
         TextView circle = new TextView(context);
         circle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        InitialDrawable.fill(circle, reaction.sender,
-                NativeInbox.Message.personName(reaction.name, reaction.sender));
+        InitialDrawable.fill(circle, reaction.sender, initialOf(reaction));
         picture.accept(circle, reaction.sender);
         row.addView(circle, new LinearLayout.LayoutParams(dp(40), dp(40)));
         LinearLayout words = column();
@@ -203,6 +202,13 @@ final class ReactionSheet {
             });
         }
         people.addView(row, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    /** The name a circle takes its letter from. One's own never comes from the placeholder for a name. */
+    private String initialOf(NativeInbox.Reaction reaction) {
+        if (!reaction.sender.equals(owner)) return NativeInbox.Message.personName(reaction.name, reaction.sender);
+        String saved = SettingsRows.accountName(reaction.name, owner);
+        return saved.isEmpty() || saved.equals(NativeInbox.Message.NAMELESS) ? "You" : saved;
     }
 
     private void page(String label, Runnable move) {

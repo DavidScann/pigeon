@@ -28,7 +28,7 @@ def main():
     production = [source / (name + ".java") for name in (
         "StickerRecents", "NativeInbox", "LinkCard", "LinkCardView", "NativeWebInbox", "NativeInboxRows", "NativeInboxController", "NativeInputCallbacks",
         "NativeInboxView", "NativeInboxAdapter", "NativeInboxCompose", "NativeInboxEditor", "NativeInboxActivity",
-        "NativeSendBar", "NativeSendFlow", "Mentions", "MentionStyle", "NativeE2eeText", "Palette", "EmojiText", "ChatDrafts", "NativeHistory", "ServerSearch", "RowTime", "InitialDrawable",
+        "LatestButton", "NativeSendBar", "NativeSendFlow", "Mentions", "MentionStyle", "NativeE2eeText", "Palette", "EmojiText", "ChatDrafts", "NativeHistory", "ServerSearch", "RowTime", "InitialDrawable",
         "PollCard", "Polls", "PollFlow", "ChatManageFlow", "NewMessageFlow",
         "MessageActions", "MessageActionIcon", "MessageOverlay", "MessageOverlayPlacement",
         "ComposerPanel", "ComposerPanelState", "ComposerFold", "AttachChoices", "AttachSheet", "AttachmentInput",
@@ -61,7 +61,7 @@ def main():
             doubles.append(path)
         run(*javac, classes, *doubles, *production, host / "NativeInboxViewTest.java", host / "ConversationLookTest.java",
             host / "MessageOverlayViewTest.java", host / "ComposerTest.java", host / "SettingsViewTest.java",
-            host / "PinsAndReactionsViewTest.java")
+            host / "PinsAndReactionsViewTest.java", host / "JumpInChatTest.java")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
             "org.messengpui.nativeapp.NativeInboxViewTest")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
@@ -72,6 +72,8 @@ def main():
             "org.messengpui.nativeapp.SettingsViewTest", source)
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
             "org.messengpui.nativeapp.PinsAndReactionsViewTest")
+        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
+            "org.messengpui.nativeapp.JumpInChatTest")
     print("PASS Android API 35 compile and host inbox interactions. Device layout remains untested.")
 
 

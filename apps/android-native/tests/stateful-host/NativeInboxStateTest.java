@@ -114,8 +114,8 @@ public final class NativeInboxStateTest {
         check("😂".equals(photo.myReaction) && "😂".equals(photo.with(null,null).myReaction)
                 && unsent.myReaction==null && plain.myReaction==null, "viewer reaction survives local projections");
         NativeInbox.Reaction[] people = NativeInbox.reactionPeopleNative(database, account, thread, photo.id, null, null);
-        check(people.length==3 && said(people[0], account).equals("❤️ Sam")
-                && said(people[1], account).equals("😂 You") && said(people[2], account).equals("❤️ Morgan"),
+        check(people.length==3 && said(people[0], account).equals("😂 You")
+                && said(people[1], account).equals("❤️ Sam") && said(people[2], account).equals("❤️ Morgan"),
                 "saved people with display names and viewer identity");
         check(NativeInbox.reactionPeopleNative(database,account,thread,photo.id,"7", null).length==1,"exclusive reaction boundary");
         check(NativeInbox.reactionPeopleNative(database,account,"other",photo.id,null, null).length==0,"no cross-thread reaction list");

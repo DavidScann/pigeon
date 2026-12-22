@@ -73,6 +73,12 @@ public final class PinsAndReactionsViewTest {
         return null;
     }
 
+    /** The letter on the circle of the row described like this. */
+    private static String letter(View view, String row) {
+        View circle = ((ViewGroup) described(view, row)).getChildAt(0);
+        return ((InitialDrawable) circle.getBackground()).letter;
+    }
+
     private static NativeInbox.Message pin(String id, String sender, String name, String body) {
         return new NativeInbox.Message(id, "42", sender, body, 1_000, null, null, null, false, -1, name);
     }
@@ -88,7 +94,12 @@ public final class PinsAndReactionsViewTest {
                 .equals(said(content)), "sender, excerpt and time: " + said(content));
         described(content, "Sam. lunch at one. at 1000. Show in chat").performClick();
         described(content, "Unpin message from Sam: lunch at one").performClick();
-        check(!described(content, "Message unavailable").performClick(), "an unsaved message opens nothing");
+        TextView missing = find(content, "Message unavailable");
+        View holder = (View) missing.getParent();
+        check(described(content, "Message unavailable") == null && !holder.isFocusable()
+                && missing.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_AUTO,
+                "read once, as the plain text it is");
+        check(!holder.performClick(), "an unsaved message opens nothing");
         described(content, "Unpin unavailable message").performClick();
         check("[open a, unpin a, unpin gone]".equals(did.toString()), "each press once: " + did);
     }
@@ -177,6 +188,17 @@ public final class PinsAndReactionsViewTest {
         check(s.saved.asked.size() == reads, "the chosen filter reads nothing again");
         all.performClick();
         check(said(s.view()).contains("You|x|Sam"), "all again");
+
+        check("M".equals(letter(s.view(), "You, x")), "one's own circle takes its saved name");
+        // Without a saved name the circle is for "You", never for the placeholder others get.
+        for (String unsaved : new String[] {null, "", "7", "Facebook user"}) {
+            Sheet own = new Sheet();
+            own.saved.add("7", unsaved, "x");
+            own.saved.add("9", null, "y");
+            own.open(false);
+            check("Y".equals(letter(own.view(), "You, x")), "own circle without a name, saved as " + unsaved);
+            check("F".equals(letter(own.view(), "Facebook user, y")), "another person's is as before");
+        }
 
         Sheet broken = new Sheet();
         broken.saved.unreadable = true;

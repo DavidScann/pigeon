@@ -29,10 +29,10 @@ import org.messengpui.nativeapp.ChatDrafts.Draft;
  * the request ended, and an outcome that is not known is shown as such, never as a prompt to try again.
  */
 final class NativeSendBar {
-    static final String ENCRYPTED_NOTICE = "End-to-end encrypted · Sending is on (beta)";
+    /** The header line of an encrypted chat that is open for sending; an unencrypted one has none. */
+    static final String ENCRYPTED_NOTICE = "End-to-end encrypted";
     /** Shown on the send button while the box is empty; pressing it sends this text. An implementation choice: Messenger's own like may be a sticker. */
     static final String LIKE = "\uD83D\uDC4D";
-    static final String PLAIN_NOTICE = "No end-to-end encryption · Sending is on (beta)";
     /** The record dot. A text glyph, not an emoji, so it stays visible in dark mode. */
     static final String RECORD = "\u25CF";
     static final String DISCARD = "\u00D7";
@@ -78,6 +78,8 @@ final class NativeSendBar {
     /** The id of the message being edited, or null. While set, Send becomes "Save edit" and routes to submitEdit. */
     private String editTarget, previousDraft;
     private NativeInboxCompose.Reply quote, submittedQuote;
+    /** Told when a new message has been handed to the session. */
+    private Runnable sent;
     private final LinearLayout contextRow;
     private final TextView contextText, cancelContext;
     /** Names inserted into the box. Kept aside while an edit borrows it. */
@@ -426,12 +428,19 @@ final class NativeSendBar {
         return ready() && generation() == opened && !editing() && quote == null && !recording && flow.reaches(target);
     }
 
+    void onSent(Runnable listener) { sent = listener; }
+
     boolean sendSticker(String target, long opened, String source, String id, long expected) {
-        return acceptsFile(target, opened) && flow.submitSticker(target, source, id, expected);
+        return handedOver(acceptsFile(target, opened) && flow.submitSticker(target, source, id, expected));
     }
 
     boolean sendFile(String target, long opened, NativeSendFlow.File file) {
-        return acceptsFile(target, opened) && flow.submitFile(target, file);
+        return handedOver(acceptsFile(target, opened) && flow.submitFile(target, file));
+    }
+
+    private boolean handedOver(boolean accepted) {
+        if (accepted && sent != null) sent.run();
+        return accepted;
     }
 
     /** Whether a reaction can be sent into {@code target} now. */
@@ -729,7 +738,7 @@ final class NativeSendBar {
 
     String notice() {
         if (!flow.online()) return (encrypted() ? "End-to-end encrypted" : "No end-to-end encryption") + " · Sending unavailable";
-        return encrypted() ? ENCRYPTED_NOTICE : PLAIN_NOTICE;
+        return encrypted() ? ENCRYPTED_NOTICE : "";
     }
 
     void open(String threadId) {
@@ -931,6 +940,7 @@ final class NativeSendBar {
             updateMode();
             InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (keyboard != null) keyboard.hideSoftInputFromWindow(input.getWindowToken(), 0);
+            handedOver(true);
         } else changedDraft();
     }
 
