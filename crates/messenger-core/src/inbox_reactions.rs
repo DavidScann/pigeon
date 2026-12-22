@@ -62,9 +62,10 @@ impl InboxReader {
         })
     }
 
-    /// Fetch one page plus a lookahead in sender-ID order. The stable keyset
-    /// boundary works even if that person removes or replaces their reaction.
-    /// `only` leaves the people who reacted with that emoji.
+    /// Fetch one page plus a lookahead: the viewer first, on the first page only,
+    /// then everyone else in sender-ID order. The stable keyset boundary works
+    /// even if that person removes or replaces their reaction. `only` leaves the
+    /// people who reacted with that emoji.
     pub fn reaction_people(
         &mut self,
         path: &Path,
@@ -89,15 +90,17 @@ impl InboxReader {
                  JOIN inbox_messages m ON m.id=r.message_id
                  LEFT JOIN inbox_message_state s ON s.message_id=m.id
                  WHERE m.id=?1 AND m.thread_id=?2 AND coalesce(s.unsent,0)=0
-                 AND r.emoji<>'' AND r.sender_id>?3 AND (?5 IS NULL OR r.emoji=?5)
-                 ORDER BY r.sender_id LIMIT ?4",
+                 AND r.emoji<>'' AND (?3='' AND r.sender_id=?6 OR r.sender_id>?3 AND r.sender_id<>?6)
+                 AND (?5 IS NULL OR r.emoji=?5)
+                 ORDER BY r.sender_id<>?6,r.sender_id LIMIT ?4",
             )?;
             let mut matched = query.query(params![
                 id,
                 thread,
                 after.unwrap_or_default(),
                 (REACTION_PAGE + 1) as i64,
-                only
+                only,
+                account
             ])?;
             let mut rows = Vec::new();
             while let Some(row) = matched.next()? {

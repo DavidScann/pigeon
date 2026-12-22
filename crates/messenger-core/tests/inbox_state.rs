@@ -470,12 +470,22 @@ fn reaction_people_page_by_sender_and_keep_the_viewers_less_common_choice() {
     let mut reader=InboxReader::default();
     let first = reader.reaction_people(&db.path(),ME,THREAD,"a",None,None).unwrap();
     assert_eq!(first.len(),REACTION_PAGE+1);
+    // The viewer leads the first page, whatever their ID sorts after, and is not met again.
+    assert_eq!((first[0].id.as_str(),first[0].emoji.as_str()),(ME,"🍊"));
+    assert!(first[1..].iter().all(|p| p.id != ME));
+    assert_eq!(first[1].id,"r000");
     let boundary=&first[REACTION_PAGE-1].id;
     react(&mut store,"a",boundary,"",130);
     let next=reader.reaction_people(&db.path(),ME,THREAD,"a",Some(boundary),None).unwrap();
     assert_eq!(next[0].id,first[REACTION_PAGE].id);
+    assert!(next.iter().all(|p| p.id != ME));
     let last=reader.reaction_people(&db.path(),ME,THREAD,"a",Some(&next[REACTION_PAGE-1].id),None).unwrap();
     assert_eq!(last.len(),6);
+    assert!(last.iter().all(|p| p.id != ME));
+    let mine=reader.reaction_people(&db.path(),ME,THREAD,"a",None,Some("🍊")).unwrap();
+    assert_eq!(mine.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),[ME]);
+    let others=reader.reaction_people(&db.path(),ME,THREAD,"a",None,Some("🐤")).unwrap();
+    assert!(others.iter().all(|p| p.id != ME));
     assert!(reader.reaction_people(&db.path(),ME,"wrong","a",None,None).unwrap().is_empty());
     assert!(reader.reaction_people(&db.path(),"wrong",THREAD,"a",None,None).is_err());
     react(&mut store,"a",ME,"",140);
