@@ -34,7 +34,7 @@ public final class NativeInboxStateTest {
         check("8".equals(top.senderId) && "Ada".equals(top.senderName) && "synthetic plain".equals(top.body),
                 "most recent author and text");
         NativeInbox.Page more = await(NativeInbox.readThreadMetas(database, account, chats.nextCursor, 1));
-        check(more.messages.size() == 1 && more.nextCursor == null && "other".equals(more.messages.get(0).threadId)
+        check(more.messages.size() == 1 && more.nextCursor != null && "other".equals(more.messages.get(0).threadId)
                 && "7".equals(more.messages.get(0).senderId) && "📷 Photo\nsynthetic lake".equals(more.messages.get(0).display()),
                 "attachment preview and author survive JNI");
         check(!await(NativeInbox.readThreadMetas(database, "99", null, 1)).isSuccess(), "no cross-account preview");
@@ -61,6 +61,10 @@ public final class NativeInboxStateTest {
 
         NativeInbox.Page own = await(NativeInbox.readHistory(database, account, "other", null, 20));
         check(own.isSuccess() && own.messages.get(0).seen && !top.seen, "peer receipt on history only");
+
+        NativeInbox.Page group = await(NativeInbox.readHistory(database, account, "group", null, 20));
+        check(group.isSuccess() && "Seen by Morgan and Sam".equals(group.messages.get(0).seenBy)
+                && !group.messages.get(0).seen && own.messages.get(0).seenBy == null, "group readers through JNI");
 
         NativeInbox.Page history = await(NativeInbox.readHistory(database, account, thread, null, 20));
         check(history.isSuccess() && history.messages.size() == 5, "history reads");

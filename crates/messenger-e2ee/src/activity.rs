@@ -20,8 +20,8 @@ pub enum ChatActivity {
     /// `chat` is an account id or a [`group::address`]. `member` says who types
     /// in a group; it is `None` one to one and when we are the one typing.
     Typing { chat: String, member: Option<String>, active: bool },
-    /// Received: the person of a one-to-one chat read `ids`. Sent: we read `ids`,
-    /// which in a group were all written by `member`.
+    /// Received: the other person, or `member` of a group, read our `ids`. Sent: we
+    /// read `ids`, which in a group were all written by `member`.
     Read { chat: String, member: Option<String>, ids: Vec<String> },
 }
 
@@ -74,8 +74,7 @@ pub(crate) fn incoming(node: &Node, account: u64) -> Option<ClientEvent> {
             };
             ChatActivity::Typing { chat, member, active }
         }
-        // One reader of a group says nothing about the others, so that is not reported.
-        "receipt" if member.is_none() && node.attr_string("type").as_deref() == Some("read") => {
+        "receipt" if node.attr_string("type").as_deref() == Some("read") => {
             let mut ids = vec![node.attr_string("id").filter(|id| valid_id(id))?];
             if let Some(list) = node.child("list") {
                 for item in list.children().iter().take(MAX_READ_IDS - 1) {
@@ -202,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_names_who_types_and_reports_no_reader() {
+    fn a_group_names_who_types_and_who_read() {
         let state = |participant: Option<Jid>| {
             let node = Node::new("chatstate")
                 .with_attr("from", Jid::new("77", "g.us"))
@@ -231,6 +230,13 @@ mod tests {
             .with_attr("participant", Jid::messenger("123", 3))
             .with_attr("type", "read")
             .with_attr("id", "synthetic-id");
-        assert!(incoming(&read, 456).is_none());
+        assert_eq!(
+            incoming(&read, 456),
+            Some(ClientEvent::ChatActivity(ChatActivity::Read {
+                chat: "77@g.us".into(),
+                member: Some("123".into()),
+                ids: vec!["synthetic-id".into()]
+            }))
+        );
     }
 }

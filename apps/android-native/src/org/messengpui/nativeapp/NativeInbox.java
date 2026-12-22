@@ -198,6 +198,8 @@ final class NativeInbox {
         final String reactions, myReaction;
         final NativeInboxCompose.Reply reply;
         final boolean seen;
+        /** Who read our newest message in a group, as one line. Null anywhere else. */
+        final String seenBy;
 
         Message(String id, String threadId, String senderId, String body, long timestampMs) {
             this(id, threadId, senderId, body, timestampMs, null);
@@ -254,6 +256,15 @@ final class NativeInbox {
                 Activity activity, String title, boolean encrypted, int unread, String senderName, boolean hasMessages,
                 int kind, boolean edited, boolean unsent, String reactions, NativeInboxCompose.Reply reply, boolean seen,
                 String myReaction) {
+            this(id, threadId, senderId, body, timestampMs, preview, activity, title, encrypted, unread, senderName,
+                    hasMessages, kind, edited, unsent, reactions, reply, seen, myReaction, null);
+        }
+
+        Message(String id, String threadId, String senderId, String body, long timestampMs, Preview preview,
+                Activity activity, String title, boolean encrypted, int unread, String senderName, boolean hasMessages,
+                int kind, boolean edited, boolean unsent, String reactions, NativeInboxCompose.Reply reply, boolean seen,
+                String myReaction, String seenBy) {
+            this.seenBy = unsent || seenBy == null || seenBy.isEmpty() ? null : seenBy;
             this.myReaction = unsent || myReaction == null || myReaction.isEmpty() ? null : myReaction;
             this.reply = unsent ? null : reply;
             this.seen = seen && !unsent;
@@ -312,7 +323,8 @@ final class NativeInbox {
         /** Same row with different local state; thread metadata and the sender name are kept. */
         Message with(Preview newPreview, Activity newActivity) {
             return new Message(id, threadId, senderId, body, timestampMs, newPreview, newActivity,
-                    title, encrypted, unread, senderName, hasMessages, kind, edited, unsent, reactions, reply, seen, myReaction);
+                    title, encrypted, unread, senderName, hasMessages, kind, edited, unsent, reactions, reply, seen, myReaction,
+                    seenBy);
         }
     }
 

@@ -477,9 +477,9 @@ final class NativeInboxAdapter extends BaseAdapter {
             });
             reactions.setClickable(inspect);
             reactions.setFocusable(inspect);
-            boolean showSeen = own && message.seen && !message.unsent;
-            seen.setVisibility(showSeen ? View.VISIBLE : View.GONE);
-            seen.setText(showSeen ? "Seen" : "");
+            String seenLine = !own || message.unsent ? null : message.seenBy != null ? message.seenBy : message.seen ? "Seen" : null;
+            seen.setVisibility(seenLine != null ? View.VISIBLE : View.GONE);
+            seen.setText(seenLine == null ? "" : seenLine);
             int emoji = message.activity.reaction;
             reaction.setVisibility(emoji == 0 ? View.GONE : View.VISIBLE);
             reaction.setText(NativeInboxActivity.symbol(emoji));

@@ -126,11 +126,16 @@ mod android {
                 _ => JObject::null(),
             };
             let state = env.auto_local(state);
+            let seen_by: JObject = match detail.and_then(|d| d.seen_by.as_deref()) {
+                Some(line) => env.new_string(line)?.into(),
+                None => JObject::null(),
+            };
+            let seen_by = env.auto_local(seen_by);
             let quote = crate::inbox_compose::reply(env, detail.and_then(|d| d.reply.as_ref()))?;
             let quote = env.auto_local(quote);
             let item = env.new_object(
                 &message_class,
-                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;Ljava/lang/String;ZILjava/lang/String;ZIZZLjava/lang/String;Lorg/messengpui/nativeapp/NativeInboxCompose$Reply;ZLjava/lang/String;)V",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLorg/messengpui/nativeapp/NativeInbox$Preview;Lorg/messengpui/nativeapp/NativeInbox$Activity;Ljava/lang/String;ZILjava/lang/String;ZIZZLjava/lang/String;Lorg/messengpui/nativeapp/NativeInboxCompose$Reply;ZLjava/lang/String;Ljava/lang/String;)V",
                 &[
                     JValue::Object(&id),
                     JValue::Object(&thread_id),
@@ -151,6 +156,7 @@ mod android {
                     JValue::Object(&quote),
                     JValue::Bool(detail.is_some_and(|d| d.seen).into()),
                     JValue::Object(&mine),
+                    JValue::Object(&seen_by),
                 ],
             )?;
             env.set_object_array_element(&message_array, index as i32, &item)?;

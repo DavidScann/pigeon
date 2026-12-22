@@ -1,6 +1,6 @@
 //! Synthetic, offline fixture for the Java/JNI test of edited, unsent, attachment and reacted messages.
 
-use messenger_core::sqlite::inbox::{ContactName, InboxBatch, InboxMessage, InboxStore, MessageKind, ParticipantChange, Receipt, ReplyLink, ThreadMeta};
+use messenger_core::sqlite::inbox::{ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MessageKind, ParticipantChange, Receipt, ReplyLink, ThreadMeta};
 use std::error::Error;
 
 const ACCOUNT: &str = "7";
@@ -13,6 +13,8 @@ fn message(id: &str, sender: &str, body: &str, at: u64) -> InboxMessage {
 fn main() -> Result<(), Box<dyn Error>> {
     let path = std::env::args_os().nth(1).ok_or("database path is required")?;
     let mut store = InboxStore::open(path.as_ref(), ACCOUNT)?;
+    let mut ours = message("g1", ACCOUNT, "synthetic plan", 100);
+    ours.thread_id = "group".into();
     let batch = InboxBatch {
         account: ACCOUNT.into(),
         expected_checkpoint: None,
@@ -21,6 +23,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             message("m1", "8", "synthetic apples", 1000),
             message("m2", "9", "synthetic secret", 2000),
             message("m5", "8", "synthetic plain", 5000),
+            ours,
         ],
     };
     store.apply_batch(&batch)?;
@@ -66,6 +69,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         store.apply_unsend(ACCOUNT,"sample-sticker-5",ACCOUNT)?;
     }
+    store.upsert_threads(ACCOUNT, &[ThreadMeta {
+        thread_id: "group".into(), name: Some("Group".into()), kind: 16, encrypted: true,
+        last_activity_ms: 100, unread_count: Some(0), has_messages: false,
+    }])?;
+    let join = |id:&str| ParticipantChange::Add {thread_id:"group".into(),contact_id:id.into()};
+    store.apply_participants(ACCOUNT,&[join(ACCOUNT),join("9"),join("10"),join("11")])?;
+    let read = |id:&str,at| GroupRead {thread:"group".into(),contact:id.into(),through_ms:at};
+    store.note_group_reads(ACCOUNT,&[read("9",100),read("10",101)])?;
     store.note_seen(ACCOUNT,Receipt::Plain {thread:"other",contact:"8",through_ms:4000})?;
     Ok(())
 }

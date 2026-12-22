@@ -257,7 +257,7 @@ fn changes_apply_in_order_in_one_transaction_and_bad_input_rejects_all() {
         reactions: vec![ReactionCount { emoji: "🔥".into(), count: 1 }],
         my_reaction: None,
         reply: None,
-        seen: false,
+        seen: false, seen_by: None,
     });
     // One invalid change rejects the call before anything is written.
     let bad = [
@@ -554,4 +554,67 @@ fn sticker_tray_uses_only_saved_live_sources_and_filters_before_limiting() {
     assert!(reader.sticker_refs(&db.path(),ME,true,&pins).unwrap().is_empty());
     assert!(reader.sticker_refs(&db.path(),"wrong",false,&[]).is_err());
     assert!(reader.sticker_refs(&db.path(),ME,false,&vec![("a".into(),"b".into());25]).is_err());
+}
+
+#[test]
+fn a_group_message_names_the_members_who_read_it() {
+    use messenger_core::sqlite::inbox::{ContactName, GroupRead, ParticipantChange, ThreadMeta};
+    for (kind, encrypted) in [(16, true), (2, false)] {
+        let db = Database::new();
+        let mut store = db.open();
+        store.upsert_threads(ME, &[ThreadMeta { thread_id: THREAD.into(), kind, encrypted, name: None, last_activity_ms: 1000,
+            unread_count: None, has_messages: false }]).unwrap();
+        let join = |id: &str| ParticipantChange::Add { thread_id: THREAD.into(), contact_id: id.into() };
+        store.apply_participants(ME, &[join(ME), join("a"), join("b"), join("c"), join("d"), join("e")]).unwrap();
+        let named = |id: &str, name: &str| ContactName { contact_id: id.into(), name: Some(name.into()) };
+        store.upsert_contacts(ME, &[named("a", "Ada"), named("b", "Bo"), named("c", "Cy"), named("d", "Di")]).unwrap();
+        add(&mut store, &[message("old", ME, "one", 1000), message("new", ME, "two", 2000), message("theirs", "a", "three", 2500)]);
+        let line = |store: &InboxStore, id: &str| store.message_detail(id).unwrap().seen_by;
+        let read = |contact: &str, through_ms| GroupRead { thread: THREAD.into(), contact: contact.into(), through_ms };
+
+        // Read up to the older message only: our newest is still unread.
+        assert_eq!(store.note_group_reads(ME, &[read("a", 1500)]).unwrap(), 1);
+        assert_eq!((line(&store, "old"), line(&store, "new")), (None, None));
+        assert_eq!(store.note_group_reads(ME, &[read("a", 2000)]).unwrap(), 1);
+        assert_eq!(line(&store, "new").as_deref(), Some("Seen by Ada"));
+        // Positions never move back; strangers, ourselves and other chats are ignored.
+        assert_eq!(store.note_group_reads(ME, &[read("a", 1000), read("stranger", 3000), read(ME, 3000)]).unwrap(), 0);
+        let elsewhere = GroupRead { thread: "elsewhere".into(), ..read("a", 3000) };
+        assert_eq!(store.note_group_reads(ME, &[elsewhere]).unwrap(), 0);
+        // A receipt that names messages counts only our own in this chat.
+        assert!(!store.note_group_read_ids(ME, THREAD, "b", &["theirs".into(), "missing".into()]).unwrap());
+        assert!(store.note_group_read_ids(ME, THREAD, "b", &["old".into(), "new".into()]).unwrap());
+        assert_eq!(line(&store, "new").as_deref(), Some("Seen by Ada and Bo"));
+        // Someone without a saved name is counted, not named by an id.
+        store.note_group_reads(ME, &[read("e", 2100)]).unwrap();
+        assert_eq!(line(&store, "new").as_deref(), Some("Seen by Ada, Bo and 1 other"));
+        store.note_group_reads(ME, &[read("c", 2200)]).unwrap();
+        assert_eq!(line(&store, "new").as_deref(), Some("Seen by Ada, Bo, Cy and 1 other"));
+        store.note_group_reads(ME, &[read("d", 2200)]).unwrap();
+        drop(store);
+        let mut store = db.open();
+        assert_eq!(line(&store, "new").as_deref(), Some("Seen by everyone"));
+        assert_eq!((line(&store, "old"), line(&store, "theirs")), (None, None));
+        // Someone who left no longer counts, and a newer or withdrawn message starts over.
+        store.apply_participants(ME, &[ParticipantChange::Remove { thread_id: THREAD.into(), contact_id: "a".into() }, join("f")]).unwrap();
+        assert_eq!(line(&store, "new").as_deref(), Some("Seen by Bo, Cy, Di and 1 other"));
+        store.apply_unsend(ME, "new", ME).unwrap();
+        assert_eq!(line(&store, "new"), None);
+        assert!(store.note_group_reads("wrong", &[read("b", 9000)]).is_err());
+    }
+}
+
+#[test]
+fn a_one_to_one_chat_has_no_group_readers() {
+    use messenger_core::sqlite::inbox::{GroupRead, ParticipantChange, ThreadMeta};
+    let db = Database::new();
+    let mut store = db.open();
+    store.upsert_threads(ME, &[ThreadMeta { thread_id: THREAD.into(), kind: 1, encrypted: false, name: None, last_activity_ms: 1000,
+        unread_count: None, has_messages: false }]).unwrap();
+    let join = |id: &str| ParticipantChange::Add { thread_id: THREAD.into(), contact_id: id.into() };
+    store.apply_participants(ME, &[join(ME), join("a")]).unwrap();
+    add(&mut store, &[message("m", ME, "one", 1000)]);
+    let read = GroupRead { thread: THREAD.into(), contact: "a".into(), through_ms: 1000 };
+    assert_eq!(store.note_group_reads(ME, &[read]).unwrap(), 0);
+    assert_eq!(store.message_detail("m").unwrap().seen_by, None);
 }

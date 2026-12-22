@@ -187,6 +187,7 @@ impl InboxStore {
                     "DELETE FROM inbox_messages WHERE thread_id=?1",
                     "DELETE FROM inbox_participants WHERE thread_id=?1",
                     "DELETE FROM inbox_read_state WHERE thread_id=?1",
+                    "DELETE FROM inbox_group_reads WHERE thread_id=?1",
                     "DELETE FROM inbox_pictures WHERE kind=0 AND id=?1",
                     "DELETE FROM inbox_themes WHERE thread_id=?1",
                     "DELETE FROM inbox_quick_emoji WHERE thread_id=?1",

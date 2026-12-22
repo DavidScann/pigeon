@@ -3,7 +3,7 @@
 //! expires even when a pause signal is lost.
 
 use super::*;
-use messenger_core::sqlite::inbox::{Receipt, ThreadPeer};
+use messenger_core::sqlite::inbox::{GroupRead, Receipt, ThreadPeer};
 use messenger_e2ee::activity::ChatActivity;
 
 const LIFETIME: Duration = Duration::from_secs(6);
@@ -145,7 +145,13 @@ impl Shared {
         activity: ChatActivity,
     ) {
         match activity {
-            ChatActivity::Read { member: Some(_), .. } => {}
+            ChatActivity::Read { chat, member: Some(member), ids } => {
+                let Some(thread) = chat.strip_suffix("@g.us") else { return };
+                let _writer = inbox_write_lock();
+                if store.note_group_read_ids(account, thread, &member, &ids).unwrap_or(false) {
+                    lock(&self.status).changes += 1;
+                }
+            }
             ChatActivity::Read { chat: peer, member: None, ids } => {
                 let _writer = inbox_write_lock();
                 if store
@@ -194,6 +200,7 @@ impl Shared {
         let now = Instant::now();
         let mut changed = 0;
         let mut read_marks = HashMap::<i64, i64>::new();
+        let mut group_reads = Vec::new();
         for row in records {
             let own_read = match row {
                 Record::Thread(t) => Some((t.thread_key, t.last_read_watermark_ms)),
@@ -230,6 +237,8 @@ impl Shared {
                 }
                 Record::ReadReceipt(r) if r.contact_id > 0 && r.thread_key > 0 => {
                     if let Some(through_ms) = r.read_watermark_ms.filter(|s| *s > 0) {
+                        // Kept only when the thread is a group; the line below only when it is not.
+                        group_reads.push(GroupRead { thread: r.thread_key.to_string(), contact: r.contact_id.to_string(), through_ms });
                         let _writer = inbox_write_lock();
                         changed += u64::from(
                             store
@@ -247,6 +256,10 @@ impl Shared {
                 }
                 _ => {}
             }
+        }
+        for chunk in group_reads.chunks(MAX_DIRECTORY_UPDATES) {
+            let _writer = inbox_write_lock();
+            changed += store.note_group_reads(account, chunk).unwrap_or(0) as u64;
         }
         let marks: Vec<_> = read_marks.into_iter().map(|(id, at)| (id.to_string(),at)).collect();
         for chunk in marks.chunks(MAX_DIRECTORY_UPDATES) {

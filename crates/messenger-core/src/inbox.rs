@@ -63,7 +63,7 @@ pub use pictures::{MAX_PICTURE_ROWS, MAX_PICTURE_UPDATES, MAX_PICTURE_URL_BYTES,
 
 #[path = "inbox_receipts.rs"]
 mod receipts;
-pub use receipts::{Receipt, VisibleHead};
+pub use receipts::{GroupRead, Receipt, VisibleHead};
 
 #[path = "inbox_quick_emoji.rs"]
 mod quick_emoji;

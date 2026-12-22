@@ -2271,6 +2271,9 @@ mod tests {
         store_message(&mut store, &account, "theirs", GROUP, THIRD, 1);
         store_message(&mut store, &account, "mine", GROUP, &account, 2);
 
+        store.insert_attachment(&account, &InboxMessage { id: "newest".into(), thread_id: GROUP.into(), sender_id: account.clone(),
+            body: String::new(), timestamp_ms: 1_800_000_000_000 }, MessageKind::Image).unwrap();
+
         let shared = Shared::new(true);
         let mut sequence = 100;
         let mut sender = Scripted::new(SendOutcome::Confirmed(Confirmation { server_time: Some(1_700_000_050), server_id: None, devices_stale: false }));
@@ -2306,6 +2309,9 @@ mod tests {
         assert!(shared.typing_now(GROUP), "one of them still types");
         shared.sealed_activity(&mut store, &account, typing(THIRD, false));
         assert!(!shared.typing_now(GROUP));
+        // A member's read mark lands under our own message.
+        shared.sealed_activity(&mut store, &account, ChatActivity::Read { chat: to.clone(), member: Some(PEER.into()), ids: vec!["newest".into()] });
+        assert_eq!(store.message_detail("newest").unwrap().seen_by.as_deref(), Some("Seen by 1 person"));
 
         // Once the account has left, nothing reaches the client.
         store.apply_participants(&account, &[ParticipantChange::Remove { thread_id: GROUP.into(), contact_id: account.clone() }]).unwrap();

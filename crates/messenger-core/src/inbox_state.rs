@@ -132,6 +132,8 @@ pub struct MessageDetail {
     /// Resolved from the current original in this conversation.
     pub reply: Option<super::ReplyTarget>,
     pub seen: bool,
+    /// Who read our newest message in a group, ready to show.
+    pub seen_by: Option<String>,
 }
 
 impl MessageDetail {
@@ -636,6 +638,10 @@ fn details_for(connection: &Connection, account: &str, ids: &[String]) -> Result
     for id in super::receipts::seen_ids(connection,ids)? {
         let row = found.entry(id).or_default();
         row.seen = !row.unsent;
+    }
+    for (id, line) in super::receipts::group_lines(connection, account, ids)? {
+        let row = found.entry(id).or_default();
+        if !row.unsent { row.seen_by = Some(line); }
     }
     Ok(found)
 }

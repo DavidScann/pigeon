@@ -200,8 +200,8 @@ none; identity change for a peer and for an own device send nothing and keep the
    in the group; the state records who holds it.
 4. **Targets.** A reaction to, or a quote of, someone else's message names its author.
 5. **Typing and read marks.** With sharing on, typing goes to the group's address and a read mark also names
-   who wrote the message. Received typing is shown only for a listed member of a group we are in. Who has
-   read our messages in a group is not shown yet.
+   who wrote the message. Received typing is shown only for a listed member of a group we are in. A
+   member's read mark on our messages feeds the "Seen by" line under our newest one.
 
 `group_send_tests.rs` opens each stanza as every synthetic member. Nothing has been sent to a real group.
 
@@ -235,7 +235,7 @@ expires in memory. Presence events do not include draft text.
 
 ### Remaining gaps
 
-Showing who read a group message, secure history restoration, independent recipient checks,
+Secure history restoration, independent recipient checks,
 device-list and prekey notification handling, and scheduled CAT refresh remain open.
 
 ## In the Android app

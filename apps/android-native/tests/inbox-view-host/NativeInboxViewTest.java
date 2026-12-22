@@ -2275,6 +2275,11 @@ public final class NativeInboxViewTest {
             check(status.getVisibility()==View.VISIBLE && "Seen".contentEquals(status.getText()),"seen under own message");
             h.row(1,row);
             check(status.getVisibility()==View.GONE && status.getText().length()==0,"seen cleared on recycled row");
+            java.util.function.Function<Boolean,NativeInbox.Message> group = unsent -> new NativeInbox.Message("own",SECOND.threadId,
+                    "local-owner","sample",1,null,null,null,false,-1,null,false,NativeInbox.KIND_TEXT,false,unsent,null,null,
+                    false,null,"Seen by Ada and Sam");
+            check("Seen by Ada and Sam".equals(group.apply(false).with(null,null).seenBy), "readers survive local projections");
+            check(group.apply(true).seenBy == null, "an unsent message shows no readers");
         } finally { senderForNext=null; featuresForNext=null; }
     }
 
