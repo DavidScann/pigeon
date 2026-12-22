@@ -484,7 +484,10 @@ public final class WebSessionStatusActivity extends Activity {
         if (!resumed) controller.start();
         setContentView(root);
         inboxController = controller;
-        chatTools = new WebChatTools(this, accountId);
+        final String owner = accountId, saved = inboxPath;
+        chatTools = new WebChatTools(this, accountId, () -> new NativeSessionSender(
+                NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), owner,
+                new File(saved), worker, task -> main.post(task), new NativeSendFlow.Tracking()));
         inboxView = new NativeInboxView(this, root, controller, density, this::closeInbox, chatTools);
         if (resumed) NativeInbox.Changes.publish(inboxPath, accountId);
     }

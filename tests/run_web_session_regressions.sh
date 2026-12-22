@@ -22,6 +22,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/NewMessageFlowTest.java" \
     "$web_src/NativeChatManager.java" "$web_src/ChatManageFlow.java" "$web_src/ChatManager.java" \
     "$web_repo/tests/web-session-host/ChatManageFlowTest.java" \
+    "$web_src/ForwardFlow.java" "$web_src/ForwardSheet.java" "$web_repo/tests/web-session-host/ForwardFlowTest.java" \
     "$web_src/ChatLinks.java" "$web_repo/tests/web-session-host/ChatLinksTest.java" \
     "$web_src/VoiceRecorder.java" "$web_src/CameraCapture.java" "$web_src/CaptureProvider.java" \
     "$web_repo/tests/web-session-host/WebSessionCookiesTest.java" \
@@ -69,3 +70,4 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatAlertsTe
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NewMessageFlowTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatManageFlowTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatLinksTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ForwardFlowTest

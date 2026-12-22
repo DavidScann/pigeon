@@ -1,0 +1,357 @@
+package org.messengpui.nativeapp;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.graphics.Bitmap;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BiConsumer;
+
+/**
+ * The full-screen "Forward" list: the saved chats, a search, and a Send button for each. What is pressed keeps
+ * going when the sheet is closed. Names, queries and content are never logged or saved by this screen.
+ */
+final class ForwardSheet {
+    private static final int PAGE = 50;
+    private static final long TICK_MS = 300, TYPING_MS = 200;
+
+    private final Activity activity;
+    private final String account, path;
+    private final Palette palette;
+    private final BiConsumer<TextView, String> avatar;
+    private final CharSequence label;
+    private final Bitmap picture;
+    private final Runnable release;
+    private final ForwardFlow flow;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final List<NativeInbox.Message> chats = new ArrayList<>();
+    private final Set<String> pressed = new HashSet<>();
+    private final Runnable tick = this::tick, look = () -> load(null);
+    private Dialog dialog;
+    private EditText query;
+    private TextView status;
+    private BaseAdapter adapter;
+    private String cursor;
+    private long asked;
+    private boolean loading, hidden, released, ticking;
+
+    /** {@code text} or {@code files} is what to send; {@code release} runs once when neither is needed any more. */
+    ForwardSheet(Activity activity, String account, Palette palette, BiConsumer<TextView, String> avatar,
+            NativeSendFlow.Sender sender, CharSequence label, Bitmap picture, String text, ForwardFlow.Files files,
+            Runnable release) {
+        this.activity = activity;
+        this.account = account;
+        this.palette = palette;
+        this.avatar = avatar;
+        this.label = label;
+        this.picture = picture;
+        this.release = release;
+        this.path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
+        this.flow = new ForwardFlow(sender, text, files, this::changed);
+    }
+
+    private int dp(int n) { return Math.round(activity.getResources().getDisplayMetrics().density * n); }
+
+    private TextView text(CharSequence value, int size, int color) {
+        TextView view = new TextView(activity);
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        return view;
+    }
+
+    void show() {
+        dialog = new Dialog(activity, palette.dark ? android.R.style.Theme_Material_NoActionBar
+                : android.R.style.Theme_Material_Light_NoActionBar);
+        LinearLayout column = new LinearLayout(activity);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setBackgroundColor(palette.background);
+
+        LinearLayout header = new LinearLayout(activity);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView close = new TextView(activity) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+        };
+        close.setText("✕");
+        close.setTextSize(20);
+        close.setTextColor(palette.link);
+        close.setGravity(Gravity.CENTER);
+        close.setContentDescription("Close Forward");
+        close.setFocusable(true);
+        close.setOnClickListener(v -> dismiss());
+        header.addView(close, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        TextView title = text("Forward", 21, palette.ink);
+        title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        column.addView(header);
+
+        LinearLayout content = new LinearLayout(activity);
+        content.setGravity(Gravity.CENTER_VERTICAL);
+        content.setPadding(dp(16), dp(4), dp(16), dp(8));
+        if (picture != null) {
+            ImageView image = new ImageView(activity);
+            image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            image.setImageBitmap(picture);
+            image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams square = new LinearLayout.LayoutParams(dp(48), dp(48));
+            square.setMarginEnd(dp(12));
+            content.addView(image, square);
+        }
+        TextView what = text(label, 15, palette.secondary);
+        what.setMaxLines(2);
+        what.setEllipsize(TextUtils.TruncateAt.END);
+        content.addView(what, new LinearLayout.LayoutParams(0, -2, 1));
+        column.addView(content);
+
+        query = new EditText(activity);
+        query.setSingleLine(true);
+        query.setHint("Search");
+        query.setContentDescription("Search chats");
+        query.setTextColor(palette.ink);
+        query.setHintTextColor(palette.muted);
+        query.setPadding(dp(16), dp(12), dp(16), dp(12));
+        query.setSaveEnabled(false);
+        query.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        query.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        query.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        query.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(64) });
+        query.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(Editable value) {
+                main.removeCallbacks(look);
+                main.postDelayed(look, TYPING_MS);
+            }
+        });
+        column.addView(query, new LinearLayout.LayoutParams(-1, -2));
+
+        status = text("", 14, palette.muted);
+        status.setPadding(dp(16), dp(8), dp(16), dp(8));
+        status.setVisibility(View.GONE);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        column.addView(status, new LinearLayout.LayoutParams(-1, -2));
+
+        adapter = new BaseAdapter() {
+            @Override public int getCount() { return chats.size(); }
+            @Override public Object getItem(int i) { return chats.get(i); }
+            @Override public long getItemId(int i) { return i; }
+            @Override public boolean areAllItemsEnabled() { return false; }
+            @Override public boolean isEnabled(int i) { return false; }
+            @Override public View getView(int i, View recycled, ViewGroup parent) {
+                if (cursor != null && i >= chats.size() - 12) main.post(() -> { if (cursor != null) load(cursor); });
+                return row(chats.get(i), (LinearLayout) recycled);
+            }
+        };
+        ListView list = new ListView(activity);
+        list.setDivider(null);
+        list.setItemsCanFocus(true);
+        list.setAdapter(adapter);
+        column.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        dialog.setContentView(column);
+        dialog.setOnDismissListener(d -> hidden());
+        Window window = dialog.getWindow();
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+        window.setBackgroundDrawable(new ColorDrawable(palette.background));
+        dialog.show();
+        window.setLayout(-1, -1);
+        load(null);
+    }
+
+    private View row(NativeInbox.Message chat, LinearLayout row) {
+        if (row == null) {
+            row = new LinearLayout(activity);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(16), dp(6), dp(12), dp(6));
+            row.setMinimumHeight(dp(60));
+            TextView circle = text("", 15, palette.ink);
+            circle.setGravity(Gravity.CENTER);
+            circle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            row.addView(circle, new LinearLayout.LayoutParams(dp(40), dp(40)));
+            LinearLayout words = new LinearLayout(activity);
+            words.setOrientation(LinearLayout.VERTICAL);
+            words.setPadding(dp(12), 0, dp(8), 0);
+            TextView name = text("", 16, palette.ink);
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            words.addView(name);
+            words.addView(text("", 13, palette.muted));
+            row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+            Button send = new Button(activity);
+            send.setAllCaps(false);
+            send.setMinHeight(dp(48));
+            row.addView(send, new LinearLayout.LayoutParams(-2, -2));
+        }
+        String thread = chat.threadId, name = NativeWebInbox.title(chat), line = flow.line(thread);
+        ForwardFlow.State state = flow.state(thread);
+        TextView circle = (TextView) row.getChildAt(0);
+        circle.setText(NewMessageFlow.initials(name));
+        android.graphics.drawable.GradientDrawable oval = new android.graphics.drawable.GradientDrawable();
+        oval.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        oval.setColor(palette.surface);
+        circle.setBackground(oval);
+        avatar.accept(circle, thread);
+        LinearLayout words = (LinearLayout) row.getChildAt(1);
+        ((TextView) words.getChildAt(0)).setText(name);
+        TextView under = (TextView) words.getChildAt(1);
+        // The button already says these two.
+        boolean plainly = state == ForwardFlow.State.SENT || state == ForwardFlow.State.SENDING;
+        String detail = !line.isEmpty() && !plainly ? line : chat.encrypted ? "" : "Not end-to-end encrypted";
+        under.setText(detail);
+        under.setVisibility(detail.isEmpty() ? View.GONE : View.VISIBLE);
+        under.setTextColor(state == ForwardFlow.State.FAILED || state == ForwardFlow.State.REFUSED
+                || state == ForwardFlow.State.UNKNOWN ? palette.danger : palette.muted);
+        Button send = (Button) row.getChildAt(2);
+        boolean ready = state == ForwardFlow.State.READY || state == ForwardFlow.State.FAILED;
+        send.setText(button(state));
+        send.setEnabled(ready);
+        send.setContentDescription(button(state) + ", " + name);
+        send.setOnClickListener(v -> {
+            if (hidden || MessengerSyncState.signingOut || !flow.press(thread)) return;
+            pressed.add(thread);
+            startTicking();
+        });
+        return row;
+    }
+
+    private static String button(ForwardFlow.State state) {
+        switch (state) {
+            case READY: return "Send";
+            case FAILED: return "Try again";
+            case SENT: return "Sent";
+            case WAITING: case SENDING: return "Sending…";
+            case UNKNOWN: return "Not confirmed";
+            default: return "Not sent";
+        }
+    }
+
+    private void changed() {
+        if (!hidden && adapter != null) adapter.notifyDataSetChanged();
+    }
+
+    private void startTicking() {
+        if (ticking || !flow.busy()) return;
+        ticking = true;
+        main.postDelayed(tick, TICK_MS);
+    }
+
+    private void tick() {
+        ticking = false;
+        if (released) return;
+        flow.refresh();
+        if (flow.busy()) startTicking();
+        else if (hidden) finish();
+    }
+
+    /** Reads the first page for the current search, or the next page after {@code after}. */
+    private void load(String after) {
+        if (hidden || after != null && loading) return;
+        String words = query.getText().toString().trim();
+        boolean searching = NativeInboxController.hasQueryText(words);
+        long mine = ++asked;
+        loading = true;
+        Future<NativeInbox.Page> read = searching ? NativeInbox.searchChats(path, account, words, after, PAGE)
+                : NativeInbox.readThreadMetas(path, account, after, PAGE);
+        try {
+            worker.execute(() -> {
+                NativeInbox.Page page;
+                try { page = read.get(); }
+                catch (InterruptedException closing) { return; }
+                catch (Exception failed) { page = null; }
+                NativeInbox.Page result = page;
+                main.post(() -> { if (!hidden && mine == asked) loaded(result, after, searching); });
+            });
+        } catch (RejectedExecutionException closing) {
+            // The sheet is gone.
+        }
+    }
+
+    private void loaded(NativeInbox.Page page, String after, boolean searching) {
+        loading = false;
+        boolean failed = page == null || page.error != null;
+        if (after == null) chats.clear();
+        cursor = failed ? null : page.nextCursor;
+        if (!failed) {
+            Set<String> shown = new HashSet<>();
+            for (NativeInbox.Message chat : chats) shown.add(chat.threadId);
+            for (NativeInbox.Message chat : page.messages) if (shown.add(chat.threadId)) chats.add(chat);
+        }
+        String line = failed ? "Couldn\u2019t load chats" : !chats.isEmpty() ? "" : searching ? "No chats found" : "No chats yet";
+        status.setText(line);
+        status.setVisibility(line.isEmpty() ? View.GONE : View.VISIBLE);
+        adapter.notifyDataSetChanged();
+    }
+
+    /** Closes the sheet. Chats already pressed are still sent to. */
+    void dismiss() { if (dialog != null) dialog.dismiss(); }
+
+    private void hidden() {
+        if (hidden) return;
+        hidden = true;
+        main.removeCallbacks(look);
+        worker.shutdownNow();
+        if (!flow.busy()) finish();
+    }
+
+    /** Everything pressed has ended. Someone who has left the sheet is told what did not arrive. */
+    private void finish() {
+        if (released) return;
+        int missed = 0, unknown = 0;
+        for (String thread : pressed) {
+            ForwardFlow.State state = flow.state(thread);
+            if (state == ForwardFlow.State.UNKNOWN) unknown++;
+            else if (state != ForwardFlow.State.SENT) missed++;
+        }
+        close();
+        if (missed > 0) say(missed == 1 ? "One chat didn\u2019t get your forward" : missed + " chats didn\u2019t get your forward");
+        else if (unknown > 0) say("A forward was not confirmed. Check your phone.");
+    }
+
+    private void say(String line) { Toast.makeText(activity.getApplicationContext(), line, Toast.LENGTH_LONG).show(); }
+
+    /** Ends everything now, because the screen underneath is going away. */
+    void close() {
+        if (released) return;
+        released = true;
+        main.removeCallbacks(tick);
+        int dropped = flow.close();
+        if (dropped > 0) say(dropped == 1 ? "One chat didn\u2019t get your forward" : dropped + " chats didn\u2019t get your forward");
+        hidden = true;
+        main.removeCallbacks(look);
+        worker.shutdownNow();
+        release.run();
+        if (dialog != null) dialog.dismiss();
+    }
+}

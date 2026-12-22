@@ -280,6 +280,32 @@ public final class ChatFixtureActivity extends Activity {
         public boolean loop(long s, NativeInbox.Message row) { return false; }
     }
 
+    /** Accepts forwards and reports a result a moment later. Nothing is sent. The chat "other" always fails. */
+    private static final class Pretend implements NativeSendFlow.Sender {
+        private final NativeSendFlow.Sender routes;
+        private long request, due;
+        private boolean fails;
+        Pretend(NativeSendFlow.Sender routes) { this.routes = routes; }
+        @Override public boolean allowed() { return true; }
+        @Override public boolean online(NativeSendFlow.Kind kind) { return true; }
+        @Override public void checkThread(String thread, Consumer<NativeSendFlow.Kind> done) { routes.checkThread(thread, done); }
+        @Override public long send(String thread, NativeSendFlow.Kind kind, String text) { return accept(thread); }
+        @Override public long sendFile(String thread, NativeSendFlow.Kind kind, NativeSendFlow.File file) {
+            android.util.Log.i("OfflineChatCheck", "Pretend file " + kind + " " + file.mime + " " + file.bytes.length);
+            return accept(thread);
+        }
+        private long accept(String thread) {
+            due = android.os.SystemClock.elapsedRealtime() + 1200;
+            fails = "other".equals(thread);
+            return ++request;
+        }
+        @Override public NativeSendFlow.Outcome outcome(long id) {
+            return android.os.SystemClock.elapsedRealtime() < due ? null
+                    : new NativeSendFlow.Outcome(fails ? "not_sent" : "confirmed", "not_connected", 0);
+        }
+        @Override public boolean live() { return true; }
+    }
+
     private void ready(String path) {
         if (isDestroyed() || isFinishing()) return;
         NativeSendFlow.Sender stub = new NativeSendFlow.Sender() {
@@ -297,7 +323,7 @@ public final class ChatFixtureActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setFitsSystemWindows(true);
-        features = new WebChatTools(this, "7", new SampleFiles());
+        features = new WebChatTools(this, "7", new SampleFiles(), () -> new Pretend(stub));
         root.setBackgroundColor(features.palette().background);
         setContentView(root);
         controller.start();

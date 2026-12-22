@@ -74,9 +74,17 @@ final class WebChatTools implements NativeInboxView.Features {
         }
     };
 
-    WebChatTools(Activity activity, String account) { this(activity, account, null); }
+    /** Makes a sender of its own for each forward, so the composer never sees those requests. */
+    private final java.util.function.Supplier<NativeSendFlow.Sender> senders;
+    private ForwardSheet forwarding;
 
-    WebChatTools(Activity activity, String account, MediaSource mediaSource) {
+    WebChatTools(Activity activity, String account, java.util.function.Supplier<NativeSendFlow.Sender> senders) {
+        this(activity, account, null, senders);
+    }
+
+    WebChatTools(Activity activity, String account, MediaSource mediaSource,
+            java.util.function.Supplier<NativeSendFlow.Sender> senders) {
+        this.senders = senders;
         source = mediaSource == null ? new SessionMedia() : mediaSource;
         this.activity = activity;
         this.account = account;
@@ -121,6 +129,7 @@ final class WebChatTools implements NativeInboxView.Features {
         disposed = true;
         if (dialog != null) dialog.dismiss();
         if (composer != null) composer.dismiss();
+        if (forwarding != null) forwarding.close();
         manager.dispose();
         closeTray();
         discardVoiceNote();
@@ -194,6 +203,69 @@ final class WebChatTools implements NativeInboxView.Features {
         catch (RuntimeException refused) { note("Could not copy"); return; }
         // Android 13 and later show their own confirmation.
         if (Build.VERSION.SDK_INT < 33) note("Copied");
+    }
+
+    @Override public boolean canForward(NativeInbox.Message row) {
+        if (row.unsent || disposed || MessengerSyncState.signingOut || !senders.get().allowed()) return false;
+        return row.kind == NativeInbox.KIND_TEXT ? NativeInboxController.hasQueryText(row.body)
+                : row.kind != NativeInbox.KIND_OTHER && source.session() != 0;
+    }
+
+    /** Text goes straight to the chat list. A file is opened first, and chosen when the message has several. */
+    @Override public void forward(NativeInbox.Message row) {
+        if (!canForward(row)) { note("This message can\u2019t be forwarded now"); return; }
+        if (row.kind == NativeInbox.KIND_TEXT) showForward(row.body, null, row.body, null, () -> {});
+        else openPart(source.session(), row, null, true);
+    }
+
+    private void showForward(String label, Bitmap picture, String text, ForwardFlow.Files made, Runnable release) {
+        if (forwarding != null) forwarding.dismiss();
+        forwarding = new ForwardSheet(activity, account, palette, media::avatar, senders.get(), label, picture, text,
+                made, release);
+        forwarding.show();
+    }
+
+    /** {@code raw} is kept until the sheet is done with it, because each route needs its own form of the file. */
+    private void forwardFile(NativeWebSession.Part part, String body, byte[] raw, boolean loop) {
+        AttachmentExport as = AttachmentExport.suggest(part.kind, AttachmentExport.filename(part, body), raw, loop);
+        NativeSendFlow.File[] made = new NativeSendFlow.File[2];
+        Runnable wipe = () -> {
+            Arrays.fill(raw, (byte)0);
+            for (NativeSendFlow.File file : made) if (file != null) {
+                Arrays.fill(file.bytes, (byte)0);
+                Arrays.fill(file.thumbnail, (byte)0);
+            }
+        };
+        Bitmap picture = null;
+        if (as.mime.startsWith("image/")) {
+            try { picture = sample(raw, 160); } catch (OutOfMemoryError exhausted) { /* The label is enough. */ }
+        }
+        showForward(as.name, picture, null, (kind, done) -> {
+            int slot = kind == NativeSendFlow.Kind.ENCRYPTED ? 1 : 0;
+            try {
+                files.execute(() -> {
+                    try { if (made[slot] == null) made[slot] = forwardForm(part.kind, as, raw, loop, slot == 1); }
+                    catch (Exception | LinkageError | OutOfMemoryError failed) { /* Reported as no file. */ }
+                    activity.runOnUiThread(() -> done.accept(made[slot]));
+                });
+            } catch (RejectedExecutionException closing) { done.accept(null); }
+        }, () -> {
+            // After any preparation still running, which reads these bytes.
+            try { files.execute(wipe); } catch (RejectedExecutionException closing) { wipe.run(); }
+        });
+    }
+
+    private NativeSendFlow.File forwardForm(int kind, AttachmentExport as, byte[] raw, boolean loop, boolean encrypted)
+            throws Exception {
+        if (as.mime.startsWith("audio/")) {
+            String mime = ForwardFlow.audioMime(as.mime, raw, encrypted);
+            boolean voice = !"application/octet-stream".equals(mime)
+                    && (encrypted || kind == NativeInbox.KIND_VOICE && !"audio/ogg".equals(mime)
+                        && !"audio/mpeg".equals(mime) && !"audio/wav".equals(mime));
+            return new NativeSendFlow.File(as.name, mime, raw, false, false, voice, 0, 0, new byte[0]);
+        }
+        boolean sticker = kind == NativeInbox.KIND_STICKER && "image/webp".equals(as.mime);
+        return encode(raw, as.name, as.mime, encrypted, sticker, loop).file;
     }
 
     @Override public void call(String thread, boolean video) { CallHandoff.confirm(activity, account, thread, video); }
@@ -801,51 +873,18 @@ final class WebChatTools implements NativeInboxView.Features {
                 pending = raw = AttachmentInput.read(in, expected);
             }
             if (sticker && !StickerTray.isWebp(raw)) throw new IOException();
-            // Only the encrypted route uses the looping MP4 flag. Plain uploads keep GIF bytes.
-            // Both conversion and the first frame run here, off the main thread; the original bytes are cleared.
-            GifTranscoder.Result converted = null;
-            if (!encrypted && !sticker && GifTranscoder.isGif(raw)) mime = "image/gif";
-            if (encrypted && !sticker && GifTranscoder.isGif(raw)) {
-                activity.runOnUiThread(() -> note("Converting GIF…"));
-                try { converted = GifTranscoder.transcode(activity,raw); }
-                finally { Arrays.fill(raw,(byte)0); }
-            }
-            final boolean gif = converted != null;
-            final String name = gif ? gifName(title) : title;
-            final byte[] data = gif ? converted.mp4 : raw;
+            boolean converting = encrypted && !sticker && GifTranscoder.isGif(raw);
+            if (converting) activity.runOnUiThread(() -> note("Converting GIF…"));
+            final Encoded made;
+            try { made = encode(raw, title, mime, encrypted, sticker, false); }
+            finally { if (converting) Arrays.fill(raw,(byte)0); }
+            final NativeSendFlow.File file = made.file;
+            final boolean gif = file.gif;
+            final String name = file.name;
+            final byte[] data = file.bytes;
+            final Bitmap preview = made.preview;
             pending = data;
-            if (gif) mime = "video/mp4";
-            Bitmap picture = gif ? converted.preview : mime.startsWith("image/") ? sample(data,480) : null;
-            if (mime.startsWith("image/") && picture == null) throw new IOException();
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            byte[] thumbnail;
-            if (gif) {
-                bounds.outWidth = converted.width;
-                bounds.outHeight = converted.height;
-                thumbnail = converted.thumbnail;
-            } else {
-                if (picture != null) BitmapFactory.decodeByteArray(data,0,data.length,bounds);
-                if ("video/mp4".equals(mime)) {
-                    android.media.MediaMetadataRetriever meta = new android.media.MediaMetadataRetriever();
-                    try {
-                        meta.setDataSource(ChatPlayer.source(data));
-                        int[] dimensions = AttachmentExport.videoSize(
-                                Integer.parseInt(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)),
-                                Integer.parseInt(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)),
-                                meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION));
-                        bounds.outWidth = dimensions[0];
-                        bounds.outHeight = dimensions[1];
-                        picture = videoPreview(meta, dimensions[0], dimensions[1]);
-                    } finally { meta.release(); }
-                }
-                thumbnail = encrypted && picture != null ? GifTranscoder.jpeg(picture) : new byte[0];
-            }
-            pendingThumbnail = thumbnail;
-            final Bitmap preview = picture;
-            // The GIF flag is explicit; the mime stays video/mp4 and is never used to infer it.
-            NativeSendFlow.File file = new NativeSendFlow.File(name,mime,data,sticker,gif,
-                    Math.max(0,bounds.outWidth),Math.max(0,bounds.outHeight),thumbnail);
+            pendingThumbnail = file.thumbnail;
             activity.runOnUiThread(() -> {
                 if (disposed || activity.isFinishing() || activity.isDestroyed() || !bar.acceptsFile(thread, opened)) {
                     Arrays.fill(data,(byte)0);
@@ -883,6 +922,53 @@ final class WebChatTools implements NativeInboxView.Features {
             if (pending != null) Arrays.fill(pending,(byte)0);
             if (pendingThumbnail != null) Arrays.fill(pendingThumbnail,(byte)0);
         }
+    }
+
+    private static final class Encoded {
+        final NativeSendFlow.File file;
+        final Bitmap preview;
+        Encoded(NativeSendFlow.File file, Bitmap preview) { this.file = file; this.preview = preview; }
+    }
+
+    /**
+     * The form of a file one route accepts, with its first frame. Runs off the main thread. {@code raw} is left as
+     * it is, and the result shares it unless a GIF was converted.
+     *
+     * @param loop whether an MP4 plays as a looping GIF
+     */
+    private Encoded encode(byte[] raw, String title, String mime, boolean encrypted, boolean sticker, boolean loop)
+            throws Exception {
+        // Only the encrypted route uses the looping MP4 flag. Plain uploads keep GIF bytes.
+        // The GIF flag is explicit; the mime stays video/mp4 and is never used to infer it.
+        if (!sticker && GifTranscoder.isGif(raw)) {
+            if (encrypted) {
+                GifTranscoder.Result made = GifTranscoder.transcode(activity, raw);
+                return new Encoded(new NativeSendFlow.File(gifName(title), "video/mp4", made.mp4, false, true,
+                        Math.max(0,made.width), Math.max(0,made.height), made.thumbnail), made.preview);
+            }
+            mime = "image/gif";
+        }
+        Bitmap picture = mime.startsWith("image/") ? sample(raw,480) : null;
+        if (mime.startsWith("image/") && picture == null) throw new IOException();
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        if (picture != null) BitmapFactory.decodeByteArray(raw,0,raw.length,bounds);
+        if ("video/mp4".equals(mime)) {
+            android.media.MediaMetadataRetriever meta = new android.media.MediaMetadataRetriever();
+            try {
+                meta.setDataSource(ChatPlayer.source(raw));
+                int[] dimensions = AttachmentExport.videoSize(
+                        Integer.parseInt(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)),
+                        Integer.parseInt(meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)),
+                        meta.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION));
+                bounds.outWidth = dimensions[0];
+                bounds.outHeight = dimensions[1];
+                picture = videoPreview(meta, dimensions[0], dimensions[1]);
+            } finally { meta.release(); }
+        }
+        byte[] thumbnail = encrypted && picture != null ? GifTranscoder.jpeg(picture) : new byte[0];
+        return new Encoded(new NativeSendFlow.File(title,mime,raw,sticker,encrypted && loop && "video/mp4".equals(mime),
+                Math.max(0,bounds.outWidth),Math.max(0,bounds.outHeight),thumbnail), picture);
     }
 
     /** "funny.gif" becomes "funny.mp4"; any other name just gets the new extension. */
@@ -960,17 +1046,17 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void openMedia(NativeInbox.Message row) {
         long session = source.session();
         if (session == 0 || row.unsent) { note("Reconnect to open this attachment"); return; }
-        openPart(session, row, null);
+        openPart(session, row, null, false);
     }
 
-    private void choosePart(long session, NativeInbox.Message row, NativeWebSession.Part[] choices) {
+    private void choosePart(long session, NativeInbox.Message row, NativeWebSession.Part[] choices, boolean forward) {
         String[] labels = new String[choices.length];
         for (int i = 0; i < choices.length; i++)
             labels[i] = (i + 1) + ". " + AttachmentExport.label(choices[i]);
         AlertDialog picker = new AlertDialog.Builder(activity).setTitle(choices.length + " attachments")
                 .setItems(labels, (d, i) -> {
                     if (playback == d && session == source.session() && !disposed)
-                        openPart(session, row, choices[i]);
+                        openPart(session, row, choices[i], forward);
                 }).setNegativeButton("Cancel", null).create();
         playback = picker;
         picker.setOnDismissListener(d -> {
@@ -980,7 +1066,7 @@ final class WebChatTools implements NativeInboxView.Features {
         show(picker);
     }
 
-    private void openPart(long session, NativeInbox.Message row, NativeWebSession.Part selection) {
+    private void openPart(long session, NativeInbox.Message row, NativeWebSession.Part selection, boolean forward) {
         AlertDialog waiting = new AlertDialog.Builder(activity).setMessage("Opening attachment…")
                 .setNegativeButton("Cancel", null).create();
         long opened = ++mediaGeneration;
@@ -1003,7 +1089,7 @@ final class WebChatTools implements NativeInboxView.Features {
                             waiting.dismiss();
                             if (opened == mediaGeneration && session == source.session() && !disposed
                                     && !activity.isFinishing() && !activity.isDestroyed())
-                                choosePart(session, row, choices);
+                                choosePart(session, row, choices, forward);
                         });
                         return;
                     }
@@ -1022,7 +1108,7 @@ final class WebChatTools implements NativeInboxView.Features {
             final NativeWebSession.Part selected = part;
             final boolean animate = loop;
             Drawable image = null;
-            if (data != null && (selected.kind == NativeInbox.KIND_IMAGE || selected.kind == NativeInbox.KIND_STICKER
+            if (!forward && data != null && (selected.kind == NativeInbox.KIND_IMAGE || selected.kind == NativeInbox.KIND_STICKER
                     || GifTranscoder.isGif(data))) {
                 try {
                     if (Build.VERSION.SDK_INT >= 28) image = Animated.decode(data);
@@ -1047,7 +1133,8 @@ final class WebChatTools implements NativeInboxView.Features {
                     note("Attachment unavailable, expired or over 8 MiB");
                     return;
                 }
-                present(selected, row.body, data, result, animate);
+                if (forward) forwardFile(selected, row.body, data, animate);
+                else present(selected, row.body, data, result, animate);
             });
         });
     }
