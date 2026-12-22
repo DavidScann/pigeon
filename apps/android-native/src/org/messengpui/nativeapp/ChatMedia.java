@@ -544,7 +544,12 @@ final class ChatMedia {
         failedAt.keySet().removeIf(id -> id.startsWith("a:"));
     }
 
+    /** {@code thread} is a conversation, or a person as {@code NativeInboxAdapter.PERSON} and an ID, or null for none. */
     void avatar(TextView view, String thread) {
+        if (thread == null) {
+            pictures.remove(view);
+            return;
+        }
         pictures.put(view, thread);
         Avatar saved = avatars.get(thread);
         if (saved != null && saved.appearance == appearance) paintBackground(view, saved.bitmap);
@@ -559,8 +564,8 @@ final class ChatMedia {
         }
         titles.put(title, thread);
         Avatar saved = avatars.get(thread);
+        // Without one, the view's initial stays.
         if (saved != null && saved.appearance == appearance) paintTitle(title, saved.bitmap);
-        else title.setCompoundDrawablesRelative(null, null, null, null);
         want(thread, saved);
     }
 

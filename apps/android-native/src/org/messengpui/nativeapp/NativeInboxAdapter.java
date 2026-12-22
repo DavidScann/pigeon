@@ -4,7 +4,9 @@ import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -36,6 +38,8 @@ import org.messengpui.nativeapp.NativeInboxController.HistoryPosition;
 final class NativeInboxAdapter extends BaseAdapter {
     private static final long GROUP_GAP_MS = 5 * 60 * 1000;
     private static final long TIME_GAP_MS = 15 * 60 * 1000;
+    /** A sender's picture beside their run of messages, and the room kept for it beside the others. */
+    private static final int PICTURE_DP = 28, GUTTER_DP = 36;
     private final DateFormat time = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT);
     private final Context context;
     private final float density;
@@ -51,6 +55,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     private String detail;
     private boolean quoted;
     private Predicate<NativeInbox.Message> fromOwner;
+    /** Whether a sender ID is the signed-in account, for a quoted original that is only an ID. */
+    private Predicate<String> ownerId;
     private ChatDrafts drafts;
     private BooleanSupplier showDraft;
     private ToLongFunction<NativeInbox.Message> replyGeneration;
@@ -93,7 +99,12 @@ final class NativeInboxAdapter extends BaseAdapter {
     List<Pending> pending() { return pending; }
 
     /** Thread rows are web-session metadata: saved name, encryption state and last activity. */
-    void showWebThreads(Predicate<NativeInbox.Message> owns) { fromOwner = owns; }
+    void showWebThreads(Predicate<NativeInbox.Message> owns) { showWebThreads(owns, id -> false); }
+
+    void showWebThreads(Predicate<NativeInbox.Message> owns, Predicate<String> ownsId) {
+        fromOwner = owns;
+        ownerId = ownsId;
+    }
 
     void swipeReplies(ToLongFunction<NativeInbox.Message> generation, Consumer<NativeInbox.Message> reply) {
         this.replyGeneration = generation;
@@ -196,7 +207,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             HistoryRow row = recycled != null && recycled.getTag() instanceof HistoryRow
                     ? (HistoryRow) recycled.getTag() : new HistoryRow();
             NativeInbox.Message previous = position == 0 ? null : messages.get(receivedIndex(position - 1));
-            row.bind(message, previous, message.id.equals(anchor));
+            NativeInbox.Message next = position + 1 >= messages.size() ? null : messages.get(receivedIndex(position + 1));
+            row.bind(message, previous, next, message.id.equals(anchor));
             return row.container;
         }
         if (fromOwner != null && screen == Screen.THREADS) {
@@ -297,11 +309,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             }
 
             private void reset() {
-                if (dragging) {
-                    body.setTranslationX(0);
-                    preview.setTranslationX(0);
-                    if (card != null) card.setTranslationX(0);
-                }
+                if (dragging) slide(0);
                 dragging = false;
                 target = null;
             }
@@ -352,16 +360,34 @@ final class NativeInboxAdapter extends BaseAdapter {
                     return consumed || super.dispatchTouchEvent(event);
                 }
                 if (!dragging) return super.dispatchTouchEvent(event);
-                float offset = direction * Math.max(0, Math.min(dp(72), distance));
+                slide(direction * Math.max(0, Math.min(dp(72), distance)));
+                return true;
+            }
+
+            /** The whole message moves: what it quotes and the reactions on it stay with the bubble. */
+            private void slide(float offset) {
+                quote.setTranslationX(offset);
                 body.setTranslationX(offset);
                 preview.setTranslationX(offset);
+                reactions.setTranslationX(offset);
                 if (card != null) card.setTranslationX(offset);
-                return true;
             }
         }
         private float downX, downY;
         final TextView date = new TextView(context);
         final TextView identity = new TextView(context);
+        /** The message being answered, muted, under the reply that overlaps it. */
+        final TextView quote = new TextView(context) {
+            @Override public CharSequence getAccessibilityClassName() {
+                return isClickable() ? "android.widget.Button" : super.getAccessibilityClassName();
+            }
+        };
+        /** The sender's picture, or their initial on a color. Decorative: the name is read with the message. */
+        final TextView avatar = new TextView(context);
+        final GradientDrawable circle = new GradientDrawable();
+        final GradientDrawable pill = new GradientDrawable();
+        final Typeface plain = Typeface.create("sans-serif", Typeface.NORMAL);
+        final Typeface italic = Typeface.create("sans-serif", Typeface.ITALIC);
         final TextView body = new TextView(context) {
             @Override public boolean onTouchEvent(MotionEvent event) {
                 if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
@@ -402,6 +428,21 @@ final class NativeInboxAdapter extends BaseAdapter {
             identity.setMaxLines(2);
             identity.setEllipsize(TextUtils.TruncateAt.END);
             container.addView(identity, new LinearLayout.LayoutParams(-1, -2));
+            container.setClipToPadding(false);
+            GradientDrawable quoted = new GradientDrawable();
+            quoted.setColor(palette.quote);
+            quoted.setCornerRadius(dp(18));
+            quote.setBackground(quoted);
+            quote.setTextSize(14);
+            quote.setTextColor(palette.muted);
+            quote.setMaxWidth(dp(300));
+            quote.setMaxLines(3);
+            quote.setEllipsize(TextUtils.TruncateAt.END);
+            quote.setPadding(dp(14), dp(8), dp(14), dp(16));
+            quote.setVisibility(View.GONE);
+            LinearLayout.LayoutParams behind = new LinearLayout.LayoutParams(-2, -2);
+            behind.bottomMargin = -dp(10);
+            container.addView(quote, behind);
             preview.setVisibility(View.GONE);
             container.addView(preview, new LinearLayout.LayoutParams(-2, -2));
             bubble.setCornerRadius(dp(19));
@@ -413,21 +454,41 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setTextIsSelectable(fromOwner == null);
             body.setMaxWidth(dp(340));
             container.addView(body, new LinearLayout.LayoutParams(-2, -2));
+            circle.setCornerRadius(dp(PICTURE_DP / 2));
+            avatar.setGravity(Gravity.CENTER);
+            // A fixed size: the letter stands for a picture, so large text must not clip it.
+            avatar.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            avatar.setTextColor(Color.WHITE);
+            avatar.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            avatar.setIncludeFontPadding(false);
+            avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            avatar.setVisibility(View.GONE);
+            // Takes no height of its own: it sits in the start padding, level with the bubble's lower edge.
+            LinearLayout.LayoutParams gutter = new LinearLayout.LayoutParams(dp(PICTURE_DP), dp(PICTURE_DP));
+            gutter.topMargin = -dp(PICTURE_DP);
+            gutter.setMarginStart(-dp(GUTTER_DP));
+            container.addView(avatar, gutter);
+            // A small pill over the bubble's lower edge. The insets leave more to tap than is drawn.
+            pill.setCornerRadius(dp(12));
+            reactions.setBackground(new InsetDrawable(pill, 0, dp(2), 0, dp(10)));
+            reactions.setTextSize(13);
+            reactions.setTextColor(palette.ink);
+            reactions.setPadding(dp(8), dp(5), dp(8), dp(13));
+            LinearLayout.LayoutParams over = new LinearLayout.LayoutParams(-2, -2);
+            over.topMargin = -dp(8);
+            over.setMarginStart(dp(8));
+            over.setMarginEnd(dp(8));
+            container.addView(reactions, over);
             reaction.setTextSize(17);
             reaction.setTextColor(palette.linkStrong);
             reaction.setPadding(dp(12), dp(10), dp(12), dp(10));
             reaction.setFocusable(true);
             container.addView(reaction, new LinearLayout.LayoutParams(-2, -2));
-            // After the local reaction, so the child positions of the existing views are unchanged.
             edited.setText("Edited");
             edited.setTextSize(12);
             edited.setTextColor(palette.subtle);
             edited.setPadding(dp(14), dp(2), dp(14), 0);
             container.addView(edited, new LinearLayout.LayoutParams(-2, -2));
-            reactions.setTextSize(14);
-            reactions.setTextColor(palette.secondary);
-            reactions.setPadding(dp(14), dp(2), dp(14), 0);
-            container.addView(reactions, new LinearLayout.LayoutParams(-2, -2));
             seen.setTextSize(12);
             seen.setTextColor(palette.muted);
             seen.setPadding(dp(14), dp(2), dp(14), 0);
@@ -435,13 +496,12 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.setTag(this);
         }
 
-        void bind(NativeInbox.Message message, NativeInbox.Message previous, boolean selected) {
+        void bind(NativeInbox.Message message, NativeInbox.Message previous, NativeInbox.Message next, boolean selected) {
             container.bindTo(message);
             long gap = previous == null ? Long.MAX_VALUE : message.timestampMs - previous.timestampMs;
             boolean detailed = message.id.equals(detail);
             boolean stamp = detailed || gap >= TIME_GAP_MS;
-            boolean start = selected || gap >= GROUP_GAP_MS || previous == null || previous.event()
-                    || !previous.senderId.equals(message.senderId);
+            boolean start = selected || startsRun(message, previous);
             date.setVisibility(stamp ? View.VISIBLE : View.GONE);
             date.setText(stamp ? time.format(new Date(message.timestampMs)) : "");
             boolean own = mine(message);
@@ -450,26 +510,25 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.setGravity(own ? Gravity.END : Gravity.START);
             identity.setGravity(own ? Gravity.END : Gravity.START);
             Reply reference = message.reply;
-            String heading = !showName ? "" : selected ? (quoted ? "Original · " : "Match · ") + author : author;
-            if (reference != null) {
-                String excerpt = reference.excerpt.isEmpty() ? "Attachment" : reference.excerpt.replace('\n', ' ');
-                heading = (showName ? heading + "\n" : "") + "↪ " + excerpt;
-            }
+            String answered = reference == null ? null : replyLine(message, reference, own, author);
+            // The line that says who answered whom already names the sender.
+            String found = selected ? (quoted ? "Original · " : "Match · ") + author : "";
+            String heading = answered != null ? (found.isEmpty() ? "" : found + "\n") + "↪ " + answered
+                    : selected ? found : showName ? author : "";
             identity.setVisibility(heading.isEmpty() ? View.GONE : View.VISIBLE);
             identity.setText(heading);
-            final long quoteGeneration = generation;
-            boolean canOpen = reference != null && anchor == null;
-            identity.setOnClickListener(!canOpen ? null : v -> {
-                if (quoteGeneration == generation) openReply.accept(reference);
-            });
-            identity.setClickable(canOpen);
-            identity.setFocusable(canOpen);
-            identity.setContentDescription(reference == null ? null : (canOpen ? "Open original message. " : "Reply. ") + heading);
             identity.setTextColor(selected ? palette.linkStrong : palette.muted);
-            container.setBackgroundColor(selected ? palette.selection : palette.background);
-            container.setPadding(dp(14), dp(start ? 5 : 1), dp(14), dp(2));
+            bindQuote(reference, (found.isEmpty() ? "" : found + ". ") + answered);
+            int ground = selected ? palette.selection : palette.background;
+            container.setBackgroundColor(ground);
+            // Received messages of the signed-in chat keep room for the sender's picture.
+            boolean theirs = fromOwner != null && !own;
+            int side = theirs ? dp(8) + dp(GUTTER_DP) : dp(14);
+            container.setPaddingRelative(side, dp(start ? 5 : 1), dp(14), dp(2));
+            // The time stays in the middle of the screen.
+            date.setPaddingRelative(0, dp(10), side - dp(14), dp(7));
+            bindPicture(message, theirs && (next == null || next.event() || startsRun(next, message)));
             boolean blue = own && !message.unsent && !selected;
-            bubble.setColor(blue ? accent : selected ? palette.selectionBubble : palette.incoming);
             boolean attachment = features != null && !message.unsent && message.kind != NativeInbox.KIND_TEXT;
             long mediaStamp = attachment ? features.mediaStamp(message) : 0;
             int count = (int)(mediaStamp & 63);
@@ -489,7 +548,12 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setVisibility(previewed && shown.isEmpty() || onlyCard ? View.GONE : View.VISIBLE);
             // One to three emoji and nothing else: large, with no bubble. An implementation choice.
             boolean big = message.kind == NativeInbox.KIND_TEXT && !message.unsent && EmojiText.isBig(message.display());
-            if (big) bubble.setColor(0); // transparent
+            // An unsent message is an outline. A reply is ringed in the row's color, to stand off what it quotes.
+            bubble.setColor(big ? 0 : blue ? accent : selected ? palette.selectionBubble
+                    : message.unsent ? 0 : palette.incoming);
+            bubble.setStroke(message.unsent ? dp(1) : reference != null && !big ? dp(2) : 0,
+                    message.unsent ? palette.divider : ground);
+            body.setTypeface(message.unsent ? italic : plain);
             body.setTextSize(big ? 16 * EmojiText.BIG_SCALE : 16);
             CharSequence text = features == null || message.unsent ? shown : features.links(shown);
             if (message.mentions != null && !message.unsent && shown.startsWith(caption)) {
@@ -497,7 +561,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             }
             body.setText(text);
             // An unsent message is a notice, not text: quieter than the rest.
-            body.setTextColor(blue ? palette.inkOn(accent) : message.unsent ? palette.subtle : palette.ink);
+            body.setTextColor(blue ? palette.inkOn(accent) : message.unsent ? palette.muted : palette.ink);
             body.setContentDescription(showName ? null : author + ". " + shown);
             preview.setContentDescription(previewed ? (showName ? "" : author + ". ") + kindLabel(message.kind)
                     + (caption.isEmpty() ? "" : ". " + caption) + ". " + action : null);
@@ -525,8 +589,9 @@ final class NativeInboxAdapter extends BaseAdapter {
             String viewer = message.myReaction == null ? "" : ". You reacted " + message.myReaction;
             reactions.setContentDescription(counts == null ? null : "Reactions: " + counts + viewer
                     + (inspect ? ". Show who reacted" : ""));
-            reactions.setTextColor(inspect && message.myReaction != null ? palette.linkStrong : palette.secondary);
-            reactions.setPadding(dp(14), dp(inspect ? 8 : 2), dp(14), dp(inspect ? 8 : 0));
+            boolean chose = inspect && message.myReaction != null;
+            pill.setColor(chose ? palette.chip : palette.background);
+            pill.setStroke(dp(1), chose ? palette.linkStrong : palette.divider);
             long reactionBinding = generation;
             reactions.setOnClickListener(!inspect ? null : v -> {
                 if (reactionBinding == generation && features != null) features.showReactions(message);
@@ -573,6 +638,53 @@ final class NativeInboxAdapter extends BaseAdapter {
             });
             reaction.setClickable(emoji != 0);
             bindCard(message, own, selected, showName ? "" : author + ". ");
+        }
+
+        /**
+         * The quoted text, which opens the original. A missing or unsent original has none, since the store
+         * gives no reply for it. {@code line} is what the heading above says.
+         */
+        private void bindQuote(Reply reference, String line) {
+            String excerpt = reference == null ? "" : reference.excerpt.isEmpty() ? "Attachment"
+                    : reference.excerpt.replace('\n', ' ');
+            quote.setVisibility(reference == null ? View.GONE : View.VISIBLE);
+            quote.setText(excerpt);
+            long bound = generation;
+            boolean canOpen = reference != null && anchor == null;
+            View.OnClickListener show = !canOpen ? null : v -> {
+                if (bound == generation) openReply.accept(reference);
+            };
+            quote.setOnClickListener(show);
+            quote.setClickable(canOpen);
+            quote.setFocusable(canOpen);
+            quote.setContentDescription(reference == null ? null
+                    : (canOpen ? "Open original message. " : "Reply. ") + line + ". " + excerpt);
+            // The heading is a second place to tap. TalkBack reads it with the quote instead.
+            identity.setOnClickListener(show);
+            identity.setClickable(canOpen);
+            identity.setFocusable(false);
+            identity.setImportantForAccessibility(reference == null ? View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                    : View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        /**
+         * A recycled row starts from this sender's initial, so it never shows anyone else's picture while
+         * theirs is read. Asking with no key lets go of the picture the row waited for.
+         */
+        private void bindPicture(NativeInbox.Message message, boolean shown) {
+            if (!shown) {
+                if (avatar.getVisibility() == View.GONE) return;
+                avatar.setVisibility(View.GONE);
+                if (features != null) features.avatar(avatar, null);
+                return;
+            }
+            circle.setColor(avatarColor(message.senderId));
+            avatar.setBackground(circle);
+            avatar.setText(initial(message.sender()));
+            avatar.setVisibility(View.VISIBLE);
+            // An unencrypted one-to-one is named by the other person's ID: that is the header's picture.
+            if (features != null) features.avatar(avatar, message.senderId.equals(message.threadId)
+                    ? message.threadId : PERSON + message.senderId);
         }
 
         private void bindCard(NativeInbox.Message message, boolean own, boolean selected, String said) {
@@ -643,6 +755,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             line.setText(message.body);
             if (card != null) container.removeView(card);
             card = features == null || message.poll == null ? null : features.pollCard(message.threadId, message.poll);
+            // A wide screen leaves the card narrower than the row.
+            container.setGravity(Gravity.CENTER_HORIZONTAL);
             if (card != null) container.addView(card, new LinearLayout.LayoutParams(-1, -2));
             line.setPadding(0, 0, 0, card == null ? 0 : dp(6));
         }
@@ -704,6 +818,32 @@ final class NativeInboxAdapter extends BaseAdapter {
     }
 
     private int dp(int value) { return Math.round(value * density); }
+
+    /** Marks a picture key that names a person, not a conversation. */
+    static final String PERSON = "c:";
+
+    /** A run is one person's messages without a long pause or an event line between them. */
+    private static boolean startsRun(NativeInbox.Message message, NativeInbox.Message previous) {
+        return previous == null || previous.event() || message.timestampMs - previous.timestampMs >= GROUP_GAP_MS
+                || !previous.senderId.equals(message.senderId);
+    }
+
+    /** Who answered whom, in the reference app's wording. */
+    private String replyLine(NativeInbox.Message message, Reply reference, boolean own, String author) {
+        if (reference.sender.equals(message.senderId)) {
+            return author + " replied to " + (own ? "yourself" : "themself");
+        }
+        if (!own && ownerId != null && ownerId.test(reference.sender)) return author + " replied to you";
+        // A sender ID of the signed-in account is a number, and not a name to show.
+        String name = reference.name != null && !reference.name.trim().isEmpty() ? reference.name.trim()
+                : fromOwner == null && !reference.sender.isEmpty() ? reference.sender : "a message";
+        return author + " replied to " + name;
+    }
+
+    /** The first letter of a name, shown where there is no picture. */
+    static String initial(String name) {
+        return name.isEmpty() ? "?" : name.substring(0, name.offsetByCodePoints(0, 1)).toUpperCase(Locale.getDefault());
+    }
 
     /** The colour behind a conversation's initial, shared with the header so the two agree. */
     static int avatarColor(String thread) {
@@ -792,7 +932,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean fresh = row.unread > 0;
             circle.setColor(avatarColor(row.threadId));
             avatar.setBackground(circle);
-            avatar.setText(title.substring(0, title.offsetByCodePoints(0, 1)).toUpperCase(Locale.getDefault()));
+            avatar.setText(initial(title));
             if (features != null) features.avatar(avatar, row.threadId);
             boolean muted = features != null && features.muted(row.threadId);
             identity.setText(muted ? title + " · Muted" : title);

@@ -14,12 +14,12 @@ final class Palette {
             WHITE, rgb(242, 243, 245), rgb(17, 17, 17), rgb(71, 74, 79), rgb(86, 89, 94), rgb(90, 94, 101),
             rgb(218, 220, 224), rgb(239, 240, 242), rgb(0, 96, 223), rgb(232, 242, 255), rgb(201, 226, 255),
             rgb(222, 236, 255), rgb(0, 91, 213), rgb(0, 78, 184), rgb(0, 100, 224), rgb(166, 43, 57),
-            rgb(86, 89, 94));
+            rgb(86, 89, 94), rgb(228, 230, 234));
     static final Palette DARK = new Palette(true,
             rgb(24, 25, 26), rgb(58, 59, 60), rgb(228, 230, 235), rgb(206, 208, 212), rgb(190, 193, 198),
             rgb(176, 179, 184), rgb(62, 64, 66), rgb(58, 59, 60), rgb(0, 96, 223), rgb(26, 45, 79),
             rgb(31, 64, 115), rgb(31, 64, 115), rgb(110, 168, 255), rgb(138, 180, 255), rgb(79, 148, 255),
-            rgb(255, 138, 148), rgb(190, 193, 198));
+            rgb(255, 138, 148), rgb(190, 193, 198), rgb(41, 42, 44));
 
     final boolean dark;
     /** Screen background. */
@@ -53,10 +53,12 @@ final class Palette {
     final int danger;
     /** The line under the heading. */
     final int banner;
+    /** The quoted message behind a reply, quieter than either bubble. */
+    final int quote;
 
     private Palette(boolean dark, int background, int surface, int ink, int secondary, int muted, int subtle,
             int divider, int incoming, int outgoing, int selection, int selectionBubble, int chip, int link,
-            int linkStrong, int dot, int danger, int banner) {
+            int linkStrong, int dot, int danger, int banner, int quote) {
         this.dark = dark;
         this.background = background;
         this.surface = surface;
@@ -75,6 +77,7 @@ final class Palette {
         this.dot = dot;
         this.danger = danger;
         this.banner = banner;
+        this.quote = quote;
     }
 
     /** Picks the variant from {@code Configuration.uiMode}. Anything but "night yes" is light. */
