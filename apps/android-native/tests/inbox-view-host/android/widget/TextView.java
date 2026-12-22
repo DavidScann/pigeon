@@ -49,6 +49,7 @@ public class TextView extends View {
     public void setHasSelectionForTest(boolean value) { selection = value; }
     public boolean hasSelection() { return selection; }
     public void setAllCaps(boolean value) {}
+    public void setSingleLine(boolean value) {}
     public void setIncludeFontPadding(boolean value) { includeFontPadding = value; }
     public boolean getIncludeFontPadding() { return includeFontPadding; }
     public void setMaxWidth(int value) {}

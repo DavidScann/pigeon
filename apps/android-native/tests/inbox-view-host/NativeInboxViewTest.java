@@ -7,6 +7,7 @@ import android.view.ViewGroup;
 import android.view.MotionEvent;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -117,13 +118,15 @@ public final class NativeInboxViewTest {
         final TextView back, messages, latest, find, submit, title, banner, status, retry, newer, match, more, searchMessages;
         final EditText search;
         final ListView rows;
+        final LatestButton down;
         final NativeInboxAdapter adapter;
         final ViewGroup window;
         int exits;
         private NativeInbox.Page reply;
         private String requestedThread, requestedCursor;
-        private String requestedQuery, requestedMessage;
-        private int reads, newerReads, requestedLimit;
+        String requestedQuery, requestedMessage;
+        int reads;
+        private int newerReads, requestedLimit;
 
         Inbox() { this(null); }
 
@@ -164,7 +167,10 @@ public final class NativeInboxViewTest {
             submit = (TextView) editor.getChildAt(1);
             status = (TextView) root.getChildAt(2);
             retry = (TextView) root.getChildAt(3);
-            rows = (ListView) root.getChildAt(4);
+            // A signed-in chat lays its arrow button over the list; the local inbox has the list alone.
+            View area = root.getChildAt(4);
+            down = area instanceof FrameLayout ? (LatestButton) ((FrameLayout) area).getChildAt(1) : null;
+            rows = (ListView) (down == null ? area : ((FrameLayout) area).getChildAt(0));
             adapter = (NativeInboxAdapter) rows.getAdapter();
             LinearLayout footer = (LinearLayout) root.getChildAt(5);
             more = (TextView) footer.getChildAt(0);
@@ -2096,7 +2102,7 @@ public final class NativeInboxViewTest {
             // Back out of the chat: the bar goes away.
             h.view.back();
             h.drain();
-            check(bar.getVisibility() == View.GONE && h.banner.getText().toString().indexOf("Sending is on") < 0, "left the chat");
+            check(bar.getVisibility() == View.GONE && !h.banner.getText().toString().equals(NativeSendBar.ENCRYPTED_NOTICE), "left the chat");
         }
         // Holding a message in an allowed encrypted chat offers reactions to send, and nothing local.
         ScriptedSender reacting = new ScriptedSender();
@@ -3671,11 +3677,12 @@ public final class NativeInboxViewTest {
             h.row(1,row);
             source.performClick();
             h.drain();
-            check(h.controller.state().viewingReply && h.worker.isEmpty() && OLDER.id.equals(h.controller.state().selectedMessageId),
-                    "saved quote navigates to the matching cached message");
+            check(!h.controller.state().viewingReply && h.controller.state().selectedMessageId == null
+                    && h.worker.isEmpty() && h.adapter.getCount() == 2 && session.sent.isEmpty(),
+                    "a loaded original is shown where it is: no new state, no read");
             h.view.back();
             h.drain();
-            check(!h.controller.state().viewingReply && session.sent.isEmpty(),"Back restores the original conversation");
+            check(h.controller.state().screen == NativeInboxController.Screen.THREADS, "so Back leaves the chat");
         }
     }
 
@@ -4004,11 +4011,11 @@ public final class NativeInboxViewTest {
 
                     boolean beside = screen[2] == 1;
                     check(h.bar.getChildCount() == (beside ? 1 : 2), "the line's place at " + screen[0] + " x " + screen[1]);
-                    check(h.banner.getVisibility() == View.VISIBLE && h.banner.getEllipsize() == null
-                            && h.banner.getMaxLines() == Integer.MAX_VALUE
-                            && (encrypted ? NativeSendBar.ENCRYPTED_NOTICE.equals(h.banner.getText().toString())
-                                    : h.banner.getText().toString().contains("No end-to-end encryption")),
-                            "the whole line, saying when a chat is not encrypted: " + h.banner.getText());
+                    check(h.banner.getEllipsize() == null && h.banner.getMaxLines() == Integer.MAX_VALUE
+                            && (encrypted ? h.banner.getVisibility() == View.VISIBLE
+                                            && "End-to-end encrypted".contentEquals(h.banner.getText())
+                                    : h.banner.getVisibility() == View.GONE),
+                            "an encrypted chat says so, another open one has no line: " + h.banner.getText());
 
                     // A picture replaces the initial, and a removed one gives way to it again.
                     look.picture = new android.graphics.drawable.Drawable();
@@ -4059,7 +4066,7 @@ public final class NativeInboxViewTest {
         bar.open("200");
         check(!bar.visible() && input.getText().length() == 0, "clear immediately while checking");
         session.checks.remove(0).accept(Kind.PLAIN);
-        check(bar.visible() && bar.notice().contains("No end-to-end encryption")
+        check(bar.visible() && bar.notice().isEmpty()
                 && "Write a message".contentEquals(spoken(input)) && "Message\u2026".contentEquals(input.getHint()),
                 "plain composer never promises encryption");
         input.setText("second draft");

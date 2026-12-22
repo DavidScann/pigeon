@@ -232,13 +232,13 @@ public final class ConversationLookTest {
         Chat empty = new Chat(answer("ada", "Ada", to("bo", "Bo", "")));
         check("Attachment".contentEquals(quote(empty.row(0)).getText()), "an original without words");
 
-        // While looking around the original nothing jumps again.
+        // A window around a message reads as the chat does, quotes included.
         Chat context = new Chat(Palette.LIGHT, "r", answer("ada", "Ada", to("bo", "Bo", "first")));
         LinearLayout found = context.row(0);
-        check("Match · Ada\n↪ Ada replied to Bo".contentEquals(identity(found).getText()), "a found reply keeps both lines");
-        check(!quote(found).performLongClick() && !identity(found).performLongClick(), "the row takes a long press itself");
-        check(!quote(found).isClickable() && !identity(found).isClickable() && !quote(found).performClick()
-                && quote(found).getContentDescription().toString().startsWith("Reply. "), "no second jump");
+        check("↪ Ada replied to Bo".contentEquals(identity(found).getText()), "a found reply has no extra line");
+        check(quote(found).isClickable() && quote(found).performClick() && context.opened.size() == 1,
+                "its quote leads on");
+        check(quote(found).performLongClick() && context.held.size() == 1, "and a long press is about the reply");
 
         // An unavailable or unsent original comes with no reply: nothing is quoted, also on a recycled row.
         Chat gone = new Chat(said("1", "bo", "Bo", 0, "plain"), answer("ada", "Ada", to("bo", "Bo", "first")));

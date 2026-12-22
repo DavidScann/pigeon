@@ -687,7 +687,7 @@ public final class WebSessionStatusActivity extends Activity {
         }
         closeSettings();
         chatTools.closeDetails();
-        inboxController.openThread(thread);
+        inboxView.openAtNewest(thread);
         MessageNotifier.cancelThread(getApplicationContext(), thread);
     }
 

@@ -43,6 +43,14 @@ public class ListView extends ViewGroup {
         if (getCount() == 0) return 0;
         return secondVisibleForTest != null && firstVisiblePosition + 1 < getCount() ? 2 : 1;
     }
+    /** Where the last smooth scroll was headed, for a test. The double arrives at once. */
+    private int glidedTo = -1;
+    public int glidedToForTest() { return glidedTo; }
+    public void smoothScrollToPositionFromTop(int position, int y) {
+        glidedTo = position;
+        firstVisiblePosition = position;
+        syntheticFirstChild.setTop(getListPaddingTop() + y);
+    }
     public void setSelectionFromTop(int position, int y) {
         firstVisiblePosition = position;
         syntheticFirstChild.setTop(getListPaddingTop() + y);

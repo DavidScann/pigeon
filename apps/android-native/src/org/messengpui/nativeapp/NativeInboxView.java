@@ -1,5 +1,6 @@
 package org.messengpui.nativeapp;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
@@ -16,6 +17,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -226,6 +228,17 @@ final class NativeInboxView {
     /** A chat to open find in conversation in, once its saved messages are read. */
     private String pendingFind;
     private final Runnable dayTurn = this::refreshTimes;
+    /** The signed-in chat's way to its newest message; null in the local inbox. */
+    private LatestButton down;
+    /** The open chat, the newest message seen at its bottom, and the window last lit. */
+    private String placeThread, seenNewest, litWindow;
+    /** The message a scroll is on its way to; a read meanwhile finishes it. */
+    private String jumping;
+    private boolean lit;
+    private ValueAnimator fade;
+    private final Runnable unlit = this::unlight;
+    /** How long a message stays lit, the last part of it fading. */
+    private static final int LIT_MS = 1500, FADE_MS = 500;
     /** How many rows ahead of the screen the signed-in inbox loads more. */
     private static final int AHEAD = 12;
     /** The last answer about older rows on the server, for the list on show. See {@link NativeHistory}. */
@@ -430,7 +443,18 @@ final class NativeInboxView {
         adapter.palette = palette;
         adapter.accent = palette.outgoing;
         rows.setAdapter(adapter);
-        root.addView(rows, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (readOnly) {
+            FrameLayout area = new FrameLayout(context);
+            area.addView(rows, new FrameLayout.LayoutParams(-1, -1));
+            down = new LatestButton(context, palette);
+            down.setOnClickListener(view -> toLatest());
+            FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(dp(LatestButton.SIZE_DP),
+                    dp(LatestButton.SIZE_DP), Gravity.BOTTOM | Gravity.END);
+            corner.bottomMargin = dp(8);
+            corner.setMarginEnd(dp(8));
+            area.addView(down, corner);
+            root.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
+        } else root.addView(rows, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout footer = new LinearLayout(context);
         footer.setGravity(Gravity.CENTER_VERTICAL);
         newer = action("Load newer", this::loadNewer);
@@ -450,7 +474,10 @@ final class NativeInboxView {
         int beforeBar = root.getChildCount();
         sendBar = sender == null ? null : new NativeSendBar(context, root, density, sender, this::showBanner, features);
         composerView = sendBar == null ? null : root.getChildAt(beforeBar);
-        if (sendBar != null) sendBar.onHeldChange(this::chatChanged);
+        if (sendBar != null) {
+            sendBar.onHeldChange(this::chatChanged);
+            if (readOnly) sendBar.onSent(this::toNewest);
+        }
         if (readOnly && sendBar != null) adapter.swipeReplies(this::replyGeneration, message -> {
             if (replyGeneration(message) >= 0) sendBar.startReply(message);
         });
@@ -458,7 +485,10 @@ final class NativeInboxView {
         options.setOrientation(LinearLayout.VERTICAL);
         options.setVisibility(View.GONE);
         root.addView(options, new LinearLayout.LayoutParams(-1, -2));
-        if (readOnly) rows.watchEdges(this::loadAhead);
+        if (readOnly) {
+            rows.watchEdges(this::loadAhead);
+            rows.watchPlace(this::placeButton, () -> jumping = null);
+        }
         controller.setListener(this::render);
         render(controller.state());
         refreshTimes();
@@ -709,8 +739,11 @@ final class NativeInboxView {
         // The overlay stays over a read in progress, and over new rows that change nothing about its message.
         NativeInbox.Message kept = overlay == null || changed || state.savingActivity ? null
                 : displayed.active().rows == pane.rows ? choosing : heldAgain(pane.rows);
-        if (kept == null && (changed || state.loading || state.savingActivity || displayed.active().rows != pane.rows)) {
+        boolean unreadWindow = history && state.selectedMessageId != null && pane.error != NativeInbox.Error.NONE;
+        if (unreadWindow || kept == null && (changed || state.loading || state.savingActivity
+                || displayed.active().rows != pane.rows)) {
             dismissOptions();
+            kept = null;
         }
         if (changed) {
             attemptedHead = null;
@@ -758,6 +791,12 @@ final class NativeInboxView {
             // The thread screen is showing Message requests, Spam or Archived.
             boolean folder = state.screen == Screen.THREADS && state.list != ThreadList.CHATS;
             boolean chats = state.screen == Screen.THREADS && !folder;
+            String opened = history ? state.selectedThreadId : null;
+            if (!Objects.equals(opened, placeThread)) {
+                placeThread = opened;
+                seenNewest = litWindow = null;
+                unlight();
+            }
             rows.setStackFromBottom(history);
             editor.setVisibility(history || folder ? View.GONE : View.VISIBLE);
             search.setVisibility(history || folder ? View.GONE : View.VISIBLE);
@@ -788,7 +827,7 @@ final class NativeInboxView {
             heading.setOnClickListener(opens ? view -> showChatDetails() : null);
             heading.setClickable(opens);
             heading.setFocusable(opens);
-            showAction(latest, state.selectedMessageId != null && !state.viewingReply);
+            showAction(latest, !readOnly && state.selectedMessageId != null && !state.viewingReply);
             match.setText(state.viewingReply ? "Show original" : "Return to match");
             back.setText(scoped || state.viewingReply ? "‹ Chat" : state.returnToSearch ? "‹ Results"
                     : history || searching ? "‹ Inbox" : folder ? "‹ Chats" : readOnly ? "‹ Status" : "‹ Chats");
@@ -826,8 +865,8 @@ final class NativeInboxView {
                 : state.screen == Screen.THREADS && state.list == ThreadList.CHATS ? ""
                 : serverSearchable(state) ? "Messages on this phone and on Messenger" : "Messages saved on this device")
                 : "Offline · No Messenger connection";
-        if (pane.newerCount > 0) {
-            baseBanner = (readOnly ? "" : "Offline · ") + pane.newerCount
+        if (!readOnly && pane.newerCount > 0) {
+            baseBanner = "Offline · " + pane.newerCount
                     + (pane.newerCount == 1 ? " newer message" : " newer messages")
                     + (state.viewingReply ? " loaded below the original" : " loaded below the match");
         }
@@ -843,7 +882,7 @@ final class NativeInboxView {
         submit.setTextColor(enabled ? palette.link : palette.muted);
         showAction(newer, !readOnly && state.selectedMessageId != null && pane.newerCursor != null
                 && !state.loading && !failed);
-        showAction(match, state.selectedMessageId != null && !pane.rows.isEmpty());
+        showAction(match, !readOnly && state.selectedMessageId != null && !pane.rows.isEmpty());
         // The signed-in inbox loads both ways on its own.
         showAction(more, !readOnly && hasMore && !state.loading && !failed);
         boolean firstPage = adapter.getCount() == 0;
@@ -859,11 +898,21 @@ final class NativeInboxView {
             if (controller.takeVisibleMatch(state)) rows.keepMatch(adapter.receivedPosition(pane.newerCount));
         } else if (follow && adapter.getCount() > 0) {
             int at = adapter.find(held);
-            if (newest && history) rows.followEnd();
+            int target = jumping == null ? -1 : adapter.find(jumping);
+            if (target >= 0) rows.restorePosition(target, rows.getHeight() / 4);
+            else if (newest && history) rows.followEnd();
             else rows.restorePosition(newest ? 0 : at >= 0 ? at : Math.min(heldPosition, adapter.getCount() - 1),
                     newest ? 0 : heldTop);
         }
         showNotice();
+        if (state.selectedMessageId == null) litWindow = null;
+        else if (readOnly && history && pane.loaded && !state.selectedMessageId.equals(litWindow)
+                && adapter.find(state.selectedMessageId) >= 0) {
+            litWindow = state.selectedMessageId;
+            highlight(litWindow);
+            focusMessage(litWindow);
+        }
+        placeButton();
         if (attach) composer.attach();
         if (kept != null && overlay != null && kept != choosing) {
             choosing = kept;
@@ -890,20 +939,33 @@ final class NativeInboxView {
         findWhenLoaded();
     }
 
-    /** Whether the list on show takes in new rows by itself. A search or a found message holds still. */
+    /** Whether the list on show is at its newest end: not a search, nor a window around a message. */
     private boolean live() {
         return displayed.screen != Screen.SEARCH && displayed.selectedMessageId == null;
+    }
+
+    /**
+     * Whether the list takes in changes by itself. A signed-in window does, so that what a press on it
+     * checks is the row as it is; a search, and a match of the local inbox, hold still.
+     */
+    private boolean follows() {
+        return displayed.screen != Screen.SEARCH && (readOnly || displayed.selectedMessageId == null);
+    }
+
+    /** A window that could not be read again shows rows that may be gone: nothing is done with them. */
+    private boolean stale() {
+        return displayed.selectedMessageId != null && displayed.history.error != NativeInbox.Error.NONE;
     }
 
     /** Read the signed-in list again after a change, without moving the reader. Returns whether a read is due. */
     private boolean catchUp() {
         // The local panel holds the list still. The overlay reads on, and closes when what it holds changes.
-        if (!current() || !live() || choosing != null && overlay == null || displayed.loading || !displayed.active().loaded
+        if (!current() || !follows() || choosing != null && overlay == null || displayed.loading || !displayed.active().loaded
                 || displayed.active().error != NativeInbox.Error.NONE
                 || !growing && !displayed.updatesAvailable) return false;
         int depth = displayed.active().rows.size();
         if (growing) controller.refreshInPlace(displayed, depth + NativeInboxController.DEFAULT_PAGE_SIZE);
-        else if (atNewest()) controller.refreshUpdates(displayed, this::atNewest);
+        else if (live() && atNewest()) controller.refreshUpdates(displayed, this::atNewest);
         else controller.refreshInPlace(displayed, depth);
         growing = false;
         return true;
@@ -948,6 +1010,10 @@ final class NativeInboxView {
         if (displayed.selectedMessageId != null && pane.newerCursor != null
                 && rows.getLastVisiblePosition() >= adapter.getCount() - 1 - AHEAD) {
             controller.loadNewerHistory();
+            return;
+        }
+        if (displayed.selectedMessageId != null && pane.newerCursor == null && rows.atEnd()) {
+            controller.becomeLive(displayed);
             return;
         }
         if (!serverHasOlder()) return;
@@ -997,7 +1063,7 @@ final class NativeInboxView {
                 : state.screen == Screen.HISTORY ? "Couldn’t load older messages · Retry" : "Couldn’t load older chats · Retry";
         if (!action.contentEquals(retry.getText())) retry.setText(action);
         showAction(retry, !state.loading && !invalid
-                && (failed || refused || unanswered || state.updatesAvailable && !(readOnly && live())));
+                && (failed || refused || unanswered || state.updatesAvailable && !(readOnly && follows())));
     }
 
     private boolean olderRefused() {
@@ -1065,9 +1131,9 @@ final class NativeInboxView {
         } else controller.changeActivity(displayed, head, NativeInboxActivity.MARK_READ);
     }
 
-    /** From the shared media screen: the same place a search result opens. */
+    /** From the pinned or shared media of a chat. */
     private void showInChat(NativeInbox.Message row) {
-        if (!current()) return;
+        if (!current() || jumpTo(row.threadId, row.id)) return;
         hideKeyboard();
         if (composer != null && composer.current()) composer.flush();
         saveViewport();
@@ -1076,7 +1142,8 @@ final class NativeInboxView {
 
     private void openReply(Reply target) {
         if (readOnly) {
-            if (!current() || choosing != null || displayed.loading || displayed.selectedMessageId != null) return;
+            if (!current() || choosing != null || jumpTo(displayed.selectedThreadId, target.id)
+                    || displayed.loading) return;
             hideKeyboard();
             saveViewport();
             controller.openReply(displayed, target);
@@ -1090,15 +1157,113 @@ final class NativeInboxView {
         controller.openReply(displayed, target);
     }
 
+    /**
+     * Scrolls the chat on screen to one of its loaded messages and lights it. Nothing else changes:
+     * no read, and the composer and keyboard stay as they are.
+     */
+    private boolean jumpTo(String thread, String id) {
+        if (!readOnly || displayed.screen != Screen.HISTORY || !thread.equals(displayed.selectedThreadId)) {
+            return false;
+        }
+        int at = adapter.find(id);
+        if (at < 0) return false;
+        boolean move = !rows.shows(at);
+        boolean animate = ValueAnimator.areAnimatorsEnabled();
+        highlight(id);
+        if (move) {
+            jumping = id;
+            if (animate) rows.glide(at, rows.getHeight() / 4);
+            else rows.restorePosition(at, rows.getHeight() / 4);
+        }
+        // A screen reader is put on the message once it has come to rest.
+        if (move && animate) composition.postDelayed(() -> focusMessage(id), FADE_MS);
+        else focusMessage(id);
+        return true;
+    }
+
+    private void highlight(String id) {
+        unlight();
+        lit = true;
+        adapter.highlight(id);
+        // With animations removed the light goes out at once, without a fade.
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            fade = ValueAnimator.ofFloat(1f, 0f);
+            fade.setStartDelay(LIT_MS - FADE_MS);
+            fade.setDuration(FADE_MS);
+            fade.addUpdateListener(animation -> {
+                adapter.glow((Float) animation.getAnimatedValue());
+                for (int i = 0; i < rows.getChildCount(); i++) adapter.paint(rows.getChildAt(i));
+            });
+            fade.start();
+        }
+        rows.postDelayed(unlit, LIT_MS);
+    }
+
+    private void unlight() {
+        jumping = null;
+        rows.removeCallbacks(unlit);
+        if (fade != null) fade.cancel();
+        fade = null;
+        if (!lit) return;
+        lit = false;
+        adapter.highlight(null);
+    }
+
+    private void toLatest() {
+        if (current() && displayed.screen == Screen.HISTORY) toNewest();
+    }
+
+    /** The newest message, from wherever in its chat the reader is: after a send, or on request. */
+    private void toNewest() {
+        if (!readOnly || disposed) return;
+        State state = controller.state();
+        if (state.screen != Screen.HISTORY) return;
+        // In a window, or before a new state is drawn, rendering the chat puts the list at its end.
+        boolean here = state.selectedMessageId == null && current();
+        jumping = null;
+        controller.showNewest();
+        if (here) rows.followEnd();
+        placeButton();
+    }
+
+    /** A notification ends at the newest message of its chat, also when the reader was elsewhere in it. */
+    void openAtNewest(String thread) {
+        if (disposed) return;
+        controller.openThread(thread);
+        toNewest();
+    }
+
+    /** Shows the arrow while the newest message is out of view, and counts what arrived meanwhile. */
+    private void placeButton() {
+        if (down == null || disposed || displayed == null) return;
+        List<NativeInbox.Message> list = displayed.history.rows;
+        boolean chat = displayed.screen == Screen.HISTORY && adapter.getCount() > 0 && !list.isEmpty();
+        boolean window = displayed.selectedMessageId != null;
+        boolean away = chat && (window && displayed.history.newerCursor != null
+                || !rows.nearEnd(dp(LatestButton.SIZE_DP)));
+        if (chat && !window && (!away || seenNewest == null)) seenNewest = list.get(0).id;
+        down.count(away && !window ? arrivedSince(list) : 0);
+        showAction(down, away && choosing == null);
+    }
+
+    /** Messages of others above the one that was newest at the bottom, or 0 when that one is not loaded. */
+    private int arrivedSince(List<NativeInbox.Message> list) {
+        int count = 0;
+        for (NativeInbox.Message row : list) {
+            if (row.id.equals(seenNewest)) return count;
+            if (!row.event() && !controller.fromOwner(row)) count++;
+        }
+        return 0;
+    }
+
     /** Only saved, active messages in a sendable conversation offer network actions. */
     private boolean canReactTo(NativeInbox.Message message) {
         return sendBar != null && sendBar.visible() && !message.unsent && !message.event() && displayed != null
-                && displayed.screen == Screen.HISTORY && sendBar.canReact(message.threadId);
+                && displayed.screen == Screen.HISTORY && !stale() && sendBar.canReact(message.threadId);
     }
 
     private long reactionGeneration(NativeInbox.Message message) {
-        if (!current() || choosing != null || displayed.loading || displayed.selectedMessageId != null
-                || displayed.searchThreadId != null || !canReactTo(message)
+        if (!current() || choosing != null || displayed.loading || !canReactTo(message)
                 || !displayed.history.rows.contains(message)) return -1;
         return sendBar.generation();
     }
@@ -1215,7 +1380,7 @@ final class NativeInboxView {
         if (!current() || displayed.loading || displayed.savingActivity || !displayed.active().rows.contains(message)
                 || !(screen.getParent() instanceof ViewGroup)) return;
         ViewGroup window = (ViewGroup) screen.getParent();
-        boolean removable = features != null && features.supportsRemoval() && live();
+        boolean removable = features != null && features.supportsRemoval() && follows() && !stale();
         MessageActions.Facts facts = facts(message, MessageActions.NO_REMOVAL);
         if (!removable && !MessageActions.reactions(facts) && MessageActions.available(facts).isEmpty()) return;
         dismissOptions();
@@ -1244,6 +1409,7 @@ final class NativeInboxView {
         }
         fillOverlay();
         window.addView(overlay, new ViewGroup.LayoutParams(-1, -1));
+        placeButton();
         // A screen reader sees the overlay alone until it closes.
         screenAccessibility = screen.getImportantForAccessibility();
         screen.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -1264,7 +1430,7 @@ final class NativeInboxView {
         // A message whose timer ran out is no longer among the chat's rows.
         facts.saved = displayed.active().rows.contains(message);
         facts.sendable = canReactTo(message);
-        facts.modifiable = sendBar != null && sendBar.visible() && sendBar.canModify(message.threadId);
+        facts.modifiable = sendBar != null && sendBar.visible() && !stale() && sendBar.canModify(message.threadId);
         facts.forwardable = features != null && features.canForward(message);
         facts.tools = features != null;
         facts.removal = removal;
@@ -1329,6 +1495,9 @@ final class NativeInboxView {
                 break;
         }
         dismissOptions();
+        if (chosen == MessageActions.Action.REMOVE_FOR_YOU || chosen == MessageActions.Action.REMOVE_FROM_DEVICE) {
+            controller.release(message.id);
+        }
         switch (chosen) {
             case COPY: features.copy(message.body); return;
             case SHARE: features.shareText(MessageActions.shareText(message.body, message.card)); return;
@@ -1442,6 +1611,7 @@ final class NativeInboxView {
         if (sendBar != null) sendBar.choosing(false);
         if (composer != null) composition.setVisibility(View.VISIBLE);
         rows.checkAfterLayout();
+        placeButton();
         if (open != null && returnFocus) focusMessage(held);
         return true;
     }
@@ -1776,13 +1946,14 @@ final class NativeInboxView {
         private boolean pendingEnd;
         private int pendingMatch = -1;
         private Runnable onVisible;
-        private Runnable onEdge;
+        private Runnable onEdge, onPlace, onTouch;
         private boolean posted;
         private final Runnable check = () -> {
             posted = false;
             if (!hasWindowFocus() || !isShown()) return;
             if (onVisible != null) onVisible.run();
             if (onEdge != null) onEdge.run();
+            if (onPlace != null) onPlace.run();
         };
 
         InboxList(Context context) { super(context); }
@@ -1793,6 +1964,35 @@ final class NativeInboxView {
         }
 
         void watchEdges(Runnable observer) { onEdge = observer; }
+
+        /** {@code place} runs after each layout or scroll, {@code touch} when a finger comes down. */
+        void watchPlace(Runnable place, Runnable touch) {
+            onPlace = place;
+            onTouch = touch;
+        }
+
+        /** Whether the whole row is on screen. */
+        boolean shows(int index) {
+            if (pendingPosition >= 0 || index < getFirstVisiblePosition() || index > getLastVisiblePosition()) {
+                return false;
+            }
+            View child = getChildAt(index - getFirstVisiblePosition());
+            return child != null && child.getTop() >= getListPaddingTop()
+                    && child.getBottom() <= getHeight() - getListPaddingBottom();
+        }
+
+        /** Whether the list ends on screen, or within {@code slack} of it. */
+        boolean nearEnd(int slack) {
+            if (getCount() == 0 || pendingEnd || pendingPosition >= 0) return atEnd();
+            View last = getChildAt(getChildCount() - 1);
+            return last != null && getLastVisiblePosition() == getCount() - 1
+                    && last.getBottom() <= getHeight() - getListPaddingBottom() + slack;
+        }
+
+        void glide(int position, int top) {
+            cancelPosition();
+            smoothScrollToPositionFromTop(position, top);
+        }
 
         private void checkAfterLayout() {
             if ((onVisible != null || onEdge != null) && !posted) posted = post(check);
@@ -1853,7 +2053,10 @@ final class NativeInboxView {
         }
 
         @Override public boolean dispatchTouchEvent(MotionEvent event) {
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) cancelPosition();
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                cancelPosition();
+                if (onTouch != null) onTouch.run();
+            }
             return super.dispatchTouchEvent(event);
         }
 
@@ -2095,19 +2298,23 @@ final class NativeInboxView {
     private void showBanner() {
         String text = sendBar != null && sendBar.visible() ? sendBar.notice() : baseBanner;
         if (features != null && sendThread != null) {
-            if (features.muted(sendThread)) text += " · Messages muted";
-            if (features.typing(sendThread)) text = "Typing… · " + text;
+            if (features.muted(sendThread)) text += text.isEmpty() ? "Messages muted" : " · Messages muted";
+            if (features.typing(sendThread)) text = text.isEmpty() ? "Typing…" : "Typing… · " + text;
         }
         String timer = expiry == null || sendThread == null ? null : expiry.line(sendThread);
-        if (timer != null) text += "\n" + timer;
+        if (timer != null) text += text.isEmpty() ? timer : "\n" + timer;
         if (!text.contentEquals(banner.getText())) banner.setText(text);
         banner.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
-    /** The send bar belongs to one open conversation on the history screen, not to a search hit or a quoted message. */
+    /**
+     * The send bar belongs to one open conversation on the history screen. A signed-in chat keeps it
+     * around a found or quoted message; the local inbox does not.
+     */
     private void trackSendBar(State state) {
         if (sendBar == null && features == null) return;
-        String wanted = state.screen == Screen.HISTORY && state.selectedMessageId == null && state.searchThreadId == null
+        String wanted = state.screen == Screen.HISTORY
+                && (readOnly || state.selectedMessageId == null && state.searchThreadId == null)
                 ? state.selectedThreadId : null;
         if (Objects.equals(wanted, sendThread)) return;
         sendThread = wanted;
@@ -2136,8 +2343,10 @@ final class NativeInboxView {
         if (features != null) features.dispose();
         if (expiry != null) expiry.show(null, null);
         if (sendBar != null) sendBar.dispose();
+        unlight();
         rows.watchHead(null);
         rows.watchEdges(null);
+        rows.watchPlace(null, null);
         search.removeCallbacks(searchPause);
         status.removeCallbacks(searchPoll);
         header.removeCallbacks(dayTurn);

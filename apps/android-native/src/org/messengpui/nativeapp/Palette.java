@@ -85,6 +85,11 @@ final class Palette {
         return (uiMode & NIGHT_MASK) == NIGHT_YES ? DARK : LIGHT;
     }
 
+    /** {@code to} laid over {@code from} at this strength, 0 to 1. */
+    int between(int from, int to, float strength) {
+        return mix(from, to, Math.max(0, Math.min(1, strength)));
+    }
+
     /** The background under the scrim of a held message, for what the scrim does not reach. */
     int dimmed() { return mix(background, 0xff000000, 0.6f); }
 

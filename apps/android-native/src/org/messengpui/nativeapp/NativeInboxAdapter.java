@@ -69,6 +69,9 @@ final class NativeInboxAdapter extends BaseAdapter {
     Palette palette = Palette.LIGHT;
     int accent = Palette.LIGHT.outgoing;
     private long generation;
+    /** The message the reader was just taken to, lit at this strength from 1 down to 0. */
+    private String highlighted;
+    private float glow;
 
     NativeInboxAdapter(Context context, float density, Consumer<NativeInbox.Message> open,
             Consumer<Pending> remove, Consumer<NativeInbox.Message> actions, Consumer<Reply> openReply) {
@@ -98,6 +101,20 @@ final class NativeInboxAdapter extends BaseAdapter {
     }
 
     List<Pending> pending() { return pending; }
+
+    /** Lights the row of this message, or none. */
+    void highlight(String id) {
+        highlighted = id;
+        glow = 1;
+        notifyDataSetChanged();
+    }
+
+    /** How strong the light is now. Rows on screen are repainted with {@link #paint}. */
+    void glow(float level) { glow = level; }
+
+    void paint(View row) {
+        if (row != null && row.getTag() instanceof HistoryRow) ((HistoryRow) row.getTag()).paint();
+    }
 
     /** Thread rows are web-session metadata: saved name, encryption state and last activity. */
     void showWebThreads(Predicate<NativeInbox.Message> owns) { showWebThreads(owns, id -> false); }
@@ -431,6 +448,19 @@ final class NativeInboxAdapter extends BaseAdapter {
         };
         /** Under the text. Built only for the first card this row shows. */
         LinkCardView card;
+        /** Whether this row is the found message of the local inbox, and whether its bubble is ringed. */
+        private boolean matched, ringed;
+
+        /** The row's ground, and the ring that stands a reply off what it quotes. */
+        void paint() {
+            NativeInbox.Message message = container.bound;
+            int ground = matched ? palette.selection
+                    : message != null && message.id.equals(highlighted)
+                    ? palette.between(palette.background, palette.selection, glow) : palette.background;
+            container.setBackgroundColor(ground);
+            // An unsent message keeps its outline.
+            if (message != null && !message.unsent) bubble.setStroke(ringed ? dp(2) : 0, ground);
+        }
 
         HistoryRow() {
             container.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
@@ -512,8 +542,10 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.setTag(this);
         }
 
-        void bind(NativeInbox.Message message, NativeInbox.Message previous, NativeInbox.Message next, boolean selected) {
+        void bind(NativeInbox.Message message, NativeInbox.Message previous, NativeInbox.Message next, boolean anchored) {
             container.bindTo(message);
+            // Only the local inbox marks the message a window was opened on; the signed-in chat lights it.
+            boolean selected = anchored && fromOwner == null;
             long gap = previous == null ? Long.MAX_VALUE : message.timestampMs - previous.timestampMs;
             boolean detailed = message.id.equals(detail);
             boolean stamp = detailed || gap >= TIME_GAP_MS;
@@ -535,8 +567,6 @@ final class NativeInboxAdapter extends BaseAdapter {
             identity.setText(heading);
             identity.setTextColor(selected ? palette.linkStrong : palette.muted);
             bindQuote(message, reference, (found.isEmpty() ? "" : found + ". ") + answered);
-            int ground = selected ? palette.selection : palette.background;
-            container.setBackgroundColor(ground);
             // Received messages of the signed-in chat keep room for the sender's picture.
             boolean theirs = fromOwner != null && !own;
             int side = theirs ? dp(8) + dp(GUTTER_DP) : dp(14);
@@ -567,8 +597,10 @@ final class NativeInboxAdapter extends BaseAdapter {
             // An unsent message is an outline. A reply is ringed in the row's color, to stand off what it quotes.
             bubble.setColor(big ? 0 : blue ? accent : selected ? palette.selectionBubble
                     : message.unsent ? 0 : palette.incoming);
-            bubble.setStroke(message.unsent ? dp(1) : reference != null && !big ? dp(2) : 0,
-                    message.unsent ? palette.divider : ground);
+            matched = selected;
+            ringed = reference != null && !big;
+            if (message.unsent) bubble.setStroke(dp(1), palette.divider);
+            paint();
             body.setTypeface(message.unsent ? italic : plain);
             body.setTextSize(big ? 16 * EmojiText.BIG_SCALE : 16);
             CharSequence text = features == null || message.unsent ? shown : features.links(shown);
@@ -674,7 +706,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             quote.setVisibility(reference == null ? View.GONE : View.VISIBLE);
             quote.setText(excerpt);
             long bound = generation;
-            boolean canOpen = reference != null && anchor == null;
+            // A window of the local inbox never opens another; one of the signed-in chat is the chat.
+            boolean canOpen = reference != null && (anchor == null || fromOwner != null);
             View.OnClickListener show = !canOpen ? null : v -> {
                 if (bound == generation) openReply.accept(reference);
             };
