@@ -1,13 +1,62 @@
 package org.messengpui.nativeapp;
 
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.Context;
 import android.graphics.drawable.ColorDrawable;
+import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
 /** Makes a full-screen dialog look like a screen of the app: its colors under the system bars, nothing dimmed. */
 final class FullScreen {
     private FullScreen() {}
+
+    /** A screen of its own over the activity, in the palette's colors. */
+    static Dialog dialog(Activity activity, Palette palette) {
+        return new Dialog(activity, palette.dark ? android.R.style.Theme_Material_NoActionBar
+                : android.R.style.Theme_Material_Light_NoActionBar);
+    }
+
+    /**
+     * Fills the dialog with a header over a scrolling column, which is returned. The header holds the
+     * back button and, when given, a title.
+     */
+    static LinearLayout column(Context context, Dialog dialog, Palette palette, TextView back, TextView title) {
+        LinearLayout column = new LinearLayout(context);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setBackgroundColor(palette.background);
+        column.setFitsSystemWindows(true);
+
+        LinearLayout header = new LinearLayout(context);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(ScreenParts.dp(context, 4), ScreenParts.dp(context, 4), ScreenParts.dp(context, 4), 0);
+        header.addView(back, new LinearLayout.LayoutParams(ScreenParts.dp(context, 48), ScreenParts.dp(context, 48)));
+        if (title != null) header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        column.addView(header);
+
+        ScrollView scroll = new ScrollView(context);
+        LinearLayout content = new LinearLayout(context);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(0, 0, 0, ScreenParts.dp(context, 24));
+        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+        column.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        dialog.setContentView(column);
+        Window window = dialog.getWindow();
+        if (window != null) apply(window, palette);
+        return content;
+    }
+
+    /** Shows a dialog made by {@link #dialog} over the whole window. */
+    static void show(Dialog dialog) {
+        Window window = dialog.getWindow();
+        dialog.show();
+        if (window != null) window.setLayout(-1, -1);
+    }
 
     static void apply(Window window, Palette palette) {
         window.setBackgroundDrawable(new ColorDrawable(palette.background));
