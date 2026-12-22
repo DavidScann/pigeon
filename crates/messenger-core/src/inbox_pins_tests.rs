@@ -202,6 +202,7 @@ fn a_pin_goes_with_its_message_and_its_chat_and_does_not_come_back() {
     // Unsent on a history page.
     store.withdraw_plain("7", &[("4".into(), "b".into())]).unwrap();
     assert_eq!(dir.ids("4"), ["c"]);
+    assert_eq!(store.pin_state("7", "4", "b").unwrap(), (false, false));
     // Unsent by a live row.
     store
         .apply_changes("7", &[InboxChange::Unsend { message_id: "c".into(), sender_id: "8".into() }])
@@ -245,6 +246,7 @@ fn an_expired_message_takes_its_pin() {
     assert_eq!(dir.ids("4"), ["brief"]);
     assert_eq!(store.sweep_expired("7", 5_000_000_000_001).unwrap(), 1);
     assert!(dir.ids("4").is_empty());
+    assert_eq!(store.pin_state("7", "4", "brief").unwrap(), (false, false));
 }
 
 #[test]
