@@ -188,13 +188,14 @@ fn add_cards(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     store.apply_plain_cards(ACCOUNT, &[PlainCard {
         thread: PLAIN, id: "c1", original: Some(&original), card: &link, card_only: false,
     }])?;
+    let post = card(true, "Synthetic post", "Synthetic author", "https://example.org/post");
+    // Chained from wherever the fixture has got to, so the order of the additions does not matter.
     store.apply_batch(&InboxBatch {
         account: ACCOUNT.into(),
-        expected_checkpoint: Some("events-1".into()),
+        expected_checkpoint: store.checkpoint()?,
         next_checkpoint: "cards-1".into(),
         messages: vec![row("c2", SEALED, "")],
     })?;
-    let post = card(true, "Synthetic post", "Synthetic author", "https://example.org/post");
     store.store_card(ACCOUNT, SEALED, "c2", &post)?;
     Ok(())
 }
