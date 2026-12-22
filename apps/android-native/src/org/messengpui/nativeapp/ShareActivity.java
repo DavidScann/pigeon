@@ -148,6 +148,37 @@ public final class ShareActivity extends Activity {
         File inbox = new File(getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite");
         tools = new WebChatTools(this, account, () -> new NativeSessionSender(settings, account, inbox, worker,
                 task -> main.post(task), new NativeSendFlow.Tracking()));
+        String thread = null;
+        try { thread = ShortcutSync.thread(getIntent().getStringExtra(Intent.EXTRA_SHORTCUT_ID), account); }
+        catch (RuntimeException malformed) { /* No chat is chosen. */ }
+        if (thread == null) { offer(); return; }
+        line.setText("Opening chats…");
+        final String chosen = thread, path = inbox.getAbsolutePath();
+        final WebChatTools opening = tools;
+        worker.execute(() -> {
+            NativeInbox.Message row = chosen(path, account, chosen);
+            main.post(() -> {
+                if (tools != opening || isFinishing() || isDestroyed()) return;
+                opening.shareTo(row);
+                offer();
+            });
+        });
+    }
+
+    /** The picked chat as a list row, or null unless this account can send to it now. */
+    private static NativeInbox.Message chosen(String path, String account, String thread) {
+        try {
+            if (!ChatShortcuts.writable(path, account, thread)) return null;
+            ChatManageFlow.Chat chat = ChatManageFlow.Chat.parse(NativeChatManager.infoNative(path, account, thread));
+            if (chat == null) return null;
+            return new NativeInbox.Message(thread, thread, "", "", 0, null, NativeInbox.Activity.EMPTY,
+                    chat.shownName(), chat.encrypted, -1);
+        } catch (RuntimeException | LinkageError unreadable) {
+            return null;
+        }
+    }
+
+    private void offer() {
         line.setText(shared.size() > 1 ? "Opening files…" : "");
         String problem = tools.share(words, shared, getIntent().getType(),
                 failure -> { if (failure == null) { leaving = true; finish(); } else line.setText(failure); },

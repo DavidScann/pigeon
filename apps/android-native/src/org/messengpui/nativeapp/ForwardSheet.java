@@ -67,6 +67,8 @@ final class ForwardSheet {
     private final Set<String> pressed = new HashSet<>();
     private final Runnable tick = this::tick, look = () -> load(null);
     private Dialog dialog;
+    /** The chat picked in Android's share sheet, listed first. */
+    private NativeInbox.Message first;
     private EditText query;
     private EditText caption;
     private TextView status;
@@ -134,6 +136,9 @@ final class ForwardSheet {
         view.setTextColor(color);
         return view;
     }
+
+    /** Call before {@link #show}. Picking a chat sends nothing: its Send button still has to be pressed. */
+    void first(NativeInbox.Message chat) { first = chat; }
 
     void show() {
         dialog = new Dialog(activity, palette.dark ? android.R.style.Theme_Material_NoActionBar
@@ -282,6 +287,10 @@ final class ForwardSheet {
         // The button already says these two, except which of several files is on its way.
         boolean plainly = state == ForwardFlow.State.SENT || state == ForwardFlow.State.SENDING && count == 1;
         String detail = !line.isEmpty() && !plainly ? line : chat.encrypted ? "" : "Not end-to-end encrypted";
+        boolean chosen = first != null && first.threadId.equals(thread);
+        if (chosen) detail = detail.isEmpty() ? "Chosen in Share" : "Chosen in Share · " + detail;
+        row.setBackgroundColor(chosen ? palette.surface : palette.background);
+        if (chosen) circle.setBackgroundColor(palette.chip);
         under.setText(detail);
         under.setVisibility(detail.isEmpty() ? View.GONE : View.VISIBLE);
         under.setTextColor(state == ForwardFlow.State.FAILED || state == ForwardFlow.State.REFUSED
@@ -370,6 +379,12 @@ final class ForwardSheet {
             Set<String> shown = new HashSet<>();
             for (NativeInbox.Message chat : chats) shown.add(chat.threadId);
             for (NativeInbox.Message chat : page.messages) if (shown.add(chat.threadId)) chats.add(chat);
+        }
+        if (first != null && after == null && !searching) {
+            NativeInbox.Message top = first;
+            for (int i = 0; i < chats.size(); i++)
+                if (chats.get(i).threadId.equals(first.threadId)) { top = chats.remove(i); break; }
+            chats.add(0, top);
         }
         String line = failed ? "Couldn\u2019t load chats" : !chats.isEmpty() ? "" : searching ? "No chats found" : "No chats yet";
         status.setText(line);

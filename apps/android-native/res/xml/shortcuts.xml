@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- No static shortcuts. The chats published by ChatShortcuts carry this category, which offers them in Android's share sheet. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <share-target android:targetClass="org.messengpui.nativeapp.ShareActivity">
+        <data android:mimeType="*/*" />
+        <category android:name="org.messengpui.nativeapp.category.CHAT_SHARE" />
+    </share-target>
+</shortcuts>

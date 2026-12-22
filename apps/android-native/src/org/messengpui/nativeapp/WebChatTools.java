@@ -78,6 +78,7 @@ final class WebChatTools implements NativeInboxView.Features {
     /** Makes a sender of its own for each forward, so the composer never sees those requests. */
     private final java.util.function.Supplier<NativeSendFlow.Sender> senders;
     private ForwardSheet forwarding;
+    private NativeInbox.Message shareFirst;
 
     WebChatTools(Activity activity, String account, java.util.function.Supplier<NativeSendFlow.Sender> senders) {
         this(activity, account, null, senders);
@@ -360,8 +361,12 @@ final class WebChatTools implements NativeInboxView.Features {
         if (forwarding != null) forwarding.dismiss();
         forwarding = new ForwardSheet(activity, account, palette, media::avatar, senders.get(), title, label,
                 picture, text, made, count, caption, closed, release);
+        forwarding.first(shareFirst);
         forwarding.show();
     }
+
+    /** The chat the next {@link #share} lists first. */
+    void shareTo(NativeInbox.Message chat) { shareFirst = chat; }
 
     private void forwardFile(NativeWebSession.Part part, String body, byte[] raw, boolean loop) {
         offerFile("Forward", part.kind,
