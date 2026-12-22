@@ -28,6 +28,10 @@ pub use reader::{InboxReader, ThreadPreview, ThreadSummary, ThreadSummaryPage};
 #[path = "inbox_search.rs"]
 mod search;
 
+#[path = "inbox_gallery.rs"]
+mod gallery;
+pub use gallery::{GALLERY_CHECK_MAX, GALLERY_PAGE_MAX, GalleryItem, GalleryPage, GalleryTab, has_web_address};
+
 #[path = "inbox_state.rs"]
 mod state;
 pub use state::{
