@@ -1,0 +1,340 @@
+package org.messengpui.nativeapp;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.Context;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.BaseAdapter;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Consumer;
+
+/**
+ * The full-screen "New message" search. Server people are shown with initials only: their pictures are never
+ * requested. Names and queries are never logged or saved by this screen.
+ */
+final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
+    private static final String MORE = "More people";
+
+    private final Activity activity;
+    private final String account, path;
+    private final Palette palette;
+    private final Consumer<String> open;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final NewMessageFlow flow;
+    /** People, with a null for the "More people" heading. */
+    private final List<NewMessageFlow.Person> rows = new ArrayList<>();
+    private Dialog dialog;
+    private AlertDialog question;
+    private EditText query;
+    private TextView status;
+    private BaseAdapter adapter;
+    private long searchedOn, createdOn;
+
+    private NewMessage(Activity activity, String account, Consumer<String> open) {
+        this.activity = activity;
+        this.account = account;
+        this.open = open;
+        this.path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
+        this.palette = Palette.forUiMode(activity.getResources().getConfiguration().uiMode);
+        this.flow = new NewMessageFlow(this, new NewMessageFlow.Timer() {
+            public long now() { return SystemClock.elapsedRealtime(); }
+            public void post(Runnable task, long delayMs) { main.postDelayed(task, delayMs); }
+            public void cancel(Runnable task) { main.removeCallbacks(task); }
+        }, this);
+    }
+
+    static Dialog show(Activity activity, String account, Consumer<String> open) {
+        NewMessage screen = new NewMessage(activity, account, open);
+        screen.create();
+        return screen.dialog;
+    }
+
+    private int dp(int n) { return Math.round(activity.getResources().getDisplayMetrics().density * n); }
+
+    private TextView text(String value, int size, int color) {
+        TextView view = new TextView(activity);
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        return view;
+    }
+
+    private void create() {
+        dialog = new Dialog(activity, palette.dark ? android.R.style.Theme_Material_NoActionBar
+                : android.R.style.Theme_Material_Light_NoActionBar);
+        LinearLayout column = new LinearLayout(activity);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setBackgroundColor(palette.background);
+
+        LinearLayout header = new LinearLayout(activity);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView close = new TextView(activity) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+        };
+        close.setText("✕");
+        close.setTextSize(20);
+        close.setTextColor(palette.link);
+        close.setGravity(Gravity.CENTER);
+        close.setContentDescription("Close new message");
+        close.setFocusable(true);
+        close.setOnClickListener(v -> dialog.dismiss());
+        header.addView(close, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        TextView title = text("New message", 21, palette.ink);
+        title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        column.addView(header);
+
+        query = new EditText(activity);
+        query.setSingleLine(true);
+        query.setHint("Name");
+        query.setContentDescription("Search people by name");
+        query.setTextColor(palette.ink);
+        query.setHintTextColor(palette.muted);
+        query.setPadding(dp(16), dp(12), dp(16), dp(12));
+        query.setSaveEnabled(false);
+        query.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        query.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        query.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        query.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(64) });
+        query.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(Editable value) { flow.query(value.toString()); }
+        });
+        column.addView(query, new LinearLayout.LayoutParams(-1, -2));
+
+        status = text("", 14, palette.muted);
+        status.setPadding(dp(16), dp(8), dp(16), dp(8));
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        column.addView(status, new LinearLayout.LayoutParams(-1, -2));
+
+        adapter = new BaseAdapter() {
+            @Override public int getCount() { return rows.size(); }
+            @Override public Object getItem(int i) { return rows.get(i); }
+            @Override public long getItemId(int i) { return i; }
+            @Override public int getViewTypeCount() { return 2; }
+            @Override public int getItemViewType(int i) { return rows.get(i) == null ? 1 : 0; }
+            @Override public boolean areAllItemsEnabled() { return false; }
+            @Override public boolean isEnabled(int i) { return rows.get(i) != null; }
+            @Override public View getView(int i, View recycled, ViewGroup parent) {
+                NewMessageFlow.Person person = rows.get(i);
+                return person == null ? heading(recycled) : row(person, recycled);
+            }
+        };
+        ListView list = new ListView(activity);
+        list.setDivider(new ColorDrawable(palette.divider));
+        list.setDividerHeight(1);
+        list.setAdapter(adapter);
+        list.setOnItemClickListener((parent, view, index, id) -> {
+            // A row recycled since it was drawn must not pick someone else.
+            if (index >= 0 && index < rows.size() && rows.get(index) != null && view.getTag() == rows.get(index))
+                flow.pick(rows.get(index));
+        });
+        column.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        dialog.setContentView(column);
+        dialog.setOnDismissListener(d -> {
+            flow.close();
+            if (question != null) question.dismiss();
+            worker.shutdownNow();
+        });
+        Window window = dialog.getWindow();
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        window.setBackgroundDrawable(new ColorDrawable(palette.background));
+        flow.start();
+        dialog.show();
+        window.setLayout(-1, -1);
+        query.requestFocus();
+    }
+
+    private View heading(View recycled) {
+        if (recycled != null) return recycled;
+        TextView heading = text(MORE, 13, palette.muted);
+        heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        heading.setPadding(dp(16), dp(16), dp(16), dp(6));
+        heading.setAccessibilityHeading(true);
+        return heading;
+    }
+
+    private View row(NewMessageFlow.Person person, View recycled) {
+        LinearLayout row = recycled instanceof LinearLayout ? (LinearLayout) recycled : null;
+        if (row == null) {
+            row = new LinearLayout(activity);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(16), dp(10), dp(16), dp(10));
+            row.setMinimumHeight(dp(56));
+            TextView circle = text("", 15, palette.ink);
+            circle.setGravity(Gravity.CENTER);
+            GradientDrawable oval = new GradientDrawable();
+            oval.setShape(GradientDrawable.OVAL);
+            oval.setColor(palette.surface);
+            circle.setBackground(oval);
+            circle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            row.addView(circle, new LinearLayout.LayoutParams(dp(40), dp(40)));
+            LinearLayout words = new LinearLayout(activity);
+            words.setOrientation(LinearLayout.VERTICAL);
+            words.setPadding(dp(12), 0, 0, 0);
+            for (int size : new int[]{ 16, 13 }) {
+                TextView line = text("", size, size == 16 ? palette.ink : palette.muted);
+                line.setSingleLine(true);
+                line.setEllipsize(TextUtils.TruncateAt.END);
+                words.addView(line);
+            }
+            row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        ((TextView) row.getChildAt(0)).setText(NewMessageFlow.initials(person.name));
+        LinearLayout words = (LinearLayout) row.getChildAt(1);
+        ((TextView) words.getChildAt(0)).setText(person.name);
+        TextView context = (TextView) words.getChildAt(1);
+        context.setText(person.context);
+        context.setVisibility(person.context.isEmpty() ? View.GONE : View.VISIBLE);
+        row.setContentDescription(person.context.isEmpty() ? person.name : person.name + ", " + person.context);
+        row.setTag(person);
+        return row;
+    }
+
+    // NewMessageFlow.Screen
+
+    @Override public void show(List<NewMessageFlow.Person> saved, List<NewMessageFlow.Person> more,
+            String message, boolean busy) {
+        rows.clear();
+        rows.addAll(saved);
+        if (!more.isEmpty()) {
+            rows.add(null);
+            rows.addAll(more);
+        }
+        adapter.notifyDataSetChanged();
+        status.setText(message);
+        status.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+        query.setEnabled(!busy);
+    }
+
+    @Override public void confirm(NewMessageFlow.Person person, Runnable yes, Runnable no) {
+        if (!usable()) return;
+        question = new AlertDialog.Builder(activity)
+                .setTitle("Start a chat with " + person.name + "?")
+                .setMessage("This creates the chat on Messenger. No message is sent.")
+                .setPositiveButton("Start chat", (d, which) -> yes.run())
+                .setNegativeButton("Cancel", (d, which) -> no.run())
+                .setOnCancelListener(d -> no.run())
+                .show();
+    }
+
+    @Override public void open(String thread) {
+        if (!usable()) return;
+        dialog.dismiss();
+        open.accept(thread);
+    }
+
+    private boolean usable() {
+        return dialog.isShowing() && !activity.isFinishing() && !activity.isDestroyed()
+                && !MessengerSyncState.signingOut;
+    }
+
+    // NewMessageFlow.Port
+
+    private long handle() {
+        MessengerSyncState.Snapshot now = MessengerSyncState.get();
+        return !MessengerSyncState.signingOut && account.equals(now.account) ? now.handle : 0;
+    }
+
+    @Override public boolean online() {
+        return handle() != 0 && MessengerSyncState.get().canSend(NativeSendFlow.Kind.PLAIN);
+    }
+
+    @Override public boolean sendingAllowed() {
+        return NativeSendSetting.allowed(NativeSendSetting.of(activity.getSharedPreferences(
+                MessengerSyncService.PREFERENCES, Context.MODE_PRIVATE)), account);
+    }
+
+    private <T> void background(java.util.concurrent.Callable<T> work, T fallback, Consumer<T> done) {
+        try {
+            worker.execute(() -> {
+                T value;
+                try {
+                    value = work.call();
+                } catch (InterruptedException closing) {
+                    return;
+                } catch (Exception | LinkageError unavailable) {
+                    value = fallback;
+                }
+                T result = value;
+                main.post(() -> { if (usable()) done.accept(result); });
+            });
+        } catch (RejectedExecutionException closing) {
+            // The screen is gone.
+        }
+    }
+
+    @Override public void savedChats(String text, Consumer<List<NewMessageFlow.Person>> done) {
+        Future<NativeInbox.Page> read = NativeInbox.searchChats(path, account, text, null, 20);
+        background(() -> {
+            NativeInbox.Page page = read.get();
+            List<NewMessageFlow.Person> people = new ArrayList<>();
+            for (NativeInbox.Message chat : page.messages)
+                people.add(new NewMessageFlow.Person(null, NativeWebInbox.title(chat), "", chat.threadId));
+            return people;
+        }, Collections.<NewMessageFlow.Person>emptyList(), done);
+    }
+
+    @Override public long search(String text) {
+        searchedOn = handle();
+        if (searchedOn == 0) return 0;
+        try { return NativePeople.searchNative(searchedOn, text); }
+        catch (RuntimeException | LinkageError unavailable) { return 0; }
+    }
+
+    /** Request numbers restart with each session, so an answer is only read from the one that was asked. */
+    @Override public String[] result(long search) {
+        if (searchedOn == 0 || handle() != searchedOn) return new String[]{ "failed" };
+        try { return NativePeople.resultNative(searchedOn, search); }
+        catch (RuntimeException | LinkageError unavailable) { return new String[]{ "failed" }; }
+    }
+
+    @Override public void findChat(String userId, Consumer<String> done) {
+        background(() -> NativePeople.findChatNative(path, account, userId), null, done);
+    }
+
+    @Override public long create(long search, String userId) {
+        if (searchedOn == 0 || handle() != searchedOn) return 0;
+        createdOn = searchedOn;
+        try { return NativePeople.createNative(createdOn, search, userId); }
+        catch (RuntimeException | LinkageError unavailable) { return 0; }
+    }
+
+    @Override public String createState(long create) {
+        if (createdOn == 0 || handle() != createdOn) return "absent";
+        try { return NativePeople.createStateNative(createdOn, create); }
+        catch (RuntimeException | LinkageError unavailable) { return "absent"; }
+    }
+}

@@ -1,0 +1,278 @@
+package org.messengpui.nativeapp;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.function.Consumer;
+
+/**
+ * The state of one "New message" screen: saved chats first, then the server's people, then opening or
+ * creating the chat that was picked. No Android types, so a host test can drive it. All calls, including
+ * every callback, happen on one thread.
+ */
+final class NewMessageFlow {
+    static final long DEBOUNCE_MS = 300, RESULT_POLL_MS = 200, SEARCH_TIMEOUT_MS = 10_000;
+    static final long APPEAR_POLL_MS = 500, APPEAR_TIMEOUT_MS = 15_000;
+
+    static final String HINT = "Type a name to find people.";
+    static final String SEARCHING = "Searching…";
+    static final String NONE = "No people found.";
+    static final String FAILED = "Could not search for more people. Check the connection and try again.";
+    static final String OFFLINE = "Offline. Showing chats saved on this phone.";
+    static final String SENDING_OFF = "To start a new chat, turn on Allow sending on the Status screen.";
+    static final String NOT_SENT = "You are offline. Nothing was sent.";
+    static final String REFUSED = "Could not start the chat. Nothing was sent. Search again to retry.";
+    static final String STARTING = "Starting the chat…";
+    static final String REJECTED = "The chat could not be created.";
+    static final String NOT_APPEARED =
+            "The chat has not appeared yet. It may still show up in Chats. Nothing will be sent again.";
+
+    /** A saved chat ({@code userId} null) or a person from the server ({@code thread} null without a chat). */
+    static final class Person {
+        final String userId, name, context, thread;
+
+        Person(String userId, String name, String context, String thread) {
+            this.userId = userId;
+            this.name = name;
+            this.context = context;
+            this.thread = thread;
+        }
+    }
+
+    interface Port {
+        boolean online();
+        boolean sendingAllowed();
+        void savedChats(String query, Consumer<List<Person>> done);
+        /** A search number, or 0 when the session refused. */
+        long search(String query);
+        /** Null while pending, else the state followed by four strings for each person. */
+        String[] result(long search);
+        void findChat(String userId, Consumer<String> done);
+        /** A request number, or 0 when nothing was queued. */
+        long create(long search, String userId);
+        String createState(long create);
+    }
+
+    interface Timer {
+        long now();
+        void post(Runnable task, long delayMs);
+        void cancel(Runnable task);
+    }
+
+    interface Screen {
+        void show(List<Person> saved, List<Person> more, String status, boolean busy);
+        /** Ask before creating a chat; exactly one of the two runs. */
+        void confirm(Person person, Runnable yes, Runnable no);
+        void open(String thread);
+    }
+
+    private enum Server { NONE, PENDING, DONE, FAILED, OFFLINE }
+
+    private final Port port;
+    private final Timer timer;
+    private final Screen screen;
+    private final Runnable debounced = this::search;
+    private Runnable poll, appear;
+    private List<Person> saved = Collections.emptyList(), found = Collections.emptyList();
+    private Server server = Server.NONE;
+    private String term = "", notice;
+    private boolean savedDone, busy, closed;
+    private long generation, search;
+
+    NewMessageFlow(Port port, Timer timer, Screen screen) {
+        this.port = port;
+        this.timer = timer;
+        this.screen = screen;
+    }
+
+    void start() {
+        render();
+    }
+
+    void query(String text) {
+        String next = text == null ? "" : text.trim();
+        if (closed || busy || next.equals(term)) return;
+        term = next;
+        ++generation;
+        cancelSearch();
+        saved = Collections.emptyList();
+        found = Collections.emptyList();
+        server = Server.NONE;
+        savedDone = false;
+        notice = null;
+        search = 0;
+        render();
+        if (!term.isEmpty()) timer.post(debounced, DEBOUNCE_MS);
+    }
+
+    private void search() {
+        if (closed) return;
+        long version = generation;
+        if (!port.online()) {
+            server = Server.OFFLINE;
+        } else {
+            search = port.search(term);
+            server = search == 0 ? Server.FAILED : Server.PENDING;
+            if (search != 0) awaitResult(version, search, timer.now() + SEARCH_TIMEOUT_MS);
+        }
+        port.savedChats(term, rows -> {
+            if (closed || version != generation) return;
+            saved = rows;
+            savedDone = true;
+            render();
+        });
+        render();
+    }
+
+    private void awaitResult(long version, long id, long deadline) {
+        poll = () -> {
+            if (closed || version != generation) return;
+            String[] result = port.result(id);
+            if (result == null && timer.now() < deadline) {
+                timer.post(poll, RESULT_POLL_MS);
+                return;
+            }
+            if (result != null && result.length > 0 && "done".equals(result[0]) && result.length % 4 == 1) {
+                List<Person> people = new ArrayList<>();
+                for (int i = 1; i < result.length; i += 4)
+                    people.add(new Person(result[i], result[i + 1], result[i + 2],
+                            result[i + 3].isEmpty() ? null : result[i + 3]));
+                found = people;
+                server = Server.DONE;
+            } else {
+                server = Server.FAILED;
+            }
+            render();
+        };
+        timer.post(poll, RESULT_POLL_MS);
+    }
+
+    /** Server people who are not already listed among the saved chats. */
+    private List<Person> more() {
+        Set<String> listed = new HashSet<>();
+        for (Person row : saved) listed.add(row.thread);
+        List<Person> out = new ArrayList<>();
+        for (Person person : found) {
+            if (!listed.contains(person.userId) && (person.thread == null || !listed.contains(person.thread)))
+                out.add(person);
+        }
+        return out;
+    }
+
+    private void render() {
+        if (closed) return;
+        List<Person> more = more();
+        String status;
+        if (notice != null) status = notice;
+        else if (term.isEmpty()) status = HINT;
+        else if (server == Server.OFFLINE) status = OFFLINE;
+        else if (server == Server.FAILED) status = FAILED;
+        else if (server != Server.DONE || !savedDone) status = SEARCHING;
+        else status = saved.isEmpty() && more.isEmpty() ? NONE : "";
+        screen.show(saved, more, status, busy);
+    }
+
+    private void settle(String message) {
+        busy = false;
+        notice = message;
+        render();
+    }
+
+    void pick(Person person) {
+        if (closed || busy || person == null) return;
+        if (person.thread != null) {
+            open(person.thread);
+            return;
+        }
+        busy = true;
+        notice = null;
+        render();
+        long version = generation, from = search;
+        port.findChat(person.userId, thread -> {
+            if (closed || version != generation) return;
+            if (thread != null) open(thread);
+            else if (!port.sendingAllowed()) settle(SENDING_OFF);
+            else if (!port.online()) settle(NOT_SENT);
+            else {
+                boolean[] answered = {false};
+                screen.confirm(person, () -> {
+                    if (answered[0] || closed) return;
+                    answered[0] = true;
+                    create(from, person.userId);
+                }, () -> {
+                    if (answered[0] || closed) return;
+                    answered[0] = true;
+                    settle(null);
+                });
+            }
+        });
+    }
+
+    private void create(long from, String userId) {
+        // The switch or the connection may have changed while the question was open.
+        if (!port.sendingAllowed()) {
+            settle(SENDING_OFF);
+            return;
+        }
+        if (!port.online()) {
+            settle(NOT_SENT);
+            return;
+        }
+        long request = port.create(from, userId);
+        if (request == 0) {
+            settle(REFUSED);
+            return;
+        }
+        notice = STARTING;
+        render();
+        long started = timer.now();
+        appear = () -> {
+            if (closed) return;
+            String state = port.createState(request);
+            if ("failed".equals(state)) {
+                settle(REJECTED);
+                return;
+            }
+            port.findChat(userId, thread -> {
+                if (closed) return;
+                boolean late = timer.now() - started >= APPEAR_TIMEOUT_MS;
+                // A second request may still be outstanding while the first chat row is already here.
+                boolean settled = !"queued".equals(state) && !"sent".equals(state);
+                if (thread != null && (settled || late)) open(thread);
+                else if (late) settle(NOT_APPEARED);
+                else timer.post(appear, APPEAR_POLL_MS);
+            });
+        };
+        timer.post(appear, APPEAR_POLL_MS);
+    }
+
+    private void open(String thread) {
+        close();
+        screen.open(thread);
+    }
+
+    private void cancelSearch() {
+        timer.cancel(debounced);
+        if (poll != null) timer.cancel(poll);
+        poll = null;
+    }
+
+    void close() {
+        if (closed) return;
+        closed = true;
+        cancelSearch();
+        if (appear != null) timer.cancel(appear);
+        appear = null;
+    }
+
+    /** Up to two initials, for a person shown without a picture. */
+    static String initials(String name) {
+        String[] words = name == null ? new String[0] : name.trim().split("\\s+");
+        if (words.length == 0 || words[0].isEmpty()) return "?";
+        StringBuilder out = new StringBuilder().appendCodePoint(words[0].codePointAt(0));
+        if (words.length > 1) out.appendCodePoint(words[words.length - 1].codePointAt(0));
+        return out.toString().toUpperCase(java.util.Locale.ROOT);
+    }
+}

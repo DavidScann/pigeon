@@ -1359,3 +1359,171 @@ fn message_changes_use_distinct_queues_and_a_success_flag_alone_cannot_confirm_a
     );
     assert!(h.connector.modify_message(THREAD, "", None).is_err());
 }
+
+// ---- person search and chat creation ------------------------------------
+
+const PERSON: i64 = 100_000_000_000_030;
+
+fn search_row(user: i64, name: &str) -> Value {
+    call(
+        "insertSearchResult",
+        row(
+            35,
+            &[
+                (0, json!("syn")),
+                (1, json!(user.to_string())),
+                (4, int(15)),
+                (5, json!(name)),
+                (18, json!(true)),
+                (23, int(user)),
+                (28, json!(true)),
+            ],
+        ),
+    )
+}
+
+/// The only task of the next data frame the client sent.
+fn sent_task(h: &Harness) -> Value {
+    let request = h
+        .wire
+        .take_sent()
+        .iter()
+        .find(|f| matches!(f, Frame::Data(_)))
+        .map(request_json)
+        .unwrap();
+    let batch: Value = serde_json::from_str(request["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(batch["tasks"].as_array().unwrap().len(), 1);
+    batch["tasks"][0].clone()
+}
+
+fn task_answer(h: &mut Harness, stream: u16, request_id: u16, calls: Vec<Value>) -> Vec<ConnectorEvent> {
+    let s = StreamId(stream);
+    h.wire.push(&[
+        establish_ok(s),
+        Frame::Ack {
+            stream: s,
+            ack_id: 0,
+        },
+        data(s, 0, false, &envelope(Some(request_id), calls)),
+    ]);
+    h.poll(1)
+}
+
+#[test]
+fn a_search_returns_people_and_keeps_their_rows_out_of_the_records() {
+    let mut h = harness();
+    let task_id = h.connector.search_people("syn").unwrap();
+    let task = sent_task(&h);
+    assert_eq!(task["label"], "30");
+    assert!(
+        task["queue_name"]
+            .as_str()
+            .unwrap()
+            .starts_with(r#"["search_primary","#)
+    );
+    let events = task_answer(
+        &mut h,
+        0,
+        1,
+        vec![
+            search_row(PERSON, "Synthetic One"),
+            call("insertSearchResult", vec![]),
+        ],
+    );
+    let found = events
+        .iter()
+        .find_map(|e| match e {
+            ConnectorEvent::PeopleFound {
+                task_id: id,
+                people: Some(people),
+            } if *id == task_id => Some(people),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{events:?}"));
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].user_id, found[0].default_e2ee), (PERSON, true));
+    assert!(!format!("{events:?}").contains("Synthetic"));
+    for event in &events {
+        if let ConnectorEvent::Records { records, .. } = event {
+            assert!(!format!("{records:?}").contains("insertSearchResult"));
+        }
+    }
+}
+
+#[test]
+fn an_unanswered_search_fails() {
+    let mut h = harness();
+    let task_id = h.connector.search_people("syn").unwrap();
+    h.wire.take_sent();
+    // The stream never answers: the machine fails it after 5 s.
+    let events = h.poll(6);
+    assert!(events.contains(&ConnectorEvent::PeopleFound {
+        task_id,
+        people: None
+    }));
+    assert!(h.connector.search_people("  ").is_err());
+}
+
+#[test]
+fn create_chat_outcomes() {
+    let completion = |task: i64, success: bool| {
+        call(
+            "mailboxTaskCompletionApiOnTaskCompletion",
+            vec![int(task), json!(success)],
+        )
+    };
+    let cases: [(Vec<Value>, ChatOutcome, Vec<i64>); 4] = [
+        (vec![completion(0, true)], ChatOutcome::Confirmed, vec![]),
+        (vec![completion(0, false)], ChatOutcome::Rejected, vec![]),
+        (
+            vec![call("removeTask", vec![int(0)])],
+            ChatOutcome::Answered,
+            vec![],
+        ),
+        (
+            vec![call(
+                "issueNewTask",
+                vec![json!("q"), int(777), json!("{}")],
+            )],
+            ChatOutcome::Answered,
+            vec![777],
+        ),
+    ];
+    for (calls, outcome, followups) in cases {
+        let mut h = harness();
+        let task_id = h.connector.create_thread(PERSON).unwrap();
+        assert_eq!(sent_task(&h)["label"], "209");
+        let events = task_answer(&mut h, 0, 1, calls);
+        assert!(
+            events.contains(&ConnectorEvent::ChatRequest {
+                task_id,
+                outcome,
+                followups
+            }),
+            "{events:?}"
+        );
+    }
+    // The chat's own row is also success, and a wrong request ID is not.
+    let mut h = harness();
+    let task_id = h.connector.create_encrypted_thread(PERSON).unwrap();
+    let task = sent_task(&h);
+    assert_eq!(task["label"], "388");
+    let payload: Value = serde_json::from_str(task["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["wa_jid"], PERSON);
+    assert_eq!(payload["offline_thread_key"].to_string(), task["queue_name"].as_str().unwrap());
+    let events = task_answer(&mut h, 0, 1, vec![thread_call(PERSON, 15, "Synthetic One")]);
+    assert!(events.contains(&ConnectorEvent::ChatRequest {
+        task_id,
+        outcome: ChatOutcome::Confirmed,
+        followups: vec![]
+    }));
+    let mut h = harness();
+    let task_id = h.connector.create_thread(PERSON).unwrap();
+    h.wire.take_sent();
+    let events = task_answer(&mut h, 0, 9, vec![completion(0, true)]);
+    assert!(events.contains(&ConnectorEvent::ChatRequest {
+        task_id,
+        outcome: ChatOutcome::Unanswered,
+        followups: vec![]
+    }));
+}

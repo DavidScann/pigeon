@@ -10,6 +10,7 @@ pub mod frame;
 pub mod ids;
 mod json;
 pub mod machine;
+pub mod people;
 pub mod request;
 pub mod response;
 pub mod sync;

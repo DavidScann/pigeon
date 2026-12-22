@@ -144,6 +144,19 @@ pub enum ConnectorEvent {
     /// The connection ended. When `permanent` is false, reconnect with
     /// backoff; otherwise the session needs a new sign-in.
     Disconnected { permanent: bool },
+    /// The answer to [`Connector::search_people`]. `None` means the search
+    /// failed or could not be read.
+    PeopleFound {
+        task_id: i64,
+        people: Option<Vec<crate::lightspeed::Person>>,
+    },
+    /// The answer to one of the create-chat requests.
+    ChatRequest {
+        task_id: i64,
+        outcome: super::people::ChatOutcome,
+        /// Labels of follow-up tasks the server asked for. None is run.
+        followups: Vec<i64>,
+    },
 }
 
 impl fmt::Debug for ConnectorEvent {
@@ -180,11 +193,18 @@ impl fmt::Debug for ConnectorEvent {
                 .debug_struct("Disconnected")
                 .field("permanent", permanent)
                 .finish(),
+            Self::PeopleFound { people, .. } => f
+                .debug_struct("PeopleFound")
+                .field("count", &people.as_ref().map(Vec::len))
+                .finish(),
+            Self::ChatRequest { outcome, .. } => {
+                f.debug_tuple("ChatRequest").field(outcome).finish()
+            }
         }
     }
 }
 
-enum PendingKind {
+pub(super) enum PendingKind {
     Send {
         otid: i64,
     },
@@ -194,6 +214,10 @@ enum PendingKind {
         message_id: String,
     },
     Modification,
+    Search,
+    Chat {
+        user_id: i64,
+    },
     Other,
 }
 
@@ -274,7 +298,7 @@ pub struct Connector {
     lightspeed_version: Option<i64>,
     requests: RequestIdAllocator,
     tasks: TaskIdAllocator,
-    time_ids: TimeIdGenerator,
+    pub(super) time_ids: TimeIdGenerator,
     /// What the page's prefetched sync already delivered.
     page: PageSync,
     live: Option<Live>,
@@ -688,7 +712,7 @@ impl Connector {
             .ok_or(ConnectorError::MissingBootstrapValue("lightspeed version"))
     }
 
-    fn open_task(
+    pub(super) fn open_task(
         &mut self,
         task: &dyn crate::gateway::task::Task,
         kind: PendingKind,
@@ -771,6 +795,23 @@ impl Connector {
                         task_id,
                         rejected: false,
                     }),
+                    Some(Pending {
+                        kind: PendingKind::Search,
+                        task_id,
+                        ..
+                    }) => out.push(ConnectorEvent::PeopleFound {
+                        task_id,
+                        people: None,
+                    }),
+                    Some(Pending {
+                        kind: PendingKind::Chat { .. },
+                        task_id,
+                        ..
+                    }) => out.push(ConnectorEvent::ChatRequest {
+                        task_id,
+                        outcome: super::people::ChatOutcome::Unanswered,
+                        followups: Vec::new(),
+                    }),
                     Some(_) => out.push(error_event("task stream", &error)),
                     None => out.push(error_event("stream", &error)),
                 },
@@ -810,7 +851,9 @@ impl Connector {
                 && (envelope.request_id().is_some()
                     || matches!(
                         p.kind,
-                        PendingKind::Reaction { .. } | PendingKind::Modification
+                        PendingKind::Reaction { .. }
+                            | PendingKind::Modification
+                            | PendingKind::Chat { .. }
                     ))
                 && !envelope.answers(p.request_id)
             {
@@ -857,12 +900,26 @@ impl Connector {
                 });
             }
         }
+        // Read before the records move on; an unreadable answer reads as none.
+        let answered = decoded.as_ref().ok().and_then(Option::as_deref);
+        let people = pending.and_then(|p| match p.kind {
+            PendingKind::Search => Some(super::people::found(p.task_id, answered)),
+            PendingKind::Chat { user_id } => {
+                Some(super::people::answered(p.task_id, user_id, answered))
+            }
+            _ => None,
+        });
         match decoded {
-            Ok(Some(records)) => self.handle_records(live, records, now, out),
+            Ok(Some(mut records)) => {
+                // Search rows are names for one screen, not inbox state.
+                records.retain(|record| !lightspeed::is_search_row(record));
+                self.handle_records(live, records, now, out)
+            }
             Ok(None) => (),
             Err(event) => out.push(event),
         }
         out.extend(reaction);
+        out.extend(people);
     }
 
     fn handle_records(

@@ -31,6 +31,10 @@ import static org.messengpui.nativeapp.NativeInboxController.State;
 final class NativeInboxView {
     interface Features {
         default ChatDrafts drafts() { return new ChatDrafts.Memory(); }
+        /** Whether the chat list offers "New message". */
+        default boolean canCompose() { return false; }
+        /** Shows the "New message" search and hands back the chat to open. */
+        default void compose(java.util.function.Consumer<String> open) {}
         void avatar(TextView view, String thread);
         /** Puts the conversation picture next to {@code title}; a null thread removes it. */
         default void headerAvatar(TextView title, String thread) {}
@@ -86,7 +90,7 @@ final class NativeInboxView {
     /** Null unless the source supports sending. */
     private final NativeSendBar sendBar;
     private String baseBanner = "", sendThread, readOnlyLabel = NativeWebInbox.READ_ONLY_NOTICE;
-    private TextView chatMenu, chatCall, chatVideo;
+    private TextView chatMenu, chatCall, chatVideo, compose;
     private NativeInbox.Message choosing;
     private long optionGeneration, optionRoute, headingGeneration;
     private String attemptedHead;
@@ -160,6 +164,17 @@ final class NativeInboxView {
             menu.setVisibility(View.GONE);
             header.addView(menu, new LinearLayout.LayoutParams(-2, -2));
             chatMenu = menu;
+        }
+        if (features != null && features.canCompose()) {
+            compose = action("✎", () -> {
+                if (!sameRoute(controller.state()) || displayed.screen != Screen.THREADS) return;
+                hideKeyboard();
+                saveViewport();
+                features.compose(thread -> { if (!disposed) controller.openThread(thread); });
+            });
+            compose.setContentDescription("New message");
+            compose.setVisibility(View.GONE);
+            header.addView(compose, new LinearLayout.LayoutParams(-2, -2));
         }
         root.addView(header);
         banner = label("", 13, palette.banner, false);
@@ -353,6 +368,7 @@ final class NativeInboxView {
             ++headingGeneration;
             if (readOnly && history) refreshHeading();
             showAction(messages, state.screen == Screen.THREADS);
+            if (compose != null) showAction(compose, state.screen == Screen.THREADS);
             showAction(latest, state.selectedMessageId != null && !state.viewingReply);
             match.setText(state.viewingReply ? "Show original" : "Return to match");
             back.setText(scoped || state.viewingReply ? "‹ Chat" : state.returnToSearch ? "‹ Results"

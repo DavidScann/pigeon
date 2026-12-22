@@ -12,6 +12,7 @@ mod attachments;
 mod appearance;
 mod routes;
 mod removals;
+mod people;
 use plain::Outgoing;
 
 use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
@@ -361,6 +362,7 @@ pub(crate) struct Shared {
     outgoing: Mutex<VecDeque<Outgoing>>,
     activity: Mutex<activity::Activity>,
     routes: Mutex<routes::Watches>,
+    people: Mutex<people::Requests>,
     share_activity: AtomicBool,
     pub(crate) stop: AtomicBool,
     pub(crate) e2ee: E2eeControl,
@@ -377,7 +379,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwr
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
-            stop: AtomicBool::new(false), routes: Mutex::default(),
+            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(),
             e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1) }
     }
 
@@ -658,6 +660,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
         // Apply the prefetched page before trusting thread metadata from a previous session.
         if sequence_started {
             outbox.drain(&mut connector,&store,&account,&shared);
+            shared.drain_people(&mut connector);
             shared.drain_activity(&mut store,&account,&mut connector);
         }
         sequence_started = true;
@@ -707,6 +710,8 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                 ConnectorEvent::ReactionResult { task_id,outcome } => outbox.reaction_result(&shared,&mut store,&account,task_id,outcome),
                 ConnectorEvent::Error { detail } => lock(&shared.status).note_error(&detail),
                 ConnectorEvent::Draining => {}
+                ConnectorEvent::PeopleFound { task_id, people } => shared.people_found(task_id,people,&store,&account),
+                ConnectorEvent::ChatRequest { task_id, outcome, followups } => shared.chat_answered(task_id,outcome,&followups),
                 ConnectorEvent::Disconnected { permanent } => {
                     let mut status = lock(&shared.status);
                     status.phase = Phase::Disconnected; status.permanent = permanent;
@@ -740,7 +745,7 @@ pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool, e2ee_key: O
     let worker = Arc::clone(&shared);
     // The cookie type is deliberately not Clone; the encrypted client parses its own copy.
     let key = e2ee_key.and_then(|key| Some((Zeroizing::new(key.to_vec()), WebSessionCookies::from_android_record(record).ok()?)));
-    if std::thread::Builder::new().name("web-session".into()).spawn(move || { run(cookies, inbox, key, Arc::clone(&worker)); worker.finish_plain(); }).is_err() {
+    if std::thread::Builder::new().name("web-session".into()).spawn(move || { run(cookies, inbox, key, Arc::clone(&worker)); worker.finish_plain(); worker.finish_people(); }).is_err() {
         lock(&shared.status).fail("thread", false);
     }
     handle

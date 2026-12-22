@@ -43,6 +43,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private volatile boolean disposed;
     private AlertDialog dialog;
     private AlertDialog playback;
+    private android.app.Dialog composer;
     private volatile long mediaGeneration;
     private final MediaSource source;
     private NativeSendBar target;
@@ -117,6 +118,7 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void dispose() {
         disposed = true;
         if (dialog != null) dialog.dismiss();
+        if (composer != null) composer.dismiss();
         closeTray();
         discardVoiceNote();
         media.dispose();
@@ -133,6 +135,14 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public Palette palette() { return palette; }
+
+    @Override public boolean canCompose() { return true; }
+
+    @Override public void compose(java.util.function.Consumer<String> open) {
+        if (disposed || activity.isFinishing() || activity.isDestroyed() || MessengerSyncState.signingOut
+                || composer != null && composer.isShowing()) return;
+        composer = NewMessage.show(activity, account, thread -> { if (!disposed) open.accept(thread); });
+    }
 
     @Override public ChatDrafts drafts() { return drafts; }
 

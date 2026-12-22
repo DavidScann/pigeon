@@ -40,6 +40,7 @@
 //! length of strings, so logs do not carry message text, names or cursors.
 
 mod decode;
+mod people;
 mod records;
 mod value;
 
@@ -55,6 +56,7 @@ pub use records::{
     ThreadSource, ThreadType, ThreadUpdate,
     ThreadsRange, ThreadsRangeQuery, UnsentMessage, procedure, records,
 };
+pub use people::{MAX_PEOPLE, Person, is_search_row, people};
 pub use value::{Value, ValueKind};
 
 #[cfg(test)]

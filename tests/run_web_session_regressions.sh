@@ -18,6 +18,8 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/CallPlanner.java" "$web_src/CallHandoff.java" "$web_src/CallOpenActivity.java" "$web_src/NativeCalls.java" \
     "$web_repo/tests/web-session-host/AttachmentExportTest.java" \
     "$web_src/AttachmentInput.java" "$web_repo/tests/web-session-host/AttachmentInputTest.java" \
+    "$web_src/NativePeople.java" "$web_src/NewMessage.java" "$web_src/NewMessageFlow.java" \
+    "$web_repo/tests/web-session-host/NewMessageFlowTest.java" \
     "$web_src/VoiceRecorder.java" "$web_src/CameraCapture.java" "$web_src/CaptureProvider.java" \
     "$web_repo/tests/web-session-host/WebSessionCookiesTest.java" \
     "$web_repo/tests/web-session-host/WebInboxTextTest.java" \
@@ -61,3 +63,4 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AttachmentEx
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AvatarDiskTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ActiveNoticesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatAlertsTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NewMessageFlowTest

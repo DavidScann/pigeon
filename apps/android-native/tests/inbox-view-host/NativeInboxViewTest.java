@@ -2283,6 +2283,38 @@ public final class NativeInboxViewTest {
         } finally { senderForNext=null; featuresForNext=null; }
     }
 
+    private static void newMessageButton() {
+        ArrayDeque<java.util.function.Consumer<String>> asked = new ArrayDeque<>();
+        featuresForNext = new NativeInboxView.Features() {
+            public void avatar(TextView view, String thread) {}
+            public void openMedia(NativeInbox.Message row) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public int accent(String thread) { return Palette.LIGHT.outgoing; }
+            public void options(String thread, Runnable refresh) {}
+            public void dispose() {}
+            public boolean canCompose() { return true; }
+            public void compose(java.util.function.Consumer<String> open) { asked.add(open); }
+        };
+        try (Inbox h = new Inbox()) {
+            featuresForNext = null;
+            h.complete(null, null, page(null, SECOND, FIRST));
+            LinearLayout header = (LinearLayout) h.rootView.getChildAt(0);
+            TextView compose = (TextView) header.getChildAt(header.getChildCount() - 1);
+            check("New message".contentEquals(compose.getContentDescription()), "compose has a description");
+            action(compose, true);
+            compose.performClick();
+            check(asked.size() == 1, "compose asks for a person");
+            asked.peek().accept(SECOND.threadId);
+            h.drain();
+            check(SECOND.threadId.equals(h.controller.state().selectedThreadId), "the picked chat opens");
+            h.complete(SECOND.threadId, null, page(null, SECOND));
+            action(compose, false);
+            h.back.performClick();
+            h.drain();
+            action(compose, true);
+        } finally { featuresForNext = null; }
+    }
+
     private static void savedReplyNavigation() {
         ScriptedSender session = new ScriptedSender();
         senderForNext = session;
@@ -3093,6 +3125,7 @@ public final class NativeInboxViewTest {
         quotedSend();
         savedReplyNavigation();
         signedInReadActivity();
+        newMessageButton();
         signedInChatSearch();
         signedInSwipesAndPicker();
         editUnsendOwnMessage();

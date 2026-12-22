@@ -13,12 +13,14 @@
 
 mod core;
 mod http;
+mod people;
 mod transport;
 
 #[cfg(test)]
 mod tests;
 
 pub use self::core::{Connector, ConnectorError, ConnectorEvent, ReactionOutcome};
+pub use self::people::ChatOutcome;
 pub use self::http::{
     Bootstrap, Http, HttpError, HttpResponse, MAX_BODY_BYTES, ReqwestHttp, fetch_bootstrap,
 };
