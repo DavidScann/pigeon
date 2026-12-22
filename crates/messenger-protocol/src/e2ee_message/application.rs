@@ -72,8 +72,22 @@ pub struct ApplicationMeta {
     pub thread_type: Option<ThreadType>,
     /// `groupID = 13`.
     pub group_id: Option<String>,
-    /// `chatEphemeralSetting (1).ephemeralExpiration (2)`, seconds.
-    pub ephemeral_expiration_secs: Option<u32>,
+    /// `chatEphemeralSetting (1)`: the sender's disappearing message setting.
+    pub ephemeral: Option<EphemeralSetting>,
+}
+
+/// `EphemeralSetting`, as stated. What an absent or unknown value means is the
+/// reader's decision.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EphemeralSetting {
+    /// `ephemeralExpiration = 2`, seconds. 0 when absent.
+    pub expiration_secs: u32,
+    /// `ephemeralSettingTimestamp = 3`.
+    pub setting_timestamp: Option<i64>,
+    /// `isEphemeralSettingReset = 4`.
+    pub reset: Option<bool>,
+    /// `ephemeralityType = 5`: 0 unknown, 1 seen once, 2 timed from seen, 3 from sent.
+    pub kind: u32,
 }
 
 impl fmt::Debug for ApplicationMeta {
@@ -86,7 +100,7 @@ impl fmt::Debug for ApplicationMeta {
             .field("franking_version", &self.franking_version)
             .field("thread_type", &self.thread_type)
             .field("group_id", &Redacted(&self.group_id))
-            .field("ephemeral_expiration_secs", &self.ephemeral_expiration_secs)
+            .field("ephemeral", &self.ephemeral)
             .finish()
     }
 }
@@ -168,17 +182,29 @@ fn decode_sub_protocol_payload<'a>(r: &mut Reader<'a>) -> Result<ApplicationPayl
     Ok(out)
 }
 
+fn decode_ephemeral(r: &mut Reader<'_>, out: &mut EphemeralSetting) -> Result<(), WireError> {
+    // Too large a number stays large rather than wrapping into another one.
+    let narrow = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
+    while let Some(f) = r.next_field()? {
+        match f.number {
+            2 => out.expiration_secs = narrow(f.uint64()?),
+            // A badly formed extra must not cost the message it came with.
+            3 => out.setting_timestamp = f.int64().ok(),
+            4 => out.reset = f.boolean().ok(),
+            5 => out.kind = f.uint64().map_or(0, narrow),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn decode_metadata(r: &mut Reader<'_>) -> Result<ApplicationMeta, WireError> {
     let mut out = ApplicationMeta::default();
     while let Some(f) = r.next_field()? {
         match f.number {
             1 => {
                 let mut setting = f.nested(r)?;
-                while let Some(s) = setting.next_field()? {
-                    if s.number == 2 {
-                        out.ephemeral_expiration_secs = Some(s.uint32()?);
-                    }
-                }
+                decode_ephemeral(&mut setting, out.ephemeral.get_or_insert_default())?;
             }
             5 => out.forwarding_score = Some(f.uint32()?),
             6 => out.is_forwarded = Some(f.boolean()?),
@@ -265,7 +291,7 @@ mod tests {
         assert_eq!(m.franking_version, Some(0));
         assert_eq!(m.thread_type, Some(ThreadType::VanishMode));
         assert_eq!(m.group_id.as_deref(), Some("group"));
-        assert_eq!(m.ephemeral_expiration_secs, Some(86400));
+        assert_eq!(m.ephemeral, Some(EphemeralSetting { expiration_secs: 86400, setting_timestamp: Some(1_700_000_000), reset: None, kind: 0 }));
     }
 
     #[test]
@@ -296,6 +322,49 @@ mod tests {
         let shown = format!("{meta:?}");
         assert!(shown.contains("<redacted>"));
         assert!(!shown.contains("g1"));
+    }
+
+    #[test]
+    fn the_whole_setting_is_decoded_and_odd_values_do_not_cost_the_message() {
+        let setting = |write: &dyn Fn(&mut Writer)| {
+            let mut inner = Writer::new();
+            write(&mut inner);
+            let mut meta = Writer::new();
+            meta.message(1, &inner);
+            let mut top = Writer::new();
+            top.message(2, &meta);
+            decode(top.as_slice()).map(|layer| layer.meta.ephemeral)
+        };
+        let all = setting(&|w| {
+            w.uint64(2, 30).uint64(3, 7).boolean(4, true).uint64(5, 1);
+        });
+        let expected = EphemeralSetting { expiration_secs: 30, setting_timestamp: Some(7), reset: Some(true), kind: 1 };
+        assert_eq!(all.unwrap(), Some(expected));
+        // Present but empty: the sender said something, and it states nothing.
+        assert_eq!(setting(&|_| {}).unwrap(), Some(EphemeralSetting::default()));
+        let huge = setting(&|w| {
+            w.uint64(2, (1 << 32) + 5).uint64(5, u64::MAX);
+        });
+        let huge = huge.unwrap().unwrap();
+        assert_eq!((huge.expiration_secs, huge.kind), (u32::MAX, u32::MAX));
+        let wrong = setting(&|w| {
+            w.uint64(2, 60).bytes(3, b"x").bytes(4, b"x").bytes(5, b"x");
+        });
+        assert_eq!(wrong.unwrap(), Some(EphemeralSetting { expiration_secs: 60, ..Default::default() }));
+        assert_eq!(decode(&[]).unwrap().meta.ephemeral, None);
+    }
+
+    /// The setting is read, never sent: what we encode is what it was before.
+    #[test]
+    fn nothing_we_encode_states_a_setting() {
+        use crate::e2ee_message::{encode_reply_application, encode_text_application};
+        let key = [1; 32];
+        for bytes in [
+            encode_text_application("synthetic", &key).unwrap(),
+            encode_reply_application("synthetic", "3EB0SYNTHETIC", "100000000000002", &key).unwrap(),
+        ] {
+            assert_eq!(decode(&bytes).unwrap().meta.ephemeral, None);
+        }
     }
 
     #[test]

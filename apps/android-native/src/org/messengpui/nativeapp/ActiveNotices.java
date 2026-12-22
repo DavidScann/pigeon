@@ -129,7 +129,7 @@ final class ActiveNotices {
     static List<Notice> privateLines(List<Notice> lines) {
         List<Notice> result = new ArrayList<>(lines.size());
         for (Notice n : lines)
-            result.add(new Notice(n.id,n.threadId,n.senderId,null,n.timestampMs,null,null));
+            result.add(new Notice(n.id,n.threadId,n.senderId,null,n.timestampMs,null,null,n.expiresMs));
         return result;
     }
 

@@ -1,7 +1,7 @@
 //! What the client hands to its owner.
 
 use crate::{diagnostics::ErrorCode, failure::Action, jid::Jid};
-use messenger_protocol::e2ee_message::Content;
+use messenger_protocol::e2ee_message::{Content, EphemeralSetting};
 use std::fmt;
 
 /// Why a message could not be turned into an event. No content, no keys.
@@ -92,6 +92,8 @@ pub struct IncomingMessage {
     pub is_group: bool,
     /// Only the reference is retained. Original text is resolved in this thread on read.
     pub reply_to: Option<String>,
+    /// The sender's disappearing message setting, as stated.
+    pub ephemeral: Option<EphemeralSetting>,
     pub content: Content,
 }
 

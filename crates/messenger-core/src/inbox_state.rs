@@ -498,6 +498,12 @@ impl InboxStore {
     /// order. Invalid input rejects the whole call; a missing target, a wrong sender or a stale
     /// timestamp is an outcome, never an error. A reaction whose message is not stored yet is kept.
     pub fn apply_changes(&mut self, account: &str, changes: &[InboxChange]) -> Result<Vec<ChangeOutcome>, StorageError> {
+        self.apply_changes_expiring(account, changes, &[], 0)
+    }
+
+    /// [apply_changes](Self::apply_changes), saving each new attachment's deadline with it.
+    pub fn apply_changes_expiring(&mut self, account: &str, changes: &[InboxChange], timers: &[super::MessageTimer],
+        now_ms: u64) -> Result<Vec<ChangeOutcome>, StorageError> {
         if account != self.account {
             return Err(error("owner_mismatch", "Inbox belongs to another account"));
         }
@@ -514,7 +520,13 @@ impl InboxStore {
         }
         let mut outcomes = Vec::with_capacity(changes.len());
         for change in changes {
+            let timer = match change {
+                InboxChange::Attachment { message, .. } => timers.iter().find(|t| t.message_id == message.id),
+                _ => None,
+            };
+            if let Some(timer) = timer { super::expiry::arriving(&tx, account, timer, now_ms)?; }
             outcomes.push(apply_one(&tx, change)?);
+            if let Some(timer) = timer { super::expiry::record(&tx, timer)?; }
         }
         tx.commit()?;
         Ok(outcomes)

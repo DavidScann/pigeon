@@ -363,6 +363,8 @@ public final class MessengerSyncService extends Service {
      * cursor advances only after a complete response under one privacy setting. */
     private boolean updateMessages() {
         if (planner == null || inboxPath == null || stopped || MessengerSyncState.signingOut) return false;
+        // Saved rows changed, or the safety poll: remove what is due and set the timer for what is next.
+        MessageExpiry.watch(getApplicationContext(), inboxPath, account);
         ActiveNotices.Snapshot snapshot = MessageNotifier.snapshot(this);
         String[] ids = snapshot == null ? new String[0] : snapshot.ids().toArray(new String[0]);
         boolean previews = alerts.previews();
@@ -407,7 +409,7 @@ public final class MessengerSyncService extends Service {
             found.add(new NotificationPlanner.Notice(row.getString("id"), row.getString("thread_id"),
                     row.getString("sender_id"), body, row.getLong("timestamp_ms"),
                     row.isNull("title") ? null : row.optString("title"),
-                    row.isNull("sender_name") ? null : row.optString("sender_name")));
+                    row.isNull("sender_name") ? null : row.optString("sender_name"), row.optLong("expires_ms")));
         }
         return found;
     }

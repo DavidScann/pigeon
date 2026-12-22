@@ -2321,12 +2321,26 @@ public final class NativeInboxViewTest {
             public boolean typing(String thread) { return active[0] && SECOND.threadId.equals(thread); }
             public boolean muted(String thread) { return muted[0] && SECOND.threadId.equals(thread); }
         };
+        // A disappearing message timer: the chat on screen, its header line and what was seen.
+        String[] shown = {null};
+        ArrayDeque<String> looked = new ArrayDeque<>();
+        NativeInboxView.Expiry expiry = new NativeInboxView.Expiry() {
+            public void show(String thread, Runnable changed) { shown[0] = thread; }
+            public String line(String thread) { return SECOND.threadId.equals(thread) ? "Timer line" : null; }
+            public void seen(String thread, String id) { looked.add(thread + "|" + id); }
+        };
         try (Inbox h = new Inbox()) {
             senderForNext=null;
             featuresForNext=null;
+            h.view.setExpiry(expiry);
             h.complete(null, null, page(null, SECOND, FIRST));
+            check(!h.banner.getText().toString().contains("Timer line") && shown[0]==null, "no timer line in the list");
             h.row(0,null).performClick();
             h.drain();
+            check(SECOND.threadId.equals(shown[0]), "the open chat is the one asked about");
+            check(h.banner.getText().toString().endsWith("\nTimer line"), "timer line under the chat header");
+            h.view.setExpiry(expiry);
+            check(SECOND.threadId.equals(shown[0]), "a view restored into a chat asks again");
             NativeInbox.Message seen = new NativeInbox.Message("own",SECOND.threadId,"local-owner","sample",
                     1,null,null,null,false,-1,null,false,NativeInbox.KIND_TEXT,false,false,null,null,true);
             h.complete(SECOND.threadId,null,page(HISTORY,SECOND,seen));
@@ -2352,6 +2366,7 @@ public final class NativeInboxViewTest {
             h.rows.onWindowFocusChanged(true);
             h.rows.runPosted();
             check(reads.size()==1 && reads.getFirst().equals(SECOND.threadId+"|"+SECOND.id), "report one visible head only");
+            check(looked.size()==1 && looked.getFirst().equals(reads.getFirst()), "seen once starts with the visible head");
             LinearLayout row=h.row(0,null);
             TextView status=(TextView)row.getChildAt(7);
             check(status.getVisibility()==View.VISIBLE && "Seen".contentEquals(status.getText()),"seen under own message");

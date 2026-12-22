@@ -497,6 +497,9 @@ final class MessageNotifier {
                 .setContentIntent(tap)
                 .setContentTitle(content.title)
                 .setContentText(content.text);
+        // Takes it down even if the process is gone by then.
+        if (content.expiresMs > 0)
+            builder.setTimeoutAfter(ExpiryRules.notificationMs(content.expiresMs, System.currentTimeMillis()));
         if (!content.hidden) {
             builder.setStyle(style(content));
             // Makes it a conversation on Android 11 and later, with the shortcut ChatShortcuts publishes.

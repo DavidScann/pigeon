@@ -269,7 +269,8 @@ impl InboxStore {
                  JOIN inbox_participants other ON other.thread_id=t.thread_id AND other.contact_id<>?1
                  WHERE t.encrypted=1 AND t.kind=15
                    AND NOT EXISTS(SELECT 1 FROM inbox_threads known WHERE known.thread_id=other.contact_id)
-                   AND EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=other.contact_id)
+                   AND (EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=other.contact_id)
+                        OR EXISTS(SELECT 1 FROM inbox_chat_timers c WHERE c.thread_id=other.contact_id))
                    AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=t.thread_id AND me.contact_id=?1)
                    AND (SELECT count(*) FROM inbox_participants q WHERE q.thread_id=t.thread_id)=2
                  GROUP BY other.contact_id HAVING count(*)=1 LIMIT ?2")?;
@@ -280,7 +281,8 @@ impl InboxStore {
         if !matches.is_empty() {
             let mut adopt = tx.prepare("UPDATE inbox_messages SET thread_id=?1 WHERE thread_id=?2")?;
             for (key, thread) in matches {
-                moved += adopt.execute([thread, key])?;
+                moved += adopt.execute([&thread, &key])?;
+                super::expiry::move_chat(&tx, &key, &thread)?;
             }
         }
         tx.commit()?;

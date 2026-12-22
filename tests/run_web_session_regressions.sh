@@ -55,6 +55,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/AvatarDiskTest.java" \
     "$web_repo/tests/web-session-host/ChatMediaTest.java" \
     "$web_src/EmojiText.java" "$web_src/EmojiCatalog.java" "$web_repo/tests/web-session-host/EmojiTextTest.java" \
+    "$web_src/ExpiryRules.java" "$web_repo/tests/web-session-host/ExpiryRulesTest.java" \
     "$web_repo/tests/web-session-host/VoiceRecorderTest.java" "$web_repo/tests/web-session-host/CameraCaptureTest.java"
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebSessionCookiesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebInboxTextTest
@@ -62,6 +63,7 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeKeyNames
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeStatusTextTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NotificationPlannerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallPlannerTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ExpiryRulesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallHandoffTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeSendFlowTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeSendSettingTest

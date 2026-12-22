@@ -194,6 +194,12 @@ final class ChatMedia {
     private final Set<String> visible = ConcurrentHashMap.newKeySet();
     private volatile boolean disposed;
 
+    /** A message disappeared, so no decoded picture of it may stay. The caches do not know which was its. */
+    private final Runnable forgetPictures = () -> {
+        thumbnails.evictAll();
+        previews.evictAll();
+    };
+
     ChatMedia(Activity activity, String account, WebChatTools.MediaSource source) {
         this.source = source;
         this.activity = activity;
@@ -201,12 +207,14 @@ final class ChatMedia {
         local.allowCoreThreadTimeOut(true);
         disk = new AvatarDisk(activity.getCacheDir(), account);
         loader.allowCoreThreadTimeOut(true);
+        MessageExpiry.onRemoved(forgetPictures);
     }
 
     private int dp(int n) { return Math.round(activity.getResources().getDisplayMetrics().density * n); }
 
     void dispose() {
         disposed = true;
+        MessageExpiry.offRemoved(forgetPictures);
         local.shutdownNow();
         loader.shutdownNow();
         failedAt.clear();

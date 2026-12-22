@@ -23,6 +23,8 @@ pub struct IncomingNotice {
     pub sender_id: String,
     pub body: String,
     pub timestamp_ms: u64,
+    /// When the sender's timer removes it, if it has one that is running.
+    pub expires_ms: Option<u64>,
     /// The thread's saved name, else the names of its other participants (up to
     /// three), else None. A caller falls back to the sender or a generic title.
     pub title: Option<String>,
@@ -65,6 +67,7 @@ fn notice_row(r: &rusqlite::Row<'_>, content: Content) -> Result<IncomingNotice,
         sender_id: r.get(2)?,
         body,
         timestamp_ms: u64::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
+        expires_ms: r.get::<_, Option<i64>>(6)?.and_then(|at| u64::try_from(at).ok()),
         title: None,
         sender_name: None,
         encrypted: false,
@@ -88,7 +91,10 @@ fn notice_query(tx: &Transaction<'_>, predicate: &str, content: Content) -> Resu
             ThreadFolder::Archived.code().unwrap_or_default())
     } else { String::new() };
     let (body,kind) = if matches!(content,Content::Hidden) {("NULL","0")} else {("m.body",kind)};
-    Ok(format!("SELECT m.id,m.thread_id,m.sender_id,{body},m.timestamp_ms,{kind}
+    let expires = if super::expiry::available(tx)? {
+        "(SELECT e.deadline_ms FROM inbox_expiry e WHERE e.message_id=m.id AND e.deadline_ms>=0)"
+    } else { "NULL" };
+    Ok(format!("SELECT m.id,m.thread_id,m.sender_id,{body},m.timestamp_ms,{kind},{expires}
                 FROM inbox_messages m {state} WHERE {predicate} {visible} {unread} {folder}"))
 }
 

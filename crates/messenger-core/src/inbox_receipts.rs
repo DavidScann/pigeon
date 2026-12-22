@@ -141,6 +141,8 @@ impl InboxStore {
             return Ok(None);
         }
         let changed = advance(&tx, thread, timestamp_ms)?;
+        let started = super::expiry::read_through(&tx, thread, timestamp_ms, super::expiry::now_ms())?;
+        let changed = changed || started > 0;
         tx.commit()?;
         Ok(Some(VisibleHead {
             timestamp_ms,

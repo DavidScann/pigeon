@@ -564,7 +564,18 @@ impl InboxReader {
         account: &str,
         query: impl Fn(&rusqlite::Transaction<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        self.read_with_backoff(path, account, query, std::thread::sleep)
+        // A message that came due while nothing swept is removed before this read answers.
+        let fresh = |tx: &rusqlite::Transaction<'_>| {
+            super::expiry::refuse_due(tx)?;
+            query(tx)
+        };
+        match self.read_with_backoff(path, account, &fresh, std::thread::sleep) {
+            Err(e) if super::expiry::is_due_signal(&e) => {
+                drop(InboxStore::open_existing(path, account)?);
+                self.read_with_backoff(path, account, &fresh, std::thread::sleep)
+            }
+            other => other,
+        }
     }
 
     // Only a regular rollback journal or a change to the same file can be retried.

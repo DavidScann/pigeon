@@ -494,6 +494,8 @@ public final class WebSessionStatusActivity extends Activity {
                 NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), owner,
                 new File(saved), worker, task -> main.post(task), new NativeSendFlow.Tracking()));
         inboxView = new NativeInboxView(this, root, controller, density, this::closeInbox, chatTools);
+        MessageExpiry.watch(this, inboxPath, accountId);
+        inboxView.setExpiry(MessageExpiry.VIEW);
         if (resumed) NativeInbox.Changes.publish(inboxPath, accountId);
     }
 
@@ -579,6 +581,7 @@ public final class WebSessionStatusActivity extends Activity {
         super.onResume();
         MessengerSyncState.watched = true;
         // A pause can span several syncs. Re-read once when the screen returns.
+        MessageExpiry.resumed();
         if (inboxView != null && inboxPath != null) NativeInbox.Changes.publish(inboxPath, accountId);
         trackOpenThread();
     }

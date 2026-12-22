@@ -29,6 +29,8 @@ final class NoticeContent {
     /** Empty when hidden. */
     final List<Line> lines;
     final long atMs;
+    /** The earliest moment a sender's timer removes one of the lines, 0 for none. */
+    long expiresMs;
 
     private NoticeContent(String title, String text, boolean hidden, List<Line> lines, long atMs) {
         this.title = title;
@@ -44,6 +46,15 @@ final class NoticeContent {
      * @param owner the signed-in account, whose lines are the person's own
      */
     static NoticeContent of(List<Notice> notices, ActiveNotices.Reply reply, String owner, boolean previews) {
+        NoticeContent content = written(notices, reply, owner, previews);
+        for (Notice notice : notices)
+            if (notice.expiresMs > 0 && (content.expiresMs == 0 || notice.expiresMs < content.expiresMs))
+                content.expiresMs = notice.expiresMs;
+        return content;
+    }
+
+    private static NoticeContent written(List<Notice> notices, ActiveNotices.Reply reply, String owner,
+            boolean previews) {
         long atMs = reply != null ? reply.atMs : notices.isEmpty() ? 0 : notices.get(notices.size()-1).timestampMs;
         String status = reply == null ? null : status(reply.result);
         List<Line> lines = new ArrayList<>();

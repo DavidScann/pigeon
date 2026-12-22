@@ -12,6 +12,7 @@ mod attachments;
 mod appearance;
 mod routes;
 pub(crate) mod removals;
+pub(crate) mod expiry;
 mod people;
 mod history;
 mod manage;
@@ -20,7 +21,7 @@ use plain::Outgoing;
 use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
 use messenger_core::sqlite::inbox::{
     ContactName, InboxBatch, InboxMessage, InboxStore, MAX_DIRECTORY_UPDATES, MAX_EVENTS, MAX_MENTION_UPDATES, MAX_NAME_BYTES, MentionSpan, MessageMentions, MAX_PICTURE_UPDATES, MAX_THEME_UPDATES, ParticipantChange,
-    PictureOwner, PictureUpdate, ReplyLink, StoredPictures, ThemeUpdate, ThreadFolder, ThreadMeta,
+    PictureOwner, PictureUpdate, ReplyLink, StoredPictures, ThemeUpdate, ThreadFolder, ThreadMeta, MessageTimer,
 };
 use messenger_protocol::{
     connector::{Connector, ConnectorError, ConnectorEvent, ReqwestHttp, TungsteniteTransport, fetch_bootstrap},
@@ -95,6 +96,9 @@ pub(crate) struct Status {
 }
 
 impl Status {
+    /// Something saved changed outside the sync's own counters, so the screen reads it again.
+    pub(crate) fn redraw(&mut self) { self.changes += 1; }
+
     pub(crate) fn new() -> Self {
         Self { phase: Phase::Starting, error: None, permanent: false, threads: 0, encrypted_threads: 0, messages: 0, changes: 0, appearance: 0, directory: 0, history: 0,
             databases_synced: 0, protocol_errors: 0, error_details: Vec::new(), synced_databases: Vec::new(),
@@ -683,6 +687,13 @@ pub(crate) fn persist(store: &mut InboxStore, account: &str, threads: &[ThreadMe
 /// two writers never mint the same checkpoint even in the same millisecond.
 pub(crate) fn persist_labelled(store: &mut InboxStore, account: &str, threads: &[ThreadMeta], messages: &[InboxMessage],
     sequence: &mut u64, label: &str) -> Result<usize, (&'static str, &'static str)> {
+    persist_expiring(store, account, threads, messages, (&[], 0), sequence, label)
+}
+
+/// [`persist_labelled`], saving each message's disappearing deadline with it. `expiry` is the
+/// timers and the time of arrival.
+pub(crate) fn persist_expiring(store: &mut InboxStore, account: &str, threads: &[ThreadMeta], messages: &[InboxMessage],
+    expiry: (&[MessageTimer], u64), sequence: &mut u64, label: &str) -> Result<usize, (&'static str, &'static str)> {
     let _writer = inbox_write_lock();
     for chunk in threads.chunks(1_000) { store.upsert_threads(account, chunk).map_err(|e| ("threads", e.code()))?; }
     let mut inserted = 0;
@@ -692,7 +703,7 @@ pub(crate) fn persist_labelled(store: &mut InboxStore, account: &str, threads: &
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let batch = InboxBatch { account: account.to_owned(), expected_checkpoint: expected,
             next_checkpoint: format!("{label}:{stamp}:{sequence}"), messages: chunk.to_vec() };
-        inserted += store.apply_batch(&batch).map_err(|e| ("messages", e.code()))?.inserted;
+        inserted += store.apply_batch_expiring(&batch, expiry.0, expiry.1).map_err(|e| ("messages", e.code()))?.inserted;
     }
     Ok(inserted)
 }

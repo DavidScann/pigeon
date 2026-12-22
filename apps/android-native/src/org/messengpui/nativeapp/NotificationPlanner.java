@@ -85,8 +85,17 @@ final class NotificationPlanner {
         /** Conversation title and sender name; null when unknown. */
         final String title, senderName;
 
+        /** When the sender's timer removes the message, 0 for never. */
+        final long expiresMs;
+
         Notice(String id, String threadId, String senderId, String body, long timestampMs, String title,
                 String senderName) {
+            this(id, threadId, senderId, body, timestampMs, title, senderName, 0);
+        }
+
+        Notice(String id, String threadId, String senderId, String body, long timestampMs, String title,
+                String senderName, long expiresMs) {
+            this.expiresMs = expiresMs;
             this.id = id;
             this.threadId = threadId;
             this.senderId = senderId;

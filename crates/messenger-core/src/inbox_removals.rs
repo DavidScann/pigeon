@@ -63,6 +63,7 @@ fn retire_message(tx: &Transaction<'_>, thread: &str, id: &str) -> Result<usize,
         "DELETE FROM inbox_message_state WHERE message_id=?1",
         "DELETE FROM inbox_edit_versions WHERE message_id=?1",
         "DELETE FROM inbox_replies WHERE message_id=?1",
+        "DELETE FROM inbox_expiry WHERE message_id=?1",
     ] {
         tx.prepare_cached(sql)?.execute([id])?;
     }
@@ -75,6 +76,50 @@ fn retire_message(tx: &Transaction<'_>, thread: &str, id: &str) -> Result<usize,
         "DELETE FROM inbox_messages WHERE thread_id=?1 AND id=?2",
         [thread, id],
     )?)
+}
+
+/// Remember a removal, so nothing stores this ID again.
+pub(super) fn mark(tx: &Transaction<'_>, id: &str) -> Result<(), StorageError> {
+    tx.prepare_cached("INSERT OR IGNORE INTO inbox_local_removals(message_id) VALUES(?1)")?
+        .execute([id])?;
+    Ok(())
+}
+
+/// Forget one saved message of a chat for good: the badge, the row and
+/// everything that hangs off it, and every later copy. False without a row.
+pub(super) fn forget(
+    tx: &Transaction<'_>,
+    account: &str,
+    thread: &str,
+    id: &str,
+) -> Result<bool, StorageError> {
+    let row: Option<(String, i64)> = tx
+        .query_row(
+            "SELECT sender_id,timestamp_ms FROM inbox_messages WHERE thread_id=?1 AND id=?2",
+            [thread, id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((sender, at)) = row else {
+        return Ok(false);
+    };
+    // No server row will correct the badge, so take an unread message out of
+    // it: one of the newest `unread_count` incoming ones, past what was read.
+    if sender != account {
+        tx.execute(
+            "UPDATE inbox_threads SET unread_count=unread_count-1
+            WHERE thread_id=?1 AND unread_count>0
+            AND NOT EXISTS(SELECT 1 FROM inbox_read_state WHERE thread_id=?1 AND local_ms>=?3)
+            AND (SELECT count(*) FROM inbox_messages
+                 WHERE thread_id=?1 AND sender_id<>?4 AND (timestamp_ms,id)>=(?3,?2))<=unread_count",
+            params![thread, id, at, account],
+        )?;
+    }
+    let max_row = last_row(tx)?;
+    mark(tx, id)?;
+    retire_message(tx, thread, id)?;
+    keep_floor(tx, max_row)?;
+    Ok(true)
 }
 
 fn last_row(db: &Connection) -> Result<i64, StorageError> {
@@ -278,37 +323,16 @@ impl InboxStore {
         if !super::read_thread(&tx, thread)?.is_some_and(|t| t.encrypted) {
             return Ok(false);
         }
-        let row: Option<(String, i64)> = tx
-            .query_row(
-                "SELECT m.sender_id,m.timestamp_ms FROM inbox_messages m
-                LEFT JOIN inbox_message_state s ON s.message_id=m.id
-                WHERE m.thread_id=?1 AND m.id=?2 AND coalesce(s.unsent,0)=0",
-                [thread, id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((sender, at)) = row else {
-            return Ok(false);
-        };
-        // No server row will correct the badge, so take an unread message out of
-        // it: one of the newest `unread_count` incoming ones, past what was read.
-        if sender != account {
-            tx.execute(
-                "UPDATE inbox_threads SET unread_count=unread_count-1
-                WHERE thread_id=?1 AND unread_count>0
-                AND NOT EXISTS(SELECT 1 FROM inbox_read_state WHERE thread_id=?1 AND local_ms>=?3)
-                AND (SELECT count(*) FROM inbox_messages
-                     WHERE thread_id=?1 AND sender_id<>?4 AND (timestamp_ms,id)>=(?3,?2))<=unread_count",
-                params![thread, id, at, account],
-            )?;
-        }
-        let max_row = last_row(&tx)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO inbox_local_removals(message_id) VALUES(?1)",
-            [id],
+        let kept: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inbox_messages m
+            LEFT JOIN inbox_message_state s ON s.message_id=m.id
+            WHERE m.thread_id=?1 AND m.id=?2 AND coalesce(s.unsent,0)=0)",
+            [thread, id],
+            |r| r.get(0),
         )?;
-        retire_message(&tx, thread, id)?;
-        keep_floor(&tx, max_row)?;
+        if !kept || !forget(&tx, account, thread, id)? {
+            return Ok(false);
+        }
         tx.commit()?;
         Ok(true)
     }

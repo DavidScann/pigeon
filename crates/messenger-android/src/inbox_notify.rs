@@ -47,7 +47,7 @@ fn messages_json(rows: Vec<messenger_core::sqlite::inbox::IncomingNotice>) -> St
             "id": m.id, "thread_id": m.thread_id, "sender_id": m.sender_id, "body": preview(&m.body),
             "kind": m.kind.code(),
             "timestamp_ms": m.timestamp_ms, "title": m.title, "sender_name": m.sender_name,
-            "encrypted": m.encrypted,
+            "encrypted": m.encrypted, "expires_ms": m.expires_ms,
         }))
         .collect();
     json!({"ok": true, "messages": messages}).to_string()
@@ -61,6 +61,8 @@ struct Line<'a> {
     thread_id: &'a str,
     sender_id: &'a str,
     timestamp_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -91,6 +93,7 @@ fn snapshot_json(
                 thread_id: &row.thread_id,
                 sender_id: &row.sender_id,
                 timestamp_ms: row.timestamp_ms,
+                expires_ms: row.expires_ms,
                 body: previews.then_some(row.body.as_str()),
                 kind: previews.then_some(row.kind.code()),
                 title: if previews { row.title.as_deref() } else { None },

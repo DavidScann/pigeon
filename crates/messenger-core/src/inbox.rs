@@ -96,6 +96,9 @@ mod theme_choices;
 pub use theme_choices::MAX_THEME_CHOICES;
 #[path = "inbox_nicknames.rs"]
 mod nicknames;
+#[path = "inbox_expiry.rs"]
+mod expiry;
+pub use expiry::{ChatTimer, Ephemeral, ExpiryPeek, MAX_LIFETIME_SECS, MessageTimer, SEEN_ONCE_SECS};
 #[path = "inbox_events.rs"]
 mod events;
 #[path = "inbox_mentions.rs"]
@@ -351,6 +354,7 @@ impl InboxStore {
             nicknames::migrate(&tx)?;
             events::migrate(&tx)?;
             mentions::migrate(&tx)?;
+            expiry::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -363,6 +367,8 @@ impl InboxStore {
         let mut store = Self::checked(connection, account)?;
         // Only a validated, owned store may be migrated.
         store.migrate_threads()?;
+        // Whatever came due while nothing was running goes before anything is read.
+        store.sweep_expired(account, expiry::now_ms())?;
         if !allow_create {
             // Batch receipts are required even when no checkpoint exists yet.
             store.connection.prepare("SELECT checkpoint,last_expected,last_ids FROM inbox_meta LIMIT 0")?;
@@ -429,6 +435,7 @@ impl InboxStore {
         nicknames::migrate(&tx)?;
         events::migrate(&tx)?;
         mentions::migrate(&tx)?;
+        expiry::migrate(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -687,7 +694,14 @@ impl InboxStore {
         Ok(self.connection.query_row("SELECT checkpoint FROM inbox_meta WHERE singleton=1", [], |r| r.get(0))?)
     }
 
+    /// None for a message that is due to disappear, removed yet or not.
     pub fn message(&self, id: &str) -> Result<Option<InboxMessage>, StorageError> {
+        if expiry::is_due(&self.connection, id)? { return Ok(None); }
+        self.message_even_if_due(id)
+    }
+
+    /// For a writer that compares a new copy with what is stored. Never for display.
+    pub fn message_even_if_due(&self, id: &str) -> Result<Option<InboxMessage>, StorageError> {
         valid_id(id)?;
         let mut lookup = self.connection.prepare(MESSAGE_BY_ID)?;
         let mut rows = lookup.query([id])?;
@@ -907,6 +921,13 @@ impl InboxStore {
     /// immutable IDs, reused checkpoints and SQL errors roll back the full batch.
     /// Only an exact replay of the latest batch is accepted as AlreadyApplied.
     pub fn apply_batch(&mut self, batch: &InboxBatch) -> Result<BatchCommit, StorageError> {
+        self.apply_batch_expiring(batch, &[], 0)
+    }
+
+    /// [apply_batch](Self::apply_batch), saving each message's deadline with it.
+    /// One that is past its deadline at `now_ms` is never stored.
+    pub fn apply_batch_expiring(&mut self, batch: &InboxBatch, timers: &[MessageTimer], now_ms: u64)
+        -> Result<BatchCommit, StorageError> {
         if batch.account != self.account { return Err(error("owner_mismatch", "Inbox batch belongs to another account")); }
         validate_batch(batch)?;
         let ids: Vec<&str> = batch.messages.iter().map(|m| m.id.as_str()).collect();
@@ -934,7 +955,10 @@ impl InboxStore {
         let next_revision = revision.checked_add(1).ok_or_else(|| error("storage_exhausted", "Inbox revision exhausted"))?;
         let mut inserted = 0;
         for message in &batch.messages {
+            let timer = timers.iter().find(|t| t.message_id == message.id);
+            if let Some(timer) = timer { expiry::arriving(&tx, &self.account, timer, now_ms)?; }
             if insert_message(&tx, message)? { inserted += 1; }
+            if let Some(timer) = timer { expiry::record(&tx, timer)?; }
         }
         tx.execute("INSERT INTO inbox_checkpoints(cursor) VALUES(?1)", [&batch.next_checkpoint])?;
         tx.execute("UPDATE inbox_meta SET checkpoint=?1,revision=?2,last_expected=?3,last_ids=?4 WHERE singleton=1", params![batch.next_checkpoint, next_revision, batch.expected_checkpoint, ids_json])?;

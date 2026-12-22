@@ -30,6 +30,25 @@ import static org.messengpui.nativeapp.NativeInboxController.ThreadList;
 
 /** One view and one controller per explicit local account selection. */
 final class NativeInboxView {
+    /** Disappearing messages of the chat on screen. */
+    interface Expiry {
+        /** {@code thread} is on screen now, or null. {@code changed} runs when its line changes. */
+        void show(String thread, Runnable changed);
+        String line(String thread);
+        /** The person saw the chat up to this message. */
+        void seen(String thread, String messageId);
+    }
+
+    private Expiry expiry;
+
+    /** A restored view may already show a chat. */
+    void setExpiry(Expiry value) {
+        expiry = value;
+        if (value == null) return;
+        value.show(sendThread, this::showBanner);
+        showBanner();
+    }
+
     interface Features {
         default ChatDrafts drafts() { return new ChatDrafts.Memory(); }
         /** Hands back who "@" can name in this chat: nobody unless it is a group. */
@@ -695,6 +714,7 @@ final class NativeInboxView {
         rows.watchHead(null);
         if (readOnly) {
             if (features != null && head.threadId.equals(displayed.selectedThreadId)) features.viewed(head.threadId, head.id);
+            if (expiry != null && head.threadId.equals(displayed.selectedThreadId)) expiry.seen(head.threadId, head.id);
         } else controller.changeActivity(displayed, head, NativeInboxActivity.MARK_READ);
     }
 
@@ -1601,6 +1621,8 @@ final class NativeInboxView {
             if (features.muted(sendThread)) text += " · Messages muted";
             if (features.typing(sendThread)) text = "Typing… · " + text;
         }
+        String timer = expiry == null || sendThread == null ? null : expiry.line(sendThread);
+        if (timer != null) text += "\n" + timer;
         if (!text.contentEquals(banner.getText())) banner.setText(text);
     }
 
@@ -1612,6 +1634,7 @@ final class NativeInboxView {
         if (Objects.equals(wanted, sendThread)) return;
         sendThread = wanted;
         if (sendBar != null) { if (wanted == null) sendBar.close(); else sendBar.open(wanted); }
+        if (expiry != null) expiry.show(wanted, this::showBanner);
     }
 
     /** Looks for the outcome of a send in flight. The screen calls it when the session status moves. */
@@ -1632,6 +1655,7 @@ final class NativeInboxView {
     void dispose() {
         if (disposed) return;
         if (features != null) features.dispose();
+        if (expiry != null) expiry.show(null, null);
         if (sendBar != null) sendBar.dispose();
         rows.watchHead(null);
         rows.watchEdges(null);

@@ -13,7 +13,8 @@ use crate::{
     e2ee_store::{EncryptedFileStore, KEY_BYTES, StoreFailure},
     web_connector::{self, Shared, lock},
 };
-use messenger_core::sqlite::inbox::{ChangeOutcome, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MAX_MENTIONS, MentionSpan, MessageKind, MessageMentions, ReplyLink, ThreadPeer};
+use messenger_core::sqlite::inbox::{ChangeOutcome, ChatTimer, Ephemeral, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MAX_MENTIONS, MentionSpan, MessageKind, MessageMentions,
+    MessageTimer, ReplyLink, ThreadPeer};
 use messenger_e2ee::{
     activity::ChatActivity,
     client::{Client, ClientConfig, ClientError},
@@ -1117,16 +1118,29 @@ pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
 
 /// What one pump produced: plain messages, saved first as a batch, and the changes to apply after
 /// them in arrival order, so an edit or reaction that arrives with its message finds it.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Incoming {
     pub(crate) messages: Vec<InboxMessage>,
     replies: Vec<ReplyLink>,
     mentions: Vec<MessageMentions>,
     pub(crate) changes: Vec<InboxChange>,
+    /// Deadlines of the messages above, and each chat's newly stated setting.
+    timers: Vec<MessageTimer>,
+    chat_timers: Vec<(String, ChatTimer)>,
+}
+
+/// Counts only: the parts name chats and messages.
+impl std::fmt::Debug for Incoming {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Incoming")
+            .field("messages", &self.messages.len())
+            .field("changes", &self.changes.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Incoming {
-    fn is_empty(&self) -> bool { self.messages.is_empty() && self.changes.is_empty() }
+    fn is_empty(&self) -> bool { self.messages.is_empty() && self.changes.is_empty() && self.chat_timers.is_empty() }
 }
 
 /// Folds one client event into the status and collects what to save. Open and close are the
@@ -1159,6 +1173,7 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
         }
         ClientEvent::Message(message) => {
             let mapped = map_message(&message, now_ms);
+            note_timer(&message, &mapped, now_ms, out);
             if let Some(target) = message.reply_to.as_ref().filter(|s|usable_id(s)) {
                 let row = match &mapped {
                     Mapped::Save(row) | Mapped::Change(InboxChange::Attachment {message:row,..}) => Some(row),
@@ -1189,6 +1204,28 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
         ClientEvent::KeepAliveTimeout { error_count } => status.note_detail(&format!("keep-alive missed: {error_count}")),
         ClientEvent::StorageFailed => status.note_detail("device state could not be stored"),
         _ => {}
+    }
+}
+
+/// What the sender's disappearing setting means for this message and its chat.
+fn note_timer(message: &IncomingMessage, mapped: &Mapped, now_ms: u64, out: &mut Incoming) {
+    let Some(stated) = &message.ephemeral else { return };
+    let setting = Ephemeral { lifetime_secs: stated.expiration_secs, set_at: stated.setting_timestamp, kind: stated.kind };
+    let row = match mapped {
+        Mapped::Save(row) | Mapped::Change(InboxChange::Attachment { message: row, .. }) => Some(row),
+        _ => None,
+    };
+    if let Some(timer) = row.and_then(|row| setting.message_timer(row, message.from_me, now_ms)) {
+        out.timers.push(timer);
+    }
+    let Some(thread) = message.thread_key.as_deref().filter(|key| usable_id(key)) else { return };
+    let sent_ms = message.timestamp.map_or(now_ms, |seconds| seconds.saturating_mul(1000));
+    let chat = setting.chat_timer(sent_ms, now_ms);
+    // A change arrives with no body, and may only say "off". A message that states nothing but
+    // carries content says nothing about the chat.
+    let body_less = matches!(message.content, Content::Unsupported(_));
+    if chat.lifetime_secs > 0 || stated.setting_timestamp.is_some() || body_less {
+        out.chat_timers.push((thread.to_owned(), chat));
     }
 }
 
@@ -1251,7 +1288,7 @@ pub(crate) fn changes_without_moved(changes: Vec<InboxChange>, stored: impl Fn(&
 
 /// The stored row for an id and whether its text was replaced, for [`without_moved`].
 fn stored_in(store: &InboxStore, id: &str) -> Stored {
-    let message = store.message(id).ok().flatten()?;
+    let message = store.message_even_if_due(id).ok().flatten()?;
     let replaced = store.message_detail(id).is_ok_and(|detail| detail.edited || detail.unsent);
     Some((message, replaced))
 }
@@ -1262,6 +1299,8 @@ pub(crate) struct Saved {
     pub(crate) inserted: usize,
     pub(crate) changes: Vec<InboxChange>,
     pub(crate) outcomes: Vec<ChangeOutcome>,
+    /// A chat's disappearing setting changed.
+    pub(crate) retimed: bool,
 }
 
 /// Writes one pump's messages, then its changes in arrival order, so an edit or reaction that
@@ -1270,22 +1309,36 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
     -> Result<Saved, (&'static str, &'static str)> {
     let fresh = without_moved(dedupe(incoming.messages), |id| stored_in(store, id));
     let changes = changes_without_moved(dedupe_changes(incoming.changes), |id| stored_in(store, id));
-    let inserted = web_connector::persist_labelled(store, account, &[], &fresh, sequence, "e2ee")?;
-    let outcomes = persist_changes(store, account, &changes)?;
+    let expiry = (incoming.timers.as_slice(), now_ms());
+    let inserted = web_connector::persist_expiring(store, account, &[], &fresh, expiry, sequence, "e2ee")?;
+    let outcomes = persist_changes_expiring(store, account, &changes, expiry)?;
     web_connector::save_links(store,account,&incoming.replies)?;
     // A mention only decorates a saved message, so a failure never ends the connection.
     let _ = web_connector::save_mentions(store, account, &incoming.mentions);
-    Ok(Saved { inserted, changes, outcomes })
+    let mut retimed = false;
+    if !incoming.chat_timers.is_empty() {
+        let _writer = web_connector::inbox_write_lock();
+        for (thread, timer) in &incoming.chat_timers {
+            retimed |= store.set_chat_timer(account, thread, *timer).map_err(|e| ("timer", e.code()))?;
+        }
+    }
+    Ok(Saved { inserted, changes, outcomes, retimed })
 }
 
 /// Applies changes under the write lock, in arrival order, and reports each outcome. A step and a
 /// code on failure, as for messages.
 pub(crate) fn persist_changes(store: &mut InboxStore, account: &str, changes: &[InboxChange])
     -> Result<Vec<ChangeOutcome>, (&'static str, &'static str)> {
+    persist_changes_expiring(store, account, changes, (&[], 0))
+}
+
+/// [`persist_changes`], saving each new attachment's deadline with it.
+fn persist_changes_expiring(store: &mut InboxStore, account: &str, changes: &[InboxChange], expiry: (&[MessageTimer], u64))
+    -> Result<Vec<ChangeOutcome>, (&'static str, &'static str)> {
     let _writer = web_connector::inbox_write_lock();
     let mut outcomes = Vec::with_capacity(changes.len());
     for chunk in changes.chunks(MAX_CHANGES) {
-        outcomes.extend(store.apply_changes(account, chunk).map_err(|e| ("changes", e.code()))?);
+        outcomes.extend(store.apply_changes_expiring(account, chunk, expiry.0, expiry.1).map_err(|e| ("changes", e.code()))?);
     }
     Ok(outcomes)
 }
@@ -1660,6 +1713,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
             match result {
                 Ok(saved) => {
                     status.e2ee.saved += saved.inserted as u64;
+                    if saved.retimed { status.redraw(); }
                     tally(&mut status.e2ee, &saved.changes, &saved.outcomes);
                 }
                 Err((step, code)) => {
@@ -1756,8 +1810,8 @@ mod tests {
         assert!(remove_from_device(None, &path, &owner, "12", "offline"));
         assert!(matches!(keys.media("offline").read(), Ok(None)));
         // The chat delivers it again, as a redelivery or a history answer does.
-        let again = Incoming { messages: Vec::new(), replies: Vec::new(), mentions: Vec::new(),
-            changes: vec![InboxChange::Attachment { message, kind: MessageKind::Image }] };
+        let again = Incoming { changes: vec![InboxChange::Attachment { message, kind: MessageKind::Image }],
+            ..Incoming::default() };
         let saved = save_incoming(&mut store, &owner, &mut 0, again).unwrap();
         assert_eq!(saved.outcomes, [ChangeOutcome::Unchanged]);
         assert!(store.message("m").unwrap().is_none());
@@ -1900,7 +1954,7 @@ mod tests {
     fn incoming(thread_key: Option<&str>, content: Content) -> IncomingMessage {
         IncomingMessage { chat: Jid::new("200", "msgr"), thread_key: thread_key.map(Into::into),
             sender: Jid::messenger("100000000000002", 3), message_id: "3EB0SYNTHETIC".into(), timestamp: Some(1_700_000_000),
-            from_me: false, is_group: false, reply_to: None, content }
+            from_me: false, is_group: false, reply_to: None, ephemeral: None, content }
     }
 
     fn text(value: &str) -> Content {
@@ -2414,6 +2468,116 @@ mod tests {
         let ended = status.to_value();
         assert!(ended.get("call_until_ms").is_none() && ended.get("call_thread").is_none());
         assert_eq!((ended["last_call_token"].as_str(),ended["last_call_answered"].as_bool()),(Some("a"),Some(true)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Folds synthetic messages into the inbox as one pump would.
+    fn pump(store: &mut InboxStore, sequence: &mut u64, messages: Vec<IncomingMessage>) -> Saved {
+        let mut status = E2eeStatus::new();
+        let mut out = Incoming::default();
+        for message in messages {
+            absorb(&mut status, ClientEvent::Message(Box::new(message)), now_ms(), &mut out);
+        }
+        save_incoming(store, &ACCOUNT.to_string(), sequence, out).unwrap()
+    }
+
+    /// A message from the peer of [`inbox_for_sends`], `age` seconds old, stating a setting.
+    fn stating(id: &str, content: Content, age: u64, setting: Option<(u32, Option<i64>, u32)>) -> IncomingMessage {
+        let mut message = incoming(Some(THREAD), content);
+        message.sender = Jid::messenger(PEER, 3);
+        message.message_id = id.into();
+        message.timestamp = Some(now_ms() / 1000 - age);
+        message.ephemeral = setting.map(|(expiration_secs, setting_timestamp, kind)| {
+            messenger_protocol::e2ee_message::EphemeralSetting { expiration_secs, setting_timestamp, reset: None, kind }
+        });
+        message
+    }
+
+    #[test]
+    fn a_senders_timer_is_saved_with_its_message_and_an_expired_one_is_never_stored() {
+        let dir = scratch("timers");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let mut sequence = 0;
+        let photo = || Content::Media(media(Some(MediaKind::Image)));
+        let arrivals = || vec![
+            stating("timed", text("synthetic timed"), 0, Some((3600, None, 3))),
+            stating("late", text("synthetic late"), 7200, Some((60, None, 0))),
+            stating("late-photo", photo(), 7200, Some((60, None, 2))),
+            stating("once", photo(), 0, Some((0, None, 1))),
+            stating("plain", text("synthetic plain"), 7200, None),
+        ];
+        let before = now_ms();
+        let saved = pump(&mut store, &mut sequence, arrivals());
+        assert_eq!(saved.inserted, 2);
+        // An expired attachment is not `Applied`, so no descriptor is written for it.
+        assert_eq!(saved.outcomes.iter().filter(|o| **o == ChangeOutcome::Applied).count(), 1);
+        for id in ["late", "late-photo"] {
+            assert!(store.message_even_if_due(id).unwrap().is_none(), "{id}");
+        }
+        for id in ["timed", "once", "plain"] {
+            assert!(store.message(id).unwrap().is_some(), "{id}");
+        }
+        // The one running clock; "seen once" waits to be read.
+        let next = store.next_expiry().unwrap().unwrap();
+        assert!(next > before + 3_590_000 && next <= now_ms() + 3_600_000);
+        assert_eq!(store.expired_files().unwrap().len(), 2);
+        assert_eq!(store.seen_here(&account, THREAD, "once", now_ms()).unwrap(), 1);
+
+        // Delivered again: nothing returns and no clock restarts.
+        assert_eq!(pump(&mut store, &mut sequence, arrivals()).inserted, 0);
+        assert!(store.message_even_if_due("late").unwrap().is_none());
+        assert_eq!(store.sweep_expired(&account, next).unwrap(), 2);
+        assert_eq!(pump(&mut store, &mut sequence, arrivals()).inserted, 0);
+        for id in ["timed", "once", "late", "late-photo"] {
+            assert!(store.message_even_if_due(id).unwrap().is_none(), "{id}");
+        }
+        assert!(store.message("plain").unwrap().is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_setting_change_is_kept_newest_first_and_ordinary_messages_leave_it_alone() {
+        let dir = scratch("settings");
+        let mut store = inbox_for_sends(&dir);
+        let mut sequence = 0;
+        let change = |id, secs, set| stating(id, Content::Unsupported("empty"), 0, Some((secs, set, 0)));
+        let now = i64::try_from(now_ms() / 1000).unwrap();
+        let lifetime = |store: &InboxStore| store.chat_timer(THREAD).unwrap().map(|t| t.lifetime_secs);
+
+        // A chat that never states a setting has none, and nothing is scheduled.
+        assert!(!pump(&mut store, &mut sequence, vec![stating("a", text("synthetic"), 0, None)]).retimed);
+        assert_eq!((lifetime(&store), store.next_expiry().unwrap()), (None, None));
+
+        assert!(pump(&mut store, &mut sequence, vec![change("s1", 86_400, Some(now - 100))]).retimed);
+        assert_eq!(lifetime(&store), Some(86_400));
+        assert!(!pump(&mut store, &mut sequence, vec![change("s0", 60, Some(now - 200))]).retimed);
+        // Content that states nothing about the setting does not turn it off.
+        pump(&mut store, &mut sequence, vec![stating("b", text("synthetic"), 0, Some((0, None, 0)))]);
+        assert_eq!(lifetime(&store), Some(86_400));
+        // A change with no body and no time of its own is ordered by when it was sent.
+        assert!(pump(&mut store, &mut sequence, vec![change("s2", 0, None)]).retimed);
+        assert_eq!(lifetime(&store), Some(0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_send_into_a_chat_with_a_timer_is_kept_as_before() {
+        let dir = scratch("timed-send");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let mut sequence = 0;
+        pump(&mut store, &mut sequence, vec![stating("t", text("synthetic"), 0, Some((3600, None, 3)))]);
+        let next = store.next_expiry().unwrap();
+        let shared = Shared::new(true);
+        let mut sender = Scripted::new(SendOutcome::Confirmed(Confirmation { server_time: Some(1_700_000_050), server_id: None, devices_stale: false }));
+        let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job(1, THREAD, "synthetic mine"));
+        assert_eq!(state, E2eeSend::Confirmed);
+        // The setting is not attached to what we send, so our copy stays.
+        assert_eq!(store.next_expiry().unwrap(), next);
+        store.sweep_expired(&account, next.unwrap() + 1).unwrap();
+        assert!(store.message("7000000000000000042").unwrap().is_some());
+        assert!(store.message_even_if_due("t").unwrap().is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
