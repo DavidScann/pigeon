@@ -1527,3 +1527,104 @@ fn create_chat_outcomes() {
         followups: vec![]
     }));
 }
+
+// ---- older history -------------------------------------------------------
+
+fn payload_of(task: &Value) -> Value {
+    serde_json::from_str(task["payload"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn older_messages_are_asked_for_once_and_answered_with_records() {
+    let mut h = harness();
+    let task_id = h
+        .connector
+        .fetch_older_messages(THREAD, 1_700_000_000_500, SERVER_MESSAGE_ID)
+        .unwrap();
+    let task = sent_task(&h);
+    assert_eq!(task["label"], "228");
+    assert_eq!(task["queue_name"], format!("mrq.{THREAD}"));
+    assert_eq!(
+        payload_of(&task),
+        json!({"thread_key": THREAD, "direction": 0,
+            "reference_timestamp_ms": 1_700_000_000_500_i64,
+            "reference_message_id": SERVER_MESSAGE_ID, "sync_group": 1, "cursor": ""})
+    );
+    let events = task_answer(
+        &mut h,
+        0,
+        1,
+        vec![call(
+            "updateExistingMessageRange",
+            vec![int(THREAD), int(1_700_000_000_500), json!(true), json!(false)],
+        )],
+    );
+    let limit = |e: &ConnectorEvent| {
+        matches!(e, ConnectorEvent::Records { records, .. }
+            if matches!(records[..], [Record::MessageRangeLimit(_)]))
+    };
+    let records = events.iter().position(limit).unwrap();
+    let answer = events
+        .iter()
+        .position(|e| {
+            *e == ConnectorEvent::HistoryAnswered {
+                task_id,
+                accepted: true,
+            }
+        })
+        .unwrap();
+    assert!(records < answer);
+}
+
+#[test]
+fn a_refused_or_lost_history_request_is_reported() {
+    let mut h = harness();
+    let task_id = h
+        .connector
+        .fetch_older_messages(THREAD, 5, SERVER_MESSAGE_ID)
+        .unwrap();
+    h.wire.take_sent();
+    let events = task_answer(
+        &mut h,
+        0,
+        1,
+        vec![call(
+            "mailboxTaskCompletionApiOnTaskCompletion",
+            vec![int(task_id), json!(false)],
+        )],
+    );
+    let refused = |task_id| ConnectorEvent::HistoryAnswered {
+        task_id,
+        accepted: false,
+    };
+    assert!(events.contains(&refused(task_id)));
+
+    let mut h = harness();
+    let task_id = h.connector.fetch_older_threads(1, 0, THREAD, 5).unwrap();
+    h.wire.take_sent();
+    assert!(h.poll(6).contains(&refused(task_id)));
+}
+
+#[test]
+fn older_threads_continue_from_the_loaded_range() {
+    let mut h = harness();
+    h.connector
+        .fetch_older_threads(95, -1, THREAD, 1_700_000_000_000)
+        .unwrap();
+    let task = sent_task(&h);
+    assert_eq!((&task["label"], &task["queue_name"]), (&json!("145"), &json!("trq")));
+    let payload = payload_of(&task);
+    assert_eq!(payload["parent_thread_key"], -1);
+    assert_eq!(payload["reference_thread_key"], THREAD);
+    assert_eq!(payload["reference_activity_timestamp"], 1_700_000_000_000_i64);
+    assert_eq!((&payload["sync_group"], &payload["is_after"]), (&json!(95), &json!(0)));
+}
+
+#[test]
+fn history_is_not_asked_for_without_a_reference_or_a_plain_chat() {
+    let mut h = harness();
+    assert!(h.connector.fetch_older_messages(THREAD, 5, "").is_err());
+    assert!(h.connector.fetch_older_messages(THREAD, 0, "m").is_err());
+    assert!(h.connector.fetch_older_messages(-3, 5, "m").is_err());
+    assert!(h.wire.take_sent().iter().all(|f| !matches!(f, Frame::Data(_))));
+}

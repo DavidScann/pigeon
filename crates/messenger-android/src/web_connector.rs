@@ -13,6 +13,7 @@ mod appearance;
 mod routes;
 mod removals;
 mod people;
+mod history;
 use plain::Outgoing;
 
 use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
@@ -79,6 +80,8 @@ pub(crate) struct Status {
     changes: u64,
     appearance: u64,
     directory: u64,
+    /// Moves when a request for older messages or chats ends.
+    history: u64,
     databases_synced: u64,
     protocol_errors: u64,
     /// Distinct connector error details. These name protocol fields and numbers, never content.
@@ -91,7 +94,7 @@ pub(crate) struct Status {
 
 impl Status {
     pub(crate) fn new() -> Self {
-        Self { phase: Phase::Starting, error: None, permanent: false, threads: 0, encrypted_threads: 0, messages: 0, changes: 0, appearance: 0, directory: 0,
+        Self { phase: Phase::Starting, error: None, permanent: false, threads: 0, encrypted_threads: 0, messages: 0, changes: 0, appearance: 0, directory: 0, history: 0,
             databases_synced: 0, protocol_errors: 0, error_details: Vec::new(), synced_databases: Vec::new(),
             sends: BTreeMap::new(), e2ee: E2eeStatus::new() }
     }
@@ -108,7 +111,7 @@ impl Status {
         serde_json::json!({
             "phase": self.phase.name(), "error": self.error, "permanent": self.permanent,
             "threads": self.threads, "encrypted_threads": self.encrypted_threads, "messages": self.messages,
-            "changes": self.changes, "appearance": self.appearance, "directory": self.directory, "databases_synced": self.databases_synced, "protocol_errors": self.protocol_errors,
+            "changes": self.changes, "appearance": self.appearance, "directory": self.directory, "history": self.history, "databases_synced": self.databases_synced, "protocol_errors": self.protocol_errors,
             "error_details": self.error_details, "synced_databases": self.synced_databases, "sends": sends,
             "e2ee": self.e2ee.to_value(),
         }).to_string()
@@ -363,6 +366,7 @@ pub(crate) struct Shared {
     activity: Mutex<activity::Activity>,
     routes: Mutex<routes::Watches>,
     people: Mutex<people::Requests>,
+    history: Mutex<history::Requests>,
     share_activity: AtomicBool,
     pub(crate) stop: AtomicBool,
     pub(crate) e2ee: E2eeControl,
@@ -379,7 +383,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwr
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
-            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(),
+            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(),
             e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1) }
     }
 
@@ -661,6 +665,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
         if sequence_started {
             outbox.drain(&mut connector,&store,&account,&shared);
             shared.drain_people(&mut connector);
+            shared.drain_history(&mut connector,&mut store,&account);
             shared.drain_activity(&mut store,&account,&mut connector);
         }
         sequence_started = true;
@@ -676,6 +681,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                             attachments::save(&shared,media_index.as_ref());
                             outbox.observe_modifications(&shared,&store,&account,&records);
                             shared.plain_activity(&mut store,&account,&records);
+                            shared.observe_history(&mut store,&account,&records);
                             for thread in &threads { seen_threads.insert(thread.thread_id.clone(), thread.encrypted); }
                             for record in &records {
                                 if let Record::ThreadDeleted {thread_key} = record {
@@ -711,6 +717,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                 ConnectorEvent::Error { detail } => lock(&shared.status).note_error(&detail),
                 ConnectorEvent::Draining => {}
                 ConnectorEvent::PeopleFound { task_id, people } => shared.people_found(task_id,people,&store,&account),
+                ConnectorEvent::HistoryAnswered { task_id, accepted } => shared.history_answered(task_id,accepted),
                 ConnectorEvent::ChatRequest { task_id, outcome, followups } => shared.chat_answered(task_id,outcome,&followups),
                 ConnectorEvent::Disconnected { permanent } => {
                     let mut status = lock(&shared.status);
@@ -745,7 +752,7 @@ pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool, e2ee_key: O
     let worker = Arc::clone(&shared);
     // The cookie type is deliberately not Clone; the encrypted client parses its own copy.
     let key = e2ee_key.and_then(|key| Some((Zeroizing::new(key.to_vec()), WebSessionCookies::from_android_record(record).ok()?)));
-    if std::thread::Builder::new().name("web-session".into()).spawn(move || { run(cookies, inbox, key, Arc::clone(&worker)); worker.finish_plain(); worker.finish_people(); }).is_err() {
+    if std::thread::Builder::new().name("web-session".into()).spawn(move || { run(cookies, inbox, key, Arc::clone(&worker)); worker.finish_plain(); worker.finish_people(); worker.finish_history(); }).is_err() {
         lock(&shared.status).fail("thread", false);
     }
     handle

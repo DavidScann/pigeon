@@ -831,6 +831,18 @@ fn message_range_and_sequence_id() {
     assert!(!range.has_more_after);
 
     assert_eq!(
+        one(
+            "updateExistingMessageRange",
+            vec![int(THREAD), int(T0), json!(true), json!(false)]
+        ),
+        Ok(Record::MessageRangeLimit(MessageRangeLimit {
+            thread_key: THREAD,
+            timestamp_ms: T0,
+            flags: (true, false),
+        }))
+    );
+
+    assert_eq!(
         one("upsertSequenceId", vec![int(12_345)]),
         Ok(Record::SequenceId {
             last_applied: 12_345

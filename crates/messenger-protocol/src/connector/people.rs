@@ -114,7 +114,7 @@ pub(super) fn answered(task_id: i64, user_id: i64, records: Option<&[Record]>) -
     }
 }
 
-fn failed(task: i64, records: &[Record]) -> bool {
+pub(super) fn failed(task: i64, records: &[Record]) -> bool {
     records.iter().any(|record| match record {
         Record::Task(TaskSignal::Completed { task_id, success }) => *task_id == task && !success,
         Record::Task(TaskSignal::Failed(f)) => f.task_id == task,

@@ -53,6 +53,7 @@
 //! | `upsertInboxThreadsRange` | [`ThreadsRange`] | 0 sync group, 1 min activity, 2 more before, 3 loading before, 4 min thread key |
 //! | `threadsRangesQuery` | [`ThreadsRangeQuery`] | 0 parent key, 2 is-after, then 4 and 5 if after, else 3 and 6, 7 extra pages |
 //! | `insertNewMessageRange` | [`MessageRange`] | 0 thread, 3 min ID, 4 max ID, 5 min time, 6 max time, 7 more before, 8 more after |
+//! | `updateExistingMessageRange` | [`MessageRangeLimit`] | 0 thread, 1 time, 2 and 3 flags |
 //! | `upsertSequenceId` | `SequenceId` | 0 last applied sequence |
 //! | `taskExists`, `removeTask` | [`TaskSignal`] | 0 task ID |
 //! | `mailboxTaskCompletionApiOnTaskCompletion` | [`TaskSignal`] | 0 task ID, 1 success |
@@ -107,6 +108,7 @@ pub mod procedure {
     pub const UPSERT_INBOX_THREADS_RANGE: &str = "upsertInboxThreadsRange";
     pub const THREADS_RANGES_QUERY: &str = "threadsRangesQuery";
     pub const INSERT_NEW_MESSAGE_RANGE: &str = "insertNewMessageRange";
+    pub const UPDATE_EXISTING_MESSAGE_RANGE: &str = "updateExistingMessageRange";
     pub const UPSERT_SEQUENCE_ID: &str = "upsertSequenceId";
     pub const TASK_EXISTS: &str = "taskExists";
     pub const REMOVE_TASK: &str = "removeTask";
@@ -155,6 +157,7 @@ pub mod procedure {
         UPSERT_INBOX_THREADS_RANGE,
         THREADS_RANGES_QUERY,
         INSERT_NEW_MESSAGE_RANGE,
+        UPDATE_EXISTING_MESSAGE_RANGE,
         UPSERT_SEQUENCE_ID,
         TASK_EXISTS,
         REMOVE_TASK,
@@ -549,6 +552,16 @@ pub struct MessageRange {
     pub has_more_after: bool,
 }
 
+/// Nothing lies beyond the edge of a span the client already holds. It answers
+/// a history request that found no more messages.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MessageRangeLimit {
+    pub thread_key: i64,
+    pub timestamp_ms: i64,
+    /// Two flags whose exact meaning is not known.
+    pub flags: (bool, bool),
+}
+
 #[derive(Clone, PartialEq)]
 pub struct TaskFailure {
     pub task_id: i64,
@@ -638,6 +651,7 @@ pub enum Record {
     ThreadsRange(ThreadsRange),
     ThreadsRangeQuery(ThreadsRangeQuery),
     MessageRange(MessageRange),
+    MessageRangeLimit(MessageRangeLimit),
     SequenceId {
         last_applied: i64,
     },
@@ -946,6 +960,14 @@ impl Record {
                     max_timestamp_ms: a.opt_i64(6)?,
                     has_more_before: a.flag(7)?,
                     has_more_after: a.flag(8)?,
+                })
+            }
+            p::UPDATE_EXISTING_MESSAGE_RANGE => {
+                let a = Args::new(p::UPDATE_EXISTING_MESSAGE_RANGE, values, 4)?;
+                Record::MessageRangeLimit(MessageRangeLimit {
+                    thread_key: a.i64(0)?,
+                    timestamp_ms: a.i64(1)?,
+                    flags: (a.flag(2)?, a.flag(3)?),
                 })
             }
             p::UPSERT_SEQUENCE_ID => Record::SequenceId {

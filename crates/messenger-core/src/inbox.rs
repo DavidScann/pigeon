@@ -65,6 +65,10 @@ pub use pictures::{MAX_PICTURE_ROWS, MAX_PICTURE_UPDATES, MAX_PICTURE_URL_BYTES,
 mod receipts;
 pub use receipts::{GroupRead, Receipt, VisibleHead};
 
+#[path = "inbox_history.rs"]
+mod history;
+pub use history::{HistorySpan, MAX_HISTORY_SPANS, OlderHistory};
+
 #[path = "inbox_quick_emoji.rs"]
 mod quick_emoji;
 pub use quick_emoji::valid_quick_emoji;
@@ -309,6 +313,7 @@ impl InboxStore {
             withdrawals::migrate(&tx)?;
             removals::migrate(&tx)?;
             receipts::migrate(&tx)?;
+            history::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -379,6 +384,7 @@ impl InboxStore {
         withdrawals::migrate(&tx)?;
         removals::migrate(&tx)?;
         receipts::migrate(&tx)?;
+        history::migrate(&tx)?;
         tx.commit()?;
         Ok(())
     }

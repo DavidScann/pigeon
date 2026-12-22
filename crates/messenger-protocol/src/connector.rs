@@ -12,6 +12,7 @@
 //! sync database, then exchange one-off task requests for sends and reads.
 
 mod core;
+mod history;
 mod http;
 mod people;
 mod transport;

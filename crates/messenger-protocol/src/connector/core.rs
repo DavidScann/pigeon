@@ -157,6 +157,10 @@ pub enum ConnectorEvent {
         /// Labels of follow-up tasks the server asked for. None is run.
         followups: Vec<i64>,
     },
+    /// The task from one of the older-history requests finished. The rows
+    /// themselves arrive as [`ConnectorEvent::Records`], before this event or
+    /// on a later sync push.
+    HistoryAnswered { task_id: i64, accepted: bool },
 }
 
 impl fmt::Debug for ConnectorEvent {
@@ -197,6 +201,9 @@ impl fmt::Debug for ConnectorEvent {
                 .debug_struct("PeopleFound")
                 .field("count", &people.as_ref().map(Vec::len))
                 .finish(),
+            Self::HistoryAnswered { accepted, .. } => {
+                f.debug_tuple("HistoryAnswered").field(accepted).finish()
+            }
             Self::ChatRequest { outcome, .. } => {
                 f.debug_tuple("ChatRequest").field(outcome).finish()
             }
@@ -218,6 +225,7 @@ pub(super) enum PendingKind {
     Chat {
         user_id: i64,
     },
+    History,
     Other,
 }
 
@@ -523,7 +531,7 @@ impl Connector {
                 .is_some_and(|live| !live.dead && !live.encrypted_threads.contains(&thread_key))
     }
 
-    fn check_plain(&self, thread_key: i64) -> Result<(), ConnectorError> {
+    pub(super) fn check_plain(&self, thread_key: i64) -> Result<(), ConnectorError> {
         if self.live.is_none() {
             return Err(ConnectorError::NotConnected);
         }
@@ -712,6 +720,16 @@ impl Connector {
             .ok_or(ConnectorError::MissingBootstrapValue("lightspeed version"))
     }
 
+    /// The last sync cursor applied for a database, as the reference attaches
+    /// to history requests. Empty before the first one.
+    pub(super) fn sync_cursor(&self, database: i64) -> String {
+        self.live
+            .as_ref()
+            .and_then(|live| live.databases.get(&database))
+            .and_then(|state| state.sync.last_applied_cursor.clone())
+            .unwrap_or_default()
+    }
+
     pub(super) fn open_task(
         &mut self,
         task: &dyn crate::gateway::task::Task,
@@ -812,6 +830,14 @@ impl Connector {
                         outcome: super::people::ChatOutcome::Unanswered,
                         followups: Vec::new(),
                     }),
+                    Some(Pending {
+                        kind: PendingKind::History,
+                        task_id,
+                        ..
+                    }) => out.push(ConnectorEvent::HistoryAnswered {
+                        task_id,
+                        accepted: false,
+                    }),
                     Some(_) => out.push(error_event("task stream", &error)),
                     None => out.push(error_event("stream", &error)),
                 },
@@ -907,6 +933,7 @@ impl Connector {
             PendingKind::Chat { user_id } => {
                 Some(super::people::answered(p.task_id, user_id, answered))
             }
+            PendingKind::History => Some(super::history::answered(p.task_id, answered)),
             _ => None,
         });
         match decoded {
@@ -959,6 +986,8 @@ impl Connector {
                 Record::Typing(t) => !encrypted.contains(&t.thread_key),
                 Record::ReadReceipt(r) => !encrypted.contains(&r.thread_key),
                 Record::Message(message) => !encrypted.contains(&message.thread_key),
+                Record::MessageRange(range) => !encrypted.contains(&range.thread_key),
+                Record::MessageRangeLimit(limit) => !encrypted.contains(&limit.thread_key),
                 Record::MessageUnsent(message) => !encrypted.contains(&message.thread_key),
                 Record::MessageDeleted(message) => !encrypted.contains(&message.thread_key),
                 Record::Attachment(attachment) => !attachment
