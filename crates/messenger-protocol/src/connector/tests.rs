@@ -1798,7 +1798,7 @@ fn connector_manage_requests_send_one_task_and_report_the_answer() {
     const GROUP: i64 = 300_000_000_000_001;
     type Send = fn(&mut Connector) -> Result<i64, ConnectorError>;
     let sends: [(&str, Send); 5] = [
-        ("32", |c| c.rename_thread(GROUP, "Synthetic")),
+        ("32", |c| c.rename_thread(GROUP, "Synthetic", false)),
         ("23", |c| c.add_participants(GROUP, &[PERSON])),
         ("140", |c| c.remove_participant(GROUP, PERSON)),
         ("146", |c| c.delete_thread(GROUP)),
@@ -1857,14 +1857,28 @@ fn connector_manage_requests_refuse_encrypted_threads_and_bad_input() {
         vec![thread_call(GROUP, 16, "Synthetic encrypted")],
     );
     h.wire.take_sent();
-    assert!(h.connector.rename_thread(GROUP, "x").is_err());
+    assert!(h.connector.rename_thread(GROUP, "x", false).is_err());
+    assert!(h.connector.set_thread_image(GROUP, 7, false).is_err());
     assert!(h.connector.add_participants(GROUP, &[PERSON]).is_err());
     assert!(h.connector.remove_participant(GROUP, PERSON).is_err());
     assert!(h.connector.delete_thread(GROUP).is_err());
     assert!(h.connector.mute_thread(GROUP, 0).is_err());
-    assert!(h.connector.rename_thread(1, " ").is_err());
+    assert!(h.connector.rename_thread(1, " ", false).is_err());
     assert!(h.connector.create_group(&[PERSON]).is_err());
     assert!(h.wire.take_sent().is_empty());
+    // A caller that knows the chat is encrypted may only rename it and set its photo.
+    assert!(h.connector.rename_thread(0, "x", true).is_err());
+    assert!(h.connector.rename_thread(GROUP, " ", true).is_err());
+    assert!(h.connector.set_nickname(GROUP, PERSON, "x").is_err());
+    assert!(h.connector.set_quick_emoji(GROUP, "x").is_err());
+    assert!(h.connector.set_thread_theme(GROUP, 1).is_err());
+    assert!(h.connector.pin_message(GROUP, "mid.synthetic", true).is_err());
+    assert!(h.wire.take_sent().is_empty());
+    h.connector.rename_thread(GROUP, "Synthetic", true).unwrap();
+    assert_eq!(sent_task(&h)["label"], "32");
+    h.wire.take_sent();
+    h.connector.set_thread_image(GROUP, 7, true).unwrap();
+    assert_eq!(sent_task(&h)["label"], "37");
 }
 
 #[test]

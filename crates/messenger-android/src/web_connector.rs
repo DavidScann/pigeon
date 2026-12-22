@@ -21,7 +21,7 @@ mod manage;
 mod polls;
 use plain::Outgoing;
 
-use crate::e2ee_connector::{self, E2eeControl, E2eeStart, E2eeStatus};
+use crate::e2ee_connector::{self, E2eeControl, E2eePhase, E2eeStart, E2eeStatus};
 use messenger_core::sqlite::inbox::{
     ContactName, InboxBatch, InboxMessage, InboxStore, MAX_DIRECTORY_UPDATES, MAX_EVENTS, MAX_MENTION_UPDATES, MAX_NAME_BYTES, MentionSpan, MessageMentions, MAX_PICTURE_UPDATES, MAX_THEME_UPDATES, ParticipantChange,
     PictureOwner, PictureUpdate, ReplyLink, StoredPictures, ThemeUpdate, ThreadFolder, ThreadMeta, MessageTimer,
@@ -864,6 +864,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                                 0
                             });
                             shared.observe_manage(&account,&records);
+                            shared.note_membership(&records);
                             shared.observe_polls(&store,&account,&records);
                             outbox.observe_modifications(&shared,&store,&account,&records);
                             outbox.observe_removals(&shared,&store,&records);

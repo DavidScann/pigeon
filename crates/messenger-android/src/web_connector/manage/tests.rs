@@ -30,8 +30,9 @@ impl Fake {
 }
 
 impl ManageGateway for Fake {
-    fn rename(&mut self, key: i64, name: &str) -> Option<i64> {
-        self.task(format!("rename {key} {name}"))
+    fn rename(&mut self, key: i64, name: &str, sealed: bool) -> Option<i64> {
+        let mark = if sealed { " sealed" } else { "" };
+        self.task(format!("rename {key} {name}{mark}"))
     }
     fn nickname(&mut self, key: i64, contact: i64, name: &str) -> Option<i64> {
         self.task(format!("nickname {key} {contact} {name}"))
@@ -42,8 +43,9 @@ impl ManageGateway for Fake {
     fn theme(&mut self, key: i64, theme: i64) -> Option<i64> {
         self.task(format!("theme {key} {theme}"))
     }
-    fn photo(&mut self, key: i64, image: i64) -> Option<i64> {
-        self.task(format!("photo {key} {image}"))
+    fn photo(&mut self, key: i64, image: i64, sealed: bool) -> Option<i64> {
+        let mark = if sealed { " sealed" } else { "" };
+        self.task(format!("photo {key} {image}{mark}"))
     }
     fn add(&mut self, key: i64, ids: &[i64]) -> Option<i64> {
         self.task(format!("add {key} {ids:?}"))
@@ -91,7 +93,7 @@ fn thread(id: i64, kind: i64) -> ThreadMeta {
         thread_id: id.to_string(),
         name: Some("Synthetic".into()),
         kind,
-        encrypted: kind == 16,
+        encrypted: matches!(kind, 15 | 16),
         last_activity_ms: 10,
         unread_count: None,
         has_messages: false,
@@ -171,6 +173,14 @@ impl Fixture {
         self.shared.manage_state(request)
     }
 
+    /// Queued for the encrypted group.
+    fn sent_sealed(&mut self, action: Action) -> u64 {
+        let request = self.queue(SECRET, action).unwrap();
+        self.dispatch(0);
+        assert_eq!(self.state(request), "queued");
+        request
+    }
+
     fn sent(&mut self, thread: i64, action: Action) -> u64 {
         let request = self.queue(thread, action).unwrap();
         self.dispatch(0);
@@ -222,15 +232,184 @@ fn nick(contact: i64, value: &str) -> Action {
 }
 
 #[test]
-fn nothing_is_queued_for_an_encrypted_or_unknown_chat() {
+fn nothing_is_queued_for_an_encrypted_one_to_one_or_an_unknown_chat() {
     let mut f = Fixture::new();
+    const SEALED_ONE: i64 = 44;
+    f.store
+        .upsert_threads(OWN, &[thread(SEALED_ONE, 15)])
+        .unwrap();
+    f.store
+        .apply_participants(OWN, &[member(SEALED_ONE, 7), member(SEALED_ONE, 8)])
+        .unwrap();
+    encrypted_online(&f);
     for action in every_action() {
-        assert_eq!(f.queue(SECRET, action.clone()), None);
+        assert_eq!(f.queue(SEALED_ONE, action.clone()), None);
         assert_eq!(f.queue(999, action), None);
     }
+    assert_eq!(f.shared.queue_photo(&SEALED_ONE.to_string(), jpeg()), None);
     assert!(lock(&f.shared.manage).command.is_none());
     f.dispatch(0);
     assert!(f.gateway.sent.is_empty());
+}
+
+fn encrypted_online(f: &Fixture) {
+    lock(&f.shared.status).e2ee.phase = E2eePhase::Online;
+}
+
+/// What the encrypted client was asked to do.
+fn drain(f: &mut Fixture, answer: GroupChanged) -> Vec<String> {
+    let mut asked = Vec::new();
+    f.shared
+        .drain_group_change(&f.store, OWN, |group, change| {
+            asked.push(match change {
+                GroupChange::Add(ids) => format!("{group} add {ids:?}"),
+                GroupChange::Remove(id) => format!("{group} remove {id}"),
+                GroupChange::Leave => format!("{group} leave"),
+            });
+            answer
+        });
+    asked
+}
+
+#[test]
+fn an_encrypted_group_offers_only_its_name_photo_and_members() {
+    let f = Fixture::new();
+    encrypted_online(&f);
+    for action in [
+        Action::Delete,
+        Action::Mute(-1),
+        nick(8, "Sammy"),
+        emoji("🌻"),
+        Action::Theme(DEFAULT_THEME.0),
+        Action::Pin {
+            message: "a".into(),
+            pinned: true,
+        },
+        Action::Add(vec![7]),
+        Action::Remove(7),
+        Action::Remove(99),
+    ] {
+        assert_eq!(f.queue(SECRET, action), None);
+    }
+}
+
+#[test]
+fn an_encrypted_group_is_renamed_and_photographed_as_one() {
+    let mut f = Fixture::new();
+    f.gateway.encrypted.push(SECRET);
+    let request = f.sent(SECRET, name("New"));
+    f.answer(ChatOutcome::Confirmed);
+    assert_eq!(f.state(request), "done");
+
+    let request = f.shared.queue_photo(&SECRET.to_string(), jpeg()).unwrap();
+    f.dispatch(0);
+    f.gateway.uploads.last().unwrap().2.send(Some(9)).unwrap();
+    f.dispatch(1);
+    assert_eq!(f.state(request), "sent");
+    assert_eq!(f.gateway.sent, ["rename 43 New sealed", "photo 43 9 sealed"]);
+}
+
+#[test]
+fn a_chat_saved_as_the_other_kind_by_the_time_it_leaves_gets_nothing() {
+    for action in [name("New"), Action::Add(vec![11]), Action::Leave] {
+        let mut f = Fixture::new();
+        encrypted_online(&f);
+        let request = f.queue(GROUP, action).unwrap();
+        f.store.upsert_threads(OWN, &[thread(GROUP, 16)]).unwrap();
+        assert!(drain(&mut f, GroupChanged::Done).is_empty(), "not the client's");
+        f.dispatch(0);
+        assert_eq!(f.state(request), "failed");
+        assert!(f.gateway.sent.is_empty());
+    }
+}
+
+#[test]
+fn members_of_an_encrypted_group_change_only_through_the_encrypted_client() {
+    let mut f = Fixture::new();
+    encrypted_online(&f);
+    let wanted = [
+        (Action::Add(vec![11, 12]), r#"43@g.us add ["11", "12"]"#),
+        (Action::Remove(8), "43@g.us remove 8"),
+        (Action::Leave, "43@g.us leave"),
+    ];
+    for (action, asked) in wanted {
+        let request = f.sent_sealed(action);
+        f.dispatch(100);
+        assert_eq!(f.state(request), "queued");
+        assert_eq!(drain(&mut f, GroupChanged::Done), [asked]);
+        assert_eq!(f.state(request), "done");
+        assert!(drain(&mut f, GroupChanged::Done).is_empty(), "only once");
+    }
+    for (answer, state) in [
+        (GroupChanged::Partial, "partial"),
+        (GroupChanged::Refused, "failed"),
+        (GroupChanged::NotSent, "failed"),
+        (GroupChanged::Unconfirmed, "unknown"),
+    ] {
+        let request = f.sent_sealed(Action::Add(vec![11]));
+        assert_eq!(drain(&mut f, answer).len(), 1);
+        assert_eq!(f.state(request), state);
+        f.dispatch(1_000);
+        assert!(drain(&mut f, GroupChanged::Done).is_empty());
+        assert_eq!(f.state(request), state);
+    }
+    assert!(f.gateway.sent.is_empty(), "nothing went unencrypted");
+}
+
+#[test]
+fn a_waiting_change_is_dropped_with_the_encrypted_connection() {
+    let mut f = Fixture::new();
+    for action in [Action::Add(vec![11]), Action::Remove(8), Action::Leave] {
+        assert_eq!(f.queue(SECRET, action), None, "the client is not online");
+    }
+    encrypted_online(&f);
+    let request = f.sent_sealed(Action::Remove(8));
+    f.shared.retire_encrypted_commands();
+    assert_eq!(f.state(request), "failed");
+    encrypted_online(&f);
+    assert!(drain(&mut f, GroupChanged::Done).is_empty(), "not after a reconnect");
+
+    let request = f.sent_sealed(Action::Leave);
+    f.shared.finish_manage();
+    assert_eq!(f.state(request), "failed");
+    assert!(drain(&mut f, GroupChanged::Done).is_empty());
+}
+
+#[test]
+fn a_change_to_an_encrypted_group_is_checked_again_before_leaving() {
+    let mut f = Fixture::new();
+    encrypted_online(&f);
+    let off = f.sent_sealed(Action::Leave);
+    f.shared.set_sending_allowed(false);
+    assert!(drain(&mut f, GroupChanged::Done).is_empty());
+    assert_eq!(f.state(off), "failed");
+    f.shared.set_sending_allowed(true);
+
+    let syncing = f.sent_sealed(Action::Leave);
+    lock(&f.shared.status).phase = Phase::Syncing;
+    assert!(drain(&mut f, GroupChanged::Done).is_empty());
+    assert_eq!(f.state(syncing), "failed");
+    lock(&f.shared.status).phase = Phase::Live;
+
+    let gone = f.sent_sealed(Action::Remove(8));
+    f.store
+        .apply_participants(
+            OWN,
+            &[ParticipantChange::Remove {
+                thread_id: SECRET.to_string(),
+                contact_id: "8".into(),
+            }],
+        )
+        .unwrap();
+    assert!(drain(&mut f, GroupChanged::Done).is_empty());
+    assert_eq!(f.state(gone), "failed");
+
+    let held = f.sent_sealed(Action::Add(vec![11]));
+    f.store
+        .set_thread_folders(OWN, &[(SECRET.to_string(), ThreadFolder::Requests)])
+        .unwrap();
+    assert!(drain(&mut f, GroupChanged::Done).is_empty());
+    assert_eq!(f.state(held), "failed");
 }
 
 #[test]
@@ -937,7 +1116,7 @@ fn only_a_thread_row_with_that_value_confirms_an_emoji_or_theme() {
 fn a_group_photo_is_for_a_group_the_account_is_in() {
     let mut f = Fixture::new();
     let photo = |f: &Fixture, chat: i64, bytes| f.shared.queue_photo(&chat.to_string(), bytes);
-    for chat in [DIRECT, SECRET, 999] {
+    for chat in [DIRECT, 999] {
         assert_eq!(photo(&f, chat, jpeg()), None);
     }
     let big = {

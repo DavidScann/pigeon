@@ -27,9 +27,15 @@ const REPLACE_OPTIMISTIC_THREAD: &str = "replaceOptimisticThread";
 
 impl Connector {
     /// Rename a group. Has a server effect. The caller checks that the thread
-    /// is a group the account is in; this refuses encrypted threads it knows.
-    pub fn rename_thread(&mut self, thread_key: i64, name: &str) -> Result<i64, ConnectorError> {
-        self.check_plain(thread_key)?;
+    /// is a group the account is in and says whether its saved chat is encrypted;
+    /// without that, this refuses encrypted threads it knows.
+    pub fn rename_thread(
+        &mut self,
+        thread_key: i64,
+        name: &str,
+        encrypted: bool,
+    ) -> Result<i64, ConnectorError> {
+        self.check_group(thread_key, encrypted)?;
         self.open_task(
             &RenameThread { thread_key, name },
             PendingKind::Manage { thread_key },
@@ -60,13 +66,15 @@ impl Connector {
     }
 
     /// Set a group's photo to an uploaded image. Has a server effect. The caller
-    /// checks that the thread is a group the account is in.
+    /// checks the thread as for [`Self::rename_thread`]. The image is an ordinary
+    /// upload, also for an encrypted group.
     pub fn set_thread_image(
         &mut self,
         thread_key: i64,
         image_id: i64,
+        encrypted: bool,
     ) -> Result<i64, ConnectorError> {
-        self.check_plain(thread_key)?;
+        self.check_group(thread_key, encrypted)?;
         let task = SetThreadImage {
             thread_key,
             image_id,

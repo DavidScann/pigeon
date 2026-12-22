@@ -33,6 +33,7 @@ use messenger_protocol::{
     connector::Transport,
     e2ee_message::{Content, Edit, EphemeralSetting, MediaKind, MediaStub, Reaction, Revoke, common::{MessageKey, MessageText}},
     mention::{self, Mention},
+    lightspeed::Record,
     web_session::{BootstrapPage, WebHost, WebSessionCookies},
 };
 use rand::rngs::OsRng;
@@ -397,12 +398,15 @@ pub(crate) struct E2eeControl {
     pub(crate) stop: AtomicBool,
     pub(crate) finished: AtomicBool,
     store: Mutex<Option<EncryptedFileStore>>,
+    /// Groups whose member list the web session saw change, by thread id; true when
+    /// someone was removed. Kept across connections until the client takes them.
+    group_notes: Mutex<BTreeMap<String, bool>>,
 }
 
 impl E2eeControl {
     pub(crate) fn new() -> Self {
         Self { commands: Mutex::new(VecDeque::new()), stop: AtomicBool::new(false), finished: AtomicBool::new(false),
-            store: Mutex::new(None) }
+            store: Mutex::new(None), group_notes: Mutex::default() }
     }
 }
 
@@ -416,6 +420,27 @@ impl Shared {
         status.e2ee.error = None;
         lock(&self.e2ee.commands).push_back(Command::Register);
         true
+    }
+}
+
+impl Shared {
+    /// Member rows the server sent: a removal costs the group's sender key, any other
+    /// change only the cached list. Harmless for a thread that is not an encrypted group.
+    pub(crate) fn note_membership(&self, records: &[Record]) {
+        let mut notes = lock(&self.e2ee.group_notes);
+        for record in records {
+            let (thread, removed) = match record {
+                Record::ParticipantRemoved { thread_key, .. } => (*thread_key, true),
+                Record::ParticipantAdded(added) => (added.thread_key, false),
+                Record::ParticipantsCleared { thread_key } => (*thread_key, false),
+                _ => continue,
+            };
+            *notes.entry(thread.to_string()).or_default() |= removed;
+        }
+    }
+
+    fn take_group_notes(&self) -> BTreeMap<String, bool> {
+        std::mem::take(&mut *lock(&self.e2ee.group_notes))
     }
 }
 
@@ -551,10 +576,11 @@ impl Shared {
     /// Called only by the client worker outside a live connection. Detach the
     /// entire queue before the next connection, even with a zero backoff. Only
     /// jobs still in the queue can safely be classified as never transmitted.
-    fn retire_encrypted_commands(&self) {
+    pub(crate) fn retire_encrypted_commands(&self) {
         let pending = {
             let mut status = lock(&self.status);
             if status.e2ee.phase == E2eePhase::Online { status.e2ee.phase = E2eePhase::Off; }
+            self.retire_group_change();
             std::mem::take(&mut *lock(&self.e2ee.commands))
         };
         for command in pending {
@@ -1675,6 +1701,19 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
     let mut hosts = media::DownloadHosts::default();
     loop {
         if stopping(shared) { let _ = client.close(); lock(&shared.status).e2ee.phase = E2eePhase::Off; return Ended::Finished; }
+        // Before anything queued is sealed, so it uses a list and key that fit.
+        for (thread, removed) in shared.take_group_notes() {
+            let group = messenger_e2ee::group::address(&thread);
+            if removed { client.group_changed(&group); } else { client.forget_group(&group); }
+        }
+        if shared.group_change_waiting() {
+            if sink.store.is_none() { sink.store = open_inbox(shared, inbox, account); }
+            match sink.store.as_ref() {
+                Some(store) => shared.drain_group_change(store, account,
+                    |group, change| client.change_group(group, change, SEND_TIMEOUT)),
+                None => shared.retire_group_change(),
+            }
+        }
         let command = lock(&shared.e2ee.commands).pop_front();
         let (command, command_send) = match command {
             Some(Command::Download { thread, id, reply, expires }) => {
@@ -1841,6 +1880,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn member_rows_are_noted_for_the_client_and_a_removal_is_not_forgotten() {
+        let shared = Shared::new(true);
+        shared.note_membership(&[
+            Record::ParticipantRemoved { thread_key: 42, contact_id: 8 },
+            Record::ParticipantsCleared { thread_key: 43 },
+        ]);
+        shared.note_membership(&[Record::ParticipantsCleared { thread_key: 42 }]);
+        assert_eq!(shared.take_group_notes(),
+            BTreeMap::from([("42".to_owned(), true), ("43".to_owned(), false)]));
+        assert!(shared.take_group_notes().is_empty());
     }
 
     #[test]

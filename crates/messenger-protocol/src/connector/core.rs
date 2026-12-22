@@ -592,6 +592,23 @@ impl Connector {
                 .is_some_and(|live| !live.dead && !live.encrypted_threads.contains(&thread_key))
     }
 
+    /// Only for the group's name and photo, which are the same tasks for an
+    /// encrypted group. Everything else goes through [`Self::check_plain`].
+    pub(super) fn check_group(
+        &self,
+        thread_key: i64,
+        encrypted: bool,
+    ) -> Result<(), ConnectorError> {
+        if !encrypted {
+            return self.check_plain(thread_key);
+        }
+        match &self.live {
+            Some(live) if !live.dead && thread_key > 0 => Ok(()),
+            Some(_) => Err(RequestError::InvalidThreadKey.into()),
+            None => Err(ConnectorError::NotConnected),
+        }
+    }
+
     pub(super) fn check_plain(&self, thread_key: i64) -> Result<(), ConnectorError> {
         if self.live.is_none() {
             return Err(ConnectorError::NotConnected);
