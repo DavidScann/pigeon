@@ -630,6 +630,13 @@ fn sync_push_decodes_records_acks_and_skips_encrypted_content() {
             thread_call(ENCRYPTED_THREAD, 15, "Synthetic secret"),
             message_call(THREAD, "mid.$plain", "plain text"),
             message_call(ENCRYPTED_THREAD, "mid.$secret", "hidden text"),
+            call("clearPinnedMessages", row(1, &[(0, int(THREAD))])),
+            call("clearPinnedMessages", row(1, &[(0, int(ENCRYPTED_THREAD))])),
+            call("setPinnedMessage", row(3, &[(0, int(THREAD)), (1, json!("mid.$plain")), (2, int(1))])),
+            call(
+                "setPinnedMessage",
+                row(3, &[(0, int(ENCRYPTED_THREAD)), (1, json!("mid.$secret")), (2, int(1))]),
+            ),
         ],
     );
     h.wire.push(&[establish_ok(s), data(s, 5, true, &push)]);
@@ -650,6 +657,16 @@ fn sync_push_decodes_records_acks_and_skips_encrypted_content() {
         })
         .collect();
     assert_eq!(messages, ["mid.$plain"]);
+    // Pin rows of an encrypted chat are dropped like its messages.
+    let pins: Vec<_> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::PinsCleared { thread_key } => Some(*thread_key),
+            Record::MessagePinned(pin) => Some(pin.thread_key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pins, [THREAD, THREAD]);
     assert_eq!(
         records
             .iter()
