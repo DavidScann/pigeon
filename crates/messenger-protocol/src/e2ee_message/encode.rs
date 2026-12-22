@@ -47,6 +47,7 @@ pub enum EncodeError {
     EmptyTarget,
     /// A reaction emoji is longer than [`MAX_REACTION_BYTES`].
     ReactionTooLong { len: usize, max: usize },
+    UnsupportedCaption,
 }
 
 impl fmt::Display for EncodeError {
@@ -58,6 +59,7 @@ impl fmt::Display for EncodeError {
             Self::EmptyDestination => write!(f, "device-sent destination is empty"),
             Self::EmptyTarget => write!(f, "message target is missing or invalid"),
             Self::ReactionTooLong { len, max } => write!(f, "reaction of {len} bytes exceeds {max}"),
+            Self::UnsupportedCaption => write!(f, "this attachment does not support a caption"),
         }
     }
 }
@@ -111,6 +113,19 @@ pub fn encode_media_application(media: &super::MediaStub, key: &[u8; FRANKING_KE
     sub.bytes(1, &media.transport_payload).int32(2, media.transport_version.unwrap_or(1));
     let mut body = Writer::new();
     body.message(1, &sub);
+    // ImageMessage and VideoMessage field 2 is a nested MessageText.
+    // Document and audio use the same field number for different data.
+    if let Some(caption) = &media.caption {
+        if !matches!(field, 2 | 9) { return Err(EncodeError::UnsupportedCaption); }
+        if caption.text.len() > MAX_TEXT_BYTES {
+            return Err(EncodeError::TextTooLong { len: caption.text.len(), max: MAX_TEXT_BYTES });
+        }
+        if !caption.text.is_empty() {
+            let mut text = Writer::new();
+            text.string(1, &caption.text);
+            body.message(2, &text);
+        }
+    }
     if field == 7 {
         if let Some(name) = &media.file_name { body.string(2, name); }
     }
@@ -392,6 +407,28 @@ mod tests {
     use super::*;
     use crate::e2ee_message::content::Content;
     use crate::e2ee_message::decode::decode_message;
+
+    #[test]
+    fn photo_and_video_caption_round_trip_as_one_message() {
+        use crate::e2ee_message::{MediaStub, MediaKind::*, common::MessageText};
+        let key = [7; FRANKING_KEY_LEN];
+        let mut photo = MediaStub { transport_payload: vec![1, 2, 3], transport_version: Some(1),
+            caption: Some(MessageText::plain("snow 🎿\n雪")), ..MediaStub::default() };
+        for kind in [Image, Video] {
+            photo.kind = Some(kind);
+            let app = encode_media_application(&photo, &key).unwrap();
+            let decoded = decode_message(&encode_transport(&app, 4, None).unwrap()).unwrap();
+            assert_eq!(decoded.content, Content::Media(photo.clone()));
+            assert!(!format!("{:?}", decoded.content).contains("snow"));
+        }
+        for kind in [Audio, Sticker, Document] {
+            photo.kind = Some(kind);
+            assert_eq!(encode_media_application(&photo,&key), Err(EncodeError::UnsupportedCaption));
+        }
+        photo.kind = Some(Image);
+        photo.caption = Some(MessageText::plain("雪".repeat(MAX_TEXT_BYTES / 3 + 1)));
+        assert!(matches!(encode_media_application(&photo,&key), Err(EncodeError::TextTooLong { .. })));
+    }
 
     #[test]
     fn reply_context_is_inside_the_application_and_preserves_the_body() {

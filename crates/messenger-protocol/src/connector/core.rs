@@ -528,7 +528,12 @@ impl Connector {
     }
 
     pub fn send_attachment(&mut self, thread_key: i64, fbid: i64) -> Result<i64, ConnectorError> {
-        self.send_message(thread_key, "", Some(fbid), None)
+        self.send_captioned_attachment(thread_key, fbid, "")
+    }
+
+    /// Keep the optional caption and the uploaded file in the same send task.
+    pub fn send_captioned_attachment(&mut self, thread_key: i64, fbid: i64, caption: &str) -> Result<i64, ConnectorError> {
+        self.send_message(thread_key, caption, Some(fbid), None)
     }
 
     pub fn send_sticker(&mut self, thread_key: i64, sticker: i64) -> Result<i64, ConnectorError> {

@@ -68,6 +68,7 @@ final class ForwardSheet {
     private final Runnable tick = this::tick, look = () -> load(null);
     private Dialog dialog;
     private EditText query;
+    private EditText caption;
     private TextView status;
     private BaseAdapter adapter;
     private String cursor;
@@ -80,7 +81,7 @@ final class ForwardSheet {
      */
     ForwardSheet(Activity activity, String account, Palette palette, BiConsumer<TextView, String> avatar,
             NativeSendFlow.Sender sender, String title, CharSequence label, Bitmap picture, String text,
-            ForwardFlow.Files files, int count, Runnable closed, Runnable release) {
+            ForwardFlow.Files files, int count, String initialCaption, Runnable closed, Runnable release) {
         this.count = count;
         this.title = title;
         this.closed = closed;
@@ -93,6 +94,35 @@ final class ForwardSheet {
         this.release = release;
         this.path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
         this.flow = new ForwardFlow(sender, text, files, count, this::changed);
+        if (initialCaption != null) caption = captionField(activity, palette, initialCaption);
+    }
+
+    static EditText captionField(Activity activity, Palette palette, String initial) {
+        EditText field = new EditText(activity);
+        field.setHint("Add a caption");
+        field.setContentDescription("Attachment caption");
+        field.setSaveEnabled(false);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        field.setMaxLines(3);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        field.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        if (palette != null) {
+            field.setTextColor(palette.ink);
+            field.setHintTextColor(palette.muted);
+        }
+        field.setText(initial);
+        return field;
+    }
+
+    static String captionText(EditText field) {
+        if (field == null) return "";
+        String text = ShareInput.caption(field.getText());
+        if (text == null) {
+            field.setError("Please shorten or correct this caption.");
+            field.requestFocus();
+        }
+        return text;
     }
 
     private int dp(int n) { return Math.round(activity.getResources().getDisplayMetrics().density * n); }
@@ -147,6 +177,10 @@ final class ForwardSheet {
         what.setEllipsize(TextUtils.TruncateAt.END);
         content.addView(what, new LinearLayout.LayoutParams(0, -2, 1));
         column.addView(content);
+        if (caption != null) {
+            caption.setPadding(dp(16), dp(8), dp(16), dp(8));
+            column.addView(caption, new LinearLayout.LayoutParams(-1, -2));
+        }
 
         query = new EditText(activity);
         query.setSingleLine(true);
@@ -260,7 +294,7 @@ final class ForwardSheet {
         send.setBackground(ready ? pill() : null);
         send.setContentDescription(button(state) + ", " + name);
         send.setOnClickListener(v -> {
-            if (hidden || MessengerSyncState.signingOut || !flow.press(thread)) return;
+            if (hidden || MessengerSyncState.signingOut || !flow.press(thread, captionText(caption))) return;
             pressed.add(thread);
             startTicking();
         });

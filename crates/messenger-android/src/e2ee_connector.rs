@@ -450,7 +450,8 @@ impl Shared {
             SendAction::Reply(id) | SendAction::Edit(id) => usable_id(id) && valid_text(),
             SendAction::Unsend(id) => usable_id(id),
             SendAction::Reaction(id) => usable_id(id) && usable_emoji(text),
-            SendAction::File(file) => text.is_empty() && (1..=media::MAX_BYTES).contains(&file.bytes.len()),
+            SendAction::File(file) => (1..=media::MAX_BYTES).contains(&file.bytes.len())
+                && (text.is_empty() || valid_text() && matches!(file.kind, MediaKind::Image | MediaKind::Video)),
         };
         if !valid { return None; }
         let mut status = lock(&self.status);
@@ -678,7 +679,7 @@ fn stopping(shared: &Shared) -> bool {
 pub(crate) trait TextSender {
     fn send_text(&mut self, peer: &str, text: &str, timeout: Duration) -> SendReport;
     fn send_reply(&mut self, peer: &str, text: &str, target: &str, author: &str, timeout: Duration) -> SendReport;
-    fn send_file(&mut self, _peer: &str, _file: &Upload, _timeout: Duration) -> Option<(SendReport, MediaStub)> { None }
+    fn send_file(&mut self, _peer: &str, _file: &Upload, _caption: &str, _timeout: Duration) -> Option<(SendReport, MediaStub)> { None }
     fn send_reaction(&mut self, _peer: &str, _reaction: &Reaction, _timeout: Duration) -> SendReport {
         SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
     }
@@ -697,8 +698,9 @@ impl<T: Transport> TextSender for Client<T> {
     fn send_reply(&mut self, peer: &str, text: &str, target: &str, author: &str, timeout: Duration) -> SendReport {
         Client::send_reply(self, peer, text, target, author, timeout)
     }
-    fn send_file(&mut self, peer: &str, file: &Upload, timeout: Duration) -> Option<(SendReport, MediaStub)> {
-        let media = self.media_connection(timeout)?.upload(file)?;
+    fn send_file(&mut self, peer: &str, file: &Upload, caption: &str, timeout: Duration) -> Option<(SendReport, MediaStub)> {
+        let mut media = self.media_connection(timeout)?.upload(file)?;
+        if !caption.is_empty() { media.caption = Some(MessageText::plain(caption)); }
         Some((self.send_media(peer, &media, timeout), media))
     }
     fn send_reaction(&mut self, peer: &str, reaction: &Reaction, timeout: Duration) -> SendReport { Client::send_reaction(self, peer, reaction, timeout) }
@@ -776,7 +778,7 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         SendAction::Reaction(target) => return finish(execute_reaction(sender, store, shared, account, &chat, thread_id, target, text)),
         SendAction::Edit(target) => return finish(execute_edit(sender, store, shared, account, chat.address(), thread_id, target, text)),
         SendAction::Unsend(target) => return finish(execute_unsend(sender, store, shared, account, chat.address(), thread_id, target)),
-        SendAction::File(file) => match sender.send_file(chat.address(), file, SEND_TIMEOUT) {
+        SendAction::File(file) => match sender.send_file(chat.address(), file, text, SEND_TIMEOUT) {
             Some((report, media)) => (report, Some(media)),
             None => return finish(E2eeSend::not_sent(("upload_failed",106))),
         },
@@ -2243,6 +2245,14 @@ mod tests {
     }
 
     impl TextSender for Scripted {
+        fn send_file(&mut self, peer: &str, file: &Upload, caption: &str, timeout: Duration) -> Option<(SendReport, MediaStub)> {
+            let media = MediaStub {
+                kind: Some(file.kind),
+                caption: (!caption.is_empty()).then(|| MessageText::plain(caption)),
+                ..MediaStub::default()
+            };
+            Some((self.send_text(peer, caption, timeout), media))
+        }
         fn send_text(&mut self, peer: &str, text: &str, _timeout: Duration) -> SendReport {
             self.calls.push((peer.to_owned(), text.len()));
             SendReport { message_id: "7000000000000000042".into(), outcome: self.outcome.clone() }
@@ -2387,6 +2397,35 @@ mod tests {
         assert_eq!(sender.calls.len(), asked);
         assert_eq!(resolve(&store, None), None);
         drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_caption_stays_with_one_confirmed_upload_and_out_of_status() {
+        let dir = scratch("caption");
+        let mut store = inbox_for_sends(&dir);
+        let shared = Shared::new(true);
+        registered(&shared, E2eePhase::Online, None);
+        let upload = |kind| Upload {
+            kind, name: "lake.png".into(), mime: "image/png".into(), bytes: Zeroizing::new(vec![9, 7]),
+            width: 1, height: 1, thumbnail: Zeroizing::new(Vec::new()), gif: false, voice_note: false,
+        };
+        let caption = "synthetic caption 🎿\n雪";
+        for kind in [MediaKind::Sticker, MediaKind::Document, MediaKind::Audio] {
+            assert!(shared.enqueue(THREAD, caption, Some(upload(kind))).is_none());
+        }
+        assert!(shared.enqueue(THREAD, &"雪".repeat(7_000), Some(upload(MediaKind::Video))).is_none());
+        let request = shared.enqueue(THREAD, caption, Some(upload(MediaKind::Image))).unwrap();
+        let Some(Command::SendText(job)) = lock(&shared.e2ee.commands).pop_front() else { panic!() };
+        assert_eq!(request, job.request);
+        let mut sender = Scripted::new(SendOutcome::Confirmed(Confirmation {
+            server_time: Some(100), server_id: None, devices_stale: false,
+        }));
+        assert_eq!(execute_send(&mut sender, &mut store, &shared, &ACCOUNT.to_string(), &mut 0, &job), E2eeSend::Confirmed);
+        assert_eq!(sender.calls, [(PEER.to_owned(), caption.len())]);
+        assert_eq!(store.message("7000000000000000042").unwrap().unwrap().body, caption);
+        assert_eq!(store.message_detail("7000000000000000042").unwrap().kind, MessageKind::Image);
+        assert!(!shared.status_json().contains("synthetic"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

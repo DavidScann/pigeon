@@ -53,7 +53,7 @@ public final class ShareActivity extends Activity {
         Intent intent = getIntent();
         try {
             shared = files(intent);
-            if (shared != null && shared.isEmpty()) words = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            if (shared != null && shared.size() <= 1) words = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
         } catch (RuntimeException malformed) { shared = null; }
         if (shared == null || shared.isEmpty() && ShareInput.text(words) == null) {
             line.setText("Choose text or files to share.");

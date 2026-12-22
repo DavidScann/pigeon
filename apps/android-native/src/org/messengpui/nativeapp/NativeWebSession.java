@@ -62,7 +62,7 @@ final class NativeWebSession {
      * A plain upload sends the original bytes. A zero result means nothing was queued.
      */
     static native long sendMediaNative(long handle, int route, String thread, String name, String mime, byte[] bytes, boolean sticker,
-            boolean gif, boolean voiceNote, int width, int height, byte[] thumbnail);
+            boolean gif, boolean voiceNote, int width, int height, byte[] thumbnail, String caption);
 
     /** A text reply. The native worker checks the conversation and resolves the original author. */
     static native long replyNative(long handle, int route, String thread, String messageId, String text);

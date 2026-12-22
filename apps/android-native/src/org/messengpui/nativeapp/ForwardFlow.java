@@ -29,6 +29,7 @@ final class ForwardFlow {
         /** How many files this chat has. */
         int sent;
         long connection, revision;
+        String caption = "";
     }
 
     private final NativeSendFlow.Sender sender;
@@ -81,10 +82,14 @@ final class ForwardFlow {
     /** Whether something is still on its way to a chat. */
     boolean busy() { return active != null; }
 
-    boolean press(String thread) {
+    boolean press(String thread) { return press(thread, ""); }
+
+    boolean press(String thread, String caption) {
         State now = state(thread);
         if (closed || thread == null || now != State.READY && now != State.FAILED) return false;
+        if (caption == null || !caption.isEmpty() && (files == null || count != 1)) return false;
         Row row = rows.computeIfAbsent(thread, unused -> new Row());
+        row.caption = caption;
         row.connection = sender.connection();
         row.revision = sender.routeRevision(thread);
         waiting.add(thread);
@@ -123,8 +128,11 @@ final class ForwardFlow {
                     made[0] = true;
                     if (!current(thread)) return;
                     if (!sender.online(kind)) finish(State.FAILED, "Not connected." + nothing());
-                    else if (file == null) finish(State.FAILED, "Couldn\u2019t open the file." + nothing());
-                    else submitted(sender.sendFile(thread, kind, file));
+                    else {
+                        NativeSendFlow.File prepared = file == null ? null : file.withCaption(rows.get(thread).caption);
+                        if (prepared == null) finish(State.FAILED, "Couldn\u2019t open the file." + nothing());
+                        else submitted(sender.sendFile(thread, kind, prepared));
+                    }
                 });
             }
         });
@@ -179,6 +187,7 @@ final class ForwardFlow {
     private void finish(State state, String line) {
         String thread = active;
         int sent = rows.get(thread).sent;
+        rows.get(thread).caption = "";
         active = null;
         request = 0;
         set(thread, state, state == State.SENT || sent == 0 ? line : sent + " of " + count + " sent. " + line);

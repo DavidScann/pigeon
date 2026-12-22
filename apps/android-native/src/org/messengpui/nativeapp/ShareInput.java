@@ -19,6 +19,15 @@ final class ShareInput {
                 || text.getBytes(StandardCharsets.UTF_8).length > MAX_TEXT ? null : text;
     }
 
+    /** Empty is fine, null means the user must shorten or correct the caption. */
+    static String caption(CharSequence value) {
+        if (value == null) return "";
+        String words = value.toString().trim();
+        if (words.isEmpty()) return "";
+        if (words.length() > MAX_TEXT || !StandardCharsets.UTF_8.newEncoder().canEncode(words)) return null;
+        return text(words);
+    }
+
     /**
      * Whether a file address may be read. A plain path is refused, and so is this app's own storage: this app
      * can read that whoever asks, so another app could otherwise have a private file offered for sending.

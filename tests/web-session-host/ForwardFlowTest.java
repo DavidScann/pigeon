@@ -18,6 +18,7 @@ public final class ForwardFlowTest {
 
     private static final class Session implements NativeSendFlow.Sender {
         final List<String> sent = new ArrayList<>();
+        final List<String> captions = new ArrayList<>();
         final List<Consumer<Kind>> checks = new ArrayList<>();
         final Map<Long, NativeSendFlow.Outcome> outcomes = new HashMap<>();
         boolean online = true, live = true, accept = true;
@@ -34,6 +35,7 @@ public final class ForwardFlowTest {
             return next++;
         }
         public long sendFile(String thread, Kind kind, NativeSendFlow.File file) {
+            captions.add(file.caption);
             sent.add(thread + "|" + kind + "|file " + file.name);
             return next++;
         }
@@ -47,6 +49,7 @@ public final class ForwardFlowTest {
         oneAtATime();
         failuresAndUnknowns();
         files();
+        captions();
         several();
         routeChanges();
         closing();
@@ -135,6 +138,24 @@ public final class ForwardFlowTest {
         boolean refused = false;
         try { new ForwardFlow(session, null, null, 1, () -> {}); } catch (IllegalArgumentException expected) { refused = true; }
         check(refused, "something to send is required");
+    }
+
+    private static void captions() {
+        Session session = new Session();
+        NativeSendFlow.File file = new NativeSendFlow.File("lake.png", "image/png", new byte[1], false, 1, 1, new byte[0]);
+        ForwardFlow flow = new ForwardFlow(session, null, (i, k, done) -> done.accept(file), 1, () -> {});
+        check(!flow.press("a", null) && flow.press("a", "one") && flow.press("b", "two"), "capture at press time");
+        session.answer(Kind.PLAIN);
+        session.end(1, "confirmed");
+        flow.refresh();
+        session.answer(Kind.ENCRYPTED);
+        check(session.captions.equals(java.util.Arrays.asList("one", "two")) && file.caption.isEmpty(),
+                "a reused file has an independent caption per chat");
+        check(session.sent.size()==2 && !flow.press("a","changed"), "captions are never another text message");
+        check(new NativeSendFlow.File("a.webp", "image/webp", new byte[1], true, 1, 1, new byte[0])
+                .withCaption("words") == null && !NativeSendFlow.File.supportsCaption("application/pdf"), "no silent caption loss");
+        check(new ForwardFlow(session, null, (i, k, done) -> {}, 2, () -> {}).press("c","words")==false,
+                "no ambiguous album caption");
     }
 
     private static void several() {

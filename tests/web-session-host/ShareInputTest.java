@@ -17,6 +17,10 @@ public final class ShareInputTest {
         StringBuilder wide = new StringBuilder();
         for (int i = 0; i < ShareInput.MAX_TEXT / 2; i++) wide.append('\u20ac');
         check(ShareInput.text(wide) == null, "counted in bytes");
+        check("".equals(ShareInput.caption(null)) && "".equals(ShareInput.caption("   "))
+                && "snow 🎿\n雪".equals(ShareInput.caption(" snow 🎿\n雪 ")), "optional caption preserves Unicode");
+        check(ShareInput.caption(wide) == null && ShareInput.caption("\ud800") == null,
+                "never trim a long caption to fit or replace a broken surrogate");
 
         String self = "org.example.self";
         check(ShareInput.readable("content", "photos", "org.example.photos", self), "another app's file");

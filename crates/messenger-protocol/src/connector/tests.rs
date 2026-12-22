@@ -1114,7 +1114,7 @@ fn reaction_timeout_is_uncertain_and_never_retried() {
 #[test]
 fn media_and_reply_use_message_confirmation_and_refuse_cutovers() {
     let mut h = harness();
-    let media = h.connector.send_attachment(THREAD, i64::MAX).unwrap();
+    let media = h.connector.send_captioned_attachment(THREAD, i64::MAX, "test 🎿").unwrap();
     let reply = h
         .connector
         .send_reply(THREAD, SERVER_MESSAGE_ID, "reply")
@@ -1131,6 +1131,7 @@ fn media_and_reply_use_message_confirmation_and_refuse_cutovers() {
         })
         .collect();
     assert_eq!(tasks[0]["attachment_fbids"], json!([i64::MAX]));
+    assert_eq!(tasks[0]["text"], "test 🎿");
     assert_eq!(
         tasks[1]["reply_metadata"]["reply_source_id"],
         SERVER_MESSAGE_ID

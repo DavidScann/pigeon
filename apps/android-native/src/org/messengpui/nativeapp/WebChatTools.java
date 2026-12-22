@@ -215,7 +215,7 @@ final class WebChatTools implements NativeInboxView.Features {
     /** Text goes straight to the chat list. A file is opened first, and chosen when the message has several. */
     @Override public void forward(NativeInbox.Message row) {
         if (!canForward(row)) { note("This message can\u2019t be forwarded now"); return; }
-        if (row.kind == NativeInbox.KIND_TEXT) showForward("Forward", row.body, null, row.body, null, 1, () -> {}, () -> {});
+        if (row.kind == NativeInbox.KIND_TEXT) showForward("Forward", row.body, null, row.body, null, 1, null, () -> {}, () -> {});
         else openPart(source.session(), row, null, true);
     }
 
@@ -241,15 +241,17 @@ final class WebChatTools implements NativeInboxView.Features {
         if (shared.isEmpty()) {
             String text = ShareInput.text(words);
             if (text == null) return words == null ? "There is nothing to share." : "This text is empty or too long to send.";
-            showForward("Send to", text, null, text, null, 1, () -> closed.accept(null), released);
+            showForward("Send to", text, null, text, null, 1, null, () -> closed.accept(null), released);
             return null;
         }
         if (shared.size() > ShareInput.MAX_FILES) return "Share up to " + ShareInput.MAX_FILES + " files at a time.";
         for (Uri file : shared) if (!readable(file)) return shared.size() == 1 ? "This file can\u2019t be shared here."
                 : "One of these files can\u2019t be shared here.";
+        String caption = shared.size() == 1 ? ShareInput.caption(words) : "";
+        if (caption == null) return "The shared caption is too long or invalid. Shorten it and share again.";
         files.execute(() -> {
             if (shared.size() > 1) shareSeveral(shared, type, closed, released);
-            else shareOne(shared.get(0), type, closed, released);
+            else shareOne(shared.get(0), type, caption, closed, released);
         });
         return null;
     }
@@ -265,7 +267,7 @@ final class WebChatTools implements NativeInboxView.Features {
         return ShareInput.readable(file.getScheme(), authority, owner, activity.getPackageName());
     }
 
-    private void shareOne(Uri file, String type, java.util.function.Consumer<String> closed, Runnable released) {
+    private void shareOne(Uri file, String type, String caption, java.util.function.Consumer<String> closed, Runnable released) {
         Opened opened = null;
         try { opened = open(file, type); }
         catch (Exception | OutOfMemoryError unreadable) { /* Told below. */ }
@@ -276,8 +278,10 @@ final class WebChatTools implements NativeInboxView.Features {
                 Arrays.fill(read.raw, (byte)0);
                 return;
             }
+            boolean supported = NativeSendFlow.File.supportsCaption(read.mime);
+            if (!supported && !caption.isEmpty()) note("Only the file will be shared. This format can’t include a caption.");
             offerFile("Send to", ShareInput.kind(read.mime), AttachmentExport.of(read.title, read.mime), read.raw,
-                    false, () -> closed.accept(null), released);
+                    false, supported ? caption : null, () -> closed.accept(null), released);
         });
     }
 
@@ -333,7 +337,7 @@ final class WebChatTools implements NativeInboxView.Features {
                         activity.runOnUiThread(() -> done.accept(made));
                     });
                 } catch (RejectedExecutionException closing) { done.accept(null); }
-            }, names.size(), () -> closed.accept(null), () -> {
+            }, names.size(), null, () -> closed.accept(null), () -> {
                 later(() -> { wipe(last[0]); spool.close(); });
                 released.run();
             });
@@ -352,21 +356,21 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     private void showForward(String title, String label, Bitmap picture, String text, ForwardFlow.Files made,
-            int count, Runnable closed, Runnable release) {
+            int count, String caption, Runnable closed, Runnable release) {
         if (forwarding != null) forwarding.dismiss();
         forwarding = new ForwardSheet(activity, account, palette, media::avatar, senders.get(), title, label,
-                picture, text, made, count, closed, release);
+                picture, text, made, count, caption, closed, release);
         forwarding.show();
     }
 
     private void forwardFile(NativeWebSession.Part part, String body, byte[] raw, boolean loop) {
         offerFile("Forward", part.kind,
                 AttachmentExport.suggest(part.kind, AttachmentExport.filename(part, body), raw, loop), raw, loop,
-                () -> {}, () -> {});
+                null, () -> {}, () -> {});
     }
 
     /** {@code raw} is kept until the sheet is done with it, because each route needs its own form of the file. */
-    private void offerFile(String title, int kind, AttachmentExport as, byte[] raw, boolean loop, Runnable closed,
+    private void offerFile(String title, int kind, AttachmentExport as, byte[] raw, boolean loop, String caption, Runnable closed,
             Runnable released) {
         NativeSendFlow.File[] made = new NativeSendFlow.File[2];
         Runnable wipe = () -> {
@@ -386,7 +390,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     activity.runOnUiThread(() -> done.accept(made[slot]));
                 });
             } catch (RejectedExecutionException closing) { done.accept(null); }
-        }, 1, closed, () -> {
+        }, 1, caption, closed, () -> {
             later(wipe);
             released.run();
         });
@@ -1048,16 +1052,30 @@ final class WebChatTools implements NativeInboxView.Features {
                         .setMessage(name + " · " + android.text.format.Formatter.formatFileSize(activity,data.length)
                                 + (gif ? "\nThe GIF is converted to a short looping video. Its first frame is shown."
                                         : "\nThe original file may include location or other metadata."));
+                LinearLayout content = new LinearLayout(activity);
+                content.setOrientation(LinearLayout.VERTICAL);
+                content.setPadding(dp(16), 0, dp(16), dp(4));
                 if (preview != null) {
                     ImageView image = new ImageView(activity);
                     image.setAdjustViewBounds(true);
-                    image.setMaxHeight(dp(220));
+                    image.setMaxHeight(dp(180));
                     image.setImageBitmap(preview);
-                    confirm.setView(image);
+                    content.addView(image, new LinearLayout.LayoutParams(-1, -2));
                 }
-                AlertDialog choice = confirm.setNegativeButton("Cancel",null).setPositiveButton("Send", (d,w) -> {
-                    if (!bar.sendFile(thread, generation, file)) note("Attachment was not queued");
-                }).create();
+                EditText caption = !sticker && NativeSendFlow.File.supportsCaption(file.mime)
+                        ? ForwardSheet.captionField(activity, null, "") : null;
+                if (caption != null) content.addView(caption, new LinearLayout.LayoutParams(-1, -2));
+                if (content.getChildCount() > 0) confirm.setView(content);
+                AlertDialog choice = confirm.setNegativeButton("Cancel",null).setPositiveButton("Send", null).create();
+                choice.setOnShowListener(d -> choice.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                    String words = ForwardSheet.captionText(caption);
+                    if (words == null) return;
+                    if (!bar.sendFile(thread, generation, file.withCaption(words))) {
+                        note("Attachment was not queued");
+                        if (bar.acceptsFile(thread, generation)) return;
+                    }
+                    choice.dismiss();
+                }));
                 choice.setOnDismissListener(d -> { Arrays.fill(data,(byte)0); Arrays.fill(file.thumbnail,(byte)0); if (dialog == choice) dialog = null; });
                 show(choice);
             });

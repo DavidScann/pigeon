@@ -13,7 +13,7 @@ import java.util.function.Consumer;
  */
 final class NativeSendFlow {
     static final class File {
-        final String name, mime;
+        final String name, mime, caption;
         final byte[] bytes, thumbnail;
         final boolean sticker;
         /** A converted GIF: {@code mime} must be video/mp4, and the receiver plays it as a looping GIF. */
@@ -29,9 +29,26 @@ final class NativeSendFlow {
         }
         File(String name, String mime, byte[] bytes, boolean sticker, boolean gif, boolean voiceNote,
                 int width, int height, byte[] thumbnail) {
+            this(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, "");
+        }
+        private File(String name, String mime, byte[] bytes, boolean sticker, boolean gif, boolean voiceNote,
+                int width, int height, byte[] thumbnail, String caption) {
             this.name = name; this.mime = mime; this.bytes = bytes; this.sticker = sticker;
+            this.caption = caption;
             this.gif = gif; this.voiceNote = voiceNote;
             this.width = width; this.height = height; this.thumbnail = thumbnail;
+        }
+
+        static boolean supportsCaption(String mime) {
+            return "image/jpeg".equals(mime) || "image/png".equals(mime) || "image/webp".equals(mime)
+                    || "image/gif".equals(mime) || "video/mp4".equals(mime);
+        }
+
+        /** Reuse the prepared buffers. Each Send gets its own immutable caption. */
+        File withCaption(String words) {
+            if (words == null || words.isEmpty()) return this;
+            if (sticker || voiceNote || !supportsCaption(mime)) return null;
+            return new File(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, words);
         }
     }
 

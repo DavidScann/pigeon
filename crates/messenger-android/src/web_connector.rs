@@ -1009,7 +1009,7 @@ mod jni_boundary {
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendMediaNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, route: jint, thread: JString<'_>, name: JString<'_>,
         mime: JString<'_>, bytes: JByteArray<'_>, sticker: jboolean, gif: jboolean, voice_note: jboolean,
-        width: jint, height: jint, thumbnail: JByteArray<'_>,
+        width: jint, height: jint, thumbnail: JByteArray<'_>, caption: JString<'_>,
     ) -> jlong {
         use messenger_e2ee::media::{kind_for, Upload, MAX_BYTES};
         catch_unwind(AssertUnwindSafe(|| {
@@ -1018,10 +1018,16 @@ mod jni_boundary {
             let thread = crate::inbox_jni::identifier(&mut env,&thread).ok()?;
             let name = crate::inbox_jni::identifier(&mut env,&name).ok()?;
             let mime = crate::inbox_jni::read_text(&mut env,&mime,128).ok()?;
+            let caption = crate::inbox_jni::read_text(&mut env, &caption, super::MAX_TEXT_BYTES as i32).ok()?;
+            if !caption.is_empty() && (caption.len() > super::MAX_TEXT_BYTES || caption.trim().is_empty()
+                || sticker != JNI_FALSE || voice_note != JNI_FALSE
+                || !matches!(mime.as_str(), "image/jpeg" | "image/webp" | "image/png" | "image/gif" | "video/mp4")) {
+                return None;
+            }
             if name.len()>512 || mime.len()>128 || name.chars().any(char::is_control) || !mime.is_ascii() {return None;}
             if route == super::SEND_PLAIN {
                 if gif!=JNI_FALSE || (sticker!=JNI_FALSE && mime!="image/webp") { return None; }
-                let file = super::plain::File {name, mime, voice_note:voice_note!=JNI_FALSE,
+                let file = super::plain::File {name, mime, caption, voice_note:voice_note!=JNI_FALSE,
                     bytes: Zeroizing::new(env.convert_byte_array(&bytes).ok()?)};
                 return shared.queue_plain_file(&thread,file).map(|v| v as jlong);
             }
@@ -1031,7 +1037,7 @@ mod jni_boundary {
             let file = Upload {kind, name, mime, width:width as u32, height:height as u32,
                 thumbnail: Zeroizing::new(env.convert_byte_array(&thumbnail).ok()?), bytes:Zeroizing::new(env.convert_byte_array(&bytes).ok()?),
                 gif: gif!=JNI_FALSE, voice_note: voice_note!=JNI_FALSE};
-            shared.enqueue(&thread, "", Some(file)).map(|v| v as jlong)
+            shared.enqueue(&thread, &caption, Some(file)).map(|v| v as jlong)
         })).ok().flatten().unwrap_or(0)
     }
 

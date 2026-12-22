@@ -18,6 +18,7 @@ const ANSWERED_WAIT: Duration = Duration::from_secs(10);
 pub(super) struct File {
     pub name: String,
     pub mime: String,
+    pub caption: String,
     pub voice_note: bool,
     pub bytes: Zeroizing<Vec<u8>>,
 }
@@ -177,7 +178,10 @@ impl Shared {
     }
 
     pub(super) fn queue_plain_file(&self, thread: &str, file: File) -> Option<u64> {
-        if !valid_file(&file.name, &file.mime, file.voice_note, file.bytes.len()) {
+        if !valid_file(&file.name, &file.mime, file.voice_note, file.bytes.len())
+            || (!file.caption.is_empty() && (file.caption.len() > MAX_TEXT_BYTES
+                || file.caption.trim().is_empty() || file.voice_note))
+        {
             return None;
         }
         self.queue_plain(key(thread)?, Action::Upload(file))
@@ -253,7 +257,7 @@ trait Gateway {
     fn modify(&mut self, key: i64, target: &str, replacement: Option<&str>) -> Option<i64>;
     fn remove(&mut self, key: i64, target: &str) -> Option<i64>;
     fn message(&mut self, key: i64, text: &str, reply: Option<&str>) -> Option<i64>;
-    fn attachment(&mut self, key: i64, id: i64) -> Option<i64>;
+    fn attachment(&mut self, key: i64, id: i64, caption: &str) -> Option<i64>;
     fn sticker(&mut self, key: i64, id: i64) -> Option<i64>;
     fn reaction(&mut self, key: i64, id: &str, emoji: &str) -> Option<(i64, i64)>;
 }
@@ -278,8 +282,8 @@ impl Gateway for Connector {
     fn sticker(&mut self, key: i64, id: i64) -> Option<i64> {
         self.send_sticker(key, id).ok()
     }
-    fn attachment(&mut self, key: i64, id: i64) -> Option<i64> {
-        self.send_attachment(key, id).ok()
+    fn attachment(&mut self, key: i64, id: i64, caption: &str) -> Option<i64> {
+        self.send_captioned_attachment(key, id, caption).ok()
     }
     fn reaction(&mut self, key: i64, id: &str, emoji: &str) -> Option<(i64, i64)> {
         self.send_reaction(key, id, emoji).ok()
@@ -313,6 +317,7 @@ struct Removal {
 struct Transfer {
     request: u64,
     thread_key: i64,
+    caption: String,
     result: Receiver<Option<i64>>,
 }
 
@@ -396,7 +401,7 @@ impl Outbox {
             match transfer.result.try_recv() {
                 Err(TryRecvError::Empty) => self.transfer = Some(transfer),
                 Ok(Some(id)) if id > 0 && allowed(gateway, thread_key) => {
-                    self.track_message(shared, request, gateway.attachment(thread_key, id), now);
+                    self.track_message(shared, request, gateway.attachment(thread_key, id, &transfer.caption), now);
                 }
                 Ok(Some(_)) => shared.plain_state(request, SendState::Failed("thread_changed")),
                 _ => shared.plain_state(request, SendState::Failed("upload_failed")),
@@ -525,13 +530,15 @@ impl Outbox {
                     }
                     self.track_message(shared, request, gateway.sticker(thread_key, sticker), now);
                 }
-                Action::Upload(file) => {
+                Action::Upload(mut file) => {
                     let Some(upload) = self.upload.clone().filter(|_| self.transfer.is_none())
                     else {
                         shared.plain_state(request, SendState::Failed("upload_failed"));
                         continue;
                     };
                     let (tx, result) = mpsc::sync_channel(1);
+                    // Only the send task needs the caption. Keep it out of the upload request.
+                    let caption = std::mem::take(&mut file.caption);
                     let session = Arc::clone(shared);
                     let worker = std::thread::Builder::new()
                         .name("plain-upload".into())
@@ -546,6 +553,7 @@ impl Outbox {
                         self.transfer = Some(Transfer {
                             request,
                             thread_key,
+                            caption,
                             result,
                         });
                     }
@@ -874,6 +882,7 @@ mod tests {
         File {
             name: "private.webp".into(),
             mime: "image/webp".into(),
+            caption: String::new(),
             voice_note: false,
             bytes: Zeroizing::new(vec![1, 2]),
         }
@@ -938,7 +947,7 @@ mod tests {
     struct Mock {
         cutover: bool,
         messages: Vec<(i64, Option<String>)>,
-        attachments: Vec<(i64, i64)>,
+        attachments: Vec<(i64, i64, String)>,
         stickers: Vec<(i64, i64)>,
         modifications: Vec<(i64, String, Option<String>)>,
         removals: Vec<(i64, String)>,
@@ -966,8 +975,8 @@ mod tests {
             self.stickers.push((key, id));
             Some(44)
         }
-        fn attachment(&mut self, key: i64, id: i64) -> Option<i64> {
-            self.attachments.push((key, id));
+        fn attachment(&mut self, key: i64, id: i64, caption: &str) -> Option<i64> {
+            self.attachments.push((key, id, caption.into()));
             Some(73)
         }
         fn reaction(&mut self, key: i64, id: &str, emoji: &str) -> Option<(i64, i64)> {
@@ -1446,6 +1455,7 @@ mod tests {
                 let wait = Mutex::new(wait);
                 let mut outbox = Outbox {
                     upload: Some(Arc::new(move |key, file| {
+                        assert!(file.caption.is_empty());
                         started.send((key, file.bytes.len())).unwrap();
                         lock(&wait).recv_timeout(Duration::from_secs(3)).ok()?;
                         if mode == "failed" { None } else { Some(912) }
@@ -1453,7 +1463,10 @@ mod tests {
                     ..Outbox::default()
                 };
                 let now = Instant::now();
-                let request = shared.queue_plain_file("11", sample()).unwrap();
+                let mut file = sample();
+                file.caption = "synthetic caption".into();
+                let request = shared.queue_plain_file("11", file).unwrap();
+                assert!(!shared.status_json().contains("synthetic caption"));
                 assert!(shared.queue_plain_file("12", sample()).is_none());
                 outbox.dispatch(&mut gateway, store, OWNER, shared, now);
                 assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), (11, 2));
@@ -1473,7 +1486,7 @@ mod tests {
                 assert!(outbox.transfer.is_none());
                 assert_eq!(gateway.attachments.len(), usize::from(success));
                 if success {
-                    assert_eq!(gateway.attachments, [(11, 912)]);
+                    assert_eq!(gateway.attachments, [(11, 912, "synthetic caption".into())]);
                     assert_eq!(state(shared, request), SendState::Sent);
                     outbox.message_result(shared, 73, SendState::Confirmed);
                     assert_eq!(state(shared, request), SendState::Confirmed);
