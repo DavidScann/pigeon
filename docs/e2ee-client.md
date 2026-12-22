@@ -365,6 +365,20 @@ The web-session thread starts the client on its own thread once the bootstrap pa
   a message is saved only after the client has already acknowledged it, so a failed inbox write loses it
   (`storage` error, client closed).
 
+## Restored history (`messenger-history`)
+
+An offline library for reading the owner's own encrypted history with the
+owner's own recovery code. **Nothing uses it:** the app does not link it, and it
+has no networking, storage, device registration or PIN handling. It has only
+been tested against a sealer of our own, never against Messenger.
+
+It reads version 2 recovery codes, the virtual device's sealed secrets, the
+epoch chain in both directions, and messages the owner's devices wrote
+(encryption versions 0, 2, 3 and 4) with their reactions, edits and unsends.
+It does not read sender backups, echo documents, unencrypted records or media.
+Sources and gaps are listed in
+`orchestration/2026-12-20-daily-driver/reports/N28.md`.
+
 ## Privacy
 
 `Debug` for the client, device state, events and diagnostics prints counts,
