@@ -201,7 +201,7 @@ first, each with the thread title (saved name, else up to three other
 participants) and the sender's contact name. The reader excludes withdrawn
 messages before limiting the result. Previews carry the media kind and at most
 400 Unicode characters of text plus an ellipsis. Java compares equal-time IDs
-in SQLite UTF-8 order and keeps up to six lines per chat for 44 chats. The
+in SQLite UTF-8 order and keeps up to six lines per chat for 43 chats. The
 optional [notification index](../evidence/native-android/daily-driver/README.md#notification-query-cost)
 cost 1.61 MiB on a synthetic 50,000-message inbox. The service can still
 read notifications if the index is unavailable.
@@ -217,8 +217,9 @@ read notifications if the index is unavailable.
   those seen while notifications are disabled advance the cursor silently.
 
 Each conversation has one `MessagingStyle` notification on the high-importance
-"Messages" channel. Each poll updates a conversation once with up to six recent
-messages. The lock screen shows only "New message". Tapping it opens the status
+"Messages" channel, grouped under a silent summary with **Reply** and **Mark as
+read** (see [message alerts](native-android.md#message-alerts)). Each poll updates
+a conversation once with up to six recent messages. The lock screen shows only "New message". Tapping it opens the status
 screen on that conversation's history; opening a conversation in the inbox
 reader clears its notification.
 
@@ -229,15 +230,17 @@ applying the limit. The connector records positive viewer watermarks in
 thread updates and explicit read records, taking the newest value per thread.
 A read only affects this device once the corresponding record arrives.
 
-One checked snapshot reads new arrivals and rechecks up to 264 displayed
+One checked snapshot reads new arrivals and rechecks up to 258 displayed
 lines on an inbox update or the 15-second safety poll. A failure leaves the
 cursor and existing lines alone. A later service tick can retry the read.
 Edits change an active notification quietly. Read or withdrawn lines
-disappear. An empty notification is cancelled. A one-shot dismissal callback
+disappear. An empty notification is cancelled, unless it still reports a reply
+that did not arrive. A one-shot dismissal callback
 covers a swipe racing a quiet edit. Each new post changes its token so an
 older swipe cannot cancel it. On a cold service restart the app retires
-untracked message alerts. Its limit of 44 message notifications leaves
-space for the current ring, the sync status and four recent missed calls.
+untracked message alerts, except a notice that holds only an unsent or
+unconfirmed reply. Its limit of 43 message notifications leaves space for the
+summary, the current ring, the sync status and four recent missed calls.
 
 When previews are off, the snapshot omits bodies, names and media types
 before crossing JNI. Enabling them later leaves earlier private lines
