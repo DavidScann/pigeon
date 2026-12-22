@@ -18,6 +18,17 @@ public final class ChatFixtureActivity extends Activity {
     private NativeInboxView view;
     private WebChatTools features;
     private static final Object SEED = new Object();
+    private String path;
+    private boolean resumed;
+    /** The media viewer as it was before a turn. */
+    private ViewerKept kept;
+    /** Tells the open screens that the saved file changed. The test moves rows with sqlite3 first:
+     * {@code adb shell am broadcast -a org.messengpui.chatfixture.CHANGED -p org.messengpui.chatfixture} */
+    private final android.content.BroadcastReceiver changed = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(android.content.Context context, Intent intent) {
+            if (path != null) NativeInbox.Changes.publish(path, "7");
+        }
+    };
 
     // Earlier installed demos may have an older files/inbox.sqlite without
     // participants. Preserve it and seed the signed-in layout independently.
@@ -52,6 +63,10 @@ public final class ChatFixtureActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        kept = (ViewerKept) getLastNonConfigurationInstance();
+        android.content.IntentFilter filter = new android.content.IntentFilter("org.messengpui.chatfixture.CHANGED");
+        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(changed, filter, RECEIVER_EXPORTED);
+        else registerReceiver(changed, filter);
         new Thread(() -> {
             String stage = "fixture";
             try {
@@ -301,12 +316,18 @@ public final class ChatFixtureActivity extends Activity {
             return "other".equals(row.threadId) && "p1".equals(row.id);
         }
         public long stamp(long s, NativeInbox.Message row) { return album(row) ? (1L << 6) | 2L : 0; }
-        private boolean shared(NativeInbox.Message row) { return "shared-media".equals(row.threadId); }
+        private boolean shared(NativeInbox.Message row) { return "shared-media".equals(row.threadId) || sharp(row); }
+        private boolean sharp(NativeInbox.Message row) { return row.threadId.startsWith("sharp"); }
         /** Synthetic bytes for the shared media chat: a bundled picture, a converted GIF as video, or text. */
         private byte[] sharedFile(NativeInbox.Message row) {
             try {
+                if (sharp(row) && row.kind == NativeInbox.KIND_IMAGE) {
+                    try (InputStream in = getAssets().open(row.id.endsWith("later-photo") ? "sharp-1" : row.id)) {
+                        return AttachmentInput.read(in, -1);
+                    }
+                }
                 if (row.kind == NativeInbox.KIND_VIDEO) {
-                    try (InputStream in = getAssets().open("test-128.gif")) {
+                    try (InputStream in = getAssets().open(sharp(row) ? "sharp-video" : "test-128.gif")) {
                         GifTranscoder.Result video = GifTranscoder.transcode(getApplicationContext(),
                                 AttachmentInput.read(in, -1));
                         video.preview.recycle();
@@ -387,11 +408,12 @@ public final class ChatFixtureActivity extends Activity {
 
     private void ready(String path) {
         if (isDestroyed() || isFinishing()) return;
+        this.path = path;
         NativeSendFlow.Sender stub = new NativeSendFlow.Sender() {
             @Override public boolean allowed() { return true; }
             @Override public void checkThread(String thread, Consumer<NativeSendFlow.Kind> done) {
                 done.accept("state-thread".equals(thread) || "group".equals(thread) || "vanishing".equals(thread)
-                        || "shared-media".equals(thread) || "702".equals(thread) ? NativeSendFlow.Kind.ENCRYPTED
+                        || "shared-media".equals(thread) || thread.startsWith("sharp") || "702".equals(thread) ? NativeSendFlow.Kind.ENCRYPTED
                         : "asks".equals(thread) ? NativeSendFlow.Kind.REQUEST : "junk".equals(thread) ? NativeSendFlow.Kind.SPAM
                         : NativeSendFlow.Kind.PLAIN);
             }
@@ -410,6 +432,12 @@ public final class ChatFixtureActivity extends Activity {
         view = new NativeInboxView(this, root, controller, getResources().getDisplayMetrics().density, this::finish, features);
         MessageExpiry.watch(this, path, "7");
         view.setExpiry(MessageExpiry.VIEW);
+        ViewerKept viewer = kept;
+        kept = null;
+        if (viewer != null) {
+            if (resumed) features.restoreViewer(viewer);
+            else viewer.release();
+        }
         // Stands in for ShareActivity, which needs a live session.
         java.util.List<android.net.Uri> files = ShareActivity.files(getIntent());
         CharSequence words = getIntent().getCharSequenceExtra(android.content.Intent.EXTRA_TEXT);
@@ -422,11 +450,17 @@ public final class ChatFixtureActivity extends Activity {
     }
 
     @Override public void onBackPressed() { if (view != null) view.back(); else finish(); }
-    @Override protected void onResume() { super.onResume(); MessageExpiry.resumed(); }
+    /** As the signed-in screen does. */
+    @Override public Object onRetainNonConfigurationInstance() {
+        ViewerKept open = features == null ? null : features.keepViewer();
+        return open == null ? kept : open;
+    }
+    @Override protected void onResume() { super.onResume(); resumed = true; MessageExpiry.resumed(); }
     @Override protected void onPause() {
         if (view != null) view.pauseTyping();
         if (features != null) features.pause();
+        resumed = false;
         super.onPause();
     }
-    @Override protected void onDestroy() { if (view != null) view.dispose(); super.onDestroy(); }
+    @Override protected void onDestroy() { unregisterReceiver(changed); if (view != null) view.dispose(); super.onDestroy(); }
 }

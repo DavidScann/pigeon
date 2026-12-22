@@ -73,6 +73,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         add_events(&mut store)?;
         add_vanishing(&mut store)?;
         add_cards(&mut store)?;
+        add_sharp(&mut store)?;
     }
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
         thread_id: "group".into(), name: Some("Group".into()), kind: 16, encrypted: true,
@@ -197,6 +198,32 @@ fn add_cards(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
         messages: vec![row("c2", SEALED, "")],
     })?;
     store.store_card(ACCOUNT, SEALED, "c2", &post)?;
+    Ok(())
+}
+
+/// Large photos for the viewer's zoom: a JPEG in each EXIF orientation, a PNG, a see-through PNG and a
+/// WebP, then a longer video. The rows of `sharp-later` are moved here by hand while the viewer is open.
+fn add_sharp(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
+    const CHAT: &str = "sharp";
+    const START: u64 = 1_766_290_000_000;
+    let chat = |id: &str, name: &str| ThreadMeta {
+        thread_id: id.into(), name: Some(name.into()), kind: 15, encrypted: true,
+        last_activity_ms: START, unread_count: Some(0), has_messages: false,
+    };
+    store.upsert_threads(ACCOUNT, &[chat(CHAT, "Sharp photos"), chat("sharp-later", "Later photos")])?;
+    let rows = [("1", 1), ("2", 2), ("3", 3), ("4", 4), ("5", 5), ("6", 6), ("7", 7), ("8", 8), ("png", 9), ("clear", 10),
+        ("webp", 11), ("video", 12), ("later-photo", 13), ("later-video", 14)];
+    for (name, n) in rows {
+        let kind = if name.ends_with("video") { MessageKind::Video } else { MessageKind::Image };
+        store.insert_attachment(ACCOUNT, &InboxMessage {
+            id: format!("sharp-{name}"), thread_id: if n > 12 { "sharp-later" } else { CHAT }.into(), sender_id: "8".into(),
+            body: String::new(), timestamp_ms: START + n * 60_000,
+        }, kind)?;
+    }
+    for thread in [CHAT, "sharp-later"] {
+        let join = |id: &str| ParticipantChange::Add { thread_id: thread.into(), contact_id: id.into() };
+        store.apply_participants(ACCOUNT, &[join(ACCOUNT), join("8")])?;
+    }
     Ok(())
 }
 

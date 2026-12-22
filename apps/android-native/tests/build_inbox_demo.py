@@ -226,6 +226,40 @@ def build(production, work, packets=False, updates=False, chat=False):
                 frame.paste("lime", (0, edge * 3 // 8, edge, edge // 2))
             frames[0].save(data, format="GIF", save_all=True, append_images=frames[1:], duration=delays, loop=0)
             payload[f"assets/test-{edge}.gif"] = data.getvalue()
+        # One picture, stored in each EXIF orientation: upright, all eight look the same. The numbers
+        # and one-pixel lines show whether a sharper part lines up with the picture under it.
+        upright = Image.new("RGB", (3600, 2400), "#f4f1e8")
+        draw = ImageDraw.Draw(upright)
+        for x in range(0, 3600, 100):
+            for y in range(0, 2400, 100):
+                draw.rectangle((x, y, x + 99, y + 99), outline="#27346e")
+                draw.text((x + 8, y + 8), f"{x // 100},{y // 100}", fill="#b3261e", font_size=26)
+                for line in range(0, 40, 2):
+                    draw.line((x + 50 + line, y + 50, x + 50 + line, y + 90), fill="black")
+        undo = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180, 4: Image.Transpose.FLIP_TOP_BOTTOM,
+                5: Image.Transpose.TRANSPOSE, 6: Image.Transpose.ROTATE_90, 7: Image.Transpose.TRANSVERSE,
+                8: Image.Transpose.ROTATE_270}
+        clear = upright.convert("RGBA")
+        clear.putalpha(Image.linear_gradient("L").resize(clear.size))
+        for name, picture, form in [(str(n), upright.transpose(undo[n]) if n > 1 else upright, "JPEG") for n in range(1, 9)] + [
+                ("png", upright, "PNG"), ("clear", clear, "PNG"), ("webp", upright, "WEBP")]:
+            data = BytesIO()
+            extra = {}
+            if form == "JPEG":
+                exif = Image.Exif()
+                exif[274] = int(name)
+                extra = {"exif": exif, "quality": 85}
+            picture.save(data, format=form, **extra)
+            payload[f"assets/sharp-{name}"] = data.getvalue()
+        # Twelve seconds that show their own time, converted to a video on the device.
+        frames = []
+        for second in range(12):
+            frame = Image.new("RGB", (480, 270), "#27346e")
+            ImageDraw.Draw(frame).text((190, 80), str(second), fill="white", font_size=100)
+            frames.append(frame)
+        data = BytesIO()
+        frames[0].save(data, format="GIF", save_all=True, append_images=frames[1:], duration=1000, loop=0)
+        payload["assets/sharp-video"] = data.getvalue()
     manifest = work / "AndroidManifest.xml"
     manifest.write_text(demo_manifest(package, label, launcher), encoding="utf-8")
     unsigned = work / "unsigned.apk"
