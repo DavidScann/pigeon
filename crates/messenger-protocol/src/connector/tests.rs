@@ -1837,7 +1837,7 @@ fn connector_block_is_confirmed_only_by_a_successful_row_for_that_contact() {
 
 #[test]
 fn connector_block_and_accept_are_unanswered_after_a_disconnect_and_never_resent() {
-    for block in [true, false] {
+    for (block, lost) in [(true, true), (true, false), (false, true), (false, false)] {
         let mut h = harness();
         let task_id = if block {
             h.connector.set_user_block(PERSON, true).unwrap()
@@ -1845,11 +1845,16 @@ fn connector_block_and_accept_are_unanswered_after_a_disconnect_and_never_resent
             h.connector.accept_request(PERSON, false).unwrap()
         };
         h.wire.take_sent();
-        // An answer for another request says nothing about this one.
-        let events = task_answer(&mut h, 0, 9, vec![block_row(PERSON, 1, true)]);
+        let events = if lost {
+            h.wire.close_with(None);
+            let mut events = h.poll(1);
+            events.extend(h.poll(600));
+            events
+        } else {
+            // An answer for another request says nothing about this one.
+            task_answer(&mut h, 0, 9, vec![block_row(PERSON, 1, true)])
+        };
         assert!(manage_result(&events, task_id, ChatOutcome::Unanswered));
-        h.wire.close_with(None);
-        h.poll(1);
         h.poll(600);
         assert!(
             h.wire
