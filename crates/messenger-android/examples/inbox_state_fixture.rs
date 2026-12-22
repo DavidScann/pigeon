@@ -75,6 +75,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         add_cards(&mut store)?;
         add_sharp(&mut store)?;
         add_conversation_look(&mut store)?;
+        add_people(&mut store)?;
     }
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
         thread_id: "group".into(), name: Some("Group".into()), kind: 16, encrypted: true,
@@ -85,6 +86,21 @@ fn main() -> Result<(), Box<dyn Error>> {
     let read = |id:&str,at| GroupRead {thread:"group".into(),contact:id.into(),through_ms:at};
     store.note_group_reads(ACCOUNT,&[read("9",100),read("10",101)])?;
     store.note_seen(ACCOUNT,Receipt::Plain {thread:"other",contact:"8",through_ms:4000})?;
+    Ok(())
+}
+
+/// Two one-to-one chats titled by the other person, for New message's suggestions. One of them is with
+/// someone whose picture the activity serves.
+fn add_people(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
+    store.upsert_contacts(ACCOUNT, &[ContactName { contact_id: "31".into(), name: Some("Alex".into()) }])?;
+    for (chat, person, at) in [("31", "31", 2600), ("21", "21", 2500)] {
+        store.upsert_threads(ACCOUNT, &[ThreadMeta {
+            thread_id: chat.into(), name: None, kind: 1, encrypted: false,
+            last_activity_ms: at, unread_count: Some(0), has_messages: false,
+        }])?;
+        let join = |id: &str| ParticipantChange::Add { thread_id: chat.into(), contact_id: id.into() };
+        store.apply_participants(ACCOUNT, &[join(ACCOUNT), join(person)])?;
+    }
     Ok(())
 }
 
