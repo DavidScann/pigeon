@@ -47,7 +47,7 @@ public final class ChatDetailsTest {
         return out.toString();
     }
 
-    private static final String BUTTONS = "Audio call | Video call | Mute | Search in conversation";
+    private static final String BUTTONS = "Audio call | Video call | Mute | Search";
     private static final String LOOK = "\nCustomization: Theme | Quick reaction";
     private static final String MEDIA = "View media, files & links";
     private static final String CALLS = "Open Meta\u2019s Messenger for calls";

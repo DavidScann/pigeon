@@ -26,6 +26,8 @@ final class ChatDetails {
     }
 
     static final String CUSTOMIZATION = "Customization", CHAT_INFO = "Chat info", SUPPORT = "Privacy & support";
+    /** What TalkBack reads for the search button, whose own label is short to fit large text. */
+    static final String SEARCH_SPOKEN = "Search in conversation";
     static final String THIS_DEVICE = "This device only";
     static final String EITHER = "This device only, or everyone in the chat";
 
@@ -108,7 +110,7 @@ final class ChatDetails {
         buttons.add(Item.of(Id.AUDIO_CALL, "Audio call", Action.AUDIO_CALL));
         buttons.add(Item.of(Id.VIDEO_CALL, "Video call", Action.VIDEO_CALL));
         buttons.add(mute(chat, options, deviceMuted, accountMute));
-        buttons.add(Item.of(Id.SEARCH, "Search in conversation", Action.SEARCH));
+        buttons.add(Item.of(Id.SEARCH, "Search", Action.SEARCH));
 
         List<Item> customization = new ArrayList<>();
         customization.add(versions(Id.THEME, "Theme", "",

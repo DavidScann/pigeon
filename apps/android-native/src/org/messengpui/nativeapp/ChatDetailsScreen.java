@@ -3,6 +3,7 @@ package org.messengpui.nativeapp;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
+import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
@@ -21,6 +22,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
+import java.util.Locale;
 import java.util.function.Consumer;
 
 /**
@@ -37,6 +39,8 @@ final class ChatDetailsScreen {
         void name(Consumer<String> done);
         ChatDetails details(ChatManageFlow.Chat chat);
         void avatar(TextView view);
+        /** Behind the initial of a chat without a picture, the same as in the chat list. */
+        int pictureColor();
         /** The chat's color. */
         int accent();
         /** Whether this chat has been deleted here. */
@@ -217,12 +221,12 @@ final class ChatDetailsScreen {
         ChatHeaderIcon.apply(back, ChatHeaderIcon.Icon.BACK, dp(48));
         content.removeAllViews();
 
-        picture = text(NewMessageFlow.initials(title), 32, palette.ink);
+        picture = text(title.substring(0, title.offsetByCodePoints(0, 1)).toUpperCase(Locale.getDefault()), 38, Color.WHITE);
         picture.setGravity(Gravity.CENTER);
         picture.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         GradientDrawable oval = new GradientDrawable();
         oval.setShape(GradientDrawable.OVAL);
-        oval.setColor(palette.surface);
+        oval.setColor(host.pictureColor());
         picture.setBackground(oval);
         picture.setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View view, Outline outline) {
@@ -283,7 +287,8 @@ final class ChatDetailsScreen {
         label.setPadding(0, dp(4), 0, 0);
         button.addView(label, new LinearLayout.LayoutParams(-1, -2));
         button.setContentDescription(item.id == ChatDetails.Id.MUTE && !details.muted.isEmpty()
-                ? item.label + ". " + details.muted : item.label);
+                ? item.label + ". " + details.muted
+                : item.id == ChatDetails.Id.SEARCH ? ChatDetails.SEARCH_SPOKEN : item.label);
         return button;
     }
 

@@ -619,6 +619,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 return ChatDetails.of(chat, alerts.muted(thread), quickEmoji(thread), System.currentTimeMillis());
             }
             public void avatar(TextView view) { media.avatar(view, thread); }
+            public int pictureColor() { return NativeInboxAdapter.avatarColor(thread); }
             public int accent() { return WebChatTools.this.accent(thread); }
             public boolean gone() { return manager.deleted(thread); }
             public void run(ChatDetails.Item item, ChatManageFlow.Chat chat) {

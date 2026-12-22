@@ -807,7 +807,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             unread.setVisibility(fresh ? View.VISIBLE : View.GONE);
             String prefix = title + (muted ? ". Messages muted" : "") + (row.encrypted ? ". End-to-end encrypted" : "")
                     + (fresh ? ". " + row.unread + " unread" : "") + ". ";
-            container.setContentDescription(prefix + preview + ". " + when);
+            container.setContentDescription(prefix + preview + (preview.endsWith(".") ? " " : ". ") + when);
             long bound = generation;
             long mine = ++binding;
             if (drafts != null && showDraft.getAsBoolean()) {
