@@ -22,10 +22,14 @@ mod code;
 mod device;
 mod envelope;
 mod epoch;
+mod message;
 
 pub use code::RecoveryKey;
 pub use device::{EncryptedSecrets, VirtualDevice};
 pub use epoch::{Epochs, MAX_EPOCHS, NewerEpoch, OlderEpoch};
+pub use message::{
+    EncryptionVersion, MAX_SUPPLEMENTS, Message, PersonReaction, Record, Stanza, Thread, open_record,
+};
 
 /// Why something could not be read. No variant carries any input, key or identifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
