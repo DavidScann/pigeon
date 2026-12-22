@@ -1065,6 +1065,7 @@ impl Connector {
                 Record::MessageRangeLimit(limit) => !encrypted.contains(&limit.thread_key),
                 Record::MessageUnsent(message) => !encrypted.contains(&message.thread_key),
                 Record::MessageDeleted(message) => !encrypted.contains(&message.thread_key),
+                Record::Poll(row) => !row.thread_key.is_some_and(|key| encrypted.contains(&key)),
                 Record::Attachment(attachment) => !attachment
                     .thread_key
                     .is_some_and(|key| encrypted.contains(&key)),

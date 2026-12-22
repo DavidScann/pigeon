@@ -41,6 +41,7 @@
 
 mod decode;
 mod people;
+mod polls;
 mod records;
 mod value;
 
@@ -57,6 +58,7 @@ pub use records::{
     ThreadSource, ThreadType, ThreadUpdate,
     ThreadsRange, ThreadsRangeQuery, UnsentMessage, UserBlockStatus, procedure, records,
 };
+pub use polls::{PollChange, PollRow};
 pub use people::{MAX_PEOPLE, Person, is_search_row, people};
 pub use value::{Value, ValueKind};
 

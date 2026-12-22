@@ -116,6 +116,8 @@ pub struct ConversationPage {
     /// The sender's name in that chat, by message ID.
     pub names: HashMap<String, String>,
     pub details: HashMap<String, super::MessageDetail>,
+    /// The poll announced by an event line, by that line's ID.
+    pub polls: HashMap<String, super::Poll>,
 }
 
 fn check_cursor(request: PageRequest<'_>, cursor: Option<&str>) -> Result<(), StorageError> {
@@ -153,7 +155,8 @@ impl InboxReader {
         limit: usize,
     ) -> Result<ConversationPage, StorageError> {
         check_cursor(request, cursor)?;
-        let (received, names, details, bodies): (InboxPage, _, HashMap<String, super::MessageDetail>, HashMap<String, String>) = self.read_checked(path, account, |tx| {
+        type Extras = (InboxPage, HashMap<String, String>, HashMap<String, super::MessageDetail>, HashMap<String, String>, HashMap<String, super::Poll>);
+        let (received, names, details, bodies, polls): Extras = self.read_checked(path, account, |tx| {
             let page = super::InboxStore::rows_in_transaction(tx, account, request, cursor, limit, true)?;
             let ids: Vec<String> = page.messages.iter().map(|m| m.id.clone()).collect();
             // An unavailable optional table leaves its own projection empty,
@@ -174,9 +177,17 @@ impl InboxReader {
             let mut details = super::InboxStore::message_details_in_transaction(tx, account, &ids)
                 .unwrap_or_default();
             // Not optional: a line that lost its mark would be offered as a message.
+            let mut lines = HashSet::new();
             for id in super::events::among(tx, &ids)? {
                 details.insert(id.to_owned(), super::MessageDetail { event: true, ..Default::default() });
+                lines.insert(id);
             }
+            // A poll hangs off its event line. Only a chat's own pages have lines, and a poll
+            // that cannot be read leaves the plain line.
+            let polls = match page.messages.first() {
+                Some(first) => super::polls::for_lines(tx, account, &first.thread_id, &lines).unwrap_or_default(),
+                None => HashMap::new(),
+            };
             drop(known);
             // Mentions decorate a message; a stored identifier in its text is shown as a name.
             let mut bodies = HashMap::<String, String>::new();
@@ -193,7 +204,7 @@ impl InboxReader {
                     }
                 }
             }
-            Ok((page, names, details, bodies))
+            Ok((page, names, details, bodies, polls))
         })?;
         let events: HashSet<String> = details.iter().filter(|(_, detail)| detail.event).map(|(id, _)| id.clone()).collect();
         let mut page = Self::with_companions(path, account, request, cursor, received, &events);
@@ -207,6 +218,7 @@ impl InboxReader {
             page,
             names,
             details,
+            polls,
         })
     }
 

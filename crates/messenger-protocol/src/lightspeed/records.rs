@@ -48,6 +48,7 @@
 //! | `markThreadRead` | [`ThreadRead`] | 0 watermark, 1 thread |
 //! | `markThreadReadV2` | [`ThreadRead`] | 0 thread, 1 watermark |
 //! | `updateThreadMuteSetting` | `ThreadMute` | 0 thread, 1 mute expiry (ms; negative until turned off) |
+//! | polls, see [`super::polls`] | [`PollRow`] | a row that does not check out stays unhandled |
 //! | `resetUserBlockStatus` | `UserBlockStatus` | 0 contact, 1 block action, 2 success, 3 status (optional), 4 unblocked since (ms) |
 //! | `executeFirstBlockForSyncTransaction` | [`SyncTransactionStart`] | 0 database, 1 epoch, 2 current cursor, 3 next cursor, 4 status, 5 send params, 6 min sync time, 7 can ignore time, 8 channel |
 //! | `executeFirstBlockForSyncTransactionV4` | [`SyncTransactionStart`] | as above with 4 sequence ID, and 5 to 9 shifted by one |
@@ -71,6 +72,7 @@
 
 use super::decode::{LightSpeedResponse, ProcedureCall};
 use crate::mention::{self, Mention};
+use super::polls::{self, PollRow};
 use super::value::{ByteLen, Value, ValueKind};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -729,6 +731,7 @@ pub enum Record {
         last_applied: i64,
     },
     Task(TaskSignal),
+    Poll(PollRow),
     /// A procedure without a typed record, kept whole.
     Unhandled {
         name: String,
@@ -1114,9 +1117,12 @@ impl Record {
                     unblocked_since_ms: a.opt_i64(4).unwrap_or(None),
                 })
             }
-            _ => Record::Unhandled {
-                name: call.name.clone(),
-                args: call.args.clone(),
+            _ => match polls::row(call) {
+                Some(row) => Record::Poll(row),
+                None => Record::Unhandled {
+                    name: call.name.clone(),
+                    args: call.args.clone(),
+                },
             },
         })
     }
@@ -1134,6 +1140,7 @@ pub fn records(response: &LightSpeedResponse) -> Result<Vec<Record>, RecordError
         .iter()
         .map(Record::from_call)
         .collect::<Result<Vec<_>, _>>()?;
+    out.extend(polls::cards(&response.calls).into_iter().map(Record::Poll));
     let mut attached = HashMap::<String, HashSet<i64>>::new();
     for record in &out {
         if let Record::Attachment(part) = record && let Some(thread) = part.thread_key {

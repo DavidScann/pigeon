@@ -70,6 +70,7 @@ impl InboxStore {
             for (thread, id) in keys {
                 valid_id(thread)?;
                 valid_id(id)?;
+                changed += super::polls::retire_message(&tx, thread, id)?;
                 if let Some(event) = &mut event {
                     changed += event.execute(params![thread, id])?;
                 }

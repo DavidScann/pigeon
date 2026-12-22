@@ -12,6 +12,7 @@ mod json;
 pub mod machine;
 pub mod manage;
 pub mod people;
+pub mod polls;
 pub mod request;
 pub mod response;
 pub mod sync;

@@ -8,7 +8,7 @@
 //! removed ID so later inserts stay above every existing pagination ceiling.
 
 use super::{
-    InboxStore, MAX_CHANGES, StorageError, directory, error, events, folders, history, manage, nicknames, pictures,
+    InboxStore, MAX_CHANGES, StorageError, directory, error, events, folders, history, manage, nicknames, pictures, polls,
     read_progress, receipts, state, themes, valid_id, withdrawals,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -239,6 +239,7 @@ impl InboxStore {
                     "DELETE FROM inbox_events WHERE thread_id=?1 AND message_id=?2",
                     [thread, id],
                 )?;
+                changed += polls::retire_message(&tx, thread, id)?;
                 tx.execute(
                     "INSERT OR IGNORE INTO inbox_plain_withdrawals(thread_id,message_id) VALUES(?1,?2)",
                     [thread,id],
@@ -275,6 +276,7 @@ impl InboxStore {
                     )?;
                 }
                 super::mentions::forget_thread(&tx, thread)?;
+                polls::retire_thread(&tx, thread)?;
                 for sql in [
                     "DELETE FROM inbox_messages WHERE thread_id=?1",
                     "DELETE FROM inbox_participants WHERE thread_id=?1",

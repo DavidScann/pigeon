@@ -303,6 +303,7 @@ fn kind_name(record: &Record) -> &'static str {
         Record::SequenceId { .. } => "sequence_id",
         Record::Task(_) => "task",
         Record::ThreadMute(_) => "thread mute",
+        Record::Poll(_) => "poll",
         Record::Unhandled { .. } => "unhandled",
     }
 }

@@ -1496,3 +1496,167 @@ fn thread_rows_read_the_mute_column_and_ignore_a_wrong_one() {
     }
     assert_eq!(mute("updateOrInsertThread", 11, None), None);
 }
+
+const POLL: i64 = 300_000_000_000_003;
+
+fn poll_row(response: &LightSpeedResponse) -> Vec<PollRow> {
+    records(response)
+        .expect("a poll row never fails a batch")
+        .into_iter()
+        .filter_map(|record| match record {
+            Record::Poll(row) => Some(row),
+            _ => None,
+        })
+        .collect()
+}
+
+fn single_poll(name: &str, args: Vec<Json>) -> Option<PollRow> {
+    match one(name, args).expect("a poll row never fails a batch") {
+        Record::Poll(row) => Some(row),
+        Record::Unhandled { .. } => None,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+fn option_args(len: usize) -> Vec<Json> {
+    let mut args = row(
+        9,
+        &[
+            (0, int(11)),
+            (1, int(POLL)),
+            (2, json!("Ramen")),
+            (4, int(77)),
+            (5, int(THREAD)),
+            (6, int(T0)),
+            (7, json!(MID)),
+            (8, int(1)),
+        ],
+    );
+    args.truncate(len);
+    args
+}
+
+fn vote_args() -> Vec<Json> {
+    row(8, &[(0, int(11)), (1, int(POLL)), (2, int(PEER)), (3, int(T0)), (5, int(THREAD)), (6, json!(MID)), (7, int(4))])
+}
+
+#[test]
+fn poll_rows_read_each_procedures_own_positions() {
+    let summary = row(5, &[(0, int(POLL)), (1, int(THREAD)), (2, json!(MID)), (3, int(T0)), (4, int(1))]);
+    for name in ["addPollForThread", "updatePollAdminMessageSummary"] {
+        let seen = single_poll(name, summary.clone()).unwrap();
+        assert_eq!((seen.poll_id, seen.thread_key, seen.creation), (POLL, Some(THREAD), Some(true)));
+        assert_eq!(seen.message_id.as_deref(), Some(MID));
+        assert!(seen.change == PollChange::Seen);
+    }
+    let verify = row(5, &[(0, int(THREAD)), (1, int(POLL)), (4, int(4))]);
+    let seen = single_poll("verifyPollExists", verify).unwrap();
+    assert_eq!((seen.poll_id, seen.thread_key, seen.creation), (POLL, Some(THREAD), Some(false)));
+
+    let option = PollChange::Option { option_id: 11, text: "Ramen".into(), sort_key: Some(77) };
+    let v1 = single_poll("addPollOption", option_args(9)).unwrap();
+    assert!(v1.change == option);
+    assert_eq!((v1.thread_key, v1.message_id, v1.creation, v1.timestamp_ms), (None, None, None, 0));
+    let v2 = single_poll("addPollOptionV2", option_args(9)).unwrap();
+    assert!(v2.change == option);
+    assert_eq!((v2.thread_key, v2.creation, v2.timestamp_ms), (Some(THREAD), Some(true), T0));
+
+    for (name, removed) in [("addPollVote", false), ("addPollVoteV2", false), ("removePollVoteV2", true)] {
+        let vote = single_poll(name, vote_args()).unwrap();
+        assert!(vote.change == PollChange::Vote { option_id: 11, voter_id: PEER, removed });
+        assert_eq!((vote.poll_id, vote.thread_key, vote.timestamp_ms), (POLL, Some(THREAD), T0));
+    }
+}
+
+#[test]
+fn short_and_hostile_poll_rows_stay_unhandled_or_lose_only_the_odd_column() {
+    // Cut anywhere, a row either still names its poll, option and text, or is left alone.
+    for len in 0..9 {
+        assert_eq!(single_poll("addPollOption", option_args(len)).is_some(), len >= 3, "{len}");
+    }
+    for len in 0..3 {
+        let mut args = vote_args();
+        args.truncate(len);
+        assert!(single_poll("removePollVoteV2", args).is_none());
+    }
+    let long = json!("x".repeat(3_000));
+    for (index, value) in [
+        (0, int(0)),
+        (0, json!("11")),
+        (1, int(-1)),
+        (1, Json::Null),
+        (2, json!("")),
+        (2, int(5)),
+        (2, long),
+    ] {
+        let mut args = option_args(9);
+        args[index] = value.clone();
+        assert!(single_poll("addPollOptionV2", args).is_none(), "{index} {value}");
+    }
+    let mut args = option_args(9);
+    args[4] = json!("first");
+    args[5] = json!("here");
+    args[6] = int(-9);
+    args[7] = json!("mid\u{1}");
+    args[8] = Json::Null;
+    let odd = single_poll("addPollOptionV2", args).unwrap();
+    assert_eq!((odd.thread_key, odd.message_id, odd.creation, odd.timestamp_ms), (None, None, None, 0));
+
+    // One bad row does not stop its neighbours.
+    let mut bad = vote_args();
+    bad[2] = json!([9]);
+    let response = decode(block(vec![call("addPollVote", bad), call("addPollVote", vote_args())]));
+    assert_eq!(poll_row(&response).len(), 1);
+    let debug = format!("{:?}", poll_row(&response));
+    assert!(!debug.contains("200000000000002") && debug.contains("PollVote"));
+}
+
+fn card_call(question: &str, options: usize) -> Json {
+    let mut fields = vec![
+        (25, int(THREAD)),
+        (30, json!(MID)),
+        (32, json!(POLL.to_string())),
+        (70, json!(question)),
+    ];
+    for (n, (id_at, text_at)) in [(73, 74), (81, 82), (89, 90)].into_iter().take(options).enumerate() {
+        fields.push((id_at, int(11 + n as i64)));
+        fields.push((text_at, json!(format!("Choice {n}"))));
+    }
+    call("insertXmaAttachment", row(100, &fields))
+}
+
+fn cta_call(kind: &str) -> Json {
+    call("insertAttachmentCta", row(9, &[(1, json!(POLL.to_string())), (7, json!(kind))]))
+}
+
+fn poll_cards(members: Vec<Json>) -> Vec<PollRow> {
+    poll_row(&decode(block(members)))
+}
+
+#[test]
+fn a_poll_card_gives_the_question_and_is_marked_when_its_button_says_so() {
+    let cards = poll_cards(vec![card_call("Where to?", 2), cta_call("xma_poll_details_card")]);
+    assert_eq!(cards.len(), 1);
+    assert_eq!((cards[0].poll_id, cards[0].thread_key), (POLL, Some(THREAD)));
+    assert_eq!(cards[0].message_id.as_deref(), Some(MID));
+    let PollChange::Card { question, options, declared } = &cards[0].change else { panic!("card") };
+    assert!(*declared);
+    assert_eq!(question, "Where to?");
+    assert_eq!(options, &vec![(11, "Choice 0".to_owned()), (12, "Choice 1".to_owned())]);
+
+    // Without the button, or with another one, the card stays unmarked.
+    for members in [vec![card_call("Where to?", 3)], vec![card_call("Where to?", 3), cta_call("xma_web_url")]] {
+        let cards = poll_cards(members);
+        let PollChange::Card { declared, options, .. } = &cards[0].change else { panic!("card") };
+        assert!(!declared);
+        assert_eq!(options.len(), 3);
+    }
+    // Nothing to show: no question and no mark, or a cut row.
+    assert!(poll_cards(vec![card_call("", 2)]).is_empty());
+    let bare = |attachment: Json| {
+        call("insertXmaAttachment", row(40, &[(25, int(THREAD)), (30, json!(MID)), (32, attachment)]))
+    };
+    assert!(poll_cards(vec![bare(json!([9])), cta_call("xma_poll_x")]).is_empty());
+    assert!(poll_cards(vec![bare(json!("not a number")), cta_call("xma_poll_x")]).is_empty());
+    assert_eq!(poll_cards(vec![bare(int(POLL)), cta_call("xma_poll_x")]).len(), 1);
+}

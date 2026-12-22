@@ -79,6 +79,7 @@ fn separate(
         page,
         names,
         details,
+        polls: Default::default(),
     }
 }
 
