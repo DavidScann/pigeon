@@ -74,7 +74,8 @@ public final class ConversationLookTest {
     private static final class Chat {
         final Look look = new Look();
         final List<Reply> opened = new ArrayList<>();
-        final NativeInboxAdapter adapter = new NativeInboxAdapter(new Context(), 1f, m -> {}, p -> {}, m -> {},
+        final List<NativeInbox.Message> held = new ArrayList<>();
+        final NativeInboxAdapter adapter = new NativeInboxAdapter(new Context(), 1f, m -> {}, p -> {}, m -> held.add(m),
                 opened::add);
 
         Chat(Palette palette, String anchor, NativeInbox.Message... oldestFirst) {
@@ -221,6 +222,8 @@ public final class ConversationLookTest {
                     && !identity(row).isFocusable() && quote(row).isFocusable(), "one stop for the quote");
             check(quote(row).performClick() && identity(row).performClick() && chat.opened.size() == 2,
                     "both lead to the original");
+            check(quote(row).performLongClick() && identity(row).performLongClick() && chat.opened.size() == 2
+                    && chat.held.size() == 2 && "r".equals(chat.held.get(0).id), "a long press is about the reply");
             check(shape(quote(row)).fillForTest() == Palette.LIGHT.quote && quote(row).getCurrentTextColor() == Palette.LIGHT.muted
                     && quote(row).getMaxLines() == 3 && place(quote(row)).bottomMargin == -10, "muted, behind the reply");
             check(shape(body(row)).strokeWidthForTest() == 2
@@ -233,6 +236,7 @@ public final class ConversationLookTest {
         Chat context = new Chat(Palette.LIGHT, "r", answer("ada", "Ada", to("bo", "Bo", "first")));
         LinearLayout found = context.row(0);
         check("Match · Ada\n↪ Ada replied to Bo".contentEquals(identity(found).getText()), "a found reply keeps both lines");
+        check(!quote(found).performLongClick() && !identity(found).performLongClick(), "the row takes a long press itself");
         check(!quote(found).isClickable() && !identity(found).isClickable() && !quote(found).performClick()
                 && quote(found).getContentDescription().toString().startsWith("Reply. "), "no second jump");
 
@@ -256,6 +260,8 @@ public final class ConversationLookTest {
         check(pill.getVisibility() == View.VISIBLE && "👍 2  😂 1".contentEquals(pill.getText()), "one view for all of them");
         check(pill.getCurrentTextColor() == Palette.LIGHT.ink && place(pill).topMargin == -8
                 && place(pill).width == -2 && place(pill).getMarginStart() == 8, "a small pill over the bubble's edge");
+        check(pill.performLongClick() && chat.held.size() == 1 && chat.look.reactors.isEmpty(),
+                "a long press on the reactions is about the message");
         GradientDrawable drawn = (GradientDrawable) ((InsetDrawable) pill.getBackground()).getDrawable();
         check(drawn.fillForTest() == Palette.LIGHT.background && drawn.strokeColorForTest() == Palette.LIGHT.divider
                 && drawn.strokeWidthForTest() == 1, "outlined against the chat");
