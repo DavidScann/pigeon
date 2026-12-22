@@ -11,6 +11,8 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
@@ -179,7 +181,18 @@ final class NativeInboxView {
     private final InboxList rows;
     private final NativeInboxAdapter adapter;
     private final LinearLayout composition;
+    /** The local inbox's choices, and a server match that is not saved. A signed-in chat uses the overlay. */
     private final LinearLayout options;
+    /** The whole screen; the overlay goes beside it. */
+    private final LinearLayout screen;
+    /** The send bar's view, or null. It keeps its place, unseen, while a message is held. */
+    private final View composerView;
+    /** What a long press in a signed-in chat opened, or null. */
+    private MessageOverlay overlay;
+    /** The newest message when the overlay opened, and what the chat can forget of the held one. */
+    private String heldNewest;
+    private int heldRemoval, screenAccessibility;
+    private boolean removalPending, composerCovered;
     /** Null unless the source supports sending. */
     private final NativeSendBar sendBar;
     private String baseBanner = "", sendThread, readOnlyLabel = NativeWebInbox.READ_ONLY_NOTICE;
@@ -221,6 +234,7 @@ final class NativeInboxView {
         this.density = density;
         this.onExit = onExit;
         this.readOnly = controller.readOnly();
+        this.screen = root;
 
         header = new LinearLayout(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -418,7 +432,9 @@ final class NativeInboxView {
         root.addView(composition, new LinearLayout.LayoutParams(-1, -2));
         NativeSendFlow.Sender sender = controller.sender();
         if (features != null && sender != null) adapter.showDrafts(features.drafts(), sender::allowed);
+        int beforeBar = root.getChildCount();
         sendBar = sender == null ? null : new NativeSendBar(context, root, density, sender, this::showBanner, features);
+        composerView = sendBar == null ? null : root.getChildAt(beforeBar);
         if (sendBar != null) sendBar.onHeldChange(this::chatChanged);
         if (readOnly && sendBar != null) adapter.swipeReplies(this::replyGeneration, message -> {
             if (replyGeneration(message) >= 0) sendBar.startReply(message);
@@ -675,7 +691,10 @@ final class NativeInboxView {
         boolean routeChanged = !sameRoute(state);
         boolean changed = routeChanged || !query(displayed).equals(query(state));
         NativeInboxController.Pane pane = state.active();
-        if (changed || state.loading || state.savingActivity || displayed.active().rows != pane.rows) {
+        // The overlay stays over a read in progress, and over new rows that change nothing about its message.
+        NativeInbox.Message kept = overlay == null || changed || state.savingActivity ? null
+                : displayed.active().rows == pane.rows ? choosing : heldAgain(pane.rows);
+        if (kept == null && (changed || state.loading || state.savingActivity || displayed.active().rows != pane.rows)) {
             dismissOptions();
         }
         if (changed) {
@@ -831,6 +850,10 @@ final class NativeInboxView {
         }
         showNotice();
         if (attach) composer.attach();
+        if (kept != null && overlay != null && kept != choosing) {
+            choosing = kept;
+            fillOverlay();
+        }
         if (state != controller.state()) return;
         long ticket = state.server == null ? 0 : state.server.ticket;
         if (ticket != serverTicket) {
@@ -859,7 +882,8 @@ final class NativeInboxView {
 
     /** Read the signed-in list again after a change, without moving the reader. Returns whether a read is due. */
     private boolean catchUp() {
-        if (!current() || !live() || choosing != null || displayed.loading || !displayed.active().loaded
+        // The local panel holds the list still. The overlay reads on, and closes when what it holds changes.
+        if (!current() || !live() || choosing != null && overlay == null || displayed.loading || !displayed.active().loaded
                 || displayed.active().error != NativeInbox.Error.NONE
                 || !growing && !displayed.updatesAvailable) return false;
         int depth = displayed.active().rows.size();
@@ -1078,11 +1102,10 @@ final class NativeInboxView {
             features.listMenu(thread, chatRefresh(thread), () -> searchIn(thread));
             return;
         }
-        if (readOnly && (message.unsent || displayed == null || displayed.screen != Screen.HISTORY)) return;
-        boolean removable = readOnly && features != null && features.supportsRemoval() && live();
-        if (readOnly && !canReactTo(message) && !removable && (features == null
-                || !NativeInboxController.hasQueryText(message.body) && !features.canForward(message)
-                && (message.card == null || !message.card.openable()))) return;
+        if (readOnly) {
+            if (!message.unsent && displayed != null && displayed.screen == Screen.HISTORY) hold(message);
+            return;
+        }
         if (!current() || displayed.loading || displayed.savingActivity || displayed.screen == Screen.SEARCH
                 || !displayed.active().rows.contains(message)) return;
         dismissOptions();
@@ -1101,9 +1124,9 @@ final class NativeInboxView {
         target.setEllipsize(TextUtils.TruncateAt.END);
         target.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         top.addView(target, new LinearLayout.LayoutParams(0, -2, 1));
-        Runnable fromSearch = !readOnly && history && displayed.selectedMessageId != null
+        Runnable fromSearch = history && displayed.selectedMessageId != null
                 ? controller.replyFromSearch(displayed, message) : null;
-        if (!readOnly && (fromSearch != null || history && composer != null && composer.current() && composer.model.canReply())) {
+        if (fromSearch != null || history && composer != null && composer.current() && composer.model.canReply()) {
             top.addView(action("Reply", () -> {
                 if (generation != optionGeneration || choosing != message || !current()) return;
                 if (fromSearch != null) {
@@ -1116,20 +1139,11 @@ final class NativeInboxView {
                 composer.startReply(Reply.from(message));
             }));
         }
-        if (readOnly && canReactTo(message)) {
-            top.addView(action("Reply", () -> {
-                if (generation != optionGeneration || choosing != message || !current() || !canReactTo(message)) return;
-                dismissOptions();
-                sendBar.startReply(message);
-            }));
-        }
         top.addView(action("Cancel", () -> {
             if (generation == optionGeneration && current()) dismissOptions();
         }));
         options.addView(top);
-        if (readOnly) {
-            addReactionRow(message, generation);
-        } else if (history) {
+        if (history) {
             LinearLayout choices = new LinearLayout(context);
             for (int i = 1; i <= 6; i++) {
                 boolean remove = message.activity.reaction == i;
@@ -1147,167 +1161,217 @@ final class NativeInboxView {
                 choices.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
             }
             options.addView(choices);
-            addReactionRow(message, generation);
         } else {
             boolean unread = message.activity.read == NativeInbox.Activity.UNREAD;
             options.addView(action(unread ? "Mark as read" : "Mark as unread", () -> choose(generation,
                     unread ? NativeInboxActivity.MARK_READ : NativeInboxActivity.MARK_UNREAD)));
         }
-        // Edit and unsend act through the send bar, so they only appear where it can — a row appended
-        // last, which leaves the reaction row and the top row's child indices untouched.
-        addModifyRow(message, generation, history);
         composition.setVisibility(View.GONE);
         if (sendBar != null) sendBar.choosing(true);
         options.setVisibility(View.VISIBLE);
-        if (removable) {
-            features.removalKind(message.threadId, scope -> {
-                if (generation != optionGeneration || choosing != message || !current() || confirmingUnsend) return;
-                if (scope != 1 && scope != 2) {
-                    if (options.getChildCount() == 1) dismissOptions();
-                    return;
-                }
-                TextView remove = action(scope == 2 ? "Remove from this device" : "Remove for you", () -> {
-                    if (generation != optionGeneration || choosing != message || !current() || confirmingUnsend) return;
-                    dismissOptions();
-                    features.removeMessage(message, scope == 2);
-                });
-                remove.setTextColor(palette.danger);
-                options.addView(remove, new LinearLayout.LayoutParams(-1, -2));
-            });
-        }
     }
 
     /**
-     * Copy and forward for any message, then edit and unsend for the person's own messages in a supported
-     * chat. The last two act through the send bar, so they show only where {@code sendBar.canModify} allows. Edit needs a text message and
-     * pre-fills the box labelled "Save edit"; unsend covers any of their own and confirms with a second
-     * tap, because this view has no dialog to confirm in. The session re-checks that the target is
-     * really the person's own message before anything goes out.
+     * A long press in a signed-in chat: the message stays bright over the dimmed chat, with reactions beside
+     * it and what can be done with it at the bottom edge. Every press is checked again against the overlay
+     * it came from and the rows on screen, and names the message by ID. The session re-checks that a target
+     * of Edit or Unsend is really the person's own message before anything goes out.
      */
-    private void addModifyRow(NativeInbox.Message message, long generation, boolean history) {
-        if (!history || message.unsent) return;
-        LinearLayout row = new LinearLayout(context);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        if (readOnly && features != null) {
-            if (NativeInboxController.hasQueryText(message.body)) row.addView(action("Copy", () -> {
-                if (generation != optionGeneration || choosing != message || !current()) return;
-                dismissOptions();
-                features.copy(message.body);
-            }));
-            // A card is shared as its text and link.
-            String sent = message.card == null ? message.body : message.card.asText(message.body);
-            if (NativeInboxController.hasQueryText(sent)) row.addView(action("Share", () -> {
-                if (generation != optionGeneration || choosing != message || !current()) return;
-                dismissOptions();
-                features.shareText(sent);
-            }));
-            if (features.canForward(message)) row.addView(action("Forward", () -> {
-                if (generation != optionGeneration || choosing != message || !current()) return;
-                dismissOptions();
-                features.forward(message);
-            }));
+    private void hold(NativeInbox.Message message) {
+        if (!current() || displayed.loading || displayed.savingActivity || !displayed.active().rows.contains(message)
+                || !(screen.getParent() instanceof ViewGroup)) return;
+        ViewGroup window = (ViewGroup) screen.getParent();
+        boolean removable = features != null && features.supportsRemoval() && live();
+        MessageActions.Facts facts = facts(message, MessageActions.NO_REMOVAL);
+        if (!removable && !MessageActions.reactions(facts) && MessageActions.available(facts).isEmpty()) return;
+        dismissOptions();
+        hideKeyboard();
+        choosing = message;
+        optionRoute = sendBar == null ? -1 : sendBar.generation();
+        optionSend = canReactTo(message);
+        heldNewest = displayed.active().rows.get(0).id;
+        heldRemoval = MessageActions.NO_REMOVAL;
+        removalPending = removable;
+        long generation = ++optionGeneration;
+        overlay = new MessageOverlay(context, palette, density, screen, () -> heldRow(generation),
+                new MessageOverlay.Listener() {
+                    @Override public void close() {
+                        if (generation == optionGeneration) dismissOptions();
+                    }
+                    @Override public void action(MessageActions.Action chosen) { act(generation, chosen); }
+                    @Override public void react(String emoji) { sendReaction(generation, emoji); }
+                    @Override public void anotherReaction() { pickReaction(generation); }
+                    @Override public void unsendConfirmed() { unsendHeld(generation); }
+                });
+        composerCovered = sendBar != null && sendBar.visible();
+        if (composerCovered) {
+            sendBar.choosing(true);
+            keepComposerPlace();
         }
-        addOwnActions(row, message, generation);
-        // Five actions have to fit a narrow phone.
-        if (row.getChildCount() > 4) for (int i = 0; i < row.getChildCount(); i++)
-            row.getChildAt(i).setPadding(dp(8), dp(15), dp(8), dp(15));
-        if (row.getChildCount() > 0) options.addView(row);
-        // Its own line: the row above is already full on a narrow phone.
-        LinkCard card = message.card;
-        if (readOnly && features != null && card != null && card.openable()) {
-            options.addView(action("Copy link", () -> {
-                if (generation != optionGeneration || choosing != message || !current()) return;
-                dismissOptions();
-                features.copy(card.url);
-            }), new LinearLayout.LayoutParams(-1, -2));
-        }
+        fillOverlay();
+        window.addView(overlay, new ViewGroup.LayoutParams(-1, -1));
+        // A screen reader sees the overlay alone until it closes.
+        screenAccessibility = screen.getImportantForAccessibility();
+        screen.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        overlay.requestFocus();
+        overlay.focusMessage();
+        if (removable) features.removalKind(message.threadId, scope -> removalAnswered(generation, scope));
     }
 
-    private void addOwnActions(LinearLayout row, NativeInbox.Message message, long generation) {
-        if (sendBar == null || !sendBar.visible() || !controller.fromOwner(message)
-                || !sendBar.canModify(message.threadId)) return;
-        if (message.kind == NativeInbox.KIND_TEXT && (message.card == null || !message.body.isEmpty())) {
-            row.addView(action("Edit", () -> {
-                if (generation != optionGeneration || choosing != message || !current() || sendBar == null) return;
-                dismissOptions();
-                sendBar.startEdit(message.id, message.body);
-            }));
-        }
-        final boolean[] armed = {false};
-        final TextView[] unsend = new TextView[1];
-        unsend[0] = action("Unsend", () -> {
-            if (generation != optionGeneration || choosing != message || !current() || sendBar == null) return;
-            if (!armed[0]) {
-                armed[0] = true;
-                confirmingUnsend = true;
-                if (options.getChildAt(options.getChildCount() - 1) != row)
-                    options.getChildAt(options.getChildCount() - 1).setVisibility(View.GONE);
-                // Room for the longer label, and nothing else to hit by mistake.
-                for (int i = 0; i < row.getChildCount(); i++) {
-                    if (row.getChildAt(i) != unsend[0]) showAction((TextView) row.getChildAt(i), false);
-                }
-                unsend[0].setText("Unsend for everyone");
-                unsend[0].setContentDescription("Tap again to unsend this message for everyone");
-                return;
-            }
-            if (sendBar.unsend(message.threadId, message.id)) dismissOptions();
-        });
-        row.addView(unsend[0]);
+    private MessageActions.Facts facts(NativeInbox.Message message, int removal) {
+        MessageActions.Facts facts = new MessageActions.Facts();
+        facts.kind = message.kind;
+        facts.own = controller.fromOwner(message);
+        facts.body = message.body;
+        facts.card = message.card;
+        facts.unsent = message.unsent;
+        // A message whose timer ran out is no longer among the chat's rows.
+        facts.saved = displayed.active().rows.contains(message);
+        facts.sendable = canReactTo(message);
+        facts.modifiable = sendBar != null && sendBar.visible() && sendBar.canModify(message.threadId);
+        facts.forwardable = features != null && features.canForward(message);
+        facts.tools = features != null;
+        facts.removal = removal;
+        return facts;
     }
 
-    /** Defaults for a reaction sent to the other person. An implementation choice, not Messenger's own order. */
-    private static final String[] QUICK = {"\uD83D\uDC4D", "\u2764\uFE0F", "\uD83D\uDE02", "\uD83D\uDE2E", "\uD83D\uDE22", "\uD83D\uDE4F"};
-
-    /** A row that sends a reaction into a checked, sendable chat. */
-    private void addReactionRow(NativeInbox.Message message, long generation) {
-        if (sendBar == null || message.unsent || !sendBar.visible() || !sendBar.canReact(message.threadId)) return;
-        LinearLayout header = new LinearLayout(context);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(14), dp(4), 0, 0);
-        String heading = message.myReaction == null ? "Send a reaction" : "You reacted " + message.myReaction;
-        header.addView(label(heading, 13, palette.muted, false), new LinearLayout.LayoutParams(0, -2, 1));
-        if (message.myReaction != null) {
-            TextView remove = action("Remove mine", () -> sendReaction(generation, message, ""));
-            remove.setContentDescription("Remove my reaction from this message");
-            header.addView(remove);
-        }
-        options.addView(header);
-        LinearLayout row = new LinearLayout(context);
-        for (String emoji : QUICK) {
-            boolean chosen = emoji.equals(message.myReaction);
-            TextView button = action(emoji, () -> sendReaction(generation, message, chosen ? "" : emoji));
-            button.setContentDescription((chosen ? "Remove your reaction " : "Send reaction ") + emoji);
-            if (chosen) {
-                GradientDrawable chip = new GradientDrawable();
-                chip.setColor(palette.chip);
-                chip.setCornerRadius(dp(22));
-                button.setBackground(chip);
-            }
-            button.setTextSize(24);
-            button.setPadding(0, dp(6), 0, dp(10));
-            row.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
-        }
-        TextView more = action("+", () -> {
-            if (generation != optionGeneration || choosing != message || !current()) return;
+    /** Hands the overlay what the held message offers now, and closes it when that is nothing. */
+    private void fillOverlay() {
+        MessageActions.Facts facts = facts(choosing, heldRemoval);
+        List<MessageActions.Action> actions = MessageActions.available(facts);
+        MessageOverlay.Model model = new MessageOverlay.Model();
+        model.reactions = MessageActions.reactions(facts);
+        if (actions.isEmpty() && !model.reactions && !removalPending) {
             dismissOptions();
-            long opened = reactionGeneration(message);
-            if (opened < 0) return;
-            if (features != null) features.pickEmoji(emoji -> {
-                if (reactionGeneration(message) != opened || emoji == null || EmojiText.count(emoji) != 1) return;
-                sendBar.react(message.threadId, message.id, emoji.equals(message.myReaction) ? "" : emoji);
-            });
-        });
-        more.setContentDescription("Choose another reaction");
-        more.setTextSize(24);
-        more.setPadding(0, dp(6), 0, dp(10));
-        row.addView(more, new LinearLayout.LayoutParams(0, -2, 1));
-        options.addView(row);
+            return;
+        }
+        Configuration window = context.getResources().getConfiguration();
+        int width = window.screenWidthDp - Math.round((screen.getPaddingLeft() + screen.getPaddingRight()) / density);
+        model.mine = choosing.myReaction;
+        model.layout = MessageActions.arrange(actions,
+                MessageActions.capacity(width, window.fontScale), removalPending);
+        String said = choosing.card != null && choosing.body.isEmpty() && choosing.kind == NativeInbox.KIND_TEXT
+                ? choosing.card.describe() : choosing.display();
+        model.description = (facts.own ? "You" : choosing.sender()) + ". " + said;
+        overlay.show(model);
     }
 
-    private void sendReaction(long generation, NativeInbox.Message message, String emoji) {
-        if (generation != optionGeneration || choosing != message || !current() || sendBar == null) return;
+    private void removalAnswered(long generation, int scope) {
+        if (generation != optionGeneration || overlay == null || !current() || confirmingUnsend) return;
+        removalPending = false;
+        heldRemoval = scope == MessageActions.FOR_YOU || scope == MessageActions.FROM_DEVICE
+                ? scope : MessageActions.NO_REMOVAL;
+        fillOverlay();
+    }
+
+    /** The held message, while the overlay a press came from is open over the rows on screen. */
+    private NativeInbox.Message heldFor(long generation) {
+        if (generation != optionGeneration || overlay == null || !current() || confirmingUnsend
+                || !displayed.active().rows.contains(choosing)) return null;
+        return choosing;
+    }
+
+    private void act(long generation, MessageActions.Action chosen) {
+        NativeInbox.Message message = heldFor(generation);
+        if (message == null) return;
+        switch (chosen) {
+            case REPLY:
+                if (!canReactTo(message)) return;
+                dismissOptions(false);
+                sendBar.startReply(message);
+                return;
+            case EDIT:
+                dismissOptions(false);
+                sendBar.startEdit(message.id, message.body);
+                return;
+            case UNSEND:
+                // Nothing goes out yet: the second press is on the question this opens.
+                confirmingUnsend = true;
+                overlay.confirmUnsend();
+                return;
+            default:
+                break;
+        }
+        dismissOptions();
+        switch (chosen) {
+            case COPY: features.copy(message.body); return;
+            case SHARE: features.shareText(MessageActions.shareText(message.body, message.card)); return;
+            case FORWARD: features.forward(message); return;
+            case COPY_LINK: features.copy(message.card.url); return;
+            case REMOVE_FOR_YOU: features.removeMessage(message, false); return;
+            case REMOVE_FROM_DEVICE: features.removeMessage(message, true); return;
+            default:
+        }
+    }
+
+    private void unsendHeld(long generation) {
+        if (generation != optionGeneration || !confirmingUnsend || !current()
+                || !displayed.active().rows.contains(choosing)) return;
+        if (sendBar.unsend(choosing.threadId, choosing.id)) dismissOptions();
+    }
+
+    private void sendReaction(long generation, String emoji) {
+        NativeInbox.Message message = heldFor(generation);
+        if (message == null) return;
         dismissOptions();
         sendBar.react(message.threadId, message.id, emoji);
+    }
+
+    private void pickReaction(long generation) {
+        NativeInbox.Message message = heldFor(generation);
+        if (message == null) return;
+        dismissOptions();
+        long opened = reactionGeneration(message);
+        if (opened < 0 || features == null) return;
+        features.pickEmoji(emoji -> {
+            if (reactionGeneration(message) != opened || emoji == null || EmojiText.count(emoji) != 1) return;
+            sendBar.react(message.threadId, message.id, emoji.equals(message.myReaction) ? "" : emoji);
+        });
+    }
+
+    /** The held message in newly read rows, when nothing it offers changed and nothing newer arrived. */
+    private NativeInbox.Message heldAgain(List<NativeInbox.Message> next) {
+        if (next.isEmpty() || !next.get(0).id.equals(heldNewest)) return null;
+        for (NativeInbox.Message row : next) {
+            if (!row.id.equals(choosing.id)) continue;
+            boolean same = row.kind == choosing.kind && !row.unsent && row.edited == choosing.edited
+                    && Objects.equals(row.body, choosing.body) && Objects.equals(row.myReaction, choosing.myReaction)
+                    && Objects.equals(row.card == null ? null : row.card.url,
+                            choosing.card == null ? null : choosing.card.url);
+            return same ? row : null;
+        }
+        return null;
+    }
+
+    private MessageOverlay.Held heldRow(long generation) {
+        return generation == optionGeneration && choosing != null ? shownRow(choosing.id) : null;
+    }
+
+    private MessageOverlay.Held shownRow(String id) {
+        for (int i = 0; i < rows.getChildCount(); i++) {
+            View row = rows.getChildAt(i);
+            List<View> parts = row == null ? null : adapter.heldParts(row, id);
+            if (parts != null) return new MessageOverlay.Held(row, parts);
+        }
+        return null;
+    }
+
+    /** Hiding the composer would move the list under the overlay, so it only goes out of sight. */
+    private void keepComposerPlace() {
+        if (composerCovered && composerView != null) composerView.setVisibility(View.INVISIBLE);
+    }
+
+    /** Puts a screen reader back on the message the overlay was for. */
+    private void focusMessage(String id) {
+        screen.post(() -> {
+            MessageOverlay.Held now = disposed ? null : shownRow(id);
+            if (now == null) return;
+            for (View part : now.parts) {
+                if (part.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO) continue;
+                part.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+                return;
+            }
+        });
     }
 
     private void choose(long generation, int choice) {
@@ -1317,16 +1381,28 @@ final class NativeInboxView {
         controller.changeActivity(displayed, row, choice);
     }
 
-    private boolean dismissOptions() {
+    private boolean dismissOptions() { return dismissOptions(true); }
+
+    /** Closes whatever a long press opened. {@code returnFocus} is false when the composer takes it instead. */
+    private boolean dismissOptions(boolean returnFocus) {
         if (choosing == null) return false;
+        String held = choosing.id;
         choosing = null;
         confirmingUnsend = false;
         optionGeneration++;
         options.setVisibility(View.GONE);
         options.removeAllViews();
+        MessageOverlay open = overlay;
+        overlay = null;
+        if (open != null) {
+            ((ViewGroup) open.getParent()).removeView(open);
+            screen.setImportantForAccessibility(screenAccessibility);
+        }
+        composerCovered = false;
         if (sendBar != null) sendBar.choosing(false);
         if (composer != null) composition.setVisibility(View.VISIBLE);
         rows.checkAfterLayout();
+        if (open != null && returnFocus) focusMessage(held);
         return true;
     }
 
@@ -1999,6 +2075,7 @@ final class NativeInboxView {
             sendBar.refresh();
             if (choosing != null && (optionRoute != sendBar.generation() || optionSend != canReactTo(choosing)))
                 dismissOptions();
+            keepComposerPlace();
         }
         if (sendThread != null) showBanner();
     }
