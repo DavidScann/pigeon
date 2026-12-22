@@ -121,6 +121,17 @@ pub struct DeviceState {
     /// Per group, the devices that were given our current sender key.
     #[serde(default)]
     sender_key_holders: BTreeMap<String, BTreeSet<String>>,
+    /// Groups whose members may have changed since our last message there. The next message
+    /// takes a new sender key, and until then nobody is given an old message again.
+    #[serde(default)]
+    group_changed: BTreeSet<String>,
+    /// Per group, the devices our latest message was sealed for, each with the number of the
+    /// first message of its unbroken run. It may be given again only what it was sent in that run.
+    #[serde(default)]
+    group_audience: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Numbers our group messages.
+    #[serde(default)]
+    group_messages: u64,
     identities: BTreeMap<String, PublicKey>,
     seen_messages: VecDeque<String>,
     /// One-time prekeys given to single devices in retry receipts, oldest first.
@@ -206,6 +217,9 @@ impl DeviceState {
             sessions: BTreeMap::new(),
             sender_keys: BTreeMap::new(),
             sender_key_holders: BTreeMap::new(),
+            group_changed: BTreeSet::new(),
+            group_audience: BTreeMap::new(),
+            group_messages: 0,
             identities: BTreeMap::new(),
             seen_messages: VecDeque::new(),
             retry_prekeys: VecDeque::new(),
@@ -290,17 +304,53 @@ impl DeviceState {
         self.sender_key_holders.get(group).is_some_and(|holders| !holders.is_subset(members))
     }
 
-    pub(crate) fn holds_sender_key(&self, group: &str, device: &str) -> bool {
-        self.sender_key_holders.get(group).is_some_and(|holders| holders.contains(device))
+    /// Whether some account that holds our current sender key for `group` is not in `members`.
+    pub(crate) fn sender_key_holder_gone(&self, group: &str, members: &[String]) -> bool {
+        self.sender_key_holders.get(group).is_some_and(|holders| {
+            !holders.iter().all(|holder| {
+                Jid::parse(holder).is_ok_and(|jid| members.contains(&jid.user))
+            })
+        })
     }
 
-    /// Notes who holds our sender key; `fresh` when it was just replaced.
-    pub(crate) fn note_sender_key_holders(&mut self, group: &str, given: impl IntoIterator<Item = String>, fresh: bool) {
+    /// Notes that the members of `group` may have changed. True when that is new to the state,
+    /// which then needs storing. A group we never sent to has nothing to take back.
+    pub(crate) fn mark_group_changed(&mut self, group: &str) -> bool {
+        self.sender_key_holders.contains_key(group) && self.group_changed.insert(group.to_owned())
+    }
+
+    pub(crate) fn is_group_changed(&self, group: &str) -> bool {
+        self.group_changed.contains(group)
+    }
+
+    /// Notes a group message sealed for `devices` and returns its number; `fresh` when our
+    /// sender key was just replaced.
+    pub(crate) fn note_group_message(&mut self, group: &str, devices: &[String], fresh: bool) -> u64 {
         let holders = self.sender_key_holders.entry(group.to_owned()).or_default();
         if fresh {
             holders.clear();
         }
-        holders.extend(given);
+        holders.extend(devices.iter().cloned());
+        self.group_changed.remove(group);
+        self.group_messages += 1;
+        let number = self.group_messages;
+        let audience = self.group_audience.entry(group.to_owned()).or_default();
+        audience.retain(|device, _| devices.contains(device));
+        for device in devices {
+            audience.entry(device.clone()).or_insert(number);
+        }
+        number
+    }
+
+    /// Whether `device` may be given group message `number` once more. Not while the members
+    /// may have changed, and not if the device was left out of that message or any since.
+    pub(crate) fn may_resend_group(&self, group: &str, device: &str, number: u64) -> bool {
+        !self.group_changed.contains(group)
+            && self
+                .group_audience
+                .get(group)
+                .and_then(|audience| audience.get(device))
+                .is_some_and(|since| *since <= number)
     }
 
     /// Signs `message` with the identity key.

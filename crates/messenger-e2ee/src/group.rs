@@ -1,12 +1,13 @@
 //! Who is in an encrypted group. The server's list decides which devices get
 //! our sender key, so anything unclear in the answer means no send.
 //!
-//! The query follows the public whatsmeow client (`w:g2`, `interactive`). It has
-//! not been seen on a live Messenger account.
+//! The query (`w:g2`, `interactive`) and the changes (`w:g2` set) follow the public
+//! whatsmeow client. Neither has been seen on a live Messenger account.
 
 use crate::{
     jid::{DEFAULT_USER_SERVER, GROUP_SERVER, Jid, MESSENGER_SERVER},
     node::Node,
+    prekeys::{IqOutcome, iq_outcome},
 };
 use std::collections::BTreeSet;
 
@@ -39,6 +40,126 @@ pub(crate) fn members_query(id: &str, group: &Jid) -> Node {
         .with_attr("type", "get")
         .with_attr("to", group.clone())
         .with_children(vec![Node::new("query").with_attr("request", "interactive")])
+}
+
+/// A change to who is in a group. No promote or demote: nothing is known about what the
+/// chat shows for them.
+#[derive(Clone, PartialEq, Eq)]
+pub enum GroupChange {
+    Add(Vec<String>),
+    Remove(String),
+    /// The account itself leaves.
+    Leave,
+}
+
+/// How a [`GroupChange`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupChanged {
+    Done,
+    /// The answer names a failure for some of the people added, not all.
+    Partial,
+    Refused,
+    /// The request left and nothing says whether it took effect. Never repeated.
+    Unconfirmed,
+    /// Nothing was transmitted.
+    NotSent,
+}
+
+impl GroupChange {
+    fn action(&self) -> &'static str {
+        match self {
+            Self::Add(_) => "add",
+            Self::Remove(_) => "remove",
+            Self::Leave => "leave",
+        }
+    }
+
+    fn people(&self) -> &[String] {
+        match self {
+            Self::Add(ids) => ids,
+            Self::Remove(id) => std::slice::from_ref(id),
+            Self::Leave => &[],
+        }
+    }
+
+    /// Whether every person named is someone else we can address.
+    pub(crate) fn valid(&self, own_user: &str) -> bool {
+        let people = self.people();
+        matches!(self, Self::Leave)
+            || !people.is_empty()
+                && people.len() <= MAX_MEMBERS
+                && people.iter().all(|id| decimal(id) && id != own_user)
+    }
+}
+
+/// `<iq xmlns="w:g2" type="set">`: `<add>` or `<remove>` of `<participant jid>`s sent to the
+/// group, or `<leave><group id/></leave>` sent to `g.us`.
+pub(crate) fn change_request(id: &str, group: &Jid, change: &GroupChange) -> Node {
+    let (to, children) = match change {
+        GroupChange::Leave => (
+            Jid::server_only(GROUP_SERVER),
+            vec![Node::new("group").with_attr("id", group.clone())],
+        ),
+        _ => (
+            group.clone(),
+            change
+                .people()
+                .iter()
+                .map(|person| {
+                    Node::new("participant")
+                        .with_attr("jid", Jid::new(person.clone(), MESSENGER_SERVER))
+                })
+                .collect(),
+        ),
+    };
+    Node::new("iq")
+        .with_attr("id", id)
+        .with_attr("xmlns", "w:g2")
+        .with_attr("type", "set")
+        .with_attr("to", to)
+        .with_children(vec![Node::new(change.action()).with_children(children)])
+}
+
+/// What the answer to [`change_request`] says. A person it names with an `error` was not
+/// added or removed; one it does not name at all is not confirmed.
+pub(crate) fn read_change_answer(reply: &Node, change: &GroupChange) -> GroupChanged {
+    match iq_outcome(reply) {
+        Some(IqOutcome::Result) => {}
+        Some(IqOutcome::Error { .. }) => return GroupChanged::Refused,
+        None => return GroupChanged::Unconfirmed,
+    }
+    let answer = reply.child(change.action());
+    if matches!(change, GroupChange::Leave) {
+        let refused = answer
+            .and_then(|node| node.child("group"))
+            .is_some_and(|group| group.attr("error").is_some() || group.child("error").is_some());
+        return if refused { GroupChanged::Refused } else { GroupChanged::Done };
+    }
+    let (mut done, mut failed) = (0, 0);
+    for person in change.people() {
+        let named = answer.into_iter().flat_map(Node::children).find(|node| {
+            node.tag == "participant"
+                && node.attr_jid("jid").is_some_and(|jid| {
+                    jid.user == *person
+                        && matches!(jid.server.as_str(), MESSENGER_SERVER | DEFAULT_USER_SERVER)
+                })
+        });
+        match named {
+            Some(node) if node.attr("error").is_some() => failed += 1,
+            Some(_) => done += 1,
+            None => {}
+        }
+    }
+    let asked = change.people().len();
+    if done == asked {
+        GroupChanged::Done
+    } else if failed == asked {
+        GroupChanged::Refused
+    } else if failed > 0 {
+        GroupChanged::Partial
+    } else {
+        GroupChanged::Unconfirmed
+    }
 }
 
 /// The account ids in the answer, sorted. `None` when the answer is about

@@ -104,6 +104,21 @@ pub enum MessageAck {
     Close(Option<u16>),
 }
 
+/// What the fake server answers to a `w:g2` set request. Except for `Error`, the change is
+/// applied to [`FakeServer::groups`], as a server does before its answer is lost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangeAnswer {
+    /// The people named back; those in `failing` with `error="403"` and left as they were.
+    Echo { failing: Vec<String> },
+    /// A result that names nobody.
+    Bare,
+    Error(u32),
+    /// No answer at all.
+    Silent,
+    /// Close the socket right after applying it.
+    Close,
+}
+
 /// A synthetic device of a contact (or of our own account) with real Signal
 /// keys. It publishes a prekey bundle and can open what we send it.
 pub struct PeerDevice {
@@ -251,6 +266,10 @@ pub struct FakeServer {
     /// Members per group JID, answering group queries; an unlisted one is a 403.
     pub groups: BTreeMap<String, Vec<String>>,
     pub answer_groups: bool,
+    pub change_answer: ChangeAnswer,
+    /// Sent to the client just before the next prekey answer, as a notice that arrives
+    /// while a send is still looking things up.
+    pub notice_before_keys: Option<Node>,
     pub answer_devices: bool,
     pub devices_error: Option<u32>,
     pub answer_keys: bool,
@@ -315,6 +334,8 @@ impl FakeServer {
             device_lists: BTreeMap::new(),
             groups: BTreeMap::new(),
             answer_groups: true,
+            change_answer: ChangeAnswer::Echo { failing: Vec::new() },
+            notice_before_keys: None,
             answer_devices: true,
             devices_error: None,
             answer_keys: true,
@@ -410,7 +431,47 @@ impl FakeServer {
         self.reply_iq(node, vec![group]);
     }
 
+    fn change_group(&mut self, node: &Node) {
+        let action = &node.children()[0];
+        let to = node.attr_jid("to").unwrap();
+        let answer = self.change_answer.clone();
+        if let ChangeAnswer::Error(code) = answer {
+            return self.reply_error(node, code);
+        }
+        let failing = match &answer {
+            ChangeAnswer::Echo { failing } => failing.clone(),
+            _ => Vec::new(),
+        };
+        let people: Vec<Jid> = action.children().iter().filter_map(|c| c.attr_jid("jid")).collect();
+        if let Some(members) = self.groups.get_mut(&to.to_string()) {
+            for person in people.iter().filter(|p| !failing.contains(&p.user)) {
+                members.retain(|m| *m != person.user);
+                if action.tag == "add" {
+                    members.push(person.user.clone());
+                }
+            }
+        }
+        match answer {
+            ChangeAnswer::Silent => {}
+            ChangeAnswer::Close => self.closed = Some(None),
+            ChangeAnswer::Bare => self.reply_iq(node, vec![]),
+            _ => {
+                let named = people
+                    .iter()
+                    .map(|p| {
+                        let entry = Node::new("participant").with_attr("jid", p.clone());
+                        if failing.contains(&p.user) { entry.with_attr("error", "403") } else { entry }
+                    })
+                    .collect();
+                self.reply_iq(node, vec![Node::new(action.tag.clone()).with_children(named)]);
+            }
+        }
+    }
+
     fn answer_keys(&mut self, node: &Node) {
+        if let Some(notice) = self.notice_before_keys.take() {
+            self.push_node(&notice);
+        }
         if !self.answer_keys {
             return;
         }
@@ -498,6 +559,7 @@ impl FakeServer {
                     }
                 }
                 ("w:g2", "get") if self.answer_groups => self.answer_group(&node),
+                ("w:g2", "set") => self.change_group(&node),
                 ("fbid:devices", "get") => self.answer_devices(&node),
                 ("encrypt", "get") if node.child("key").is_some() => self.answer_keys(&node),
                 ("passive", "set") => self.reply_iq(&node, vec![]),
