@@ -5,4 +5,6 @@ public class Configuration {
     public static Configuration current = new Configuration();
     public int screenWidthDp = 411;
     public float fontScale = 1;
+    public int layoutDirection;
+    public int getLayoutDirection() { return layoutDirection; }
 }
