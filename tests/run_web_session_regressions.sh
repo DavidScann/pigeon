@@ -38,7 +38,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/Mentions.java" "$web_repo/tests/web-session-host/MentionsTest.java" \
     "$web_src/LinkCard.java" "$web_repo/tests/web-session-host/LinkCardTest.java" \
     "$web_src/VoiceRecorder.java" "$web_src/CameraCapture.java" "$web_src/CaptureProvider.java" \
-    "$web_src/SharedMedia.java" "$web_src/SharedMediaScreen.java" "$web_src/ShareOut.java" "$web_src/SharedFileProvider.java" \
+    "$web_src/SharedMedia.java" "$web_src/SharedMediaScreen.java" "$web_src/PinnedMessagesScreen.java" "$web_src/PinnedList.java" "$web_src/ReactionSheet.java" "$web_src/ShareOut.java" "$web_src/SharedFileProvider.java" \
     "$web_src/ViewerActions.java" "$web_repo/tests/web-session-host/SharedMediaTest.java" \
     "$web_repo/tests/web-session-host/ShareOutTest.java" \
     "$web_src/ViewerMath.java" "$web_src/MediaAlbum.java" "$web_src/MediaLoad.java" "$web_src/MediaStage.java" \

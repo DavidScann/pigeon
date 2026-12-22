@@ -3016,7 +3016,7 @@ public final class NativeInboxViewTest {
             h.tap("More");
             check("Share".equals(labels(h.sheet())), "a closed overlay ignores its late removal scope");
             scopes.remove().accept(1);
-            check("Share,Remove for you".equals(labels(h.sheet())), "More stays open and gains the account option: "
+            check("Share,Pin,Remove for you".equals(labels(h.sheet())), "More stays open and gains the account option: "
                     + labels(h.sheet()));
             h.tap("Remove for you");
             check("own-mid|false".equals(removed.poll()) && session.sent.isEmpty(), "opens the account question");

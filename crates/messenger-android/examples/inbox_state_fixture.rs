@@ -1,10 +1,14 @@
 //! Synthetic, offline fixture for the Java/JNI test of edited, unsent, attachment and reacted messages.
 
-use messenger_core::sqlite::inbox::{ChatTimer, ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PlainCard, PollChange, PollUpdate, Receipt, ReplyLink, ThreadFolder, ThreadMeta};
+use messenger_core::sqlite::inbox::{ChatTimer, ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PinUpdate, PlainCard, PollChange, PollUpdate, Receipt, ReplyLink, ThreadFolder, ThreadMeta};
 use std::error::Error;
 
 const ACCOUNT: &str = "7";
 const THREAD: &str = "state-thread";
+
+fn pin(thread: &str, id: &str, at: i64) -> PinUpdate {
+    PinUpdate::Set { thread_id: thread.into(), message_id: id.into(), pinned_at: at }
+}
 
 fn message(id: &str, sender: &str, body: &str, at: u64) -> InboxMessage {
     InboxMessage { id: id.into(), thread_id: THREAD.into(), sender_id: sender.into(), body: body.into(), timestamp_ms: at }
@@ -58,6 +62,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     }])?;
     let add = |id:&str| ParticipantChange::Add {thread_id:"other".into(),contact_id:id.into()};
     store.apply_participants(ACCOUNT,&[add(ACCOUNT),add("8")])?;
+    // One pin whose message is saved and, pinned later, one whose message is not.
+    store.store_pins(ACCOUNT, &[pin("other", "p1", 8000), pin("other", "not-saved", 9000)])?;
     let private = |id:&str| ParticipantChange::Add {thread_id:THREAD.into(),contact_id:id.into()};
     store.apply_participants(ACCOUNT,&[private(ACCOUNT),private("8")])?;
     if std::env::args().nth(2).as_deref()==Some("--stickers") {
@@ -208,6 +214,17 @@ fn add_events(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
         rows.push(poll(PollChange::Vote { option_id, voter_id: voter.into(), removed: false }));
     }
     store.store_polls(ACCOUNT, &rows)?;
+    store.store_pins(ACCOUNT, &[pin(CHAT, "e2", 8000), pin(CHAT, "e-not-saved", 9000)])?;
+    // More people than one page of the reactions list holds, the account among them.
+    let names: Vec<_> = (0..20)
+        .map(|n| ContactName { contact_id: format!("{}", 400 + n), name: Some(format!("Synthetic person {n}")) })
+        .collect();
+    store.upsert_contacts(ACCOUNT, &names)?;
+    for n in 0..80u64 {
+        let emoji = ["👍", "❤️", "😂", "😮"][(n % 7).min(3) as usize];
+        store.apply_reaction(ACCOUNT, "e2", &format!("{}", 400 + n), emoji, START + 1000 + n)?;
+    }
+    store.apply_reaction(ACCOUNT, "e2", ACCOUNT, "❤️", START + 2000)?;
     Ok(())
 }
 

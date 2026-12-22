@@ -501,7 +501,6 @@ final class NativeInboxAdapter extends BaseAdapter {
             reaction.setPadding(dp(12), dp(10), dp(12), dp(10));
             reaction.setFocusable(true);
             container.addView(reaction, new LinearLayout.LayoutParams(-2, -2));
-            edited.setText("Edited");
             edited.setTextSize(12);
             edited.setTextColor(palette.subtle);
             edited.setPadding(dp(14), dp(2), dp(14), 0);
@@ -597,7 +596,9 @@ final class NativeInboxAdapter extends BaseAdapter {
                 };
             }
             boolean wasEdited = message.edited && !message.unsent;
-            edited.setVisibility(wasEdited ? View.VISIBLE : View.GONE);
+            boolean pinned = message.pinned && !message.unsent;
+            edited.setText(wasEdited && pinned ? "Edited · Pinned" : pinned ? "Pinned" : "Edited");
+            edited.setVisibility(wasEdited || pinned ? View.VISIBLE : View.GONE);
             // The store already omits them for an unsent message; do not rely on it here.
             String counts = message.unsent ? null : message.reactions;
             reactions.setVisibility(counts == null ? View.GONE : View.VISIBLE);

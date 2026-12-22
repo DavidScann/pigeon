@@ -16,12 +16,12 @@ final class ChatDetails {
     /** Where a button or row sits. A choice shown after a tap keeps its row's ID. */
     enum Id {
         AUDIO_CALL, VIDEO_CALL, MUTE, SEARCH, THEME, QUICK_REACTION, NICKNAMES, MEMBERS, NAME, PHOTO, POLL,
-        MEDIA, ACCEPT, MESSENGER, BLOCK, DELETE, LEAVE, DETAILS
+        MEDIA, PINNED, ACCEPT, MESSENGER, BLOCK, DELETE, LEAVE, DETAILS
     }
 
     /** What a tap does. Only {@link #MANAGE} is sent to Messenger; every other choice stays on the device. */
     enum Action {
-        AUDIO_CALL, VIDEO_CALL, SEARCH, MEDIA, POLL, MESSENGER, DETAILS,
+        AUDIO_CALL, VIDEO_CALL, SEARCH, MEDIA, PINNED, POLL, MESSENGER, DETAILS,
         DEVICE_MUTE, DEVICE_COLOR, DEVICE_EMOJI, MANAGE
     }
 
@@ -133,6 +133,8 @@ final class ChatDetails {
             info.add(Item.manage(Id.PHOTO, "Change group photo", ChatManageFlow.Option.PHOTO, false));
         if (chat != null && chat.inGroup() && !chat.held()) info.add(Item.of(Id.POLL, "Create poll", Action.POLL));
         info.add(Item.of(Id.MEDIA, "View media, files & links", Action.MEDIA));
+        if (chat != null && chat.plain() && !chat.held())
+            info.add(Item.of(Id.PINNED, "Pinned messages", Action.PINNED));
 
         List<Item> support = new ArrayList<>();
         if (options.contains(ChatManageFlow.Option.ACCEPT))

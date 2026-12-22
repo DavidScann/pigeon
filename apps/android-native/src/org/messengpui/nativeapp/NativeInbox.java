@@ -214,6 +214,8 @@ final class NativeInbox {
         int serverMatch;
         /** The chat's title on a match from the search of all chats, or null. Set once by the reader. */
         String chat;
+        /** Pinned in a chat without end-to-end encryption. Set once by the reader. */
+        boolean pinned;
 
         Message(String id, String threadId, String senderId, String body, long timestampMs) {
             this(id, threadId, senderId, body, timestampMs, null);
@@ -390,6 +392,7 @@ final class NativeInbox {
             copy.card = card;
             copy.serverMatch = serverMatch;
             copy.chat = chat;
+            copy.pinned = pinned;
             return copy;
         }
     }
@@ -600,15 +603,22 @@ final class NativeInbox {
             this.name = name;
             this.emoji = emoji;
         }
-        String label(String owner) {
-            String who = sender.equals(owner) ? "You" : Message.personName(name, sender);
-            return emoji + "  " + who;
+        String who(String owner) {
+            return sender.equals(owner) ? "You" : Message.personName(name, sender);
         }
     }
 
-    /** Return 50 people plus one lookahead. The previous page's last sender is the next boundary. */
+    /**
+     * Return 50 people plus one lookahead, all of them or those who chose {@code emoji}. The previous page's
+     * last sender is the next boundary.
+     */
     static final int REACTION_PAGE = 50;
-    static native Reaction[] reactionPeopleNative(String path, String account, String thread, String id, String after);
+    static native Reaction[] reactionPeopleNative(String path, String account, String thread, String id, String after,
+            String emoji);
+    /** The number of people who reacted, then each emoji and its count, most chosen first. */
+    static native String[] reactionCountsNative(String path, String account, String thread, String id);
+    /** Latest pinned first. A pin whose message is not saved here has an empty sender. */
+    static native Message[] pinsNative(String path, String account, String thread);
 
     private static native Page readThreadsNative(String path, String account, String cursor, int limit);
 

@@ -50,6 +50,7 @@ public final class ChatDetailsTest {
     private static final String BUTTONS = "Audio call | Video call | Mute | Search";
     private static final String LOOK = "\nCustomization: Theme | Quick reaction";
     private static final String MEDIA = "View media, files & links";
+    private static final String PINNED = MEDIA + " | Pinned messages";
     private static final String CALLS = "Open Meta\u2019s Messenger for calls";
 
     private static void expect(ChatManageFlow.Chat chat, String expected, String label) {
@@ -58,12 +59,12 @@ public final class ChatDetailsTest {
     }
 
     private static void eachKindInOrder() {
-        expect(direct(), BUTTONS + LOOK + " | Nicknames\nChat info: " + MEDIA
+        expect(direct(), BUTTONS + LOOK + " | Nicknames\nChat info: " + PINNED
                 + "\nPrivacy & support: " + CALLS + " | Block | Delete chat", "one to one");
         expect(group(), BUTTONS + LOOK
-                + "\nChat info: Members | Edit group name | Change group photo | Create poll | " + MEDIA
+                + "\nChat info: Members | Edit group name | Change group photo | Create poll | " + PINNED
                 + "\nPrivacy & support: " + CALLS + " | Delete chat | Leave group", "group");
-        expect(chat("0", "2", "0", "1", "0", "", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
+        expect(chat("0", "2", "0", "1", "0", "", "0", "0"), BUTTONS + LOOK + "\nChat info: " + PINNED
                 + "\nPrivacy & support: " + CALLS + " | Delete chat", "a left group");
         for (String kind : new String[] {"15", "16"}) {
             String peer = kind.equals("15") ? "8" : "";
@@ -78,7 +79,7 @@ public final class ChatDetailsTest {
                 + "\nPrivacy & support: " + CALLS + " | Block | Delete chat", "a hidden chat");
         expect(chat("1", "15", "1", "1", "1", "8", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
                 + "\nPrivacy & support: Accept request | " + CALLS + " | Block", "an encrypted request");
-        expect(chat("0", "1", "1", "1", "0", "8", "1", "0"), BUTTONS + LOOK + " | Nicknames\nChat info: " + MEDIA
+        expect(chat("0", "1", "1", "1", "0", "8", "1", "0"), BUTTONS + LOOK + " | Nicknames\nChat info: " + PINNED
                 + "\nPrivacy & support: " + CALLS + " | Unblock | Delete chat", "a blocked person");
         expect(null, BUTTONS + LOOK + "\nChat info: " + MEDIA + "\nPrivacy & support: " + CALLS, "unreadable");
         expect(chat("0", "3", "1", "1", "0", "", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
@@ -178,6 +179,7 @@ public final class ChatDetailsTest {
                     ChatDetails.Action.MESSENGER, ChatDetails.Action.DEVICE_MUTE,
                     ChatDetails.Action.DEVICE_COLOR, ChatDetails.Action.DEVICE_EMOJI}) expected.put(action, 1);
             if (chat.inGroup() && !chat.held()) expected.put(ChatDetails.Action.POLL, 1);
+            if (chat.plain() && !chat.held()) expected.put(ChatDetails.Action.PINNED, 1);
             check(expected.equals(local), "the same device choices as the old menu " + shape);
             for (ChatDetails.Section section : details.sections) check(!section.rows.isEmpty(), "no empty heading");
             for (ChatDetails.Section section : details.sections)

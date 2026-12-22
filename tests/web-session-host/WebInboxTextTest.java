@@ -29,8 +29,8 @@ public final class WebInboxTextTest {
         NativeInbox.Message named = new NativeInbox.Message("m", "t", "200", "b", 5L, null, null, null, false, -1,
                 "Ada Synthetic");
         eq("Ada Synthetic", named.sender());
-        eq("👍  Facebook user", new NativeInbox.Reaction("24", " ", "👍").label("7"));
-        eq("👍  You", new NativeInbox.Reaction("7", null, "👍").label("7"));
+        eq("Facebook user", new NativeInbox.Reaction("24", " ", "👍").who("7"));
+        eq("You", new NativeInbox.Reaction("7", null, "👍").who("7"));
         eq("s", plain.sender());
         eq("Facebook user", new NativeInbox.Message("m", "t", "200", "b", 5L, null, null, null, false, -1, "  ").sender());
         eq("Ada Synthetic", named.with(null, NativeInbox.Activity.EMPTY).sender());

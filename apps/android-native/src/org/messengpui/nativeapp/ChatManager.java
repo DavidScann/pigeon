@@ -125,6 +125,10 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         if (usable()) flow.start(ChatManageFlow.Command.removeMessage(thread, id, deviceOnly), null);
     }
 
+    void pin(String thread, String id, boolean pin) {
+        if (usable()) flow.start(ChatManageFlow.Command.pin(thread, id, pin), null);
+    }
+
     private <T> void background(Callable<T> work, T fallback, Consumer<T> done) {
         try {
             worker.execute(() -> {
@@ -598,8 +602,9 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         if (done) {
             status(ChatManageFlow.DONE);
         } else {
+            String failed = command.action == ChatManageFlow.PIN ? "Can’t pin message" : "Not changed";
             ask(new AlertDialog.Builder(activity)
-                    .setTitle(outcome == ChatManageFlow.Outcome.FAILED ? "Not changed" : "Not confirmed")
+                    .setTitle(outcome == ChatManageFlow.Outcome.FAILED ? failed : "Not confirmed")
                     .setMessage(ChatManageFlow.text(outcome))
                     .setPositiveButton("OK", null).create());
         }

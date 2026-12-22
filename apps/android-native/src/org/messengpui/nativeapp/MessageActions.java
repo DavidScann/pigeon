@@ -14,7 +14,7 @@ final class MessageActions {
     /** Listed in the order they are offered. The labels are the reference app's where it has them. */
     enum Action {
         REPLY("Reply"), COPY("Copy"), FORWARD("Forward"), EDIT("Edit"), UNSEND("Unsend"),
-        SHARE("Share"), COPY_LINK("Copy link"),
+        SHARE("Share"), COPY_LINK("Copy link"), PIN("Pin"), UNPIN("Unpin"),
         REMOVE_FOR_YOU("Remove for you"), REMOVE_FROM_DEVICE("Remove from this device");
 
         final String label;
@@ -34,6 +34,7 @@ final class MessageActions {
         /** False once the chat no longer holds the message: it expired or was removed. */
         boolean saved = true;
         boolean unsent;
+        boolean pinned;
         /** Sending is on and this chat takes a message now: not a request, spam or blocked chat. */
         boolean sendable;
         /** The send bar can edit or unsend in this chat now. */
@@ -84,6 +85,8 @@ final class MessageActions {
         if (f.own && f.modifiable) out.add(Action.UNSEND);
         if (f.tools && NativeInboxController.hasQueryText(shareText(f.body, f.card))) out.add(Action.SHARE);
         if (f.tools && linked) out.add(Action.COPY_LINK);
+        // Removing for the account is offered in exactly the chats a pin is: unencrypted, open, sending on.
+        if (f.tools && f.removal == FOR_YOU) out.add(f.pinned ? Action.UNPIN : Action.PIN);
         if (f.tools && f.removal == FOR_YOU) out.add(Action.REMOVE_FOR_YOU);
         if (f.tools && f.removal == FROM_DEVICE) out.add(Action.REMOVE_FROM_DEVICE);
         return out;

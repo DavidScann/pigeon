@@ -67,6 +67,14 @@ final class MessageActionIcon extends Drawable {
                 path.quadTo(15.5f, 4, 17.5f, 6.5f);
                 path.quadTo(20, 9, 17.5f, 11.5f); path.lineTo(15, 14);
                 break;
+            case PIN:
+            case UNPIN:
+                // A pushpin: its head, the flange under it and the point.
+                path.moveTo(9, 4); path.lineTo(15, 4); path.lineTo(14, 10);
+                path.lineTo(17.5f, 14); path.lineTo(6.5f, 14); path.lineTo(10, 10); path.close();
+                path.moveTo(12, 14); path.lineTo(12, 20.5f);
+                if (action == MessageActions.Action.UNPIN) { path.moveTo(4.5f, 4.5f); path.lineTo(19.5f, 19.5f); }
+                break;
             case REMOVE_FOR_YOU:
             case REMOVE_FROM_DEVICE:
                 path.moveTo(4.5f, 6.5f); path.lineTo(19.5f, 6.5f);

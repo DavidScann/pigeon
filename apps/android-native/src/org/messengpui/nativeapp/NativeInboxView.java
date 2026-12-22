@@ -106,6 +106,14 @@ final class NativeInboxView {
         /** A card shown under an event line that carries a poll, or null for the line alone. */
         default View pollCard(String thread, String[] poll) { return null; }
         default void showReactions(NativeInbox.Message row) {}
+        /**
+         * Hands over the way to take back one's own reaction. It answers null where that cannot be done now,
+         * and otherwise a press that says whether the removal was taken.
+         */
+        default void unreacts(java.util.function.Function<NativeInbox.Message, java.util.function.BooleanSupplier>
+                remover) {}
+        /** Pins or unpins one message for everyone in the chat, after a question. */
+        default void pinMessage(NativeInbox.Message row, boolean pin) {}
         /** The text with its web and mail addresses marked. */
         default CharSequence links(String text) { return text; }
         /** Opens the address at this point of a message, if there is one. */
@@ -233,7 +241,10 @@ final class NativeInboxView {
     NativeInboxView(Context context, LinearLayout root, NativeInboxController controller,
             float density, Runnable onExit, Features features) {
         this.features = features;
-        if (features != null) features.jumps(this::showInChat);
+        if (features != null) {
+            features.jumps(this::showInChat);
+            features.unreacts(this::takeBack);
+        }
         this.palette = features == null ? Palette.LIGHT : features.palette();
         this.context = context;
         this.controller = controller;
@@ -1092,6 +1103,25 @@ final class NativeInboxView {
         return sendBar.generation();
     }
 
+    /**
+     * Removing a reaction from the list of them: the same checks and the same path as from the held message,
+     * made again at the press on the message as it is then.
+     */
+    private java.util.function.BooleanSupplier takeBack(NativeInbox.Message shown) {
+        long opened = reactionGeneration(shown);
+        if (shown.myReaction == null || opened < 0) return null;
+        return () -> {
+            if (!current()) return false;
+            for (NativeInbox.Message now : displayed.history.rows) {
+                if (!now.id.equals(shown.id)) continue;
+                if (!shown.myReaction.equals(now.myReaction) || reactionGeneration(now) != opened) return false;
+                sendBar.react(now.threadId, now.id, "");
+                return true;
+            }
+            return false;
+        };
+    }
+
     private long replyGeneration(NativeInbox.Message message) {
         return sendBar != null && !sendBar.editing() ? reactionGeneration(message) : -1;
     }
@@ -1230,6 +1260,7 @@ final class NativeInboxView {
         facts.body = message.body;
         facts.card = message.card;
         facts.unsent = message.unsent;
+        facts.pinned = message.pinned;
         // A message whose timer ran out is no longer among the chat's rows.
         facts.saved = displayed.active().rows.contains(message);
         facts.sendable = canReactTo(message);
@@ -1303,6 +1334,8 @@ final class NativeInboxView {
             case SHARE: features.shareText(MessageActions.shareText(message.body, message.card)); return;
             case FORWARD: features.forward(message); return;
             case COPY_LINK: features.copy(message.card.url); return;
+            case PIN: features.pinMessage(message, true); return;
+            case UNPIN: features.pinMessage(message, false); return;
             case REMOVE_FOR_YOU: features.removeMessage(message, false); return;
             case REMOVE_FROM_DEVICE: features.removeMessage(message, true); return;
             default:
@@ -1340,6 +1373,7 @@ final class NativeInboxView {
         for (NativeInbox.Message row : next) {
             if (!row.id.equals(choosing.id)) continue;
             boolean same = row.kind == choosing.kind && !row.unsent && row.edited == choosing.edited
+                    && row.pinned == choosing.pinned
                     && Objects.equals(row.body, choosing.body) && Objects.equals(row.myReaction, choosing.myReaction)
                     && Objects.equals(row.card == null ? null : row.card.url,
                             choosing.card == null ? null : choosing.card.url);

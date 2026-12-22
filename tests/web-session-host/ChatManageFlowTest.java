@@ -417,7 +417,13 @@ public final class ChatManageFlowTest {
         check(emoji.message.contains("Everyone") && theme.message.contains("Everyone")
                 && photo.message.contains("Everyone") && photo.message.contains("without end-to-end"),
                 "each says who sees it");
-        for (ChatManageFlow.Command command : Arrays.asList(emoji, theme, photo)) {
+        ChatManageFlow.Command pin = ChatManageFlow.Command.pin("42", "mid.1", true);
+        ChatManageFlow.Command unpin = ChatManageFlow.Command.pin("42", "mid.1", false);
+        check(pin.action == 17 && unpin.action == 18 && pin.name.equals("mid.1") && unpin.name.equals("mid.1")
+                && pin.ids.length == 0 && pin.title != null && unpin.title != null
+                && pin.message.startsWith("Everyone in the chat can see pinned messages")
+                && pin.button.equals("Pin") && unpin.button.equals("Unpin"), "what a pin sends and asks");
+        for (ChatManageFlow.Command command : Arrays.asList(emoji, theme, photo, pin, unpin)) {
             Harness off = new Harness();
             off.sending = false;
             check(!off.flow.offer() && ChatManageFlow.SENDING_OFF.equals(off.last()), "no picker when off");

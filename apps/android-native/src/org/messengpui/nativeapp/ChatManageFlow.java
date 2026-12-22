@@ -23,6 +23,8 @@ final class ChatManageFlow {
     static final int NICKNAME = 13, QUICK_EMOJI = 14, THEME = 16;
     /** A group photo is queued by its own native call, with its bytes. */
     static final int PHOTO = 15;
+    /** Also numbers in {@code web_connector/manage.rs}; the command's name is the message ID. */
+    static final int PIN = 17, UNPIN = 18;
     static final int MAX_NICKNAME = 50;
     static final long POLL_MS = 300, TIMEOUT_MS = 60_000, SAVED_TIMEOUT_MS = 15_000;
     /** Longer than the upload and the task together, so a late task is never reported early. */
@@ -220,6 +222,13 @@ final class ChatManageFlow {
             return new Command(PHOTO, thread, "", new String[0], 0, jpeg, "Change the group photo?",
                     "Everyone in this group will see this picture. It is uploaded without end-to-end encryption.",
                     "Change photo");
+        }
+
+        static Command pin(String thread, String id, boolean pin) {
+            return of(pin ? PIN : UNPIN, thread, id, new String[0], 0).asking(
+                    pin ? "Pin message?" : "Unpin message?",
+                    "Everyone in the chat can see pinned messages. You can see and unpin messages from the chat "
+                            + "details.", pin ? "Pin" : "Unpin");
         }
 
         static Command rename(String thread, String name) {

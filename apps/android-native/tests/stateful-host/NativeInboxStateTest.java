@@ -5,6 +5,10 @@ import java.util.concurrent.TimeUnit;
 
 /** Real Java/JNI regression for edited, unsent, attachment and reacted messages. Synthetic data only. */
 public final class NativeInboxStateTest {
+    private static String said(NativeInbox.Reaction reaction, String owner) {
+        return reaction.emoji + " " + reaction.who(owner);
+    }
+
     private static int assertions;
 
     private NativeInboxStateTest() {}
@@ -109,15 +113,31 @@ public final class NativeInboxStateTest {
         check("❤️ 2  😂 1".equals(photo.reactions), "reactions are counted and compact");
         check("😂".equals(photo.myReaction) && "😂".equals(photo.with(null,null).myReaction)
                 && unsent.myReaction==null && plain.myReaction==null, "viewer reaction survives local projections");
-        NativeInbox.Reaction[] people = NativeInbox.reactionPeopleNative(database, account, thread, photo.id, null);
-        check(people.length==3 && people[0].label(account).equals("❤️  Sam")
-                && people[1].label(account).equals("😂  You") && people[2].label(account).equals("❤️  Morgan"),
+        NativeInbox.Reaction[] people = NativeInbox.reactionPeopleNative(database, account, thread, photo.id, null, null);
+        check(people.length==3 && said(people[0], account).equals("❤️ Sam")
+                && said(people[1], account).equals("😂 You") && said(people[2], account).equals("❤️ Morgan"),
                 "saved people with display names and viewer identity");
-        check(NativeInbox.reactionPeopleNative(database,account,thread,photo.id,"7").length==1,"exclusive reaction boundary");
-        check(NativeInbox.reactionPeopleNative(database,account,"other",photo.id,null).length==0,"no cross-thread reaction list");
-        check(NativeInbox.reactionPeopleNative(database,account,thread,unsent.id,null).length==0,"unsent reactions stay hidden");
-        check(NativeInbox.reactionPeopleNative(database,"99",thread,photo.id,null)==null,"wrong reaction owner refused");
-        check(NativeInbox.reactionPeopleNative(database,account,thread,photo.id,"") == null,"empty reaction cursor refused");
+        check(NativeInbox.reactionPeopleNative(database,account,thread,photo.id,"7", null).length==1,"exclusive reaction boundary");
+        check(NativeInbox.reactionPeopleNative(database,account,"other",photo.id,null, null).length==0,"no cross-thread reaction list");
+        check(NativeInbox.reactionPeopleNative(database,account,thread,unsent.id,null, null).length==0,"unsent reactions stay hidden");
+        check(NativeInbox.reactionPeopleNative(database,"99",thread,photo.id,null, null)==null,"wrong reaction owner refused");
+        check(NativeInbox.reactionPeopleNative(database,account,thread,photo.id,"", null) == null,"empty reaction cursor refused");
+        check(java.util.Arrays.asList("3", "❤️", "2", "😂", "1").equals(java.util.Arrays.asList(
+                NativeInbox.reactionCountsNative(database, account, thread, photo.id))), "reaction counts through JNI");
+        check(java.util.Arrays.asList("0").equals(java.util.Arrays.asList(
+                NativeInbox.reactionCountsNative(database, account, thread, unsent.id)))
+                && NativeInbox.reactionCountsNative(database, "99", thread, photo.id) == null, "no counts to give");
+        check(NativeInbox.reactionPeopleNative(database, account, thread, photo.id, null, "❤️").length == 2,
+                "people who chose one emoji");
+        NativeInbox.Message[] pins = NativeInbox.pinsNative(database, account, "other");
+        check(pins.length == 2 && pins[0].id.equals("not-saved") && pins[0].senderId.isEmpty()
+                && pins[1].id.equals("p1") && pins[1].threadId.equals("other") && pins[1].senderId.equals(account)
+                && pins[1].display().equals("📷 Photo\nsynthetic lake") && pins[1].timestampMs == 4000,
+                "pins through JNI, latest pinned first");
+        check(own.messages.get(0).pinned && own.messages.get(0).with(null, null).pinned && !plain.pinned,
+                "a pinned row is marked in history");
+        check(NativeInbox.pinsNative(database, account, thread).length == 0
+                && NativeInbox.pinsNative(database, "99", "other") == null, "no pins for encryption or another account");
         check(unsent.unsent && unsent.display().equals("Message unsent") && unsent.body.isEmpty() && unsent.reactions == null,
                 "an unsent message keeps its place, loses its text and shows no reactions");
         check(edited.edited && !edited.unsent && edited.display().equals("synthetic oranges")

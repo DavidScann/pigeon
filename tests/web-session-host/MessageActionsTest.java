@@ -81,7 +81,7 @@ public final class MessageActionsTest {
         if (own && modifies) out.append("UNSEND,");
         if (words || s.card != null) out.append("SHARE,");
         if (s.card != null) out.append("COPY_LINK,");
-        out.append(encrypted ? "REMOVE_FROM_DEVICE" : "REMOVE_FOR_YOU");
+        out.append(encrypted ? "REMOVE_FROM_DEVICE" : "PIN,REMOVE_FOR_YOU");
         return out.toString();
     }
 
@@ -140,6 +140,21 @@ public final class MessageActionsTest {
         same("", names(MessageActions.available(new MessageActions.Facts())), "nothing known");
     }
 
+    private static void pins() {
+        MessageActions.Facts pinned = facts(NativeInbox.KIND_TEXT, "words", null, false);
+        pinned.pinned = true;
+        same("REPLY,COPY,FORWARD,SHARE,UNPIN,REMOVE_FOR_YOU", names(MessageActions.available(pinned)), "pinned");
+        // Encrypted chats, a held or blocked chat, and sending off offer neither.
+        for (int removal : new int[]{ MessageActions.FROM_DEVICE, MessageActions.NO_REMOVAL }) {
+            pinned.removal = removal;
+            String offered = names(MessageActions.available(pinned));
+            same(false, offered.contains("PIN"), "no pin without a plain chat: " + offered);
+        }
+        same("Pin", MessageActions.Action.PIN.label, "label");
+        same("Unpin", MessageActions.Action.UNPIN.label, "label");
+        same(false, MessageActions.Action.PIN.primary() || MessageActions.Action.UNPIN.primary(), "under More");
+    }
+
     private static void layout(MessageActions.Facts f, int capacity, boolean pending, String bar, String more,
             String what) {
         MessageActions.Layout made = MessageActions.arrange(MessageActions.available(f), capacity, pending);
@@ -150,11 +165,11 @@ public final class MessageActionsTest {
 
     private static void underMore() {
         MessageActions.Facts own = facts(NativeInbox.KIND_TEXT, "words", null, true);
-        layout(own, 6, false, "REPLY,COPY,FORWARD,EDIT,UNSEND", "SHARE,REMOVE_FOR_YOU", "own text, wide");
-        layout(own, 4, false, "REPLY,COPY,FORWARD", "EDIT,UNSEND,SHARE,REMOVE_FOR_YOU", "own text, four");
-        layout(own, 2, false, "REPLY", "COPY,FORWARD,EDIT,UNSEND,SHARE,REMOVE_FOR_YOU", "own text, two");
+        layout(own, 6, false, "REPLY,COPY,FORWARD,EDIT,UNSEND", "SHARE,PIN,REMOVE_FOR_YOU", "own text, wide");
+        layout(own, 4, false, "REPLY,COPY,FORWARD", "EDIT,UNSEND,SHARE,PIN,REMOVE_FOR_YOU", "own text, four");
+        layout(own, 2, false, "REPLY", "COPY,FORWARD,EDIT,UNSEND,SHARE,PIN,REMOVE_FOR_YOU", "own text, two");
         MessageActions.Facts received = facts(NativeInbox.KIND_IMAGE, "", null, false);
-        layout(received, 6, false, "REPLY,FORWARD", "REMOVE_FOR_YOU", "received photo");
+        layout(received, 6, false, "REPLY,FORWARD", "PIN,REMOVE_FOR_YOU", "received photo");
 
         // More is absent when everything fits and nothing belongs under it.
         received.removal = MessageActions.NO_REMOVAL;
@@ -224,6 +239,7 @@ public final class MessageActionsTest {
 
     public static void main(String[] args) {
         everyKind();
+        pins();
         underMore();
         quickReactions();
         placement();

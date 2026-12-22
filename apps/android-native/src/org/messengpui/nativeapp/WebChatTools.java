@@ -49,6 +49,10 @@ final class WebChatTools implements NativeInboxView.Features {
     private AlertDialog playback;
     /** The attachment sheet, while it is up. */
     private Dialog sheet;
+    /** The list of who reacted, while it is up, and the way its own row removes a reaction. */
+    private Dialog reactions;
+    private java.util.function.Function<NativeInbox.Message, java.util.function.BooleanSupplier> unreact;
+    private PinnedMessagesScreen pinned;
     private android.app.Dialog composer;
     private final ChatManager manager;
     private final PollActions polls;
@@ -138,6 +142,7 @@ final class WebChatTools implements NativeInboxView.Features {
     void pause() {
         ++mediaGeneration;
         if (playback != null) playback.dismiss();
+        closeReactions();
         if (viewer != null) viewer.pause();
         // The mic must not stay hot while the screen is away. Implementation choice: a recording is
         // dropped rather than resumed, so no partial note lingers and no capture reaches the account.
@@ -148,6 +153,7 @@ final class WebChatTools implements NativeInboxView.Features {
         disposed = true;
         if (dialog != null) dialog.dismiss();
         closeSheet();
+        closeReactions();
         if (composer != null) composer.dismiss();
         if (forwarding != null) forwarding.close();
         if (sharedMedia != null) sharedMedia.dismiss();
@@ -573,6 +579,22 @@ final class WebChatTools implements NativeInboxView.Features {
         sharedMedia.show();
     }
 
+    private void pinnedMessages(String thread) {
+        if (disposed || activity.isFinishing() || activity.isDestroyed() || MessengerSyncState.signingOut
+                || pinned != null) return;
+        pinned = new PinnedMessagesScreen(activity, account, thread, palette, new PinnedMessagesScreen.Host() {
+            public boolean gone() { return manager.deleted(thread); }
+            public void showInChat(NativeInbox.Message row) {
+                closeDetails();
+                if (!disposed && showInChat != null) showInChat.accept(row);
+            }
+            public void unpin(String id) {
+                if (!disposed && !MessengerSyncState.signingOut) manager.pin(thread, id, false);
+            }
+        }, () -> pinned = null);
+        pinned.show();
+    }
+
     @Override public android.view.View pollCard(String thread, String[] poll) {
         return disposed ? null : polls.card(thread, poll);
     }
@@ -599,6 +621,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     /** For a jump made from outside, such as a notification, which must not leave another chat's details on top. */
     void closeDetails() {
+        if (pinned != null) pinned.dismiss();
         if (details != null) details.dismiss();
         detailsThread = null;
     }
@@ -668,6 +691,7 @@ final class WebChatTools implements NativeInboxView.Features {
             case VIDEO_CALL: call(thread, true); break;
             case SEARCH: search.run(); break;
             case MEDIA: sharedMedia(thread); break;
+            case PINNED: pinnedMessages(thread); break;
             case POLL: polls.create(thread); break;
             case MESSENGER: openMessenger(); break;
             case DEVICE_COLOR: chooseColor(thread, changed); break;
@@ -817,66 +841,44 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void showReactions(NativeInbox.Message row) {
         if (row.unsent || row.reactions == null || disposed || MessengerSyncState.signingOut) return;
-        new ReactionList(row).open(null, 0);
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        closeReactions();
+        String path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
+        // Reading works offline and with sending off; only the removal needs both.
+        ReactionSheet list = new ReactionSheet(activity, palette, account, new ReactionSheet.Source() {
+            public String[] counts() {
+                return NativeInbox.locked(() -> NativeInbox.reactionCountsNative(
+                        path, account, row.threadId, row.id), null, null);
+            }
+            public NativeInbox.Reaction[] people(String after, String emoji) {
+                return NativeInbox.locked(() -> NativeInbox.reactionPeopleNative(
+                        path, account, row.threadId, row.id, after, emoji), null, null);
+            }
+        }, NativeInbox::execute, task -> activity.runOnUiThread(() -> {
+            if (!disposed && !MessengerSyncState.signingOut) task.run();
+        }), (circle, sender) -> media.savedAvatar(circle, NativeInboxAdapter.PERSON + sender),
+                unreact == null ? null : unreact.apply(row), this::closeReactions,
+                () -> note("Couldn’t remove your reaction"));
+        Dialog opened = AttachSheet.show(activity, palette, activity.getResources().getDisplayMetrics().density,
+                list.view());
+        FullScreen.underNavigation(opened.getWindow(), palette);
+        opened.setOnDismissListener(d -> { if (reactions == opened) reactions = null; });
+        reactions = opened;
+        list.open();
     }
 
-    /** Keep only the current page and the sender boundaries needed for Back.
-     * This uses the local reader and works with sending disabled or offline. */
-    private final class ReactionList {
-        private final NativeInbox.Message row;
-        private final ArrayList<String> starts = new ArrayList<>();
-        private final String path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
+    private void closeReactions() {
+        if (reactions != null) reactions.dismiss();
+        reactions = null;
+    }
 
-        ReactionList(NativeInbox.Message row) { this.row = row; }
+    @Override public void unreacts(java.util.function.Function<NativeInbox.Message,
+            java.util.function.BooleanSupplier> remover) {
+        unreact = remover;
+    }
 
-        void open(String after, int page) {
-            if (disposed || MessengerSyncState.signingOut) return;
-            AlertDialog waiting = new AlertDialog.Builder(activity).setMessage("Loading reactions…")
-                    .setNegativeButton("Cancel", null).create();
-            playback = waiting;
-            show(waiting);
-            try {
-                NativeInbox.execute(() -> {
-                    NativeInbox.Reaction[] people = NativeInbox.locked(
-                            () -> NativeInbox.reactionPeopleNative(path,account,row.threadId,row.id,after), null, null);
-                    activity.runOnUiThread(() -> {
-                        if (disposed || MessengerSyncState.signingOut || playback != waiting
-                                || dialog != waiting || !waiting.isShowing()) return;
-                        waiting.dismiss();
-                        if (people == null) { note("Couldn’t load reactions"); return; }
-                        while (starts.size() > page) starts.remove(starts.size()-1);
-                        starts.add(after);
-                        showPage(people, page);
-                    });
-                });
-            } catch (RejectedExecutionException busy) {
-                waiting.dismiss();
-                note("Couldn’t load reactions");
-            }
-        }
-
-        void showPage(NativeInbox.Reaction[] people, int page) {
-            int count = Math.min(people.length, NativeInbox.REACTION_PAGE);
-            AlertDialog.Builder list = new AlertDialog.Builder(activity).setTitle("Reactions")
-                    .setNegativeButton("Close",null);
-            if (count == 0) list.setMessage("No reactions to show");
-            else {
-                String[] names = new String[count];
-                for (int i=0; i<count; ++i) names[i] = people[i].label(account);
-                list.setItems(names, null);
-            }
-            if (people.length > count)
-                list.setPositiveButton("Next", (d,w) -> open(people[count-1].sender, page+1));
-            if (page > 0)
-                list.setNeutralButton("Previous", (d,w) -> open(starts.get(page-1), page-1));
-            AlertDialog visible = list.create();
-            playback = visible;
-            visible.setOnDismissListener(d -> {
-                if (playback == visible) playback = null;
-                if (dialog == visible) dialog = null;
-            });
-            show(visible);
-        }
+    @Override public void pinMessage(NativeInbox.Message row, boolean pin) {
+        if (!disposed && !MessengerSyncState.signingOut) manager.pin(row.threadId, row.id, pin);
     }
 
     @Override public void avatar(TextView view, String thread) { media.avatar(view, thread); }
