@@ -90,7 +90,7 @@ final class SharedMediaScreen {
         view.setText(value);
         view.setTextSize(size);
         view.setTextColor(color);
-        return view;
+        return ScreenParts.fromStart(view);
     }
 
     private TextView button(CharSequence value, int size, int color) {
@@ -133,7 +133,7 @@ final class SharedMediaScreen {
         column.addView(strip);
 
         status = text("", 15, palette.muted);
-        status.setGravity(Gravity.CENTER);
+        ScreenParts.inCenter(status);
         status.setPadding(dp(16), dp(24), dp(16), dp(24));
         status.setOnClickListener(v -> {
             if (!tabs[tab].failed) return;

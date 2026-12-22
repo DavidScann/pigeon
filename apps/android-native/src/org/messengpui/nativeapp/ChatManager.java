@@ -222,7 +222,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             column.addView(row, new LinearLayout.LayoutParams(-1, -2));
             if (chat.encrypted && chat.held()) {
                 TextView note = text("Delete encrypted chats in Meta's Messenger.", 14, palette.muted);
-                note.setGravity(Gravity.CENTER);
+                ScreenParts.inCenter(note);
                 note.setPadding(dp(16), 0, dp(16), dp(12));
                 column.addView(note, new LinearLayout.LayoutParams(-1, -2));
             }
@@ -400,7 +400,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         view.setText(value);
         view.setTextSize(size);
         view.setTextColor(color);
-        return view;
+        return ScreenParts.fromStart(view);
     }
 
     private TextView action(String label, String spoken, int color, Runnable run) {
@@ -487,7 +487,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             row.addView(circle, new LinearLayout.LayoutParams(dp(40), dp(40)));
             LinearLayout names = new LinearLayout(activity);
             names.setOrientation(LinearLayout.VERTICAL);
-            names.setPadding(dp(12), 0, 0, 0);
+            names.setPaddingRelative(dp(12), 0, 0, 0);
             for (int size : new int[]{ 16, 13 }) {
                 TextView line = text("", size, size == 16 ? palette.ink : palette.muted);
                 line.setSingleLine(true);

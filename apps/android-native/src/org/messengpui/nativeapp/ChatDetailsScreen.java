@@ -214,7 +214,7 @@ final class ChatDetailsScreen {
         icon.setBackground(new LayerDrawable(new Drawable[] {circle, mark}));
         button.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
         TextView label = text(item.label, 13, palette.ink);
-        label.setGravity(Gravity.CENTER);
+        ScreenParts.inCenter(label);
         label.setPadding(0, dp(4), 0, 0);
         button.addView(label, new LinearLayout.LayoutParams(-1, -2));
         button.setContentDescription(item.id == ChatDetails.Id.MUTE && !details.muted.isEmpty()

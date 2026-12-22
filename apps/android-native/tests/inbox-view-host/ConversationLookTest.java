@@ -324,6 +324,7 @@ public final class ConversationLookTest {
         row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         // The row is padded and the picture placed by start and end, which Android mirrors.
         check(row.getPaddingStart() == 44 && place(face(row)).getMarginStart() == -36, "mirrored by the framework");
+        check(identity(row).getTextAlignment() == View.TEXT_ALIGNMENT_VIEW_START, "a name keeps to its picture's side");
         body(row).setTop(0);
         touch(row, MotionEvent.ACTION_DOWN, 100, 0);
         touch(row, MotionEvent.ACTION_MOVE, 20, 50);

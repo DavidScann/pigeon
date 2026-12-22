@@ -26,7 +26,21 @@ final class ScreenParts {
         view.setText(value);
         view.setTextSize(size);
         view.setTextColor(color);
+        return fromStart(view);
+    }
+
+    /**
+     * Starts the text at the view's start whatever its own direction, so that a name keeps beside its
+     * picture. The view's gravity is ignored from then on; {@link #inCenter} restores it.
+     */
+    static TextView fromStart(TextView view) {
+        view.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
         return view;
+    }
+
+    static void inCenter(TextView view) {
+        view.setTextAlignment(View.TEXT_ALIGNMENT_GRAVITY);
+        view.setGravity(Gravity.CENTER);
     }
 
     static void heading(TextView view) {
@@ -62,7 +76,7 @@ final class ScreenParts {
     /** A centered line, {@code top} dp under what is before it. */
     static void centered(LinearLayout content, TextView view, int top) {
         Context context = content.getContext();
-        view.setGravity(Gravity.CENTER);
+        inCenter(view);
         view.setPadding(dp(context, 24), dp(context, top), dp(context, 24), 0);
         content.addView(view, new LinearLayout.LayoutParams(-1, -2));
     }
@@ -71,7 +85,7 @@ final class ScreenParts {
     static TextView picture(LinearLayout content, String initial, int color) {
         Context context = content.getContext();
         TextView picture = text(context, initial, 38, Color.WHITE);
-        picture.setGravity(Gravity.CENTER);
+        inCenter(picture);
         picture.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         GradientDrawable oval = new GradientDrawable();
         oval.setShape(GradientDrawable.OVAL);

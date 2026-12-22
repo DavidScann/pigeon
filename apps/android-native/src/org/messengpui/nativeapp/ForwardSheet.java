@@ -134,7 +134,7 @@ final class ForwardSheet {
         view.setText(value);
         view.setTextSize(size);
         view.setTextColor(color);
-        return view;
+        return ScreenParts.fromStart(view);
     }
 
     /** Call before {@link #show}. Picking a chat sends nothing: its Send button still has to be pressed. */
@@ -261,7 +261,7 @@ final class ForwardSheet {
             row.addView(circle, new LinearLayout.LayoutParams(dp(40), dp(40)));
             LinearLayout words = new LinearLayout(activity);
             words.setOrientation(LinearLayout.VERTICAL);
-            words.setPadding(dp(12), 0, dp(8), 0);
+            words.setPaddingRelative(dp(12), 0, dp(8), 0);
             TextView name = text("", 16, palette.ink);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);

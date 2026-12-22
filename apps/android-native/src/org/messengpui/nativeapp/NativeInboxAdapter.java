@@ -556,7 +556,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean showName = selected || !own && start && !message.threadId.equals(message.senderId);
             String author = own ? "You" : message.sender();
             container.setGravity(own ? Gravity.END : Gravity.START);
-            identity.setGravity(own ? Gravity.END : Gravity.START);
+            identity.setTextAlignment(own ? View.TEXT_ALIGNMENT_VIEW_END : View.TEXT_ALIGNMENT_VIEW_START);
             Reply reference = message.reply;
             String answered = reference == null ? null : replyLine(message, reference, own, author);
             // The line that says who answered whom already names the sender.
@@ -968,8 +968,10 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.addView(avatar, new LinearLayout.LayoutParams(dp(56), dp(56)));
             LinearLayout lines = new LinearLayout(context);
             lines.setOrientation(LinearLayout.VERTICAL);
-            lines.setPadding(dp(12), 0, dp(4), 0);
+            lines.setPaddingRelative(dp(12), 0, dp(4), 0);
             identity.setTextSize(17);
+            ScreenParts.fromStart(identity);
+            ScreenParts.fromStart(excerpt);
             identity.setTextColor(palette.ink);
             identity.setMaxLines(1);
             identity.setEllipsize(TextUtils.TruncateAt.END);
@@ -982,7 +984,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             detail.addView(excerpt, new LinearLayout.LayoutParams(0, -2, 1));
             stamp.setTextSize(13);
             stamp.setTextColor(palette.subtle);
-            stamp.setPadding(dp(6), 0, 0, 0);
+            stamp.setPaddingRelative(dp(6), 0, 0, 0);
             detail.addView(stamp, new LinearLayout.LayoutParams(-2, -2));
             lines.addView(detail, new LinearLayout.LayoutParams(-1, -2));
             container.addView(lines, new LinearLayout.LayoutParams(0, -2, 1));
@@ -1054,6 +1056,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.setFocusable(true);
             identity.setTextColor(palette.ink);
             identity.setTextSize(15);
+            ScreenParts.fromStart(identity);
+            ScreenParts.fromStart(body);
             identity.setTypeface(bold);
             identity.setMaxLines(2);
             identity.setEllipsize(TextUtils.TruncateAt.END);

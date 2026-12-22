@@ -128,7 +128,7 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         view.setText(value);
         view.setTextSize(size);
         view.setTextColor(color);
-        return view;
+        return ScreenParts.fromStart(view);
     }
 
     private void create() {
@@ -276,7 +276,7 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
             row.addView(circle, new LinearLayout.LayoutParams(dp(40), dp(40)));
             LinearLayout words = new LinearLayout(activity);
             words.setOrientation(LinearLayout.VERTICAL);
-            words.setPadding(dp(12), 0, 0, 0);
+            words.setPaddingRelative(dp(12), 0, 0, 0);
             for (int size : new int[]{ 16, 13 }) {
                 TextView line = text("", size, size == 16 ? palette.ink : palette.muted);
                 line.setSingleLine(true);

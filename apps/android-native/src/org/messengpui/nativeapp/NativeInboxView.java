@@ -283,6 +283,7 @@ final class NativeInboxView {
         heading.setText(readOnly ? "Chats" : "Local inbox");
         heading.setTextColor(palette.ink);
         heading.setTextSize(21);
+        ScreenParts.fromStart(heading);
         heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         heading.setMaxLines(2);
         heading.setEllipsize(TextUtils.TruncateAt.END);
@@ -352,6 +353,7 @@ final class NativeInboxView {
         bar.addView(header, new LinearLayout.LayoutParams(-1, -2));
         root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         banner = label("", 13, palette.banner, false);
+        ScreenParts.fromStart(banner);
         banner.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         // Under the name, where the buttons leave room to read it. With large text or a narrow screen the
         // line takes the bar's whole width instead: it says whether the chat is encrypted, so it is never cut.

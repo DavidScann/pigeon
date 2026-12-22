@@ -6,6 +6,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 
 public class View {
     public static final int LAYOUT_DIRECTION_RTL = 1;
+    public static final int TEXT_ALIGNMENT_GRAVITY = 1, TEXT_ALIGNMENT_VIEW_START = 5, TEXT_ALIGNMENT_VIEW_END = 6;
     public static final int IMPORTANT_FOR_ACCESSIBILITY_YES = 1, IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS = 4;
     private float translationX;
     private int direction;
@@ -199,6 +200,9 @@ public class View {
     public int getImportantForAccessibility() { return accessibility; }
     public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {}
     public void setBackground(Drawable value) { background = value; }
+    private int textAlignment = 1;
+    public void setTextAlignment(int value) { textAlignment = value; }
+    public int getTextAlignment() { return textAlignment; }
     public Drawable getBackground() { return background; }
     public void setBackgroundColor(int color) { backgroundColor = color; }
     public int getBackgroundColor() { return backgroundColor; }
