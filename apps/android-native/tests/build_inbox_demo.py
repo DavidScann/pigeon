@@ -39,6 +39,10 @@ ABIS = ("arm64-v8a", "x86_64")
 
 def demo_manifest(package, label, launcher):
     theme = "SessionTheme" if launcher == "ChatFixtureActivity" else "AppTheme"
+    # The chat fixture can try the viewer's Share; the authority follows the package.
+    provider = "" if launcher != "ChatFixtureActivity" else f"""
+        <provider android:name="{JAVA}.SharedFileProvider" android:authorities="{package}.share"
+            android:exported="false" android:grantUriPermissions="true"/>"""
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{package}">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
@@ -51,7 +55,7 @@ def demo_manifest(package, label, launcher):
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-        </activity>
+        </activity>{provider}
     </application>
 </manifest>
 """

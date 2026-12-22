@@ -69,6 +69,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         store.apply_unsend(ACCOUNT,"sample-sticker-5",ACCOUNT)?;
         add_scrolling(&mut store)?;
+        add_shared(&mut store)?;
     }
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
         thread_id: "group".into(), name: Some("Group".into()), kind: 16, encrypted: true,
@@ -79,6 +80,37 @@ fn main() -> Result<(), Box<dyn Error>> {
     let read = |id:&str,at| GroupRead {thread:"group".into(),contact:id.into(),through_ms:at};
     store.note_group_reads(ACCOUNT,&[read("9",100),read("10",101)])?;
     store.note_seen(ACCOUNT,Receipt::Plain {thread:"other",contact:"8",through_ms:4000})?;
+    Ok(())
+}
+
+/// An encrypted chat with more photos than one gallery page, videos, files and links. One photo was unsent.
+fn add_shared(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
+    const CHAT: &str = "shared-media";
+    const START: u64 = 1_766_000_000_000;
+    let item = |id: String, body: &str, n: u64| InboxMessage {
+        id, thread_id: CHAT.into(), sender_id: "8".into(), body: body.into(), timestamp_ms: START + n * 3_600_000,
+    };
+    for n in 0..72u64 {
+        let kind = if n % 9 == 4 { MessageKind::Video } else { MessageKind::Image };
+        store.insert_attachment(ACCOUNT, &item(format!("shared-picture-{n}"), "", n), kind)?;
+    }
+    store.apply_unsend(ACCOUNT, "shared-picture-71", "8")?;
+    store.insert_attachment(ACCOUNT, &item("shared-document".into(), "Synthetic notes.txt", 80), MessageKind::Document)?;
+    store.insert_attachment(ACCOUNT, &item("shared-voice".into(), "", 81), MessageKind::Voice)?;
+    store.insert_attachment(ACCOUNT, &item("shared-captioned".into(), "synthetic page https://example.org/guide", 82),
+        MessageKind::Image)?;
+    store.apply_batch(&InboxBatch {
+        account: ACCOUNT.into(),
+        expected_checkpoint: Some("long-11".into()),
+        next_checkpoint: "shared-1".into(),
+        messages: vec![item("shared-links".into(), "synthetic sites example.com/first and https://example.net/second", 83)],
+    })?;
+    store.upsert_threads(ACCOUNT, &[ThreadMeta {
+        thread_id: CHAT.into(), name: Some("Shared media".into()), kind: 15, encrypted: true,
+        last_activity_ms: START + 83 * 3_600_000, unread_count: Some(0), has_messages: false,
+    }])?;
+    let join = |id: &str| ParticipantChange::Add { thread_id: CHAT.into(), contact_id: id.into() };
+    store.apply_participants(ACCOUNT, &[join(ACCOUNT), join("8")])?;
     Ok(())
 }
 

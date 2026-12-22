@@ -41,7 +41,7 @@ public final class ChatFixtureActivity extends Activity {
         Path directory = getNoBackupFilesDir().toPath();
         synchronized (SEED) {
             Path old = directory.resolve("web-inbox-7.sqlite");
-            Path original = directory.resolve("inbox-before-sticker-tray.sqlite");
+            Path original = directory.resolve("inbox-before-shared-media.sqlite");
             if (Files.notExists(original)) {
                 if (Files.exists(old)) Files.move(old, original);
                 else Files.createFile(original);
@@ -301,7 +301,30 @@ public final class ChatFixtureActivity extends Activity {
             return "other".equals(row.threadId) && "p1".equals(row.id);
         }
         public long stamp(long s, NativeInbox.Message row) { return album(row) ? (1L << 6) | 2L : 0; }
+        private boolean shared(NativeInbox.Message row) { return "shared-media".equals(row.threadId); }
+        /** Synthetic bytes for the shared media chat: a bundled picture, a converted GIF as video, or text. */
+        private byte[] sharedFile(NativeInbox.Message row) {
+            try {
+                if (row.kind == NativeInbox.KIND_VIDEO) {
+                    try (InputStream in = getAssets().open("test-128.gif")) {
+                        GifTranscoder.Result video = GifTranscoder.transcode(getApplicationContext(),
+                                AttachmentInput.read(in, -1));
+                        video.preview.recycle();
+                        return video.mp4;
+                    }
+                }
+                if (row.kind != NativeInbox.KIND_IMAGE)
+                    return "Synthetic notes".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                try (InputStream in = getAssets().open("avatar-" + (15 + row.id.length() % 2) + ".png")) {
+                    return AttachmentInput.read(in, -1);
+                }
+            } catch (Exception failed) { return null; }
+        }
+        @Override public long size(long s, NativeInbox.Message row) {
+            return shared(row) && row.kind == NativeInbox.KIND_DOCUMENT ? 15 : 0;
+        }
         public NativeWebSession.Part[] parts(long s, NativeInbox.Message row) {
+            if (shared(row)) return new NativeWebSession.Part[]{new NativeWebSession.Part(0, row.kind, null)};
             if (row.kind==NativeInbox.KIND_STICKER) return new NativeWebSession.Part[]{
                     new NativeWebSession.Part(0,NativeInbox.KIND_STICKER,null)};
             if (!album(row)) return null;
@@ -311,6 +334,11 @@ public final class ChatFixtureActivity extends Activity {
             };
         }
         public byte[] preview(long s, NativeInbox.Message row, long token) {
+            if (shared(row)) {
+                try (InputStream in = getAssets().open("avatar-" + (15 + row.id.length() % 2) + ".png")) {
+                    return AttachmentInput.read(in, -1);
+                } catch (Exception failed) { return null; }
+            }
             if (row.kind==NativeInbox.KIND_STICKER) return sticker(s,new StickerRecents.Entry(row.threadId,row.id,0));
             if (!album(row) || token != 1) return null;
             try (InputStream in = getAssets().open("test-128.gif")) {
@@ -318,6 +346,10 @@ public final class ChatFixtureActivity extends Activity {
             } catch (Exception failed) { return null; }
         }
         public byte[] load(long s, NativeInbox.Message row, long token) {
+            if (shared(row)) {
+                android.util.Log.i("OfflineChatCheck", "Fixture full file opened " + row.kind);
+                return sharedFile(row);
+            }
             if (row.kind==NativeInbox.KIND_STICKER) return preview(s,row,token);
             if (!album(row)) return null;
             android.util.Log.i("OfflineChatCheck", "Fixture file selected " + token);
