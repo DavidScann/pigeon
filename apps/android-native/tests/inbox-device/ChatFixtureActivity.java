@@ -341,6 +341,15 @@ public final class ChatFixtureActivity extends Activity {
         setContentView(root);
         controller.start();
         view = new NativeInboxView(this, root, controller, getResources().getDisplayMetrics().density, this::finish, features);
+        // Stands in for ShareActivity, which needs a live session.
+        android.net.Uri file = getIntent().getParcelableExtra(android.content.Intent.EXTRA_STREAM);
+        CharSequence words = getIntent().getCharSequenceExtra(android.content.Intent.EXTRA_TEXT);
+        if (file != null || words != null) {
+            String refused = features.share(words, file, getIntent().getType(),
+                    left -> android.util.Log.i("OfflineChatCheck", "Share list " + (left == null ? "closed" : "refused the file")),
+                    () -> android.util.Log.i("OfflineChatCheck", "Share released"));
+            android.util.Log.i("OfflineChatCheck", refused == null ? "Share offered" : "Share refused");
+        }
     }
 
     @Override public void onBackPressed() { if (view != null) view.back(); else finish(); }

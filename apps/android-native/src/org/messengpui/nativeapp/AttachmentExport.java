@@ -10,6 +10,8 @@ final class AttachmentExport {
         this.mime = mime;
     }
 
+    static AttachmentExport of(String name, String mime) { return new AttachmentExport(name, mime); }
+
     private static boolean matches(byte[] bytes, int start, String prefix) {
         if (bytes == null || bytes.length - start < prefix.length()) return false;
         for (int i=0; i<prefix.length(); ++i) if ((bytes[start+i] & 255) != prefix.charAt(i)) return false;

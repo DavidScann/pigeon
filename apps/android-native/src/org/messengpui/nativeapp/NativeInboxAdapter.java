@@ -711,6 +711,12 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.setOnClickListener(view -> {
                 if (bound == generation) open.accept(row);
             });
+            container.setOnLongClickListener(features == null ? null : view -> {
+                if (bound != generation) return false;
+                actions.accept(row);
+                return true;
+            });
+            container.setLongClickable(features != null);
         }
     }
 

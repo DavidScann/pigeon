@@ -20,6 +20,16 @@
         </activity>
         <activity android:name=".WebSessionLoginActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".WebSessionStatusActivity" android:exported="false" android:launchMode="singleTop" android:theme="@style/SessionTheme" />
+        <!-- Android's Share. Nothing leaves until Send is pressed for a chat. It stays through a rotation, so a
+             file another app lent it is read once. -->
+        <activity android:name=".ShareActivity" android:exported="true" android:theme="@style/SessionTheme"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
         <activity android:name=".CallOpenActivity" android:exported="false" android:theme="@android:style/Theme.NoDisplay"
             android:excludeFromRecents="true" android:noHistory="true" />
         <service android:name=".MessengerSyncService" android:exported="false" android:foregroundServiceType="remoteMessaging" />

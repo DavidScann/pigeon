@@ -44,7 +44,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiConsumer;
 
 /**
- * The full-screen "Forward" list: the saved chats, a search, and a Send button for each. What is pressed keeps
+ * The full-screen list for Forward and for sharing into the app: the saved chats, a search, and a Send button for each. What is pressed keeps
  * going when the sheet is closed. Names, queries and content are never logged or saved by this screen.
  */
 final class ForwardSheet {
@@ -55,9 +55,10 @@ final class ForwardSheet {
     private final String account, path;
     private final Palette palette;
     private final BiConsumer<TextView, String> avatar;
+    private final String title;
     private final CharSequence label;
     private final Bitmap picture;
-    private final Runnable release;
+    private final Runnable closed, release;
     private final ForwardFlow flow;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -72,10 +73,15 @@ final class ForwardSheet {
     private long asked;
     private boolean loading, hidden, released, ticking;
 
-    /** {@code text} or {@code files} is what to send; {@code release} runs once when neither is needed any more. */
+    /**
+     * {@code text} or {@code files} is what to send. {@code closed} runs when the person leaves the list;
+     * {@code release} runs once, when what was pressed has ended too.
+     */
     ForwardSheet(Activity activity, String account, Palette palette, BiConsumer<TextView, String> avatar,
-            NativeSendFlow.Sender sender, CharSequence label, Bitmap picture, String text, ForwardFlow.Files files,
-            Runnable release) {
+            NativeSendFlow.Sender sender, String title, CharSequence label, Bitmap picture, String text,
+            ForwardFlow.Files files, Runnable closed, Runnable release) {
+        this.title = title;
+        this.closed = closed;
         this.activity = activity;
         this.account = account;
         this.palette = palette;
@@ -113,13 +119,13 @@ final class ForwardSheet {
         close.setTextSize(20);
         close.setTextColor(palette.link);
         close.setGravity(Gravity.CENTER);
-        close.setContentDescription("Close Forward");
+        close.setContentDescription("Close " + title);
         close.setFocusable(true);
         close.setOnClickListener(v -> dismiss());
         header.addView(close, new LinearLayout.LayoutParams(dp(56), dp(56)));
-        TextView title = text("Forward", 21, palette.ink);
-        title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView heading = text(title, 21, palette.ink);
+        heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         column.addView(header);
 
         LinearLayout content = new LinearLayout(activity);
@@ -343,6 +349,7 @@ final class ForwardSheet {
         hidden = true;
         main.removeCallbacks(look);
         worker.shutdownNow();
+        closed.run();
         if (!flow.busy()) finish();
     }
 
@@ -356,9 +363,11 @@ final class ForwardSheet {
             else if (state != ForwardFlow.State.SENT) missed++;
         }
         close();
-        if (missed > 0) say(missed == 1 ? "One chat didn\u2019t get your forward" : missed + " chats didn\u2019t get your forward");
-        else if (unknown > 0) say("A forward was not confirmed. Check your phone.");
+        if (missed > 0) sayMissed(missed);
+        else if (unknown > 0) say("Not confirmed in every chat. Check your phone.");
     }
+
+    private void sayMissed(int chats) { say(chats == 1 ? "Not sent to one chat" : "Not sent to " + chats + " chats"); }
 
     private void say(String line) { Toast.makeText(activity.getApplicationContext(), line, Toast.LENGTH_LONG).show(); }
 
@@ -368,7 +377,7 @@ final class ForwardSheet {
         released = true;
         main.removeCallbacks(tick);
         int dropped = flow.close();
-        if (dropped > 0) say(dropped == 1 ? "One chat didn\u2019t get your forward" : dropped + " chats didn\u2019t get your forward");
+        if (dropped > 0) sayMissed(dropped);
         hidden = true;
         main.removeCallbacks(look);
         worker.shutdownNow();

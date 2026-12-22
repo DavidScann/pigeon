@@ -1,0 +1,50 @@
+package org.messengpui.nativeapp;
+
+import java.nio.charset.StandardCharsets;
+
+/** What another app may hand over to send. No Android types, so a host test can check the refusals. */
+final class ShareInput {
+    /** The composer's limit, in UTF-8 bytes. */
+    static final int MAX_TEXT = 20_000;
+
+    private ShareInput() {}
+
+    /** The text to offer, or null when there is none or it is too long for one message. */
+    static String text(CharSequence value) {
+        if (value == null) return null;
+        String text = value.toString().trim();
+        return text.isEmpty() || text.length() > MAX_TEXT
+                || text.getBytes(StandardCharsets.UTF_8).length > MAX_TEXT ? null : text;
+    }
+
+    /**
+     * Whether a file address may be read. A plain path is refused, and so is this app's own storage: this app
+     * can read that whoever asks, so another app could otherwise have a private file offered for sending.
+     *
+     * @param authority as written in the address
+     * @param provider the package that serves the authority, or null when nothing does
+     */
+    static boolean readable(String scheme, String authority, String provider, String self) {
+        if (!"content".equals(scheme) || authority == null || provider == null) return false;
+        return !provider.equals(self);
+    }
+
+    /** The authority without the user part Android puts before it for another profile. */
+    static String authority(String written) {
+        return written == null ? null : written.substring(written.lastIndexOf('@') + 1);
+    }
+
+    /** The stored kind a file of this type is sent as. */
+    static int kind(String mime) {
+        return mime.startsWith("image/") ? NativeInbox.KIND_IMAGE : mime.startsWith("video/") ? NativeInbox.KIND_VIDEO
+                : mime.startsWith("audio/") ? NativeInbox.KIND_AUDIO : NativeInbox.KIND_DOCUMENT;
+    }
+
+    /** The provider's type, else the sender's if it names one, else plain bytes. */
+    static String mime(String provided, String claimed) {
+        for (String type : new String[]{ provided, claimed })
+            if (type != null && type.matches("[A-Za-z0-9][A-Za-z0-9.+_-]*/[A-Za-z0-9][A-Za-z0-9.+_-]*"))
+                return type.toLowerCase(java.util.Locale.ROOT);
+        return "application/octet-stream";
+    }
+}

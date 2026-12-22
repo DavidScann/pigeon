@@ -2756,6 +2756,28 @@ public final class NativeInboxViewTest {
         return folderFeatures(asked, new ArrayList<>(), new java.util.HashSet<>());
     }
 
+    private static final ArrayList<HeldAsked> optioned = new ArrayList<>();
+
+    private static void holdingAChatOpensItsOptions() {
+        ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked = new ArrayDeque<>();
+        java.util.HashSet<String> removed = new java.util.HashSet<>();
+        senderForNext = new ScriptedSender();
+        featuresForNext = folderFeatures(asked, new ArrayList<>(), removed);
+        optioned.clear();
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, SECOND, FIRST));
+            check(h.row(0, null).performLongClick() && optioned.size() == 1
+                    && SECOND.threadId.equals(optioned.get(0).thread), "the held chat's options");
+            check(h.controller.state().screen == NativeInboxController.Screen.THREADS, "the chat stays closed");
+            h.drain();
+            optioned.get(0).refresh.run();
+            check(h.worker.isEmpty(), "a changed setting only redraws the list");
+            removed.add(SECOND.threadId);
+            optioned.get(0).refresh.run();
+            check(!h.worker.isEmpty(), "a deleted chat reads the list again");
+        }
+    }
+
     private static NativeInboxView.Features folderFeatures(
             ArrayDeque<java.util.function.Consumer<NativeInboxController.ThreadList>> asked,
             ArrayList<HeldAsked> offers, java.util.HashSet<String> removed) {
@@ -2768,7 +2790,7 @@ public final class NativeInboxViewTest {
             public void openMedia(NativeInbox.Message row) {}
             public void pick(String thread, NativeSendBar bar) {}
             public int accent(String thread) { return Palette.LIGHT.outgoing; }
-            public void options(String thread, Runnable refresh) {}
+            public void options(String thread, Runnable refresh) { optioned.add(new HeldAsked(thread, null, refresh)); }
             public void dispose() {}
             public boolean canCompose() { return true; }
             public boolean hasFolders() { return true; }
@@ -3731,6 +3753,7 @@ public final class NativeInboxViewTest {
         newMessageButton();
         folderListsFromTheChatsMenu();
         heldChatOffersItsChoices();
+        holdingAChatOpensItsOptions();
         signedInChatSearch();
         signedInSwipesAndPicker();
         editUnsendOwnMessage();

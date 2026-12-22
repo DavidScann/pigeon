@@ -96,10 +96,16 @@ final class ChatManageFlow {
         /** A one-to-one or group, with or without encryption. */
         boolean known() { return plain() || encrypted && (kind == 15 || kind == 16); }
 
+        /** The chat's name or the other person's, or empty. */
+        String shownName() {
+            for (Member one : members) if (one.id.equals(peer) && !one.name.isEmpty()) return one.name;
+            return name;
+        }
+
         /** The other person's name, or a plain stand-in while none is saved. */
         String who() {
-            for (Member one : members) if (one.id.equals(peer) && !one.name.isEmpty()) return one.name;
-            return name.isEmpty() ? "this person" : name;
+            String shown = shownName();
+            return shown.isEmpty() ? "this person" : shown;
         }
     }
 

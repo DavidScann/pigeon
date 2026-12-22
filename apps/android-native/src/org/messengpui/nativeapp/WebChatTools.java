@@ -214,20 +214,67 @@ final class WebChatTools implements NativeInboxView.Features {
     /** Text goes straight to the chat list. A file is opened first, and chosen when the message has several. */
     @Override public void forward(NativeInbox.Message row) {
         if (!canForward(row)) { note("This message can\u2019t be forwarded now"); return; }
-        if (row.kind == NativeInbox.KIND_TEXT) showForward(row.body, null, row.body, null, () -> {});
+        if (row.kind == NativeInbox.KIND_TEXT) showForward("Forward", row.body, null, row.body, null, () -> {}, () -> {});
         else openPart(source.session(), row, null, true);
     }
 
-    private void showForward(String label, Bitmap picture, String text, ForwardFlow.Files made, Runnable release) {
+    /**
+     * Offers what another app shared. Returns why it cannot be offered, or null.
+     *
+     * @param closed told null when the person leaves the list, or why a file could not be opened
+     * @param released runs once after {@code closed} was told null and every pressed chat has ended
+     */
+    String share(CharSequence words, Uri file, String type, java.util.function.Consumer<String> closed, Runnable released) {
+        if (disposed || MessengerSyncState.signingOut || !senders.get().allowed()) return "Sending is off.";
+        if (file == null) {
+            String text = ShareInput.text(words);
+            if (text == null) return words == null ? "There is nothing to share." : "This text is empty or too long to send.";
+            showForward("Send to", text, null, text, null, () -> closed.accept(null), released);
+            return null;
+        }
+        String authority = ShareInput.authority(file.getAuthority());
+        android.content.pm.ProviderInfo provider = null;
+        try { if (authority != null) provider = activity.getPackageManager().resolveContentProvider(authority, 0); }
+        catch (RuntimeException unavailable) { /* Refused below. */ }
+        // A provider this app may not see is another app's; reading it still needs that app's permission.
+        String owner = provider == null ? "" : provider.packageName;
+        if (!ShareInput.readable(file.getScheme(), authority, owner, activity.getPackageName()))
+            return "This file can\u2019t be shared here.";
+        files.execute(() -> {
+            Opened opened = null;
+            try { opened = open(file, type); }
+            catch (Exception | OutOfMemoryError unreadable) { /* Told below. */ }
+            Opened read = opened;
+            activity.runOnUiThread(() -> {
+                if (read == null) { closed.accept("Choose a readable file up to 8 MiB"); return; }
+                if (disposed || activity.isFinishing() || activity.isDestroyed()) {
+                    Arrays.fill(read.raw, (byte)0);
+                    return;
+                }
+                offerFile("Send to", ShareInput.kind(read.mime), AttachmentExport.of(read.title, read.mime), read.raw,
+                        false, () -> closed.accept(null), released);
+            });
+        });
+        return null;
+    }
+
+    private void showForward(String title, String label, Bitmap picture, String text, ForwardFlow.Files made,
+            Runnable closed, Runnable release) {
         if (forwarding != null) forwarding.dismiss();
-        forwarding = new ForwardSheet(activity, account, palette, media::avatar, senders.get(), label, picture, text,
-                made, release);
+        forwarding = new ForwardSheet(activity, account, palette, media::avatar, senders.get(), title, label,
+                picture, text, made, closed, release);
         forwarding.show();
     }
 
-    /** {@code raw} is kept until the sheet is done with it, because each route needs its own form of the file. */
     private void forwardFile(NativeWebSession.Part part, String body, byte[] raw, boolean loop) {
-        AttachmentExport as = AttachmentExport.suggest(part.kind, AttachmentExport.filename(part, body), raw, loop);
+        offerFile("Forward", part.kind,
+                AttachmentExport.suggest(part.kind, AttachmentExport.filename(part, body), raw, loop), raw, loop,
+                () -> {}, () -> {});
+    }
+
+    /** {@code raw} is kept until the sheet is done with it, because each route needs its own form of the file. */
+    private void offerFile(String title, int kind, AttachmentExport as, byte[] raw, boolean loop, Runnable closed,
+            Runnable released) {
         NativeSendFlow.File[] made = new NativeSendFlow.File[2];
         Runnable wipe = () -> {
             Arrays.fill(raw, (byte)0);
@@ -240,18 +287,19 @@ final class WebChatTools implements NativeInboxView.Features {
         if (as.mime.startsWith("image/")) {
             try { picture = sample(raw, 160); } catch (OutOfMemoryError exhausted) { /* The label is enough. */ }
         }
-        showForward(as.name, picture, null, (kind, done) -> {
-            int slot = kind == NativeSendFlow.Kind.ENCRYPTED ? 1 : 0;
+        showForward(title, as.name, picture, null, (route, done) -> {
+            int slot = route == NativeSendFlow.Kind.ENCRYPTED ? 1 : 0;
             try {
                 files.execute(() -> {
-                    try { if (made[slot] == null) made[slot] = forwardForm(part.kind, as, raw, loop, slot == 1); }
+                    try { if (made[slot] == null) made[slot] = forwardForm(kind, as, raw, loop, slot == 1); }
                     catch (Exception | LinkageError | OutOfMemoryError failed) { /* Reported as no file. */ }
                     activity.runOnUiThread(() -> done.accept(made[slot]));
                 });
             } catch (RejectedExecutionException closing) { done.accept(null); }
-        }, () -> {
+        }, closed, () -> {
             // After any preparation still running, which reads these bytes.
             try { files.execute(wipe); } catch (RejectedExecutionException closing) { wipe.run(); }
+            released.run();
         });
     }
 
@@ -330,7 +378,7 @@ final class WebChatTools implements NativeInboxView.Features {
             labels.add(manager.label(option, chat));
             actions.add(() -> manager.choose(option, thread, chat, refresh));
         }
-        show(new AlertDialog.Builder(activity).setTitle("Chat options")
+        show(new AlertDialog.Builder(activity).setTitle(chat == null || chat.shownName().isEmpty() ? "Chat options" : chat.shownName())
                 .setItems(labels.toArray(new String[0]), (d,index) -> {
                     if (disposed || MessengerSyncState.signingOut) return;
                     actions.get(index).run();
@@ -852,35 +900,45 @@ final class WebChatTools implements NativeInboxView.Features {
         return true;
     }
 
-    private void prepare(Uri uri, NativeSendBar bar, String thread, long opened, boolean encrypted, boolean sticker) {
+    private static final class Opened {
+        final String title, mime;
+        final byte[] raw;
+        Opened(String title, String mime, byte[] raw) { this.title = title; this.mime = mime; this.raw = raw; }
+    }
+
+    /** Reads a whole file from its provider, off the main thread. {@code claimed} is a type to fall back on. */
+    private Opened open(Uri uri, String claimed) throws IOException {
+        String mime = ShareInput.mime(activity.getContentResolver().getType(uri), claimed), title = "Attachment";
+        long expected = -1;
+        try (Cursor c = activity.getContentResolver().query(uri,
+                new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},null,null,null)) {
+            if (c != null && c.moveToFirst()) {
+                int label = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                int size = c.getColumnIndex(OpenableColumns.SIZE);
+                if (label >= 0 && !c.isNull(label)) title = safeName(c.getString(label));
+                if (size >= 0 && !c.isNull(size)) expected = c.getLong(size);
+            }
+        } catch (RuntimeException unavailable) { expected = -1; }
+        try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException();
+            return new Opened(title, mime, AttachmentInput.read(in, expected));
+        }
+    }
+
+    private void prepare(Uri uri, NativeSendBar bar, String thread, long generation, boolean encrypted, boolean sticker) {
         byte[] pending = null;
         byte[] pendingThumbnail = null;
         try {
             if (disposed) return;
-            String type = activity.getContentResolver().getType(uri);
-            String mime = type == null ? "application/octet-stream" : type;
-            if (sticker && !"image/webp".equals(mime)) throw new IOException();
-            String title = "Attachment";
-            long expected = -1;
-            try (Cursor c = activity.getContentResolver().query(uri,
-                    new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},null,null,null)) {
-                if (c != null && c.moveToFirst()) {
-                    int label = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                    int size = c.getColumnIndex(OpenableColumns.SIZE);
-                    if (label >= 0 && !c.isNull(label)) title = safeName(c.getString(label));
-                    if (size >= 0 && !c.isNull(size)) expected = c.getLong(size);
-                }
-            } catch (RuntimeException unavailable) { expected = -1; }
-            final byte[] raw;
-            try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
-                if (in == null) throw new IOException();
-                pending = raw = AttachmentInput.read(in, expected);
-            }
+            final Opened opened = open(uri, null);
+            final byte[] raw = opened.raw;
+            pending = raw;
+            if (sticker && !"image/webp".equals(opened.mime)) throw new IOException();
             if (sticker && !StickerTray.isWebp(raw)) throw new IOException();
             boolean converting = encrypted && !sticker && GifTranscoder.isGif(raw);
             if (converting) activity.runOnUiThread(() -> note("Converting GIF…"));
             final Encoded made;
-            try { made = encode(raw, title, mime, encrypted, sticker, false); }
+            try { made = encode(raw, opened.title, opened.mime, encrypted, sticker, false); }
             finally { if (converting) Arrays.fill(raw,(byte)0); }
             final NativeSendFlow.File file = made.file;
             final boolean gif = file.gif;
@@ -890,7 +948,7 @@ final class WebChatTools implements NativeInboxView.Features {
             pending = data;
             pendingThumbnail = file.thumbnail;
             activity.runOnUiThread(() -> {
-                if (disposed || activity.isFinishing() || activity.isDestroyed() || !bar.acceptsFile(thread, opened)) {
+                if (disposed || activity.isFinishing() || activity.isDestroyed() || !bar.acceptsFile(thread, generation)) {
                     Arrays.fill(data,(byte)0);
                     Arrays.fill(file.thumbnail,(byte)0);
                     return;
@@ -909,7 +967,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     confirm.setView(image);
                 }
                 AlertDialog choice = confirm.setNegativeButton("Cancel",null).setPositiveButton("Send", (d,w) -> {
-                    if (!bar.sendFile(thread, opened, file)) note("Attachment was not queued");
+                    if (!bar.sendFile(thread, generation, file)) note("Attachment was not queued");
                 }).create();
                 choice.setOnDismissListener(d -> { Arrays.fill(data,(byte)0); Arrays.fill(file.thumbnail,(byte)0); if (dialog == choice) dialog = null; });
                 show(choice);

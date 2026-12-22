@@ -714,6 +714,17 @@ final class NativeInboxView {
     }
 
     private void showOptions(NativeInbox.Message message) {
+        if (readOnly && features != null && displayed != null && displayed.screen == Screen.THREADS) {
+            if (!current()) return;
+            hideKeyboard();
+            String thread = message.threadId;
+            features.options(thread, () -> {
+                if (!current() || displayed.screen != Screen.THREADS) return;
+                if (features.removed(thread)) controller.refreshThreads();
+                else adapter.notifyDataSetChanged();
+            });
+            return;
+        }
         if (readOnly && (message.unsent || displayed == null || displayed.screen != Screen.HISTORY)) return;
         if (readOnly && !canReactTo(message) && (features == null
                 || !NativeInboxController.hasQueryText(message.body) && !features.canForward(message))) return;
