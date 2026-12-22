@@ -2549,13 +2549,25 @@ mod tests {
             .set_blocked(&account, &[(PEER.to_owned(), true)])
             .unwrap();
         while let Some(command) = lock(&shared.e2ee.commands).pop_front() {
-            let Command::Activity(job) = command else { panic!("only activity was queued") };
+            let Command::Activity(job) = command else {
+                panic!("only activity was queued")
+            };
             assert_eq!(job.resolve(&store, &account), None);
         }
         for action in kinds() {
             request += 1;
-            let job = SendJob { action, ..job(request, THREAD, "synthetic") };
-            let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job);
+            let job = SendJob {
+                action,
+                ..job(request, THREAD, "synthetic")
+            };
+            let state = execute_send(
+                &mut sender,
+                &mut store,
+                &shared,
+                &account,
+                &mut sequence,
+                &job,
+            );
             assert_eq!(state, E2eeSend::not_sent(BLOCKED_THREAD));
         }
         assert!(sender.calls.is_empty(), "the client was never involved");

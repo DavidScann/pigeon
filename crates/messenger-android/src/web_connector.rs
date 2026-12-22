@@ -1488,7 +1488,8 @@ mod tests {
 
     #[test]
     fn only_successful_status_rows_change_who_is_blocked() {
-        let dir = std::env::temp_dir().join(format!("messengpui-blocked-{}", rand::random::<u64>()));
+        let dir =
+            std::env::temp_dir().join(format!("messengpui-blocked-{}", rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("inbox.sqlite");
         let mut store = InboxStore::open(&path, "7").unwrap();
@@ -1513,8 +1514,9 @@ mod tests {
             .unwrap();
         let kind = || send_kind(&path, "7", "42");
         let revision = || shared.route_revision("42".into());
-        let mut apply =
-            |records: &[Record]| shared.save_metadata(&mut store, "7", &map_directory(records), &[]);
+        let mut apply = |records: &[Record]| {
+            shared.save_metadata(&mut store, "7", &map_directory(records), &[])
+        };
         assert_eq!(kind(), SEND_PLAIN);
         let open = revision();
         // Neither a failure, an unknown action nor an unusable contact says anything.
