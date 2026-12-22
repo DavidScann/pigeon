@@ -2248,6 +2248,59 @@ public final class NativeInboxViewTest {
         } finally { senderForNext=null; }
     }
 
+    /** A group event is a grey line: no bubble, sender, avatar or action, and never the read mark. */
+    private static void eventLines() {
+        ScriptedSender sender = new ScriptedSender();
+        senderForNext = sender;
+        ArrayDeque<String> reads = new ArrayDeque<>(), avatars = new ArrayDeque<>();
+        featuresForNext = new NativeInboxView.Features() {
+            public void avatar(TextView view, String thread) { avatars.add(thread); }
+            public void openMedia(NativeInbox.Message row) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public int accent(String thread) { return Palette.LIGHT.outgoing; }
+            public void options(String thread, Runnable refresh) {}
+            public void dispose() {}
+            public void viewed(String thread, String id) { reads.add(id); }
+        };
+        String text = "Ada named the group <b>x</b> http://example.invalid";
+        NativeInbox.Message event = new NativeInbox.Message("event", SECOND.threadId, "Ada", text, 12,
+                null, null, null, false, -1, null, false, NativeInbox.KIND_EVENT, false, false, null);
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            featuresForNext = null;
+            h.complete(null, null, page(null, SECOND));
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(HISTORY, event, SECOND, OLDER));
+            sender.checks.remove(0).accept(Kind.PLAIN);
+            avatars.clear();
+            LinearLayout row = h.row(2, null);
+            TextView line = (TextView) row.getChildAt(1);
+            check(row.getChildCount() == 2 && text.contentEquals(line.getText()) && line.getBackground() == null
+                    && !line.isTextSelectable() && avatars.isEmpty(), "a plain centred line and nothing else");
+            check(line.getGravity() == android.view.Gravity.CENTER, "centred");
+            LinearLayout options = (LinearLayout) h.rootView.getChildAt(9);
+            check(!line.performLongClick() && !row.performLongClick() && !line.performClick()
+                    && !row.performClick() && options.getVisibility() == View.GONE, "no actions");
+            LinearLayout bar = (LinearLayout) h.rootView.getChildAt(8);
+            LinearLayout panel = (LinearLayout) ((LinearLayout) bar.getChildAt(0)).getChildAt(1);
+            dragReply(row, 80, 0, 80);
+            dragReply(row, -80, 0, 80);
+            check(panel.getVisibility() == View.GONE, "no swipe to reply");
+            dragReply(h.row(1, null), 80, 0, 80);
+            check(panel.getVisibility() == View.VISIBLE, "the message above it does swipe");
+            h.view.back();
+            check(h.row(1, row) != row && h.row(2, h.row(1, null)).getChildCount() == 2,
+                    "a line and a bubble never share a holder");
+            h.rows.setSelectionFromTop(1, 0);
+            h.drain();
+            h.rows.onWindowFocusChanged(true);
+            h.rows.runPosted();
+            check(reads.size() == 1 && SECOND.id.equals(reads.getFirst()),
+                    "the read mark goes to the newest message, not the line after it");
+        } finally { senderForNext = null; featuresForNext = null; }
+    }
+
     private static void signedInReadActivity() {
         ScriptedSender sender = new ScriptedSender();
         senderForNext = sender;
@@ -3782,6 +3835,7 @@ public final class NativeInboxViewTest {
         editModeInSendBar();
         quotedSend();
         savedReplyNavigation();
+        eventLines();
         signedInReadActivity();
         messageActions();
         olderMessagesLoadWhileScrolling();

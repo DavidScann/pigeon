@@ -165,6 +165,8 @@ final class NativeInbox {
     /** Stored message kinds. The codes are those of messenger-core's {@code MessageKind}. */
     static final int KIND_TEXT = 0, KIND_IMAGE = 1, KIND_VIDEO = 2, KIND_VOICE = 3, KIND_AUDIO = 4,
             KIND_DOCUMENT = 5, KIND_STICKER = 6, KIND_OTHER = 7;
+    /** A group event line of a history page, such as a new name. It is shown and nothing else. */
+    static final int KIND_EVENT = 8;
 
     /** What the reader shows for a message that was unsent for everyone. Its text is gone. */
     static final String UNSENT_TEXT = "Message unsent";
@@ -291,6 +293,8 @@ final class NativeInbox {
             this(id, threadId, senderId, body, timestampMs, null, Activity.EMPTY, null, false, -1, null, false,
                     kind, false, false, null);
         }
+
+        boolean event() { return kind == KIND_EVENT; }
 
         /** The sender's name when known, else the numeric sender ID. */
         String sender() {

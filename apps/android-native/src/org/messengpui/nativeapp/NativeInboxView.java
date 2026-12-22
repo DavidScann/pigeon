@@ -523,8 +523,7 @@ final class NativeInboxView {
         if (state != controller.state()) return;
         rows.watchHead((!readOnly || features != null) && history && state.selectedMessageId == null && state.searchThreadId == null && (readOnly || !state.loading) && !state.savingActivity
                 && !state.updatesAvailable && !failed && !pane.rows.isEmpty()
-                && (readOnly || pane.rows.get(0).activity.read != NativeInbox.Activity.READ)
-                && !pane.rows.get(0).id.equals(attemptedHead) ? this::markVisibleHead : null);
+                && unmarkedHead(pane.rows) ? this::markVisibleHead : null);
         // Preserve a paged snapshot, a search (including its exact match), and any scroll
         // position. Refresh those only on explicit request, with fresh cursors in both directions.
         if (readOnly) catchUp();
@@ -673,14 +672,22 @@ final class NativeInboxView {
         else rows.restorePosition(index, position.top);
     }
 
+    private boolean unmarkedHead(List<NativeInbox.Message> rows) {
+        int at = NativeInboxRows.head(rows);
+        return at >= 0 && (readOnly || rows.get(at).activity.read != NativeInbox.Activity.READ)
+                && !rows.get(at).id.equals(attemptedHead);
+    }
+
     private void markVisibleHead() {
         if (!current() || choosing != null || displayed.screen != Screen.HISTORY
                 || displayed.selectedMessageId != null || displayed.history.rows.isEmpty()
                 || displayed.loading && !readOnly || displayed.savingActivity || displayed.updatesAvailable) return;
-        NativeInbox.Message head = displayed.history.rows.get(0);
+        int headIndex = NativeInboxRows.head(displayed.history.rows);
+        if (headIndex < 0) return;
+        NativeInbox.Message head = displayed.history.rows.get(headIndex);
         if (head.id.equals(attemptedHead) || !readOnly && head.activity.read == NativeInbox.Activity.READ) return;
         // The newest received row can be offscreen behind a long pending queue.
-        int position = adapter.receivedPosition(0);
+        int position = adapter.receivedPosition(headIndex);
         if (!rows.visibleEndOf(position)) return;
         attemptedHead = head.id;
         rows.watchHead(null);
@@ -716,7 +723,7 @@ final class NativeInboxView {
 
     /** Only saved, active messages in a sendable conversation offer network actions. */
     private boolean canReactTo(NativeInbox.Message message) {
-        return sendBar != null && sendBar.visible() && !message.unsent && displayed != null
+        return sendBar != null && sendBar.visible() && !message.unsent && !message.event() && displayed != null
                 && displayed.screen == Screen.HISTORY && sendBar.canReact(message.threadId);
     }
 
@@ -732,6 +739,8 @@ final class NativeInboxView {
     }
 
     private void showOptions(NativeInbox.Message message) {
+        // An event line has nothing to reply to, forward, copy or remove.
+        if (message.event()) return;
         if (readOnly && features != null && displayed != null && displayed.screen == Screen.THREADS) {
             if (!current()) return;
             hideKeyboard();

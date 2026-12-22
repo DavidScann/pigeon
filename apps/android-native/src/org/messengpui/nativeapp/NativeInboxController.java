@@ -534,7 +534,9 @@ final class NativeInboxController implements AutoCloseable {
                     || !activeLocked().rows.contains(row)) return false;
             boolean marker = NativeInboxActivity.marker(choice);
             if (marker && screen == Screen.HISTORY && (historyMessageId != null
-                    || history.rows.get(0) != row || choice != NativeInboxActivity.MARK_READ)) return false;
+                    || NativeInboxRows.head(history.rows) < 0
+                    || history.rows.get(NativeInboxRows.head(history.rows)) != row
+                    || choice != NativeInboxActivity.MARK_READ)) return false;
             if (!marker && screen != Screen.HISTORY) return false;
             NativeInboxActivity.Store store = reader.activity(path, account, mainExecutor);
             if (store == null) return false;
@@ -839,7 +841,7 @@ final class NativeInboxController implements AutoCloseable {
         synchronized (lock) {
             if (closed || visible != state || screen != Screen.HISTORY || historyMessageId == null
                     || replyOrigin != null || request != null || write != null || row == null
-                    || !historyThreadId.equals(row.threadId) || !history.rows.contains(row)) return null;
+                    || row.event() || !historyThreadId.equals(row.threadId) || !history.rows.contains(row)) return null;
             NativeInboxCompose.Store store = reader.compose(path, account, historyThreadId, mainExecutor);
             if (store == null) return null;
             Reply target = Reply.from(row);

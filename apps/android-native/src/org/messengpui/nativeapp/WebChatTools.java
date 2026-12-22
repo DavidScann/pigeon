@@ -258,7 +258,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public boolean canForward(NativeInbox.Message row) {
-        if (row.unsent || disposed || MessengerSyncState.signingOut || !senders.get().allowed()) return false;
+        if (row.unsent || row.event() || disposed || MessengerSyncState.signingOut || !senders.get().allowed()) return false;
         return row.kind == NativeInbox.KIND_TEXT ? NativeInboxController.hasQueryText(row.body)
                 : row.kind != NativeInbox.KIND_OTHER && source.session() != 0;
     }

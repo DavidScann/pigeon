@@ -10,6 +10,14 @@ final class NativeInboxRows extends AbstractList<NativeInbox.Message> implements
     private final NativeInbox.Message[][] blocks;
     private final int start, size;
 
+    /**
+     * The newest message of a newest-first history, or -1. Event lines never carry a read mark.
+     */
+    static int head(List<NativeInbox.Message> rows) {
+        for (int i = 0; i < rows.size(); i++) if (!rows.get(i).event()) return i;
+        return -1;
+    }
+
     /** Both inputs are immutable. Reuse the first page until another page adds rows. */
     static List<NativeInbox.Message> join(List<NativeInbox.Message> current,
             List<NativeInbox.Message> page, boolean prepend) {

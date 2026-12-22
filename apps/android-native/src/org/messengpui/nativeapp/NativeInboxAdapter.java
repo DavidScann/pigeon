@@ -165,9 +165,10 @@ final class NativeInboxAdapter extends BaseAdapter {
         return position < messages.size() ? messages.get(receivedIndex(position))
                 : pending.get(position - messages.size());
     }
-    @Override public int getViewTypeCount() { return 3; }
+    @Override public int getViewTypeCount() { return 4; }
     @Override public int getItemViewType(int position) {
-        return position >= messages.size() ? 1 : screen == Screen.HISTORY ? 2 : 0;
+        return position >= messages.size() ? 1 : screen != Screen.HISTORY ? 0
+                : messages.get(receivedIndex(position)).event() ? 3 : 2;
     }
     @Override public long getItemId(int position) { return position; }
 
@@ -192,6 +193,12 @@ final class NativeInboxAdapter extends BaseAdapter {
             return row.container;
         }
         NativeInbox.Message message = messages.get(receivedIndex(position));
+        if (screen == Screen.HISTORY && message.event()) {
+            EventRow row = recycled != null && recycled.getTag() instanceof EventRow
+                    ? (EventRow) recycled.getTag() : new EventRow();
+            row.bind(message, position == 0 ? null : messages.get(receivedIndex(position - 1)));
+            return row.container;
+        }
         if (screen == Screen.HISTORY) {
             HistoryRow row = recycled != null && recycled.getTag() instanceof HistoryRow
                     ? (HistoryRow) recycled.getTag() : new HistoryRow();
@@ -418,7 +425,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             long gap = previous == null ? Long.MAX_VALUE : message.timestampMs - previous.timestampMs;
             boolean detailed = message.id.equals(detail);
             boolean stamp = detailed || gap >= TIME_GAP_MS;
-            boolean start = selected || gap >= GROUP_GAP_MS || previous == null
+            boolean start = selected || gap >= GROUP_GAP_MS || previous == null || previous.event()
                     || !previous.senderId.equals(message.senderId);
             date.setVisibility(stamp ? View.VISIBLE : View.GONE);
             date.setText(stamp ? time.format(new Date(message.timestampMs)) : "");
@@ -544,6 +551,38 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (bound == generation) actions.accept(message);
             });
             reaction.setClickable(emoji != 0);
+        }
+    }
+
+    /**
+     * A centred grey line with no bubble, name or picture, and nothing to tap, hold or swipe. The text is
+     * the server's and is shown as plain text: no links are made of it.
+     */
+    private final class EventRow {
+        final LinearLayout container = new LinearLayout(context);
+        final TextView date = new TextView(context);
+        final TextView line = new TextView(context);
+
+        EventRow() {
+            container.setOrientation(LinearLayout.VERTICAL);
+            container.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
+            container.setPadding(dp(24), dp(6), dp(24), dp(6));
+            for (TextView text : new TextView[]{ date, line }) {
+                text.setTextSize(12);
+                text.setTextColor(palette.muted);
+                text.setGravity(Gravity.CENTER);
+                container.addView(text, new LinearLayout.LayoutParams(-1, -2));
+            }
+            date.setPadding(0, dp(6), 0, dp(6));
+            container.setTag(this);
+        }
+
+        void bind(NativeInbox.Message message, NativeInbox.Message previous) {
+            // It can be the first row after a long gap, so it carries the time heading like a message.
+            boolean stamp = previous == null || message.timestampMs - previous.timestampMs >= TIME_GAP_MS;
+            date.setVisibility(stamp ? View.VISIBLE : View.GONE);
+            date.setText(stamp ? time.format(new Date(message.timestampMs)) : "");
+            line.setText(message.body);
         }
     }
 
