@@ -30,13 +30,12 @@ final class ExpiryRules {
         return Math.max(0, deadline - now) + NOTIFICATION_GRACE_MS;
     }
 
-    /** The header line for a setting of {@code lifetime_secs << 1 | after_read}, or null for none.
-     * The timer is not attached to what this app sends, so the line says those stay. */
+    /** The header line for a setting of {@code lifetime_secs << 1 | after_read}, or null for none. */
     static String line(long setting) {
         long seconds = setting >> 1;
         if (setting < 0 || seconds <= 0) return null;
         String when = (setting & 1) != 0 ? "after being seen" : "after " + length(seconds);
-        return "Messages disappear " + when + " · Ones you send from this app stay";
+        return "Messages disappear " + when;
     }
 
     private static String length(long seconds) {

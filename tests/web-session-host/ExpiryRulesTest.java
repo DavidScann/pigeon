@@ -27,14 +27,13 @@ public final class ExpiryRulesTest {
         check(ExpiryRules.notificationMs(5_000, 1_000) == 4_000 + ExpiryRules.NOTIFICATION_GRACE_MS, "timeout");
         check(ExpiryRules.notificationMs(5_000, 9_000) == ExpiryRules.NOTIFICATION_GRACE_MS, "late timeout");
 
-        String tail = " · Ones you send from this app stay";
         check(ExpiryRules.line(-1) == null && line(0, false) == null, "off says nothing");
-        check(("Messages disappear after 24 hours" + tail).equals(line(86_400, false)), "a day");
-        check(("Messages disappear after 7 days" + tail).equals(line(604_800, false)), "a week");
-        check(("Messages disappear after 1 hour" + tail).equals(line(3_600, false)), "an hour");
-        check(("Messages disappear after 5 minutes" + tail).equals(line(300, false)), "minutes");
-        check(("Messages disappear after 90 seconds" + tail).equals(line(90, false)), "seconds");
-        check(("Messages disappear after being seen" + tail).equals(line(300, true)), "seen once");
+        check("Messages disappear after 24 hours".equals(line(86_400, false)), "a day");
+        check("Messages disappear after 7 days".equals(line(604_800, false)), "a week");
+        check("Messages disappear after 1 hour".equals(line(3_600, false)), "an hour");
+        check("Messages disappear after 5 minutes".equals(line(300, false)), "minutes");
+        check("Messages disappear after 90 seconds".equals(line(90, false)), "seconds");
+        check("Messages disappear after being seen".equals(line(300, true)), "seen once");
 
         // A notification times out with its earliest line, also when previews are hidden.
         Notice kept = new Notice("a", "t", "other", "synthetic", 1, null, null);

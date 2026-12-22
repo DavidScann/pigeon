@@ -491,7 +491,7 @@ fn at_the_deadline_a_message_leaves_every_place() {
         AfterMessage { timestamp_ms: 0, id: "" }
     }
     // Every place a message can be seen or copied from, and whether it shows there.
-    let places: [(&str, Shows); 14] = [
+    let places: [(&str, Shows); 15] = [
         ("history", |d, r| {
             has(&r.history_page(&d.path(), ME, CHAT, None, 20).unwrap().messages, "secret")
         }),
@@ -521,6 +521,10 @@ fn at_the_deadline_a_message_leaves_every_place() {
         ("reactions", |d, r| !r.reaction_people(&d.path(), ME, CHAT, "photo", None).unwrap().is_empty()),
         ("shared media", |d, r| {
             !r.gallery(&d.path(), ME, CHAT, GalleryTab::Media, None, 20).unwrap().items.is_empty()
+        }),
+        // What the full-screen viewer and an open grid ask after a change, to drop what is gone.
+        ("shared media re-read", |d, r| {
+            !r.gallery_current(&d.path(), ME, CHAT, GalleryTab::Media, &["photo".to_owned()]).unwrap().items.is_empty()
         }),
         ("shared links", |d, r| {
             !r.gallery(&d.path(), ME, CHAT, GalleryTab::Links, None, 20).unwrap().items.is_empty()
