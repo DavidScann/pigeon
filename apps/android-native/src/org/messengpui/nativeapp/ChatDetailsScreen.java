@@ -58,7 +58,7 @@ final class ChatDetailsScreen {
     private Dialog dialog;
     private Context context;
     private LinearLayout content;
-    private TextView back;
+    private TextView back, picture;
     private ChatManageFlow.Chat chat;
     private String name = "", drawn;
     /** Whether the chat has been read once, so that losing it means it was removed. */
@@ -180,6 +180,8 @@ final class ChatDetailsScreen {
             chat = read;
             known |= read != null;
             render();
+            // Asks for a newer picture, such as a group photo just changed; the rows need not be redrawn for it.
+            if (picture != null) host.avatar(picture);
             host.name(title -> {
                 if (done || title == null || title.equals(name)) return;
                 name = title;
@@ -207,7 +209,7 @@ final class ChatDetailsScreen {
         ChatHeaderIcon.apply(back, ChatHeaderIcon.Icon.BACK, dp(48));
         content.removeAllViews();
 
-        TextView picture = text(NewMessageFlow.initials(title), 32, palette.ink);
+        picture = text(NewMessageFlow.initials(title), 32, palette.ink);
         picture.setGravity(Gravity.CENTER);
         picture.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         GradientDrawable oval = new GradientDrawable();
