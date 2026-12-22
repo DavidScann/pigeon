@@ -10,9 +10,10 @@ public final class NativeInboxStateTest {
     private NativeInboxStateTest() {}
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 1) throw new AssertionError("expected one fixture database path");
+        if (args.length != 2) throw new AssertionError("expected two fixture database paths");
         String database = new java.io.File(args[0]).getPath();
         String account = "7", thread = "state-thread";
+        cards(new java.io.File(args[1]).getPath(), account);
 
         check(NativeInbox.stickerRefsNative(database,account,false,new String[0]).length==0,"non-sticker files are excluded");
         check(NativeInbox.stickerRefsNative(database,account,true,new String[]{"other","p1"}).length==0,"favorite must still be a sticker");
@@ -257,6 +258,22 @@ public final class NativeInboxStateTest {
         check(new org.json.JSONObject(NativeNotify.activeNative(database,account,new String[]{"m1"}))
                 .getJSONArray("messages").length()==0, "local removal retires the alert");
         System.out.println("NativeInboxStateTest: " + assertions + " assertions passed");
+    }
+
+    /** A saved card reaches Java with its message, and so do its labels in the chat list. */
+    private static void cards(String database, String account) throws Exception {
+        NativeInbox.Page plain = await(NativeInbox.readHistory(database, account, "701", null, 20));
+        check(plain.isSuccess() && plain.messages.size() == 1, "plain card chat");
+        LinkCard link = plain.messages.get(0).card;
+        check(link != null && !link.shared && "Synthetic article".equals(link.title)
+                && "A synthetic description of an example page".equals(link.subtitle)
+                && "https://example.org/article".equals(link.url) && "example.org".equals(link.host)
+                && link.count == 1 && !link.picture, "plain card survives JNI");
+        NativeInbox.Page sealed = await(NativeInbox.readHistory(database, account, "702", null, 20));
+        check(sealed.isSuccess() && sealed.messages.size() == 1, "encrypted card chat");
+        NativeInbox.Message message = sealed.messages.get(0);
+        check(message.card != null && message.card.shared && "Synthetic post".equals(message.card.title)
+                && message.body.isEmpty() && "Synthetic post".equals(message.display()), "encrypted card survives JNI");
     }
 
     private static NativeInbox.Page await(Future<NativeInbox.Page> request) throws Exception {

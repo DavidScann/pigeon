@@ -21,8 +21,11 @@ if [[ $inbox_target != /* ]]; then inbox_target="$PWD/$inbox_target"; fi
 (cd "$inbox_root" && cargo run --locked --offline --target-dir "$inbox_target" -p messenger-android --features host-jni --example inbox_packet_fixture -- "$sequence_database")
 state_database="$inbox_tmp/web-inbox-7.sqlite"
 (cd "$inbox_root" && cargo run --locked --offline --target-dir "$inbox_target" -p messenger-android --features host-jni --example inbox_state_fixture -- "$state_database")
+card_database="$inbox_tmp/cards/web-inbox-7.sqlite"
+mkdir -p "$inbox_tmp/cards"
+(cd "$inbox_root" && cargo run --locked --offline --target-dir "$inbox_target" -p messenger-android --features host-jni --example inbox_state_fixture -- "$card_database" --stickers)
 javac --release 8 -Xlint:-options -encoding UTF-8 -classpath "$inbox_json:$inbox_android" -d "$inbox_classes" \
-    "$inbox_source/StickerRecents.java" "$inbox_source/NativeInbox.java" "$inbox_source/NativeInboxRows.java" "$inbox_source/NativeInboxController.java" \
+    "$inbox_source/StickerRecents.java" "$inbox_source/NativeInbox.java" "$inbox_source/LinkCard.java" "$inbox_source/NativeInboxRows.java" "$inbox_source/NativeInboxController.java" \
     "$inbox_source/NativeSendFlow.java" "$inbox_source/Mentions.java" "$inbox_source/NativeE2eeText.java" "$inbox_source/NativeWebSession.java" \
     "$inbox_source/NativeNotify.java" "$inbox_source/NativeCalls.java" \
     "$inbox_source/MessengerSyncState.java" "$inbox_source/NativeSendStatus.java" "$inbox_test/NativeSendStatusTest.java" \
@@ -38,7 +41,7 @@ java -cp "$inbox_classes:$inbox_android" org.messengpui.nativeapp.NativeInboxEdi
 java -cp "$inbox_classes:$inbox_json:$inbox_android" org.messengpui.nativeapp.NativeSendStatusTest
 java -cp "$inbox_classes:$inbox_json:$inbox_android" org.messengpui.nativeapp.NativeInboxControllerTest
 java -Xcheck:jni -Djava.library.path="$inbox_target/debug" -cp "$inbox_classes:$inbox_json:$inbox_android" \
-    org.messengpui.nativeapp.NativeInboxStateTest "$state_database"
+    org.messengpui.nativeapp.NativeInboxStateTest "$state_database" "$card_database"
 for test_name in NativeInboxTest NativeInboxIntegrationTest; do
     java -Djava.library.path="$inbox_target/debug" \
         -cp "$inbox_classes:$inbox_json:$inbox_android" \

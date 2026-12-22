@@ -1,6 +1,6 @@
 //! Synthetic, offline fixture for the Java/JNI test of edited, unsent, attachment and reacted messages.
 
-use messenger_core::sqlite::inbox::{ChatTimer, ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PollChange, PollUpdate, Receipt, ReplyLink, ThreadFolder, ThreadMeta};
+use messenger_core::sqlite::inbox::{ChatTimer, ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PlainCard, PollChange, PollUpdate, Receipt, ReplyLink, ThreadFolder, ThreadMeta};
 use std::error::Error;
 
 const ACCOUNT: &str = "7";
@@ -72,6 +72,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         add_shared(&mut store)?;
         add_events(&mut store)?;
         add_vanishing(&mut store)?;
+        add_cards(&mut store)?;
     }
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
         thread_id: "group".into(), name: Some("Group".into()), kind: 16, encrypted: true,
@@ -162,6 +163,39 @@ fn add_vanishing(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     store.apply_participants(ACCOUNT, &[join(ACCOUNT), join("8")])?;
     store.link_replies(ACCOUNT, &[ReplyLink { thread_id: CHAT.into(), message_id: "v3".into(), target_id: "v2".into() }])?;
     store.set_chat_timer(ACCOUNT, CHAT, ChatTimer { lifetime_secs: 86_400, after_read: false, set_ms: START })?;
+    Ok(())
+}
+
+/// A link with its card in a plain chat, and a shared post in an encrypted one. Neither has a preview picture.
+fn add_cards(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
+    const PLAIN: &str = "701";
+    const SEALED: &str = "702";
+    const START: u64 = 1_766_299_000_000;
+    let row = |id: &str, chat: &str, body: &str| InboxMessage {
+        id: id.into(), thread_id: chat.into(), sender_id: "8".into(), body: body.into(), timestamp_ms: START,
+    };
+    let chat = |id: &str, name: &str, kind: i64| ThreadMeta {
+        thread_id: id.into(), name: Some(name.into()), kind, encrypted: kind == 15,
+        last_activity_ms: START, unread_count: Some(0), has_messages: false,
+    };
+    store.upsert_threads(ACCOUNT, &[chat(PLAIN, "Link card", 1), chat(SEALED, "Shared post card", 15)])?;
+    let card = |shared, title: &str, subtitle: &str, url: &str| MessageCard {
+        shared, title: title.into(), subtitle: subtitle.into(), url: url.into(), host: "example.org".into(), count: 1,
+        ..MessageCard::default()
+    };
+    let link = card(false, "Synthetic article", "A synthetic description of an example page", "https://example.org/article");
+    let original = row("c1", PLAIN, "synthetic read this https://example.org/article");
+    store.apply_plain_cards(ACCOUNT, &[PlainCard {
+        thread: PLAIN, id: "c1", original: Some(&original), card: &link, card_only: false,
+    }])?;
+    store.apply_batch(&InboxBatch {
+        account: ACCOUNT.into(),
+        expected_checkpoint: Some("events-1".into()),
+        next_checkpoint: "cards-1".into(),
+        messages: vec![row("c2", SEALED, "")],
+    })?;
+    let post = card(true, "Synthetic post", "Synthetic author", "https://example.org/post");
+    store.store_card(ACCOUNT, SEALED, "c2", &post)?;
     Ok(())
 }
 
