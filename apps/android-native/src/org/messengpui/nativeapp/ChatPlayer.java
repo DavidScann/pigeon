@@ -14,7 +14,8 @@ import java.util.Locale;
 
 /**
  * Plays verified bytes directly. No file on shared storage, no external player intent. A video fills this view,
- * letterboxed, and hands its controls out for the caller to place; audio keeps its controls here.
+ * letterboxed, starts by itself once it can be seen, and hands its controls out for the caller to place; audio
+ * keeps its controls here and waits to be started.
  */
 final class ChatPlayer extends LinearLayout {
     private final MediaPlayer player = new MediaPlayer();
@@ -26,6 +27,9 @@ final class ChatPlayer extends LinearLayout {
     private SurfaceView surface;
     private int videoWidth, videoHeight;
     private boolean released, prepared, scrubbing, finished;
+    /** A video starts once, when it is both prepared and on a surface, unless it was paused first. */
+    private boolean starts, visible;
+    private Runnable firstFrame = () -> {};
     private int duration;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -47,10 +51,17 @@ final class ChatPlayer extends LinearLayout {
     ChatPlayer(Context context, byte[] bytes, boolean video, boolean gif) {
         super(context);
         loop = video && gif;
+        starts = video;
         setOrientation(VERTICAL);
         panel = video ? new LinearLayout(context) : this;
-        panel.setOrientation(VERTICAL);
+        panel.setOrientation(video ? HORIZONTAL : VERTICAL);
         if (video) {
+            panel.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            player.setOnInfoListener((p, what, extra) -> {
+                if (what != MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START || released) return false;
+                firstFrame.run();
+                return true;
+            });
             setGravity(android.view.Gravity.CENTER);
             surface = new SurfaceView(context);
             addView(surface, new LayoutParams(-1, -1));
@@ -73,13 +84,24 @@ final class ChatPlayer extends LinearLayout {
         position.setContentDescription("Playback position");
         position.setEnabled(false);
         // Tall enough to press: the bare bar is thinner than a finger.
-        panel.addView(position, new LayoutParams(-1,
-                Math.round(48 * context.getResources().getDisplayMetrics().density)));
-        panel.addView(time);
-        toggle = new Button(context);
+        float density = context.getResources().getDisplayMetrics().density;
+        int bar = Math.round(48 * density);
+        toggle = video ? new Button(context, null, android.R.attr.borderlessButtonStyle) : new Button(context);
         toggle.setText("Loading…");
         toggle.setEnabled(false);
-        panel.addView(toggle);
+        if (video) {
+            toggle.setAllCaps(false);
+            toggle.setTextColor(android.graphics.Color.WHITE);
+            time.setTextColor(android.graphics.Color.WHITE);
+            time.setPadding(0, 0, Math.round(16 * density), 0);
+            panel.addView(toggle);
+            panel.addView(position, new LayoutParams(0, bar, 1));
+            panel.addView(time);
+        } else {
+            panel.addView(position, new LayoutParams(-1, bar));
+            panel.addView(time);
+            panel.addView(toggle);
+        }
         player.setOnErrorListener((p,what,extra) -> { unavailable(); return true; });
         player.setOnPreparedListener(p -> {
             if (released) return;
@@ -94,8 +116,8 @@ final class ChatPlayer extends LinearLayout {
                 if (loop) {
                     p.setVolume(0,0);
                     p.setLooping(true);
-                    play();
                 }
+                start();
             } catch (IllegalStateException failed) { unavailable(); }
         });
         player.setOnCompletionListener(p -> {
@@ -129,6 +151,15 @@ final class ChatPlayer extends LinearLayout {
 
     View controls() { return panel; }
 
+    /** Runs when the video has drawn its first frame. */
+    void onFirstFrame(Runnable action) { firstFrame = action; }
+
+    private void start() {
+        if (!starts || !prepared || !visible || released) return;
+        starts = false;
+        play();
+    }
+
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
         // A size set during this layout pass would be ignored.
         post(this::letterbox);
@@ -141,6 +172,7 @@ final class ChatPlayer extends LinearLayout {
     }
 
     void pause() {
+        starts = false;
         if (released || !prepared) return;
         try {
             if (!player.isPlaying()) return;
@@ -152,7 +184,11 @@ final class ChatPlayer extends LinearLayout {
 
     private void display(SurfaceHolder holder) {
         if (released) return;
-        try { player.setDisplay(holder); }
+        visible = holder != null;
+        try {
+            player.setDisplay(holder);
+            start();
+        }
         catch (IllegalStateException failed) { unavailable(); }
     }
 

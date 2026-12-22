@@ -18,7 +18,6 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -438,21 +437,22 @@ final class MediaViewer {
             player = made;
             stage.content.addView(made, new FrameLayout.LayoutParams(-1, -1));
             controls.addView(made.controls());
+            // The surface cuts through what is under it, so the still stays above it until there is a frame.
+            poster.bringToFront();
+            made.onFirstFrame(() -> { if (player == made) clear(poster); });
             shown.detach = () -> {
                 made.release();
                 stage.content.removeView(made);
                 controls.removeAllViews();
                 player = null;
             };
-            clear(poster);
         } else if (shown.image != null) {
             clear(poster);
             stage.picture.set(shown.image);
             stage.zoomable(true);
             Animatable animation = shown.image instanceof Animatable ? (Animatable) shown.image : null;
             if (animation != null) {
-                Button toggle = new Button(context);
-                toggle.setText("Pause");
+                TextView toggle = button(context, "Pause", 15, () -> {});
                 toggle.setOnClickListener(v -> {
                     if (animation.isRunning()) { animation.stop(); toggle.setText("Play"); }
                     else { animation.start(); toggle.setText("Pause"); }
