@@ -11,5 +11,7 @@
         <item name="android:colorAccent">#6EA8FF</item>
         <item name="android:windowBackground">#18191A</item>
         <item name="android:windowSoftInputMode">stateAlwaysHidden|adjustResize</item>
+        <!-- Landscape: draw the app's background beside the camera cutout. The window's insets keep controls clear. -->
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 </resources>
