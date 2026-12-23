@@ -568,6 +568,10 @@ final class NativeSendBar {
         return handedOver(acceptsFile(target, opened) && flow.submitSticker(target, source, id, expected));
     }
 
+    boolean sendListedSticker(String target, long opened, long sticker) {
+        return handedOver(acceptsFile(target, opened) && flow.submitListedSticker(target, sticker));
+    }
+
     boolean sendFile(String target, long opened, NativeSendFlow.File file) {
         return handedOver(acceptsFile(target, opened) && flow.submitFile(target, file));
     }

@@ -39,6 +39,8 @@ final class StickerTray {
         /** Main thread. The caller owns the prepared preview and clears the upload bytes. */
         void picked(StickerRecents.Entry entry, Selection selection);
         void note(String text);
+        /** Whether pictures wait for a tap, to spare the network. */
+        default boolean sparing() { return false; }
     }
 
     private static final int EDGE_DP = 84;
@@ -71,6 +73,8 @@ final class StickerTray {
     private final ThreadPoolExecutor selection = new ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(1), new ThreadPoolExecutor.AbortPolicy());
     private final java.util.Set<String> loading = new java.util.HashSet<>();
+    /** Held back by Data saver, then tapped: these are fetched. */
+    private final java.util.Set<String> tapped = new java.util.HashSet<>();
     private final java.util.Map<ImageView,String> bound = new java.util.WeakHashMap<>();
     private volatile boolean closed;
 
@@ -171,8 +175,12 @@ final class StickerTray {
         recent.setOnClickListener(v -> { if (!choosing) { favoritesOnly[0]=false; display.run(); } });
         pinned.setOnClickListener(v -> { if (!choosing) { favoritesOnly[0]=true; display.run(); } });
         grid.setOnItemClickListener((parent, view, index, id) -> {
-            if (index>=0 && index<entries.size() && key(entries.get(index)).equals(bound.get(view)))
-                choose(entries.get(index));
+            if (closed || index<0 || index>=entries.size() || !key(entries.get(index)).equals(bound.get(view))) return;
+            if (held(key(entries.get(index)))) {
+                // The first tap only shows the picture; choosing it takes another.
+                tapped.add(key(entries.get(index)));
+                adapter.notifyDataSetChanged();
+            } else choose(entries.get(index));
         });
         grid.setOnItemLongClickListener((parent, view, index, id) -> {
             if (closed || choosing || host.handle() == 0 || index<0 || index>=entries.size()) return true;
@@ -220,6 +228,11 @@ final class StickerTray {
         Drawable animation = animations.get(key);
         if (animation != null) { show(cell, animation); return; }
         if (saved != null) { cell.setImageBitmap(saved); return; }
+        if (held(key)) {
+            cell.setImageDrawable(new LoadMark(palette.muted, dp(12)));
+            cell.setContentDescription(cell.getContentDescription() + ". " + LoadMark.WORDS);
+            return;
+        }
         cell.setImageResource(android.R.drawable.ic_menu_gallery);
         long session = host.handle();
         if (closed || session == 0 || !loading.add(key)) return;
@@ -266,6 +279,10 @@ final class StickerTray {
                 });
             });
         } catch (RejectedExecutionException full) { loading.remove(key); }
+    }
+
+    private boolean held(String key) {
+        return StickerList.waits(host.sparing(), cache.get(key) != null, tapped.contains(key));
     }
 
     private static void stop(Drawable image) {

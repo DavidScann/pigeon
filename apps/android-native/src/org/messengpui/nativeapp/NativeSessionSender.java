@@ -139,6 +139,14 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         return request;
     }
 
+    @Override public long listedSticker(String thread, long sticker) {
+        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
+        if (!allowed(snapshot) || !snapshot.canSend(Kind.PLAIN)) return 0;
+        long request = NativeCatalog.sendStickerNative(snapshot.handle, thread, sticker);
+        if (request != 0) tracked.sentOn = snapshot.handle;
+        return request;
+    }
+
     @Override public long sendFile(String thread, Kind kind, NativeSendFlow.File file) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(kind) || route(kind) == 0) return 0;
