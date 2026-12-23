@@ -517,9 +517,11 @@ final class MessageNotifier {
         if (token == null || lines.isEmpty() && reply == null) return;
         NoticeContent content = NoticeContent.of(lines, reply, RECENT.owner(), previews);
         String replyToken = previews ? RECENT.replyToken(thread) : null;
+        String likeToken = previews ? RECENT.likeToken(thread) : null;
         boolean onlyReactions = RECENT.onlyReactions(thread);
         manager.notify(TAG_PREFIX + thread, THREAD_ID, message(context, RECENT.owner(), thread, content, reply,
-                quiet, token, replyToken, RECENT.newestReceived(thread), silent || onlyReactions, onlyReactions));
+                quiet, token, replyToken, likeToken, RECENT.newestReceived(thread), silent || onlyReactions,
+                onlyReactions));
         // A quiet update of one chat leaves the summary alone, unless the group has none yet.
         if (!quiet || !summaryShown) {
             manager.notify(SUMMARY_ID, summary(context));
@@ -626,17 +628,18 @@ final class MessageNotifier {
      */
     static Notification message(Context context, String account, String thread, NoticeContent content,
             ActiveNotices.Reply reply, boolean quiet, String token, String replyToken, String readMessage) {
-        return message(context, account, thread, content, reply, quiet, token, replyToken, readMessage, false,
+        return message(context, account, thread, content, reply, quiet, token, replyToken, null, readMessage, false,
                 false);
     }
 
     /**
+     * @param likeToken the Like action's one-use identity; null leaves the action out
      * @param silent no sound or heads-up even where this posts the chat's notification anew
      * @param nothingToRead no message is shown, so there is no Mark as read
      */
     static Notification message(Context context, String account, String thread, NoticeContent content,
-            ActiveNotices.Reply reply, boolean quiet, String token, String replyToken, String readMessage,
-            boolean silent, boolean nothingToRead) {
+            ActiveNotices.Reply reply, boolean quiet, String token, String replyToken, String likeToken,
+            String readMessage, boolean silent, boolean nothingToRead) {
         Intent dismiss = new Intent(context, MessageDismissReceiver.class)
                 .setData(Uri.fromParts("messengpui", "dismiss-message/" + token, null))
                 .putExtra(MessageDismissReceiver.TOKEN, token);
@@ -649,6 +652,9 @@ final class MessageNotifier {
         if (silent) builder.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY);
         if (reply != null) builder.addExtras(replyExtras(account, reply));
         if (replyToken != null && !content.hidden) builder.addAction(replyAction(context, account, thread, replyToken));
+        // One tap sends, so with app lock on there is none: it could not ask for the lock.
+        if (likeToken != null && !content.hidden && !LockGate.on(context))
+            builder.addAction(likeAction(context, account, thread, likeToken));
         if (!nothingToRead) builder.addAction(readAction(context, account, thread, readMessage));
         if (Build.VERSION.SDK_INT >= 30 && !content.hidden && BUBBLES.contains(thread))
             builder.setBubbleMetadata(Bubble.of(context, account, thread, false));
@@ -670,6 +676,20 @@ final class MessageNotifier {
                 .addRemoteInput(new RemoteInput.Builder(MessageActionReceiver.TEXT).setLabel("Reply").build())
                 .setAllowGeneratedReplies(false);
         if (Build.VERSION.SDK_INT >= 28) action.setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY);
+        if (Build.VERSION.SDK_INT >= 31) action.setAuthenticationRequired(true);
+        return action.build();
+    }
+
+    /** A thumbs-up, sent as a reply of that one character through the reply outbox and its checks. */
+    @SuppressWarnings("deprecation")
+    private static Notification.Action likeAction(Context context, String account, String thread, String token) {
+        Intent like = actionIntent(context, MessageActionReceiver.LIKE, "like/" + token, account, thread)
+                .putExtra(MessageActionReceiver.TOKEN, token);
+        Notification.Action.Builder action = new Notification.Action.Builder(
+                Icon.createWithResource(context, android.R.drawable.ic_menu_send), MessageActionReceiver.LIKE_TEXT,
+                PendingIntent.getBroadcast(context, 12, like,
+                        PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE));
+        if (Build.VERSION.SDK_INT >= 28) action.setSemanticAction(Notification.Action.SEMANTIC_ACTION_THUMBS_UP);
         if (Build.VERSION.SDK_INT >= 31) action.setAuthenticationRequired(true);
         return action.build();
     }

@@ -222,6 +222,38 @@ public final class ActiveNoticesTest {
         check(current.empty() && current.reactionNumbers().length == 0, "none outlives the account");
     }
 
+    private static void likes() {
+        ActiveNotices current = owned("a");
+        check(current.likeToken("a") == null, "no Like before the chat is known to be writable");
+        current.offer("a", true);
+        String like = current.likeToken("a"), reply = current.replyToken("a");
+        check(like != null && reply != null && !like.equals(reply) && like.equals(current.likeToken("a")),
+                "its own identity, kept until used");
+        current.used("a", like);
+        check(!like.equals(current.likeToken("a")) && reply.equals(current.replyToken("a")),
+                "using Like leaves Reply's identity");
+        like = current.likeToken("a");
+        current.used("a", reply);
+        check(like.equals(current.likeToken("a")) && !reply.equals(current.replyToken("a")), "and the other way");
+        current.reply("a", ReplyOutbox.Result.SENDING, "x", 500);
+        check(current.likeToken("a") == null, "none while one is on its way");
+        current.reply("a", ReplyOutbox.Result.UNKNOWN, "x", 500);
+        check(current.likeToken("a") == null, "nor while nobody knows whether it arrived");
+        current.reply("a", ReplyOutbox.Result.KEPT, "x", 500);
+        check(current.likeToken("a") != null, "again once it is known not to have arrived");
+        current.offer("a", false);
+        check(current.likeToken("a") == null, "gone with Reply");
+        current.react(1, reaction("m", "r", "x", 1));
+        current.offer("r", true);
+        check(current.replyToken("r") != null && current.likeToken("r") == null,
+                "a chat with only a reaction has nothing to like");
+        ActiveNotices alone = new ActiveNotices();
+        alone.switchOwner("account");
+        alone.reply("z", ReplyOutbox.Result.FAILED, "x", 1);
+        alone.offer("z", true);
+        check(alone.likeToken("z") == null, "nor a chat with only the reply");
+    }
+
     public static void main(String[] args) {
         ActiveNotices current = new ActiveNotices();
         current.switchOwner("account");
@@ -305,6 +337,7 @@ public final class ActiveNoticesTest {
         readMark();
         content();
         reactions();
+        likes();
         System.out.println("ActiveNoticesTest passed " + checks + " checks");
     }
 }

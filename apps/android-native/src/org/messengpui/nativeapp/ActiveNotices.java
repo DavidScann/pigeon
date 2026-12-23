@@ -56,6 +56,8 @@ final class ActiveNotices {
         final List<Notice> sent = new ArrayList<>();
         /** The unused identity of the Reply action, minted when one is shown. */
         String token;
+        /** The same for Like, which is a second way to send one reply. */
+        String likeToken;
         boolean offered;
     }
 
@@ -351,10 +353,22 @@ final class ActiveNotices {
         return answer.token;
     }
 
-    /** A Reply action is used once. The next one gets a new identity. */
+    /** The identity for a Like action, or null: wherever Reply is offered and someone's message is
+     * shown to be liked. */
+    String likeToken(String thread) {
+        List<Notice> received = shown.get(thread);
+        if (received == null || received.isEmpty() || replyToken(thread) == null) return null;
+        Answer answer = answers.get(thread);
+        if (answer.likeToken == null) answer.likeToken = java.util.UUID.randomUUID().toString();
+        return answer.likeToken;
+    }
+
+    /** A Reply or Like action is used once. The next one gets a new identity. */
     void used(String thread, String token) {
         Answer answer = answers.get(thread);
-        if (answer != null && token != null && token.equals(answer.token)) answer.token = null;
+        if (answer == null || token == null) return;
+        if (token.equals(answer.token)) answer.token = null;
+        if (token.equals(answer.likeToken)) answer.likeToken = null;
     }
 
     private Answer answer(String thread) {
