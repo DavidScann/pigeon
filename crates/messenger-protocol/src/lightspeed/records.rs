@@ -302,6 +302,8 @@ pub struct Thread {
     pub theme_id: Option<i64>,
     /// Missing or unrecognized, explicitly cleared, or supplied in a thread row.
     pub custom_emoji: Option<Option<String>>,
+    /// Whether the account has the chat pinned. Always absent for now: see `chat_pins`.
+    pub server_pinned: Option<bool>,
     /// The account-wide mute: negative until turned off, 0 not muted, else a Unix time in ms.
     /// Absent when the column is missing, null or not an integer.
     pub mute_expire_time_ms: Option<i64>,
@@ -1396,6 +1398,7 @@ fn thread(
             })
             .unwrap_or(None)
             .filter(|id| *id > 0),
+        server_pinned: super::chat_pins::server_pinned(a.values),
         mute_expire_time_ms: a.opt_i64(14).unwrap_or(None),
         needs_approval: match a.get(5) {
             Value::Bool(on) => Some(*on),

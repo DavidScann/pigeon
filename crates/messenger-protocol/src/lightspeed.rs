@@ -40,6 +40,7 @@
 //! length of strings, so logs do not carry message text, names or cursors.
 
 mod admins;
+mod chat_pins;
 mod decode;
 mod facts;
 mod people;

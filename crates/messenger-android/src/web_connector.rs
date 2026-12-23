@@ -21,6 +21,7 @@ mod history;
 mod message_search;
 mod manage;
 mod polls;
+mod pinned_chats;
 use plain::Outgoing;
 
 use crate::e2ee_connector::{self, E2eeControl, E2eePhase, E2eeStart, E2eeStatus};
@@ -434,6 +435,7 @@ pub(crate) struct Shared {
     history: Mutex<history::Requests>,
     message_search: Mutex<message_search::Requests>,
     manage: Mutex<manage::Requests>,
+    chat_pins: Mutex<pinned_chats::Requests>,
     polls: Mutex<polls::Requests>,
     share_activity: AtomicBool,
     pub(crate) stop: AtomicBool,
@@ -455,7 +457,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwr
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
-            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), message_search: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(),
+            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), message_search: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(),
             e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), reads: OnceLock::new(), catalog: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default() }
     }
 
@@ -892,6 +894,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
             shared.drain_message_search(&mut connector,&store);
             shared.drain_manage(&mut connector,&store,&account,outbox.uploader());
             shared.drain_polls(&mut connector,&store,&account);
+            shared.drain_chat_pins(&mut connector,Instant::now());
             shared.drain_activity(&mut store,&account,&mut connector);
         }
         sequence_started = true;
@@ -937,6 +940,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                                 lock(&shared.status).note_error("storage: chat details unavailable");
                                 0
                             });
+                            let lifted = pinned_chats::apply(&mut store,&account,&records,pinned_chats::now_ms());
                             shared.observe_manage(&store,&account,&records);
                             shared.note_membership(&records);
                             shared.observe_polls(&store,&account,&records);
@@ -956,7 +960,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                             status.threads = seen_threads.len() as u64;
                             status.encrypted_threads = seen_threads.values().filter(|encrypted| **encrypted).count() as u64;
                             status.messages += inserted as u64;
-                            status.changes += (changes + pinned + ranked + described) as u64;
+                            status.changes += (changes + pinned + ranked + described + lifted) as u64;
                         }
                         Err((step, code)) => {
                             connector.disconnect();
@@ -996,6 +1000,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                 ConnectorEvent::ChatRequest { task_id, outcome, followups } => shared.chat_answered(task_id,outcome,&followups),
                 ConnectorEvent::ManageResult { task_id, outcome, created } => {
                     shared.poll_answered(task_id,outcome,Instant::now());
+                    shared.chat_pin_answered(&mut store,&account,task_id,outcome);
                     if let Err((step, code)) = shared.settle_manage(&mut store,&account,task_id,outcome,created,Instant::now()) {
                         connector.disconnect();
                         let mut status = lock(&shared.status);
@@ -1576,6 +1581,45 @@ mod jni_boundary {
         })).ok().flatten().unwrap_or(std::ptr::null_mut())
     }
 
+    /// Pins or unpins one chat: saved here at once, then asked for on the account where that may
+    /// leave the device. False when nothing could be saved. See [`super::pinned_chats`].
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_pinChatNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, inbox: JString<'_>, account: JString<'_>,
+        thread_id: JString<'_>, pin: jboolean,
+    ) -> jboolean {
+        use crate::inbox_jni::{identifier, read_path};
+        catch_unwind(AssertUnwindSafe(|| {
+            let (Ok(path), Ok(account), Ok(thread)) = (read_path(&mut env, &inbox), identifier(&mut env, &account),
+                identifier(&mut env, &thread_id)) else { return false };
+            let session = super::session(handle as u64);
+            super::pinned_chats::choose(session.as_deref(), std::path::Path::new(&path), &account, &thread,
+                pin != JNI_FALSE, super::pinned_chats::now_ms())
+        })).unwrap_or(false) as jboolean
+    }
+
+    /// 1 when the chat is pinned, 0 when not, -1 when that cannot be read.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_chatPinnedNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, inbox: JString<'_>, account: JString<'_>, thread_id: JString<'_>,
+    ) -> jni::sys::jint {
+        use crate::inbox_jni::{identifier, read_path};
+        catch_unwind(AssertUnwindSafe(|| {
+            let (Ok(path), Ok(account), Ok(thread)) = (read_path(&mut env, &inbox), identifier(&mut env, &account),
+                identifier(&mut env, &thread_id)) else { return None };
+            let store = messenger_core::sqlite::inbox::InboxStore::open_read_only(std::path::Path::new(&path), &account).ok()?;
+            store.chat_pin(&account, &thread).ok().map(|at| i32::from(at.is_some()))
+        })).ok().flatten().unwrap_or(-1)
+    }
+
+    /// A refused pin (1) or unpin (2) not yet said, told once; 0 when there is none.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_chatPinRefusedNative(
+        _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
+    ) -> jni::sys::jint {
+        catch_unwind(|| super::session(handle as u64).map_or(0, |shared| shared.take_chat_pin_refusal())).unwrap_or(0)
+    }
+
     /// One chat's read receipts on this device. See [`super::activity::set_receipts_off`].
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_setReceiptsOffNative(
@@ -1758,7 +1802,7 @@ mod tests {
         Record::Thread(Thread { source: ThreadSource::DeleteThenInsert, thread_key: key, thread_type: Some(ThreadType(kind)),
             name: Some(name.into()), picture_url: None, snippet: Some("synthetic snippet".into()),
             last_activity_ms: Some(1_700_000_000_000), last_read_watermark_ms: None, folder: Some("inbox".into()),
-            unread_count: Some(2), outgoing_bubble_color: None, theme_id: None, custom_emoji: None,
+            unread_count: Some(2), server_pinned: None, outgoing_bubble_color: None, theme_id: None, custom_emoji: None,
             mute_expire_time_ms: None, needs_approval: None, disappearing: None })
     }
 
