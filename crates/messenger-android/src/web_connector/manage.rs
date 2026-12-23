@@ -1,6 +1,6 @@
 //! Chat management on the running session: rename, nicknames, quick emoji, group photo,
-//! theme, members, leave, delete, account-wide mute, pinned messages and new groups for unencrypted
-//! chats; rename, group photo, members and leave for encrypted groups; accepting a message
+//! theme, members, admins, leave, archive, unarchive, delete, mark unread on the account,
+//! account-wide mute, pinned messages and new groups for unencrypted chats; rename, group photo, members and leave for encrypted groups; accepting a message
 //! request and blocking a person for either kind.
 //!
 //! **Unverified on a live account.** Java queues one command here. The socket thread sends
@@ -12,9 +12,16 @@
 //!   chat that allows it, saved as encrypted or not exactly as when it was queued.
 //!   A chat held in requests, spam or a hidden folder allows only accept (requests
 //!   and spam), delete and block or unblock.
+//! - Archive is its own action all the way down to its own task type, and shares
+//!   nothing with delete but the task's number inside the protocol crate. It is
+//!   `done` only when the server's rows file the chat as archived and it is still
+//!   saved; a successful task answer alone is not enough, and a chat the rows say
+//!   was removed ends `gone`. Unarchive is the same toward the inbox.
+//! - A change of admin is offered only to an admin, and is checked again, with
+//!   the member list as saved now, before it leaves.
 //! - One command is in flight at a time. It leaves at most once and is never
 //!   retried. It ends `done`, `partial` (some of the people were not added),
-//!   `failed` or `unknown`; `unknown` means it may have happened.
+//!   `failed`, `gone` (see archive below) or `unknown`; `unknown` means it may have happened.
 //! - A change to who is in an encrypted group needs the encrypted client online and
 //!   is dropped when that connection is lost.
 //! - Nothing is changed locally on the strength of a request. The inbox moves
@@ -30,11 +37,12 @@
 
 use super::*;
 use messenger_core::sqlite::inbox::{
-    ChatInfo, InboxReader, MAX_MUTE_UPDATES, PinUpdate, ThreadFolder, ThreadPeer,
+    AdminUpdate, ChatInfo, InboxReader, MAX_MUTE_UPDATES, PinUpdate, ThreadFolder, ThreadPeer,
 };
 use messenger_e2ee::group::{GroupChange, GroupChanged};
 use messenger_protocol::{
     connector::{ChatOutcome, replaced_thread},
+    lightspeed::{AdminChange, admin_changes, admin_status},
     gateway::manage::{MIN_GROUP_OTHERS, valid_group_name, valid_members, valid_mute, valid_nickname},
     web_session::upload::valid_file,
 };
@@ -75,7 +83,19 @@ pub(crate) enum Action {
     Add(Vec<i64>),
     Remove(i64),
     Leave,
+    /// Delete the account's copy of the chat.
     Delete,
+    /// Into the account's archived folder.
+    Archive,
+    /// Back from the archived folder.
+    Unarchive,
+    /// Unread on the account, not only on this device.
+    MarkUnread,
+    /// Make a member an admin, or take that away.
+    Admin {
+        contact: i64,
+        admin: bool,
+    },
     /// -1 until turned off, 0 off, else a Unix time in ms.
     Mute(i64),
     Accept,
@@ -102,6 +122,8 @@ enum Stage {
     Partial,
     Failed,
     Unknown,
+    /// The rows say the chat was removed while it was being archived or brought back.
+    Gone,
 }
 
 impl Stage {
@@ -118,6 +140,7 @@ impl Stage {
             Self::Partial => "partial",
             Self::Failed => "failed",
             Self::Unknown => "unknown",
+            Self::Gone => "gone",
         }
     }
 }
@@ -145,8 +168,10 @@ struct Command {
     created: Option<i64>,
     /// People still to appear in the group before an add counts as done.
     awaiting: Vec<i64>,
-    /// The folder the newest row named for the chat since an accept left.
+    /// The folder the newest row named for the chat since an accept, archive or unarchive left.
     filed: Option<ThreadFolder>,
+    /// The newest word since an archive or unarchive left is that the chat was removed.
+    removed: bool,
     /// The photo bytes until the upload takes them.
     photo: Option<Zeroizing<Vec<u8>>>,
     upload: Option<Receiver<Option<i64>>>,
@@ -193,6 +218,10 @@ trait ManageGateway {
     fn add(&mut self, key: i64, ids: &[i64]) -> Option<i64>;
     fn remove(&mut self, key: i64, contact: i64) -> Option<i64>;
     fn delete(&mut self, key: i64) -> Option<i64>;
+    fn archive(&mut self, key: i64) -> Option<i64>;
+    fn unarchive(&mut self, key: i64) -> Option<i64>;
+    fn mark_unread(&mut self, key: i64, last_activity_ms: i64) -> Option<i64>;
+    fn set_admin(&mut self, key: i64, contact: i64, admin: bool) -> Option<i64>;
     fn mute(&mut self, key: i64, expire: i64) -> Option<i64>;
     /// The task ID and the temporary thread key.
     fn create(&mut self, ids: &[i64]) -> Option<(i64, i64)>;
@@ -225,6 +254,18 @@ impl ManageGateway for Connector {
     }
     fn delete(&mut self, key: i64) -> Option<i64> {
         self.delete_thread(key).ok()
+    }
+    fn archive(&mut self, key: i64) -> Option<i64> {
+        self.archive_thread(key).ok()
+    }
+    fn unarchive(&mut self, key: i64) -> Option<i64> {
+        self.unarchive_thread(key).ok()
+    }
+    fn mark_unread(&mut self, key: i64, last_activity_ms: i64) -> Option<i64> {
+        self.mark_thread_unread(key, last_activity_ms).ok()
+    }
+    fn set_admin(&mut self, key: i64, contact: i64, admin: bool) -> Option<i64> {
+        self.set_thread_admin(key, contact, admin).ok()
     }
     fn mute(&mut self, key: i64, expire: i64) -> Option<i64> {
         self.mute_thread(key, expire).ok()
@@ -301,6 +342,20 @@ fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
         Action::QuickEmoji(_) | Action::Theme(_) | Action::Pin { .. } => inside && !info.blocked,
         Action::Photo => own_group,
         Action::Delete => true,
+        Action::Archive => info.folder == ThreadFolder::Inbox,
+        Action::Unarchive => info.folder == ThreadFolder::Archived,
+        // Nobody else sees it, so also toward a blocked person.
+        Action::MarkUnread => inside,
+        // Only an admin, only of someone still listed, and only a change from what is saved now.
+        Action::Admin { contact, admin } => {
+            own_group
+                && info.admin
+                && other(*contact)
+                && info
+                    .members
+                    .iter()
+                    .any(|member| member.contact_id == contact.to_string() && member.admin != *admin)
+        }
         Action::Mute(_) => inside,
         // Decided above.
         Action::Accept | Action::Block { .. } => false,
@@ -330,6 +385,23 @@ fn open_sealed_group(store: &InboxStore, account: &str, thread: &str) -> bool {
     })
 }
 
+/// The commands of `ChatManageFlow` that take nothing but the chat, by its numbers. Delete is 5
+/// and archive 19; no other number gives either.
+fn fixed_action(code: i32) -> Option<Action> {
+    Some(match code {
+        4 => Action::Leave,
+        5 => Action::Delete,
+        8 => Action::Accept,
+        // The person is filled in when queued.
+        9 => Action::Block { block: true, contact: 0 },
+        10 => Action::Block { block: false, contact: 0 },
+        19 => Action::Archive,
+        20 => Action::Unarchive,
+        21 => Action::MarkUnread,
+        _ => return None,
+    })
+}
+
 fn valid_input(action: &Action) -> bool {
     match action {
         Action::Rename(name) => valid_group_name(name),
@@ -339,13 +411,20 @@ fn valid_input(action: &Action) -> bool {
         Action::Theme(id) => *id > 0,
         Action::Photo => true,
         Action::Remove(id) => *id > 0,
+        Action::Admin { contact, .. } => *contact > 0,
         Action::Mute(expire) => valid_mute(*expire),
         Action::Pin { message, .. } => {
             !message.is_empty()
                 && message.len() <= MAX_MESSAGE_ID
                 && !message.chars().any(char::is_control)
         }
-        Action::Leave | Action::Delete | Action::Accept | Action::Block { .. } => true,
+        Action::Leave
+        | Action::Delete
+        | Action::Archive
+        | Action::Unarchive
+        | Action::MarkUnread
+        | Action::Accept
+        | Action::Block { .. } => true,
     }
 }
 
@@ -423,6 +502,42 @@ fn confirmed_by(command: &mut Command, account: i64, records: &[Record]) -> bool
         Action::Delete => records
             .iter()
             .any(|r| matches!(r, Record::ThreadDeleted { thread_key } if *thread_key == key)),
+        // In order: the last word on where the chat is, or that it is gone.
+        Action::Archive | Action::Unarchive => {
+            for record in records {
+                match record {
+                    Record::ThreadDeleted { thread_key } if *thread_key == key => {
+                        command.removed = true;
+                        command.filed = None;
+                    }
+                    Record::Thread(t) if t.thread_key == key => command.removed = false,
+                    Record::ThreadVerified(t) if t.thread_key == key => command.removed = false,
+                    _ => {}
+                }
+                if let Some((thread, folder)) = folder_change(record)
+                    && thread == key
+                {
+                    command.filed = Some(folder);
+                    command.removed = false;
+                }
+            }
+            let wanted = if matches!(action, Action::Archive) {
+                ThreadFolder::Archived
+            } else {
+                ThreadFolder::Inbox
+            };
+            command.filed == Some(wanted)
+        }
+        // Only the rows that name a role. Losing one is not read off a participant row,
+        // whose column can be absent.
+        Action::Admin { contact, admin } => records.iter().any(|r| {
+            admin_status(r) == Some((key, *contact, *admin))
+                || *admin
+                    && matches!(r, Record::ParticipantAdded(added)
+                        if added.thread_key == key && added.contact_id == *contact && added.is_admin)
+        }),
+        // No row is known to say this. The task answer settles it.
+        Action::MarkUnread => false,
         Action::Mute(expire) => records.iter().any(|r| {
             let saved = match r {
                 Record::ThreadMute(mute) if mute.thread_key == key => Some(mute.expire_time_ms),
@@ -530,6 +645,41 @@ pub(super) fn apply_pins(
     store
         .store_pins(account, &updates)
         .map_err(|e| ("pins", e.code()))
+}
+
+/// Keep a page's admin rows, in record order and in one transaction.
+pub(super) fn apply_admins(
+    store: &mut InboxStore,
+    account: &str,
+    records: &[Record],
+) -> Result<usize, (&'static str, &'static str)> {
+    let updates: Vec<AdminUpdate> = admin_changes(records)
+        .into_iter()
+        .map(|change| match change {
+            AdminChange::Set { thread_key, contact_id, admin } => AdminUpdate::Set {
+                thread_id: thread_key.to_string(),
+                contact_id: contact_id.to_string(),
+                admin,
+            },
+            AdminChange::Clear { thread_key } => AdminUpdate::Clear {
+                thread_id: thread_key.to_string(),
+            },
+        })
+        .collect();
+    if updates.is_empty() {
+        return Ok(0);
+    }
+    let _writer = inbox_write_lock();
+    store
+        .apply_admins(account, &updates)
+        .map_err(|e| ("admins", e.code()))
+}
+
+/// Whether the saved chat is where an archive or unarchive meant to put it: still saved, and
+/// filed there.
+fn saved_in(store: &InboxStore, account: &str, thread: &str, folder: ThreadFolder) -> bool {
+    store.thread_meta(thread).is_ok_and(|meta| meta.is_some())
+        && store.thread_folder(account, thread).is_ok_and(|saved| saved == folder)
 }
 
 /// Whether the saved chat and message allow this pin or unpin. Only a saved,
@@ -728,6 +878,7 @@ impl Shared {
             created: None,
             awaiting,
             filed: None,
+            removed: false,
             photo,
             upload: None,
             pictured: false,
@@ -874,6 +1025,13 @@ impl Shared {
                     Action::Remove(contact) => gateway.remove(key, *contact),
                     Action::Leave => plain::key(account).and_then(|own| gateway.remove(key, own)),
                     Action::Delete => gateway.delete(key),
+                    Action::Archive => gateway.archive(key),
+                    Action::Unarchive => gateway.unarchive(key),
+                    Action::MarkUnread => store
+                        .last_activity_ms(account, &key.to_string())
+                        .ok()
+                        .and_then(|last| gateway.mark_unread(key, last)),
+                    Action::Admin { contact, admin } => gateway.set_admin(key, *contact, *admin),
                     Action::Mute(expire) => gateway.mute(key, *expire),
                     Action::Pin { message, pinned } => {
                         let thread = key.to_string();
@@ -972,7 +1130,7 @@ impl Shared {
     }
 
     /// Call after the rows were saved, so `done` implies the inbox shows them.
-    pub(super) fn observe_manage(&self, account: &str, records: &[Record]) {
+    pub(super) fn observe_manage(&self, store: &InboxStore, account: &str, records: &[Record]) {
         let Some(own) = plain::key(account) else {
             return;
         };
@@ -980,10 +1138,29 @@ impl Shared {
         let Some(command) = requests.command.as_mut() else {
             return;
         };
-        if !matches!(command.stage, Stage::Sent(_)) || !confirmed_by(command, own, records) {
+        if !matches!(command.stage, Stage::Sent(_)) {
             return;
         }
-        command.stage = Stage::Done;
+        let confirmed = confirmed_by(command, own, records);
+        // Where a chat was moved is also checked against what is saved now.
+        if let Target::Chat { key, action: action @ (Action::Archive | Action::Unarchive) } =
+            &command.target
+        {
+            let folder = if matches!(action, Action::Archive) {
+                ThreadFolder::Archived
+            } else {
+                ThreadFolder::Inbox
+            };
+            if command.removed {
+                command.stage = Stage::Gone;
+            } else if confirmed && saved_in(store, account, &key.to_string(), folder) {
+                command.stage = Stage::Done;
+            }
+            return;
+        }
+        if confirmed {
+            command.stage = Stage::Done;
+        }
     }
 
     /// Settle the command an answer belongs to. A confirmed accept moves its
@@ -1081,10 +1258,11 @@ impl Shared {
         let Stage::Sent(until) = command.stage else {
             return;
         };
-        // For these three a successful answer is not enough on its own.
+        // For these a successful answer is not enough on its own.
         let outcome = match &command.target {
             Target::Chat {
-                action: Action::QuickEmoji(_) | Action::Theme(_),
+                action:
+                    Action::QuickEmoji(_) | Action::Theme(_) | Action::Archive | Action::Unarchive,
                 ..
             } if outcome == ChatOutcome::Confirmed => ChatOutcome::Answered,
             Target::Chat {
@@ -1149,13 +1327,9 @@ mod jni_boundary {
     const RENAME: jint = 1;
     const ADD: jint = 2;
     const REMOVE: jint = 3;
-    const LEAVE: jint = 4;
-    const DELETE: jint = 5;
+    /// 4, 5, 8 to 10 and 19 to 21 take nothing but the chat: see [`super::fixed_action`].
     const MUTE: jint = 6;
     const CREATE: jint = 7;
-    const ACCEPT: jint = 8;
-    const BLOCK: jint = 9;
-    const UNBLOCK: jint = 10;
     /// 11 and 12 are Java's message removals, which never come here.
     const NICKNAME: jint = 13;
     const QUICK_EMOJI: jint = 14;
@@ -1164,6 +1338,9 @@ mod jni_boundary {
     /// Pin and unpin name their message as the text.
     const PIN: jint = 17;
     const UNPIN: jint = 18;
+    /// Name one member as the only ID.
+    const MAKE_ADMIN: jint = 22;
+    const REMOVE_ADMIN: jint = 23;
     /// Longest ID list accepted from Java.
     const MAX_IDS: i32 = 64;
 
@@ -1214,8 +1391,8 @@ mod jni_boundary {
     }
 
     /// The saved chat: encrypted, kind, member, listed, name, mute, folder, the
-    /// other person of a one-to-one (or empty), blocked, then an ID, a name and
-    /// a nickname (or empty) for each member. Null when unknown or unreadable. Reads the inbox; call
+    /// other person of a one-to-one (or empty), blocked, whether the account is an admin, then an
+    /// ID, a name, a nickname (or empty) and whether they are an admin for each member. Null when unknown or unreadable. Reads the inbox; call
     /// off the main thread.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_infoNative(
@@ -1246,11 +1423,13 @@ mod jni_boundary {
                 folder_code(info.folder).to_owned(),
                 info.peer.unwrap_or_default(),
                 flag(info.blocked),
+                flag(info.admin),
             ];
             for member in info.members {
                 values.push(member.contact_id);
                 values.push(member.name.unwrap_or_default());
                 values.push(member.nickname.unwrap_or_default());
+                values.push(flag(member.admin));
             }
             strings(&mut env, &values)
         }))
@@ -1322,19 +1501,19 @@ mod jni_boundary {
                     [id] => Action::Remove(*id),
                     _ => return None,
                 },
-                LEAVE => Action::Leave,
-                DELETE => Action::Delete,
                 MUTE => Action::Mute(mute_until),
-                ACCEPT => Action::Accept,
+                MAKE_ADMIN | REMOVE_ADMIN => match ids.as_slice() {
+                    [contact] => Action::Admin {
+                        contact: *contact,
+                        admin: action == MAKE_ADMIN,
+                    },
+                    _ => return None,
+                },
                 PIN | UNPIN => Action::Pin {
                     message: read_text(&mut env, &name, super::MAX_MESSAGE_ID as i32).ok()?,
                     pinned: action == PIN,
                 },
-                BLOCK | UNBLOCK => Action::Block {
-                    block: action == BLOCK,
-                    contact: 0,
-                },
-                _ => return None,
+                other => super::fixed_action(other)?,
             };
             shared.queue_manage(&thread, action)
         }))

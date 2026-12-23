@@ -878,7 +878,12 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                                 lock(&shared.status).note_error("storage: pinned messages unavailable");
                                 0
                             });
-                            shared.observe_manage(&account,&records);
+                            // Roles only offer choices the server checks itself, so the same.
+                            let ranked = manage::apply_admins(&mut store,&account,&records).unwrap_or_else(|_| {
+                                lock(&shared.status).note_error("storage: group admins unavailable");
+                                0
+                            });
+                            shared.observe_manage(&store,&account,&records);
                             shared.note_membership(&records);
                             shared.observe_polls(&store,&account,&records);
                             outbox.observe_modifications(&shared,&store,&account,&records);
@@ -897,7 +902,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                             status.threads = seen_threads.len() as u64;
                             status.encrypted_threads = seen_threads.values().filter(|encrypted| **encrypted).count() as u64;
                             status.messages += inserted as u64;
-                            status.changes += (changes + pinned) as u64;
+                            status.changes += (changes + pinned + ranked) as u64;
                         }
                         Err((step, code)) => {
                             connector.disconnect();
