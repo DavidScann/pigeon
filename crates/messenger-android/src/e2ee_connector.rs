@@ -21,6 +21,7 @@ use messenger_e2ee::{
     device::{DeviceState, RegistrationStatus},
     diagnostics::Phase as ClientPhase,
     events::{ClientClose, ClientEvent, DecryptFailed, IncomingMessage},
+    group_notice::GroupNotice,
     failure::Action,
     http::ReqwestPost,
     prekeys::Activity,
@@ -31,7 +32,7 @@ use messenger_e2ee::{
 };
 use messenger_protocol::{
     connector::Transport,
-    e2ee_message::{Content, ContactDetail, Edit, EphemeralSetting, MediaKind, MediaStub, Reaction, Revoke, Unshown, common::{MessageKey, MessageText}},
+    e2ee_message::{Content, ContactDetail, Edit, EphemeralSetting, MediaKind, MediaStub, Point, Reaction, Revoke, Unshown, common::{MessageKey, MessageText}},
     mention::{self, Mention},
     lightspeed::Record,
     web_session::{BootstrapPage, WebHost, WebSessionCookies},
@@ -395,6 +396,8 @@ enum SendAction {
     Edit(String),
     Unsend(String),
     File(Upload),
+    /// Where we are, once. It is not kept anywhere but here until it is sent and saved.
+    Location(Point),
     /// A text naming members of a group, optionally a reply.
     Mention { mentions: Vec<Mention>, reply: Option<String> },
     /// A large file that is on the server already; only the message is left to send.
@@ -497,6 +500,11 @@ impl Shared {
         self.queue_job(thread, "", SendAction::Unsend(message.into()))
     }
 
+    /// `None` also for a point that is not one: out of range, not a number, or 0, 0.
+    pub(crate) fn queue_e2ee_location(&self, thread: &str, latitude: f64, longitude: f64) -> Option<u64> {
+        self.queue_job(thread, "", SendAction::Location(Point::new(latitude, longitude)?))
+    }
+
     fn queue_job(&self, thread_id: &str, text: &str, action: SendAction) -> Option<u64> {
         if !self.sending_allowed() || stopping(self) || !usable_id(thread_id) { return None; }
         let valid_text = || !text.trim().is_empty() && text.len() <= web_connector::MAX_TEXT_BYTES;
@@ -504,6 +512,7 @@ impl Shared {
             SendAction::Text => valid_text(),
             SendAction::Reply(id) | SendAction::Edit(id) => usable_id(id) && valid_text(),
             SendAction::Unsend(id) => usable_id(id),
+            SendAction::Location(_) => text.is_empty(),
             SendAction::Reaction(id) => usable_id(id) && usable_emoji(text),
             SendAction::File(file) => (1..=media::MAX_BYTES).contains(&file.bytes.len())
                 && (text.is_empty() || valid_text() && matches!(file.kind, MediaKind::Image | MediaKind::Video)),
@@ -867,6 +876,10 @@ pub(crate) trait TextSender {
         _timer: Option<Disappearing>, _timeout: Duration) -> SendReport {
         SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
     }
+    fn send_location(&mut self, _peer: &str, _point: Point, _timer: Option<Disappearing>, _timeout: Duration)
+        -> SendReport {
+        SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidRecipient) }
+    }
     fn send_reaction(&mut self, _peer: &str, _reaction: &Reaction, _timeout: Duration) -> SendReport {
         SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
     }
@@ -901,6 +914,9 @@ impl<T: Transport> TextSender for Client<T> {
     fn send_mention(&mut self, peer: &str, text: &str, mentions: &[Mention], reply: Option<(&str, &str)>,
         timer: Option<Disappearing>, timeout: Duration) -> SendReport {
         self.timed(timer, |client| Client::send_mention(client, peer, text, mentions, reply, timeout))
+    }
+    fn send_location(&mut self, peer: &str, point: Point, timer: Option<Disappearing>, timeout: Duration) -> SendReport {
+        self.timed(timer, |client| Client::send_location(client, peer, point, timeout))
     }
     fn send_reaction(&mut self, peer: &str, reaction: &Reaction, timeout: Duration) -> SendReport { Client::send_reaction(self, peer, reaction, timeout) }
     fn send_edit(&mut self, peer: &str, edit: &Edit, timeout: Duration) -> SendReport { Client::send_edit(self, peer, edit, timeout) }
@@ -976,7 +992,7 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
     // Content disappears as the chat is set now. Read here, before anything leaves: without an
     // answer nothing is sent, never a message without the timer its chat may have.
     let stated = if matches!(action, SendAction::Text | SendAction::Reply(_) | SendAction::Mention { .. } | SendAction::File(_)
-        | SendAction::Uploaded(_)) {
+        | SendAction::Uploaded(_) | SendAction::Location(_)) {
         match send_setting(store, account, thread_id, &chat) {
             Ok(stated) => stated,
             Err(_) => return finish(E2eeSend::not_sent(INBOX_UNAVAILABLE)),
@@ -1010,6 +1026,7 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
             (sender.send_mention(chat.address(), text, mentions, quote, timer, SEND_TIMEOUT), None)
         }
         SendAction::Text => (sender.send_text(chat.address(), text, timer, SEND_TIMEOUT), None),
+        SendAction::Location(point) => (sender.send_location(chat.address(), *point, timer, SEND_TIMEOUT), None),
     };
     let state = E2eeSend::from_outcome(&report.outcome);
     if matches!(report.outcome, SendOutcome::NotSent(_)) && !sender.last_send_detail().is_empty() {
@@ -1024,6 +1041,22 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         // Our own copy gets the deadline that a copy from another of our devices would, saved
         // in the same transaction.
         let deadline = |message: &InboxMessage| stated.and_then(|stated| stated.message_timer(message, true, now_ms()));
+        // A sent place is saved as a received one is, so it shows as the same card.
+        if let SendAction::Location(point) = action {
+            let read = Read { thread: thread_id.clone(), id: message.id.clone(), sender: message.sender_id.clone(),
+                content: ReadContent::Place(StoredPlace { latitude_e7: point.latitude_e7(), longitude_e7: point.longitude_e7(),
+                    name: String::new(), address: String::new(), live: false }) };
+            let timers: Vec<MessageTimer> = deadline(&message).into_iter().collect();
+            let change = InboxChange::Attachment { message, kind: MessageKind::Location };
+            match persist_changes_expiring(store, account, &[change], (&timers, now_ms())) {
+                Ok(_) => {
+                    save_read(store, account, &[read]);
+                    lock(&shared.status).e2ee.sent += 1;
+                }
+                Err(_) => lock(&shared.status).e2ee.note_detail("storage: sent location unavailable"),
+            }
+            return finish(state);
+        }
         if let Some(stub) = media {
             let mut message = message;
             message.body = attachment_text(&stub).to_owned();
@@ -1436,6 +1469,8 @@ pub(crate) struct Incoming {
     mentions: Vec<MessageMentions>,
     cards: Vec<web_connector::cards::Received>,
     read: Vec<Read>,
+    /// Group notices whose lines are to be saved.
+    groups: Vec<GroupNotice>,
     pub(crate) changes: Vec<InboxChange>,
     /// Deadlines of the messages above, and each chat's newly stated setting.
     timers: Vec<MessageTimer>,
@@ -1453,7 +1488,9 @@ impl std::fmt::Debug for Incoming {
 }
 
 impl Incoming {
-    fn is_empty(&self) -> bool { self.messages.is_empty() && self.changes.is_empty() && self.chat_timers.is_empty() }
+    fn is_empty(&self) -> bool {
+        self.messages.is_empty() && self.changes.is_empty() && self.chat_timers.is_empty() && self.groups.is_empty()
+    }
 }
 
 /// Drops the offers of restricted people's calls, so they neither ring nor leave a missed-call
@@ -1525,6 +1562,7 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
                 Mapped::Other => status.other += 1,
             }
         },
+        ClientEvent::Group(notice) => out.groups.push(*notice),
         ClientEvent::DecryptFailed(DecryptFailed { kind, .. }) => {
             status.decrypt_failures += 1;
             status.note_detail(&format!("decrypt failed: kind {}", kind.code()));
@@ -1630,6 +1668,10 @@ pub(crate) struct Saved {
     pub(crate) outcomes: Vec<ChangeOutcome>,
     /// A chat's disappearing setting changed.
     pub(crate) retimed: bool,
+    /// A group's lines were added: an open chat reads its rows again.
+    pub(crate) lined: bool,
+    /// A group's lines could not be saved. Nothing else is held back by that.
+    pub(crate) unlined: bool,
     /// Messages whose card preview descriptor is to be kept.
     pub(crate) pictured: Vec<String>,
 }
@@ -1649,6 +1691,15 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
     web_connector::save_links(store,account,&incoming.replies)?;
     // A mention only decorates a saved message, so a failure never ends the connection.
     let _ = web_connector::save_mentions(store, account, &incoming.mentions);
+    // A group's lines are not messages. A failure to save them never ends the connection.
+    let (mut lined, mut unlined) = (false, false);
+    if !incoming.groups.is_empty() {
+        let _writer = web_connector::inbox_write_lock();
+        match crate::e2ee_group_lines::save(store, account, &incoming.groups) {
+            Ok(changed) => lined = changed > 0,
+            Err(_) => unlined = true,
+        }
+    }
     let mut retimed = false;
     if !incoming.chat_timers.is_empty() {
         let _writer = web_connector::inbox_write_lock();
@@ -1656,7 +1707,7 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
             retimed |= store.set_chat_timer(account, thread, *timer, Some(stated)).map_err(|e| ("timer", e.code()))?;
         }
     }
-    Ok(Saved { inserted, changes, outcomes, retimed, pictured })
+    Ok(Saved { inserted, changes, outcomes, retimed, pictured, lined, unlined })
 }
 
 /// Applies changes under the write lock, in arrival order, and reports each outcome. A step and a
@@ -2090,7 +2141,8 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
             match result {
                 Ok(saved) => {
                     status.e2ee.saved += saved.inserted as u64;
-                    if saved.retimed { status.redraw(); }
+                    if saved.retimed || saved.lined { status.redraw(); }
+                    if saved.unlined { status.e2ee.note_detail("storage: group line unavailable"); }
                     tally(&mut status.e2ee, &saved.changes, &saved.outcomes);
                 }
                 Err((step, code)) => {
@@ -2883,11 +2935,12 @@ mod tests {
     /// Answers like the client would, and counts how often it was asked.
     struct Scripted { outcome: SendOutcome, calls: Vec<(String, usize)>, detail: Vec<String>, reactions: Vec<(String, Reaction)>,
         replies: Vec<(String,String,String)>, edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)>,
-        mentions: Vec<(String, Vec<Mention>, Option<(String,String)>)>, timers: Vec<Option<Disappearing>> }
+        mentions: Vec<(String, Vec<Mention>, Option<(String,String)>)>, timers: Vec<Option<Disappearing>>,
+        places: Vec<(String, Point)> }
 
     impl Scripted {
         fn new(outcome: SendOutcome) -> Self {
-            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new() }
+            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new(), places: Vec::new() }
         }
     }
 
@@ -2920,6 +2973,12 @@ mod tests {
             timer: Option<Disappearing>, timeout: Duration) -> SendReport {
             self.mentions.push((peer.into(), mentions.to_vec(), reply.map(|(target, author)| (target.into(), author.into()))));
             self.send_text(peer,text,timer,timeout)
+        }
+        fn send_location(&mut self, peer: &str, point: Point, timer: Option<Disappearing>, _timeout: Duration)
+            -> SendReport {
+            self.places.push((peer.to_owned(), point));
+            self.timers.push(timer);
+            SendReport { message_id: "7000000000000000046".into(), outcome: self.outcome.clone() }
         }
         fn send_reaction(&mut self, peer: &str, reaction: &Reaction, _timeout: Duration) -> SendReport {
             self.reactions.push((peer.to_owned(), reaction.clone()));
@@ -4313,5 +4372,115 @@ mod tests {
         refused(&shared, THREAD, "words", large(MediaKind::Document, 9));
         // Nobody to ask where to upload to.
         assert!(Shared::new(true).media_connection().is_none());
+    }
+
+    #[test]
+    fn a_confirmed_place_goes_once_to_an_encrypted_chat_and_is_saved_as_the_same_card() {
+        use messenger_core::sqlite::inbox::{InboxReader, PageRequest};
+        let dir = scratch("send-location");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let shared = Shared::new(true);
+        let mut sequence = 100;
+        let mut sender = Scripted::new(SendOutcome::Confirmed(Confirmation {
+            server_time: Some(1_700_000_050), server_id: None, devices_stale: false }));
+        let place = || SendAction::Location(Point::new(-10.25, 106.5).unwrap());
+        let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence,
+            &SendJob { action: place(), ..job(1, "plain", "") });
+        assert_eq!(state, E2eeSend::not_sent(NOT_ENCRYPTED));
+        assert!(sender.places.is_empty());
+        let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence,
+            &SendJob { action: place(), ..job(2, THREAD, "") });
+        assert_eq!(state, E2eeSend::Confirmed);
+        assert_eq!(sender.places, [(PEER.to_owned(), Point::new(-10.25, 106.5).unwrap())]);
+        assert!(sender.calls.is_empty());
+        let page = InboxReader::default()
+            .conversation_page(&dir.join("inbox.sqlite"), &account, PageRequest::History(THREAD), None, 10).unwrap();
+        let detail = &page.details["7000000000000000046"];
+        assert_eq!(detail.kind, MessageKind::Location);
+        let saved = detail.place.as_ref().unwrap();
+        assert_eq!((saved.latitude_e7, saved.longitude_e7, saved.live, saved.name.as_str()),
+            (-102_500_000, 1_065_000_000, false, ""));
+
+        // An unconfirmed send saves nothing and is not repeated.
+        sender.outcome = SendOutcome::Unconfirmed(messenger_e2ee::send::UnconfirmedReason::TimedOut);
+        let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence,
+            &SendJob { action: place(), ..job(3, THREAD, "") });
+        assert_eq!(state, E2eeSend::Unconfirmed { reason: "timed_out" });
+        assert_eq!(sender.places.len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_place_is_queued_only_with_sending_on_a_connection_and_a_real_point() {
+        assert_eq!(Shared::new(false).queue_e2ee_location(THREAD, 1.0, 2.0), None);
+        let shared = Shared::new(true);
+        assert_eq!(shared.queue_e2ee_location(THREAD, 1.0, 2.0), None, "not connected");
+        lock(&shared.status).e2ee.phase = E2eePhase::Online;
+        for (latitude, longitude) in [(0.0, 0.0), (f64::NAN, 1.0), (91.0, 0.0), (0.0, 181.0)] {
+            assert_eq!(shared.queue_e2ee_location(THREAD, latitude, longitude), None);
+        }
+        assert_eq!(shared.queue_e2ee_location("", 1.0, 2.0), None);
+        assert!(shared.queue_e2ee_location(THREAD, 1.0, 2.0).is_some());
+        assert_eq!(shared.take_commands(), 1);
+    }
+
+    #[test]
+    fn group_notices_leave_lines_once_and_change_nothing_else() {
+        use messenger_core::sqlite::inbox::{ContactName, InboxReader, PageRequest, ParticipantChange, ThreadMeta};
+        use messenger_e2ee::group_notice::GroupEvent;
+        const GROUP: &str = "2234567890123456";
+        const BEN: &str = "100000000000003";
+        let dir = scratch("group-lines");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        store.upsert_threads(&account, &[ThreadMeta { thread_id: GROUP.into(), name: None, kind: 16, encrypted: true,
+            last_activity_ms: 5_000, unread_count: Some(2), has_messages: true }]).unwrap();
+        let add = |who: &str| ParticipantChange::Add { thread_id: GROUP.into(), contact_id: who.into() };
+        store.apply_participants(&account, &[add(&account), add(PEER)]).unwrap();
+        store.upsert_contacts(&account, &[ContactName { contact_id: PEER.into(), name: Some("Ann".into()) }]).unwrap();
+        store_message(&mut store, &account, "m1", GROUP, PEER, 5_000);
+        let shared = Shared::new(true);
+        let notice = |group: &str, id: &str, actor: &str, changes: Vec<GroupEvent>| ClientEvent::Group(Box::new(GroupNotice {
+            group: group.into(), id: id.into(), actor: actor.into(), timestamp: 1_700_000_000,
+            changes: changes.into_iter().enumerate().collect() }));
+        let mut sequence = 100;
+        let mut pump = |store: &mut InboxStore, event: ClientEvent| {
+            let mut incoming = Incoming::default();
+            absorb(&mut lock(&shared.status).e2ee, event, 1_700_000_001_000, &mut incoming);
+            assert!(!incoming.is_empty());
+            save_incoming(store, &account, &mut sequence, incoming).unwrap()
+        };
+        let summary = || InboxReader::default()
+            .thread_summaries_page(&dir.join("inbox.sqlite"), &account, None, 20).unwrap()
+            .rows.into_iter().find(|row| row.thread.thread_id == GROUP).unwrap();
+        let before = summary();
+
+        let added = || notice(GROUP, "n1", PEER, vec![GroupEvent::Added(vec![BEN.into()]),
+            GroupEvent::Renamed("Trip".into())]);
+        let saved = pump(&mut store, added());
+        assert!(saved.lined && !saved.unlined && saved.inserted == 0);
+        // Delivered again: nothing new.
+        assert!(!pump(&mut store, added()).lined);
+        assert!(pump(&mut store, notice(GROUP, "n2", &account, vec![GroupEvent::Left])).lined);
+
+        let page = InboxReader::default()
+            .conversation_page(&dir.join("inbox.sqlite"), &account, PageRequest::History(GROUP), None, 10).unwrap();
+        let mut lines: Vec<(&str, u64)> = page.page.received.messages.iter()
+            .filter(|m| page.details.get(&m.id).is_some_and(|d| d.event))
+            .map(|m| (m.body.as_str(), m.timestamp_ms)).collect();
+        lines.sort();
+        assert_eq!(lines, [("Ann added someone to the group.", 1_700_000_000_000),
+            ("Ann named the group Trip.", 1_700_000_000_000), ("You left the group.", 1_700_000_000_000)]);
+        let after = summary();
+        assert_eq!(after.latest.map(|p| p.excerpt), before.latest.map(|p| p.excerpt));
+        assert_eq!((after.thread.unread_count, after.thread.last_activity_ms),
+            (before.thread.unread_count, before.thread.last_activity_ms));
+
+        // A plain chat's lines come from the web session; a line that cannot be stored costs only itself.
+        assert!(!pump(&mut store, notice("plain", "n3", PEER, vec![GroupEvent::Left])).lined);
+        let broken = pump(&mut store, notice(GROUP, "n4", "bad\nid", vec![GroupEvent::Left]));
+        assert!(broken.unlined && !broken.lined);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

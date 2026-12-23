@@ -22,6 +22,7 @@ use core::fmt;
 use rand::{Rng, RngCore};
 
 use super::decode::{APPLICATION_PAYLOAD_VERSION, CONSUMER_APPLICATION_VERSION};
+use super::share::ARMADILLO_APPLICATION_VERSION;
 use super::wire::Writer;
 use crate::mention::{self, Mention};
 
@@ -78,6 +79,29 @@ impl std::error::Error for EncodeError {}
 pub fn encode_text_application(text: &str, franking_key: &[u8; FRANKING_KEY_LEN], timer: Option<&EphemeralSetting>)
     -> Result<Vec<u8>, EncodeError> {
     text_application(text, &[], None, franking_key, timer)
+}
+
+/// Where the sender is now, in the share form a working public client sends:
+/// `Armadillo.payload (1).content (1).extendedContentMessage (4)` with `targetType = 2`
+/// (2003, `MSG_LOCATION_SHARING_V2`) and one button `ctas = 7` of `buttonType = 1`
+/// (11, `OPEN_NATIVE`) whose `nativeURL = 4` states the point. Unverified against a live
+/// account.
+pub fn encode_location_application(point: super::Point, franking_key: &[u8; FRANKING_KEY_LEN],
+    timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
+    const LOCATION: i32 = 2003;
+    const OPEN_NATIVE: i32 = 11;
+    let mut button = Writer::new();
+    button.int32(1, OPEN_NATIVE).string(4, &point.link());
+    let mut share = Writer::new();
+    share.int32(2, LOCATION).message(7, &button);
+    let mut content = Writer::new();
+    content.message(4, &share);
+    let mut payload = Writer::new();
+    payload.message(1, &content);
+    let mut armadillo = Writer::new();
+    armadillo.message(1, &payload);
+    // `SubProtocolPayload.armadillo = 7`.
+    Ok(envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, None, timer))
 }
 
 /// A one-to-one reply carries a stanza ID and the quoted sender's bare
@@ -266,14 +290,20 @@ fn encode_payload(payload: &Writer, franking_key: &[u8; FRANKING_KEY_LEN], quote
     timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
     let mut consumer = Writer::new();
     consumer.message(1, payload);
+    // `SubProtocolPayload.consumerMessage = 2`.
+    Ok(envelope(2, consumer.as_slice(), CONSUMER_APPLICATION_VERSION, franking_key, quote, timer))
+}
 
+/// `MessageApplication` around one sub-protocol message, in the `field` that names its kind.
+fn envelope(field: u32, message: &[u8], version: i32, franking_key: &[u8; FRANKING_KEY_LEN], quote: Option<&Writer>,
+    timer: Option<&EphemeralSetting>) -> Vec<u8> {
     // WACommon.SubProtocol { payload = 1, version = 2 }
-    let mut consumer_sub = Writer::new();
-    consumer_sub.bytes(1, consumer.as_slice()).int32(2, CONSUMER_APPLICATION_VERSION);
+    let mut sub = Writer::new();
+    sub.bytes(1, message).int32(2, version);
 
-    // WAMsgApplication.MessageApplication.SubProtocolPayload { futureProof = 1, consumerMessage = 2 }
+    // WAMsgApplication.MessageApplication.SubProtocolPayload { futureProof = 1, ... }
     let mut sub_payload = Writer::new();
-    sub_payload.int32(1, FUTURE_PROOF_PLACEHOLDER).message(2, &consumer_sub);
+    sub_payload.int32(1, FUTURE_PROOF_PLACEHOLDER).message(field, &sub);
     // MessageApplication.Payload.subProtocol = 4; MessageApplication.payload = 1
     let mut app_payload = Writer::new();
     app_payload.message(4, &sub_payload);
@@ -296,7 +326,7 @@ fn encode_payload(payload: &Writer, franking_key: &[u8; FRANKING_KEY_LEN], quote
 
     let mut app = Writer::new();
     app.message(1, &app_payload).message(2, &metadata);
-    Ok(app.finish())
+    app.finish()
 }
 
 /// Wrap `MessageApplication` bytes in a `MessageTransport` with explicit padding length.

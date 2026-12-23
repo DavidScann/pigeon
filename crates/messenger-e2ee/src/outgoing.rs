@@ -22,7 +22,7 @@ use messenger_protocol::{
     mention::Mention,
     connector::Transport,
     e2ee_message::{
-        Edit, EphemeralSetting, MediaStub, Reaction, Revoke, EncodeError, encode_mention_application, encode_reply_application, encode::{random_franking_key, random_padding_len}, encode_edit_application,
+        Edit, EphemeralSetting, MediaStub, Point, Reaction, Revoke, EncodeError, encode_location_application, encode_mention_application, encode_reply_application, encode::{random_franking_key, random_padding_len}, encode_edit_application,
         encode_reaction_application, encode_revoke_application, encode_text_application, encode_transport,
         encode::{encode_distribution_transport, encode_group_transport},
     },
@@ -92,6 +92,8 @@ enum Outgoing<'a> {
     /// A group text or reply with "@Name" spans; `reply` is `(target, author)`.
     Mention { text: &'a str, mentions: &'a [Mention], reply: Option<(&'a str, &'a str)> },
     Media(&'a MediaStub),
+    /// Where we are now.
+    Location(Point),
     Reaction(&'a Reaction),
     Edit(&'a Edit),
     Revoke(&'a Revoke),
@@ -100,7 +102,7 @@ enum Outgoing<'a> {
 impl Outgoing<'_> {
     fn attrs(&self) -> ContentAttrs {
         match self {
-            Self::Text(_) | Self::Reply { .. } | Self::Mention { .. } => ContentAttrs::TEXT,
+            Self::Text(_) | Self::Reply { .. } | Self::Mention { .. } | Self::Location(_) => ContentAttrs::TEXT,
             Self::Media(stub) if stub.voice_note == Some(true) => ContentAttrs::media(Some("ptt")),
             Self::Media(stub) => ContentAttrs::media(stub.kind.map(crate::media::label)),
             Self::Reaction(_) => ContentAttrs::REACTION,
@@ -171,6 +173,12 @@ impl<T: Transport> Client<T> {
     pub fn send_mention(&mut self, peer: &str, text: &str, mentions: &[Mention], reply: Option<(&str, &str)>,
         timeout: Duration) -> SendReport {
         self.send_payload(peer, Outgoing::Mention { text, mentions, reply }, timeout)
+    }
+
+    /// Sends one place, as an encrypted text is sent. Same at-most-once contract as
+    /// [`Client::send_text`].
+    pub fn send_location(&mut self, peer: &str, point: Point, timeout: Duration) -> SendReport {
+        self.send_payload(peer, Outgoing::Location(point), timeout)
     }
 
     pub fn media_connection(&mut self, timeout: Duration) -> Option<crate::media::Connection> {
@@ -608,7 +616,8 @@ impl<T: Transport> Client<T> {
         let franking_key = random_franking_key(&mut OsRng);
         // Content only; see `timed`.
         let timer = self.timer.filter(|_| matches!(operation,
-            Outgoing::Text(_) | Outgoing::Reply { .. } | Outgoing::Mention { .. } | Outgoing::Media(_)));
+            Outgoing::Text(_) | Outgoing::Reply { .. } | Outgoing::Mention { .. } | Outgoing::Media(_)
+            | Outgoing::Location(_)));
         let setting = timer.as_ref().map(|timer| &timer.setting);
         let application = match operation {
             Outgoing::Text(text) => encode_text_application(text, &franking_key, setting),
@@ -619,6 +628,7 @@ impl<T: Transport> Client<T> {
             Outgoing::Mention { .. } if !in_group => return Err(NotSentReason::InvalidRecipient),
             Outgoing::Mention { text, mentions, reply } => encode_mention_application(text, mentions, reply, &franking_key, setting),
             Outgoing::Media(stub) => messenger_protocol::e2ee_message::encode::encode_media_application(stub, &franking_key, setting),
+            Outgoing::Location(point) => encode_location_application(point, &franking_key, setting),
             Outgoing::Reaction(reaction) => encode_reaction_application(reaction, &franking_key),
             Outgoing::Edit(edit) => encode_edit_application(edit, &franking_key),
             Outgoing::Revoke(revoke) => encode_revoke_application(revoke, &franking_key),
