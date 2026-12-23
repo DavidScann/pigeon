@@ -16,6 +16,7 @@ pub mod manage;
 pub mod people;
 pub mod pin_chat;
 pub mod polls;
+pub mod presence;
 pub mod request;
 pub mod response;
 pub mod search;

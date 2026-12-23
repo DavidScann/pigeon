@@ -1548,6 +1548,43 @@ fn a_chat_pin_is_one_task_sent_once_and_takes_an_encrypted_chat() {
 }
 
 #[test]
+fn a_presence_question_is_one_task_and_its_loss_is_no_error() {
+    let mut h = harness();
+    let answered = h.connector.request_presence(&[PERSON, PERSON + 1]).unwrap();
+    let refused = h.connector.request_presence(&[PERSON]).unwrap();
+    let silent = h.connector.request_presence(&[PERSON]).unwrap();
+    let frames = h.wire.take_sent();
+    let sent: Vec<Value> =
+        frames.iter().filter(|f| matches!(f, Frame::Data(_))).map(request_json).collect();
+    assert_eq!(sent.len(), 3);
+    let batch: Value = serde_json::from_str(sent[0]["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(batch["tasks"].as_array().unwrap().len(), 1);
+    let task = &batch["tasks"][0];
+    assert_eq!((task["label"].as_str(), task["queue_name"].as_str()),
+        (Some("184"), Some("ls_presence_on_demand_fetch")));
+    assert_eq!(serde_json::from_str::<Value>(task["payload"].as_str().unwrap()).unwrap(),
+        json!({"contact_ids": [PERSON, PERSON + 1]}));
+    let presence = call("deleteThenInsertContactPresence",
+        vec![int(PERSON), int(2), int(1), int(2), json!([9]), json!([9])]);
+    answer(&h.wire, StreamId(0), Some(1), vec![presence]);
+    let completion = call("mailboxTaskCompletionApiOnTaskCompletion", vec![int(refused), json!(false)]);
+    answer(&h.wire, StreamId(1), Some(2), vec![completion]);
+    let events = h.poll(1);
+    assert!(events.contains(&ConnectorEvent::PresenceAnswered { task_id: answered, answered: true }), "{events:?}");
+    assert!(events.contains(&ConnectorEvent::PresenceAnswered { task_id: refused, answered: false }));
+    // The rows themselves come through like any others.
+    assert!(events.iter().any(|event| matches!(event, ConnectorEvent::Records { records, .. }
+        if !crate::lightspeed::presence_rows(records).is_empty())));
+    h.wire.take_sent();
+    let events = h.poll(120);
+    assert!(events.contains(&ConnectorEvent::PresenceAnswered { task_id: silent, answered: false }), "{events:?}");
+    assert!(!events.iter().any(|event| matches!(event, ConnectorEvent::Error { .. }
+        | ConnectorEvent::SendFailed { .. } | ConnectorEvent::ManageResult { .. })), "{events:?}");
+    assert!(!h.wire.take_sent().iter().any(|f| matches!(f, Frame::Data(_))), "never asked again by itself");
+    assert!(h.connector.request_presence(&[]).is_err());
+}
+
+#[test]
 fn a_chat_that_cut_over_to_encryption_takes_no_removal_task() {
     let mut h = harness();
     let pending = h

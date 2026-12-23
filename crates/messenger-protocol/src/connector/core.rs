@@ -125,6 +125,8 @@ pub enum ConnectorEvent {
         rejected: bool,
         reason: String,
     },
+    /// The question from [`Connector::request_presence`] was answered, or it was not.
+    PresenceAnswered { task_id: i64, answered: bool },
     /// Identified by task ID because reactions have no optimistic message ID.
     ReactionResult {
         task_id: i64,
@@ -236,6 +238,9 @@ impl fmt::Debug for ConnectorEvent {
             Self::ManageResult { outcome, .. } => {
                 f.debug_tuple("ManageResult").field(outcome).finish()
             }
+            Self::PresenceAnswered { answered, .. } => {
+                f.debug_tuple("PresenceAnswered").field(answered).finish()
+            }
         }
     }
 }
@@ -266,6 +271,8 @@ pub(super) enum PendingKind {
     Manage {
         thread_key: i64,
     },
+    /// Who is active was asked. Not a send, and its loss is no error.
+    Presence,
     /// Its answer counts only through the status row for this contact.
     Block {
         contact_id: i64,
@@ -955,6 +962,14 @@ impl Connector {
                         outcome: super::people::ChatOutcome::Unanswered,
                         created: None,
                     }),
+                    Some(Pending {
+                        kind: PendingKind::Presence,
+                        task_id,
+                        ..
+                    }) => out.push(ConnectorEvent::PresenceAnswered {
+                        task_id,
+                        answered: false,
+                    }),
                     Some(_) => out.push(error_event("task stream", &error)),
                     None => out.push(error_event("stream", &error)),
                 },
@@ -1000,6 +1015,7 @@ impl Connector {
                             | PendingKind::Chat { .. }
                             | PendingKind::Manage { .. }
                             | PendingKind::Block { .. }
+                            | PendingKind::Presence
                     ))
                 && !envelope.answers(p.request_id)
             {
@@ -1062,6 +1078,7 @@ impl Connector {
             PendingKind::Manage { thread_key } => {
                 Some(super::manage::answered(p.task_id, thread_key, answered))
             }
+            PendingKind::Presence => Some(super::presence::answered(p.task_id, answered)),
             PendingKind::Block { contact_id, block } => Some(super::manage::block_answered(
                 p.task_id, contact_id, block, answered,
             )),
