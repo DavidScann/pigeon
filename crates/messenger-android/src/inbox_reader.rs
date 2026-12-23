@@ -355,6 +355,9 @@ mod android {
             if summary.marked {
                 env.set_field(&item, "marked", "Z", JValue::Bool(true.into()))?;
             }
+            if summary.pinned {
+                env.set_field(&item, "chatPinned", "Z", JValue::Bool(true.into()))?;
+            }
             if latest.is_some_and(|p| p.shown) {
                 env.set_field(&item, "shownHere", "Z", JValue::Bool(true.into()))?;
             }

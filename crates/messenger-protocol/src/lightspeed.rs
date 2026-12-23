@@ -40,10 +40,12 @@
 //! length of strings, so logs do not carry message text, names or cursors.
 
 mod admins;
+mod chat_pins;
 mod decode;
 mod facts;
 mod people;
 mod polls;
+mod presence;
 mod records;
 mod search;
 mod thread_media;
@@ -65,6 +67,7 @@ pub use records::{
 pub use admins::{AdminChange, admin_changes, admin_status};
 pub use facts::{ChatFact, chat_facts, invite_link};
 pub use polls::{PollChange, PollRow};
+pub use presence::{PresenceRow, presence_rows};
 pub use people::{MAX_PEOPLE, Person, is_search_row, people};
 pub use search::{
     MAX_MESSAGE_HITS, MessageHit, MessageSearchPage, is_message_search_row, message_search_page,

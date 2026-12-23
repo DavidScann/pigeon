@@ -93,6 +93,8 @@ pub use chat_facts::{FactUpdate, MAX_FACT_UPDATES};
 pub use admins::{AdminUpdate, MAX_ADMIN_UPDATES};
 #[path = "inbox_marks.rs"]
 mod marks;
+#[path = "inbox_pinned_chats.rs"]
+mod pinned_chats;
 #[path = "inbox_receipts_off.rs"]
 mod receipts_off;
 #[path = "inbox_reaction_news.rs"]
@@ -234,6 +236,10 @@ struct ThreadMetaScope {
     /// The unread chats of the main list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unread: bool,
+    /// The page ended among the pinned chats, which come first; `time` is then when the last
+    /// one was pinned. Otherwise it is that chat's newest activity, as everywhere.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pinned: bool,
 }
 
 /// Which received rows to include in a local activity projection.
@@ -414,6 +420,7 @@ impl InboxStore {
             reaction_news::migrate(&tx)?;
             readable::migrate(&tx)?;
             usernames::migrate(&tx)?;
+            pinned_chats::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -506,6 +513,7 @@ impl InboxStore {
         reaction_news::migrate(&tx)?;
         readable::migrate(&tx)?;
         usernames::migrate(&tx)?;
+        pinned_chats::migrate(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -598,7 +606,7 @@ impl InboxStore {
     ) -> Result<ThreadMetaPage, StorageError> {
         let mut threads = Vec::new();
         let next_cursor = Self::visit_thread_metas(
-            tx, account, list, cursor, limit, with_messages, None,
+            tx, account, list, cursor, limit, with_messages, None, false,
             |thread| { threads.push(thread); Ok(true) },
         )?;
         Ok(ThreadMetaPage { threads, next_cursor })
@@ -609,7 +617,8 @@ impl InboxStore {
     #[allow(clippy::too_many_arguments)]
     fn visit_thread_metas(
         tx: &rusqlite::Transaction<'_>, account: &str, list: ThreadList, cursor: Option<&str>, limit: usize,
-        with_messages: bool, filter: Option<&str>, mut visit: impl FnMut(ThreadMeta) -> Result<bool,StorageError>,
+        with_messages: bool, filter: Option<&str>, pins_first: bool,
+        mut visit: impl FnMut(ThreadMeta) -> Result<bool,StorageError>,
     ) -> Result<Option<String>, StorageError> {
         if !(1..=100).contains(&limit) { return Err(error("input_invalid", "Invalid inbox page size")); }
         let chat_query_hex = match filter {
@@ -619,14 +628,17 @@ impl InboxStore {
             }
             None => None,
         };
-        let expected = ThreadMetaScope { thread_meta: true, chat_query_hex,
-            folder: list.folder().and_then(ThreadFolder::code), unread: list == ThreadList::Unread };
+        let mut expected = ThreadMetaScope { thread_meta: true, chat_query_hex,
+            folder: list.folder().and_then(ThreadFolder::code), unread: list == ThreadList::Unread, pinned: false };
         let invalid = || error("input_invalid", "Invalid inbox page cursor");
+        // Set when the cursor stopped among the pinned chats.
+        let mut among_pins = false;
         let after = match cursor {
             None => None,
             Some(token) => {
                 if token.len() > MAX_CURSOR_BYTES { return Err(invalid()); }
-                let (owner, scope, time, id): (String, ThreadMetaScope, i64, String) = serde_json::from_str(token).map_err(|_| invalid())?;
+                let (owner, mut scope, time, id): (String, ThreadMetaScope, i64, String) = serde_json::from_str(token).map_err(|_| invalid())?;
+                among_pins = std::mem::take(&mut scope.pinned);
                 if owner != account || scope != expected || time < 0 { return Err(invalid()); }
                 valid_id(&id)?;
                 Some((time, id))
@@ -643,6 +655,10 @@ impl InboxStore {
             && (list == ThreadList::Unread || list == ThreadList::Chats && filter.is_none());
         // A store without thread metadata has neither a count nor a mark.
         if list == ThreadList::Unread && !has_threads { return Ok(None); }
+        // Only the whole main list puts pins first: filters, other lists and search keep theirs.
+        let lifted = pins_first && with_messages && has_threads && list == ThreadList::Chats && filter.is_none()
+            && pinned_chats::available(tx)? && (among_pins || pinned_chats::any(tx)?);
+        if among_pins && !lifted { return Err(invalid()); }
         if has_threads || with_messages {
             let searching = filter.is_some();
             let within = |thread: &str| {
@@ -693,7 +709,12 @@ impl InboxStore {
                  SELECT thread_id,name,kind,encrypted,activity,unread_count,has_messages FROM merged
                  WHERE ?1 IS NULL OR (activity,thread_id)<(?1,?2)
                  ORDER BY activity DESC,thread_id DESC LIMIT ?3",
-                    within("heads.thread_id"))
+                    if lifted {
+                        format!("{} AND {}", within("heads.thread_id"),
+                            pinned_chats::unpinned("heads.thread_id"))
+                    } else {
+                        within("heads.thread_id")
+                    })
             } else {
                 format!("SELECT thread_id,NULL,0,0,max(timestamp_ms) AS activity,NULL,1 FROM inbox_messages
                  WHERE {}
@@ -702,25 +723,36 @@ impl InboxStore {
                  ORDER BY activity DESC,thread_id DESC LIMIT ?3",
                     within("inbox_messages.thread_id"))
             };
-            let mut statement = tx.prepare(&sql)?;
             let scan_limit = if filter.is_some() { -1 } else { (limit + 1) as i64 };
-            let mut rows = statement.query(params![after.as_ref().map(|a| a.0), after.as_ref().map(|a| a.1.as_str()), scan_limit])?;
-            while let Some(row) = rows.next()? {
-                let mut thread = thread_from_row(row)?;
-                // The unfiltered reader needs no title or preview on the lookahead row.
-                if matched == limit && filter.is_none() { return Ok(boundary); }
-                if derive_titles {
-                    thread.name = Self::thread_title(tx, account, &thread.thread_id, thread.kind, thread.name.take())?;
-                }
-                let candidate = if matched + 1 == limit {
-                    Some((thread.last_activity_ms as i64, thread.thread_id.clone()))
-                } else { None };
-                if !visit(thread)? { continue; }
-                if matched == limit { return Ok(boundary); }
-                matched += 1;
-                if let Some((time, id)) = candidate {
-                    boundary = Some(serde_json::to_string(&(account, &expected, time, id))
-                        .map_err(|_| error("storage_corrupt", "Invalid inbox page boundary"))?);
+            // Pinned chats, then the rest. A cursor past the pins reads the rest alone.
+            let pins = (lifted && (after.is_none() || among_pins))
+                .then(|| pinned_chats::section_sql(&within("p.thread_id")));
+            let sections = [
+                pins.map(|sql| (sql, after.as_ref(), true)),
+                Some((sql, if among_pins { None } else { after.as_ref() }, false)),
+            ];
+            for (sql, after, pinned) in sections.into_iter().flatten() {
+                let mut statement = tx.prepare(&sql)?;
+                let mut rows = statement.query(params![after.map(|a| a.0), after.map(|a| a.1.as_str()), scan_limit])?;
+                while let Some(row) = rows.next()? {
+                    let mut thread = thread_from_row(row)?;
+                    // The unfiltered reader needs no title or preview on the lookahead row.
+                    if matched == limit && filter.is_none() { return Ok(boundary); }
+                    if derive_titles {
+                        thread.name = Self::thread_title(tx, account, &thread.thread_id, thread.kind, thread.name.take())?;
+                    }
+                    let candidate = if matched + 1 == limit {
+                        let time = if pinned { row.get(7)? } else { thread.last_activity_ms as i64 };
+                        Some((time, thread.thread_id.clone()))
+                    } else { None };
+                    if !visit(thread)? { continue; }
+                    if matched == limit { return Ok(boundary); }
+                    matched += 1;
+                    if let Some((time, id)) = candidate {
+                        expected.pinned = pinned;
+                        boundary = Some(serde_json::to_string(&(account, &expected, time, id))
+                            .map_err(|_| error("storage_corrupt", "Invalid inbox page boundary"))?);
+                    }
                 }
             }
         }

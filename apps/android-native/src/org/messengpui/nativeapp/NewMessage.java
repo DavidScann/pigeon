@@ -306,7 +306,13 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         TextView context = (TextView) words.getChildAt(1);
         context.setText(person.context);
         context.setVisibility(person.context.isEmpty() ? View.GONE : View.VISIBLE);
-        String spoken = person.context.isEmpty() ? person.name : person.name + ", " + person.context;
+        // As known when the row is drawn: nobody is asked about from here.
+        boolean active = ChatPresence.latest().active(person.userId, System.currentTimeMillis());
+        circle.setForeground(active ? new PresenceDot(palette.background,
+                activity.getResources().getDisplayMetrics().density,
+                row.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) : null);
+        String spoken = person.name + (active ? Presence.SPOKEN : "")
+                + (person.context.isEmpty() ? "" : ", " + person.context);
         boolean chosen = false;
         for (NewMessageFlow.Person other : flow.chosen()) chosen |= other.userId.equals(person.userId);
         row.getChildAt(2).setVisibility(chosen ? View.VISIBLE : View.GONE);

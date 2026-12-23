@@ -25,6 +25,7 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import java.text.DateFormat;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.Collections;
@@ -241,6 +242,15 @@ final class NativeInboxView {
         default void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {}
         /** A chat was just opened: a mark left on it on this device goes. */
         default void opened(String thread) {}
+        /**
+         * The running session has something new to say, such as a refused pin. {@code shown} reads the
+         * chats on screen, or the open one.
+         */
+        default void statusMoved(java.util.function.Supplier<List<String>> shown) {}
+        /** Whether the other person of this one-to-one chat is active now. */
+        default boolean activeNow(String thread) { return false; }
+        /** "Active now", "Active 5 minutes ago", or empty. */
+        default String lastActive(String thread) { return ""; }
         /** Adds what a chat held in requests or spam allows. {@code refresh} runs after a confirmed change. */
         default void heldActions(String thread, LinearLayout column, Runnable refresh) {}
         /** Fills the line above the composer of a restricted person\u2019s chat; leaves it empty for others. */
@@ -332,6 +342,9 @@ final class NativeInboxView {
     /** The signed-in chat list's pull sign and recent searches; null in the local inbox. */
     private PullRefresh pull;
     private RecentPanel recents;
+    /** The people active now, above the signed-in chat list. */
+    private ActiveRow activeRow;
+    private PresenceDot headerDot;
     /** Whether the person is in the search box: it was tapped, and still has the focus. */
     private boolean searchInUse;
 
@@ -534,6 +547,15 @@ final class NativeInboxView {
         searchMessages.setPadding(dp(18), dp(12), dp(18), dp(12));
         searchMessages.setVisibility(View.GONE);
         searching.addView(searchMessages, new LinearLayout.LayoutParams(-1, -2));
+        if (readOnly && features != null) {
+            activeRow = new ActiveRow(context, palette, density, thread -> {
+                if (!current() || displayed.screen != Screen.THREADS) return;
+                hideKeyboard();
+                saveViewport();
+                controller.openThread(thread);
+            }, features::avatar);
+            searching.addView(activeRow.view, new LinearLayout.LayoutParams(-1, -2));
+        }
         root.addView(searching, new LinearLayout.LayoutParams(-1, -2));
         status = label("", 14, palette.muted, false);
         status.setPadding(dp(16), dp(8), dp(16), dp(8));
@@ -1061,6 +1083,7 @@ final class NativeInboxView {
         boolean waited = adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply,
                 waiting(state));
         if (!history) showTypingRows();
+        showPresence();
         boolean typed = showTypist();
         if (changed || firstPage || reset) {
             if (history && state.selectedMessageId == null) restoreHistory(controller.historyPosition(state));
@@ -2732,9 +2755,40 @@ final class NativeInboxView {
         return (screen.screenWidthDp - 5 * 48) / Math.max(1f, screen.fontScale) >= 150;
     }
 
+    private List<String> shownChats() {
+        if (disposed || displayed == null || adapter == null) return Collections.emptyList();
+        if (displayed.screen == Screen.HISTORY) return displayed.selectedThreadId == null
+                ? Collections.<String>emptyList() : Collections.singletonList(displayed.selectedThreadId);
+        return displayed.screen == Screen.THREADS ? adapter.shownChats(rows) : Collections.<String>emptyList();
+    }
+
+    /** The dots, the header's and the row of active people: each changes only where someone did. */
+    private void showPresence() {
+        if (features == null || adapter == null || displayed == null) return;
+        adapter.presence(rows);
+        boolean inChat = sendThread != null && displayed.screen == Screen.HISTORY && features.activeNow(sendThread);
+        if (inChat && headerDot == null) headerDot = new PresenceDot(palette.background, density,
+                heading.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL, dp(32));
+        Drawable dot = inChat ? headerDot : null;
+        if (heading.getForeground() != dot) heading.setForeground(dot);
+        if (activeRow == null) return;
+        List<NativeInbox.Message> active = new ArrayList<>();
+        if (displayed.screen == Screen.THREADS && displayed.list == ThreadList.CHATS
+                && !NativeInboxController.hasQueryText(displayed.query)) {
+            for (NativeInbox.Message row : displayed.threads.rows)
+                if (features.activeNow(row.threadId)) active.add(row);
+        }
+        activeRow.show(active);
+    }
+
     private void showBanner() {
         String text = sendBar != null && sendBar.visible() ? sendBar.notice() : baseBanner;
         if (features != null && sendThread != null) {
+            String lastActive = features.lastActive(sendThread);
+            // In place of the plain word on encryption, which chat info says too: with both, the header
+            // would grow a line and shrink again as the person comes and goes.
+            if (!lastActive.isEmpty()) text = text.isEmpty() || NativeSendBar.ENCRYPTED_NOTICE.equals(text)
+                    ? lastActive : lastActive + " \u00b7 " + text;
             if (features.muted(sendThread)) text += text.isEmpty() ? "Messages muted" : " · Messages muted";
             // Where the chat has a bubble at its end for this, the header does not say it too.
             String[] typers = typingBubble() ? null : features.typing(sendThread);
@@ -2791,6 +2845,10 @@ final class NativeInboxView {
     /** Looks for the outcome of a send in flight. The screen calls it when the session status moves. */
     void refreshSend() {
         if (disposed) return;
+        if (features != null) {
+            features.statusMoved(this::shownChats);
+            showPresence();
+        }
         if (sendBar != null) {
             sendBar.refresh();
             if (choosing != null && (optionRoute != sendBar.generation() || optionSend != canReactTo(choosing)))

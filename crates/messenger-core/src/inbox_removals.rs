@@ -286,6 +286,7 @@ impl InboxStore {
                 polls::retire_thread(&tx, thread)?;
                 super::cards::forget_thread(&tx, thread)?;
                 super::pins::forget_thread(&tx, thread)?;
+                super::pinned_chats::forget(&tx, thread)?;
                 for sql in [
                     "DELETE FROM inbox_messages WHERE thread_id=?1",
                     "DELETE FROM inbox_participants WHERE thread_id=?1",

@@ -210,6 +210,8 @@ final class NativeInbox {
         boolean delivered;
         /** The chat is marked unread on this device. Set once by the reader, on a chat list row. */
         boolean marked;
+        /** The chat is pinned to the top of the list. Set once by the reader, on a chat list row. */
+        boolean chatPinned;
         /** ID and name pairs of those whose newest read message of ours is this one, or null. Set once by the reader. */
         String[] readers;
         /** How many such people there are beyond {@link #readers}. Set once by the reader. */
@@ -457,6 +459,7 @@ final class NativeInbox {
             copy.shownHere = shownHere;
             copy.delivered = delivered;
             copy.marked = marked;
+            copy.chatPinned = chatPinned;
             copy.readers = readers;
             copy.moreReaders = moreReaders;
             return copy;

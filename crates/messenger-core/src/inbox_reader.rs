@@ -33,6 +33,8 @@ pub struct ThreadSummary {
     pub latest: Option<ThreadPreview>,
     /// Marked unread on this device, whatever the server's count says.
     pub marked: bool,
+    /// Pinned to the top of the main list.
+    pub pinned: bool,
 }
 
 pub struct ThreadSummaryPage {
@@ -355,7 +357,8 @@ impl InboxReader {
         } else { None };
         let mut rows = Vec::with_capacity(limit.min(100));
         let marked = super::marks::all(tx)?;
-        let next_cursor = InboxStore::visit_thread_metas(tx, account, list, cursor, limit, true, filter, |thread| {
+        let pinned = super::pinned_chats::all(tx)?;
+        let next_cursor = InboxStore::visit_thread_metas(tx, account, list, cursor, limit, true, filter, true, |thread| {
             let latest = if thread.has_messages {
                 let latest = head.query_row([&thread.thread_id], |row| {
                     let unsent = row.get(4)?;
@@ -408,7 +411,8 @@ impl InboxReader {
             }
             if rows.len() < limit {
                 let marked = marked.contains(&thread.thread_id);
-                rows.push(ThreadSummary { thread, latest, marked });
+                let pinned = pinned.contains(&thread.thread_id);
+                rows.push(ThreadSummary { thread, latest, marked, pinned });
             }
             Ok(true)
         })?;

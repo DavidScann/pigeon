@@ -4049,14 +4049,19 @@ public final class NativeInboxViewTest {
                     1000, null, null, "Team", true, 3, null, true);
             NativeInbox.Message empty = new NativeInbox.Message("empty", "empty", "", "", 900,
                     null, null, "Empty", true, 0, null, false);
+            team.chatPinned = true;
             h.complete(null, null, page(null, team, empty));
             LinearLayout row = h.row(0, null);
+            check(row.getContentDescription().toString().startsWith("Team. Pinned. ")
+                    && row.getChildAt(3).getVisibility() == View.VISIBLE, "a pinned chat says so and shows the sign");
             check(row.getContentDescription().toString().contains("You: Dinner?")
                     && row.getContentDescription().toString().contains("3 unread")
                     && row.getChildAt(2).getVisibility() == View.VISIBLE, "owner preview and unread dot");
             check(h.row(1, row) == row && row.getContentDescription().toString().contains(NativeWebInbox.EMPTY)
                     && !row.getContentDescription().toString().contains("Dinner")
                     && row.getChildAt(2).getVisibility() == View.GONE, "recycled row clears preview and dot");
+            check(!row.getContentDescription().toString().contains("Pinned")
+                    && row.getChildAt(3).getVisibility() == View.GONE, "a recycled row loses the pin sign");
             row.performClick();
             h.complete("empty", null, page(null));
             h.notice(NativeWebInbox.EMPTY + ".");

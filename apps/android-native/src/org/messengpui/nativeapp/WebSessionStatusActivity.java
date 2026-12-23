@@ -458,6 +458,7 @@ public final class WebSessionStatusActivity extends Activity {
         facts.savePhotos = SavePhotos.on(this);
         facts.dataSaver = DataSaver.chosen(this);
         facts.androidSaver = DataSaver.androidSaver(this);
+        facts.seeActive = ChatPresence.shown(this);
         return facts;
     }
 
@@ -513,6 +514,10 @@ public final class WebSessionStatusActivity extends Activity {
             }
             if (id == SettingsRows.Id.APP_LOCK) {
                 setAppLock(on);
+                return;
+            }
+            if (id == SettingsRows.Id.SEE_ACTIVE) {
+                ChatPresence.choose(WebSessionStatusActivity.this, on);
                 return;
             }
             if (!switchesShown || signedOut || accountId == null || MessengerSyncState.signingOut) return;

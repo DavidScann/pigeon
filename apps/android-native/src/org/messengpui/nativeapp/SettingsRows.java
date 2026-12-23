@@ -10,12 +10,13 @@ import java.util.List;
  * what a row asks for; {@link SettingsList} draws it.
  *
  * <p>Implementation choice: the grouping and order are not taken from a capture of Messenger. Labels
- * are the reference app's own where one fits. There is no Active status row, because this app neither
- * shows nor sets it.
+ * are the reference app's own where one fits. Active status is about seeing others only: this app
+ * never tells anyone that the user is active, so there is nothing of theirs to set.
  */
 final class SettingsRows {
     enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
-            CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, RESTRICTED, OWN_LINK }
+            CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, RESTRICTED, OWN_LINK,
+            SEE_ACTIVE }
 
     /** Also the titles of the screens these two rows open. */
     static final String BLOCKED_ROW = "Blocked", RESTRICTED_ROW = "Restricted profiles",
@@ -33,6 +34,9 @@ final class SettingsRows {
 
     static final String CHATS = "Chats", PREFERENCES = "Preferences", PRIVACY = "Privacy & safety",
             ACCOUNT = "Account";
+    static final String ACTIVE_STATUS = "Active status", SEE_ACTIVE_ROW = "See when others are active";
+    static final String SEE_ACTIVE_NOTE = "This app does not show when you are active. Messenger may hide "
+            + "others\u2019 status for that reason.";
     static final String SENDING_NOTE = "Send messages, attachments and reactions in supported chats. "
             + "Opening a chat without end-to-end encryption also marks it read for others. "
             + "If Messenger doesn't confirm a send, check your phone. The app never retries automatically.";
@@ -60,6 +64,8 @@ final class SettingsRows {
         boolean dataSaver, androidSaver;
         /** "Save photos" as chosen, and whether this Android can do it without a permission. */
         boolean savePhotos, canSavePhotos;
+        /** "See when others are active", on unless turned off. */
+        boolean seeActive = true;
         /** An account is signed in, so app lock is offered. */
         boolean account;
         /** App lock is on, the phone has a screen lock to check, and the chosen delay in words. */
@@ -129,6 +135,8 @@ final class SettingsRows {
                 facts.canSavePhotos ? SAVE_PHOTOS_NOTE : SAVE_PHOTOS_OLD,
                 facts.canSavePhotos && facts.savePhotos, open && facts.canSavePhotos));
         sections.add(new Section(PREFERENCES, preferences));
+        if (facts.account && open) sections.add(new Section(ACTIVE_STATUS, Collections.singletonList(
+                toggle(Id.SEE_ACTIVE, SEE_ACTIVE_ROW, SEE_ACTIVE_NOTE, facts.seeActive, true))));
         List<Row> privacy = new ArrayList<>();
         // Both read what is saved, so they are offered where the chat lists are.
         if (facts.account && facts.lists && open) {

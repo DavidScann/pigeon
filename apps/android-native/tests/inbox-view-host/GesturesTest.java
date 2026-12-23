@@ -40,7 +40,17 @@ public final class GesturesTest {
         aChatOpenedFromASearchIsKept();
         theRecentSearchesStandWhereTheListIs();
         aNewGroupOpensUnderTheDetails();
+        aStatusPollReachesTheFeatures();
         System.out.println("PASS " + assertions + " gesture assertions.");
+    }
+
+    /** A refused pin is said from here, on the chat list as anywhere. */
+    private static void aStatusPollReachesTheFeatures() {
+        NativeInbox.Message chat = new NativeInbox.Message("m", THREAD, "8", "Hello", 1000);
+        try (Screen screen = new Screen(chat)) {
+            screen.h.view.refreshSend();
+            check(screen.phone.count("status") == 1, "a status poll is told to the features");
+        }
     }
 
     /** What the screen asked of the features, and what they answer. */
@@ -92,6 +102,9 @@ public final class GesturesTest {
             ready.accept("Name of " + thread);
         }
         @Override public void opens(java.util.function.Consumer<String> open) { opens = open; }
+        @Override public void statusMoved(java.util.function.Supplier<List<String>> shown) {
+            did.add("status " + shown.get());
+        }
 
         int count(String start) {
             int count = 0;

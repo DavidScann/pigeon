@@ -19,7 +19,9 @@ mod join;
 mod manage;
 mod media;
 mod people;
+mod pinned_chats;
 mod polls;
+mod presence;
 mod search;
 mod transport;
 

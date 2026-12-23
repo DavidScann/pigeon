@@ -56,6 +56,9 @@ final class MessengerSyncState {
             this.e2eeKeyUnavailable = e2eeKeyUnavailable;
         }
 
+        /** The gateway is connected and synced, whatever may be sent over it. */
+        boolean live() { return gatewayLive; }
+
         boolean canSend(NativeSendFlow.Kind kind) {
             return phase == Phase.RUNNING && handle != 0 &&
                     (kind == NativeSendFlow.Kind.PLAIN && gatewayLive

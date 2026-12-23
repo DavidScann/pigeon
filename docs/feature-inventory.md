@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows: 111 yes, 30 partly, 37 no.** State was read from our code on 2026-12-24; nothing was run on a device or an account.
+**178 rows: 111 yes, 33 partly, 34 no.** State was read from our code on 2026-12-24; nothing was run on a device or an account.
 
 How to read it:
 
@@ -37,16 +37,16 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Muted marker on a row | **yes** | `NativeInboxAdapter.java:1280` | — |
 | Draft shown in the row | **yes** | `NativeInboxAdapter.java:1298` | — |
 | Load older chats | **partly**: saved chats page; more from the server is asked for only in limited rounds | `NativeInboxView.java:465`, `history.rs:19` | live |
-| Long press a chat: mute, delete, leave, block, info | **partly**: no pin to top or report | `ChatDetails.java`, `WebChatTools.java` | facts, live |
+| Long press a chat: mute, delete, leave, block, info | **partly**: no report | `ChatDetails.java`, `WebChatTools.java` | facts, live |
 | Swipe a chat for actions | **yes**: a swipe opens the row's own menu | `SwipeRow.java` | — |
 | Mark a chat read or unread | **yes**: unread also reaches the account, except for a restricted person's chat | `ChatDetails.java`, `gateway/unread.rs` | live |
 | Unread filter | **yes** | `NativeInboxView.java:417` | — |
 | Archive a chat | **yes**: plain and encrypted, with unarchive | `ChatManageFlow.java`, `gateway/archive.rs` | live, facts |
 | Archived chats list | **yes** | `SettingsRows.java:92` | live |
-| Pin a chat to the top | **no** | ref “Pin” | facts |
+| Pin a chat to the top | **partly**: pinned here and asked of the account; pins made on another device are not known | `inbox_pinned_chats.rs`, `web_connector/pinned_chats.rs` | live |
 | Message requests and Spam lists | **yes** | `SettingsRows.java:90`, `SettingsRows.java:91` | live |
 | “Typing…” in a row | **yes** | `NativeInboxAdapter.java:214` | live |
-| Active-now dot and row of active people | **no** | ref “Active status” | facts |
+| Active-now dot and row of active people | **partly**: built; whether Messenger answers this client is not known | `ActiveRow.java`, `web_connector/presence.rs` | live |
 | Notes row above chats | **no** | ref “Notes” | facts |
 | Stories row or Stories tab | **no** | ref “Add to story” | facts |
 | Bottom tabs and side menu | **no**: one list with compose and Settings | `NativeInboxView.java:347` | owner |
@@ -236,7 +236,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Feature | State here | Proof | Needs |
 | --- | --- | --- | --- |
 | Dark mode | **yes** | `SettingsScreen.java:119` | — |
-| Turn Active Status on or off, appear offline | **no** | `SettingsRows.java:13` | facts |
+| Turn Active Status on or off, appear offline | **partly**: this app never shows you as active, and a switch hides others; the account's own setting is not changed | `ChatPresence.java`, `SettingsRows.java` | facts |
 | Turn read receipts and typing off | **yes** | `SettingsRows.java:106` | live |
 | Block and unblock | **yes**: from a chat | `ChatDetails.java:189` | live |
 | List of blocked people | **partly**: only people this app has seen; the list is not asked of Messenger | `PeopleScreen.java` | facts |

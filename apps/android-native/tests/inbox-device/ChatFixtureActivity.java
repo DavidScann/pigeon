@@ -810,6 +810,14 @@ public final class ChatFixtureActivity extends Activity {
                     return someoneTypes() ? new String[] {"look"} : new String[0];
                 case "typing":
                     return someoneTypes() && "look".equals(args[0]) ? new String[] {"Robin"} : null;
+                // Two chats whose person is active and one who was, while the switch in Settings is on.
+                case "activeNow":
+                    return ChatPresence.shown(ChatFixtureActivity.this)
+                            && ("sharp".equals(args[0]) || "other".equals(args[0]));
+                case "lastActive":
+                    return !ChatPresence.shown(ChatFixtureActivity.this) ? ""
+                            : "sharp".equals(args[0]) || "other".equals(args[0]) ? Presence.ACTIVE_NOW
+                            : "sounds".equals(args[0]) ? Presence.ago(12 * 60_000L) : "";
                 case "connected":
                     return pulls[0]++ % 2 == 0;
                 case "reconnect": return true;
