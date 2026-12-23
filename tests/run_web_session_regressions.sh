@@ -70,6 +70,9 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/LargeAttachment.java" "$web_repo/tests/web-session-host/LargeAttachmentTest.java" \
     "$web_src/MessageGone.java" "$web_repo/tests/web-session-host/MessageGoneTest.java" \
     "$web_src/LargePicture.java" "$web_src/PictureCodec.java" "$web_src/LargePick.java" "$web_repo/tests/web-session-host/LargePictureTest.java" \
+    "$web_src/VideoRules.java" "$web_repo/tests/web-session-host/VideoRulesTest.java" \
+    "$web_src/VideoCodecs.java" "$web_src/VideoPump.java" "$web_src/VideoMaker.java" \
+    "$web_repo/tests/web-session-host/VideoMakerTest.java" \
     "$web_repo/tests/web-session-host/CallPlannerTest.java" \
     "$web_repo/tests/web-session-host/CallHandoffTest.java" \
     "$web_repo/tests/web-session-host/NativeChatDraftsTest.java" \
@@ -108,6 +111,9 @@ java -ea -Xmx48m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.Medi
 java -ea -Xmx16m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.LargeAttachmentTest
 java -ea -Xmx64m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.LargePictureTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MessageGoneTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VideoRulesTest
+# Holds one made video several times over to look inside it.
+java -ea -Xmx128m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VideoMakerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallPlannerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ExpiryRulesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.QrCodeTest

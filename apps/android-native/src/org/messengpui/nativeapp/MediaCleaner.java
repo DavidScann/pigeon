@@ -582,6 +582,35 @@ final class MediaCleaner {
         } catch (RuntimeException unexpected) { return null; }
     }
 
+    /**
+     * For a movie this app wrote itself: {@link #cleanMovie}, and the dates it was written on are zeroed too.
+     * False unless nothing was left to warn about, and then the file is not to be used.
+     */
+    static boolean cleanMade(ByteBuffer file) {
+        try {
+            if (!Boolean.TRUE.equals(cleanMovie(file))) return false;
+            return undate(file, 0, file.limit(), 0);
+        } catch (RuntimeException unexpected) { return false; }
+    }
+
+    /** Zeroes the creation and modification times of the movie, track and media headers. */
+    private static boolean undate(ByteBuffer d, int at, int end, int depth) {
+        List<Box> found = boxes(d, at, end, depth == 0);
+        if (found == null) return false;
+        for (Box box : found) {
+            if (box.name.equals("moov") || box.name.equals("trak") || box.name.equals("mdia")) {
+                if (depth > 2 || !undate(d, box.body(), box.end(), depth + 1)) return false;
+            } else if (box.name.equals("mvhd") || box.name.equals("tkhd") || box.name.equals("mdhd")) {
+                // Version and flags, then two times of four bytes, or of eight in version 1.
+                if (box.size - box.head < 4) return false;
+                int times = d.get(box.body()) == 1 ? 16 : 8;
+                if (box.size - box.head < 4 + times) return false;
+                for (int i = 4; i < 4 + times; i++) d.put(box.body() + i, (byte) 0);
+            }
+        }
+        return true;
+    }
+
     /** What has to be blanked, or null. Changes nothing. */
     private static Movie plan(ByteBuffer d) {
         List<Box> top = boxes(d, 0, d.limit(), true);
