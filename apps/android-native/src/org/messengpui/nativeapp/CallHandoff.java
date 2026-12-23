@@ -1,7 +1,6 @@
 package org.messengpui.nativeapp;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -91,7 +90,7 @@ final class CallHandoff {
     /** The header call and video buttons: say what will happen, then open Messenger on this chat. */
     static void confirm(Activity activity, String account, String thread, boolean video) {
         if (thread == null) return;
-        new AlertDialog.Builder(activity)
+        new ChatQuestion(activity)
                 .setTitle(video ? "Video call in Messenger" : "Call in Messenger")
                 .setMessage("Open Meta’s Messenger and check the chat there. You’ll still need to start the call.")
                 .setPositiveButton("Open Messenger", (dialog, which) -> new Thread(() -> {

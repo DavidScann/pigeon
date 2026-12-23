@@ -239,7 +239,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         name.setContentDescription("Group name");
         name.setSaveEnabled(false);
         name.setText(current);
-        AlertDialog input = new AlertDialog.Builder(activity).setTitle("Group name").setView(name)
+        AlertDialog input = new ChatQuestion(activity).setTitle("Group name").setView(name)
                 .setPositiveButton("Next", (d, which) -> {
                     String next = name.getText().toString().trim();
                     if (usable() && !next.isEmpty()) flow.start(ChatManageFlow.Command.rename(thread, next), null);
@@ -263,7 +263,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         ChatManageFlow.Member other = chat.member(chat.peer), own = chat.member(account);
         String[] people = { entry(other.name.isEmpty() ? "The other person" : other.name, other),
                 entry("You", own) };
-        ask(new AlertDialog.Builder(activity).setTitle("Nicknames")
+        ask(new ChatQuestion(activity).setTitle("Nicknames")
                 .setItems(people, (d, index) -> {
                     if (usable()) nickname(thread, index == 0 ? other : own);
                 })
@@ -287,7 +287,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         name.setHint(member.name);
         name.setSaveEnabled(false);
         name.setText(member.nickname);
-        AlertDialog input = new AlertDialog.Builder(activity).setTitle("Nickname for " + called(member))
+        AlertDialog input = new ChatQuestion(activity).setTitle("Nickname for " + called(member))
                 .setView(name)
                 .setPositiveButton("Next", (d, which) -> {
                     String next = name.getText().toString().trim();
@@ -323,7 +323,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                 entry.setSpan(new ForegroundColorSpan(color), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 entries[i] = entry;
             }
-            ask(new AlertDialog.Builder(activity).setTitle("Theme for everyone (seen in your chats)")
+            ask(new ChatQuestion(activity).setTitle("Theme for everyone (seen in your chats)")
                     .setItems(entries, (d, index) -> {
                         if (usable()) flow.start(ChatManageFlow.Command.theme(thread, themes[index * 2]), null);
                     })
@@ -383,7 +383,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             labels.add(ChatAlerts.LABELS[i]);
             durations.add(ChatAlerts.DURATIONS[i]);
         }
-        ask(new AlertDialog.Builder(activity).setTitle("Mute on your account, on all devices")
+        ask(new ChatQuestion(activity).setTitle("Mute on your account, on all devices")
                 .setItems(labels.toArray(new String[0]), (d, index) -> {
                     if (!usable()) return;
                     long duration = durations.get(index);
@@ -563,7 +563,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             no.run();
             return;
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity)
+        AlertDialog.Builder builder = new ChatQuestion(activity)
                 .setTitle(command.title)
                 .setMessage(command.message)
                 .setPositiveButton(command.button, (d, which) -> yes.run())
@@ -607,7 +607,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             status(ChatManageFlow.DONE);
         } else {
             String failed = command.action == ChatManageFlow.PIN ? "Can’t pin message" : "Not changed";
-            ask(new AlertDialog.Builder(activity)
+            ask(new ChatQuestion(activity)
                     .setTitle(outcome == ChatManageFlow.Outcome.FAILED ? failed
                             : outcome == ChatManageFlow.Outcome.PARTIAL ? ChatManageFlow.PARTIAL_TITLE
                             : "Not confirmed")

@@ -335,7 +335,7 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
 
     @Override public void confirm(NewMessageFlow.Person person, Runnable yes, Runnable no) {
         if (!usable()) return;
-        question = new AlertDialog.Builder(activity)
+        question = new ChatQuestion(activity)
                 .setTitle("Start a chat with " + person.name + "?")
                 .setMessage("This creates the chat on Messenger. No message is sent.")
                 .setPositiveButton("Start chat", (d, which) -> yes.run())

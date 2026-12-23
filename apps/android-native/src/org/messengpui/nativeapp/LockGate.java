@@ -99,10 +99,18 @@ final class LockGate {
     void secure() { secure(on(activity)); }
 
     private void secure(boolean on) {
-        Window window = activity.getWindow();
+        flag(activity.getWindow(), on);
+        if (Build.VERSION.SDK_INT >= 33) activity.setRecentsScreenshotEnabled(!on);
+    }
+
+    /** The same for a window over the screen: it does not take the flag from the screen under it. */
+    static void guard(Window window) {
+        if (window != null) flag(window, on(window.getContext()));
+    }
+
+    private static void flag(Window window, boolean on) {
         if (on) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        if (Build.VERSION.SDK_INT >= 33) activity.setRecentsScreenshotEnabled(!on);
     }
 
     private final class Screen implements LockFlow.Screen {

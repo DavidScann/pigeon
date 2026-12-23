@@ -743,7 +743,7 @@ final class WebChatTools implements NativeInboxView.Features {
             String[] labels = new String[items.size()];
             for (int i = 0; i < labels.length; i++) labels[i] = items.get(i).label;
             String name = chat == null ? "" : chat.shownName();
-            show(new AlertDialog.Builder(activity).setTitle(name.isEmpty() ? "Chat options" : name)
+            show(new ChatQuestion(activity).setTitle(name.isEmpty() ? "Chat options" : name)
                     .setItems(labels, (d, index) -> {
                         if (disposed || MessengerSyncState.signingOut) return;
                         ChatDetails.Item item = items.get(index);
@@ -760,7 +760,7 @@ final class WebChatTools implements NativeInboxView.Features {
         if (item.action == null) {
             String[] labels = new String[item.choices.size()];
             for (int i = 0; i < labels.length; i++) labels[i] = item.choices.get(i).label;
-            show(new AlertDialog.Builder(activity).setTitle(item.label)
+            show(new ChatQuestion(activity).setTitle(item.label)
                     .setItems(labels, (d, index) -> choose(item.choices.get(index), thread, chat, changed, search))
                     .setNegativeButton("Cancel",null).create());
             return;
@@ -812,7 +812,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private void chooseQuickEmoji(String thread, Runnable refresh) {
         String key = ChatMedia.avatarKey(thread);
-        show(new AlertDialog.Builder(activity).setTitle("Quick reaction on this device only")
+        show(new ChatQuestion(activity).setTitle("Quick reaction on this device only")
                 .setMessage("Tap " + quickEmoji(thread) + " with an empty message box to send it as text. "
                         + "Your choice here changes this chat on this device only.")
                 .setPositiveButton("Choose emoji", (d,i) -> pickEmoji(symbol -> {
@@ -831,7 +831,7 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public boolean muted(String thread) { return alerts.muted(thread); }
 
     private void chooseMute(String thread, Runnable refresh) {
-        show(new AlertDialog.Builder(activity).setTitle("Mute messages on this device only? Calls still ring.")
+        show(new ChatQuestion(activity).setTitle("Mute messages on this device only? Calls still ring.")
                 .setItems(ChatAlerts.LABELS, (d,index) -> {
                     if (disposed || MessengerSyncState.signingOut) return;
                     alerts.mute(thread, ChatAlerts.DURATIONS[index]);
@@ -844,7 +844,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private void chooseColor(String thread, Runnable refresh) {
         int own = themes.contains(thread) ? themes.getInt(thread, 0) : 0, selected = -1;
         for (int i=0;i<COLORS.length;i++) if (own==COLORS[i]) selected=i;
-        show(new AlertDialog.Builder(activity).setTitle("Chat color on this device only")
+        show(new ChatQuestion(activity).setTitle("Chat color on this device only")
                 .setSingleChoiceItems(THEMES, selected, (d,i) -> {
                     themes.edit().putInt(thread,COLORS[i]).apply();
                     refresh.run();
@@ -1294,7 +1294,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 VoiceRecorder.mimeForSdk(Build.VERSION.SDK_INT), bytes, false, false, true, 0, 0, new byte[0]);
         // Preview the exact encoded bytes from memory. Playback starts only on Play.
         ChatPlayer player = new ChatPlayer(activity, bytes, false, false);
-        AlertDialog choice = new AlertDialog.Builder(activity).setTitle("Send this voice note?")
+        AlertDialog choice = new ChatQuestion(activity).setTitle("Send this voice note?")
                 .setView(player)
                 .setMessage(VoiceRecorder.elapsed(duration) + " · "
                         + android.text.format.Formatter.formatFileSize(activity, bytes.length)
@@ -1459,7 +1459,7 @@ final class WebChatTools implements NativeInboxView.Features {
         image.setMaxHeight(dp(180));
         image.setImageDrawable(selection.preview);
         if (selection.preview instanceof Animatable) ((Animatable)selection.preview).start();
-        AlertDialog choice = new AlertDialog.Builder(activity).setTitle(bar.encrypted() ? "Send this sticker?" : "Send sticker without end-to-end encryption?").setView(image)
+        AlertDialog choice = new ChatQuestion(activity).setTitle(bar.encrypted() ? "Send this sticker?" : "Send sticker without end-to-end encryption?").setView(image)
                 .setNegativeButton("Cancel",null).setPositiveButton("Send", (d,w) -> {
                     boolean accepted = catalog != null ? bar.sendSticker(thread, opened, entry.thread, entry.id, catalog)
                             : bar.sendFile(thread, opened, file);
@@ -1651,7 +1651,7 @@ final class WebChatTools implements NativeInboxView.Features {
             if (left == 0) shown[0].dismiss();
             else shown[0].setTitle(BatchConfirm.title(left, encrypted));
         });
-        AlertDialog choice = new AlertDialog.Builder(activity).setTitle(BatchConfirm.title(items.size(), encrypted))
+        AlertDialog choice = new ChatQuestion(activity).setTitle(BatchConfirm.title(items.size(), encrypted))
                 .setView(content.view()).setNegativeButton("Cancel", null).setPositiveButton("Send", null).create();
         shown[0] = choice;
         boolean[] pressed = {false};
@@ -1725,7 +1725,7 @@ final class WebChatTools implements NativeInboxView.Features {
             Toast.makeText(activity.getApplicationContext(), ended.brief(), Toast.LENGTH_LONG).show();
             return;
         }
-        batchReport = new AlertDialog.Builder(activity).setTitle("Not all files were sent").setMessage(report)
+        batchReport = new ChatQuestion(activity).setTitle("Not all files were sent").setMessage(report)
                 .setPositiveButton("OK", null).create();
         batchReport.show();
     }
@@ -1806,7 +1806,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     Arrays.fill(file.thumbnail,(byte)0);
                     return;
                 }
-                AlertDialog.Builder confirm = new AlertDialog.Builder(activity)
+                AlertDialog.Builder confirm = new ChatQuestion(activity)
                         .setTitle(encrypted ? (sticker ? "Send sticker?" : "Send attachment?")
                                 : (sticker ? "Send WebP image without end-to-end encryption?" : "Send without end-to-end encryption?"))
                         .setMessage(name + " · " + android.text.format.Formatter.formatFileSize(activity,data.length)
@@ -2003,7 +2003,7 @@ final class WebChatTools implements NativeInboxView.Features {
         String[] labels = new String[choices.length];
         for (int i = 0; i < choices.length; i++)
             labels[i] = (i + 1) + ". " + AttachmentExport.label(choices[i]);
-        AlertDialog picker = new AlertDialog.Builder(activity).setTitle(choices.length + " attachments")
+        AlertDialog picker = new ChatQuestion(activity).setTitle(choices.length + " attachments")
                 .setItems(labels, (d, i) -> {
                     if (playback != d || session != source.session() || disposed) return;
                     if (!forward && MediaAlbum.shows(choices[i].kind)) view(session, row, choices, choices[i]);
@@ -2019,7 +2019,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private void openPart(long session, NativeInbox.Message row, NativeWebSession.Part selection, boolean forward) {
         sounding.pause();
-        AlertDialog waiting = new AlertDialog.Builder(activity).setMessage("Opening attachment…")
+        AlertDialog waiting = new ChatQuestion(activity).setMessage("Opening attachment…")
                 .setNegativeButton("Cancel", null).create();
         long opened = ++mediaGeneration;
         playback = waiting;
@@ -2097,7 +2097,7 @@ final class WebChatTools implements NativeInboxView.Features {
         String title = loop || image != null && GifTranscoder.isGif(data) ? "GIF"
                 : part.kind == NativeInbox.KIND_DOCUMENT ? filename : NativeInbox.Message.placeholder(part.kind);
         AttachmentExport copy = AttachmentExport.suggest(part.kind, filename, data, loop);
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle(title)
+        AlertDialog.Builder builder = new ChatQuestion(activity).setTitle(title)
                 .setNegativeButton("Close",null).setPositiveButton("Save a copy", (d,w) -> saveCopy(data, copy))
                 .setNeutralButton("Share", (d,w) -> shareFile(data, copy));
         Runnable release = () -> {};

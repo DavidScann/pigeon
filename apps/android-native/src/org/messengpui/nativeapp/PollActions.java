@@ -57,7 +57,7 @@ final class PollActions implements PollFlow.Port, PollFlow.Screen {
     }
 
     private void showVoters(Polls.Choice choice) {
-        if (usable()) ask(new AlertDialog.Builder(activity).setTitle(choice.text)
+        if (usable()) ask(new ChatQuestion(activity).setTitle(choice.text)
                 .setMessage(Polls.voters(choice)).setPositiveButton("Close", null).create());
     }
 
@@ -90,7 +90,7 @@ final class PollActions implements PollFlow.Port, PollFlow.Screen {
         column.addView(more);
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(column);
-        AlertDialog next = new AlertDialog.Builder(activity).setTitle("Create a poll").setView(scroll)
+        AlertDialog next = new ChatQuestion(activity).setTitle("Create a poll").setView(scroll)
                 .setPositiveButton("Create", null).setNegativeButton("Cancel", null).create();
         // Set after showing, so that a mistake does not close the form and lose what was typed.
         next.setOnShowListener(shown -> next.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -147,7 +147,7 @@ final class PollActions implements PollFlow.Port, PollFlow.Screen {
         }
         StringBuilder message = new StringBuilder("Everyone in this chat will see it.\n\n").append(command.question);
         for (String option : command.options) message.append("\n• ").append(option);
-        AlertDialog next = new AlertDialog.Builder(activity).setTitle("Create this poll?").setMessage(message)
+        AlertDialog next = new ChatQuestion(activity).setTitle("Create this poll?").setMessage(message)
                 .setPositiveButton("Create", (d, which) -> yes.run()).setNegativeButton("Cancel", null).create();
         next.setOnDismissListener(d -> no.run());
         ask(next);

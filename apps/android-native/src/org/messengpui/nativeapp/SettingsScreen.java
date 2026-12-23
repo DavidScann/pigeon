@@ -71,6 +71,8 @@ final class SettingsScreen implements SettingsList.Host {
     /** Shows the present values. */
     void refresh() {
         if (done) return;
+        // App lock may just have been turned on or off from here.
+        LockGate.guard(dialog.getWindow());
         String now = host.account();
         if (now != null && !now.equals(account)) {
             account = now;

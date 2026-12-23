@@ -1,7 +1,6 @@
 package org.messengpui.nativeapp;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Typeface;
@@ -329,7 +328,7 @@ final class SharedMediaScreen {
     private boolean offer(int position) {
         SharedMedia.Entry chosen = entry(position);
         if (chosen == null) return false;
-        new AlertDialog.Builder(activity).setItems(new String[] {"Show in chat"}, (d, which) -> {
+        new ChatQuestion(activity).setItems(new String[] {"Show in chat"}, (d, which) -> {
             if (done) return;
             dismiss();
             host.showInChat(chosen.row);

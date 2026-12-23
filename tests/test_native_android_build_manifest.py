@@ -68,6 +68,20 @@ class WaysIntoChatsTest(unittest.TestCase):
                            "gate.errand()", "gate.result(", "gate.locked()"):
                 self.assertIn(wiring, source, f"{name} lacks {wiring}")
 
+    def test_every_window_over_a_chat_is_kept_out_of_screenshots(self):
+        # These windows hold nothing of a chat: icons, emoji, and a question with fixed words.
+        plain = {"MainActivity", "AttachSheet", "EmojiPicker", "LogOutQuestion", "ChatQuestion"}
+        choosers = {"SettingsScreen"}  # its own window is guarded; its two choosers list fixed words
+        for file in sorted((ROOT / "apps/android-native/src/org/messengpui/nativeapp").glob("*.java")):
+            source, name = file.read_text(encoding="utf-8"), file.stem
+            if name in plain:
+                continue
+            if name not in choosers:
+                self.assertNotIn("new AlertDialog.Builder(", source, f"{name}: use ChatQuestion")
+            if "new Dialog(" in source:
+                self.assertTrue("FullScreen.apply(" in source or "LockGate.guard(" in source or name == "FullScreen",
+                                f"{name}: a window without LockGate.guard")
+
     def test_the_bubble_is_private_and_trusts_no_extra(self):
         app = ROOT / "apps/android-native"
         android = "{http://schemas.android.com/apk/res/android}"

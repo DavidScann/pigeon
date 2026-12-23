@@ -290,6 +290,7 @@ final class MediaViewer {
         dialog.setOnDismissListener(d -> finished());
         Window window = dialog.getWindow();
         if (window != null) {
+            LockGate.guard(window);
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
