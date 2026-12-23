@@ -178,7 +178,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Details screen with call, mute and search buttons | **yes** | `ChatDetailsScreen.java:25` | — |
 | View a person's profile | **yes**: a page from what is saved here; the public profile opens in the browser | `PersonPage.java`, `PersonScreen.java` | — |
 | Search in the conversation | **partly**: saved messages; server search in plain chats only | `NativeInboxView.java:310`, `ServerSearch.java:14` | live, facts |
-| Change theme for everyone | **partly**: plain chats only | `ChatManager.java:None` | live, facts |
+| Change theme for everyone | **partly**: plain chats only | `ChatManager.java:361` | live, facts |
 | Theme backgrounds and gradients | **yes** | `ThemeScreen.java:103` | live |
 | Chat color on this device only | **yes** | `WebChatTools.java:766` | — |
 | Change quick reaction | **yes**: device-only anywhere, for everyone in plain chats | `ChatDetails.java:123` | live |
