@@ -32,6 +32,8 @@ pub struct IncomingNotice {
     pub sender_name: Option<String>,
     pub encrypted: bool,
     pub kind: MessageKind,
+    /// A group message that mentions this account or answers one of its messages.
+    pub for_viewer: bool,
 }
 
 /// A position in message order: the timestamp, then the opaque ID.
@@ -72,7 +74,57 @@ fn notice_row(r: &rusqlite::Row<'_>, content: Content) -> Result<IncomingNotice,
         sender_name: None,
         encrypted: false,
         kind: MessageKind::from_code(r.get(5)?).unwrap_or(MessageKind::Other),
+        for_viewer: false,
     })
+}
+
+/// The clause that leaves out chats which never notify, for a query naming its message `m`.
+pub(super) fn outside_inbox() -> String {
+    format!("AND NOT EXISTS(SELECT 1 FROM inbox_folders f WHERE f.thread_id=m.thread_id AND f.folder<>{})",
+        ThreadFolder::Archived.code().unwrap_or_default())
+}
+
+/// Whether a group message is meant for this account in particular: it mentions this account or
+/// answers one of its messages. Read from what the message carried, never from its text. A reply
+/// to a message that is not saved here is not known to be to this account.
+fn mark_for_viewer(tx: &Transaction<'_>, account: &str, rows: &mut [IncomingNotice]) -> Result<(), StorageError> {
+    if rows.is_empty() || threads_schema(tx)?.is_none() {
+        return Ok(());
+    }
+    let mentions = super::mentions::available(tx)?;
+    let states = super::state::available(tx)?;
+    let replies = states && super::state::exact(tx, "inbox_replies", super::state::REPLIES_TABLE)?;
+    let mut groups = std::collections::HashMap::<String, bool>::new();
+    for row in rows {
+        let group = match groups.get(&row.thread_id) {
+            Some(group) => *group,
+            None => {
+                let group = read_thread(tx, &row.thread_id)?.is_some_and(|m| matches!(m.kind, 2 | 16));
+                groups.insert(row.thread_id.clone(), group);
+                group
+            }
+        };
+        if !group {
+            continue;
+        }
+        // An edit leaves the old spans pointing into new text.
+        if mentions {
+            let edited = if states {
+                "AND NOT EXISTS(SELECT 1 FROM inbox_message_state s WHERE s.message_id=?1
+                 AND (s.edited_at_ms IS NOT NULL OR s.unsent=1))"
+            } else { "" };
+            row.for_viewer = tx.prepare_cached(&format!(
+                "SELECT EXISTS(SELECT 1 FROM inbox_mentions WHERE message_id=?1 AND target=?2 {edited})"))?
+                .query_row([row.id.as_str(), account], |r| r.get(0))?;
+        }
+        if replies && !row.for_viewer {
+            row.for_viewer = tx.prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM inbox_replies p JOIN inbox_messages q ON q.id=p.target_id
+                 WHERE p.message_id=?1 AND q.thread_id=?2 AND q.sender_id=?3)")?
+                .query_row([row.id.as_str(), row.thread_id.as_str(), account], |r| r.get(0))?;
+        }
+    }
+    Ok(())
 }
 
 /// Both new arrivals and rechecks of existing notifications apply the same
@@ -86,10 +138,7 @@ fn notice_query(tx: &Transaction<'_>, predicate: &str, content: Content) -> Resu
                          WHERE r.thread_id=m.thread_id AND r.local_ms>0 AND r.local_ms>=m.timestamp_ms)"
     } else { "" };
     // Requests, spam and hidden chats never notify. Archived ones still do.
-    let folder = if folders::available(tx)? {
-        format!("AND NOT EXISTS(SELECT 1 FROM inbox_folders f WHERE f.thread_id=m.thread_id AND f.folder<>{})",
-            ThreadFolder::Archived.code().unwrap_or_default())
-    } else { String::new() };
+    let folder = if folders::available(tx)? { outside_inbox() } else { String::new() };
     let (body,kind) = if matches!(content,Content::Hidden) {("NULL","0")} else {("m.body",kind)};
     let expires = if super::expiry::available(tx)? {
         "(SELECT e.deadline_ms FROM inbox_expiry e WHERE e.message_id=m.id AND e.deadline_ms>=0)"
@@ -147,6 +196,7 @@ impl InboxReader {
             let mut rows = active_rows(tx, account, active, content)?;
             let split = rows.len();
             rows.extend(new_rows(tx, timestamp, after.id, account, limit, content)?);
+            mark_for_viewer(tx, account, &mut rows)?;
             if previews {
                 rows = InboxStore::name_notices(tx, account, rows)?;
             }
@@ -218,7 +268,8 @@ impl InboxReader {
         for id in ids { valid_id(id)?; }
         self.read_checked(path, account, |tx| {
             read_progress(tx, account)?;
-            let rows = active_rows(tx,account,ids,Content::Full)?;
+            let mut rows = active_rows(tx,account,ids,Content::Full)?;
+            mark_for_viewer(tx, account, &mut rows)?;
             InboxStore::name_notices(tx, account, rows)
         })
     }
@@ -266,7 +317,8 @@ impl InboxStore {
         if !(1..=MAX_INCOMING).contains(&limit) { return Err(error("input_invalid", "Invalid incoming message limit")); }
         let timestamp = i64::try_from(after.timestamp_ms).map_err(|_| error("input_invalid", "Invalid incoming message cursor"))?;
         read_progress(tx, account)?;
-        let rows = new_rows(tx,timestamp,after.id,exclude_sender,limit,Content::Full)?;
+        let mut rows = new_rows(tx,timestamp,after.id,exclude_sender,limit,Content::Full)?;
+        mark_for_viewer(tx, account, &mut rows)?;
         Self::name_notices(tx, account, rows)
     }
 
@@ -422,6 +474,48 @@ mod tests {
         assert_eq!(ids(&reader.incoming_after(&path,"100",after(0,""),"100",10).unwrap()),["b","new"]);
         assert!(store.view_head("100","one","new").unwrap().unwrap().changed);
         assert!(reader.active_incoming(&path,"100",&["new".into()]).unwrap().is_empty());
+        drop(store);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_group_message_is_for_the_viewer_only_by_what_it_carries() {
+        use crate::sqlite::inbox::{InboxChange, MentionSpan, MessageMentions, ReplyLink};
+        let (path, mut store) = inbox();
+        let thread = |id: &str, kind: i64| ThreadMeta { thread_id: id.into(), name: Some(id.into()), kind, encrypted: kind >= 15,
+            last_activity_ms: 1, unread_count: Some(0), has_messages: false };
+        store.upsert_threads("100", &[thread("group", 2), thread("sealed", 16), thread("direct", 1)]).unwrap();
+        save(&mut store, vec![
+            message("mine", "group", "100", "mine", 1), message("theirs", "group", "300", "theirs", 2),
+            message("mine-direct", "direct", "100", "mine", 3),
+            message("named", "group", "200", "hello @x", 4), message("answer", "group", "200", "yes", 5),
+            message("aside", "group", "200", "@100 mine by name in the text only", 6),
+            message("to-them", "group", "200", "no", 7), message("other", "group", "200", "hello @y", 8),
+            message("private", "direct", "200", "yes", 9), message("sealed-named", "sealed", "200", "hello @x", 10),
+        ]);
+        let spans = |id: &str, thread: &str, target: &str| MessageMentions { thread_id: thread.into(), message_id: id.into(),
+            spans: vec![MentionSpan { offset: 6, length: 2, target: target.into() }] };
+        store.store_mentions("100", &[spans("named", "group", "100"), spans("other", "group", "300"),
+            spans("sealed-named", "sealed", "100")]).unwrap();
+        let link = |id: &str, thread: &str, target: &str| ReplyLink { thread_id: thread.into(), message_id: id.into(), target_id: target.into() };
+        store.link_replies("100", &[link("answer", "group", "mine"), link("to-them", "group", "theirs"),
+            link("private", "direct", "mine-direct")]).unwrap();
+        let mut reader = InboxReader::default();
+        let marked = |reader: &mut InboxReader, previews: bool| -> Vec<String> {
+            let found = reader.notice_snapshot(&path, "100", &[], after(3, ""), 20, previews).unwrap();
+            found.incoming.into_iter().filter(|r| r.for_viewer).map(|r| r.id).collect()
+        };
+        assert_eq!(marked(&mut reader, true), ["named", "answer", "sealed-named"]);
+        assert_eq!(marked(&mut reader, false), ["named", "answer", "sealed-named"], "hidden names change nothing");
+        let posted = ["named".to_owned(), "aside".to_owned()];
+        let again = reader.notice_snapshot(&path, "100", &posted, after(100, ""), 1, true).unwrap();
+        assert_eq!(again.active.iter().map(|r| r.for_viewer).collect::<Vec<_>>(), [true, false]);
+        assert!(reader.active_incoming(&path, "100", &posted).unwrap()[0].for_viewer);
+        assert!(reader.incoming_after(&path, "100", after(10, ""), "100", 5).unwrap()[0].for_viewer);
+        // New text leaves the old spans meaningless.
+        store.apply_changes("100", &[InboxChange::Edit { message_id: "named".into(), sender_id: "200".into(),
+            text: "never mind".into(), edited_at_ms: 20 }]).unwrap();
+        assert_eq!(marked(&mut reader, true), ["answer", "sealed-named"]);
         drop(store);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }

@@ -47,7 +47,7 @@ fn messages_json(rows: Vec<messenger_core::sqlite::inbox::IncomingNotice>) -> St
             "id": m.id, "thread_id": m.thread_id, "sender_id": m.sender_id, "body": preview(&m.body),
             "kind": m.kind.code(),
             "timestamp_ms": m.timestamp_ms, "title": m.title, "sender_name": m.sender_name,
-            "encrypted": m.encrypted, "expires_ms": m.expires_ms,
+            "encrypted": m.encrypted, "expires_ms": m.expires_ms, "for_viewer": m.for_viewer,
         }))
         .collect();
     json!({"ok": true, "messages": messages}).to_string()
@@ -71,6 +71,9 @@ struct Line<'a> {
     title: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sender_name: Option<&'a str>,
+    /// Kept with previews off: it says nothing of who or what.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    for_viewer: bool,
 }
 
 fn snapshot_json(
@@ -102,6 +105,7 @@ fn snapshot_json(
                 } else {
                     None
                 },
+                for_viewer: row.for_viewer,
             })
             .collect()
     }
@@ -113,12 +117,27 @@ fn snapshot_json(
     .unwrap_or_else(|_| r#"{"ok":false}"#.to_owned())
 }
 
+/// What `reactionsNative` answers. Java asks only while names may show, so both are here.
+#[cfg_attr(not(any(target_os = "android", feature = "host-jni")), allow(dead_code))]
+fn reactions_json(snapshot: messenger_core::sqlite::inbox::ReactionSnapshot) -> String {
+    let reactions: Vec<Value> = snapshot
+        .fresh
+        .into_iter()
+        .map(|n| json!({
+            "seq": n.seq, "message_id": n.message_id, "thread_id": n.thread_id, "sender_id": n.sender_id,
+            "emoji": n.emoji, "timestamp_ms": n.timestamp_ms, "kind": n.kind.code(),
+            "title": n.title, "sender_name": n.sender_name,
+        }))
+        .collect();
+    json!({"ok": true, "head": snapshot.head, "reactions": reactions, "standing": snapshot.standing}).to_string()
+}
+
 #[cfg(any(target_os = "android", feature = "host-jni"))]
 mod jni_boundary {
     use crate::inbox_jni::{READER, identifier, read_path, read_text};
     use jni::{
         JNIEnv,
-        objects::{JClass, JString, JObjectArray},
+        objects::{JClass, JLongArray, JObjectArray, JString},
         sys::{jboolean, jint, jlong, jstring},
     };
     use std::{
@@ -175,6 +194,48 @@ mod jni_boundary {
                 })
                 .ok()?;
             Some(super::snapshot_json(result, previews))
+        }));
+        if env.exception_check().unwrap_or(true) {
+            return ptr::null_mut();
+        }
+        let value = reply.ok().flatten();
+        env.new_string(value.as_deref().unwrap_or(FAILED))
+            .map(|s| s.into_raw())
+            .unwrap_or(ptr::null_mut())
+    }
+
+    /// The reactions saved after `after` (none when it is negative) and stamped from `since_ms`,
+    /// and which of the `posted` numbers still stand.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeNotify_reactionsNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        path: JString<'_>,
+        account: JString<'_>,
+        after: jlong,
+        since_ms: jlong,
+        posted: JLongArray<'_>,
+    ) -> jstring {
+        let reply = catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            if posted.is_null() {
+                return None;
+            }
+            let count = usize::try_from(env.get_array_length(&posted).ok()?).ok()?;
+            if count > messenger_core::sqlite::inbox::MAX_POSTED {
+                return None;
+            }
+            let mut numbers = vec![0; count];
+            env.get_long_array_region(&posted, 0, &mut numbers).ok()?;
+            let numbers = numbers.into_iter().map(u64::try_from).collect::<Result<Vec<_>, _>>().ok()?;
+            let since = u64::try_from(since_ms).ok()?;
+            let result = READER
+                .with_borrow_mut(|r| {
+                    r.reaction_snapshot(Path::new(&path), &account, u64::try_from(after).ok(), since, &numbers)
+                })
+                .ok()?;
+            Some(super::reactions_json(result))
         }));
         if env.exception_check().unwrap_or(true) {
             return ptr::null_mut();
@@ -279,5 +340,27 @@ mod tests {
         }
         let wrong: Value = serde_json::from_str(&incoming_json(&mut reader, &path, "999", 0, "", "999", 5)).unwrap();
         assert_eq!(wrong["error"], "owner_mismatch");
+    }
+
+    #[test]
+    fn the_reaction_reply_and_the_mention_flag_reach_java_without_names_when_hidden() {
+        use messenger_core::sqlite::inbox::{IncomingNotice, MessageKind, NoticeSnapshot, ReactionNotice, ReactionSnapshot};
+        let reply: Value = serde_json::from_str(&reactions_json(ReactionSnapshot {
+            head: 9,
+            standing: vec![3, 4],
+            fresh: vec![ReactionNotice { seq: 9, message_id: "m".into(), thread_id: "t".into(), sender_id: "200".into(),
+                emoji: "a".into(), timestamp_ms: 7, kind: MessageKind::Image, title: Some("chat".into()), sender_name: None }],
+        })).unwrap();
+        assert_eq!(reply, json!({"ok": true, "head": 9, "standing": [3, 4], "reactions": [{
+            "seq": 9, "message_id": "m", "thread_id": "t", "sender_id": "200", "emoji": "a", "timestamp_ms": 7,
+            "kind": 1, "title": "chat", "sender_name": null }]}));
+        let row = |for_viewer| IncomingNotice { id: "m".into(), thread_id: "t".into(), sender_id: "200".into(),
+            body: "text".into(), timestamp_ms: 7, expires_ms: None, title: Some("chat".into()),
+            sender_name: Some("name".into()), encrypted: false, kind: MessageKind::Text, for_viewer };
+        let hidden: Value = serde_json::from_str(&snapshot_json(
+            NoticeSnapshot { active: vec![row(true)], incoming: vec![row(false)] }, false)).unwrap();
+        assert_eq!(hidden["active"][0]["for_viewer"], true);
+        assert!(hidden["messages"][0]["for_viewer"].is_null());
+        assert!(hidden["active"][0]["title"].is_null() && hidden["active"][0]["body"].is_null());
     }
 }
