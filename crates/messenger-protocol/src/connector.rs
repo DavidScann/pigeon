@@ -15,6 +15,7 @@ mod chat_state;
 mod core;
 mod history;
 mod http;
+mod join;
 mod manage;
 mod media;
 mod people;

@@ -271,6 +271,8 @@ pub(super) enum PendingKind {
     },
     History,
     /// One page of a chat's attachments. Its answer is read apart from the inbox.
+    /// Joining a group by its link.
+    Join,
     Media {
         thread_key: i64,
     },
@@ -967,7 +969,7 @@ impl Connector {
                         page: None,
                     }),
                     Some(Pending {
-                        kind: PendingKind::Manage { .. } | PendingKind::Block { .. },
+                        kind: PendingKind::Manage { .. } | PendingKind::Block { .. } | PendingKind::Join,
                         task_id,
                         ..
                     }) => out.push(ConnectorEvent::ManageResult {
@@ -1031,6 +1033,7 @@ impl Connector {
                             | PendingKind::Chat { .. }
                             | PendingKind::Manage { .. }
                             | PendingKind::Block { .. }
+                            | PendingKind::Join
                     ))
                 && !envelope.answers(p.request_id)
             {
@@ -1090,6 +1093,7 @@ impl Connector {
                 Some(super::people::answered(p.task_id, user_id, answered))
             }
             PendingKind::History => Some(super::history::answered(p.task_id, answered)),
+            PendingKind::Join => Some(super::join::answered(p.task_id, answered)),
             PendingKind::Manage { thread_key } => {
                 Some(super::manage::answered(p.task_id, thread_key, answered))
             }

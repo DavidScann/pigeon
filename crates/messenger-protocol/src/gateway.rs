@@ -10,6 +10,7 @@ pub mod archive;
 pub mod connect;
 pub mod frame;
 pub mod ids;
+pub mod join;
 mod json;
 pub mod machine;
 pub mod manage;
