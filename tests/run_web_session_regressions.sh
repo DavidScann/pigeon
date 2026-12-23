@@ -60,6 +60,8 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/NotificationPlannerTest.java" \
     "$web_src/ReactionNews.java" "$web_repo/tests/web-session-host/ReactionNewsTest.java" \
     "$web_src/DataSaver.java" "$web_repo/tests/web-session-host/DataSaverTest.java" \
+    "$web_src/MediaData.java" "$web_src/MediaFiles.java" "$web_src/MediaTransfer.java" "$web_src/MediaProgress.java" \
+    "$web_src/NativeMedia.java" "$web_repo/tests/web-session-host/MediaTransferTest.java" \
     "$web_repo/tests/web-session-host/CallPlannerTest.java" \
     "$web_repo/tests/web-session-host/CallHandoffTest.java" \
     "$web_repo/tests/web-session-host/NativeChatDraftsTest.java" \
@@ -92,6 +94,8 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeStatusTe
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NotificationPlannerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ReactionNewsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.DataSaverTest
+# A heap smaller than the largest file it copies: what grows with the file fails here.
+java -ea -Xmx48m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MediaTransferTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallPlannerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ExpiryRulesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ComposerRulesTest

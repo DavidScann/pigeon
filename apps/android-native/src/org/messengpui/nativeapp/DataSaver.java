@@ -64,6 +64,13 @@ final class DataSaver {
         } catch (RuntimeException unavailable) { return false; }
     }
 
+    /** Whether the network in use is one Android counts as metered. Unknown counts as not. */
+    static boolean metered(Context context) {
+        ConnectivityManager network = context.getSystemService(ConnectivityManager.class);
+        try { return network != null && network.isActiveNetworkMetered(); }
+        catch (RuntimeException unavailable) { return false; }
+    }
+
     /** Safe on any thread. */
     boolean sparing() {
         long now = SystemClock.elapsedRealtime();

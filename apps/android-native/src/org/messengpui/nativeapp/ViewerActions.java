@@ -33,13 +33,20 @@ final class ViewerActions {
         void discard();
     }
 
+    /** Puts the whole file into an entry. */
+    private interface Body {
+        void writeTo(OutputStream out) throws IOException;
+    }
+
     /** Writes and publishes, or removes what was made. {@code data} stays the caller's. */
-    static boolean write(Entry entry, byte[] data) {
+    static boolean write(Entry entry, byte[] data) { return fill(entry, out -> out.write(data)); }
+
+    private static boolean fill(Entry entry, Body body) {
         boolean saved = false;
         try {
             try (OutputStream out = entry.open()) {
                 if (out == null) return false;
-                out.write(data);
+                body.writeTo(out);
             }
             entry.publish();
             saved = true;
@@ -53,9 +60,9 @@ final class ViewerActions {
 
     /** Worker only. */
     @TargetApi(29)
-    static boolean saveToGallery(ContentResolver resolver, byte[] data, String name, String mime) {
+    static boolean saveToGallery(ContentResolver resolver, MediaData data, String name, String mime) {
         final boolean video = mime.startsWith("video/");
-        return write(new Entry() {
+        return fill(new Entry() {
             private Uri uri;
 
             @Override public OutputStream open() throws IOException {
@@ -83,7 +90,7 @@ final class ViewerActions {
                 try { resolver.delete(uri, null, null); }
                 catch (RuntimeException ignored) { /* A pending entry stays hidden and Android expires it. */ }
             }
-        }, data);
+        }, data::writeTo);
     }
 
     /** The share sheet for one file already published by {@link SharedFileProvider}. Only the chosen app reads it. */
