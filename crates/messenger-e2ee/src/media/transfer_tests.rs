@@ -135,6 +135,9 @@ fn a_file_that_fails_any_check_is_removed_and_never_given() {
     };
     let mut wrong_plain = Sent::new(size);
     wrong_plain.hash[0] ^= 1;
+    // The bytes and their MAC are good; only what the sender stated of them differs.
+    let mut wrong_cipher = Sent::new(size);
+    wrong_cipher.encrypted_hash[0] ^= 1;
     let mut short = Sent::new(size);
     short.data.truncate(short.data.len() - 16);
     let mut long = Sent::new(size);
@@ -147,6 +150,7 @@ fn a_file_that_fails_any_check_is_removed_and_never_given() {
         ("MAC over the last block", flip(Sent::new(size).data.len() - TAG - 1, true)),
         ("the tag itself", flip(Sent::new(size).data.len() - 1, true)),
         ("plain hash", wrong_plain),
+        ("the stated cipher hash", wrong_cipher),
         ("short", short.restated()),
         ("long", long.restated()),
         ("not whole blocks", odd.restated()),

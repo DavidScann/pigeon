@@ -149,6 +149,7 @@ public final class LargeAttachmentTest {
         long whole = files.take(false, MediaFiles.CAP);
         check(whole == MediaFiles.LARGEST, "enough free space for this test");
         long second = files.take(false, MediaFiles.CAP), third = files.take(false, MediaFiles.CAP);
+        check(second == MediaFiles.LARGEST && third == MediaFiles.LARGEST, "nothing stays promised after a copy");
         Made unread = new Made(20_000_000, new byte[0]);
         check(refused(files, unread, 20_000_000, false) == LargeAttachment.NoRoom.class && unread.at == 0,
                 "no room is said before anything is read");

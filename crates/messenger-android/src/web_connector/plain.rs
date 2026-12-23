@@ -1686,7 +1686,7 @@ mod tests {
         use messenger_protocol::web_session::upload::MAX_UPLOAD_FILE;
         fixture(|store, shared| {
             assert!(shared.queue_plain_file("11", large_sample(MAX_UPLOAD_FILE + 1)).is_none());
-            for mode in ["complete", "cancel before", "cancel during", "off", "ended", "failed"] {
+            for mode in ["complete", "cancel before", "cancel during", "cancel taken", "off", "ended", "failed"] {
                 let mut gateway = Mock::default();
                 let (started, rx) = mpsc::channel();
                 let (resume, wait) = mpsc::sync_channel(1);
@@ -1715,6 +1715,8 @@ mod tests {
                 assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Some(MAX_UPLOAD_FILE));
                 match mode {
                     "cancel during" => assert!(shared.cancel_upload(request)),
+                    // A cancel has taken the entry and has not yet raised its flag.
+                    "cancel taken" => assert!(lock(&shared.uploads).remove(&request).is_some()),
                     "off" => shared.set_sending_allowed(false),
                     "ended" => shared.finish_plain(),
                     _ => {}
