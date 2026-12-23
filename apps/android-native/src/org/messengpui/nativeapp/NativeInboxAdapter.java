@@ -1046,6 +1046,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                 text = MentionStyle.marked(text, caption.length(), message.mentions);
             }
             body.setText(text);
+            if (features != null && !message.unsent) features.addresses(body);
             // An unsent message is a notice, not text: quieter than the rest.
             body.setTextColor(blue ? palette.inkOn(accent) : message.unsent ? palette.muted : palette.ink);
             // How far our message got, in words: the line a tap shows, and the last thing TalkBack says.

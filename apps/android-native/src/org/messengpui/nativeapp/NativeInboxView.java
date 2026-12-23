@@ -153,6 +153,11 @@ final class NativeInboxView {
         default void pinMessage(NativeInbox.Message row, boolean pin) {}
         /** The text with its web and mail addresses marked. */
         default CharSequence links(String text) { return text; }
+        /**
+         * Marks the street addresses in a message's text, now or when the phone has found them. Must not
+         * change the view's size.
+         */
+        default void addresses(TextView message) {}
         /** Opens the address at this point of a message, if there is one. */
         default boolean openLink(TextView message, float x, float y) { return false; }
         /** Puts message text on the clipboard. */

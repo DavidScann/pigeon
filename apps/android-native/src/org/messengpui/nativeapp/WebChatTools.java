@@ -116,6 +116,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private SharedMediaScreen sharedMedia;
     private ChatDetailsScreen details;
     private final PersonScreen person;
+    private final StreetAddresses streets;
     /** The chat whose details are open or being read, or null. */
     private String detailsThread;
     private MediaViewer viewer;
@@ -171,6 +172,7 @@ final class WebChatTools implements NativeInboxView.Features {
         MessageExpiry.onRemoved(voiceRemoved);
         drafts = new NativeChatDrafts(activity, account);
         manager = new ChatManager(activity, account, palette, media::avatar, media::savedAvatar);
+        streets = StreetAddresses.create(activity, activity::runOnUiThread);
         person = new PersonScreen(activity, palette, new PersonHost());
         manager.people(this::openPerson);
         polls = new PollActions(activity, account, palette);
@@ -285,6 +287,18 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public CharSequence links(String text) { return ChatLinks.mark(text); }
+
+    @Override public void addresses(TextView message) {
+        if (streets == null) return;
+        String text = message.getText().toString();
+        streets.find(text, ranges -> {
+            // The row may show another message by now.
+            if (disposed || !text.equals(message.getText().toString())) return;
+            CharSequence marked = ChatLinks.withAddresses(message.getText(), ranges);
+            // The same characters with an underline: the row keeps its size.
+            if (marked != null) message.setText(marked);
+        });
+    }
 
     @Override public boolean openLink(TextView message, float x, float y) { return ChatLinks.openAt(message, x, y); }
 
