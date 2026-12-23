@@ -138,6 +138,10 @@ final class NativeInboxView {
         default void voice(String thread, NativeSendBar bar) {}
         /** The cancel control was tapped: discard the recording in progress, if any. */
         default void voiceDiscard() {}
+        /** The microphone is being held: start a recording that lasts until it is let go. False when none started. */
+        default boolean voiceHold(String thread, NativeSendBar bar) { return false; }
+        /** The held microphone was let go: end the recording and show it for review. */
+        default void voiceRelease() {}
         /** Report just the visible head. The session checks the account, route and sharing switches. */
         default void viewed(String thread, String messageId) {}
         /**

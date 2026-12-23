@@ -7,8 +7,12 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -57,6 +61,13 @@ final class NativeSendBar {
     private String heldChoicesFor;
     private Consumer<String> heldChanged;
     private TextView attach, emojis, mic, micCancel;
+    /** The line shown while the microphone is held. */
+    private TextView holdHint;
+    private HoldToRecord hold;
+    private Runnable holdTimer, hideHint;
+    /** The composer generation the microphone was pressed in, and the recording's time so far. */
+    private long pressedIn;
+    private String heldFor = "0:00";
     /** The emoji and sticker panel in the keyboard's place; null where the host offers none. */
     private final ComposerPanel panel;
     private final ComposerFold fold = new ComposerFold();
@@ -147,6 +158,12 @@ final class NativeSendBar {
         status.addView(line);
         status.addView(contextRow);
         status.addView(suggestions);
+        holdHint = new TextView(context);
+        holdHint.setTextSize(14);
+        holdHint.setTextColor(palette.muted);
+        holdHint.setPadding(dp(16), dp(4), dp(16), 0);
+        holdHint.setVisibility(View.GONE);
+        status.addView(holdHint);
         root.addView(status);
         LinearLayout bar = new LinearLayout(context);
         bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -217,6 +234,7 @@ final class NativeSendBar {
             mic = tool(RECORD, "Record voice message");
             mic.setVisibility(View.GONE);
             mic.setOnClickListener(v -> { if (features != null && ready() && flow.canSend()) features.voice(thread, NativeSendBar.this); });
+            holdable(mic);
             bar.addView(mic, touch(mic, 44));
         }
         send = new TextView(context) {
@@ -240,6 +258,84 @@ final class NativeSendBar {
         }
         parent.addView(root, new LinearLayout.LayoutParams(-1, -2));
         keepHintOnOneLine();
+    }
+
+    /**
+     * Press and hold on the microphone, beside its tap. Under touch exploration only the tap way is left, as a
+     * held touch there belongs to the screen reader.
+     */
+    private void holdable(TextView button) {
+        hold = new HoldToRecord(new HoldToRecord.Recorder() {
+            @Override public boolean start() {
+                if (!ready() || !flow.canSend() || flow.generation() != pressedIn) return false;
+                heldFor = "0:00";
+                if (!features.voiceHold(thread, NativeSendBar.this)) return false;
+                button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                return true;
+            }
+            @Override public void finish() { features.voiceRelease(); }
+            @Override public void discard(boolean tooShort) {
+                features.voiceDiscard();
+                flash(tooShort ? "Hold longer to record, or tap" : "Recording discarded");
+            }
+        }, dp(96));
+        holdTimer = () -> { hold.held(System.nanoTime() / 1_000_000L); showHold(); };
+        hideHint = () -> { if (!hold.holding()) holdHint.setVisibility(View.GONE); };
+        boolean[] ours = {false};
+        button.setOnTouchListener((view, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                // While a tapped recording runs, the button stops it as before.
+                ours[0] = !recording && !exploring();
+                if (!ours[0]) return false;
+                pressedIn = flow.generation();
+                hold.down(event.getRawX(), event.getRawY());
+                view.setPressed(true);
+                // Nothing above may take the finger away to scroll while it is held.
+                if (view.getParent() != null) view.getParent().requestDisallowInterceptTouchEvent(true);
+                view.postDelayed(holdTimer, ViewConfiguration.getLongPressTimeout());
+                return true;
+            }
+            if (!ours[0]) return false;
+            if (action == MotionEvent.ACTION_MOVE) hold.move(event.getRawX(), event.getRawY());
+            else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                view.removeCallbacks(holdTimer);
+                view.setPressed(false);
+                if (action == MotionEvent.ACTION_CANCEL) hold.cancel();
+                else if (hold.up(System.nanoTime() / 1_000_000L)) view.performClick();
+            }
+            showHold();
+            return true;
+        });
+    }
+
+    private boolean exploring() {
+        AccessibilityManager reader = (AccessibilityManager) context.getSystemService(Context.ACCESSIBILITY_SERVICE);
+        return reader != null && reader.isTouchExplorationEnabled();
+    }
+
+    private void showHold() {
+        if (!hold.holding()) return;
+        holdHint.removeCallbacks(hideHint);
+        holdHint.setText(heldFor + (hold.leaving() ? " \u00b7 Let go to discard"
+                : " \u00b7 Slide away to cancel. Let go to review."));
+        holdHint.setVisibility(View.VISIBLE);
+    }
+
+    /** Says for a moment why nothing was kept. */
+    private void flash(String words) {
+        holdHint.setText(words);
+        holdHint.setVisibility(View.VISIBLE);
+        holdHint.postDelayed(hideHint, 2500);
+    }
+
+    /** Ends a press that must not outlive its chat or the screen. */
+    private void dropHold() {
+        if (mic == null) return;
+        mic.removeCallbacks(holdTimer);
+        mic.setPressed(false);
+        hold.cancel();
+        holdHint.setVisibility(View.GONE);
     }
 
     private ComposerPanel.Keys panelKeys() {
@@ -390,6 +486,13 @@ final class NativeSendBar {
     void voiceState(boolean isRecording, String elapsed) {
         recording = isRecording;
         if (mic == null) return;
+        if (isRecording) {
+            if (elapsed != null) heldFor = elapsed;
+            showHold();
+        } else if (hold.holding()) {
+            hold.ended();
+            holdHint.setVisibility(View.GONE);
+        }
         micCancel.setVisibility(isRecording ? View.VISIBLE : View.GONE);
         if (isRecording) {
             mic.setText(elapsed == null ? "0:00" : elapsed);
@@ -849,6 +952,7 @@ final class NativeSendBar {
     }
 
     private void leaveThread() {
+        dropHold();
         if (recording && features != null) features.voiceDiscard();
         // A pending erase cannot authorize a later send from a closed or replaced screen.
         cancelClear();
@@ -898,6 +1002,7 @@ final class NativeSendBar {
     }
 
     void pauseTyping() {
+        dropHold();
         flow.pauseTyping();
         cancelClear();
         flushDraft();

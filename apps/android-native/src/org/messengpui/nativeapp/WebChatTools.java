@@ -12,6 +12,8 @@ import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.*;
 import android.graphics.drawable.*;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -74,6 +76,8 @@ final class WebChatTools implements NativeInboxView.Features {
     private String voiceThread;
     private NativeSendBar pendingVoiceBar;
     private String pendingVoiceThread;
+    /** Held while a held recording runs, so that a ringing phone ends it. */
+    private AudioFocusRequest focus;
     private final Handler voiceTick = new Handler(Looper.getMainLooper());
     private final Runnable voiceTicker = new Runnable() {
         @Override public void run() {
@@ -1061,6 +1065,47 @@ final class WebChatTools implements NativeInboxView.Features {
         startRecording(bar, thread, opened);
     }
 
+    /**
+     * The microphone is held. Without the permission this only asks for it: the finger is gone by the time the
+     * answer comes, so the answer starts nothing.
+     */
+    @Override public boolean voiceHold(String thread, NativeSendBar bar) {
+        if (disposed || recorder != null || pendingVoiceBar != null || !activity.hasWindowFocus()) return false;
+        long opened = bar.generation();
+        if (thread == null || !bar.acceptsFile(thread, opened)) return false;
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            try { activity.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, VOICE_REQUEST); }
+            catch (RuntimeException unavailable) { /* Asked again at the next press. */ }
+            return false;
+        }
+        AudioFocusRequest wanted = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                .setOnAudioFocusChangeListener(change -> {
+                    // A call takes the sound. A passing notification that only asks to duck does not.
+                    if (change != AudioManager.AUDIOFOCUS_LOSS && change != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) return;
+                    discardVoiceNote();
+                    note("Recording discarded");
+                }, voiceTick).build();
+        AudioManager sound = (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
+        if (sound == null || sound.requestAudioFocus(wanted) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            note("Could not start recording");
+            return false;
+        }
+        focus = wanted;
+        startRecording(bar, thread, opened);
+        if (recorder != null) return true;
+        leaveFocus();
+        return false;
+    }
+
+    /** The held microphone was let go. The note is reviewed, as after a tap; only Send there sends it. */
+    @Override public void voiceRelease() { stopVoiceNote(); }
+
+    private void leaveFocus() {
+        AudioManager sound = focus == null ? null : (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
+        if (sound != null) sound.abandonAudioFocusRequest(focus);
+        focus = null;
+    }
+
     /** The cancel control was tapped: drop the recording without sending. */
     @Override public void voiceDiscard() { discardVoiceNote(); }
 
@@ -1070,10 +1115,12 @@ final class WebChatTools implements NativeInboxView.Features {
         String thread = pendingVoiceThread;
         pendingVoiceBar = null;
         pendingVoiceThread = null;
-        if (disposed || bar == null) return;
+        if (disposed) return;
         boolean granted = results != null && results.length > 0
                 && results[0] == PackageManager.PERMISSION_GRANTED;
         if (!granted) { note("Microphone permission is needed for a voice note"); return; }
+        // Null when the ask came from a held microphone.
+        if (bar == null) return;
         startRecording(bar, thread, pendingVoiceGeneration);
     }
 
@@ -1093,6 +1140,7 @@ final class WebChatTools implements NativeInboxView.Features {
     /** Stops the recording, reads it off the main thread, deletes the file, then confirms before sending. */
     private void stopVoiceNote() {
         voiceTick.removeCallbacks(voiceTicker);
+        leaveFocus();
         VoiceRecorder rec = recorder;
         NativeSendBar bar = voiceBar;
         String thread = voiceThread;
@@ -1156,6 +1204,7 @@ final class WebChatTools implements NativeInboxView.Features {
     /** Drops the recording in progress and any pending permission ask's recorder, keeping no partial file. */
     private void discardVoiceNote() {
         voiceTick.removeCallbacks(voiceTicker);
+        leaveFocus();
         VoiceRecorder rec = recorder;
         NativeSendBar bar = voiceBar;
         recorder = null;

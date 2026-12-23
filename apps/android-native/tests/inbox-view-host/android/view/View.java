@@ -36,6 +36,13 @@ public class View {
     public static final int ACCESSIBILITY_LIVE_REGION_NONE = 0, ACCESSIBILITY_LIVE_REGION_POLITE = 1;
 
     public interface OnClickListener { void onClick(View view); }
+    public interface OnTouchListener { boolean onTouch(View view, MotionEvent event); }
+    private OnTouchListener touch;
+    private boolean pressed;
+    public void setOnTouchListener(OnTouchListener value) { touch = value; }
+    public void setPressed(boolean value) { pressed = value; }
+    public boolean isPressed() { return pressed; }
+    public boolean performHapticFeedback(int kind) { return true; }
     public interface OnLongClickListener { boolean onLongClick(View view); }
 
     private Object tag;
@@ -218,7 +225,7 @@ public class View {
     public CharSequence getAccessibilityClassName() { return "android.view.View"; }
     public boolean hasFocus() { return false; }
     public void clearFocus() {}
-    public boolean dispatchTouchEvent(MotionEvent event) { return false; }
+    public boolean dispatchTouchEvent(MotionEvent event) { return touch != null && touch.onTouch(this, event); }
     public android.os.IBinder getWindowToken() { return null; }
     public void setOnClickListener(OnClickListener value) { click = value; if (value != null) clickable = true; }
     public void setOnLongClickListener(OnLongClickListener value) { longClick = value; longClickable = value != null; }

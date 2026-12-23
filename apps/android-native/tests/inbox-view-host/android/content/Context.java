@@ -4,7 +4,10 @@ public class Context {
     private final android.content.res.Resources resources = new android.content.res.Resources();
     public android.content.res.Resources getResources() { return resources; }
     public static final String INPUT_METHOD_SERVICE = "input_method";
-    public Object getSystemService(String name) { return null; }
+    public static final String ACCESSIBILITY_SERVICE = "accessibility";
+    /** The screen reader a test switches on. */
+    public static Object readerForTest;
+    public Object getSystemService(String name) { return ACCESSIBILITY_SERVICE.equals(name) ? readerForTest : null; }
     public final <T> T getSystemService(Class<T> type) { return null; }
     public static final int MODE_PRIVATE = 0;
     /** Preference files by name, for every context of a test. */

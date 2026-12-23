@@ -27,6 +27,7 @@ public final class ComposerTest {
         stickerPage();
         leaving();
         foldingButtons();
+        holdingTheMicrophone();
         attachSheet();
         withoutAPanel();
         System.out.println("ComposerTest: " + assertions + " assertions passed");
@@ -108,6 +109,16 @@ public final class ComposerTest {
         @Override public void avatar(TextView view, String key) {}
         @Override public void openMedia(NativeInbox.Message row) {}
         @Override public void pick(String thread, NativeSendBar from) { picks.add(thread); }
+        /** What the microphone asked of the screen, in order. */
+        final List<String> voice = new ArrayList<>();
+        @Override public void voice(String thread, NativeSendBar from) { voice.add("tap"); }
+        @Override public boolean voiceHold(String thread, NativeSendBar from) {
+            voice.add("hold " + thread);
+            from.voiceState(true, "0:00");
+            return true;
+        }
+        @Override public void voiceRelease() { voice.add("review"); bar.voiceState(false, null); }
+        @Override public void voiceDiscard() { voice.add("discard"); bar.voiceState(false, null); }
         @Override public void pickEmoji(Consumer<String> chosen) { popups.add(chosen); }
         @Override public void dispose() {}
         @Override public int accent(String thread) { return 0; }
@@ -322,6 +333,70 @@ public final class ComposerTest {
         offline.bar.refresh();
         offline.key(2).performClick();
         check(offline.screen.stickers.isEmpty(), "nothing is read while sending is unavailable");
+    }
+
+    private static void touch(TextView mic, int action, float x, float y) {
+        mic.dispatchTouchEvent(new android.view.MotionEvent(action, x, y, 0, 1));
+    }
+
+    private static void holdingTheMicrophone() {
+        Composer c = new Composer();
+        TextView mic = (TextView) c.entry.getChildAt(4);
+        android.widget.TextView hint = (TextView) ((LinearLayout) c.root.getChildAt(0)).getChildAt(3);
+        check("Record voice message".contentEquals(mic.getContentDescription()), "this is the microphone");
+
+        touch(mic, android.view.MotionEvent.ACTION_DOWN, 0, 0);
+        check(mic.isPressed() && c.voice.isEmpty(), "nothing yet");
+        touch(mic, android.view.MotionEvent.ACTION_UP, 0, 0);
+        check(c.voice.equals(java.util.Arrays.asList("tap")) && !mic.runDelayed(), "a tap is the tap, and no timer stays");
+
+        c.voice.clear();
+        touch(mic, android.view.MotionEvent.ACTION_DOWN, 0, 0);
+        check(mic.runDelayed() && c.voice.equals(java.util.Arrays.asList("hold 100")), "held past the delay");
+        check(hint.getVisibility() == View.VISIBLE && hint.getText().toString().startsWith("0:00")
+                && hint.getText().toString().contains("Slide away to cancel"), "the hint and the time: " + hint.getText());
+        c.bar.voiceState(true, "0:03");
+        check(hint.getText().toString().startsWith("0:03"), "the time goes on");
+        touch(mic, android.view.MotionEvent.ACTION_MOVE, -200, 0);
+        check(hint.getText().toString().contains("Let go to discard"), "slid away");
+        touch(mic, android.view.MotionEvent.ACTION_UP, -200, 0);
+        check(c.voice.equals(java.util.Arrays.asList("hold 100", "discard"))
+                && hint.getText().toString().equals("Recording discarded") && c.sender.sent.isEmpty(), "nothing kept");
+
+        // A touch the system takes away, an incoming call for one, ends the recording and keeps nothing.
+        c.voice.clear();
+        touch(mic, android.view.MotionEvent.ACTION_DOWN, 0, 0);
+        mic.runDelayed();
+        touch(mic, android.view.MotionEvent.ACTION_CANCEL, 0, 0);
+        check(c.voice.equals(java.util.Arrays.asList("hold 100", "discard")), "a lost touch");
+
+        // Leaving the chat or the screen before the delay: the timer starts nothing.
+        for (boolean away : new boolean[] {false, true}) {
+            Composer left = new Composer();
+            TextView button = (TextView) left.entry.getChildAt(4);
+            touch(button, android.view.MotionEvent.ACTION_DOWN, 0, 0);
+            if (away) left.bar.pauseTyping();
+            else left.chat("200");
+            check(!button.runDelayed() && left.voice.isEmpty(), "no recording after the chat or screen went");
+        }
+        c.voice.clear();
+        touch(mic, android.view.MotionEvent.ACTION_DOWN, 0, 0);
+        mic.runDelayed();
+        c.bar.pauseTyping();
+        check(c.voice.equals(java.util.Arrays.asList("hold 100", "discard")), "leaving the screen ends it");
+        touch(mic, android.view.MotionEvent.ACTION_UP, 0, 0);
+        check(c.voice.size() == 2, "and letting go then does nothing");
+
+        // Under touch exploration the listener stands aside, so the button is only tapped.
+        android.view.accessibility.AccessibilityManager reader = new android.view.accessibility.AccessibilityManager();
+        reader.exploring = true;
+        Context.readerForTest = reader;
+        c.voice.clear();
+        check(!mic.dispatchTouchEvent(new android.view.MotionEvent(android.view.MotionEvent.ACTION_DOWN, 0, 0, 0, 1))
+                && !mic.runDelayed() && !mic.dispatchTouchEvent(
+                        new android.view.MotionEvent(android.view.MotionEvent.ACTION_UP, 0, 0, 0, 1))
+                && c.voice.isEmpty(), "touch exploration keeps the tap way");
+        Context.readerForTest = null;
     }
 
     private static void foldingButtons() {
