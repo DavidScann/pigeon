@@ -69,6 +69,10 @@ pub use manage::{ChatInfo, ChatMember, MAX_LISTED_MEMBERS, MAX_MUTE_UPDATES, mut
 mod blocks;
 pub use blocks::{MAX_BLOCK_UPDATES, MAX_LISTED_BLOCKED};
 
+#[path = "inbox_restrictions.rs"]
+mod restrictions;
+pub use restrictions::{MAX_LISTED_RESTRICTED, RestrictedPerson};
+
 #[path = "inbox_directory.rs"]
 mod directory;
 pub use directory::{CallTarget, ContactName, MAX_ADOPTED_KEYS, MAX_DIRECTORY_UPDATES, MAX_NAME_LOOKUPS, ParticipantChange, ThreadPeer, ThreadRoute};
@@ -395,6 +399,7 @@ impl InboxStore {
             folders::migrate(&tx)?;
             manage::migrate(&tx)?;
             blocks::migrate(&tx)?;
+            restrictions::migrate(&tx)?;
             nicknames::migrate(&tx)?;
             events::migrate(&tx)?;
             mentions::migrate(&tx)?;
@@ -486,6 +491,7 @@ impl InboxStore {
         folders::migrate(&tx)?;
         manage::migrate(&tx)?;
         blocks::migrate(&tx)?;
+        restrictions::migrate(&tx)?;
         nicknames::migrate(&tx)?;
         events::migrate(&tx)?;
         mentions::migrate(&tx)?;
@@ -632,14 +638,21 @@ impl InboxStore {
         let derive_titles = with_messages && directory::available(tx)?;
         let has_threads = threads_schema(tx)?.is_some();
         let filed = folders::available(tx)?;
+        // A restricted person's chat has left the main and unread lists. A search still finds it.
+        let restricting = restrictions::available(tx)?
+            && (list == ThreadList::Unread || list == ThreadList::Chats && filter.is_none());
         // A store without thread metadata has neither a count nor a mark.
         if list == ThreadList::Unread && !has_threads { return Ok(None); }
         if has_threads || with_messages {
             let searching = filter.is_some();
+            let within = |thread: &str| {
+                let condition = list.condition(thread, searching, filed);
+                if restricting { format!("{condition} AND NOT {}", restrictions::shown(thread)) } else { condition }
+            };
             let sql = if list == ThreadList::Unread {
                 // Starts from the unread chats alone, so a page costs the same however many are read.
                 let marked = if marks::available(tx)? { "UNION SELECT thread_id FROM inbox_unread_marks" } else { "" };
-                let condition = list.condition("unread.id", searching, filed);
+                let condition = within("unread.id");
                 format!("WITH unread(id) AS (
                    SELECT thread_id FROM inbox_threads WHERE unread_count>0 {marked}
                  ), merged AS (
@@ -657,7 +670,7 @@ impl InboxStore {
                 format!("SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count,0 FROM inbox_threads
                  WHERE (?1 IS NULL OR (last_activity_ms,thread_id)<(?1,?2)) AND {}
                  ORDER BY last_activity_ms DESC,thread_id DESC LIMIT ?3",
-                    list.condition("inbox_threads.thread_id", searching, filed))
+                    within("inbox_threads.thread_id"))
             } else if has_threads {
                 // Walk the (thread_id, timestamp_ms, id) index once per distinct conversation.
                 // Checking membership for every message makes the list slow on long histories.
@@ -680,14 +693,14 @@ impl InboxStore {
                  SELECT thread_id,name,kind,encrypted,activity,unread_count,has_messages FROM merged
                  WHERE ?1 IS NULL OR (activity,thread_id)<(?1,?2)
                  ORDER BY activity DESC,thread_id DESC LIMIT ?3",
-                    list.condition("heads.thread_id", searching, filed))
+                    within("heads.thread_id"))
             } else {
                 format!("SELECT thread_id,NULL,0,0,max(timestamp_ms) AS activity,NULL,1 FROM inbox_messages
                  WHERE {}
                  GROUP BY thread_id
                  HAVING ?1 IS NULL OR (activity,thread_id)<(?1,?2)
                  ORDER BY activity DESC,thread_id DESC LIMIT ?3",
-                    list.condition("inbox_messages.thread_id", searching, filed))
+                    within("inbox_messages.thread_id"))
             };
             let mut statement = tx.prepare(&sql)?;
             let scan_limit = if filter.is_some() { -1 } else { (limit + 1) as i64 };

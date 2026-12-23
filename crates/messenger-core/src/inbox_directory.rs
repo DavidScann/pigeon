@@ -6,7 +6,7 @@
 //! server left unnamed and to show who sent a message. Names are personal
 //! data: nothing here logs, formats or returns one outside a result value.
 
-use super::{InboxReader, InboxStore, MAX_NAME_BYTES, StorageError, ThreadFolder, blocks, error, folders, nicknames, read_progress, state::exact, valid_id};
+use super::{InboxReader, InboxStore, MAX_NAME_BYTES, StorageError, ThreadFolder, blocks, error, folders, nicknames, read_progress, restrictions, state::exact, valid_id};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::HashMap;
 
@@ -74,7 +74,12 @@ fn route_in_transaction(tx: &Transaction<'_>, account: &str, id: &str) -> Result
     valid_id(id)?;
     read_progress(tx, account)?;
     // Known without the thread row, so it must not depend on one.
-    let folder = folders::read(tx, id)?;
+    let mut folder = folders::read(tx, id)?;
+    // A restriction can file the chat as hidden, and a restricted person can still be written to.
+    // Sharing is held back by `may_share_activity`, not by the folder.
+    if folder == ThreadFolder::Hidden && restrictions::is_shown(tx, id)? {
+        folder = ThreadFolder::Inbox;
+    }
     let held = (!folder.reachable()).then_some(folder);
     let unknown = ThreadRoute { kind: 0, peer: ThreadPeer::Unknown, held, blocked: false };
     if super::threads_schema(tx)?.is_none() || !available(tx)? { return Ok(unknown); }

@@ -7,7 +7,7 @@
 
 use super::{
     InboxReader, InboxStore, StorageError, ThreadFolder, admins, blocks, chat_facts, directory, error, folders,
-    nicknames, read_progress, read_thread, state, threads_schema, valid_id,
+    nicknames, read_progress, read_thread, restrictions, state, threads_schema, valid_id,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{fmt, path::Path};
@@ -52,6 +52,8 @@ pub struct ChatInfo {
     pub peer: Option<String>,
     /// The account blocked [`Self::peer`].
     pub blocked: bool,
+    /// The account restricted the other person, and no block has taken that over.
+    pub restricted: bool,
     /// The group's invite link while it is on, or empty.
     pub invite: String,
     /// Whether an admin must approve new members, when a row has said.
@@ -69,6 +71,7 @@ impl fmt::Debug for ChatInfo {
             .field("members", &self.members.len())
             .field("folder", &self.folder)
             .field("blocked", &self.blocked)
+            .field("restricted", &self.restricted)
             .finish_non_exhaustive()
     }
 }
@@ -144,11 +147,18 @@ fn info_in_transaction(
     }
     let other = blocks::other_person(tx, account, thread, meta.kind, meta.encrypted)?;
     let facts = chat_facts::read(tx, thread)?;
+    let restricted = restrictions::is_shown(tx, thread)?;
+    // As for sending: a restriction can file the chat as hidden, and it stays usable.
+    let folder = match folders::read(tx, thread)? {
+        ThreadFolder::Hidden if restricted => ThreadFolder::Inbox,
+        folder => folder,
+    };
     Ok(Some(ChatInfo {
         invite: facts.invite,
         approval: facts.approval,
         disappearing: facts.disappearing,
-        folder: folders::read(tx, thread)?,
+        folder,
+        restricted,
         blocked: other.as_ref().is_some_and(|(_, blocked)| *blocked),
         peer: other.map(|(contact, _)| contact),
         kind: meta.kind,
