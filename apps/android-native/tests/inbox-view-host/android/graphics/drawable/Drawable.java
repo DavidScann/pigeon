@@ -4,6 +4,12 @@ import android.graphics.Canvas;
 import android.graphics.Rect;
 
 public class Drawable {
+    public interface Callback {}
+    private Callback callback;
+    public void setCallback(Callback value) { callback = value; }
+    public Callback getCallback() { return callback; }
+    private int invalidations;
+    public int invalidationsForTest() { return invalidations; }
     public final int color, radius;
     private final Rect bounds = new Rect();
     public Drawable() { this(0, 0); }
@@ -14,7 +20,7 @@ public class Drawable {
     public void setAlpha(int value) {}
     public void setColorFilter(android.graphics.ColorFilter filter) {}
     public int getOpacity() { return 0; }
-    public void invalidateSelf() {}
+    public void invalidateSelf() { invalidations++; }
     public int getIntrinsicWidth() { return -1; }
     public int getIntrinsicHeight() { return -1; }
     private int level;

@@ -92,7 +92,8 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/MessageActionsTest.java" \
     "$web_src/IncomingLink.java" "$web_src/LinkActivity.java" "$web_repo/tests/web-session-host/IncomingLinkTest.java" \
     "$web_src/ReadableContent.java" "$web_repo/tests/web-session-host/ReadableContentTest.java" \
-    "$web_src/AppLock.java" "$web_src/LockFlow.java" "$web_src/LockGate.java" "$web_repo/tests/web-session-host/AppLockTest.java"
+    "$web_src/AppLock.java" "$web_src/LockFlow.java" "$web_src/LockGate.java" "$web_repo/tests/web-session-host/AppLockTest.java" \
+    "$web_src/SearchPause.java" "$web_src/StickerList.java" "$web_repo/tests/web-session-host/StickerPickerTest.java"
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebSessionCookiesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebInboxTextTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeKeyNamespaceTest
@@ -158,3 +159,4 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AppLockTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VoicePlayerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatMotionTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PhotoEditTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.StickerPickerTest

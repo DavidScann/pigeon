@@ -41,6 +41,8 @@ final class WebChatTools implements NativeInboxView.Features {
     private final Activity activity;
     private final String account;
     private final SharedPreferences themes, shortcuts;
+    /** The server's themes, on top of the colours kept in {@link #themes}. */
+    private final ThemeScreen looks;
     private final ChatAlerts alerts;
     private final Palette palette;
     private final ExecutorService files = Executors.newSingleThreadExecutor();
@@ -88,6 +90,10 @@ final class WebChatTools implements NativeInboxView.Features {
     private MediaTransfer opening;
     private final StickerRecents favorites;
     private StickerTray tray;
+    /** The packs under the panel, and the search in its own window with a shelf of its own. */
+    private StickerShelf shelf, searchShelf;
+    private Dialog stickerSearch;
+    private final DataSaver stickerSaver;
     // Camera capture: the one cache file the camera app writes to, remembered until its result lands.
     private Uri pendingCapture;
     // Voice note: at most one recording at a time, owned by this inbox, deleted after send or discard.
@@ -162,6 +168,8 @@ final class WebChatTools implements NativeInboxView.Features {
             public void write(String value) { if (stickerPrefs != null) stickerPrefs.edit().putString("favorites", value).apply(); }
         });
         media = new ChatMedia(activity, account, source);
+        stickerSaver = new DataSaver(activity);
+        looks = new ThemeScreen(activity, account, palette, themes, this::handle);
         sounds.allowCoreThreadTimeOut(true);
         VoiceOutput output = new VoiceOutput(activity);
         sounding = new VoiceRows(new VoiceRows.Files() {
@@ -183,6 +191,7 @@ final class WebChatTools implements NativeInboxView.Features {
         saver = SavePhotos.saver(activity, account, activity::runOnUiThread);
         person = new PersonScreen(activity, palette, new PersonHost());
         manager.people(this::openPerson);
+        manager.themes(looks);
         polls = new PollActions(activity, account, palette);
     }
 
@@ -231,8 +240,10 @@ final class WebChatTools implements NativeInboxView.Features {
         dropPhoto();
         composerBar = null;
         manager.dispose();
+        looks.dispose();
         polls.dispose();
         closeTray();
+        closeStickerSearch();
         discardVoiceNote();
         MessageExpiry.offRemoved(voiceRemoved);
         sounding.close();
@@ -279,14 +290,21 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public ChatDrafts drafts() { return drafts; }
 
+    @Override public ThemeLook look(String thread) { return looks.look(thread); }
+
+    @Override public Drawable backdrop(String thread) { return looks.backdrop(thread); }
+
     /**
      * The color for this chat's outgoing bubbles. Implementation choice, in this order: the color picked on
-     * this device, then the color the chat's participants chose (read only, from the server), then the
-     * palette default. The server color is never written back.
+     * this device, then the theme picked on this device or by the chat's participants, then the color the
+     * participants chose (read only, from the server), then the palette default. The server color is never
+     * written back.
      */
     @Override public int accent(String thread) {
         if (thread == null) return palette.outgoing;
         if (themes.contains(thread)) return themes.getInt(thread, palette.outgoing);
+        ThemeLook look = looks.look(thread);
+        if (look != null) return look.accent;
         long handle = handle();
         int server = handle == 0 ? 0 : serverColor(handle, thread);
         return server != 0 ? server : palette.outgoing;
@@ -1055,20 +1073,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     private void chooseColor(String thread, Runnable refresh) {
-        int own = themes.contains(thread) ? themes.getInt(thread, 0) : 0, selected = -1;
-        for (int i=0;i<COLORS.length;i++) if (own==COLORS[i]) selected=i;
-        show(new ChatQuestion(activity).setTitle("Chat color on this device only")
-                .setSingleChoiceItems(THEMES, selected, (d,i) -> {
-                    themes.edit().putInt(thread,COLORS[i]).apply();
-                    refresh.run();
-                    d.dismiss();
-                })
-                // Drops only this device's choice, so the chat shows the color its participants chose.
-                .setNeutralButton("Reset to chat theme", (d,i) -> {
-                    themes.edit().remove(thread).apply();
-                    refresh.run();
-                })
-                .setNegativeButton("Cancel", null).create());
+        show(looks.devicePicker(thread, THEMES, COLORS, refresh));
     }
 
     @Override public void styleComposer(TextView attach, TextView emojis, TextView mic, TextView send,
@@ -1617,6 +1622,107 @@ final class WebChatTools implements NativeInboxView.Features {
     private void closeTray() {
         if (tray != null) tray.close();
         tray = null;
+        if (shelf != null) shelf.close();
+        shelf = null;
+    }
+
+    private void closeStickerSearch() {
+        if (stickerSearch != null) stickerSearch.dismiss();
+        stickerSearch = null;
+        if (searchShelf != null) searchShelf.close();
+        searchShelf = null;
+    }
+
+    /** What the pack and search shelves send into: the chat that was open when they were opened. */
+    private StickerShelf.Host shelfHost(String thread, NativeSendBar bar, long generation) {
+        return new StickerShelf.Host() {
+            public long handle() { return WebChatTools.this.handle(); }
+            public void chosen(long sticker, Drawable preview) {
+                confirmListedSticker(thread, bar, generation, sticker, preview);
+            }
+        };
+    }
+
+    private void confirmListedSticker(String thread, NativeSendBar bar, long opened, long sticker,
+            Drawable preview) {
+        if (disposed || !bar.acceptsFile(thread, opened) || bar.encrypted()) {
+            if (!disposed) note(bar.offersStickers(thread, opened) && !bar.encrypted()
+                    ? "Wait for the last send to finish" : "That sticker can\u2019t be sent here now");
+            return;
+        }
+        ImageView image = new ImageView(activity);
+        image.setAdjustViewBounds(true);
+        image.setMaxHeight(dp(180));
+        image.setImageDrawable(preview);
+        show(new ChatQuestion(activity).setTitle("Send sticker without end-to-end encryption?").setView(image)
+                .setNegativeButton("Cancel",null).setPositiveButton("Send", (d,w) -> {
+                    if (bar.sendListedSticker(thread, opened, sticker)) closeStickerSearch();
+                    else note("Sticker was not queued");
+                }).create());
+    }
+
+    /**
+     * The sticker tab: one's own stickers, and in a chat without end-to-end encryption also the packs and
+     * the search. Returns the place the chosen part is put in.
+     */
+    private LinearLayout stickerParts(String thread, NativeSendBar bar, long generation, LinearLayout into,
+            Runnable own) {
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        if (bar.encrypted()) {
+            TextView only = new TextView(activity);
+            only.setText("Sticker packs and search are for chats without end-to-end encryption.");
+            only.setTextColor(palette.muted);
+            only.setPadding(dp(18), dp(6), dp(18), dp(6));
+            into.addView(only);
+        } else {
+            LinearLayout parts = new LinearLayout(activity);
+            Button mine = new Button(activity), packs = new Button(activity), search = new Button(activity);
+            mine.setText("Yours");
+            packs.setText("Packs");
+            search.setText("Search");
+            // The part on show is marked; the search is a window over it.
+            Consumer<Button> chosen = shown -> {
+                for (Button part : new Button[]{mine, packs}) {
+                    part.setSelected(part == shown);
+                    part.setBackgroundColor(part == shown ? palette.surface : 0);
+                }
+            };
+            for (Button part : new Button[]{mine, packs, search}) {
+                part.setAllCaps(false);
+                part.setStateListAnimator(null);
+                part.setBackgroundColor(0);
+                part.setTextColor(palette.ink);
+                parts.addView(part, new LinearLayout.LayoutParams(0, dp(48), 1));
+            }
+            chosen.accept(mine);
+            mine.setOnClickListener(view -> {
+                chosen.accept(mine);
+                own.run();
+            });
+            packs.setOnClickListener(view -> {
+                chosen.accept(packs);
+                closeTray();
+                body.removeAllViews();
+                shelf = new StickerShelf(activity, palette, shelfHost(thread, bar, generation));
+                body.addView(shelf.packs(), new LinearLayout.LayoutParams(-1, -1));
+            });
+            search.setOnClickListener(view -> {
+                if (disposed || !bar.offersStickers(thread, generation)) return;
+                closeStickerSearch();
+                searchShelf = new StickerShelf(activity, palette, shelfHost(thread, bar, generation));
+                StickerShelf opened = searchShelf;
+                Dialog window = opened.search(() -> {
+                    opened.close();
+                    if (searchShelf == opened) searchShelf = null;
+                });
+                stickerSearch = window;
+                window.show();
+            });
+            into.addView(parts);
+        }
+        into.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+        return body;
     }
 
     /** Fills the panel's sticker tab. Returns what cancels the loading and drops the pictures. */
@@ -1624,6 +1730,21 @@ final class WebChatTools implements NativeInboxView.Features {
         closeTray();
         final boolean[] gone = {false};
         Runnable close = () -> { gone[0] = true; closeTray(); };
+        // "Yours" reads one's own stickers again, into the same place.
+        Runnable[] own = new Runnable[1];
+        LinearLayout body = stickerParts(thread, bar, generation, into, () -> own[0].run());
+        own[0] = () -> {
+            if (gone[0] || disposed || !bar.offersStickers(thread, generation)) return;
+            closeTray();
+            body.removeAllViews();
+            ownStickers(thread, bar, generation, body, gone);
+        };
+        ownStickers(thread, bar, generation, body, gone);
+        return close;
+    }
+
+    private void ownStickers(String thread, NativeSendBar bar, long generation, LinearLayout into,
+            boolean[] gone) {
         TextView status = new TextView(activity);
         status.setGravity(Gravity.CENTER);
         status.setTextColor(palette().muted);
@@ -1631,7 +1752,7 @@ final class WebChatTools implements NativeInboxView.Features {
         into.addView(status, new LinearLayout.LayoutParams(-1, -2));
         final boolean plain = !bar.encrypted();
         long session = source.session();
-        if (session == 0) { status.setText("Reconnect to use stickers"); return close; }
+        if (session == 0) { status.setText("Reconnect to use stickers"); return; }
         String[] references = favorites.references();
         status.setText("Loading stickers…");
         try {
@@ -1651,14 +1772,15 @@ final class WebChatTools implements NativeInboxView.Features {
                     }
                 }
                 activity.runOnUiThread(() -> {
-                    if (gone[0] || disposed || session != source.session() || !bar.offersStickers(thread,generation)) return;
+                    // The status line leaves its place when another part of the tab was chosen meanwhile.
+                    if (gone[0] || disposed || session != source.session() || !bar.offersStickers(thread,generation)
+                            || status.getParent() != into) return;
                     if (refs == null) { status.setText("Couldn’t load stickers"); return; }
                     into.removeAllViews();
                     showStickers(thread, bar, generation, session, eligible, into);
                 });
             });
         } catch (RejectedExecutionException busy) { status.setText("Couldn’t load stickers"); }
-        return close;
     }
 
     private void showStickers(String thread, NativeSendBar bar, long generation, long session,
@@ -1668,6 +1790,7 @@ final class WebChatTools implements NativeInboxView.Features {
             public long handle() { return !disposed && session == source.session() ? session : 0; }
             public void note(String text) { WebChatTools.this.note(text); }
             public boolean catalogOnly() { return catalog; }
+            public boolean sparing() { return stickerSaver.sparing(); }
             public byte[] read(long expected, StickerRecents.Entry entry) {
                 if (expected != handle() || catalog && (entry.encrypted || !eligible.containsKey(entry))) return null;
                 return source.sticker(expected, entry);

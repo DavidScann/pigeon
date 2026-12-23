@@ -32,7 +32,7 @@ javac --release 8 -Xlint:-options -encoding UTF-8 -classpath "$inbox_json:$inbox
     "$inbox_source/NativeSendFlow.java" "$inbox_source/HoldToSize.java" "$inbox_source/Mentions.java" "$inbox_source/NativeE2eeText.java" "$inbox_source/NativeWebSession.java" \
     "$inbox_source/NativeNotify.java" "$inbox_source/NativeCalls.java" \
     "$inbox_source/MessengerSyncState.java" "$inbox_source/NativeSendStatus.java" "$inbox_test/NativeSendStatusTest.java" \
-    "$inbox_source/NativeSessionSender.java" "$inbox_source/NativeSendSetting.java" \
+    "$inbox_source/NativeSessionSender.java" "$inbox_source/NativeSendSetting.java" "$inbox_source/NativeCatalog.java" \
     "$inbox_source/NativeInboxCompose.java" "$inbox_test/NativeInboxComposeTest.java" \
     "$inbox_source/NativeInboxActivity.java" "$inbox_test/NativeInboxActivityTest.java" \
     "$inbox_source/NativeInboxEditor.java" "$inbox_test/NativeInboxEditorTest.java" \

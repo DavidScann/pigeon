@@ -894,6 +894,7 @@ public final class ChatFixtureActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setFitsSystemWindows(true);
+        sampleThemes();
         features = new WebChatTools(this, "7", new SampleFiles(), () -> new Pretend(stub));
         features.sampleAnswers(PretendAccount::new);
         root.setBackgroundColor(features.palette().background);
@@ -934,6 +935,45 @@ public final class ChatFixtureActivity extends Activity {
                     left -> android.util.Log.i("OfflineChatCheck", "Share list " + (left == null ? "closed" : "refused the file")),
                     () -> android.util.Log.i("OfflineChatCheck", "Share released"));
             android.util.Log.i("OfflineChatCheck", refused == null ? "Share offered" : "Share refused");
+        }
+    }
+
+    /**
+     * Three made-up themes for the color picker: bubbles alone, gradients everywhere, and a picture. The
+     * picture's address is one that is always refused, so only the kept file is ever shown.
+     */
+    private void sampleThemes() {
+        java.io.File list = new java.io.File(getNoBackupFilesDir(), "theme-list-7.tsv");
+        java.io.File art = new java.io.File(getCacheDir(), "theme-art-7");
+        String address = "https://sample.invalid/rings.png";
+        int violet = 0xff7b2ff7, rose = 0xfff107a3, sea = 0xff0b6e4f, sky = 0xff1b4b91;
+        String pale = 0xffe8f6ef + "," + 0xffcfe3ff, deep = 0xff06281d + "," + 0xff0a1c3a;
+        String own = violet + "," + rose + "," + 0xffb3261e, two = sea + "," + sky;
+        String[] lines = {
+                "901\tSample dusk\t" + violet + "\t" + own + "\t\t\t\t" + violet + "\t" + own + "\t\t\t",
+                "902\tSample shore\t" + sea + "\t" + two + "\t" + 0xffffffff + "," + 0xffd7efe4 + "\t" + pale + "\t\t"
+                        + 0xff3fbf95 + "\t" + two + "\t" + 0xff1d3a30 + "," + 0xff1c2b49 + "\t" + deep + "\t",
+                "903\tSample rings\t" + rose + "\t" + own + "\t\t" + pale + "\t" + address + "\t"
+                        + rose + "\t" + own + "\t\t" + deep + "\t" + address};
+        try {
+            if (!list.exists()) Files.write(list.toPath(), java.util.Arrays.asList(lines));
+            java.io.File kept = new java.io.File(art, ThemeArt.name(address));
+            if (kept.exists() || !art.isDirectory() && !art.mkdirs()) return;
+            android.graphics.Bitmap rings = android.graphics.Bitmap.createBitmap(540, 1200,
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas = new android.graphics.Canvas(rings);
+            canvas.drawColor(sky);
+            android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            for (int i = 12; i > 0; i--) {
+                paint.setColor(i % 3 == 0 ? rose : i % 3 == 1 ? 0xffffd166 : sea);
+                canvas.drawCircle(270, 500, i * 48, paint);
+            }
+            try (java.io.OutputStream out = new java.io.FileOutputStream(kept)) {
+                rings.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out);
+            }
+            rings.recycle();
+        } catch (java.io.IOException full) {
+            android.util.Log.i("OfflineChatCheck", "No sample themes");
         }
     }
 

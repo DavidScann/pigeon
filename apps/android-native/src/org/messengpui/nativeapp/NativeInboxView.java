@@ -14,6 +14,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -227,6 +228,10 @@ final class NativeInboxView {
         default void searchEmoji(java.util.function.Consumer<String> done) { pickEmoji(done); }
         default String quickEmoji(String thread) { return null; }
         int accent(String thread);
+        /** The chat's theme in the screen's light or dark, or null for the usual look. Cheap: asked often. */
+        default ThemeLook look(String thread) { return null; }
+        /** What lies behind the chat, or null for the plain screen. The same object while nothing changes. */
+        default Drawable backdrop(String thread) { return null; }
         /**
          * Opens one chat's details screen. {@code refresh} runs after a change to the chat, and
          * {@code search} opens find in that conversation.
@@ -297,6 +302,10 @@ final class NativeInboxView {
     private Composer composer;
     private State displayed;
     private boolean disposed, updatingSearch;
+    /** Whether the list is watched for bubbles that move, and what lies behind it. */
+    private boolean following;
+    private Drawable backdrop;
+    private ViewTreeObserver.OnPreDrawListener follow;
     /** A chat to open find in conversation in, once its saved messages are read. */
     private String pendingFind;
     private final Runnable dayTurn = this::refreshTimes;
@@ -565,6 +574,10 @@ final class NativeInboxView {
         adapter.palette = palette;
         adapter.accent = palette.outgoing;
         rows.setAdapter(adapter);
+        follow = () -> {
+            adapter.follow(rows);
+            return true;
+        };
         if (readOnly) {
             FrameLayout area = new FrameLayout(context);
             area.addView(rows, new FrameLayout.LayoutParams(-1, -1));
@@ -2650,10 +2663,27 @@ final class NativeInboxView {
         }
     }
 
+    /** While a theme is drawn, a bubble that moved is drawn again before the frame goes out. */
+    private void follow(boolean on) {
+        if (on == following) return;
+        following = on;
+        if (on) rows.getViewTreeObserver().addOnPreDrawListener(follow);
+        else rows.getViewTreeObserver().removeOnPreDrawListener(follow);
+    }
+
     private void applyTheme(String thread) {
         if (disposed || features == null) return;
         int accent = features.accent(thread);
         adapter.accent = accent;
+        ThemeLook look = thread == null ? null : features.look(thread);
+        adapter.look(look);
+        follow(look != null);
+        Drawable behind = thread == null ? null : features.backdrop(thread);
+        adapter.backdrop = behind != null;
+        if (behind != backdrop) {
+            backdrop = behind;
+            rows.setBackground(behind);
+        }
         adapter.notifyDataSetChanged();
         int text = palette.legible(accent);
         if (sendBar != null) {
@@ -2830,6 +2860,7 @@ final class NativeInboxView {
     void dispose() {
         if (disposed) return;
         if (features != null) features.dispose();
+        follow(false);
         if (expiry != null) expiry.show(null, null);
         if (sendBar != null) sendBar.dispose();
         unlight();

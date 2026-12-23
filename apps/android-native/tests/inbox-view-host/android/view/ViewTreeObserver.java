@@ -6,6 +6,14 @@ import java.util.List;
 /** Host double: a test says when a layout has happened. */
 public class ViewTreeObserver {
     public interface OnGlobalLayoutListener { void onGlobalLayout(); }
+    public interface OnPreDrawListener { boolean onPreDraw(); }
+    private final List<OnPreDrawListener> draws = new ArrayList<OnPreDrawListener>();
+    public void addOnPreDrawListener(OnPreDrawListener value) { draws.add(value); }
+    public void removeOnPreDrawListener(OnPreDrawListener value) { draws.remove(value); }
+    public int preDrawListenersForTest() { return draws.size(); }
+    public void preDrawForTest() {
+        for (OnPreDrawListener listener : new ArrayList<OnPreDrawListener>(draws)) listener.onPreDraw();
+    }
 
     private final List<OnGlobalLayoutListener> layouts = new ArrayList<OnGlobalLayoutListener>();
     public void addOnGlobalLayoutListener(OnGlobalLayoutListener value) { layouts.add(value); }

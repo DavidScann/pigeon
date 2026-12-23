@@ -11,6 +11,7 @@ mod plain;
 mod attachments;
 pub(crate) mod transfers;
 mod appearance;
+mod catalog;
 mod routes;
 pub(crate) mod removals;
 pub(crate) mod expiry;
@@ -28,7 +29,8 @@ use messenger_core::sqlite::inbox::{
     PictureOwner, PictureUpdate, ReplyLink, StoredPictures, ThemeUpdate, ThreadFolder, ThreadMeta, MessageTimer,
 };
 use messenger_protocol::{
-    connector::{Connector, ConnectorError, ConnectorEvent, ReqwestHttp, TungsteniteTransport, fetch_bootstrap},
+    web_session::GraphqlSession,
+    connector::{Connector, ConnectorError, ConnectorEvent, Http, ReqwestHttp, TungsteniteTransport, fetch_bootstrap},
     lightspeed::{ContactSource, Record, ThreadSource, ThreadUpdate},
     mention::{MAX_MENTIONS, Mention},
     web_session::{WebHost, WebSessionCookies},
@@ -335,6 +337,9 @@ struct Themes {
     pending_choices: HashMap<i64, i32>,
     /// Latest change per thread since the last save: `None` clears the stored color.
     pending: HashMap<i64, Option<i32>>,
+    /// The theme each chat's row named, -1 for none, in memory only; and whether one changed.
+    ids: HashMap<i64, i64>,
+    ids_changed: bool,
 }
 
 impl Themes {
@@ -354,6 +359,13 @@ impl Themes {
             let Record::Thread(thread) = record else { continue };
             let id = thread.thread_key;
             if id <= 0 { continue; }
+            // A replaced row that names no theme says the chat has none.
+            let named = thread.theme_id.or((thread.source == ThreadSource::DeleteThenInsert).then_some(-1));
+            if let Some(named) = named
+                && (self.ids.len() < Self::LIMIT || self.ids.contains_key(&id))
+                && self.ids.insert(id, named) != Some(named) {
+                self.ids_changed = true;
+            }
             if let Some(choice) = &thread.custom_emoji {
                 match choice {
                     Some(symbol) if messenger_core::sqlite::inbox::valid_quick_emoji(symbol)
@@ -406,6 +418,9 @@ impl Themes {
             .map(|(key, color)| ThemeUpdate { thread_id: key.to_string(), color }).collect()
     }
 
+    /// 0 when no row has named the chat's theme, -1 when its row named none.
+    fn theme_id(&self, thread_key: i64) -> i64 { self.ids.get(&thread_key).copied().unwrap_or(0) }
+
     /// 0 when the chat has no usable color.
     fn bubble(&self, thread_key: i64) -> i32 { self.bubbles.get(&thread_key).copied().unwrap_or(0) }
 }
@@ -426,6 +441,9 @@ pub(crate) struct Shared {
     pictures: Mutex<Pictures>,
     pub(crate) inbox: OnceLock<(PathBuf,String)>,
     themes: Mutex<Themes>,
+    /// What the pickers list is asked through this; set once the page is read.
+    reads: OnceLock<catalog::Reads>,
+    catalog: Mutex<catalog::Memory>,
     /// Saved send preference. Plain sends check it again just before dispatch.
     allow_send: AtomicBool,
     pub(crate) next_request: AtomicU64,
@@ -438,7 +456,7 @@ impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
             stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), message_search: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(),
-            e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default() }
+            e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), reads: OnceLock::new(), catalog: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default() }
     }
 
     pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }
@@ -475,6 +493,7 @@ impl Shared {
             let mut themes = lock(&self.themes);
             themes.update(records);
             changed |= !themes.pending.is_empty() || !themes.pending_emoji.is_empty();
+            changed |= std::mem::take(&mut themes.ids_changed);
         }
         if changed { lock(&self.status).appearance += 1; }
         save_pictures(self, store, account);
@@ -801,6 +820,12 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
     let mut connector = Connector::new(&cookies, &bootstrap);
     let uploads = messenger_protocol::web_session::upload::PlainUploads::new(bootstrap.host, &cookies, &bootstrap.page).ok();
     let mut outbox = plain::Outbox::new(uploads, http);
+    // The pickers' lists have a client of their own, on the same session.
+    if let (Ok(session), Ok(client)) = (GraphqlSession::new(bootstrap.host, &cookies, &bootstrap.page), ReqwestHttp::new()) {
+        let _ = shared.reads.set(catalog::Reads::new(session, Box::new(move |request| {
+            client.post_graphql(request, messenger_protocol::web_session::catalog::MAX_ANSWER_BYTES).ok()
+        })));
+    }
     let _ = shared.inbox.set((inbox.clone(),account.clone()));
     let media_index = e2ee.as_ref().and_then(|(key,_)| {
         crate::e2ee_store::EncryptedFileStore::new(inbox.parent()?,&account,key).ok().map(|store|store.plain_links())

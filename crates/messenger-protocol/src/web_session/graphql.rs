@@ -189,61 +189,114 @@ pub(crate) fn prepare_graphql_request_with(
     operation: &GraphqlOperation<'_>,
     extra_fields: &[(&'static str, &str)],
 ) -> Result<GraphqlRequest, RequestBuildError> {
-    if page.current_user().user_id() != cookies.account_id() {
-        return Err(RequestBuildError::AccountMismatch);
+    GraphqlSession::new(host, cookies, page)?.request_with(request_counter, operation, extra_fields)
+}
+
+/// The session context one page load puts on every query, kept for later
+/// queries: the page itself can move on to the encrypted client.
+pub struct GraphqlSession {
+    host: WebHost,
+    headers: HeaderMap,
+    fields: FormFields,
+}
+
+impl fmt::Debug for GraphqlSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GraphqlSession").finish_non_exhaustive()
     }
-    let caller_class = operation.caller_class.unwrap_or(DEFAULT_CALLER_CLASS);
-    let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
-    let identifier = |text: &str| {
-        text.bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.'))
-    };
-    let bounded = |text: &str, max| !text.is_empty() && text.len() <= max;
-    if !(bounded(operation.doc_id, MAX_DOC_ID_BYTES) && digits(operation.doc_id))
-        || !(bounded(operation.friendly_name, MAX_NAME_BYTES)
-            && identifier(operation.friendly_name))
-        || !(bounded(caller_class, MAX_NAME_BYTES) && identifier(caller_class))
-    {
-        return Err(RequestBuildError::InvalidOperation);
-    }
-    if operation.variables_json.len() > MAX_VARIABLES_BYTES {
-        return Err(RequestBuildError::RequestTooLarge);
-    }
-    let variables = decode_bounded(operation.variables_json.as_bytes(), VARIABLES_DEPTH)
-        .map(Scrubbed)
-        .map_err(|_| RequestBuildError::InvalidOperation)?;
-    if !matches!(variables.0, Value::Object(_)) {
-        return Err(RequestBuildError::InvalidOperation);
+}
+
+impl GraphqlSession {
+    pub fn new(
+        host: WebHost,
+        cookies: &WebSessionCookies,
+        page: &BootstrapPage,
+    ) -> Result<Self, RequestBuildError> {
+        if page.current_user().user_id() != cookies.account_id() {
+            return Err(RequestBuildError::AccountMismatch);
+        }
+        let mut headers = browser_headers(FetchKind::SameOriginApi, cookies, Some(page.lsd()))?;
+        headers.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/x-www-form-urlencoded"),
+        );
+        headers.insert(ORIGIN, HeaderValue::from_static(host.origin()));
+        headers.insert(REFERER, HeaderValue::from_static(host.messages_url()));
+        // The counter is replaced for each query.
+        let fields = common_form_fields(page, 0)?;
+        Ok(Self {
+            host,
+            headers,
+            fields,
+        })
     }
 
-    let mut fields = common_form_fields(page, request_counter)?;
-    fields.push("doc_id", operation.doc_id);
-    fields.push("fb_api_caller_class", caller_class);
-    fields.push("fb_api_req_friendly_name", operation.friendly_name);
-    fields.push("server_timestamps", "true");
-    fields.push("variables", operation.variables_json);
-    for &(name, value) in extra_fields {
-        fields.push(name, value);
+    /// Describe one POST for `operation`. Not sent by this crate.
+    pub fn request(
+        &self,
+        request_counter: u32,
+        operation: &GraphqlOperation<'_>,
+    ) -> Result<GraphqlRequest, RequestBuildError> {
+        self.request_with(request_counter, operation, &[])
     }
-    let body = fields.sorted().encode()?;
 
-    let mut headers = browser_headers(FetchKind::SameOriginApi, cookies, Some(page.lsd()))?;
-    headers.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("application/x-www-form-urlencoded"),
-    );
-    headers.insert(ORIGIN, HeaderValue::from_static(host.origin()));
-    headers.insert(REFERER, HeaderValue::from_static(host.messages_url()));
-    headers.insert(
-        HeaderName::from_static("x-fb-friendly-name"),
-        HeaderValue::from_str(operation.friendly_name)
-            .map_err(|_| RequestBuildError::InvalidHeaderValue)?,
-    );
-    Ok(GraphqlRequest {
-        host,
-        headers,
-        body,
-    })
+    fn request_with(
+        &self,
+        request_counter: u32,
+        operation: &GraphqlOperation<'_>,
+        extra_fields: &[(&'static str, &str)],
+    ) -> Result<GraphqlRequest, RequestBuildError> {
+        let caller_class = operation.caller_class.unwrap_or(DEFAULT_CALLER_CLASS);
+        let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+        let identifier = |text: &str| {
+            text.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.'))
+        };
+        let bounded = |text: &str, max| !text.is_empty() && text.len() <= max;
+        if !(bounded(operation.doc_id, MAX_DOC_ID_BYTES) && digits(operation.doc_id))
+            || !(bounded(operation.friendly_name, MAX_NAME_BYTES)
+                && identifier(operation.friendly_name))
+            || !(bounded(caller_class, MAX_NAME_BYTES) && identifier(caller_class))
+        {
+            return Err(RequestBuildError::InvalidOperation);
+        }
+        if operation.variables_json.len() > MAX_VARIABLES_BYTES {
+            return Err(RequestBuildError::RequestTooLarge);
+        }
+        let variables = decode_bounded(operation.variables_json.as_bytes(), VARIABLES_DEPTH)
+            .map(Scrubbed)
+            .map_err(|_| RequestBuildError::InvalidOperation)?;
+        if !matches!(variables.0, Value::Object(_)) {
+            return Err(RequestBuildError::InvalidOperation);
+        }
+
+        let mut fields = FormFields::new();
+        let counter = base36(request_counter);
+        for (name, value) in self.fields.iter() {
+            fields.push(name, if name == "__req" { counter.as_str() } else { value });
+        }
+        fields.push("doc_id", operation.doc_id);
+        fields.push("fb_api_caller_class", caller_class);
+        fields.push("fb_api_req_friendly_name", operation.friendly_name);
+        fields.push("server_timestamps", "true");
+        fields.push("variables", operation.variables_json);
+        for &(name, value) in extra_fields {
+            fields.push(name, value);
+        }
+        let body = fields.sorted().encode()?;
+
+        let mut headers = self.headers.clone();
+        headers.insert(
+            HeaderName::from_static("x-fb-friendly-name"),
+            HeaderValue::from_str(operation.friendly_name)
+                .map_err(|_| RequestBuildError::InvalidHeaderValue)?,
+        );
+        Ok(GraphqlRequest {
+            host: self.host,
+            headers,
+            body,
+        })
+    }
 }
 
 pub(super) fn base36(mut value: u32) -> String {

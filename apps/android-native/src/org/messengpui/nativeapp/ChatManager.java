@@ -65,6 +65,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private final BiConsumer<TextView, String> avatar;
     /** For the people picker, which must not fetch a picture. */
     private final BiConsumer<TextView, String> savedAvatar;
+    private ThemeScreen catalogue;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private ChatManageFlow flow;
@@ -181,6 +182,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         question = next;
         next.show();
     }
+
+    void themes(ThemeScreen list) { catalogue = list; }
 
     void people(BiConsumer<String, String> open) { openPerson = open; }
 
@@ -339,9 +342,33 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                 }));
     }
 
-    /** Only themes already seen in saved chats, and the default, each shown by its color. */
+    /** The server's theme list, or without one the themes seen in saved chats. */
     private void theme(String thread) {
         if (!flow.offer()) return;
+        if (catalogue == null) {
+            seenThemes(thread);
+            return;
+        }
+        catalogue.list(names -> {
+            if (!usable()) return;
+            if (names.isEmpty()) {
+                seenThemes(thread);
+                return;
+            }
+            List<Long> ids = new ArrayList<>(names.keySet());
+            CharSequence[] entries = new CharSequence[ids.size()];
+            for (int i = 0; i < entries.length; i++) entries[i] = catalogue.row(ids.get(i), names.get(ids.get(i)));
+            ask(new ChatQuestion(activity).setTitle("Theme for everyone")
+                    .setItems(entries, (d, index) -> {
+                        if (usable()) flow.start(
+                                ChatManageFlow.Command.theme(thread, Long.toString(ids.get(index))), null);
+                    })
+                    .setNegativeButton("Cancel", null).create());
+        });
+    }
+
+    /** Only themes already seen in saved chats, and the default, each shown by its color. */
+    private void seenThemes(String thread) {
         background(() -> NativeChatManager.themesNative(path, account), null, themes -> {
             if (themes == null || themes.length < 2) {
                 status("Themes cannot be read right now.");

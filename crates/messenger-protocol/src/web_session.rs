@@ -3,6 +3,7 @@
 //! Everything here builds or parses data. Nothing sends a request.
 
 pub mod cat;
+pub mod catalog;
 pub mod cookies;
 pub mod graphql;
 pub mod icdc;
@@ -18,7 +19,8 @@ pub use cat::{
 };
 pub use cookies::{CookieError, CookieSlot, RequiredCookie, WebSessionCookies};
 pub use graphql::{
-    FormFields, GraphqlOperation, GraphqlRequest, common_form_fields, prepare_graphql_request,
+    FormFields, GraphqlOperation, GraphqlRequest, GraphqlSession, common_form_fields,
+    prepare_graphql_request,
 };
 pub use icdc::{
     ICDC_REGISTER_URL, IcdcCookies, IcdcRegisterResponse, IcdcRegistration, IcdcRequest,

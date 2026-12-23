@@ -4,7 +4,9 @@ import android.content.Context;
 import android.graphics.drawable.Drawable;
 import android.view.accessibility.AccessibilityNodeInfo;
 
-public class View {
+public class View implements Drawable.Callback {
+    private int scrollY;
+    public int getScrollY() { return scrollY; }
     public static final int LAYOUT_DIRECTION_RTL = 1;
     public static final int TEXT_ALIGNMENT_GRAVITY = 1, TEXT_ALIGNMENT_VIEW_START = 5, TEXT_ALIGNMENT_VIEW_END = 6;
     public static final int IMPORTANT_FOR_ACCESSIBILITY_YES = 1, IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS = 4;
@@ -226,7 +228,10 @@ public class View {
     public void setImportantForAccessibility(int value) { accessibility = value; }
     public int getImportantForAccessibility() { return accessibility; }
     public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {}
-    public void setBackground(Drawable value) { background = value; }
+    public void setBackground(Drawable value) {
+        background = value;
+        if (value != null) value.setCallback(this);
+    }
     private Drawable foreground;
     public void setForeground(Drawable value) { foreground = value; }
     public Drawable getForeground() { return foreground; }

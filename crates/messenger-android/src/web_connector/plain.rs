@@ -63,6 +63,10 @@ enum Action {
         id: String,
         sticker: i64,
     },
+    /// One a search or a pack listed, named by its ID alone.
+    ListedSticker {
+        sticker: i64,
+    },
 }
 
 pub(super) struct Outgoing {
@@ -221,6 +225,14 @@ impl Shared {
                 replacement: replacement.map(str::to_owned),
             },
         )
+    }
+
+    /// A sticker this session listed, for a plain chat.
+    pub(super) fn queue_listed_sticker(&self, thread: &str, sticker: i64) -> Option<u64> {
+        if !self.listed_sticker(sticker) {
+            return None;
+        }
+        self.queue_plain(key(thread)?, Action::ListedSticker { sticker })
     }
 
     pub(super) fn queue_remove(&self, thread: &str, target: &str) -> Option<u64> {
@@ -664,6 +676,13 @@ impl Outbox {
                     if !plain_thread(store, account, &source)
                         || shared.sticker(&source, &id) != Some(sticker)
                     {
+                        shared.plain_state(request, SendState::Failed("unknown_message"));
+                        continue;
+                    }
+                    self.track_message(shared, request, gateway.sticker(thread_key, sticker), now);
+                }
+                Action::ListedSticker { sticker } => {
+                    if !shared.listed_sticker(sticker) {
                         shared.plain_state(request, SendState::Failed("unknown_message"));
                         continue;
                     }
@@ -1503,6 +1522,27 @@ mod tests {
             outbox.dispatch(&mut gateway, store, OWNER, shared, now + MAX_WAIT);
             assert_eq!(state(shared, archived), SendState::Failed("unconfirmed"));
             assert_eq!(state(shared, late), SendState::Failed("thread_changed"));
+        });
+    }
+
+    #[test]
+    fn a_listed_sticker_is_sent_once_and_only_into_a_plain_chat() {
+        fixture(|store, shared| {
+            let found = [messenger_protocol::web_session::catalog::Sticker {
+                id: 31,
+                label: String::new(),
+                picture: "https://scontent.xx.fbcdn.net/31.png".into(),
+            }];
+            lock(&shared.catalog).learn(&found);
+            let mut gateway = Mock::default();
+            let mut outbox = Outbox::default();
+            let sent = shared.queue_listed_sticker("11", 31).unwrap();
+            let encrypted = shared.queue_listed_sticker("13", 31).unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, Instant::now());
+            outbox.dispatch(&mut gateway, store, OWNER, shared, Instant::now());
+            assert_eq!(gateway.stickers, [(11, 31)]);
+            assert_eq!(state(shared, sent), SendState::Sent);
+            assert_eq!(state(shared, encrypted), SendState::Failed("thread_changed"));
         });
     }
 

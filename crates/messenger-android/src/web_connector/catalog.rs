@@ -1,0 +1,456 @@
+//! What the theme picker and the sticker panel list: themes, sticker search
+//! matches, the tray's packs and a pack's stickers.
+//!
+//! **Unverified on a live account.** Every request here only reads, is made
+//! because a person opened a picker, searched or asked for more, is made once
+//! and is never repeated. It runs on the caller's thread, which must be a
+//! worker. No picture address crosses into Java: a sticker is named by its ID,
+//! and only an ID this session was given can be asked for or sent.
+//!
+//! The last theme list is kept in one file beside the inbox, so that the picker
+//! opens at once and a chat's theme is drawn while offline.
+
+use super::*;
+use messenger_protocol::{
+    connector::HttpResponse,
+    web_session::{
+        GraphqlRequest, GraphqlSession,
+        catalog::{self, Query, Sticker, Theme, ThemeColors},
+    },
+};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    io::Read,
+    path::Path,
+    sync::atomic::AtomicU32,
+};
+
+/// Largest kept theme list.
+const MAX_CACHE_BYTES: usize = 2 * 1024 * 1024;
+/// Most sticker pictures remembered in one session; the oldest are let go.
+const MAX_STICKERS_KNOWN: usize = 4_000;
+/// Most packs whose next page is remembered.
+const MAX_PACKS_KNOWN: usize = 500;
+
+/// The session's way of asking: its page's fields and a client of its own.
+/// One POST, once.
+pub(super) type Post = dyn Fn(&GraphqlRequest) -> Option<HttpResponse> + Send + Sync;
+
+pub(super) struct Reads {
+    session: GraphqlSession,
+    post: Box<Post>,
+    counter: AtomicU32,
+}
+
+impl Reads {
+    pub(super) fn new(session: GraphqlSession, post: Box<Post>) -> Self {
+        Self {
+            session,
+            post,
+            // Apart from the counts of other requests on this page load.
+            counter: AtomicU32::new(1_000),
+        }
+    }
+}
+
+/// Where the lists a person is paging through stand.
+#[derive(Default)]
+pub(super) struct Memory {
+    pictures: HashMap<i64, String>,
+    order: VecDeque<i64>,
+    /// The tray's store and where its next page starts.
+    tray: Option<(i64, String)>,
+    packs: HashMap<i64, String>,
+}
+
+impl Memory {
+    pub(super) fn learn(&mut self, stickers: &[Sticker]) -> Vec<String> {
+        stickers
+            .iter()
+            .filter(|sticker| messenger_e2ee::media::avatar_url(&sticker.picture).is_some())
+            .map(|sticker| {
+                if self.pictures.insert(sticker.id, sticker.picture.clone()).is_none() {
+                    self.order.push_back(sticker.id);
+                }
+                while self.order.len() > MAX_STICKERS_KNOWN {
+                    if let Some(old) = self.order.pop_front() {
+                        self.pictures.remove(&old);
+                    }
+                }
+                format!("{}\t{}", sticker.id, sticker.label)
+            })
+            .collect()
+    }
+}
+
+/// One page of a list: whether there is more, then a line for each entry.
+fn page(more: bool, lines: Vec<String>) -> Vec<String> {
+    std::iter::once(String::from(if more { "1" } else { "0" }))
+        .chain(lines)
+        .collect()
+}
+
+fn numbers(colors: &[i32]) -> String {
+    colors.iter().map(i32::to_string).collect::<Vec<_>>().join(",")
+}
+
+/// The five fields of one variant. A picture that the downloader would refuse
+/// is left out.
+fn variant(colors: &ThemeColors) -> String {
+    let picture = messenger_e2ee::media::avatar_url(&colors.picture)
+        .map_or("", |_| colors.picture.as_str());
+    format!(
+        "{}\t{}\t{}\t{}\t{}",
+        colors.fallback.unwrap_or(0),
+        numbers(&colors.gradient),
+        numbers(&colors.inbound),
+        numbers(&colors.background),
+        picture,
+    )
+}
+
+/// One theme as Java reads it: ID, name, then the light and the dark variant.
+/// Names and addresses hold no tab or line break (the parser removes them).
+fn line(theme: &Theme) -> String {
+    format!(
+        "{}\t{}\t{}\t{}",
+        theme.id,
+        theme.label,
+        variant(&theme.light),
+        variant(&theme.dark)
+    )
+}
+
+fn cache_file(inbox: &Path, account: &str) -> Option<PathBuf> {
+    let digits = !account.is_empty() && account.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| inbox.parent().map(|dir| dir.join(format!("theme-list-{account}.tsv"))))?
+}
+
+fn keep(inbox: &Path, account: &str, lines: &[String]) -> Option<()> {
+    let file = cache_file(inbox, account)?;
+    let mut text = String::new();
+    for line in lines {
+        if text.len() + line.len() >= MAX_CACHE_BYTES {
+            break;
+        }
+        text.push_str(line);
+        text.push('\n');
+    }
+    // Replaced whole, so that a reader never sees half of a list.
+    let next = file.with_extension("tsv.next");
+    std::fs::write(&next, text).ok()?;
+    std::fs::rename(next, file).ok()
+}
+
+/// The kept theme list, or empty.
+pub(super) fn cached(inbox: &Path, account: &str) -> Vec<String> {
+    let mut text = String::new();
+    cache_file(inbox, account)
+        .and_then(|file| std::fs::File::open(file).ok())
+        .and_then(|file| {
+            file.take(MAX_CACHE_BYTES as u64)
+                .read_to_string(&mut text)
+                .ok()
+        });
+    text.lines().map(str::to_owned).collect()
+}
+
+/// The IDs of the themes the server listed for this account.
+pub(super) fn listed_themes(inbox: &Path, account: &str) -> HashSet<i64> {
+    cached(inbox, account)
+        .iter()
+        .filter_map(|line| line.split('\t').next()?.parse().ok())
+        .filter(|id| *id > 0)
+        .collect()
+}
+
+impl Shared {
+    /// One query, once. `None` when there is no session to ask through, the
+    /// session ended, or the answer is not a plain success.
+    fn ask(&self, query: &Query) -> Option<Zeroizing<Vec<u8>>> {
+        if self.stop.load(Ordering::Acquire) {
+            return None;
+        }
+        let reads = self.reads.get()?;
+        let request = reads
+            .session
+            .request(reads.counter.fetch_add(1, Ordering::Relaxed), &query.operation())
+            .ok()?;
+        let response = (reads.post)(&request)?;
+        let body = Zeroizing::new(response.body);
+        // A session that ended meanwhile keeps nothing of the answer.
+        (response.status == 200
+            && response.final_url == request.url()
+            && !self.stop.load(Ordering::Acquire))
+        .then_some(body)
+    }
+
+    /// The server's theme list, which is also kept. `None` keeps what was kept
+    /// before.
+    pub(super) fn fetch_themes(&self) -> Option<Vec<String>> {
+        let (inbox, account) = self.inbox.get()?;
+        let themes = catalog::parse_theme_list(&self.ask(&catalog::theme_list())?)?;
+        let lines: Vec<String> = themes.iter().map(line).collect();
+        let _ = keep(inbox, account, &lines);
+        Some(lines)
+    }
+
+    pub(super) fn search_stickers(&self, text: &str) -> Option<Vec<String>> {
+        let found = catalog::parse_sticker_search(&self.ask(&catalog::sticker_search(text)?)?)?;
+        Some(lock(&self.catalog).learn(&found))
+    }
+
+    /// The first page of the tray's packs, or the one after the last given.
+    pub(super) fn sticker_tray(&self, more: bool) -> Option<Vec<String>> {
+        let found = if more {
+            let Some((store, cursor)) = lock(&self.catalog).tray.clone() else {
+                return Some(page(false, Vec::new()));
+            };
+            let mut found = catalog::parse_sticker_tray_page(
+                &self.ask(&catalog::sticker_tray_page(store, &cursor))?,
+            )?;
+            found.store = store;
+            // The same cursor again would list the same page for ever.
+            found.next = found.next.filter(|next| *next != cursor);
+            found
+        } else {
+            catalog::parse_sticker_tray(&self.ask(&catalog::sticker_tray())?)?
+        };
+        let next = found
+            .next
+            .filter(|_| found.store > 0)
+            .map(|cursor| (found.store, cursor));
+        let has_more = next.is_some();
+        lock(&self.catalog).tray = next;
+        let lines = found
+            .packs
+            .iter()
+            .map(|pack| format!("{}\t{}", pack.id, pack.name))
+            .collect();
+        Some(page(has_more, lines))
+    }
+
+    /// The first page of one pack's stickers, or the next one.
+    pub(super) fn sticker_pack(&self, pack: i64, more: bool) -> Option<Vec<String>> {
+        if pack <= 0 {
+            return None;
+        }
+        let cursor = if more {
+            let Some(cursor) = lock(&self.catalog).packs.get(&pack).cloned() else {
+                return Some(page(false, Vec::new()));
+            };
+            Some(cursor)
+        } else {
+            None
+        };
+        let found = match &cursor {
+            Some(cursor) => catalog::parse_sticker_pack_page(
+                &self.ask(&catalog::sticker_pack_page(pack, cursor))?,
+                pack,
+            )?,
+            None => catalog::parse_sticker_pack(&self.ask(&catalog::sticker_pack(pack))?, pack)?,
+        };
+        let mut memory = lock(&self.catalog);
+        let next = found.next.filter(|next| Some(next) != cursor.as_ref());
+        let has_more = match next {
+            Some(next) if memory.packs.len() < MAX_PACKS_KNOWN || memory.packs.contains_key(&pack) => {
+                memory.packs.insert(pack, next);
+                true
+            }
+            _ => {
+                memory.packs.remove(&pack);
+                false
+            }
+        };
+        let lines = memory.learn(&found.stickers);
+        Some(page(has_more, lines))
+    }
+
+    pub(super) fn sticker_address(&self, sticker: i64) -> Option<String> {
+        lock(&self.catalog).pictures.get(&sticker).cloned()
+    }
+
+    /// Whether this session was given the sticker by a search or a pack.
+    pub(super) fn listed_sticker(&self, sticker: i64) -> bool {
+        lock(&self.catalog).pictures.contains_key(&sticker)
+    }
+}
+
+#[cfg(any(target_os = "android", feature = "host-jni"))]
+mod jni_boundary {
+    use jni::{
+        JNIEnv,
+        objects::{JClass, JObject, JString},
+        sys::{JNI_FALSE, jboolean, jbyteArray, jlong, jobjectArray},
+    };
+    use std::{
+        panic::{AssertUnwindSafe, catch_unwind},
+        path::Path,
+        ptr,
+    };
+
+    use crate::inbox_jni::{identifier, read_path};
+
+    fn strings(env: &mut JNIEnv<'_>, values: &[String]) -> Option<jobjectArray> {
+        let array = env
+            .new_object_array(values.len() as i32, "java/lang/String", JObject::null())
+            .ok()?;
+        for (index, value) in values.iter().enumerate() {
+            let text = env.auto_local(env.new_string(value).ok()?);
+            env.set_object_array_element(&array, index as i32, &text)
+                .ok()?;
+        }
+        Some(array.into_raw())
+    }
+
+    fn lines(mut env: JNIEnv<'_>, read: impl FnOnce(&mut JNIEnv<'_>) -> Option<Vec<String>>) -> jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let found = read(&mut env)?;
+            strings(&mut env, &found)
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(ptr::null_mut())
+    }
+
+    fn bytes(env: JNIEnv<'_>, read: impl FnOnce() -> Option<Vec<u8>>) -> jbyteArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            Some(env.byte_array_from_slice(&read()?).ok()?.into_raw())
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(ptr::null_mut())
+    }
+
+    fn session(handle: jlong) -> Option<std::sync::Arc<super::Shared>> {
+        super::super::session(handle as u64)
+    }
+
+    /// The kept theme list. No request.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_cachedThemesNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        inbox: JString<'_>,
+        account: JString<'_>,
+    ) -> jobjectArray {
+        lines(env, |env| {
+            let path = read_path(env, &inbox).ok()?;
+            let account = identifier(env, &account).ok()?;
+            Some(super::cached(Path::new(&path), &account))
+        })
+    }
+
+    /// Worker only. One request.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_themesNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+    ) -> jobjectArray {
+        lines(env, |_| session(handle)?.fetch_themes())
+    }
+
+    /// Worker only. A theme's background, under the rules of every other picture.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_themePictureNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        address: JString<'_>,
+    ) -> jbyteArray {
+        let address: Option<String> = env.get_string(&address).ok().map(Into::into);
+        bytes(env, || messenger_e2ee::media::plain_attachment(&address?))
+    }
+
+    /// Worker only. One request.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_searchStickersNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        text: JString<'_>,
+    ) -> jobjectArray {
+        lines(env, |env| {
+            let text: String = env.get_string(&text).ok()?.into();
+            session(handle)?.search_stickers(&text)
+        })
+    }
+
+    /// Worker only. One request.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_stickerTrayNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        more: jboolean,
+    ) -> jobjectArray {
+        lines(env, |_| session(handle)?.sticker_tray(more != JNI_FALSE))
+    }
+
+    /// Worker only. One request.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_stickerPackNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        pack: jlong,
+        more: jboolean,
+    ) -> jobjectArray {
+        lines(env, |_| session(handle)?.sticker_pack(pack, more != JNI_FALSE))
+    }
+
+    /// Worker only. The picture of a sticker this session listed.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_stickerPictureNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        sticker: jlong,
+    ) -> jbyteArray {
+        bytes(env, || {
+            let address = session(handle)?.sticker_address(sticker)?;
+            messenger_e2ee::media::avatar(&address)
+        })
+    }
+
+    /// Queues one listed sticker for a plain chat; 0 means nothing was queued.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_sendStickerNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        thread: JString<'_>,
+        sticker: jlong,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let thread = identifier(&mut env, &thread).ok()?;
+            session(handle)?.queue_listed_sticker(&thread, sticker)
+        }))
+        .ok()
+        .flatten()
+        .map_or(0, |id| id as jlong)
+    }
+
+    /// The theme the chat's row named: 0 when no row has said, -1 when its row
+    /// named none. In memory only.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_themeIdNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        thread: JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let thread = identifier(&mut env, &thread).ok()?;
+            let key = thread.parse::<i64>().ok()?;
+            Some(super::lock(&session(handle)?.themes).theme_id(key))
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+#[path = "catalog/tests.rs"]
+mod tests;

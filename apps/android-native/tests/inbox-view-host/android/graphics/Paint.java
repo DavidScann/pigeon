@@ -11,7 +11,11 @@ public class Paint {
     public void setStrokeJoin(Join value) {}
     public void setStrokeWidth(float value) {}
     private int color;
-    public Paint(int flags) {}
+    private Shader shader;
+    public static int madeForTest;
+    public Paint(int flags) { madeForTest++; }
+    public Shader setShader(Shader value) { return shader = value; }
+    public Shader getShader() { return shader; }
     public void setTextAlign(Align value) {}
     public void setColor(int value) { color = value; }
     public int getColor() { return color; }

@@ -151,6 +151,9 @@ final class NativeSendFlow {
 
         default long sticker(String thread, String source, String id, long expected) { return 0; }
 
+        /** Hands one sticker of a pack or a search, by its ID, to the session once, for a plain chat. */
+        default long listedSticker(String thread, long sticker) { return 0; }
+
         default long sendFile(String thread, Kind kind, File file) { return 0; }
 
         /** Hands one reaction (an empty emoji removes it) to the session once. 0 means refused and nothing was queued. */
@@ -488,6 +491,11 @@ final class NativeSendFlow {
         if (!canReact(target) || kind != Kind.PLAIN || expected <= 0 || source == null || source.isEmpty()
                 || id == null || id.isEmpty()) return false;
         return accepted(sender.sticker(target, source, id, expected), null, null, Thing.STICKER, "");
+    }
+
+    boolean submitListedSticker(String target, long sticker) {
+        if (!canReact(target) || kind != Kind.PLAIN || sticker <= 0) return false;
+        return accepted(sender.listedSticker(target, sticker), null, null, Thing.STICKER, "");
     }
 
     boolean submitFile(String target, File file) {

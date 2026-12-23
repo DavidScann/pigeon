@@ -56,6 +56,11 @@ public final class NativeSendFlowTest {
             sent.add(thread + "|catalog|" + source + "|" + id + "|" + expected);
             return next++;
         }
+        @Override public long listedSticker(String thread, long sticker) {
+            if (refuse) return 0;
+            sent.add(thread + "|listed|" + sticker);
+            return next++;
+        }
         @Override public long reply(String thread, Kind kind, String target, String text) {
             return send(thread,kind,target + "|" + text);
         }
@@ -669,6 +674,20 @@ public final class NativeSendFlowTest {
         check(!stickers.submitSticker("300","200","m",123) && !stickers.submitSticker("100","200","m",0), "validate destination and sticker ID");
         check(stickers.submitSticker("100","200","m",123) && !stickers.submitSticker("100","200","m",123)
                 && catalog.sent.get(0).equals("100|catalog|200|m|123") && catalog.files.isEmpty(), "one catalog task with no file upload");
+
+        Fake shelf = new Fake();
+        NativeSendFlow picked = ready(shelf, redraws);
+        check(!picked.submitListedSticker("100", 77), "a listed sticker never goes over the encrypted route");
+        picked.open("100");
+        shelf.kind = Kind.PLAIN;
+        shelf.answerCheck();
+        check(!picked.submitListedSticker("300", 77) && !picked.submitListedSticker("100", 0) && shelf.sent.isEmpty(),
+                "validate its destination and ID");
+        shelf.allowed = false;
+        check(!picked.submitListedSticker("100", 77), "the send switch gates it");
+        shelf.allowed = true;
+        check(picked.submitListedSticker("100", 77) && !picked.submitListedSticker("100", 77)
+                && shelf.sent.size() == 1 && shelf.sent.get(0).equals("100|listed|77"), "one tap, one send");
 
         Fake writing = new Fake();
         NativeSendFlow typing = ready(writing, redraws);
