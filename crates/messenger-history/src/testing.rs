@@ -674,6 +674,8 @@ fn every_version_opens_and_reads_only_as_itself() {
     assert_eq!(EncryptionVersion::from_name(""), Ok(V0));
     assert_eq!(EncryptionVersion::from_name("UNKNOWN"), Ok(V0));
     assert_eq!(EncryptionVersion::from_name("ENCRYPTION_KDF_WITH_VERSION"), Ok(V2));
+    assert_eq!(EncryptionVersion::from_name("ENCRYPTION_KDF_WITH_NULL_SALT"), Ok(V3));
+    assert_eq!(EncryptionVersion::from_name("ENCRYPTION_KDF_WITH_NULL_SALT_DF_CANARY"), Ok(V4));
     assert_eq!(EncryptionVersion::from_name("anything else"), Err(Error::Unsupported));
 }
 

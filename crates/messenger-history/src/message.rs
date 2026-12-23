@@ -31,12 +31,13 @@ pub enum EncryptionVersion {
 }
 
 impl EncryptionVersion {
-    /// From the record's `encryption_version` text. The server's names for versions 3 and 4
-    /// are not published in full, so they are not guessed here.
+    /// From the record's `encryption_version` text.
     pub fn from_name(name: &str) -> Result<Self, Error> {
         match name {
             "" | "UNKNOWN" => Ok(Self::V0),
             "ENCRYPTION_KDF_WITH_VERSION" => Ok(Self::V2),
+            "ENCRYPTION_KDF_WITH_NULL_SALT" => Ok(Self::V3),
+            "ENCRYPTION_KDF_WITH_NULL_SALT_DF_CANARY" => Ok(Self::V4),
             _ => Err(Error::Unsupported),
         }
     }
