@@ -53,6 +53,11 @@ const THREAD_IMAGE_QUEUE: &str = "thread_image";
 const THREAD_THEME_QUEUE: &str = "thread_theme";
 /// The sync group an end-to-end encrypted thread is accepted in.
 const ENCRYPTED_SYNC_GROUP: i64 = 95;
+
+/// The `sync_group` of a task for a plain or an encrypted thread.
+pub(crate) fn sync_group(encrypted: bool) -> i64 {
+    if encrypted { ENCRYPTED_SYNC_GROUP } else { 1 }
+}
 const REMOVE_PARTICIPANT_QUEUE: &str = "remove_participant_v2";
 /// The group's first "message" type in the create task.
 const GROUP_SEND_TYPE: i64 = 8;
@@ -144,12 +149,16 @@ pub struct SetNickname<'a> {
     pub thread_key: i64,
     pub contact_id: i64,
     pub nickname: &'a str,
+    /// An end-to-end encrypted chat, whose settings sit on the server's thread row too.
+    pub encrypted: bool,
 }
 
 /// Set the emoji everyone in the chat sends with one tap (label 100003).
 pub struct SetQuickEmoji<'a> {
     pub thread_key: i64,
     pub emoji: &'a str,
+    /// An end-to-end encrypted chat, whose settings sit on the server's thread row too.
+    pub encrypted: bool,
 }
 
 /// Set a group's photo to an image already uploaded (label 37).
@@ -163,6 +172,8 @@ pub struct SetThreadImage {
 pub struct SetThreadTheme {
     pub thread_key: i64,
     pub theme_id: i64,
+    /// An end-to-end encrypted chat, whose settings sit on the server's thread row too.
+    pub encrypted: bool,
 }
 
 /// Add people to a group (label 23).
@@ -290,7 +301,7 @@ impl Task for SetNickname<'_> {
             .string("thread_key", &self.thread_key.to_string())
             .string("contact_id", &self.contact_id.to_string())
             .string("nickname", self.nickname)
-            .int("sync_group", 1)
+            .int("sync_group", sync_group(self.encrypted))
             .finish())
     }
 }
@@ -312,7 +323,7 @@ impl Task for SetQuickEmoji<'_> {
         Ok(JsonObject::new()
             .int("thread_key", self.thread_key)
             .string("custom_emoji", self.emoji)
-            .int("sync_group", 1)
+            .int("sync_group", sync_group(self.encrypted))
             .finish())
     }
 }
@@ -357,7 +368,7 @@ impl Task for SetThreadTheme {
             .int("thread_key", self.thread_key)
             .int("theme_fbid", self.theme_id)
             .null("source")
-            .int("sync_group", 1)
+            .int("sync_group", sync_group(self.encrypted))
             .null("payload")
             .finish())
     }
@@ -498,14 +509,9 @@ impl Task for AcceptMessageRequest {
 
     fn payload(&self) -> Result<String, RequestError> {
         check_thread(self.thread_key)?;
-        let group = if self.encrypted {
-            ENCRYPTED_SYNC_GROUP
-        } else {
-            1
-        };
         Ok(JsonObject::new()
             .int("thread_key", self.thread_key)
-            .int("sync_group", group)
+            .int("sync_group", sync_group(self.encrypted))
             .null("ig_folder")
             .finish())
     }
@@ -666,6 +672,7 @@ mod tests {
     #[test]
     fn gateway_nickname_exact_json_and_bounds() {
         let task = |thread_key, contact_id, nickname| SetNickname {
+            encrypted: false,
             thread_key,
             contact_id,
             nickname,
@@ -692,7 +699,7 @@ mod tests {
 
     #[test]
     fn gateway_quick_emoji_exact_json_and_bounds() {
-        let task = |thread_key, emoji| SetQuickEmoji { thread_key, emoji };
+        let task = |thread_key, emoji| SetQuickEmoji { thread_key, emoji, encrypted: false };
         assert_eq!(
             parts(&task(THREAD, "👍🏽")),
             (
@@ -742,7 +749,7 @@ mod tests {
 
     #[test]
     fn gateway_thread_theme_exact_json_and_bounds() {
-        let task = |thread_key, theme_id| SetThreadTheme { thread_key, theme_id };
+        let task = |thread_key, theme_id| SetThreadTheme { thread_key, theme_id, encrypted: false };
         assert_eq!(
             parts(&task(THREAD, A)),
             (
@@ -955,5 +962,30 @@ mod tests {
         for private in ["Secret", "8000000", "9000000"] {
             assert!(!shown.contains(private), "{private}");
         }
+    }
+
+    #[test]
+    fn an_encrypted_chats_settings_differ_in_their_sync_group_alone() {
+        let settings = |encrypted| {
+            [
+                SetNickname { thread_key: THREAD, contact_id: A, nickname: "Sam", encrypted }.payload(),
+                SetQuickEmoji { thread_key: THREAD, emoji: "\u{1f44d}", encrypted }.payload(),
+                SetThreadTheme { thread_key: THREAD, theme_id: B, encrypted }.payload(),
+            ]
+            .map(Result::unwrap)
+        };
+        let plain = settings(false);
+        assert_eq!(
+            plain,
+            [
+                r#"{"thread_key":"800000000000001","contact_id":"900000000000007","nickname":"Sam","sync_group":1}"#,
+                "{\"thread_key\":800000000000001,\"custom_emoji\":\"\u{1f44d}\",\"sync_group\":1}",
+                r#"{"thread_key":800000000000001,"theme_fbid":900000000000008,"source":null,"sync_group":1,"payload":null}"#,
+            ]
+        );
+        assert_eq!(
+            settings(true),
+            plain.map(|bytes| bytes.replace(r#""sync_group":1"#, r#""sync_group":95"#))
+        );
     }
 }

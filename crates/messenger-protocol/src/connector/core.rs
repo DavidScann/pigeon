@@ -604,9 +604,10 @@ impl Connector {
                 .is_some_and(|live| !live.dead && !live.encrypted_threads.contains(&thread_key))
     }
 
-    /// Only for the group's name and photo, which are the same tasks for an
-    /// encrypted group. Everything else goes through [`Self::check_plain`].
-    pub(super) fn check_group(
+    /// Only for what an encrypted chat does with the same tasks as a plain one: a
+    /// group's name and photo, and a chat's nicknames, quick emoji, theme and
+    /// archive. Everything else goes through [`Self::check_plain`].
+    pub(super) fn check_chat(
         &self,
         thread_key: i64,
         encrypted: bool,

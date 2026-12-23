@@ -18,6 +18,7 @@ pub mod polls;
 pub mod request;
 pub mod response;
 pub mod search;
+pub mod share_contact;
 pub mod sync;
 pub mod task;
 pub mod unread;

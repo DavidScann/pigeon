@@ -1887,9 +1887,9 @@ fn connector_manage_requests_refuse_encrypted_threads_and_bad_input() {
     // A caller that knows the chat is encrypted may only rename it and set its photo.
     assert!(h.connector.rename_thread(0, "x", true).is_err());
     assert!(h.connector.rename_thread(GROUP, " ", true).is_err());
-    assert!(h.connector.set_nickname(GROUP, PERSON, "x").is_err());
-    assert!(h.connector.set_quick_emoji(GROUP, "x").is_err());
-    assert!(h.connector.set_thread_theme(GROUP, 1).is_err());
+    assert!(h.connector.set_nickname(GROUP, PERSON, "x", false).is_err());
+    assert!(h.connector.set_quick_emoji(GROUP, "x", false).is_err());
+    assert!(h.connector.set_thread_theme(GROUP, 1, false).is_err());
     assert!(h.connector.pin_message(GROUP, "mid.synthetic", true).is_err());
     assert!(h.wire.take_sent().is_empty());
     h.connector.rename_thread(GROUP, "Synthetic", true).unwrap();
@@ -1897,6 +1897,21 @@ fn connector_manage_requests_refuse_encrypted_threads_and_bad_input() {
     h.wire.take_sent();
     h.connector.set_thread_image(GROUP, 7, true).unwrap();
     assert_eq!(sent_task(&h)["label"], "37");
+    h.wire.take_sent();
+    // The settings and archive go the same way, but a card never does.
+    assert!(h.connector.share_contact(GROUP, PERSON).is_err());
+    assert!(h.connector.archive_thread(GROUP, false).is_err());
+    assert!(h.wire.take_sent().is_empty());
+    let mut sent = |label: &str, task: &dyn Fn(&mut Connector)| {
+        task(&mut h.connector);
+        assert_eq!(sent_task(&h)["label"], label);
+        h.wire.take_sent();
+    };
+    sent("44", &|c| drop(c.set_nickname(GROUP, PERSON, "x", true).unwrap()));
+    sent("100003", &|c| drop(c.set_quick_emoji(GROUP, "\u{1f44d}", true).unwrap()));
+    sent("43", &|c| drop(c.set_thread_theme(GROUP, 1, true).unwrap()));
+    sent("146", &|c| drop(c.archive_thread(GROUP, true).unwrap()));
+    sent("242", &|c| drop(c.unarchive_thread(GROUP, true).unwrap()));
 }
 
 #[test]

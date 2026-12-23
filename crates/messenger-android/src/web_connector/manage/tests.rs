@@ -34,14 +34,17 @@ impl ManageGateway for Fake {
         let mark = if sealed { " sealed" } else { "" };
         self.task(format!("rename {key} {name}{mark}"))
     }
-    fn nickname(&mut self, key: i64, contact: i64, name: &str) -> Option<i64> {
-        self.task(format!("nickname {key} {contact} {name}"))
+    fn nickname(&mut self, key: i64, contact: i64, name: &str, sealed: bool) -> Option<i64> {
+        let mark = if sealed { " sealed" } else { "" };
+        self.task(format!("nickname {key} {contact} {name}{mark}"))
     }
-    fn quick_emoji(&mut self, key: i64, emoji: &str) -> Option<i64> {
-        self.task(format!("emoji {key} {emoji}"))
+    fn quick_emoji(&mut self, key: i64, emoji: &str, sealed: bool) -> Option<i64> {
+        let mark = if sealed { " sealed" } else { "" };
+        self.task(format!("emoji {key} {emoji}{mark}"))
     }
-    fn theme(&mut self, key: i64, theme: i64) -> Option<i64> {
-        self.task(format!("theme {key} {theme}"))
+    fn theme(&mut self, key: i64, theme: i64, sealed: bool) -> Option<i64> {
+        let mark = if sealed { " sealed" } else { "" };
+        self.task(format!("theme {key} {theme}{mark}"))
     }
     fn photo(&mut self, key: i64, image: i64, sealed: bool) -> Option<i64> {
         let mark = if sealed { " sealed" } else { "" };
@@ -56,11 +59,16 @@ impl ManageGateway for Fake {
     fn delete(&mut self, key: i64) -> Option<i64> {
         self.task(format!("delete {key}"))
     }
-    fn archive(&mut self, key: i64) -> Option<i64> {
-        self.task(format!("archive {key}"))
+    fn archive(&mut self, key: i64, sealed: bool) -> Option<i64> {
+        let mark = if sealed { " sealed" } else { "" };
+        self.task(format!("archive {key}{mark}"))
     }
-    fn unarchive(&mut self, key: i64) -> Option<i64> {
-        self.task(format!("unarchive {key}"))
+    fn unarchive(&mut self, key: i64, sealed: bool) -> Option<i64> {
+        let mark = if sealed { " sealed" } else { "" };
+        self.task(format!("unarchive {key}{mark}"))
+    }
+    fn share_contact(&mut self, key: i64, contact: i64) -> Option<i64> {
+        self.task(format!("share {key} {contact}"))
     }
     fn mark_unread(&mut self, key: i64, last_activity_ms: i64) -> Option<i64> {
         self.task(format!("unread {key} {last_activity_ms}"))
@@ -264,7 +272,9 @@ fn nothing_is_queued_for_an_encrypted_one_to_one_or_an_unknown_chat() {
         .unwrap();
     encrypted_online(&f);
     for action in every_action() {
-        assert_eq!(f.queue(SEALED_ONE, action.clone()), None);
+        if offered_code(&action).is_none() {
+            assert_eq!(f.queue(SEALED_ONE, action.clone()), None);
+        }
         assert_eq!(f.queue(999, action), None);
     }
     assert_eq!(f.shared.queue_photo(&SEALED_ONE.to_string(), jpeg()), None);
@@ -299,9 +309,10 @@ fn an_encrypted_group_offers_only_its_name_photo_and_members() {
     for action in [
         Action::Delete,
         Action::Mute(-1),
-        nick(8, "Sammy"),
-        emoji("🌻"),
-        Action::Theme(DEFAULT_THEME.0),
+        Action::ShareContact { contact: 8 },
+        Action::MarkUnread,
+        Action::Admin { contact: 8, admin: true },
+        Action::Approval { on: true },
         Action::Pin {
             message: "a".into(),
             pinned: true,
@@ -947,7 +958,6 @@ fn a_nickname_is_for_a_person_in_a_plain_chat_and_leaves_once_behind_the_switch(
     for action in [nick(11, "x"), nick(0, "x"), nick(8, "  "), nick(8, &"n".repeat(51))] {
         assert_eq!(f.queue(GROUP, action), None);
     }
-    assert_eq!(f.queue(SECRET, nick(8, "x")), None);
     f.shared.set_sending_allowed(false);
     assert_eq!(f.queue(GROUP, nick(8, "x")), None);
     f.shared.set_sending_allowed(true);
@@ -1041,7 +1051,6 @@ fn an_emoji_or_theme_is_for_a_current_member_of_a_plain_chat() {
         f.answer(ChatOutcome::Unanswered);
         f.dispatch(100);
         assert_eq!((f.state(request), f.gateway.sent.len()), ("unknown", 1));
-        assert_eq!(f.queue(SECRET, action), None);
     }
     for bad in [
         emoji(""),
@@ -1469,4 +1478,80 @@ fn only_pin_rows_for_that_message_confirm_a_pin_and_apply_in_order() {
     assert_eq!(f.state(request), "sent");
     f.observe(&[Record::PinsCleared { thread_key: GROUP }, pin_row(GROUP, "b")]);
     assert_eq!(f.state(request), "done");
+}
+
+/// The encrypted chats: a one-to-one with participant rows, and the group.
+const SEALED_ONE: i64 = 44;
+
+fn with_sealed_one() -> Fixture {
+    let mut f = Fixture::new();
+    f.store.upsert_threads(OWN, &[thread(SEALED_ONE, 15)]).unwrap();
+    f.store
+        .apply_participants(OWN, &[member(SEALED_ONE, 7), member(SEALED_ONE, 8)])
+        .unwrap();
+    f.gateway.encrypted = vec![SECRET, SEALED_ONE];
+    f.store.apply_theme_choices(OWN, &[(SEEN_THEME, -1)]).unwrap();
+    f
+}
+
+#[test]
+fn an_encrypted_chat_offers_its_settings_and_archive_but_never_a_delete() {
+    for chat in [SEALED_ONE, SECRET] {
+        for (action, wire) in [
+            (nick(8, "Sammy"), format!("nickname {chat} 8 Sammy sealed")),
+            (emoji("🌻"), format!("emoji {chat} 🌻 sealed")),
+            (Action::Theme(SEEN_THEME), format!("theme {chat} {SEEN_THEME} sealed")),
+            (Action::Archive, format!("archive {chat} sealed")),
+        ] {
+            let mut f = with_sealed_one();
+            // A successful answer alone ends none of them but the nickname.
+            let request = f.sent(chat, action);
+            f.dispatch(1);
+            assert_eq!(f.gateway.sent, [wire]);
+            f.answer(ChatOutcome::Unanswered);
+            f.dispatch(100);
+            assert_eq!((f.state(request), f.gateway.sent.len()), ("unknown", 1));
+        }
+        let mut f = with_sealed_one();
+        for action in [Action::Delete, Action::Mute(-1), Action::MarkUnread, Action::ShareContact { contact: 8 }] {
+            assert_eq!(f.queue(chat, action), None);
+        }
+        f.store
+            .set_thread_folders(OWN, &[(chat.to_string(), ThreadFolder::Archived)])
+            .unwrap();
+        let request = f.sent(chat, Action::Unarchive);
+        assert_eq!(f.gateway.sent, [format!("unarchive {chat} sealed")]);
+        f.answer(ChatOutcome::Rejected);
+        assert_eq!(f.state(request), "failed");
+    }
+    // Every setting an encrypted chat can be offered has a number in the one list.
+    assert_eq!(SEALED_SETTINGS, [13, 14, 16, 19, 20]);
+}
+
+#[test]
+fn a_contact_card_goes_once_into_a_plain_chat_behind_the_switch() {
+    let mut f = with_sealed_one();
+    let card = |contact| Action::ShareContact { contact };
+    for (chat, contact) in [(GROUP, 7), (GROUP, 0), (SECRET, 9), (SEALED_ONE, 9)] {
+        assert_eq!(f.queue(chat, card(contact)), None);
+    }
+    f.shared.set_sending_allowed(false);
+    assert_eq!(f.queue(GROUP, card(9)), None);
+    f.shared.set_sending_allowed(true);
+    block_contact(&mut f, "8");
+    assert_eq!(f.queue(DIRECT, card(9)), None, "toward a blocked person");
+    let request = f.sent(GROUP, card(9));
+    assert_eq!(f.gateway.sent, ["share 42 9"]);
+    f.dispatch(1);
+    f.answer(ChatOutcome::Unanswered);
+    f.dispatch(100);
+    assert_eq!((f.state(request), f.gateway.sent.len()), ("unknown", 1));
+    // The answer is all that settles it, and a connection that knows the chat is encrypted sends nothing.
+    let request = f.sent(GROUP, card(9));
+    f.answer(ChatOutcome::Confirmed);
+    assert_eq!(f.state(request), "done");
+    let request = f.queue(GROUP, card(9)).unwrap();
+    f.gateway.encrypted.push(GROUP);
+    f.dispatch(0);
+    assert_eq!((f.state(request), f.gateway.sent.len()), ("failed", 2));
 }

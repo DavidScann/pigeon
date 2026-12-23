@@ -104,6 +104,10 @@ pub(crate) enum Action {
     },
     /// -1 until turned off, 0 off, else a Unix time in ms.
     Mute(i64),
+    /// Send this person's card into a plain chat.
+    ShareContact {
+        contact: i64,
+    },
     Accept,
     /// Pin or unpin one message for everyone in the chat.
     Pin {
@@ -217,15 +221,16 @@ fn membership(action: &Action) -> bool {
 
 trait ManageGateway {
     fn rename(&mut self, key: i64, name: &str, sealed: bool) -> Option<i64>;
-    fn nickname(&mut self, key: i64, contact: i64, name: &str) -> Option<i64>;
-    fn quick_emoji(&mut self, key: i64, emoji: &str) -> Option<i64>;
-    fn theme(&mut self, key: i64, theme: i64) -> Option<i64>;
+    fn nickname(&mut self, key: i64, contact: i64, name: &str, sealed: bool) -> Option<i64>;
+    fn quick_emoji(&mut self, key: i64, emoji: &str, sealed: bool) -> Option<i64>;
+    fn theme(&mut self, key: i64, theme: i64, sealed: bool) -> Option<i64>;
     fn photo(&mut self, key: i64, image: i64, sealed: bool) -> Option<i64>;
     fn add(&mut self, key: i64, ids: &[i64]) -> Option<i64>;
     fn remove(&mut self, key: i64, contact: i64) -> Option<i64>;
     fn delete(&mut self, key: i64) -> Option<i64>;
-    fn archive(&mut self, key: i64) -> Option<i64>;
-    fn unarchive(&mut self, key: i64) -> Option<i64>;
+    fn archive(&mut self, key: i64, sealed: bool) -> Option<i64>;
+    fn unarchive(&mut self, key: i64, sealed: bool) -> Option<i64>;
+    fn share_contact(&mut self, key: i64, contact: i64) -> Option<i64>;
     fn mark_unread(&mut self, key: i64, last_activity_ms: i64) -> Option<i64>;
     fn set_admin(&mut self, key: i64, contact: i64, admin: bool) -> Option<i64>;
     fn set_approval(&mut self, key: i64, on: bool) -> Option<i64>;
@@ -241,14 +246,14 @@ impl ManageGateway for Connector {
     fn rename(&mut self, key: i64, name: &str, sealed: bool) -> Option<i64> {
         self.rename_thread(key, name, sealed).ok()
     }
-    fn nickname(&mut self, key: i64, contact: i64, name: &str) -> Option<i64> {
-        self.set_nickname(key, contact, name).ok()
+    fn nickname(&mut self, key: i64, contact: i64, name: &str, sealed: bool) -> Option<i64> {
+        self.set_nickname(key, contact, name, sealed).ok()
     }
-    fn quick_emoji(&mut self, key: i64, emoji: &str) -> Option<i64> {
-        self.set_quick_emoji(key, emoji).ok()
+    fn quick_emoji(&mut self, key: i64, emoji: &str, sealed: bool) -> Option<i64> {
+        self.set_quick_emoji(key, emoji, sealed).ok()
     }
-    fn theme(&mut self, key: i64, theme: i64) -> Option<i64> {
-        self.set_thread_theme(key, theme).ok()
+    fn theme(&mut self, key: i64, theme: i64, sealed: bool) -> Option<i64> {
+        self.set_thread_theme(key, theme, sealed).ok()
     }
     fn photo(&mut self, key: i64, image: i64, sealed: bool) -> Option<i64> {
         self.set_thread_image(key, image, sealed).ok()
@@ -262,11 +267,14 @@ impl ManageGateway for Connector {
     fn delete(&mut self, key: i64) -> Option<i64> {
         self.delete_thread(key).ok()
     }
-    fn archive(&mut self, key: i64) -> Option<i64> {
-        self.archive_thread(key).ok()
+    fn archive(&mut self, key: i64, sealed: bool) -> Option<i64> {
+        self.archive_thread(key, sealed).ok()
     }
-    fn unarchive(&mut self, key: i64) -> Option<i64> {
-        self.unarchive_thread(key).ok()
+    fn unarchive(&mut self, key: i64, sealed: bool) -> Option<i64> {
+        self.unarchive_thread(key, sealed).ok()
+    }
+    fn share_contact(&mut self, key: i64, contact: i64) -> Option<i64> {
+        self.share_contact(key, contact).ok()
     }
     fn mark_unread(&mut self, key: i64, last_activity_ms: i64) -> Option<i64> {
         self.mark_thread_unread(key, last_activity_ms).ok()
@@ -297,7 +305,7 @@ impl ManageGateway for Connector {
 /// Whether the saved chat allows this action. A held chat (requests, spam or
 /// hidden) allows only accept (requests and spam), delete and block or unblock.
 /// Accept and block also apply to an encrypted chat, and an encrypted group the
-/// account is in also allows [`sealed_permitted`]; nothing else does.
+/// account is in also allows [`sealed_permitted`], and an encrypted chat the [`SEALED_SETTINGS`].
 /// Deleting does not require membership, so a group can be deleted after it
 /// was left.
 fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
@@ -317,15 +325,41 @@ fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
         _ => {}
     }
     if info.encrypted {
-        return info.kind == 16 && sealed_permitted(info, account, action);
+        return match offered_code(action) {
+            // Its settings, as a plain chat's and over the same tasks.
+            Some(code) => {
+                matches!(info.kind, 15 | 16) && SEALED_SETTINGS.contains(&code) && settings_permitted(info, account, action)
+            }
+            None => info.kind == 16 && sealed_permitted(info, account, action),
+        };
     }
-    if !matches!(info.kind, 1 | 2) {
-        return false;
-    }
+    matches!(info.kind, 1 | 2) && settings_permitted(info, account, action)
+}
+
+/// What an encrypted chat offers of a plain chat's settings, by the command numbers of
+/// `ChatManageFlow`: nickname, quick emoji, theme, archive and unarchive. **The one place to
+/// turn one of them off** after a live check: the screens are told this list with each chat.
+/// Delete is not among them and must not be.
+pub(super) const SEALED_SETTINGS: &[i32] = &[13, 14, 16, 19, 20];
+
+/// The number of a setting [`SEALED_SETTINGS`] can name.
+fn offered_code(action: &Action) -> Option<i32> {
+    Some(match action {
+        Action::Nickname { .. } => 13,
+        Action::QuickEmoji(_) => 14,
+        Action::Theme(_) => 16,
+        Action::Archive => 19,
+        Action::Unarchive => 20,
+        _ => return None,
+    })
+}
+
+/// Everything but accept and block, for a plain chat, and the settings above for an encrypted one.
+fn settings_permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
     if !info.folder.reachable() && !matches!(action, Action::Delete) {
         return false;
     }
-    let group = info.kind == 2;
+    let group = matches!(info.kind, 2 | 16);
     let own_group = group && info.member;
     // A one-to-one chat may be saved before its participant rows.
     let inside = info.member || (!group && !info.listed);
@@ -369,6 +403,8 @@ fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
         // As a change of admin, and only away from what is saved now.
         Action::Approval { on } => own_group && info.admin && info.approval == Some(!*on),
         Action::Mute(_) => inside,
+        // A change everyone sees. There is no encrypted form of the card.
+        Action::ShareContact { contact } => inside && !info.blocked && other(*contact),
         // Decided above.
         Action::Accept | Action::Block { .. } => false,
     }
@@ -425,7 +461,7 @@ fn valid_input(action: &Action) -> bool {
         Action::Theme(id) => *id > 0,
         Action::Photo => true,
         Action::Remove(id) => *id > 0,
-        Action::Admin { contact, .. } => *contact > 0,
+        Action::Admin { contact, .. } | Action::ShareContact { contact } => *contact > 0,
         Action::Mute(expire) => valid_mute(*expire),
         Action::Pin { message, .. } => {
             !message.is_empty()
@@ -562,8 +598,8 @@ fn confirmed_by(command: &mut Command, account: i64, records: &[Record]) -> bool
                 .next_back()
                 == Some(*on)
         }
-        // No row is known to say this. The task answer settles it.
-        Action::MarkUnread => false,
+        // No row is known to say these. The task answer settles them.
+        Action::MarkUnread | Action::ShareContact { .. } => false,
         Action::Mute(expire) => records.iter().any(|r| {
             let saved = match r {
                 Record::ThreadMute(mute) if mute.thread_key == key => Some(mute.expire_time_ms),
@@ -1056,7 +1092,7 @@ impl Shared {
                     Action::Accept => gateway.accept(key, info.is_some_and(|info| info.encrypted)),
                     Action::Block { block, contact } => gateway.block(*contact, *block),
                     // Everything below is for a chat the connection knows as unencrypted,
-                    // except the name and photo of a chat saved as an encrypted group.
+                    // except what `permitted` allows of a chat saved as encrypted.
                     _ if !sealed && !allows_plain(gateway, key) => None,
                     Action::Rename(name) => gateway.rename(key, name, sealed),
                     // The same route check as a plain photo, before and after the upload.
@@ -1076,16 +1112,17 @@ impl Shared {
                             }
                         }
                     }
+                    Action::Nickname { contact, name } => gateway.nickname(key, *contact, name, sealed),
+                    Action::QuickEmoji(emoji) => gateway.quick_emoji(key, emoji, sealed),
+                    Action::Theme(theme) => gateway.theme(key, *theme, sealed),
+                    Action::Archive => gateway.archive(key, sealed),
+                    Action::Unarchive => gateway.unarchive(key, sealed),
                     _ if sealed => None,
-                    Action::Nickname { contact, name } => gateway.nickname(key, *contact, name),
-                    Action::QuickEmoji(emoji) => gateway.quick_emoji(key, emoji),
-                    Action::Theme(theme) => gateway.theme(key, *theme),
+                    Action::ShareContact { contact } => gateway.share_contact(key, *contact),
                     Action::Add(ids) => gateway.add(key, ids),
                     Action::Remove(contact) => gateway.remove(key, *contact),
                     Action::Leave => plain::key(account).and_then(|own| gateway.remove(key, own)),
                     Action::Delete => gateway.delete(key),
-                    Action::Archive => gateway.archive(key),
-                    Action::Unarchive => gateway.unarchive(key),
                     Action::MarkUnread => store
                         .last_activity_ms(account, &key.to_string())
                         .ok()
@@ -1427,6 +1464,8 @@ mod jni_boundary {
     /// Name one member as the only ID.
     const MAKE_ADMIN: jint = 22;
     const REMOVE_ADMIN: jint = 23;
+    /// Names the person as the only ID. 24 to 25 are fixed actions.
+    const SHARE_CONTACT: jint = 26;
     /// Longest ID list accepted from Java.
     const MAX_IDS: i32 = 64;
 
@@ -1478,7 +1517,8 @@ mod jni_boundary {
 
     /// The saved chat: encrypted, kind, member, listed, name, mute, folder, the
     /// other person of a one-to-one (or empty), blocked, whether the account is an admin, the invite
-    /// link (or empty), whether approval is on ("" unknown), whether a disappearing timer is set, then an
+    /// link (or empty), whether approval is on ("" unknown), whether a disappearing timer is set, the
+    /// numbers of the settings an encrypted chat offers, then an
     /// ID, a name, a nickname (or empty) and whether they are an admin for each member. Null when unknown or unreadable. Reads the inbox; call
     /// off the main thread.
     #[unsafe(no_mangle)]
@@ -1514,6 +1554,7 @@ mod jni_boundary {
                 info.invite,
                 info.approval.map(flag).unwrap_or_default(),
                 flag(info.disappearing),
+                super::SEALED_SETTINGS.iter().map(i32::to_string).collect::<Vec<_>>().join(" "),
             ];
             for member in info.members {
                 values.push(member.contact_id);
@@ -1597,6 +1638,10 @@ mod jni_boundary {
                         contact: *contact,
                         admin: action == MAKE_ADMIN,
                     },
+                    _ => return None,
+                },
+                SHARE_CONTACT => match ids.as_slice() {
+                    [contact] => Action::ShareContact { contact: *contact },
                     _ => return None,
                 },
                 PIN | UNPIN => Action::Pin {

@@ -136,8 +136,6 @@ fn a_chat_the_rows_say_was_removed_ends_gone_whatever_else_was_answered() {
 fn archive_is_for_a_chat_in_chats_and_unarchive_for_an_archived_one() {
     let mut f = Fixture::with_sealed();
     assert_eq!(f.queue(DIRECT, Action::Unarchive), None);
-    assert_eq!(f.queue(SECRET, Action::Archive), None, "encrypted group");
-    assert_eq!(f.queue(SEALED, Action::Archive), None, "encrypted one-to-one");
     f.file(DIRECT, ThreadFolder::Archived);
     assert_eq!(f.queue(DIRECT, Action::Archive), None);
     let request = f.sent(DIRECT, Action::Unarchive);
