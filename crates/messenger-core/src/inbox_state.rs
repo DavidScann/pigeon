@@ -131,9 +131,15 @@ pub struct MessageDetail {
     pub my_reaction: Option<String>,
     /// Resolved from the current original in this conversation.
     pub reply: Option<super::ReplyTarget>,
+    /// Someone else's device has our message. Always set on a seen one.
+    pub delivered: bool,
+    /// Someone else has read our message.
     pub seen: bool,
-    /// Who read our newest message in a group, ready to show.
+    /// Who read our message in a group, ready to show.
     pub seen_by: Option<String>,
+    /// The people whose newest read message of ours is this one: the first few, and how many more.
+    pub readers: Vec<super::SeenReader>,
+    pub more_readers: u32,
     /// An event line of the chat, not a message. It can only be shown.
     pub event: bool,
     /// Mentions to emphasise in the shown body: offset and length in UTF-16 units.
@@ -683,13 +689,6 @@ fn details_for(connection: &Connection, account: &str, ids: &[String]) -> Result
         }
     }
     super::cards::fill(connection, ids, &mut found)?;
-    for id in super::receipts::seen_ids(connection,ids)? {
-        let row = found.entry(id).or_default();
-        row.seen = !row.unsent;
-    }
-    for (id, line) in super::receipts::group_lines(connection, account, ids)? {
-        let row = found.entry(id).or_default();
-        if !row.unsent { row.seen_by = Some(line); }
-    }
+    super::receipts::fill(connection, account, ids, &mut found)?;
     Ok(found)
 }

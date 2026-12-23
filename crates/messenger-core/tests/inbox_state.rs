@@ -257,7 +257,7 @@ fn changes_apply_in_order_in_one_transaction_and_bad_input_rejects_all() {
         reactions: vec![ReactionCount { emoji: "🔥".into(), count: 1 }],
         my_reaction: None,
         reply: None,
-        seen: false, seen_by: None, event: false, mentions: vec![], card: None, pinned: false,
+        delivered: false, seen: false, seen_by: None, readers: vec![], more_readers: 0, event: false, mentions: vec![], card: None, pinned: false,
     });
     // One invalid change rejects the call before anything is written.
     let bad = [
@@ -403,8 +403,9 @@ fn visible_heads_and_receipts_are_monotonic_account_bound_and_scoped_to_the_peer
         let mut store=db.open();
         assert!(store.message_detail("a").unwrap().seen);
         assert!(!store.message_detail("b").unwrap().seen);
+        // The marker stays on what they read, and says nothing about what came after.
         add(&mut store,&[message("c",ME,"three",1600)]);
-        assert!(!store.message_detail("a").unwrap().seen);
+        assert!(store.message_detail("a").unwrap().seen);
         assert!(!store.message_detail("c").unwrap().seen);
         assert!(!store.note_seen(ME,read("peer")).unwrap());
         store.apply_participants(ME,&[add_member("third")]).unwrap();
@@ -584,7 +585,7 @@ fn a_group_message_names_the_members_who_read_it() {
 
         // Read up to the older message only: our newest is still unread.
         assert_eq!(store.note_group_reads(ME, &[read("a", 1500)]).unwrap(), 1);
-        assert_eq!((line(&store, "old"), line(&store, "new")), (None, None));
+        assert_eq!((line(&store, "old").as_deref(), line(&store, "new")), (Some("Seen by Ada"), None));
         assert_eq!(store.note_group_reads(ME, &[read("a", 2000)]).unwrap(), 1);
         assert_eq!(line(&store, "new").as_deref(), Some("Seen by Ada"));
         // Positions never move back; strangers, ourselves and other chats are ignored.
@@ -604,7 +605,9 @@ fn a_group_message_names_the_members_who_read_it() {
         drop(store);
         let mut store = db.open();
         assert_eq!(line(&store, "new").as_deref(), Some("Seen by everyone"));
-        assert_eq!((line(&store, "old"), line(&store, "theirs")), (None, None));
+        // An older message of ours was read too; someone else's carries no line.
+        assert_eq!(line(&store, "old").as_deref(), Some("Seen by everyone"));
+        assert_eq!(line(&store, "theirs"), None);
         // Someone who left no longer counts, and a newer or withdrawn message starts over.
         store.apply_participants(ME, &[ParticipantChange::Remove { thread_id: THREAD.into(), contact_id: "a".into() }, join("f")]).unwrap();
         assert_eq!(line(&store, "new").as_deref(), Some("Seen by Bo, Cy, Di and 1 other"));
@@ -677,4 +680,182 @@ fn reaction_counts_and_people_with_one_emoji() {
     assert!(reader.reaction_people(&db.path(), ME, THREAD, "a", None, Some("z")).unwrap().is_empty());
     let other = reader.reaction_counts(&db.path(), ME, "wrong", "a").unwrap();
     assert!(other.total == 0 && other.emoji.is_empty());
+}
+
+fn chat(store: &mut InboxStore, kind: i64, members: &[&str]) {
+    use messenger_core::sqlite::inbox::{ParticipantChange, ThreadMeta};
+    store.upsert_threads(ME, &[ThreadMeta { thread_id: THREAD.into(), kind, encrypted: kind >= 15, name: None,
+        last_activity_ms: 1000, unread_count: None, has_messages: false }]).unwrap();
+    let joins: Vec<_> = std::iter::once(ME).chain(members.iter().copied())
+        .map(|id| ParticipantChange::Add { thread_id: THREAD.into(), contact_id: id.into() }).collect();
+    store.apply_participants(ME, &joins).unwrap();
+}
+
+/// How far each message of `ids` got: nothing, delivered or seen.
+fn states(store: &InboxStore, ids: &[&str]) -> Vec<&'static str> {
+    ids.iter().map(|id| {
+        let detail = store.message_detail(id).unwrap();
+        assert!(!detail.seen || detail.delivered, "seen implies delivered");
+        if detail.seen { "seen" } else if detail.delivered { "delivered" } else { "-" }
+    }).collect()
+}
+
+fn mark(contact: &str, through_ms: i64) -> messenger_core::sqlite::inbox::GroupRead {
+    messenger_core::sqlite::inbox::GroupRead { thread: THREAD.into(), contact: contact.into(), through_ms }
+}
+
+fn who(store: &InboxStore, id: &str) -> (Vec<String>, u32) {
+    let detail = store.message_detail(id).unwrap();
+    (detail.readers.into_iter().map(|r| r.contact_id).collect(), detail.more_readers)
+}
+
+#[test]
+fn a_plain_delivery_position_covers_what_is_at_or_before_it_and_never_moves_back() {
+    use messenger_core::sqlite::inbox::{GroupRead, ParticipantChange};
+    for kind in [1, 2] {
+        let db = Database::new();
+        let mut store = db.open();
+        chat(&mut store, kind, &["a", "b"]);
+        // Before any message is saved, so a position that comes first is not lost.
+        assert_eq!(store.note_delivery(ME, &[mark("a", 2000)]).unwrap(), 1);
+        add(&mut store, &[message("one", ME, "x", 1000), message("two", ME, "x", 2000), message("three", ME, "x", 2001),
+            message("theirs", "a", "x", 1500)]);
+        assert_eq!(states(&store, &["one", "two", "three", "theirs"]), ["delivered", "delivered", "-", "-"]);
+        let elsewhere = GroupRead { thread: "elsewhere".into(), ..mark("a", 9000) };
+        // Backwards, a stranger, ourselves, another chat and no time change nothing.
+        assert_eq!(store.note_delivery(ME, &[mark("a", 1000), mark("stranger", 9000), mark(ME, 9000), elsewhere,
+            mark("b", 0)]).unwrap(), 0);
+        assert_eq!(states(&store, &["two", "three"]), ["delivered", "-"]);
+        assert_eq!(store.note_delivery(ME, &[mark("b", 2001)]).unwrap(), 1);
+        // Leaving the chat does not undo a delivery.
+        store.apply_participants(ME, &[ParticipantChange::Remove { thread_id: THREAD.into(), contact_id: "b".into() }]).unwrap();
+        drop(store);
+        let mut store = db.open();
+        assert_eq!(states(&store, &["one", "three"]), ["delivered", "delivered"]);
+        store.apply_unsend(ME, "one", ME).unwrap();
+        assert_eq!(states(&store, &["one"]), ["-"]);
+        assert!(store.note_delivery("wrong", &[mark("a", 3000)]).is_err());
+        assert!(store.note_delivery(ME, &vec![0; 2001].iter().map(|_| mark("a", 1)).collect::<Vec<_>>()).is_err());
+    }
+    // An encrypted chat takes no position.
+    let db = Database::new();
+    let mut store = db.open();
+    chat(&mut store, 15, &["a"]);
+    add(&mut store, &[message("one", ME, "x", 1000)]);
+    assert_eq!(store.note_delivery(ME, &[mark("a", 5000)]).unwrap(), 0);
+    assert_eq!(states(&store, &["one"]), ["-"]);
+}
+
+#[test]
+fn an_encrypted_delivery_receipt_marks_only_the_messages_it_names() {
+    for (kind, group) in [(15, None), (16, Some(THREAD))] {
+        let db = Database::new();
+        let mut store = db.open();
+        let members: &[&str] = if kind == 15 { &["a"] } else { &["a", "b"] };
+        chat(&mut store, kind, members);
+        add(&mut store, &[message("one", ME, "x", 1000), message("two", ME, "x", 2000), message("theirs", "a", "x", 1500)]);
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        // A stranger, ourselves, someone else's message and an unknown one.
+        assert!(!store.note_delivered(ME, group, "stranger", &ids(&["two"])).unwrap());
+        assert!(!store.note_delivered(ME, group, ME, &ids(&["two"])).unwrap());
+        assert!(!store.note_delivered(ME, group, "a", &ids(&["theirs", "missing"])).unwrap());
+        // A receipt from the other kind of chat, or from another group, is about something else.
+        assert!(!store.note_delivered(ME, if group.is_some() { None } else { Some(THREAD) }, "a", &ids(&["two"])).unwrap());
+        assert!(!store.note_delivered(ME, Some("elsewhere"), "a", &ids(&["two"])).unwrap());
+        let many: Vec<_> = (0..51).map(|_| "two".to_string()).collect();
+        assert!(!store.note_delivered(ME, group, "a", &many).unwrap());
+        assert!(!store.note_delivered(ME, group, "a", &[]).unwrap());
+        assert_eq!(states(&store, &["one", "two"]), ["-", "-"]);
+        assert!(store.note_delivered(ME, group, "a", &ids(&["missing", "two"])).unwrap());
+        assert!(!store.note_delivered(ME, group, "a", &ids(&["two"])).unwrap());
+        // The newer one arriving says nothing about the older one.
+        assert_eq!(states(&store, &["one", "two", "theirs"]), ["-", "delivered", "-"]);
+        drop(store);
+        let mut store = db.open();
+        assert_eq!(states(&store, &["two"]), ["delivered"]);
+        assert!(store.remove_local(ME, THREAD, "two").unwrap());
+        let count: i64 = Connection::open(db.path()).unwrap().query_row("SELECT count(*) FROM inbox_delivered", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0, "a removed message leaves nothing behind");
+    }
+}
+
+#[test]
+fn one_to_one_seen_stays_on_the_newest_message_they_read() {
+    use messenger_core::sqlite::inbox::Receipt;
+    for kind in [1, 15] {
+        let db = Database::new();
+        let mut store = db.open();
+        chat(&mut store, kind, &["peer"]);
+        add(&mut store, &[message("one", ME, "x", 1000), message("two", ME, "x", 2000), message("three", ME, "x", 3000)]);
+        let read = |store: &mut InboxStore, id: &str, at| {
+            let ids = vec![id.to_string()];
+            let receipt = if kind == 15 { Receipt::Encrypted { contact: "peer", ids: &ids } }
+                else { Receipt::Plain { thread: THREAD, contact: "peer", through_ms: at } };
+            store.note_seen(ME, receipt).unwrap()
+        };
+        // Read after a newer one was already sent.
+        assert!(read(&mut store, "two", 2000));
+        assert_eq!(states(&store, &["one", "two", "three"]), ["seen", "seen", "-"]);
+        assert_eq!(who(&store, "two"), (vec!["peer".to_string()], 0));
+        assert_eq!(who(&store, "one"), (vec![], 0));
+        assert_eq!(store.message_detail("two").unwrap().seen_by, None);
+        // An older receipt does not take the marker back.
+        assert!(!read(&mut store, "one", 1000));
+        assert_eq!(who(&store, "two").0, ["peer"]);
+        assert!(read(&mut store, "three", 3000));
+        assert_eq!((who(&store, "two").0.len(), who(&store, "three").0.len()), (0, 1));
+    }
+}
+
+#[test]
+fn a_group_reader_is_shown_under_the_last_of_our_messages_they_read() {
+    use messenger_core::sqlite::inbox::{ContactName, GroupRead};
+    for kind in [2, 16] {
+        let db = Database::new();
+        let mut store = db.open();
+        chat(&mut store, kind, &["a", "b", "c", "d", "e", "f"]);
+        store.upsert_contacts(ME, &[ContactName { contact_id: "a".into(), name: Some("Ada".into()) }]).unwrap();
+        add(&mut store, &[message("one", ME, "x", 1000), message("two", ME, "x", 2000), message("theirs", "a", "x", 2500),
+            message("three", ME, "x", 3000)]);
+        let read = |who: &str, at| -> GroupRead { mark(who, at) };
+        store.note_group_reads(ME, &[read("a", 2700), read("b", 1000), read("c", 500)]).unwrap();
+        assert_eq!(states(&store, &["one", "two", "three"]), ["seen", "seen", "-"]);
+        // Ada read past their own message: the last of ours before it carries the picture.
+        assert_eq!(who(&store, "two"), (vec!["a".to_string()], 0));
+        assert_eq!(who(&store, "one"), (vec!["b".to_string()], 0));
+        assert_eq!(store.message_detail("two").unwrap().readers[0].name.as_deref(), Some("Ada"));
+        assert_eq!(store.message_detail("one").unwrap().seen_by.as_deref(), Some("Seen by Ada, 1 more"));
+        // A reader's newer message is not loaded on an older page, and they are not drawn there.
+        let shown = detail(&db.path(), &["one"]);
+        assert_eq!(shown["one"].readers.iter().map(|r| r.contact_id.as_str()).collect::<Vec<_>>(), ["b"]);
+        // More than a few: the first readers, then a count.
+        store.note_group_reads(ME, &[read("b", 3000), read("c", 3100), read("d", 3200), read("e", 3300), read("a", 3400)]).unwrap();
+        assert_eq!(who(&store, "three"), (vec!["b".to_string(), "c".into(), "d".into()], 2));
+        assert_eq!((who(&store, "two").0.len(), who(&store, "one").0.len()), (0, 0));
+        // A withdrawn message carries nobody; they go back to the one before it.
+        store.apply_unsend(ME, "three", ME).unwrap();
+        assert_eq!(who(&store, "two").0.len(), 3);
+        assert_eq!(who(&store, "three"), (vec![], 0));
+    }
+}
+
+#[test]
+fn a_store_without_the_delivery_tables_is_read_and_then_migrated() {
+    let db = Database::new();
+    {
+        let mut store = db.open();
+        chat(&mut store, 16, &["a"]);
+        add(&mut store, &[message("one", ME, "synthetic", 1000)]);
+        store.note_group_reads(ME, &[mark("a", 1000)]).unwrap();
+    }
+    Connection::open(db.path()).unwrap().execute_batch("DROP TABLE inbox_delivery; DROP TABLE inbox_delivered").unwrap();
+    // The read-only reader opens first and migrates nothing.
+    assert!(detail(&db.path(), &["one"])["one"].seen);
+    let tables = || Connection::open(db.path()).unwrap().query_row::<i64, _, _>(
+        "SELECT count(*) FROM sqlite_schema WHERE name IN ('inbox_delivery','inbox_delivered')", [], |r| r.get(0)).unwrap();
+    assert_eq!(tables(), 0);
+    let store = db.open();
+    assert_eq!(tables(), 2);
+    assert_eq!(store.message("one").unwrap().unwrap().body, "synthetic");
+    assert!(store.message_detail("one").unwrap().seen);
 }

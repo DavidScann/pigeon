@@ -1,15 +1,31 @@
-//! Read watermarks and one-to-one receipts. A delayed screen callback must
-//! never mark a newer message read. Neither typing nor message text is stored here.
+//! Read watermarks and what other people's receipts say about our messages. A delayed
+//! screen callback must never mark a newer message read. Neither typing nor message text
+//! is stored here.
 
-use super::{InboxStore, StorageError, ThreadPeer, error, read_progress, valid_id};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use super::{InboxStore, MessageDetail, StorageError, ThreadPeer, error, read_progress, valid_id};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter};
+use std::collections::HashMap;
 
 const DDL: &str = "CREATE TABLE inbox_read_state(thread_id TEXT PRIMARY KEY,local_ms INTEGER NOT NULL DEFAULT 0 CHECK(local_ms>=0),seen_id TEXT,seen_by TEXT) STRICT";
 
 /// How far each other member of a group has read, by message time.
 const GROUP_DDL: &str = "CREATE TABLE inbox_group_reads(thread_id TEXT NOT NULL,contact_id TEXT NOT NULL,through_ms INTEGER NOT NULL CHECK(through_ms>0),PRIMARY KEY(thread_id,contact_id)) STRICT";
-/// Most names spelled out under one message.
+/// How far each other person's device has received a plain chat, by message time.
+const DELIVERY_DDL: &str = "CREATE TABLE inbox_delivery(thread_id TEXT NOT NULL,contact_id TEXT NOT NULL,through_ms INTEGER NOT NULL CHECK(through_ms>0),PRIMARY KEY(thread_id,contact_id)) STRICT";
+/// Our encrypted messages that someone else's device has received. An encrypted receipt
+/// names messages, so it says nothing about the ones around them.
+const DELIVERED_DDL: &str = "CREATE TABLE inbox_delivered(message_id TEXT PRIMARY KEY) STRICT";
+/// Most names spelled out under one message, and most pictures of readers.
 const NAMED_READERS: usize = 3;
+/// Most message IDs one receipt may name.
+const MAX_RECEIPT_IDS: usize = 50;
+
+/// Someone whose newest seen message of ours is the one that carries them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeenReader {
+    pub contact_id: String,
+    pub name: Option<String>,
+}
 
 fn group_reads(conn: &Connection) -> Result<bool, StorageError> {
     let sql:Option<String> = conn.query_row(
@@ -37,6 +53,11 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
     }
     if !group_reads(tx)? {
         tx.execute_batch(GROUP_DDL)?;
+    }
+    for (name, ddl) in [("inbox_delivery", DELIVERY_DDL), ("inbox_delivered", DELIVERED_DDL)] {
+        if !super::state::exact(tx, name, ddl)? {
+            tx.execute_batch(ddl)?;
+        }
     }
     Ok(())
 }
@@ -77,7 +98,7 @@ pub struct VisibleHead {
     pub incoming: bool,
 }
 
-/// One member's reading position in a group.
+/// One person's position in a chat: how far they have read a group, or received a chat.
 pub struct GroupRead {
     pub thread: String,
     pub contact: String,
@@ -221,15 +242,66 @@ impl InboxStore {
         Ok(self.note_group_reads(account, &[read])? > 0)
     }
 
-    /// Record a marker only for the last outgoing message actually covered
-    /// by this receipt, from the single other participant in that chat.
+    /// Move other people's delivery positions in plain chats forward, in one transaction.
+    /// Skips anything that is not a plain chat, or not about a listed participant other than
+    /// us. Kept by time, so a position may arrive before the messages it covers.
+    pub fn note_delivery(&mut self, account: &str, marks: &[GroupRead]) -> Result<usize, StorageError> {
+        if marks.len() > super::MAX_DIRECTORY_UPDATES {
+            return Err(error("input_invalid", "Too many delivery positions"));
+        }
+        let tx = self.receipt_tx(account)?;
+        let mut changed = 0;
+        for mark in marks {
+            valid_id(&mark.thread)?;
+            valid_id(&mark.contact)?;
+            if mark.through_ms <= 0 || mark.contact == account {
+                continue;
+            }
+            changed += tx.prepare_cached(
+                "INSERT INTO inbox_delivery(thread_id,contact_id,through_ms)
+                 SELECT p.thread_id,p.contact_id,?3 FROM inbox_participants p JOIN inbox_threads t ON t.thread_id=p.thread_id
+                 WHERE p.thread_id=?1 AND p.contact_id=?2 AND t.kind IN (1,2) AND t.encrypted=0
+                 ON CONFLICT(thread_id,contact_id) DO UPDATE SET through_ms=?3 WHERE through_ms<?3")?
+                .execute(params![mark.thread, mark.contact, mark.through_ms])?;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// An encrypted delivery receipt from `contact`. `group` is the chat a group receipt came
+    /// in; without it the chat must be the one with `contact`. Only our own saved messages there
+    /// are recorded.
+    pub fn note_delivered(&mut self, account: &str, group: Option<&str>, contact: &str, ids: &[String]) -> Result<bool, StorageError> {
+        if ids.is_empty() || ids.len() > MAX_RECEIPT_IDS || contact == account {
+            return Ok(false);
+        }
+        valid_id(contact)?;
+        let tx = self.receipt_tx(account)?;
+        let mut changed = false;
+        for id in ids {
+            changed |= tx.prepare_cached(
+                "INSERT OR IGNORE INTO inbox_delivered(message_id)
+                 SELECT m.id FROM inbox_messages m JOIN inbox_threads t ON t.thread_id=m.thread_id
+                 JOIN inbox_participants p ON p.thread_id=m.thread_id AND p.contact_id=?2
+                 WHERE m.id=?1 AND m.sender_id=?3 AND t.encrypted=1 AND CASE WHEN ?4 IS NULL
+                     THEN t.kind=15 AND (SELECT count(*) FROM inbox_participants q WHERE q.thread_id=m.thread_id)=2
+                         AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=m.thread_id AND me.contact_id=?3)
+                     ELSE t.kind=16 AND m.thread_id=?4 END")?
+                .execute(params![id, contact, account, group])? > 0;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Move the one-to-one Seen marker to the newest outgoing message this receipt covers,
+    /// never back, when it is from the single other participant in that chat.
     pub fn note_seen(&mut self, account: &str, receipt: Receipt<'_>) -> Result<bool, StorageError> {
         let (thread, contact, encrypted) = match &receipt {
             Receipt::Plain {
                 thread, contact, ..
             } => (thread.to_string(), *contact, false),
             Receipt::Encrypted { contact, ids } => {
-                if ids.is_empty() || ids.len() > 50 {
+                if ids.is_empty() || ids.len() > MAX_RECEIPT_IDS {
                     return Ok(false);
                 }
                 let Some(thread) = ids.iter().find_map(|id| {
@@ -258,54 +330,37 @@ impl InboxStore {
             return Ok(false);
         }
         let tx = self.receipt_tx(account)?;
-        let head: Option<(String, i64)> = tx
-            .query_row(
-                "SELECT m.id,m.timestamp_ms FROM inbox_messages m
+        let (kind, through_ms, named) = match receipt {
+            Receipt::Plain { through_ms, .. } => (1, through_ms, None),
+            Receipt::Encrypted { ids, .. } => (15, i64::MAX, Some(ids)),
+        };
+        let mut newest = tx.prepare(
+            "SELECT m.timestamp_ms,m.id FROM inbox_messages m
              JOIN inbox_threads t ON t.thread_id=m.thread_id
              WHERE m.thread_id=?1 AND m.sender_id=?2 AND t.encrypted=?3 AND t.kind=?4
-             ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT 1",
-                params![thread, account, encrypted, if encrypted { 15 } else { 1 }],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((head, stamp)) = head else {
-            return Ok(false);
-        };
-        let covered = match receipt {
-            Receipt::Plain { through_ms, .. } => stamp > 0 && stamp <= through_ms,
-            Receipt::Encrypted { ids, .. } => ids.contains(&head),
-        };
-        if !covered {
-            return Ok(false);
+               AND m.timestamp_ms>0 AND m.timestamp_ms<=?5 AND (?6 IS NULL OR m.id=?6)
+             ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT 1")?;
+        let mut covered: Option<(i64, String)> = None;
+        let wanted: Vec<Option<&String>> = named.map_or_else(|| vec![None], |ids| ids.iter().map(Some).collect());
+        for id in wanted {
+            let found = newest
+                .query_row(params![thread, account, encrypted, kind, through_ms, id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            covered = covered.max(found);
         }
+        drop(newest);
+        let Some((stamp, id)) = covered else {
+            return Ok(false);
+        };
         let changed=tx.execute(
             "INSERT INTO inbox_read_state(thread_id,seen_id,seen_by) VALUES(?1,?2,?3)
-             ON CONFLICT(thread_id) DO UPDATE SET seen_id=?2,seen_by=?3 WHERE seen_id IS NOT ?2 OR seen_by IS NOT ?3",
-            params![thread,head,contact])? > 0;
+             ON CONFLICT(thread_id) DO UPDATE SET seen_id=?2,seen_by=?3
+             WHERE (seen_id IS NOT ?2 OR seen_by IS NOT ?3) AND NOT EXISTS(SELECT 1 FROM inbox_messages old
+                 WHERE old.id=inbox_read_state.seen_id AND (old.timestamp_ms,old.id)>(?4,?2))",
+            params![thread,id,contact,stamp])? > 0;
         tx.commit()?;
         Ok(changed)
     }
-}
-
-/// At most one indicator per conversation, including when history is paged.
-pub(super) fn seen_ids(conn: &Connection, ids: &[String]) -> Result<Vec<String>, StorageError> {
-    if ids.is_empty() || !available(conn)? || !super::directory::available(conn)? {
-        return Ok(Vec::new());
-    }
-    let placeholders = std::iter::repeat_n("?", ids.len())
-        .collect::<Vec<_>>()
-        .join(",");
-    let mut stmt = conn.prepare(&format!(
-        "SELECT m.id FROM inbox_messages m JOIN inbox_read_state r ON r.thread_id=m.thread_id AND r.seen_id=m.id
-         JOIN inbox_threads t ON t.thread_id=m.thread_id
-         WHERE m.id IN ({placeholders}) AND ((t.kind=15 AND t.encrypted=1) OR (t.kind=1 AND t.encrypted=0))
-           AND (SELECT count(*) FROM inbox_participants p WHERE p.thread_id=m.thread_id)=2
-           AND EXISTS(SELECT 1 FROM inbox_participants p WHERE p.thread_id=m.thread_id AND p.contact_id=r.seen_by)
-           AND EXISTS(SELECT 1 FROM inbox_participants p WHERE p.thread_id=m.thread_id AND p.contact_id=m.sender_id)
-           AND NOT EXISTS(SELECT 1 FROM inbox_messages newer WHERE newer.thread_id=m.thread_id
-               AND newer.sender_id=m.sender_id AND (newer.timestamp_ms,newer.id)>(m.timestamp_ms,m.id))"))?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(ids), |r| r.get(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 fn readers_line(names: &[String], readers: usize, others: usize) -> String {
@@ -326,47 +381,136 @@ fn readers_line(names: &[String], readers: usize, others: usize) -> String {
     if parts.is_empty() { format!("Seen by {last}") } else { format!("Seen by {} and {last}", parts.join(", ")) }
 }
 
-/// Who has read our newest message of each group among `ids`, as one line.
-/// People who left the group are not counted.
-pub(super) fn group_lines(conn: &Connection, account: &str, ids: &[String]) -> Result<Vec<(String, String)>, StorageError> {
-    if ids.is_empty() || !group_reads(conn)? || !super::directory::available(conn)? {
-        return Ok(Vec::new());
+struct OwnMessage {
+    id: String,
+    thread: String,
+    at: i64,
+    delivered: bool,
+}
+
+struct Reading {
+    thread: String,
+    contact: String,
+    at: i64,
+    group: bool,
+    name: Option<String>,
+    others: usize,
+    /// The newest of our messages on this page or later that they have read.
+    last: Option<String>,
+}
+
+fn placeholders(from: usize, count: usize) -> String {
+    (from..from + count).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",")
+}
+
+/// What receipts say about the account's own messages among `ids`: delivered, seen, who read a
+/// group message, and whose pictures go under it. Two queries for a whole page: one for its own
+/// messages, one for how far the others in those chats have read. An unsent message has none.
+pub(super) fn fill(conn: &Connection, account: &str, ids: &[String], found: &mut HashMap<String, MessageDetail>)
+    -> Result<(), StorageError> {
+    if ids.is_empty() || super::threads_schema(conn)?.is_none() {
+        return Ok(());
     }
-    let placeholders = std::iter::repeat_n("?", ids.len()).collect::<Vec<_>>().join(",");
-    let mut heads = conn.prepare(&format!(
-        "SELECT m.id,m.thread_id,m.timestamp_ms FROM inbox_messages m JOIN inbox_threads t ON t.thread_id=m.thread_id
-         WHERE m.id IN ({placeholders}) AND m.sender_id=? AND ((t.kind=16 AND t.encrypted=1) OR (t.kind=2 AND t.encrypted=0))
-           AND NOT EXISTS(SELECT 1 FROM inbox_messages newer WHERE newer.thread_id=m.thread_id
-               AND newer.sender_id=m.sender_id AND (newer.timestamp_ms,newer.id)>(m.timestamp_ms,m.id))"))?;
-    let bound = ids.iter().map(String::as_str).chain([account]);
-    let heads = heads
-        .query_map(rusqlite::params_from_iter(bound), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?
+    let (seen, groups, people) = (available(conn)?, group_reads(conn)?, super::directory::available(conn)?);
+    let mut evidence = vec!["0"];
+    if super::state::exact(conn, "inbox_delivered", DELIVERED_DDL)? {
+        evidence.push("t.encrypted=1 AND EXISTS(SELECT 1 FROM inbox_delivered d WHERE d.message_id=m.id)");
+    }
+    if super::state::exact(conn, "inbox_delivery", DELIVERY_DDL)? {
+        evidence.push("t.encrypted=0 AND EXISTS(SELECT 1 FROM inbox_delivery d
+            WHERE d.thread_id=m.thread_id AND d.contact_id<>?1 AND d.through_ms>=m.timestamp_ms)");
+    }
+    // Someone who read it and then left the group still received it.
+    if groups {
+        evidence.push("EXISTS(SELECT 1 FROM inbox_group_reads g
+            WHERE g.thread_id=m.thread_id AND g.contact_id<>?1 AND g.through_ms>=m.timestamp_ms)");
+    }
+    let own = conn.prepare(&format!(
+        "SELECT m.id,m.thread_id,m.timestamp_ms,({}) FROM inbox_messages m JOIN inbox_threads t ON t.thread_id=m.thread_id
+         WHERE m.id IN ({}) AND m.sender_id=?1 AND ((t.kind IN (15,16) AND t.encrypted=1) OR (t.kind IN (1,2) AND t.encrypted=0))",
+        evidence.iter().map(|one| format!("({one})")).collect::<Vec<_>>().join(" OR "),
+        placeholders(2, ids.len())))?
+        .query_map(params_from_iter(std::iter::once(account).chain(ids.iter().map(String::as_str))), |r| {
+            Ok(OwnMessage { id: r.get(0)?, thread: r.get(1)?, at: r.get(2)?, delivered: r.get(3)? })
+        })?
         .collect::<Result<Vec<_>, _>>()?;
-    let mut lines = Vec::new();
-    for (id, thread, at) in heads {
-        // Earliest reader first; the names lead with whoever has one.
-        let mut query = conn.prepare_cached(if super::nicknames::available(conn)? {
-            "SELECT coalesce(n.name,c.name) FROM inbox_group_reads r
-             JOIN inbox_participants p ON p.thread_id=r.thread_id AND p.contact_id=r.contact_id
-             LEFT JOIN inbox_contacts c ON c.contact_id=r.contact_id
-             LEFT JOIN inbox_nicknames n ON n.thread_id=r.thread_id AND n.contact_id=r.contact_id
-             WHERE r.thread_id=?1 AND r.through_ms>=?2 AND r.contact_id<>?3 ORDER BY r.through_ms,r.contact_id"
-        } else {
-            "SELECT c.name FROM inbox_group_reads r
-             JOIN inbox_participants p ON p.thread_id=r.thread_id AND p.contact_id=r.contact_id
-             LEFT JOIN inbox_contacts c ON c.contact_id=r.contact_id
-             WHERE r.thread_id=?1 AND r.through_ms>=?2 AND r.contact_id<>?3 ORDER BY r.through_ms,r.contact_id"
-        })?;
-        let readers = query
-            .query_map(params![thread, at, account], |r| r.get::<_, Option<String>>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        if readers.is_empty() {
+    let readings = if own.is_empty() || !people { Vec::new() } else { readings(conn, account, &own, seen, groups)? };
+    for message in own {
+        if found.get(&message.id).is_some_and(|detail| detail.unsent) {
             continue;
         }
-        let others: i64 = conn.query_row(
-            "SELECT count(*) FROM inbox_participants WHERE thread_id=?1 AND contact_id<>?2", [&thread, account], |r| r.get(0))?;
-        let names: Vec<_> = readers.iter().flatten().take(NAMED_READERS).cloned().collect();
-        lines.push((id, readers_line(&names, readers.len(), others as usize)));
+        let read: Vec<&Reading> = readings.iter().filter(|r| r.thread == message.thread && r.at >= message.at).collect();
+        if read.is_empty() && !message.delivered {
+            continue;
+        }
+        let detail = found.entry(message.id.clone()).or_default();
+        detail.delivered = true;
+        detail.seen = !read.is_empty();
+        if let Some(first) = read.first().filter(|r| r.group) {
+            let names: Vec<_> = read.iter().filter_map(|r| r.name.clone()).take(NAMED_READERS).collect();
+            detail.seen_by = Some(readers_line(&names, read.len(), first.others));
+        }
+        for reading in read.iter().filter(|r| r.last.as_deref() == Some(message.id.as_str())) {
+            if detail.readers.len() < NAMED_READERS {
+                detail.readers.push(SeenReader { contact_id: reading.contact.clone(), name: reading.name.clone() });
+            } else {
+                detail.more_readers += 1;
+            }
+        }
     }
-    Ok(lines)
+    Ok(())
+}
+
+/// How far each other person has read the chats of `own`, earliest reader first. A group is
+/// read by current members; a one-to-one chat by its one other participant.
+fn readings(conn: &Connection, account: &str, own: &[OwnMessage], seen: bool, groups: bool)
+    -> Result<Vec<Reading>, StorageError> {
+    let mut threads: Vec<&str> = own.iter().map(|m| m.thread.as_str()).collect();
+    threads.sort_unstable();
+    threads.dedup();
+    let chats = placeholders(3, threads.len());
+    let mut arms = Vec::new();
+    if groups {
+        arms.push(format!(
+            "SELECT r.thread_id,r.contact_id,r.through_ms AS at,1 AS grouped FROM inbox_group_reads r
+             JOIN inbox_threads t ON t.thread_id=r.thread_id
+             JOIN inbox_participants p ON p.thread_id=r.thread_id AND p.contact_id=r.contact_id
+             WHERE r.thread_id IN ({chats}) AND ((t.kind=16 AND t.encrypted=1) OR (t.kind=2 AND t.encrypted=0))"));
+    }
+    if seen {
+        arms.push(format!(
+            "SELECT r.thread_id,r.seen_by,s.timestamp_ms,0 FROM inbox_read_state r
+             JOIN inbox_messages s ON s.id=r.seen_id AND s.thread_id=r.thread_id
+             JOIN inbox_threads t ON t.thread_id=r.thread_id
+             JOIN inbox_participants p ON p.thread_id=r.thread_id AND p.contact_id=r.seen_by
+             WHERE r.thread_id IN ({chats}) AND ((t.kind=15 AND t.encrypted=1) OR (t.kind=1 AND t.encrypted=0))
+               AND (SELECT count(*) FROM inbox_participants q WHERE q.thread_id=r.thread_id)=2
+               AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=r.thread_id AND me.contact_id=?1)"));
+    }
+    if arms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (name, nickname) = if super::nicknames::available(conn)? {
+        ("coalesce(n.name,c.name)", "LEFT JOIN inbox_nicknames n ON n.thread_id=x.thread_id AND n.contact_id=x.contact_id")
+    } else {
+        ("c.name", "")
+    };
+    // Nothing older than the page's oldest message of ours can be on it.
+    let oldest = own.iter().map(|m| m.at).min().unwrap_or(0).to_string();
+    let bound = [account, oldest.as_str()].into_iter().chain(threads.iter().copied());
+    let readings = conn.prepare(&format!(
+        "SELECT x.thread_id,x.contact_id,x.at,x.grouped,{name},
+            (SELECT count(*) FROM inbox_participants o WHERE o.thread_id=x.thread_id AND o.contact_id<>?1),
+            (SELECT m.id FROM inbox_messages m LEFT JOIN inbox_message_state s ON s.message_id=m.id
+             WHERE m.thread_id=x.thread_id AND m.timestamp_ms<=x.at AND m.timestamp_ms>=CAST(?2 AS INTEGER)
+               AND m.sender_id=?1 AND coalesce(s.unsent,0)=0
+             ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT 1)
+         FROM ({}) x LEFT JOIN inbox_contacts c ON c.contact_id=x.contact_id {nickname}
+         WHERE x.contact_id<>?1 ORDER BY x.at,x.contact_id", arms.join(" UNION ALL ")))?
+        .query_map(params_from_iter(bound), |r| {
+            Ok(Reading { thread: r.get(0)?, contact: r.get(1)?, at: r.get(2)?, group: r.get(3)?, name: r.get(4)?,
+                others: r.get::<_, i64>(5)? as usize, last: r.get(6)? })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(readings)
 }
