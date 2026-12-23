@@ -83,6 +83,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         add_conversation_look(&mut store)?;
         add_people(&mut store)?;
         add_unshown(&mut store)?;
+        add_sounds(&mut store)?;
     }
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
         thread_id: "group".into(), name: Some("Group".into()), kind: 16, encrypted: true,
@@ -93,7 +94,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let read = |id:&str,at| GroupRead {thread:"group".into(),contact:id.into(),through_ms:at};
     store.note_group_reads(ACCOUNT,&[read("9",100),read("10",101)])?;
     store.note_seen(ACCOUNT,Receipt::Plain {thread:"other",contact:"8",through_ms:4000})?;
-    add_sounds(&mut store)?;
     Ok(())
 }
 
