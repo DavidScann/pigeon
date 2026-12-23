@@ -8,6 +8,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.File;
@@ -28,6 +30,8 @@ public final class ShareActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Runnable poll = this::poll;
     private TextView line;
+    /** Up while a large file is copied, to give it up. */
+    private Button cancel;
     private WebChatTools tools;
     private List<Uri> shared;
     private CharSequence words;
@@ -58,6 +62,12 @@ public final class ShareActivity extends Activity {
         line.setGravity(Gravity.CENTER);
         line.setPadding(pad, pad, pad, pad);
         root.addView(line);
+        cancel = new Button(this);
+        cancel.setText("Cancel");
+        // Leaving disposes the tools, which stops the copy and lets go of what was copied.
+        cancel.setOnClickListener(v -> finish());
+        cancel.setVisibility(View.GONE);
+        root.addView(cancel, new LinearLayout.LayoutParams(-2, -2));
         setContentView(root);
         Intent intent = getIntent();
         try {
@@ -224,6 +234,10 @@ public final class ShareActivity extends Activity {
 
     private void offer() {
         line.setText(shared.size() > 1 ? "Opening files…" : "");
+        tools.preparing(far -> {
+            if (far != null) line.setText(far);
+            cancel.setVisibility(far == null ? View.GONE : View.VISIBLE);
+        });
         String problem = tools.share(words, shared, getIntent().getType(),
                 failure -> { if (failure == null) { leaving = true; finish(); } else line.setText(failure); },
                 this::release);

@@ -53,8 +53,8 @@ public final class ShareSpoolTest {
         spool.close();
         spool.close();
         check(fails(spool, 1) && root.listFiles().length == 0, "nothing stays");
-        check(ShareInput.label(3, 3).equals("3 files") && ShareInput.label(1, 2).startsWith("1 file selected. Skipped 1")
-                && ShareInput.label(4, 6).contains("Skipped 2"), "says what is left out");
+        check(ShareInput.label(3, 3, 0).equals("3 files") && ShareInput.label(1, 2, 0).startsWith("1 file selected. Skipped 1")
+                && ShareInput.label(4, 6, 0).contains("Skipped 2"), "says what is left out");
         Files.delete(root.toPath());
         Files.delete(root.getParentFile().toPath());
         System.out.println("ShareSpoolTest: " + assertions + " assertions passed");

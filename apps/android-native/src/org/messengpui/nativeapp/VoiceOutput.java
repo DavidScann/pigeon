@@ -12,7 +12,7 @@ import android.media.PlaybackParams;
 import android.os.Handler;
 import android.os.Looper;
 
-/** Android's player, sound focus and clock for {@link VoicePlayer}. Plays from memory: nothing is written. */
+/** Android's player, sound focus and clock for {@link VoicePlayer}. Plays what is held: nothing is written. */
 final class VoiceOutput implements VoicePlayer.Host {
     private static final AudioAttributes SPEECH = new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
@@ -58,7 +58,7 @@ final class VoiceOutput implements VoicePlayer.Host {
         private float speed = 1;
         private boolean released, failed;
 
-        @Override public void load(byte[] bytes, Runnable ready, Runnable ended, Runnable broken) {
+        @Override public void load(MediaData file, Runnable ready, Runnable ended, Runnable broken) {
             Runnable fail = () -> {
                 if (released || failed) return;
                 failed = true;
@@ -70,7 +70,7 @@ final class VoiceOutput implements VoicePlayer.Host {
             player.setOnErrorListener((p, what, extra) -> { fail.run(); return true; });
             try {
                 player.setAudioAttributes(SPEECH);
-                player.setDataSource(ChatPlayer.source(bytes));
+                player.setDataSource(ChatPlayer.source(file));
                 player.prepareAsync();
             } catch (Exception unsupported) { fail.run(); }
         }

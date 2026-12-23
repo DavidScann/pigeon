@@ -18,7 +18,7 @@ public final class LargeAttachmentTest {
     }
 
     /** {@code length} bytes of a pattern after {@code head}, none of them held. */
-    private static final class Made extends InputStream {
+    private static class Made extends InputStream {
         private final byte[] head;
         private final long length;
         long at;
@@ -87,6 +87,7 @@ public final class LargeAttachmentTest {
         try {
             copied(files);
             limits(files);
+            cancelled(files);
             room(files);
             movie(files);
             memory(files);
@@ -143,6 +144,22 @@ public final class LargeAttachmentTest {
         };
         check(refused(files, broken, -1, false) == IOException.class && empty(files), "a failed read leaves nothing");
         check(MediaData.held() == 0, "and holds nothing");
+    }
+
+    private static void cancelled(MediaFiles files) {
+        LargeAttachment.Watch watch = new LargeAttachment.Watch();
+        Made endless = new Made(LargeAttachment.PLAIN, new byte[0]) {
+            @Override public int read(byte[] into, int offset, int count) {
+                watch.cancel();
+                return super.read(into, offset, count);
+            }
+        };
+        boolean told = false;
+        try { LargeAttachment.copy(endless, -1, files, LargeAttachment.PLAIN, false, watch).data.release(); }
+        catch (LargeAttachment.Cancelled expected) { told = true; }
+        catch (IOException other) { /* Not the one. */ }
+        check(told && endless.at <= MediaData.PIECE, "a cancelled copy reads no further");
+        check(empty(files) && MediaData.held() == 0, "and leaves nothing");
     }
 
     private static void room(MediaFiles files) {

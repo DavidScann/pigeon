@@ -56,9 +56,9 @@ final class MediaViewer {
         boolean canForward(NativeInbox.Message row);
         /** The next four leave {@code data} to the viewer, and take a share of what they keep. */
         void forward(NativeWebSession.Part part, String body, MediaData data, boolean loop);
-        void share(MediaData data, AttachmentExport copy);
+        void share(NativeInbox.Message row, NativeWebSession.Part part, MediaData data, AttachmentExport copy);
         void gallery(MediaData data, AttachmentExport copy);
-        void export(MediaData data, AttachmentExport copy);
+        void export(NativeInbox.Message row, NativeWebSession.Part part, MediaData data, AttachmentExport copy);
         void showInChat(NativeInbox.Message row);
         /** Reply and React for this message, or null where it cannot be answered. */
         ViewerAnswer answer(NativeInbox.Message row);
@@ -296,9 +296,10 @@ final class MediaViewer {
         LinearLayout actions = new LinearLayout(context);
         share = button(context, "Share", 15, () -> {
             Shown shown = load.held();
-            if (shown == null || shown.data == null) return;
+            MediaAlbum.Item item = album.current();
+            if (shown == null || shown.data == null || item == null) return;
             leaving = true;
-            host.share(shown.data, copy(shown));
+            host.share(item.row, shown.part, shown.data, copy(shown));
         });
         gallery = button(context, "Save to gallery", 15, () -> {
             Shown shown = load.held();
@@ -766,9 +767,10 @@ final class MediaViewer {
         Shown shown = load.held();
         if (shown != null && shown.data != null) menu.getMenu().add("Save a copy").setOnMenuItemClickListener(i -> {
             // The entry can have changed while the menu was open.
-            if (load.held() != shown || shown.data == null) return true;
+            MediaAlbum.Item item = album.current();
+            if (load.held() != shown || shown.data == null || item == null) return true;
             leaving = true;
-            host.export(shown.data, copy(shown));
+            host.export(item.row, shown.part, shown.data, copy(shown));
             return true;
         });
         menu.getMenu().add("Show in chat").setOnMenuItemClickListener(i -> {

@@ -41,6 +41,13 @@ public final class SharedFileProvider extends ContentProvider {
         }
     }
 
+    /** {@link #clear}, only while {@code published} is still the file being shared. */
+    static void drop(Context context, Uri published) {
+        synchronized (STORE) {
+            if (published.getLastPathSegment() != null && STORE.holds(published.getLastPathSegment())) clear(context);
+        }
+    }
+
     /** Ends the grant and deletes the file. Safe to call at any time. */
     static void clear(Context context) {
         synchronized (STORE) {

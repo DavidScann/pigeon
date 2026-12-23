@@ -170,6 +170,8 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         return request;
     }
 
+    @Override public long[] progress(long request) { return NativeMedia.uploadProgress(tracked.sentOn, request); }
+
     @Override public long react(String thread, Kind kind, String messageId, String emoji) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(kind) || route(kind) == 0) return 0;

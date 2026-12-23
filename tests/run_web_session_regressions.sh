@@ -68,6 +68,8 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/MediaData.java" "$web_src/MediaFiles.java" "$web_src/MediaTransfer.java" "$web_src/MediaProgress.java" \
     "$web_src/NativeMedia.java" "$web_repo/tests/web-session-host/MediaTransferTest.java" \
     "$web_src/LargeAttachment.java" "$web_repo/tests/web-session-host/LargeAttachmentTest.java" \
+    "$web_src/MessageGone.java" "$web_repo/tests/web-session-host/MessageGoneTest.java" \
+    "$web_src/LargePicture.java" "$web_src/PictureCodec.java" "$web_src/LargePick.java" "$web_repo/tests/web-session-host/LargePictureTest.java" \
     "$web_repo/tests/web-session-host/CallPlannerTest.java" \
     "$web_repo/tests/web-session-host/CallHandoffTest.java" \
     "$web_repo/tests/web-session-host/NativeChatDraftsTest.java" \
@@ -104,6 +106,8 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.DataSaverTes
 # A heap smaller than the largest file it copies: what grows with the file fails here.
 java -ea -Xmx48m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MediaTransferTest
 java -ea -Xmx16m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.LargeAttachmentTest
+java -ea -Xmx64m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.LargePictureTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MessageGoneTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallPlannerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ExpiryRulesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.QrCodeTest

@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows: 101 yes, 36 partly, 41 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
+**178 rows: 102 yes, 35 partly, 41 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
 
 How to read it:
 
@@ -118,11 +118,11 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | GIF search | **no** | ref “Search GIPHY and Klipy” | facts, owner |
 | Send a GIF file | **yes**: MP4 in encrypted chats | `GifTranscoder.java:27` | live |
 | GIF, sticker or image from the keyboard or clipboard | **yes** | `PictureInput.java` | live |
-| Send a photo or video from the gallery | **partly**: photos 8 MB each, one video by itself up to 100 MB (25 MB in plain chats), MP4 only | `AttachChoices.java:39` | offline, live |
+| Send a photo or video from the gallery | **partly**: up to 10 at once; photos over 8 MB are made smaller, videos up to 100 MB (25 MB in plain chats), MP4 only | `AttachChoices.java:39` | offline, live |
 | Send several at once from the composer | **yes**: up to 10, each its own message | `FileBatch.java` | live |
 | Photo grid inside the attachment sheet † | **partly**: opens Android's photo picker, or the file picker on older phones | `WebChatTools.java` (`photoPicker`) | offline |
 | HD photo toggle | **partly**: the picked file is sent as it is; no choice of quality | `AttachmentInput.java:13`, ref “HD quality” | owner |
-| Large files (Meta says up to 100 MB) | **partly**: received up to 100 MB; one picked file or recorded video sent up to 100 MB, 25 MB in plain chats; not yet several at once, share-in, forward or large pictures | `LargeAttachment.java` | offline; emulator with sample data |
+| Large files (Meta says up to 100 MB) | **yes**: 100 MB in encrypted chats, 25 MB in plain ones: picked, several at once, recorded, shared in and forwarded | `LargeAttachment.java`, `LargePick.java`, `FileBatch.java` | live |
 | Take a photo or record video | **yes**: through the camera app | `AttachChoices.java:51` | live |
 | In-app camera with effects and drawing | **no** | ref “Face and hand effects” | outside |
 | Edit a photo before sending (crop, draw, text) † | **yes**: crop, turn, draw, text and undo, for one still photo | `PhotoEditor.java`, `PhotoEdit.java` | live |

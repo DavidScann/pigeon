@@ -669,6 +669,9 @@ final class NativeSendBar {
     /** Whether {@code target} is still the chat of generation {@code opened}, open and connected. */
     boolean holds(String target, long opened) { return generation() == opened && flow.reaches(target); }
 
+    /** Whether that chat is still the open one and only waits for a send on its way before taking a file. */
+    boolean awaiting(String target, long opened) { return holds(target, opened) && flow.sending(); }
+
     /** {@link #sendFile} for one of several files: its request number, or 0. */
     long sendNumbered(String target, long opened, NativeSendFlow.File file) {
         return sendFile(target, opened, file) ? flow.request() : 0;

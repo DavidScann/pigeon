@@ -34,7 +34,10 @@ public final class ForwardFlowTest {
             sent.add(thread + "|" + kind + "|" + text);
             return next++;
         }
+        long[] far;
+        public long[] progress(long request) { return far; }
         public long sendFile(String thread, Kind kind, NativeSendFlow.File file) {
+            check(file.large == null || file.large.head(1).length == 1, "a file on disk is still held when handed over");
             captions.add(file.caption);
             sent.add(thread + "|" + kind + "|file " + file.name);
             return next++;
@@ -52,6 +55,8 @@ public final class ForwardFlowTest {
         captions();
         several();
         routeChanges();
+        overTheLimit();
+        heldOnDisk();
         closing();
         sounds();
         System.out.println("ForwardFlowTest: " + assertions + " assertions passed");
@@ -242,6 +247,91 @@ public final class ForwardFlowTest {
         flow.close();
         made.get(2).accept(file);
         check(session.sent.size() == 1, "cancel while preparing sends nothing");
+    }
+
+    /** Files of 3 MB and, for the middle one, 30 MB: too large for a chat without end-to-end encryption. */
+    private static ForwardFlow.Files mixed(List<Integer> asked, long[] lengths) {
+        return new ForwardFlow.Files() {
+            @Override public void prepare(int index, Kind kind, Consumer<NativeSendFlow.File> done) {
+                asked.add(index);
+                done.accept(new NativeSendFlow.File("" + index, "video/mp4", new byte[1], false, 1, 1, new byte[0]));
+            }
+            @Override public String cannot(int index, Kind kind) {
+                long limit = LargeAttachment.limit(kind == Kind.ENCRYPTED);
+                return lengths[index] <= limit ? null : "Files up to " + limit / 1_000_000 + " MB can be sent here";
+            }
+        };
+    }
+
+    private static void overTheLimit() {
+        Session session = new Session();
+        List<Integer> asked = new ArrayList<>();
+        ForwardFlow flow = new ForwardFlow(session, null, mixed(asked,
+                new long[] {3_000_000, 30_000_000, 3_000_000}), 3, () -> {});
+        flow.press("plain");
+        flow.press("sealed");
+        session.answer(Kind.PLAIN);
+        session.end(1, "confirmed");
+        flow.refresh();
+        session.answer(Kind.PLAIN);
+        check(asked.equals(java.util.Arrays.asList(0)) && session.sent.size() == 1,
+                "what a chat cannot take is left out, and not read");
+        session.answer(Kind.PLAIN);
+        check(asked.equals(java.util.Arrays.asList(0, 2)) && session.sent.size() == 2, "and the next goes");
+        session.end(2, "confirmed");
+        flow.refresh();
+        check(flow.state("plain") == State.REFUSED && !flow.press("plain")
+                && flow.line("plain").equals("2 of 3 sent. Files up to 25 MB can be sent here"), flow.line("plain"));
+        for (long request = 3; request <= 5; request++) {
+            session.answer(Kind.ENCRYPTED);
+            session.end(request, "confirmed");
+            flow.refresh();
+        }
+        check(flow.state("sealed") == State.SENT && session.sent.size() == 5, "an encrypted chat takes all three");
+
+        ForwardFlow one = new ForwardFlow(session, null, mixed(asked, new long[] {30_000_000}), 1, () -> {});
+        int before = session.sent.size();
+        one.press("plain");
+        session.answer(Kind.PLAIN);
+        check(one.state("plain") == State.REFUSED && one.line("plain").equals("Files up to 25 MB can be sent here")
+                && session.sent.size() == before && !one.busy(), one.line("plain"));
+        ForwardFlow last = new ForwardFlow(session, null, mixed(asked, new long[] {1, 30_000_000}), 2, () -> {});
+        last.press("plain");
+        session.answer(Kind.PLAIN);
+        check(last.close() == 1, "closing while a chat still has a file to skip counts it, as any rest");
+    }
+
+    private static void heldOnDisk() {
+        Session session = new Session();
+        MediaData held = MediaData.of(new byte[] {1, 2, 3});
+        NativeSendFlow.File[] last = new NativeSendFlow.File[1];
+        ForwardFlow flow = new ForwardFlow(session, null, (index, kind, done) -> {
+            last[0] = new NativeSendFlow.File("clip.mp4", "video/mp4", held.share(), 1, 1, new byte[0]);
+            done.accept(last[0]);
+        }, 1, () -> {});
+        flow.press("a");
+        flow.press("b");
+        session.answer(Kind.ENCRYPTED);
+        check(session.sent.size() == 1, "one chat at a time");
+        session.far = new long[] {0, 0};
+        flow.refresh();
+        check(!flow.progressing("a"), "nothing to show while it is being prepared");
+        session.far = new long[] {12_000_000, 60_000_000};
+        session.outcomes.put(1L, new NativeSendFlow.Outcome("sending", null, 0));
+        flow.refresh();
+        check(flow.progressing("a") && flow.line("a").equals("Sending\u2026 12 MB of 60 MB"), flow.line("a"));
+        last[0].large.release();
+        session.end(1, "confirmed");
+        flow.refresh();
+        check(flow.state("a") == State.SENT && !flow.progressing("a") && flow.line("a").equals("Sent"), "then sent");
+        session.far = null;
+        session.answer(Kind.PLAIN);
+        check(session.sent.size() == 2 && held.head().length == 3, "the next chat gets it from the same file");
+        session.end(2, "not_sent");
+        flow.refresh();
+        check(flow.state("b") == State.FAILED && !flow.press("a"), "a miss in one repeats nothing in the other");
+        last[0].large.release();
+        held.release();
     }
 
     private static void sounds() {

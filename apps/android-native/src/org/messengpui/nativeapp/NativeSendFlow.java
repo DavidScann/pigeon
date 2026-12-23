@@ -156,6 +156,9 @@ final class NativeSendFlow {
 
         default long sendFile(String thread, Kind kind, File file) { return 0; }
 
+        /** Bytes sent and in all of a large upload that is not settled, else null. */
+        default long[] progress(long request) { return null; }
+
         /** Hands one reaction (an empty emoji removes it) to the session once. 0 means refused and nothing was queued. */
         default long react(String thread, Kind kind, String messageId, String emoji) { return 0; }
 

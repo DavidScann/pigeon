@@ -48,6 +48,14 @@ final class MediaFiles {
         }
     }
 
+    /**
+     * Whether another large file of {@code next} bytes can be held with the {@code held} bytes there are and
+     * still leave room for the sealed copy of the largest, which is made while it is sent.
+     */
+    static boolean keeps(long held, long largest, long next) {
+        return held + next + Math.max(largest, next) <= CAP;
+    }
+
     static void giveBack(long room) {
         synchronized (MediaFiles.class) { promised -= room; }
     }

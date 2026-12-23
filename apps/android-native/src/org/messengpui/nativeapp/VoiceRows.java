@@ -1,6 +1,5 @@
 package org.messengpui.nativeapp;
 
-import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -11,7 +10,8 @@ import java.util.function.Consumer;
 
 /**
  * Ties the voice bubbles of a chat to the one {@link VoicePlayer}: which message each bubble shows, what it
- * states about its sound, and when its file is read. Nothing is downloaded before a press. Main thread only,
+ * states about its sound, and when its file is read. Nothing is downloaded before a press, and a large file is
+ * downloaded to disk and played from there. Main thread only,
  * except the reads handed to the worker.
  */
 final class VoiceRows {
@@ -21,7 +21,8 @@ final class VoiceRows {
         long session();
         /** The token of the message's one attachment, or null when it has none, several, or is gone. */
         Long token(long session, NativeInbox.Message row);
-        byte[] load(long session, NativeInbox.Message row, long token);
+        /** The file, of any size, which the caller lets go of; null when {@code transfer} says why or not. */
+        MediaData load(long session, NativeInbox.Message row, long token, MediaTransfer transfer);
         /** As {@link NativeWebSession#voiceNative}, from the saved message alone. */
         byte[] shape(long session, NativeInbox.Message row);
     }
@@ -96,21 +97,28 @@ final class VoiceRows {
         playing = row;
         wanted = key;
         VoicePlayer.Shape shape = shapes.get(key);
-        player.press(view, key, shape == null ? 0 : shape.millis, done -> worker.execute(() -> {
-            byte[] bytes = null;
-            try {
-                if (key.equals(wanted) && session == files.session()) {
-                    Long token = files.token(session, row);
-                    if (token != null) bytes = files.load(session, row, token);
-                }
-            } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) { bytes = null; }
-            byte[] read = bytes;
-            ui.accept(() -> {
-                boolean stale = closed || session != files.session();
-                if (stale && read != null) Arrays.fill(read, (byte)0);
-                done.accept(stale ? null : read);
-            });
-        }));
+        // Tapped, so of any size on any network.
+        MediaTransfer transfer = new MediaTransfer(false);
+        player.press(view, key, shape == null ? 0 : shape.millis, new VoicePlayer.Fetch() {
+            @Override public void fetch(Consumer<MediaData> done) {
+                worker.execute(() -> {
+                    MediaData file = null;
+                    try {
+                        if (key.equals(wanted) && session == files.session()) {
+                            Long token = files.token(session, row);
+                            if (token != null) file = files.load(session, row, token, transfer);
+                        }
+                    } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) { file = null; }
+                    MediaData read = file;
+                    ui.accept(() -> {
+                        boolean stale = closed || session != files.session();
+                        if (stale && read != null) read.release();
+                        done.accept(stale ? null : read);
+                    });
+                });
+            }
+            @Override public void cancel() { transfer.cancel(); }
+        });
     }
 
     /** The stated length and bars, from the saved message alone. */

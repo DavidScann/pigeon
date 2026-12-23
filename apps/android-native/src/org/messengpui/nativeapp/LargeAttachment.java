@@ -24,6 +24,19 @@ final class LargeAttachment {
 
     static final class TooLarge extends IOException {}
     static final class NoRoom extends IOException {}
+    static final class Cancelled extends IOException {}
+
+    /** How far a copy is, and the way to give it up. The copy looks between pieces; any thread may cancel. */
+    static final class Watch {
+        private volatile long done, total;
+        private volatile boolean cancelled;
+
+        void cancel() { cancelled = true; }
+        boolean cancelled() { return cancelled; }
+
+        /** Bytes copied and, when the provider states it, in all, else 0. */
+        long[] progress() { return new long[] {done, total}; }
+    }
 
     final MediaData data;
     /** Whether {@link MediaCleaner} left nothing to warn about. */
@@ -45,28 +58,42 @@ final class LargeAttachment {
      */
     static LargeAttachment copy(InputStream in, long expected, MediaFiles files, boolean encrypted)
             throws IOException {
-        long limit = limit(encrypted);
-        if (expected > limit) throw new TooLarge();
         // An encrypted one is on disk twice while it is sealed.
-        long room = files.take(encrypted, limit);
+        return copy(in, expected, files, limit(encrypted), encrypted, null);
+    }
+
+    /**
+     * The same within {@code limit}. {@code sealed} leaves room for the copy that sealing makes, and
+     * {@code watch}, when given, hears how far it is and can stop it.
+     */
+    static LargeAttachment copy(InputStream in, long expected, MediaFiles files, long limit, boolean sealed,
+            Watch watch) throws IOException {
+        if (expected > limit) throw new TooLarge();
+        long room = files.take(sealed, limit);
         File file = null;
         try {
             if (expected > room || room <= 0) throw new NoRoom();
             file = File.createTempFile("send", "", files.directory);
             long total = 0;
+            if (watch != null) watch.total = Math.max(0, expected);
             byte[] piece = new byte[MediaData.PIECE];
             try (OutputStream out = new FileOutputStream(file)) {
-                for (int read = in.read(piece); read >= 0; read = in.read(piece)) {
+                while (true) {
+                    if (watch != null && watch.cancelled) throw new Cancelled();
+                    int read = in.read(piece);
+                    if (read < 0) break;
                     total += read;
                     if (total > limit) throw new TooLarge();
                     if (total > room) throw new NoRoom();
                     out.write(piece, 0, read);
+                    if (watch != null) watch.done = total;
                 }
             } finally {
                 Arrays.fill(piece, (byte) 0);
             }
             if (total == 0) throw new IOException("Empty attachment");
             boolean clean = clean(file);
+            if (watch != null && watch.cancelled) throw new Cancelled();
             return new LargeAttachment(MediaData.take(file), clean);
         } finally {
             MediaFiles.giveBack(room);
