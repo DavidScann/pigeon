@@ -16,7 +16,10 @@ import android.view.View;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** Web and mail addresses in message text. Nothing is fetched: a tap hands the address to another app. */
+/**
+ * Web and mail addresses and phone numbers in message text. Nothing is fetched or looked up: a tap hands the
+ * address to another app, or the number to the dialler, which does not call it by itself.
+ */
 final class ChatLinks {
     private ChatLinks() {}
 
@@ -29,6 +32,35 @@ final class ChatLinks {
             if (c == ':' && text.startsWith("//", i + 1)) return true;
         }
         return false;
+    }
+
+    /** A longer text is not searched for numbers: the search costs time in proportion to it. */
+    static final int PHONE_TEXT = 2000;
+    private static final int PHONE_DIGITS = 7;
+
+    /** Whether text holds enough digits close together to be a phone number. */
+    static boolean phoneable(String text) {
+        if (text.length() > PHONE_TEXT) return false;
+        for (int i = 0, digits = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (Character.isDigit(c)) {
+                if (++digits >= PHONE_DIGITS) return true;
+            } else if (c != ' ' && c != '\u00a0' && c != '-' && c != '.' && c != '(' && c != ')' && c != '/') {
+                digits = 0;
+            }
+        }
+        return false;
+    }
+
+    /** A plain number and nothing else: no codes with {@code *} or {@code #}, no extensions or parameters. */
+    static boolean dialable(String url) {
+        if (url == null || !url.startsWith("tel:")) return false;
+        int from = url.startsWith("tel:+") ? 5 : 4;
+        if (url.length() == from) return false;
+        for (int i = from; i < url.length(); i++) {
+            if (url.charAt(i) < '0' || url.charAt(i) > '9') return false;
+        }
+        return true;
     }
 
     /** Only these leave the app. A message can hold any scheme, such as one that starts another app. */
@@ -65,14 +97,25 @@ final class ChatLinks {
         }
     }
 
+    /** Fills the dialler with a number that {@link #dialable} allows. */
+    static void dial(Context context, String url) {
+        if (!dialable(url)) return;
+        try { context.startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse(url))); }
+        catch (ActivityNotFoundException | SecurityException unavailable) {
+            Toast.makeText(context, "No app can call this number", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     static CharSequence mark(String text) {
-        if (!possible(text)) return text;
+        int sought = (possible(text) ? Linkify.WEB_URLS | Linkify.EMAIL_ADDRESSES : 0)
+                | (phoneable(text) ? Linkify.PHONE_NUMBERS : 0);
+        if (sought == 0) return text;
         Spannable marked = new SpannableString(text);
-        if (!Linkify.addLinks(marked, Linkify.WEB_URLS | Linkify.EMAIL_ADDRESSES)) return text;
+        if (!Linkify.addLinks(marked, sought)) return text;
         for (URLSpan found : marked.getSpans(0, marked.length(), URLSpan.class)) {
             int start = marked.getSpanStart(found), end = marked.getSpanEnd(found);
             marked.removeSpan(found);
-            if (allowed(found.getURL())) marked.setSpan(new Link(found.getURL()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (allowed(found.getURL()) || dialable(found.getURL())) marked.setSpan(new Link(found.getURL()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         return marked;
     }
@@ -100,6 +143,9 @@ final class ChatLinks {
 
         @Override public void updateDrawState(TextPaint paint) { paint.setUnderlineText(true); }
 
-        @Override public void onClick(View view) { open(view.getContext(), url); }
+        @Override public void onClick(View view) {
+            if (dialable(url)) dial(view.getContext(), url);
+            else open(view.getContext(), url);
+        }
     }
 }
