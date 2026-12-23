@@ -21,11 +21,14 @@ final class InviteLink {
     private static final int SCALE = 8, QUIET = 4;
 
     /** False when the phone has no clipboard. */
-    static boolean copy(Context context, String link) {
+    static boolean copy(Context context, String link) { return copy(context, link, "Invite link"); }
+
+    /** As above, for another of Messenger's links, under its own clipboard label. */
+    static boolean copy(Context context, String link, String label) {
         ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
         if (clipboard == null || link.isEmpty()) return false;
         try {
-            clipboard.setPrimaryClip(ClipData.newPlainText("Invite link", link));
+            clipboard.setPrimaryClip(ClipData.newPlainText(label, link));
             return true;
         } catch (RuntimeException refused) {
             return false;
@@ -46,6 +49,11 @@ final class InviteLink {
 
     /** The code, black on white in either theme, or null when the link is too long for one. */
     static ImageView code(Context context, String link) {
+        return code(context, link, "QR code of the group\u2019s invite link");
+    }
+
+    /** As above, saying {@code spoken} what the code holds. */
+    static ImageView code(Context context, String link, String spoken) {
         boolean[][] modules = QrCode.encode(link.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         if (modules == null) return null;
         int side = (modules.length + 2 * QUIET) * SCALE;
@@ -67,7 +75,7 @@ final class InviteLink {
         view.setAdjustViewBounds(true);
         view.setScaleType(ImageView.ScaleType.FIT_CENTER);
         view.setBackgroundColor(Color.WHITE);
-        view.setContentDescription("QR code of the group\u2019s invite link");
+        view.setContentDescription(spoken);
         return view;
     }
 }

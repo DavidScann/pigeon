@@ -117,6 +117,20 @@ public final class SettingsTest {
                 + "Account: [Connection = Connected] [Log out]", "notifications off in Android");
     }
 
+    /** Both rows read what is saved: they need an account, its lists and no sign-out under way. */
+    private static void peopleRows() {
+        for (boolean account : new boolean[] {false, true})
+            for (boolean lists : new boolean[] {false, true})
+                for (Connection connection : new Connection[] {Connection.LIVE, Connection.SIGNING_OUT}) {
+                    SettingsRows.Facts facts = facts(connection, lists, false);
+                    facts.account = account;
+                    String shown = layout(facts);
+                    boolean offered = account && lists && connection == Connection.LIVE;
+                    check(shown.contains("[Blocked]") == offered && shown.contains("[Your QR code]") == offered,
+                            "people rows " + account + lists + connection + ":\n" + shown);
+                }
+    }
+
     private static void savePhotos() {
         SettingsRows.Facts facts = facts(Connection.LIVE, false, false);
         facts.canSavePhotos = true;
@@ -241,6 +255,7 @@ public final class SettingsTest {
         dataSaver();
         appLock();
         savePhotos();
+        peopleRows();
         theSendingNotesKeepTheirLimits();
         connectionInOneLine();
         namesNotNumbers();

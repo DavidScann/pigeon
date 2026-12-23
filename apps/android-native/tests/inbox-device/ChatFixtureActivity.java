@@ -758,7 +758,8 @@ public final class ChatFixtureActivity extends Activity {
             if (action != ChatManageFlow.ARCHIVE && action != ChatManageFlow.UNARCHIVE
                     && action != ChatManageFlow.MARK_UNREAD && action != ChatManageFlow.MAKE_ADMIN
                     && action != ChatManageFlow.REMOVE_ADMIN && action != ChatManageFlow.APPROVAL_ON
-                    && action != ChatManageFlow.APPROVAL_OFF) {
+                    && action != ChatManageFlow.APPROVAL_OFF && action != ChatManageFlow.SHARE_CONTACT
+                    && action != ChatManageFlow.UNBLOCK_PERSON) {
                 real.request(command, done);
                 return;
             }
@@ -1027,6 +1028,10 @@ public final class ChatFixtureActivity extends Activity {
             if (list != null) {
                 settings.dismiss();
                 view.showList(list);
+            } else if (id == SettingsRows.Id.BLOCKED) {
+                features.showBlocked();
+            } else if (id == SettingsRows.Id.OWN_LINK) {
+                features.showOwnLink();
             } else if (id == SettingsRows.Id.LOG_OUT) {
                 LogOutQuestion.show(ChatFixtureActivity.this,
                         () -> android.util.Log.i("OfflineChatCheck", "Log out confirmed. Nothing is removed here."));

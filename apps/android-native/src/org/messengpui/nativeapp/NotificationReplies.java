@@ -70,6 +70,19 @@ final class NotificationReplies {
         });
     }
 
+    /** As {@link #reply}, for Like. */
+    static void like(Context app, String token, String account, String thread, String message, Runnable done) {
+        THREAD.execute(() -> {
+            try {
+                MessageNotifier.replyUsed(thread, token);
+                outbox(app).like(token, account, thread, message, MessageActionReceiver.LIKE_TEXT);
+                busy = outbox.busy();
+            } finally {
+                done.run();
+            }
+        });
+    }
+
     /** Tells the running session this chat was read, then clears its notification. The session
      * applies the same gates as for a chat read on screen. */
     static void markRead(Context app, String account, String thread, String message, Runnable done) {

@@ -17,6 +17,8 @@ import org.messengpui.nativeapp.NotificationPlanner.Notice;
  * <p>Implementation choice: the wording is the reference app's; the age bound is not.
  */
 final class ReactionNews {
+    /** How the line about a reaction is identified, apart from any message ID. */
+    static final String ID_PREFIX = "reaction:";
     static final long MAX_AGE_MS = 10 * 60_000L;
 
     /** One reaction the store numbered. */
@@ -40,7 +42,7 @@ final class ReactionNews {
 
         /** The notification line. One person's reaction to one message is one line, however it changes. */
         Notice notice() {
-            return new Notice("reaction:" + messageId + ":" + senderId, threadId, senderId, words(emoji, kind),
+            return new Notice(ID_PREFIX + messageId + ":" + senderId, threadId, senderId, words(emoji, kind),
                     atMs, title, senderName);
         }
     }

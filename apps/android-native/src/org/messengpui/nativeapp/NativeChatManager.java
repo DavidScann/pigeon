@@ -37,4 +37,13 @@ final class NativeChatManager {
 
     /** The new group's chat ID, or null. */
     static native String createdNative(long handle, long request);
+
+    /** ID and name pairs of the people the saved rows say the account blocked, or null when unreadable. */
+    static native String[] blockedNative(String inboxPath, String account);
+
+    /** ID and name pairs of the named people saved here, by name, or null when unreadable. */
+    static native String[] savedPeopleNative(String inboxPath, String account);
+
+    /** The account's own saved username, empty when none, or null when unreadable. */
+    static native String ownUsernameNative(String inboxPath, String account);
 }

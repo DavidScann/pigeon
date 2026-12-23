@@ -99,6 +99,20 @@ impl InboxStore {
 }
 
 impl InboxReader {
+    /// The username the newest full row of this contact gave, for the account's own link.
+    pub fn username_of(&mut self, path: &Path, account: &str, contact: &str)
+        -> Result<Option<String>, StorageError> {
+        self.read_checked(path, account, |tx| {
+            read_progress(tx, account)?;
+            valid_id(contact)?;
+            if !available(tx)? {
+                return Ok(None);
+            }
+            Ok(tx.query_row("SELECT username FROM inbox_usernames WHERE contact_id=?1", [contact], |r| r.get(0))
+                .optional()?)
+        })
+    }
+
     /// The saved one-to-one chat with the one contact who has this username, ignoring the case of
     /// its ASCII letters. `None` when no contact or more than one has it, or there is no chat.
     pub fn chat_for_username(&mut self, path: &Path, account: &str, username: &str)

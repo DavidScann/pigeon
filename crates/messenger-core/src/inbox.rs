@@ -67,7 +67,7 @@ pub use manage::{ChatInfo, ChatMember, MAX_LISTED_MEMBERS, MAX_MUTE_UPDATES, mut
 
 #[path = "inbox_blocks.rs"]
 mod blocks;
-pub use blocks::MAX_BLOCK_UPDATES;
+pub use blocks::{MAX_BLOCK_UPDATES, MAX_LISTED_BLOCKED};
 
 #[path = "inbox_directory.rs"]
 mod directory;

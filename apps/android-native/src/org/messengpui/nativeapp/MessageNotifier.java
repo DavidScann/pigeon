@@ -654,7 +654,7 @@ final class MessageNotifier {
         if (replyToken != null && !content.hidden) builder.addAction(replyAction(context, account, thread, replyToken));
         // One tap sends, so with app lock on there is none: it could not ask for the lock.
         if (likeToken != null && !content.hidden && !LockGate.on(context))
-            builder.addAction(likeAction(context, account, thread, likeToken));
+            builder.addAction(likeAction(context, account, thread, likeToken, readMessage));
         if (!nothingToRead) builder.addAction(readAction(context, account, thread, readMessage));
         if (Build.VERSION.SDK_INT >= 30 && !content.hidden && BUBBLES.contains(thread))
             builder.setBubbleMetadata(Bubble.of(context, account, thread, false));
@@ -680,13 +680,22 @@ final class MessageNotifier {
         return action.build();
     }
 
-    /** A thumbs-up, sent as a reply of that one character through the reply outbox and its checks. */
+    /**
+     * A thumbs-up on the newest message shown, or sent as a reply of that one character where it cannot be
+     * a reaction; either way through the reply outbox and its checks.
+     */
     @SuppressWarnings("deprecation")
-    private static Notification.Action likeAction(Context context, String account, String thread, String token) {
-        Intent like = actionIntent(context, MessageActionReceiver.LIKE, "like/" + token, account, thread)
-                .putExtra(MessageActionReceiver.TOKEN, token);
+    private static Notification.Action likeAction(Context context, String account, String thread, String token,
+            String message) {
+        // A line about a reaction is not a message of its own.
+        String target = message == null || message.startsWith(ReactionNews.ID_PREFIX) ? null : message;
+        // The message is part of the identity, so a newer one is never answered with an older action's extras.
+        Intent like = actionIntent(context, MessageActionReceiver.LIKE, "like/" + token + "/" + target, account,
+                thread)
+                .putExtra(MessageActionReceiver.TOKEN, token)
+                .putExtra(MessageActionReceiver.MESSAGE, target);
         Notification.Action.Builder action = new Notification.Action.Builder(
-                Icon.createWithResource(context, android.R.drawable.ic_menu_send), MessageActionReceiver.LIKE_TEXT,
+                Icon.createWithResource(context, android.R.drawable.ic_menu_send), MessageActionReceiver.LIKE_LABEL,
                 PendingIntent.getBroadcast(context, 12, like,
                         PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE));
         if (Build.VERSION.SDK_INT >= 28) action.setSemanticAction(Notification.Action.SEMANTIC_ACTION_THUMBS_UP);

@@ -1,14 +1,23 @@
 //! Who the account has blocked, as the server's successful status rows say.
 //!
-//! Nothing else puts a person here or takes one out. A chat moving folders, a
-//! failed request or an unanswered one change nothing. The table lives in the
-//! account's inbox file and is not touched when a chat is deleted.
+//! Nothing else puts a person into `inbox_blocked`, which holds sending back, or takes one out.
+//! A chat moving folders, a failed request or an unanswered one change nothing. The table lives in
+//! the account's inbox file and is not touched when a chat is deleted.
+//!
+//! `inbox_blocked_flags` holds what contact rows said in their blocked column. Its values are an
+//! assumption, so it only fills the list of blocked people: it stops no message and hides no chat.
 
-use super::{InboxStore, StorageError, error, read_progress, state, valid_id};
+use super::{InboxReader, InboxStore, StorageError, directory, error, read_progress, state, valid_id};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 pub(super) const BLOCKED_TABLE: &str =
     "CREATE TABLE inbox_blocked(contact_id TEXT NOT NULL PRIMARY KEY) STRICT";
+
+pub(super) const FLAGS_TABLE: &str =
+    "CREATE TABLE inbox_blocked_flags(contact_id TEXT NOT NULL PRIMARY KEY) STRICT";
+
+/// Most people the list of blocked people shows.
+pub const MAX_LISTED_BLOCKED: usize = 500;
 
 /// Most rows accepted by one call.
 pub const MAX_BLOCK_UPDATES: usize = 1_000;
@@ -17,6 +26,9 @@ const MAX_BLOCKED_ROWS: i64 = 10_000;
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
     if !state::exact(tx, "inbox_blocked", BLOCKED_TABLE)? {
         tx.execute_batch(BLOCKED_TABLE)?;
+    }
+    if !state::exact(tx, "inbox_blocked_flags", FLAGS_TABLE)? {
+        tx.execute_batch(FLAGS_TABLE)?;
     }
     Ok(())
 }
@@ -63,6 +75,51 @@ pub(super) fn other_person(
     Ok(by_key.then(|| (thread.to_owned(), true)))
 }
 
+fn listed(connection: &Connection) -> Result<Vec<(String, String)>, StorageError> {
+    let mut sources = Vec::new();
+    for (table, schema) in [("inbox_blocked", BLOCKED_TABLE), ("inbox_blocked_flags", FLAGS_TABLE)] {
+        if state::exact(connection, table, schema)? {
+            sources.push(format!("SELECT contact_id FROM {table}"));
+        }
+    }
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut people = connection
+        .prepare(&sources.join(" UNION "))?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|id| {
+            let name = if directory::available(connection)? {
+                directory::name_of(connection, &id)?.unwrap_or_default()
+            } else {
+                String::new()
+            };
+            Ok((id, name))
+        })
+        .collect::<Result<Vec<_>, StorageError>>()?;
+    people.sort_by(|a, b| {
+        (a.1.is_empty(), a.1.to_lowercase(), &a.0).cmp(&(b.1.is_empty(), b.1.to_lowercase(), &b.0))
+    });
+    people.truncate(MAX_LISTED_BLOCKED);
+    Ok(people)
+}
+
+impl InboxReader {
+    /// [`InboxStore::blocked_people`] for the screens.
+    pub fn blocked_people(
+        &mut self,
+        path: &std::path::Path,
+        account: &str,
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        self.read_checked(path, account, |tx| {
+            read_progress(tx, account)?;
+            listed(tx)
+        })
+    }
+}
+
 impl InboxStore {
     /// Record blocks (true) and unblocks in order, the last per person wins.
     /// Returns how many rows changed.
@@ -98,6 +155,10 @@ impl InboxStore {
         let mut changed = 0;
         for (contact, blocked) in last {
             if !blocked {
+                // A confirmed unblock outranks an older contact row.
+                if state::exact(&tx, "inbox_blocked_flags", FLAGS_TABLE)? {
+                    changed += tx.execute("DELETE FROM inbox_blocked_flags WHERE contact_id=?1", [contact])?;
+                }
                 let removed =
                     tx.execute("DELETE FROM inbox_blocked WHERE contact_id=?1", [contact])?;
                 count -= removed as i64;
@@ -113,6 +174,59 @@ impl InboxStore {
         }
         tx.commit()?;
         Ok(changed)
+    }
+
+    /// What contact rows said in their blocked column, in order, the last per person wins.
+    pub fn apply_block_flags(
+        &mut self,
+        account: &str,
+        updates: &[(String, bool)],
+    ) -> Result<usize, StorageError> {
+        if account != self.account {
+            return Err(error("owner_mismatch", "Inbox belongs to another account"));
+        }
+        if updates.len() > super::MAX_DIRECTORY_UPDATES {
+            return Err(error("input_invalid", "Too many block updates"));
+        }
+        for (contact, _) in updates {
+            valid_id(contact)?;
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        read_progress(&tx, account)?;
+        if !state::exact(&tx, "inbox_blocked_flags", FLAGS_TABLE)? {
+            return Err(error("schema_unsupported", "Blocked people unavailable"));
+        }
+        let mut count: i64 =
+            tx.query_row("SELECT count(*) FROM inbox_blocked_flags", [], |r| r.get(0))?;
+        let mut changed = 0;
+        for (contact, blocked) in updates {
+            if !blocked {
+                let removed =
+                    tx.execute("DELETE FROM inbox_blocked_flags WHERE contact_id=?1", [contact])?;
+                count -= removed as i64;
+                changed += removed;
+            } else if contact != account && count < MAX_BLOCKED_ROWS {
+                let inserted = tx.execute(
+                    "INSERT OR IGNORE INTO inbox_blocked_flags(contact_id) VALUES(?1)",
+                    params![contact],
+                )?;
+                count += inserted as i64;
+                changed += inserted;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// The people the saved rows say the account blocked, by name, unnamed last: ID and name
+    /// (empty when none is saved). Only people this device has seen can be here.
+    pub fn blocked_people(&self, account: &str) -> Result<Vec<(String, String)>, StorageError> {
+        if account != self.account {
+            return Err(error("owner_mismatch", "Inbox belongs to another account"));
+        }
+        listed(&self.connection)
     }
 
     pub fn is_blocked(&self, account: &str, contact: &str) -> Result<bool, StorageError> {
@@ -275,6 +389,41 @@ mod tests {
         assert!(store.thread_route("1", "8").unwrap().blocked);
         // An encrypted thread's key is not the other person's ID.
         assert!(!store.thread_route("1", "500").unwrap().blocked);
+    }
+
+    #[test]
+    fn the_list_holds_both_kinds_of_row_but_a_flag_holds_nothing_back() {
+        let dir = Dir::new("flags");
+        let db = dir.0.join("db");
+        let mut store = InboxStore::open(&db, "1").unwrap();
+        store.upsert_threads("1", &[thread("8", 1, false)]).unwrap();
+        store
+            .upsert_contacts(
+                "1",
+                &[("8", "Zed"), ("9", "amy")].map(|(id, name)| crate::sqlite::inbox::ContactName {
+                    contact_id: id.into(),
+                    name: Some(name.into()),
+                }),
+            )
+            .unwrap();
+        let flags = [("8", true), ("10", true), ("1", true), ("9", true), ("9", false)]
+            .map(|(id, on)| (id.to_owned(), on));
+        assert_eq!(store.apply_block_flags("1", &flags).unwrap(), 4);
+        block(&mut store, "9", true);
+        let names = |store: &InboxStore| store.blocked_people("1").unwrap();
+        let expected: Vec<(String, String)> =
+            [("9", "amy"), ("8", "Zed"), ("10", "")].map(|(a, b)| (a.into(), b.into())).into();
+        assert_eq!(names(&store), expected);
+        assert_eq!(InboxReader::default().blocked_people(&db, "1").unwrap(), expected);
+        assert!(!store.is_blocked("1", "8").unwrap(), "a flag stops no sending");
+        assert!(!store.thread_route("1", "8").unwrap().blocked);
+        // A confirmed unblock clears both.
+        store.apply_block_flags("1", &[("9".into(), true)]).unwrap();
+        block(&mut store, "9", false);
+        block(&mut store, "8", false);
+        assert_eq!(names(&store), [("10".to_owned(), String::new())]);
+        assert!(store.apply_block_flags("2", &flags).is_err());
+        assert!(store.blocked_people("2").is_err());
     }
 
     #[test]

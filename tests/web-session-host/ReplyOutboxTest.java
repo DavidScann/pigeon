@@ -54,6 +54,14 @@ public final class ReplyOutboxTest {
             sent.add(route + "|" + thread + "|" + text);
             return next++;
         }
+        boolean noReactions, explodeReacting;
+        final List<String> reacted = new ArrayList<>();
+        @Override public long react(String thread, Kind route, String message, String emoji) {
+            if (explodeReacting) throw new IllegalStateException();
+            if (noReactions) return 0;
+            reacted.add(route + "|" + thread + "|" + message + "|" + emoji);
+            return next++;
+        }
         @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
         @Override public boolean live() { return live; }
 
@@ -101,6 +109,7 @@ public final class ReplyOutboxTest {
         outcomes();
         refusals();
         drafts();
+        likes();
         availability();
         restart();
         ledger();
@@ -258,6 +267,63 @@ public final class ReplyOutboxTest {
         check(!Result.SENDING.notSent() && !Result.SENT.notSent() && !Result.UNKNOWN.notSent()
                 && Result.FAILED.notSent() && Result.KEPT.notSent(), "what allows another Reply");
         check(Result.KEPT.ordinal() == 4 && Result.UNKNOWN.ordinal() == 3, "saved positions");
+    }
+
+    /** Like is one reaction or, where nothing was queued for it, one reply. Never both, never twice. */
+    private static void likes() {
+        Phone phone = new Phone(new Disk());
+        ReplyOutbox outbox = phone.outbox();
+        phone.draft = "";
+        outbox.like("l", "7", "42", "mid.1", "+1");
+        check(phone.session.reacted.equals(java.util.Arrays.asList("PLAIN|42|mid.1|+1"))
+                && phone.session.sent.isEmpty() && outbox.busy(), "a reaction, and no reply with it");
+        outbox.like("l", "7", "42", "mid.1", "+1");
+        phone.clock += ReplyOutbox.WAIT_MS;
+        outbox.tick();
+        check(phone.session.reacted.size() == 1 && phone.session.sent.isEmpty() && !outbox.busy(),
+                "unknown is not tried again, as a reaction or as text");
+        check(phone.last().equals("42|UNKNOWN|+1"), "and is said to be unknown");
+
+        for (String none : new String[] {null, ""}) {
+            Phone bare = new Phone(new Disk());
+            bare.outbox().like("l", "7", "42", none, "+1");
+            check(bare.session.reacted.isEmpty() && bare.session.sent.equals(
+                    java.util.Arrays.asList("PLAIN|42|+1")), "no message shown: the reply as before");
+        }
+
+        Phone refused = new Phone(new Disk());
+        refused.session.noReactions = true;
+        refused.outbox().like("l", "7", "42", "mid.1", "+1");
+        check(refused.session.sent.equals(java.util.Arrays.asList("PLAIN|42|+1")),
+                "nothing queued for the reaction: the reply, once");
+
+        Phone broken = new Phone(new Disk());
+        broken.session.explodeReacting = true;
+        broken.outbox().like("l", "7", "42", "mid.1", "+1");
+        check(broken.session.sent.isEmpty() && broken.last().equals("42|UNKNOWN|+1"),
+                "it may have been handed over: no reply after it");
+
+        Phone failed = new Phone(new Disk());
+        ReplyOutbox refusedLater = failed.outbox();
+        failed.draft = "";
+        refusedLater.like("l", "7", "42", "mid.1", "+1");
+        failed.session.answer(1, "rejected");
+        refusedLater.tick();
+        check(failed.last().equals("42|FAILED|+1") && "".equals(failed.draft) && failed.session.sent.isEmpty(),
+                "a refused reaction is no draft");
+
+        Phone kept = new Phone(new Disk());
+        ReplyOutbox confirmed = kept.outbox();
+        kept.draft = "+1";
+        confirmed.like("l", "7", "42", "mid.1", "+1");
+        kept.session.answer(1, "confirmed");
+        confirmed.tick();
+        check(kept.last().equals("42|SENT|+1") && "+1".equals(kept.draft), "nor does it empty one");
+
+        Phone off = new Phone(new Disk());
+        off.session.allowed = false;
+        off.outbox().like("l", "7", "42", "mid.1", "+1");
+        check(off.session.reacted.isEmpty() && off.session.sent.isEmpty(), "sending off");
     }
 
     private static void availability() {

@@ -46,6 +46,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         ContactName { contact_id: "9".into(), name: Some("Morgan".into()) },
         ContactName { contact_id: "10".into(), name: Some("Sam".into()) },
     ])?;
+    // For the Blocked list and the account's own link in Settings.
+    store.apply_block_flags(ACCOUNT, &[("10".into(), true)])?;
+    store.apply_usernames(ACCOUNT, &[(ACCOUNT.into(), Some("sample.person".into()))])?;
     // Hidden with the message it belongs to.
     store.apply_reaction(ACCOUNT, "m2", "8", "👍", 7003)?;
     store.upsert_contacts(ACCOUNT, &[ContactName { contact_id: "8".into(), name: Some("Ada".into()) }])?;

@@ -166,6 +166,8 @@ final class SettingsScreen implements SettingsList.Host {
             case ACTIVITY: return ChatHeaderIcon.Icon.SEEN;
             case SENDING: return ChatHeaderIcon.Icon.SEND;
             case CONNECTION: return ChatHeaderIcon.Icon.SIGNAL;
+            case BLOCKED: return ChatHeaderIcon.Icon.SPAM;
+            case OWN_LINK: return ChatHeaderIcon.Icon.FACE;
             case LOG_OUT: default: return ChatHeaderIcon.Icon.LOG_OUT;
         }
     }

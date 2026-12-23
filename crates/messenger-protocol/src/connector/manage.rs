@@ -35,7 +35,7 @@ impl Connector {
         name: &str,
         encrypted: bool,
     ) -> Result<i64, ConnectorError> {
-        self.check_group(thread_key, encrypted)?;
+        self.check_chat(thread_key, encrypted)?;
         self.open_task(
             &RenameThread { thread_key, name },
             PendingKind::Manage { thread_key },
@@ -48,20 +48,27 @@ impl Connector {
         thread_key: i64,
         contact_id: i64,
         nickname: &str,
+        encrypted: bool,
     ) -> Result<i64, ConnectorError> {
-        self.check_plain(thread_key)?;
+        self.check_chat(thread_key, encrypted)?;
         let task = SetNickname {
             thread_key,
             contact_id,
             nickname,
+            encrypted,
         };
         self.open_task(&task, PendingKind::Manage { thread_key })
     }
 
     /// Set the chat's quick emoji for everyone. Has a server effect.
-    pub fn set_quick_emoji(&mut self, thread_key: i64, emoji: &str) -> Result<i64, ConnectorError> {
-        self.check_plain(thread_key)?;
-        let task = SetQuickEmoji { thread_key, emoji };
+    pub fn set_quick_emoji(
+        &mut self,
+        thread_key: i64,
+        emoji: &str,
+        encrypted: bool,
+    ) -> Result<i64, ConnectorError> {
+        self.check_chat(thread_key, encrypted)?;
+        let task = SetQuickEmoji { thread_key, emoji, encrypted };
         self.open_task(&task, PendingKind::Manage { thread_key })
     }
 
@@ -74,7 +81,7 @@ impl Connector {
         image_id: i64,
         encrypted: bool,
     ) -> Result<i64, ConnectorError> {
-        self.check_group(thread_key, encrypted)?;
+        self.check_chat(thread_key, encrypted)?;
         let task = SetThreadImage {
             thread_key,
             image_id,
@@ -87,11 +94,13 @@ impl Connector {
         &mut self,
         thread_key: i64,
         theme_id: i64,
+        encrypted: bool,
     ) -> Result<i64, ConnectorError> {
-        self.check_plain(thread_key)?;
+        self.check_chat(thread_key, encrypted)?;
         let task = SetThreadTheme {
             thread_key,
             theme_id,
+            encrypted,
         };
         self.open_task(&task, PendingKind::Manage { thread_key })
     }

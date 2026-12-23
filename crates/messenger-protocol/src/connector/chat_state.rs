@@ -3,8 +3,8 @@
 //!
 //! **Unverified on a live account.** As in [`super::manage`], each request is one task on its own
 //! one-off stream, sent at most once and never retried, and answered by
-//! [`super::core::ConnectorEvent::ManageResult`]. Every one of them refuses a thread the
-//! connection knows as encrypted.
+//! [`super::core::ConnectorEvent::ManageResult`]. All but archive and unarchive, told that the
+//! chat is encrypted, refuse a thread the connection knows as encrypted.
 //!
 //! Archiving lives here, away from deleting: the two share a task number and nothing else. See
 //! [`crate::gateway::archive`].
@@ -13,24 +13,26 @@ use super::core::{Connector, ConnectorError, PendingKind};
 use crate::gateway::{
     admin::{SetAdmin, SetApproval},
     archive::{ArchiveThread, UnarchiveThread},
+    share_contact::ShareContact,
     unread::MarkThreadUnread,
 };
 
 impl Connector {
-    /// Move a chat to the archived folder. Has a server effect.
-    pub fn archive_thread(&mut self, thread_key: i64) -> Result<i64, ConnectorError> {
-        self.check_plain(thread_key)?;
+    /// Move a chat to the archived folder. Has a server effect. `encrypted` says whether the
+    /// saved chat is encrypted; without it, an encrypted thread this connection knows is refused.
+    pub fn archive_thread(&mut self, thread_key: i64, encrypted: bool) -> Result<i64, ConnectorError> {
+        self.check_chat(thread_key, encrypted)?;
         self.open_task(
-            &ArchiveThread { thread_key },
+            &ArchiveThread { thread_key, encrypted },
             PendingKind::Manage { thread_key },
         )
     }
 
     /// Bring an archived chat back. Has a server effect.
-    pub fn unarchive_thread(&mut self, thread_key: i64) -> Result<i64, ConnectorError> {
-        self.check_plain(thread_key)?;
+    pub fn unarchive_thread(&mut self, thread_key: i64, encrypted: bool) -> Result<i64, ConnectorError> {
+        self.check_chat(thread_key, encrypted)?;
         self.open_task(
-            &UnarchiveThread { thread_key },
+            &UnarchiveThread { thread_key, encrypted },
             PendingKind::Manage { thread_key },
         )
     }
@@ -64,6 +66,15 @@ impl Connector {
             admin,
         };
         self.open_task(&task, PendingKind::Manage { thread_key })
+    }
+
+    /// Send a person's contact card into a plain chat. Has a server effect.
+    pub fn share_contact(&mut self, thread_key: i64, contact_id: i64) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        self.open_task(
+            &ShareContact { thread_key, contact_id },
+            PendingKind::Manage { thread_key },
+        )
     }
 
     /// Whether an admin must approve new members. Has a server effect. The caller checks that

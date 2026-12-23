@@ -48,12 +48,15 @@ final class ReplyOutbox {
         final NativeSendFlow flow;
         final String account, thread, text;
         final long started;
-        Pending(NativeSendFlow flow, String account, String thread, String text, long started) {
+        /** A reaction, which is no text: nothing about it is ever kept as a draft. */
+        final boolean reaction;
+        Pending(NativeSendFlow flow, String account, String thread, String text, long started, boolean reaction) {
             this.flow = flow;
             this.account = account;
             this.thread = thread;
             this.text = text;
             this.started = started;
+            this.reaction = reaction;
         }
     }
 
@@ -82,6 +85,20 @@ final class ReplyOutbox {
     boolean busy() { return !pending.isEmpty(); }
 
     void submit(String token, String account, String thread, String text) {
+        attempt(token, account, thread, text, null);
+    }
+
+    /**
+     * Like: the reaction on {@code message} where the chat's route takes it, else {@code text} sent as a reply.
+     * The reply is tried only when the reaction queued nothing, so at most one of the two ever leaves.
+     *
+     * @param message the message the notification shows last, or null when it shows none to react to
+     */
+    void like(String token, String account, String thread, String message, String text) {
+        attempt(token, account, thread, text, message);
+    }
+
+    private void attempt(String token, String account, String thread, String text, String message) {
         if (token == null || token.isEmpty() || account == null || thread == null || thread.isEmpty()) return;
         // Marked before the claim is on disk, so a concurrent look for unfinished claims skips it.
         boolean added = running.add(token);
@@ -93,20 +110,25 @@ final class ReplyOutbox {
         }
         NativeSendFlow flow = claim == ReplyLedger.Claim.NEW ? ready(account, thread, text) : null;
         if (flow == null) {
-            finish(token, account, thread, Result.FAILED, text);
+            finish(token, account, thread, Result.FAILED, text, false);
             return;
         }
         port.show(account, thread, token, Result.SENDING, text);
-        boolean accepted;
+        boolean accepted, reaction = false;
         try {
-            accepted = flow.submit(text);
+            reaction = message != null && !message.isEmpty();
+            accepted = reaction && flow.submitReaction(thread, message, text);
+            if (!accepted) {
+                reaction = false;
+                accepted = flow.submit(text);
+            }
         } catch (RuntimeException | LinkageError broken) {
             // It may or may not have been handed over.
-            finish(token, account, thread, Result.UNKNOWN, text);
+            finish(token, account, thread, Result.UNKNOWN, text, reaction);
             return;
         }
-        if (accepted) pending.put(token, new Pending(flow, account, thread, text, port.now()));
-        else finish(token, account, thread, Result.FAILED, text);
+        if (accepted) pending.put(token, new Pending(flow, account, thread, text, port.now(), reaction));
+        else finish(token, account, thread, Result.FAILED, text, false);
     }
 
     private static boolean sendable(String text) {
@@ -151,13 +173,16 @@ final class ReplyOutbox {
             if (result == null && (ending || port.now() - item.started >= WAIT_MS)) result = Result.UNKNOWN;
             if (result == null) continue;
             entries.remove();
-            finish(entry.getKey(), item.account, item.thread, result, item.text);
+            finish(entry.getKey(), item.account, item.thread, result, item.text, item.reaction);
         }
     }
 
-    private void finish(String token, String account, String thread, Result result, String text) {
+    private void finish(String token, String account, String thread, Result result, String text,
+            boolean reaction) {
         try {
-            if (result == Result.FAILED && sendable(text) && port.protectedNow()) {
+            if (reaction) {
+                // Neither kept as a draft nor taken out of one.
+            } else if (result == Result.FAILED && sendable(text) && port.protectedNow()) {
                 // The next thing to do is open the chat, which removes the notification and the text in it.
                 if (port.draft(account, thread, "", text)) result = Result.KEPT;
             } else if (result == Result.SENT) {

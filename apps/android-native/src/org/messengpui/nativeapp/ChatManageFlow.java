@@ -32,6 +32,9 @@ final class ChatManageFlow {
     static final int ARCHIVE = 19, UNARCHIVE = 20, MARK_UNREAD = 21, MAKE_ADMIN = 22, REMOVE_ADMIN = 23;
     /** Also numbers in {@code web_connector/manage.rs}. */
     static final int APPROVAL_ON = 24, APPROVAL_OFF = 25;
+    /** Also numbers in {@code web_connector/manage.rs}: a person's card, and an unblock that names no chat. */
+    static final int SHARE_CONTACT = 26, UNBLOCK_PERSON = 27;
+    static final String CONTACT_SENT = "Contact sent";
     static final int MAX_NICKNAME = 50;
     static final long POLL_MS = 300, TIMEOUT_MS = 60_000, SAVED_TIMEOUT_MS = 15_000;
     /** Longer than the upload and the task together, so a late task is never reported early. */
@@ -98,7 +101,7 @@ final class ChatManageFlow {
         String shown() { return nickname.isEmpty() ? name : nickname; }
     }
 
-    /** One saved chat, as {@code NativeChatManager.infoNative} lays it out. */
+    /** One saved chat, as {@code NativeChatManager.infoNative} lays it out: fourteen values, then four a member. */
     static final class Chat {
         final boolean encrypted, member, listed, blocked;
         /** The account is an admin of this group. */
@@ -117,6 +120,11 @@ final class ChatManageFlow {
         /** A disappearing timer is set. Nothing is deleted because of it. */
         final boolean disappearing;
         final List<Member> members;
+        /**
+         * The numbers of the settings an encrypted chat offers, as the native side says: its one list
+         * ({@code SEALED_SETTINGS} in {@code web_connector/manage.rs}) decides.
+         */
+        private final String sealed;
 
         private Chat(String[] v, int kind, long muteUntil, List<Member> members) {
             this.encrypted = !"0".equals(v[0]);
@@ -131,15 +139,16 @@ final class ChatManageFlow {
             this.invite = v[10];
             this.approval = "1".equals(v[11]) ? Boolean.TRUE : "0".equals(v[11]) ? Boolean.FALSE : null;
             this.disappearing = "1".equals(v[12]);
+            this.sealed = " " + v[13] + " ";
             this.muteUntil = muteUntil;
             this.members = members;
         }
 
         static Chat parse(String[] v) {
-            if (v == null || v.length < 13 || (v.length - 13) % 4 != 0) return null;
+            if (v == null || v.length < 14 || (v.length - 14) % 4 != 0) return null;
             try {
                 List<Member> members = new ArrayList<>();
-                for (int i = 13; i < v.length; i += 4)
+                for (int i = 14; i < v.length; i += 4)
                     members.add(new Member(v[i], v[i + 1], v[i + 2], "1".equals(v[i + 3])));
                 return new Chat(v, Integer.parseInt(v[1]), Long.parseLong(v[5]),
                         Collections.unmodifiableList(members));
@@ -159,6 +168,9 @@ final class ChatManageFlow {
 
         /** An encrypted group the account is in: only its name, photo and members can change. */
         boolean sealedGroup() { return encrypted && kind == 16 && member; }
+
+        /** Whether an encrypted chat offers the setting with this number. */
+        boolean offers(int action) { return encrypted && sealed.contains(" " + action + " "); }
 
         boolean mutedAt(long now) { return muteUntil == MUTE_UNTIL_OFF || muteUntil > now; }
 
@@ -214,13 +226,7 @@ final class ChatManageFlow {
             return out;
         }
         if (!chat.plain()) {
-            if (chat.sealedGroup()) {
-                out.add(Option.MEMBERS);
-                out.add(Option.RENAME);
-                out.add(Option.PHOTO);
-                out.add(Option.LEAVE);
-            }
-            if (block != null) out.add(block);
+            sealedOptions(chat, block, out);
             return out;
         }
         if (chat.inGroup()) {
@@ -247,6 +253,26 @@ final class ChatManageFlow {
         if (block != null) out.add(block);
         out.add(Option.DELETE);
         return out;
+    }
+
+    /** An encrypted chat: a group's name, photo and members, and the settings it offers. Never delete. */
+    private static void sealedOptions(Chat chat, Option block, List<Option> out) {
+        if (chat.sealedGroup()) {
+            out.add(Option.MEMBERS);
+            out.add(Option.RENAME);
+            out.add(Option.PHOTO);
+        }
+        // A group sets nicknames from its member list.
+        boolean inside = chat.member || chat.kind == 15 && !chat.listed;
+        if (chat.kind == 15 && inside && !chat.peer.isEmpty() && chat.offers(NICKNAME)) out.add(Option.NICKNAMES);
+        if (inside && !chat.blocked) {
+            if (chat.offers(QUICK_EMOJI)) out.add(Option.QUICK_EMOJI);
+            if (chat.offers(THEME)) out.add(Option.THEME);
+        }
+        if ("0".equals(chat.folder) && chat.offers(ARCHIVE)) out.add(Option.ARCHIVE);
+        else if ("3".equals(chat.folder) && chat.offers(UNARCHIVE)) out.add(Option.UNARCHIVE);
+        if (chat.sealedGroup()) out.add(Option.LEAVE);
+        if (block != null) out.add(block);
     }
 
     /** What to send, and the question asked first. A null title sends without asking. */
@@ -418,6 +444,19 @@ final class ChatManageFlow {
 
         static Command unblock(String thread) {
             return of(UNBLOCK, thread, "", new String[0], 0);
+        }
+
+        /** {@code who} and {@code where} name the person whose card goes and the chat it goes into. */
+        static Command shareContact(String thread, String id, String who, String where) {
+            return of(SHARE_CONTACT, thread, "", new String[]{ id }, 0).asking("Share contact",
+                    "Send " + who + "’s contact to " + where + "? Everyone in the chat can see it. It is not "
+                            + "end-to-end encrypted.", "Send");
+        }
+
+        /** From the list of blocked people, where there may be no chat. */
+        static Command unblockPerson(String id, String who) {
+            return of(UNBLOCK_PERSON, "", "", new String[]{ id }, 0).asking("Unblock " + who + "?",
+                    "Are you sure you want to unblock " + who + " on Messenger?", "Unblock");
         }
 
         static Command mute(String thread, long until) {

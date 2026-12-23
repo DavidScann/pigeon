@@ -25,7 +25,7 @@ public final class ChatDetailsTest {
     private static ChatManageFlow.Chat chat(String encrypted, String kind, String member, String listed,
             String folder, String peer, String blocked, String muteUntil) {
         return ChatManageFlow.Chat.parse(new String[] {encrypted, kind, member, listed, "Synthetic", muteUntil,
-                folder, peer, blocked, "0", "", "", "0", "7", "", "", "0", "8", "Sam Sample", "", "0"});
+                folder, peer, blocked, "0", "", "", "0", "13 14 16 19 20", "7", "", "", "0", "8", "Sam Sample", "", "0"});
     }
 
     private static ChatManageFlow.Chat direct() { return chat("0", "1", "1", "1", "0", "8", "0", "0"); }
@@ -74,8 +74,9 @@ public final class ChatDetailsTest {
             String peer = kind.equals("15") ? "8" : "";
             String own = kind.equals("16") ? "Members | Edit group name | Change group photo | " : "";
             if (kind.equals("15")) own = GROUPED;
-            expect(chat("1", kind, "1", "1", "0", peer, "0", "0"), BUTTONS + LOOK + "\nChat info: " + own + MEDIA
-                    + "\nPrivacy & support: " + CALLS + (peer.isEmpty() ? " | Leave group" : " | Block"),
+            expect(chat("1", kind, "1", "1", "0", peer, "0", "0"), BUTTONS + LOOK
+                    + (peer.isEmpty() ? "" : " | Nicknames") + "\nChat info: " + own + MEDIA
+                    + "\nPrivacy & support: " + CALLS + " | Archive" + (peer.isEmpty() ? " | Leave group" : " | Block"),
                     "encrypted " + kind);
         }
         expect(chat("0", "1", "1", "1", "1", "8", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
@@ -264,7 +265,7 @@ public final class ChatDetailsTest {
     private static ChatManageFlow.Chat facts(String kind, String member, String folder, String admin,
             String invite, String approval, String disappearing) {
         return ChatManageFlow.Chat.parse(new String[] {kind.equals("16") ? "1" : "0", kind, member, "1",
-                "Synthetic", "0", folder, "", "0", admin, invite, approval, disappearing, "7", "", "", admin});
+                "Synthetic", "0", folder, "", "0", admin, invite, approval, disappearing, "13 14 16 19 20", "7", "", "", admin});
     }
 
     private static void factsAreShownOnlyWhereTheyHold() {
@@ -315,10 +316,12 @@ public final class ChatDetailsTest {
                 "the current emoji is shown");
         check(labels(row(open, ChatDetails.Id.MUTE).choices).equals(Arrays.asList(
                 "Mute messages on this device only", "Mute on your account (all devices)")), "mute choices");
-        ChatDetails held = of(chat("1", "15", "1", "1", "0", "8", "0", "0"));
+        check(row(of(chat("1", "15", "1", "1", "0", "8", "0", "0")), ChatDetails.Id.THEME).choices.size() == 2,
+                "an encrypted chat has both versions");
+        ChatDetails held = of(chat("1", "15", "1", "1", "1", "8", "0", "0"));
         check(row(held, ChatDetails.Id.THEME).action == ChatDetails.Action.DEVICE_COLOR
                 && row(held, ChatDetails.Id.MUTE).action == ChatDetails.Action.DEVICE_MUTE,
-                "an encrypted chat has only this device's versions");
+                "a waiting encrypted chat has only this device's versions");
     }
 
     private static void muteSaysWhereItIsOn() {

@@ -654,7 +654,8 @@ pub(crate) fn inbox_write_lock() -> MutexGuard<'static, ()> { lock(&INBOX_WRITE)
 /// arrival order.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Directory { contacts: Vec<ContactName>, participants: Vec<ParticipantChange>,
-    folders: Vec<(String, ThreadFolder)>, blocks: Vec<(String, bool)>, usernames: Vec<(String, Option<String>)> }
+    folders: Vec<(String, ThreadFolder)>, blocks: Vec<(String, bool)>, usernames: Vec<(String, Option<String>)>,
+    block_flags: Vec<(String, bool)> }
 
 /// The folder change one record carries. A row without a folder value changes nothing.
 fn folder_change(record: &Record) -> Option<(i64, ThreadFolder)> {
@@ -685,6 +686,9 @@ pub(crate) fn map_directory(records: &[Record]) -> Directory {
                 // Only a full row says what the username is now; a row that merely exists says nothing.
                 if contact.source == ContactSource::DeleteThenInsert {
                     directory.usernames.push((contact.contact_id.to_string(), contact.username.clone()));
+                }
+                if let Some(blocked) = contact.blocked {
+                    directory.block_flags.push((contact.contact_id.to_string(), blocked));
                 }
             }
             Record::ParticipantAdded(added) if added.thread_key > 0 && added.contact_id > 0 => {
@@ -726,6 +730,10 @@ fn persist_metadata(store: &mut InboxStore, account: &str, directory: &Directory
     // Nothing listed shows a username, so these do not count as a change to redraw for.
     for chunk in directory.usernames.chunks(MAX_DIRECTORY_UPDATES) {
         store.apply_usernames(account, chunk).map_err(|e| ("usernames", e.code()))?;
+    }
+    // Only the list of blocked people reads these.
+    for chunk in directory.block_flags.chunks(MAX_DIRECTORY_UPDATES) {
+        store.apply_block_flags(account, chunk).map_err(|e| ("block flags", e.code()))?;
     }
     let mut changed = 0;
     // Before the thread rows and this batch's messages, so a request is never
@@ -1873,13 +1881,14 @@ mod tests {
 
     fn contact(id: i64, name: Option<&str>) -> Record {
         Record::Contact(Contact { source: ContactSource::VerifyRowExists, contact_id: id, name: name.map(Into::into),
-            profile_picture_url: Some("https://example.invalid/p.jpg".into()), username: None })
+            profile_picture_url: Some("https://example.invalid/p.jpg".into()), username: None, blocked: None })
     }
 
     #[test]
     fn only_a_full_contact_row_says_what_a_username_is() {
         let full = |username: Option<&str>| Record::Contact(Contact { source: ContactSource::DeleteThenInsert,
-            contact_id: 8, name: Some("Sample".into()), profile_picture_url: None, username: username.map(Into::into) });
+            contact_id: 8, name: Some("Sample".into()), profile_picture_url: None, username: username.map(Into::into),
+            blocked: None });
         assert_eq!(map_directory(&[full(Some("sample.one")), contact(8, Some("Sample")), full(None)]).usernames,
             [("8".into(), Some("sample.one".into())), ("8".into(), None)]);
         let account = "100000000000001";

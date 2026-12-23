@@ -16,6 +16,7 @@ public final class MessageActionReceiver extends BroadcastReceiver {
             LIKE = "org.messengpui.nativeapp.LIKE";
     /** What Like sends. It is not read from the intent. */
     static final String LIKE_TEXT = "\uD83D\uDC4D";
+    static final String LIKE_LABEL = "Like";
     static final String ACCOUNT = "account", THREAD = "thread", TOKEN = "reply_token", MESSAGE = "message",
             TEXT = "text";
 
@@ -29,8 +30,10 @@ public final class MessageActionReceiver extends BroadcastReceiver {
         CharSequence text = typed == null ? null : typed.getCharSequence(TEXT);
         final PendingResult broadcast = goAsync();
         Runnable done = broadcast::finish;
-        if (reply || like) NotificationReplies.reply(context.getApplicationContext(), intent.getStringExtra(TOKEN),
-                account, thread, like ? LIKE_TEXT : text == null ? "" : text.toString(), done);
+        if (like) NotificationReplies.like(context.getApplicationContext(), intent.getStringExtra(TOKEN),
+                account, thread, intent.getStringExtra(MESSAGE), done);
+        else if (reply) NotificationReplies.reply(context.getApplicationContext(), intent.getStringExtra(TOKEN),
+                account, thread, text == null ? "" : text.toString(), done);
         else NotificationReplies.markRead(context.getApplicationContext(), account, thread,
                 intent.getStringExtra(MESSAGE), done);
     }

@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows: 103 yes, 34 partly, 41 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
+**178 rows: 109 yes, 31 partly, 38 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
 
 How to read it:
 
@@ -37,11 +37,11 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Muted marker on a row | **yes** | `NativeInboxAdapter.java:1280` | — |
 | Draft shown in the row | **yes** | `NativeInboxAdapter.java:1298` | — |
 | Load older chats | **partly**: saved chats page; more from the server is asked for only in limited rounds | `NativeInboxView.java:465`, `history.rs:19` | live |
-| Long press a chat: mute, delete, leave, block, info | **partly**: no pin to top or report; archive in plain chats only | `ChatDetails.java`, `WebChatTools.java` | facts, live |
+| Long press a chat: mute, delete, leave, block, info | **partly**: no pin to top or report | `ChatDetails.java`, `WebChatTools.java` | facts, live |
 | Swipe a chat for actions | **yes**: a swipe opens the row's own menu | `SwipeRow.java` | — |
 | Mark a chat read or unread | **yes**: unread also reaches the account in plain chats; encrypted ones stay marked on this device | `ChatDetails.java`, `gateway/unread.rs` | live |
 | Unread filter | **yes** | `NativeInboxView.java:417` | — |
-| Archive a chat | **partly**: plain chats, with unarchive | `ChatManageFlow.java`, `gateway/archive.rs` | live, facts |
+| Archive a chat | **yes**: plain and encrypted, with unarchive | `ChatManageFlow.java`, `gateway/archive.rs` | live, facts |
 | Archived chats list | **yes** | `SettingsRows.java:92` | live |
 | Pin a chat to the top | **no** | ref “Pin” | facts |
 | Message requests and Spam lists | **yes** | `SettingsRows.java:90`, `SettingsRows.java:91` | live |
@@ -129,7 +129,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Record a voice message | **yes**: tap, or hold and review before sending | `HoldToRecord.java` | live |
 | Caption on an attachment | **yes** | `ForwardSheet.java:104` | live |
 | Share current or live location | **no** | ref “Share location” | facts |
-| Share a contact | **no** | ref “Share contact” | facts |
+| Share a contact | **yes**: into plain chats | `PeopleScreen.java`, `gateway/share_contact.rs` | facts |
 | Create a poll | **partly**: plain groups | `ChatDetails.java:134` | live, facts |
 | Vote in a poll, see voters | **partly**: plain groups; cannot add an option; encrypted polls show their question and options only | `PollCard.java:104`, `ReadableCard.java` | live, facts |
 | Create an event or reminder | **no** | ref “Create event” | facts |
@@ -178,11 +178,11 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Details screen with call, mute and search buttons | **yes** | `ChatDetailsScreen.java:25` | — |
 | View a person's profile | **yes**: a page from what is saved here; the public profile opens in the browser | `PersonPage.java`, `PersonScreen.java` | — |
 | Search in the conversation | **partly**: saved messages; server search in plain chats only | `NativeInboxView.java:310`, `ServerSearch.java:14` | live, facts |
-| Change theme for everyone | **partly**: plain chats only | `ChatManager.java:361` | live, facts |
+| Change theme for everyone | **yes** | `ChatManager.java:361` | live, facts |
 | Theme backgrounds and gradients | **yes** | `ThemeScreen.java:103` | live |
 | Chat color on this device only | **yes** | `WebChatTools.java:766` | — |
-| Change quick reaction | **yes**: device-only anywhere, for everyone in plain chats | `ChatDetails.java:123` | live |
-| Nicknames | **partly**: plain chats | `ChatDetails.java:125` | live, facts |
+| Change quick reaction | **yes** | `ChatDetails.java:123` | live |
+| Nicknames | **yes** | `ChatDetails.java:125` | live, facts |
 | Media, files and links | **partly**: saved on this device only | `SharedMediaScreen.java:121` | facts |
 | Pinned messages row | **partly**: plain chats | `ChatDetails.java:137` | live |
 | Create a group with this person † | **yes**: from the chat's details | `ChatDetails.java` | live |
@@ -224,7 +224,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Push when the app is stopped | **no**: needs the foreground connection | `MessengerSyncService.java:31` | facts, owner |
 | Reply from the notification | **yes** | `MessageNotifier.java:560` | live |
 | Mark as read from the notification | **yes** | `MessageNotifier.java:572` | live |
-| React with a like from the notification † | **partly**: sends 👍 as a reply, not a reaction on the message | `MessageActionReceiver.java` | live |
+| React with a like from the notification † | **yes**: the 👍 is sent as a reply only where no reaction can be | `ReplyOutbox.java` | live |
 | Bubbles / chat heads | **yes**: Android bubbles from version 11; no floating heads before that | `BubbleActivity.java` | live |
 | Mute a chat for a time | **yes**: this device or the account | `ChatAlerts.java:12`, `ChatManager.java:386` | live |
 | Hide names and text | **yes** | `SettingsRows.java:101` | — |
@@ -239,7 +239,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Turn Active Status on or off, appear offline | **no** | `SettingsRows.java:13` | facts |
 | Turn read receipts and typing off | **yes** | `SettingsRows.java:106` | live |
 | Block and unblock | **yes**: from a chat | `ChatDetails.java:189` | live |
-| List of blocked people | **no** | ref “You haven't blocked anyone” | facts |
+| List of blocked people | **partly**: only people this app has seen; the list is not asked of Messenger | `PeopleScreen.java` | facts |
 | Restrict or ignore a person | **no** | ref “Restrict” | facts |
 | Report a person or chat, report a problem | **no** | ref “Report a problem” | facts |
 | Who can message you (delivery settings) † | **no** | ref “Choose who can share your contact info” | facts |
@@ -248,7 +248,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Data saver | **yes**: on metered networks pictures load on a tap | `DataSaver.java` | live |
 | Language choice | **partly**: English text only; logged-out language sheet | `MainActivity.java:87` | owner |
 | Name and profile picture shown in Settings | **yes** | `SettingsScreen.java:19` | — |
-| Your QR code and message link | **no** | ref “Show QR code” | facts |
+| Your QR code and message link | **yes**: made from the saved username or account number | `OwnLink.java` | facts |
 | Change name, photo or avatar † | **no** | ref “Create avatar audio message” | facts |
 
 ## Account and system
