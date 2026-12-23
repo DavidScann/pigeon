@@ -352,13 +352,31 @@ final class MessageOverlay extends ViewGroup {
         getLocationInWindow(self);
         int left = Integer.MAX_VALUE, top = Integer.MAX_VALUE, right = Integer.MIN_VALUE, bottom = Integer.MIN_VALUE;
         for (View part : now.parts) {
-            left = Math.min(left, part.getLeft());
-            top = Math.min(top, part.getTop());
-            right = Math.max(right, part.getRight());
-            bottom = Math.max(bottom, part.getBottom());
+            int partLeft = left(part, now.row), partTop = top(part, now.row);
+            left = Math.min(left, partLeft);
+            top = Math.min(top, partTop);
+            right = Math.max(right, partLeft + part.getWidth());
+            bottom = Math.max(bottom, partTop + part.getHeight());
         }
         int x = row[0] - self[0], y = row[1] - self[1];
         return new int[] {x + left, y + top, x + right, y + bottom};
+    }
+
+    /** Where a part lies in its row. A picture of a grid sits inside the row's strip of them. */
+    private static int left(View part, View row) {
+        int left = part.getLeft();
+        for (Object in = part.getParent(); in != row && in instanceof View; in = ((View) in).getParent()) {
+            left += ((View) in).getLeft();
+        }
+        return left;
+    }
+
+    private static int top(View part, View row) {
+        int top = part.getTop();
+        for (Object in = part.getParent(); in != row && in instanceof View; in = ((View) in).getParent()) {
+            top += ((View) in).getTop();
+        }
+        return top;
     }
 
     @Override protected void onMeasure(int widthSpec, int heightSpec) {
@@ -439,12 +457,12 @@ final class MessageOverlay extends ViewGroup {
             if (now == null || now.row != shown.row) return;
             int left = Integer.MAX_VALUE, top = Integer.MAX_VALUE;
             for (View part : now.parts) {
-                left = Math.min(left, part.getLeft());
-                top = Math.min(top, part.getTop());
+                left = Math.min(left, left(part, now.row));
+                top = Math.min(top, top(part, now.row));
             }
             for (View part : now.parts) {
                 int save = canvas.save();
-                canvas.translate(part.getLeft() - left, part.getTop() - top + offset);
+                canvas.translate(left(part, now.row) - left, top(part, now.row) - top + offset);
                 // A picture and a card round their corners with an outline, which drawing by hand leaves out.
                 if (part.getClipToOutline()) {
                     float radius = dp(part instanceof LinkCardView ? 16 : 14);

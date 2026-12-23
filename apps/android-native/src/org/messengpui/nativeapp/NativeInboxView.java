@@ -30,6 +30,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 import org.messengpui.nativeapp.NativeInboxController.HistoryPosition;
 import org.messengpui.nativeapp.NativeInboxCompose.Pending;
@@ -895,7 +896,7 @@ final class NativeInboxView {
                 && displayed.active().rows != pane.rows && adapter.getCount() > 0;
         boolean newest = follow && !searching && state.selectedMessageId == null && atNewest();
         int heldPosition = rows.visiblePosition(), heldTop = rows.visibleTop();
-        String held = follow ? adapter.key(heldPosition) : null;
+        List<String> heldKeys = follow ? adapter.keys(heldPosition) : Collections.emptyList();
         boolean reset = !follow && !changed && pane.generation != displayed.active().generation
                 && (history || !atNewest());
         // Older pages insert before the visible history. Newer context appends below
@@ -1033,6 +1034,7 @@ final class NativeInboxView {
             features.historyChanged();
             if (sendBar != null) sendBar.nameReply();
         }
+        if (history) adapter.reading(onScreen(), end);
         boolean waited = adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply,
                 waiting(state));
         if (!history) showTypingRows();
@@ -1042,7 +1044,9 @@ final class NativeInboxView {
             else rows.restorePosition(adapter.receivedPosition(pane.firstVisible), pane.topOffsetPx);
             if (controller.takeVisibleMatch(state)) rows.keepMatch(adapter.receivedPosition(pane.newerCount));
         } else if (follow && adapter.getCount() > 0) {
-            int at = adapter.find(held);
+            int at = -1;
+            // A row of several pictures is found again by any of them that is still there.
+            for (String key : heldKeys) if (at < 0) at = adapter.find(key);
             int target = jumping == null ? -1 : adapter.find(jumping);
             if (target >= 0) rows.restorePosition(target, rows.getHeight() / 4);
             else if (newest && history) rows.followEnd();
@@ -1084,6 +1088,15 @@ final class NativeInboxView {
             controller.refreshUpdates(state, this::atNewest);
         }
         findWhenLoaded();
+    }
+
+    /** The messages of the rows on screen. */
+    private Set<String> onScreen() {
+        Set<String> ids = new HashSet<>();
+        // A list on its way to its end names its last row as the first: the rows before it are on screen.
+        int first = Math.max(0, Math.min(rows.visiblePosition(), adapter.getCount() - rows.getChildCount()));
+        for (int i = 0; i < rows.getChildCount(); i++) ids.addAll(adapter.keys(first + i));
+        return ids;
     }
 
     /** Whether the list on show is at its newest end: not a search, nor a window around a message. */
@@ -1432,9 +1445,10 @@ final class NativeInboxView {
         if (!readOnly || displayed.screen != Screen.HISTORY || !thread.equals(displayed.selectedThreadId)) {
             return false;
         }
+        boolean revealed = adapter.reveal(id);
         int at = adapter.find(id);
         if (at < 0) return false;
-        boolean move = !rows.shows(at);
+        boolean move = revealed || !rows.shows(at);
         boolean animate = ValueAnimator.areAnimatorsEnabled();
         highlight(id);
         if (move) {

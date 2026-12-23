@@ -12,6 +12,9 @@ public class ListView extends ViewGroup {
     private final View syntheticFirstChild;
     private View secondVisibleForTest;
     public void showNextRowForTest(View row) { secondVisibleForTest = row; }
+    private int screenful;
+    /** That many rows are on screen. They are not laid out: each stands where the first one does. */
+    public void showRowsForTest(int rows) { screenful = rows; }
     private int height;
     private int previousPosition, previousTop;
     private boolean bottom;
@@ -36,11 +39,13 @@ public class ListView extends ViewGroup {
     public BaseAdapter getAdapter() { return adapter; }
     public int getCount() { return adapter == null ? 0 : adapter.getCount(); }
     @Override public View getChildAt(int position) {
+        if (screenful > 0) return position >= 0 && position < getChildCount() ? syntheticFirstChild : null;
         if (position == 1 && getChildCount() > 1) return secondVisibleForTest;
         return position == 0 && getChildCount() > 0 ? syntheticFirstChild : null;
     }
     @Override public int getChildCount() {
         if (getCount() == 0) return 0;
+        if (screenful > 0) return Math.min(screenful, getCount() - firstVisiblePosition);
         return secondVisibleForTest != null && firstVisiblePosition + 1 < getCount() ? 2 : 1;
     }
     /** Where the last smooth scroll was headed, for a test. The double arrives at once. */

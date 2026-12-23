@@ -266,6 +266,15 @@ def build(production, work, packets=False, updates=False, chat=False):
                 extra = {"exif": exif, "quality": 85}
             picture.save(data, format=form, **extra)
             payload[f"assets/sharp-{name}"] = data.getvalue()
+        # Numbered pictures for the chat "Photo runs", so that each tile of a grid can be told apart.
+        for number in range(1, 13):
+            picture = Image.new("RGB", (960, 720), f"hsl({number * 30}, 55%, 45%)")
+            draw = ImageDraw.Draw(picture)
+            draw.text((480, 360), str(number), fill="white", font_size=300, anchor="mm")
+            draw.rectangle((0, 0, 959, 719), outline="white", width=12)
+            data = BytesIO()
+            picture.save(data, format="JPEG", quality=85)
+            payload[f"assets/run-{number}"] = data.getvalue()
         # Twelve seconds that show their own time, converted to a video on the device.
         frames = []
         for second in range(12):

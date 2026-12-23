@@ -14,6 +14,9 @@ public class FrameLayout extends ViewGroup {
             super(width, height);
             this.gravity = gravity;
         }
+        private int marginStart;
+        public void setMarginStart(int value) { marginStart = value; }
+        public int getMarginStart() { return marginStart; }
         public void setMarginEnd(int value) { marginEnd = value; }
         public int getMarginEnd() { return marginEnd; }
     }

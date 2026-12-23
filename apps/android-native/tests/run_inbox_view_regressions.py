@@ -35,7 +35,7 @@ def main():
         "EmojiCatalog", "EmojiSearch",
         "VoiceBubble", "VoicePlayer", "VoiceRows", "TypingDots","ChatMotion",
         "ScreenParts", "PinnedList", "ViewerAnswer", "ReactionSheet", "SettingsRows", "SettingsList", "DarkMode", "LogOutQuestion", "MessengerSyncState",
-        "ChatDetails", "DoubleTap", "PullRefresh", "RecentPanel", "SwipeRow", "DataSaver",
+        "ChatDetails", "DoubleTap", "PullRefresh", "RecentPanel", "SwipeRow", "DataSaver", "PhotoRuns", "PhotoGridRow",
     )]
     sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
     android = Path(sdk or Path.home() / "Android/Sdk").resolve() / "platforms/android-35/android.jar"
@@ -64,7 +64,8 @@ def main():
         run(*javac, classes, *doubles, *production, host / "NativeInboxViewTest.java", host / "ConversationLookTest.java",
             host / "MessageOverlayViewTest.java", host / "ComposerTest.java", host / "SettingsViewTest.java",
             host / "PinsAndReactionsViewTest.java", host / "JumpInChatTest.java", host / "InConversationTest.java",
-            host / "GesturesTest.java", host / "ReadableRowsViewTest.java")
+            host / "GesturesTest.java", host / "ReadableRowsViewTest.java", host / "PhotoGridTest.java",
+            host / "PhotoGridRowsTest.java")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
             "org.messengpui.nativeapp.NativeInboxViewTest")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
@@ -83,6 +84,10 @@ def main():
             "org.messengpui.nativeapp.GesturesTest")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
             "org.messengpui.nativeapp.ReadableRowsViewTest")
+        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
+            "org.messengpui.nativeapp.PhotoGridTest")
+        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
+            "org.messengpui.nativeapp.PhotoGridRowsTest")
     print("PASS Android API 35 compile and host inbox interactions. Device layout remains untested.")
 
 

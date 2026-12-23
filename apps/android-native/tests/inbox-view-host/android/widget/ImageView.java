@@ -8,4 +8,7 @@ public class ImageView extends View {
     public enum ScaleType { CENTER_CROP }
     public ImageView(Context context) { super(context); }
     public void setScaleType(ScaleType value) {}
+    private android.graphics.drawable.Drawable drawable;
+    public void setImageDrawable(android.graphics.drawable.Drawable value) { drawable = value; }
+    public android.graphics.drawable.Drawable getDrawable() { return drawable; }
 }

@@ -22,6 +22,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.time.ZoneId;
 import java.util.Locale;
 import java.util.function.BiConsumer;
@@ -129,6 +131,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         messages = next;
         pending = unsent;
         marks = marks();
+        arrange();
         generation++;
         notifyDataSetChanged();
         return moved;
@@ -157,6 +160,155 @@ final class NativeInboxAdapter extends BaseAdapter {
         }
         return found;
     }
+
+    // ---- pictures that share a row ------------------------------------------------------------------
+
+    /** The rows of the chat on screen where pictures may share one, or null where each message has its own. */
+    private List<PhotoRuns.Line> lines;
+    /** The row of each message of {@link #lines}, and whose chat they are with when its newest was sent. */
+    private Map<String, Integer> rowOf = Collections.emptyMap();
+    private String arrangedThread;
+    private long arrangedNewest;
+    private Set<String> onScreen = Collections.emptySet();
+    private boolean followsEnd;
+    /** The message last jumped to, which no "+N" may hide. */
+    private String jumped;
+
+    /** What the reader sees as the next rows are submitted: those rows keep their shape. */
+    void reading(Set<String> ids, boolean atEnd) {
+        onScreen = ids;
+        followsEnd = atEnd;
+    }
+
+    /**
+     * Brings a message out from behind a "+N", before the list is moved to it. True when that changed the
+     * rows.
+     */
+    boolean reveal(String id) {
+        jumped = id;
+        Integer row = rowOf.get(id);
+        if (row == null) return false;
+        for (String behind : lines.get(row).hidden) {
+            if (!behind.equals(id)) continue;
+            arrange();
+            notifyDataSetChanged();
+            return true;
+        }
+        return false;
+    }
+
+    /** A photo or a video with nothing else to say: no words, no quote, one file. */
+    private boolean pictured(NativeInbox.Message message) {
+        return (message.kind == NativeInbox.KIND_IMAGE || message.kind == NativeInbox.KIND_VIDEO) && !message.unsent
+                && (message.body == null || message.body.isEmpty()) && message.reply == null && message.card == null
+                && message.activity.reaction == 0 && (features.mediaStamp(message) & 63) <= 1;
+    }
+
+    private void arrange() {
+        if (screen != Screen.HISTORY || fromOwner == null || features == null || messages.isEmpty()) {
+            lines = null;
+            rowOf = Collections.emptyMap();
+            return;
+        }
+        String thread = messages.get(0).threadId;
+        boolean same = lines != null && thread.equals(arrangedThread);
+        // Asked several times of each message, and the answer includes a look into the session.
+        Map<NativeInbox.Message, Boolean> known = new IdentityHashMap<>();
+        Predicate<NativeInbox.Message> picture = message -> known.computeIfAbsent(message, this::pictured);
+        Set<String> held = !same ? Collections.emptySet() : !followsEnd ? onScreen
+                : PhotoRuns.released(messages, picture, onScreen, arrangedNewest);
+        Set<String> wanted = new HashSet<>();
+        if (anchor != null) wanted.add(anchor);
+        if (jumped != null) wanted.add(jumped);
+        lines = PhotoRuns.arrange(messages, picture, same ? lines : Collections.emptyList(), held, wanted);
+        arrangedThread = thread;
+        arrangedNewest = messages.get(0).timestampMs;
+        rowOf = new HashMap<>();
+        for (int row = 0; row < lines.size(); row++) {
+            for (String id : lines.get(row).ids) rowOf.put(id, row);
+            for (String id : lines.get(row).hidden) rowOf.put(id, row);
+        }
+    }
+
+    /** How many rows the received messages take. */
+    private int received() { return lines == null ? messages.size() : lines.size(); }
+
+    /** Every message of a received row, oldest first. */
+    List<String> keys(int position) {
+        if (lines == null || position < 0 || position >= lines.size()) {
+            String key = key(position);
+            return key == null ? Collections.emptyList() : Collections.singletonList(key);
+        }
+        List<String> ids = new ArrayList<>();
+        Collections.addAll(ids, lines.get(position).ids);
+        Collections.addAll(ids, lines.get(position).hidden);
+        return ids;
+    }
+
+    private View gridView(int position, View recycled) {
+        PhotoGridRow row = recycled != null && recycled.getTag() instanceof PhotoGridRow
+                ? (PhotoGridRow) recycled.getTag() : new PhotoGridRow(context, density, gridHost);
+        PhotoRuns.Line line = lines.get(position);
+        int index = receivedIndex(position);
+        NativeInbox.Message first = messages.get(index);
+        NativeInbox.Message previous = index + 1 < messages.size() ? messages.get(index + 1) : null;
+        int newest = index - line.size() + 1;
+        NativeInbox.Message next = newest > 0 ? messages.get(newest - 1) : null;
+        List<NativeInbox.Message> shown = new ArrayList<>(), hidden = new ArrayList<>();
+        for (int i = 0; i < line.size(); i++) (i < line.ids.length ? shown : hidden).add(messages.get(index - i));
+        PhotoGridRow.Info info = new PhotoGridRow.Info();
+        info.own = mine(first);
+        info.start = startsRun(first, previous);
+        boolean theirs = !info.own;
+        info.side = theirs ? dp(8) + dp(GUTTER_DP) : dp(14);
+        info.end = info.own ? dp(STATE_GUTTER_DP) : dp(14);
+        info.date = previous == null || first.timestampMs - previous.timestampMs >= TIME_GAP_MS
+                ? time.format(new Date(first.timestampMs)) : null;
+        info.name = line.top && theirs && info.start && !first.threadId.equals(first.senderId) ? first.sender() : null;
+        info.said = info.own ? "You" : first.sender();
+        info.face = theirs && (next == null || next.event() || startsRun(next, messages.get(newest))) ? first : null;
+        row.bind(line, shown, hidden, info);
+        return row.container;
+    }
+
+    private final PhotoGridRow.Host gridHost = new PhotoGridRow.Host() {
+        @Override public NativeInboxView.Features features() { return features; }
+        @Override public Palette palette() { return palette; }
+        @Override public int accent() { return accent; }
+        @Override public long generation() { return generation; }
+        @Override public void open(NativeInbox.Message message) { features.openMedia(message); }
+        @Override public void actions(NativeInbox.Message message) {
+            taps.cancel();
+            actions.accept(message);
+        }
+        @Override public long replyGeneration(NativeInbox.Message message) {
+            return replyGeneration == null ? -1 : replyGeneration.applyAsLong(message);
+        }
+        @Override public void reply(NativeInbox.Message message) { reply.accept(message); }
+        @Override public Integer mark(String id) { return marks.get(id); }
+        @Override public float lit(String id) { return id.equals(highlighted) ? glow : -1; }
+        @Override public void face(TextView view, NativeInbox.Message message) {
+            if (message == null) {
+                features.avatar(view, null);
+                return;
+            }
+            ((GradientDrawable) view.getBackground()).setColor(avatarColor(message.senderId));
+            view.setText(initial(message.sender()));
+            features.avatar(view, pictureKey(message.senderId, message.threadId));
+        }
+        @Override public void reader(TextView view, String id, String name, String thread) {
+            if (id == null) {
+                features.avatar(view, null);
+                return;
+            }
+            GradientDrawable ground = new GradientDrawable();
+            ground.setCornerRadius(dp(READER_DP / 2));
+            ground.setColor(avatarColor(id));
+            view.setBackground(ground);
+            view.setText(initial(NativeInbox.Message.personName(name, id)));
+            features.avatar(view, pictureKey(id, thread));
+        }
+    };
 
     /** Runs a change to the height of a row, so that the list can keep a reader at its end there. */
     void onResize(Consumer<Runnable> around) { resizing = around; }
@@ -234,7 +386,7 @@ final class NativeInboxAdapter extends BaseAdapter {
     }
 
     /** How many rows there are before those of messages on their way. */
-    private int saved() { return messages.size() + pending.size(); }
+    private int saved() { return received() + pending.size(); }
 
     List<Pending> pending() { return pending; }
 
@@ -250,6 +402,7 @@ final class NativeInboxAdapter extends BaseAdapter {
 
     void paint(View row) {
         if (row != null && row.getTag() instanceof HistoryRow) ((HistoryRow) row.getTag()).paint();
+        else if (row != null && row.getTag() instanceof PhotoGridRow) ((PhotoGridRow) row.getTag()).paint();
     }
 
     /** Thread rows are web-session metadata: saved name, encryption state and last activity. */
@@ -290,30 +443,38 @@ final class NativeInboxAdapter extends BaseAdapter {
 
     // Keep thread heads and search results newest first. History is read from top
     // to bottom. Reverse only the address calculation, never the immutable pages.
+    // A row that several messages share answers for its oldest; past the received rows the count goes negative.
     int receivedIndex(int position) {
+        if (lines != null && position >= 0) {
+            return position < lines.size() ? messages.size() - 1 - lines.get(position).from : lines.size() - 1 - position;
+        }
         return screen == Screen.HISTORY ? messages.size() - 1 - position : position;
     }
 
     int receivedPosition(int index) {
+        if (lines != null && index >= 0 && index < messages.size()) return rowOf.get(messages.get(index).id);
         return screen == Screen.HISTORY ? messages.size() - 1 - index : index;
     }
 
     /** What names a received row across reads. A thread row names its chat, not the message it previews. */
     String key(int position) {
-        if (position < 0 || position >= messages.size()) return null;
+        if (position < 0 || position >= received()) return null;
         NativeInbox.Message message = messages.get(receivedIndex(position));
         return screen == Screen.THREADS ? message.threadId : message.id;
     }
 
     int find(String key) {
         if (key == null) return -1;
-        for (int i = 0; i < messages.size(); i++) if (key.equals(key(i))) return i;
+        for (int i = 0; i < messages.size(); i++) {
+            NativeInbox.Message message = messages.get(i);
+            if (key.equals(screen == Screen.THREADS ? message.threadId : message.id)) return receivedPosition(i);
+        }
         return -1;
     }
 
     /** When the row was sent, or 0 past the received rows. */
     long time(int position) {
-        return position < 0 || position >= messages.size() ? 0 : messages.get(receivedIndex(position)).timestampMs;
+        return position < 0 || position >= received() ? 0 : messages.get(receivedIndex(position)).timestampMs;
     }
 
     HistoryPosition capture(int index, int top) {
@@ -329,7 +490,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         if (saved == null) return -1;
         if (saved.clientId == null) return receivedPosition(saved.receivedIndex);
         for (int i = 0; i < pending.size(); i++) {
-            if (saved.clientId.equals(pending.get(i).clientId)) return messages.size() + i;
+            if (saved.clientId.equals(pending.get(i).clientId)) return received() + i;
         }
         return -1;
     }
@@ -338,12 +499,13 @@ final class NativeInboxAdapter extends BaseAdapter {
     @Override public int getCount() { return sent() + (typingRow() ? 1 : 0); }
     @Override public Object getItem(int position) {
         if (position >= sent()) return typist;
-        return position < messages.size() ? messages.get(receivedIndex(position))
-                : position < saved() ? pending.get(position - messages.size()) : waiting.get(position - saved());
+        return position < received() ? messages.get(receivedIndex(position))
+                : position < saved() ? pending.get(position - received()) : waiting.get(position - saved());
     }
-    @Override public int getViewTypeCount() { return 6; }
+    @Override public int getViewTypeCount() { return 7; }
     @Override public int getItemViewType(int position) {
-        return position >= sent() ? 5 : position >= saved() ? 4 : position >= messages.size() ? 1 : screen != Screen.HISTORY ? 0
+        return position >= sent() ? 5 : position >= saved() ? 4 : position >= received() ? 1 : screen != Screen.HISTORY ? 0
+                : lines != null && lines.get(position).columns > 0 ? 6
                 : messages.get(receivedIndex(position)).event() ? 3 : 2;
     }
     @Override public long getItemId(int position) { return position; }
@@ -361,7 +523,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             row.bind(position);
             return row.container;
         }
-        if (position >= messages.size()) {
+        if (position >= received()) {
             PendingRow row = recycled != null && recycled.getTag() instanceof PendingRow
                     ? (PendingRow) recycled.getTag() : new PendingRow();
             Pending item = (Pending) getItem(position);
@@ -380,18 +542,20 @@ final class NativeInboxAdapter extends BaseAdapter {
             });
             return row.container;
         }
-        NativeInbox.Message message = messages.get(receivedIndex(position));
+        if (lines != null && lines.get(position).columns > 0) return gridView(position, recycled);
+        int index = receivedIndex(position);
+        NativeInbox.Message message = messages.get(index);
         if (screen == Screen.HISTORY && message.event()) {
             EventRow row = recycled != null && recycled.getTag() instanceof EventRow
                     ? (EventRow) recycled.getTag() : new EventRow();
-            row.bind(message, position == 0 ? null : messages.get(receivedIndex(position - 1)));
+            row.bind(message, index + 1 >= messages.size() ? null : messages.get(index + 1));
             return row.container;
         }
         if (screen == Screen.HISTORY) {
             HistoryRow row = recycled != null && recycled.getTag() instanceof HistoryRow
                     ? (HistoryRow) recycled.getTag() : new HistoryRow();
-            NativeInbox.Message previous = position == 0 ? null : messages.get(receivedIndex(position - 1));
-            NativeInbox.Message next = position + 1 >= messages.size() ? null : messages.get(receivedIndex(position + 1));
+            NativeInbox.Message previous = index + 1 >= messages.size() ? null : messages.get(index + 1);
+            NativeInbox.Message next = index == 0 ? null : messages.get(index - 1);
             row.bind(message, previous, next, message.id.equals(anchor));
             return row.container;
         }
@@ -463,6 +627,10 @@ final class NativeInboxAdapter extends BaseAdapter {
      * among them.
      */
     List<View> heldParts(View row, String id) {
+        if (row.getTag() instanceof PhotoGridRow) {
+            PhotoGridRow grid = (PhotoGridRow) row.getTag();
+            return grid.container == row ? grid.parts(id) : null;
+        }
         if (!(row.getTag() instanceof HistoryRow)) return null;
         HistoryRow held = (HistoryRow) row.getTag();
         NativeInbox.Message bound = held.container.bound;
@@ -1317,8 +1485,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             NativeSendFlow.Waiting row = waiting.get(position - saved());
             // What the row above was, for the same time heading and grouping the saved message will get.
             NativeSendFlow.Waiting before = position > saved() ? waiting.get(position - saved() - 1) : null;
-            NativeInbox.Message above = before == null && !messages.isEmpty()
-                    ? messages.get(receivedIndex(messages.size() - 1)) : null;
+            NativeInbox.Message above = before == null && !messages.isEmpty() ? messages.get(0) : null;
             long gap = before != null ? row.sentAtMs - before.sentAtMs
                     : above != null ? row.sentAtMs - above.timestampMs : Long.MAX_VALUE;
             boolean start = gap >= GROUP_GAP_MS || above != null && (above.event() || !mine(above));
