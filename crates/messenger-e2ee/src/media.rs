@@ -204,6 +204,30 @@ pub fn file_length(payload: &[u8]) -> Option<u64> {
     length.filter(|n| (1..=MAX_BYTES as u64).contains(n))
 }
 
+/// Bars kept of a voice note's shape. Senders are seen to state a few dozen.
+pub const MAX_WAVEFORM: usize = 256;
+
+/// The length in seconds and the loudness bars a saved audio descriptor states: `AudioTransport.Ancillary`
+/// fields 1 and 4. Either can be missing, giving 0 or no bars. Unverified live.
+pub fn voice_shape(payload: &[u8]) -> Option<(u32, &[u8])> {
+    if payload.len() > MAX_DESCRIPTOR {
+        return None;
+    }
+    let mut fields = Reader::new(field(payload, 2)?, Limits::default()).ok()?;
+    let (mut seconds, mut bars) = (None, None);
+    while let Some(f) = fields.next_field().ok()? {
+        match f.number {
+            1 if seconds.is_none() => seconds = Some(u32::try_from(f.uint64().ok()?).ok()?),
+            4 if bars.is_none() => bars = Some(f.bytes().ok()?),
+            1 | 4 => return None,
+            _ => {}
+        }
+    }
+    let seconds = seconds.filter(|n| *n <= 24 * 60 * 60).unwrap_or(0);
+    let bars = bars.filter(|bars| bars.len() <= MAX_WAVEFORM).unwrap_or_default();
+    (seconds > 0 || !bars.is_empty()).then_some((seconds, bars))
+}
+
 pub const MAX_THUMBNAIL: usize = 64 * 1024;
 
 /// Dimensions of a baseline or progressive JPEG, read from its start-of-frame marker.
@@ -705,6 +729,33 @@ mod tests {
         assert_eq!(kind_for("audio/ogg; codecs=opus", true, false, true), None);
         assert_eq!(kind_for("audio/ogg; codecs=opus", false, true, true), None);
         assert_eq!(kind_for("application/pdf", false, false, false), Some(MediaKind::Document));
+    }
+
+    #[test]
+    fn a_voice_note_states_its_length_and_shape() {
+        let descriptor = |seconds: Option<u64>, bars: Option<&[u8]>| {
+            let mut extra = Writer::new();
+            if let Some(seconds) = seconds {
+                extra.uint64(1, seconds);
+            }
+            if let Some(bars) = bars {
+                extra.bytes(4, bars);
+            }
+            let mut transport = Writer::new();
+            transport.message(2, &extra);
+            transport.finish()
+        };
+        let full = descriptor(Some(7), Some(&[0, 50, 100]));
+        assert_eq!(voice_shape(&full), Some((7, &[0u8, 50, 100][..])));
+        assert_eq!(voice_shape(&descriptor(Some(7), None)), Some((7, &[][..])));
+        assert_eq!(voice_shape(&descriptor(None, Some(&[1]))), Some((0, &[1u8][..])));
+        // Nothing stated, a length no recording has and more bars than are kept.
+        assert_eq!(voice_shape(&descriptor(None, None)), None);
+        assert_eq!(voice_shape(&descriptor(Some(u64::from(u32::MAX) + 1), Some(&[1]))), None);
+        assert_eq!(voice_shape(&descriptor(Some(90_000), None)), None);
+        assert_eq!(voice_shape(&descriptor(Some(3), Some(&[1; MAX_WAVEFORM + 1]))), Some((3, &[][..])));
+        assert_eq!(voice_shape(b"not a descriptor"), None);
+        assert_eq!(voice_shape(&[]), None);
     }
 
     #[test]

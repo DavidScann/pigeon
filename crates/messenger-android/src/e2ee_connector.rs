@@ -548,6 +548,17 @@ impl Shared {
         media::file_length(&self.descriptor(id)?.read().ok()??)
     }
 
+    /// The length and bars a saved audio descriptor states, as the screen reads them: the seconds in four
+    /// bytes, high first, then one byte a bar. One local read, like the thumbnail.
+    pub(crate) fn voice_shape(&self, id: &str) -> Option<Zeroizing<Vec<u8>>> {
+        if stopping(self) { return None; }
+        let payload = self.descriptor(id)?.read().ok()??;
+        let (seconds, bars) = media::voice_shape(&payload)?;
+        let mut out = Zeroizing::new(seconds.to_be_bytes().to_vec());
+        out.extend_from_slice(bars);
+        Some(out)
+    }
+
     pub(crate) fn gif_playback(&self, id: &str) -> bool {
         !stopping(self) && self.descriptor(id).and_then(|file| file.read().ok().flatten())
             .is_some_and(|data| media::gif_playback(&data))
