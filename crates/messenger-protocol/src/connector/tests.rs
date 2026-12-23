@@ -2047,6 +2047,53 @@ fn connector_block_is_confirmed_only_by_a_successful_row_for_that_contact() {
 }
 
 #[test]
+fn connector_restriction_is_confirmed_by_its_own_task_and_never_resent() {
+    let completion = |success: bool| {
+        call("mailboxTaskCompletionApiOnTaskCompletion", vec![int(0), json!(success)])
+    };
+    for (restrict, action) in [(true, 0), (false, 1)] {
+        for (calls, outcome) in [
+            (vec![completion(true)], ChatOutcome::Confirmed),
+            (vec![completion(false)], ChatOutcome::Rejected),
+            (vec![], ChatOutcome::Answered),
+            // A block's row says nothing of a restriction.
+            (vec![block_row(PERSON, action, true)], ChatOutcome::Answered),
+        ] {
+            let mut h = harness();
+            let task_id = h.connector.set_user_restriction(PERSON, restrict).unwrap();
+            let task = sent_task(&h);
+            assert_eq!(task["label"], "367");
+            assert_eq!(task["queue_name"], "messenger_restrict");
+            let payload = payload_of(&task);
+            assert_eq!(payload["restrictee_id"], PERSON);
+            assert_eq!(payload["messenger_restrict_action"], action);
+            assert_eq!(payload["request_id"].as_str().unwrap().len(), 36);
+            assert!(payload.get("sync_group").is_none());
+            h.wire.take_sent();
+            let events = task_answer(&mut h, 0, 1, calls);
+            assert!(manage_result(&events, task_id, outcome), "{outcome:?} {events:?}");
+        }
+    }
+    // An answer for another request, or none, settles nothing and nothing is sent again.
+    for lost in [true, false] {
+        let mut h = harness();
+        let task_id = h.connector.set_user_restriction(PERSON, true).unwrap();
+        h.wire.take_sent();
+        let events = if lost {
+            h.wire.close_with(None);
+            let mut events = h.poll(1);
+            events.extend(h.poll(600));
+            events
+        } else {
+            task_answer(&mut h, 0, 9, vec![completion(true)])
+        };
+        assert!(manage_result(&events, task_id, ChatOutcome::Unanswered));
+        h.poll(600);
+        assert!(h.wire.take_sent().iter().all(|f| !matches!(f, Frame::Data(_))));
+    }
+}
+
+#[test]
 fn connector_block_and_accept_are_unanswered_after_a_disconnect_and_never_resent() {
     for (block, lost) in [(true, true), (true, false), (false, true), (false, false)] {
         let mut h = harness();

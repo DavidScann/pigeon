@@ -271,6 +271,8 @@ pub(super) enum PendingKind {
         contact_id: i64,
         block: bool,
     },
+    /// Its answer counts by the task's own signal; see `restrict_answered`.
+    Restrict,
     Other,
 }
 
@@ -947,7 +949,7 @@ impl Connector {
                         accepted: false,
                     }),
                     Some(Pending {
-                        kind: PendingKind::Manage { .. } | PendingKind::Block { .. },
+                        kind: PendingKind::Manage { .. } | PendingKind::Block { .. } | PendingKind::Restrict,
                         task_id,
                         ..
                     }) => out.push(ConnectorEvent::ManageResult {
@@ -1000,6 +1002,7 @@ impl Connector {
                             | PendingKind::Chat { .. }
                             | PendingKind::Manage { .. }
                             | PendingKind::Block { .. }
+                            | PendingKind::Restrict
                     ))
                 && !envelope.answers(p.request_id)
             {
@@ -1065,6 +1068,7 @@ impl Connector {
             PendingKind::Block { contact_id, block } => Some(super::manage::block_answered(
                 p.task_id, contact_id, block, answered,
             )),
+            PendingKind::Restrict => Some(super::manage::restrict_answered(p.task_id, answered)),
             _ => None,
         });
         match decoded {
