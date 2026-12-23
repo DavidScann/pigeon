@@ -111,6 +111,13 @@ final class WebChatTools implements NativeInboxView.Features {
     /** The chat whose details are open or being read, or null. */
     private String detailsThread;
     private MediaViewer viewer;
+    /** The photo being edited, or confirmed after it was, and the editor while it is up. */
+    private PhotoDraft photo;
+    private PhotoEditor editor;
+    /** The composer of the chats on this screen, which an edited photo goes back to. */
+    private NativeSendBar composerBar;
+    /** The longest side of the picture the editor shows. */
+    private static final int EDIT_EDGE = 1600;
     /** The chat screen this belongs to, so that only one in use marks a chat read. Null draws no chat. */
     MessengerSyncState.Screen screen;
     /** Opens Settings; null where there is none, as on the share screen. */
@@ -197,6 +204,8 @@ final class WebChatTools implements NativeInboxView.Features {
         if (sharedMedia != null) sharedMedia.dismiss();
         closeDetails();
         if (viewer != null) viewer.close();
+        dropPhoto();
+        composerBar = null;
         manager.dispose();
         polls.dispose();
         closeTray();
@@ -218,6 +227,8 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public Palette palette() { return palette; }
+
+    @Override public void composer(NativeSendBar bar) { composerBar = bar; }
 
     @Override public boolean canCompose() { return true; }
 
@@ -1793,52 +1804,9 @@ final class WebChatTools implements NativeInboxView.Features {
             final Encoded made;
             try { made = encode(raw, opened.title, opened.mime, encrypted, sticker, false); }
             finally { if (converting) Arrays.fill(raw,(byte)0); }
-            final NativeSendFlow.File file = made.file;
-            final boolean gif = file.gif;
-            final String name = file.name;
-            final byte[] data = file.bytes;
-            final Bitmap preview = made.preview;
-            pending = data;
-            pendingThumbnail = file.thumbnail;
-            activity.runOnUiThread(() -> {
-                if (disposed || activity.isFinishing() || activity.isDestroyed() || !bar.acceptsFile(thread, generation)) {
-                    Arrays.fill(data,(byte)0);
-                    Arrays.fill(file.thumbnail,(byte)0);
-                    return;
-                }
-                AlertDialog.Builder confirm = new AlertDialog.Builder(activity)
-                        .setTitle(encrypted ? (sticker ? "Send sticker?" : "Send attachment?")
-                                : (sticker ? "Send WebP image without end-to-end encryption?" : "Send without end-to-end encryption?"))
-                        .setMessage(name + " · " + android.text.format.Formatter.formatFileSize(activity,data.length)
-                                + (gif ? "\nThe GIF is converted to a short looping video. Its first frame is shown."
-                                        : opened.clean ? "" : "\n" + METADATA_WARNING));
-                LinearLayout content = new LinearLayout(activity);
-                content.setOrientation(LinearLayout.VERTICAL);
-                content.setPadding(dp(16), 0, dp(16), dp(4));
-                if (preview != null) {
-                    ImageView image = new ImageView(activity);
-                    image.setAdjustViewBounds(true);
-                    image.setMaxHeight(dp(180));
-                    image.setImageBitmap(preview);
-                    content.addView(image, new LinearLayout.LayoutParams(-1, -2));
-                }
-                EditText caption = !sticker && NativeSendFlow.File.supportsCaption(file.mime)
-                        ? ForwardSheet.captionField(activity, null, "") : null;
-                if (caption != null) content.addView(caption, new LinearLayout.LayoutParams(-1, -2));
-                if (content.getChildCount() > 0) confirm.setView(content);
-                AlertDialog choice = confirm.setNegativeButton("Cancel",null).setPositiveButton("Send", null).create();
-                choice.setOnShowListener(d -> choice.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                    String words = ForwardSheet.captionText(caption);
-                    if (words == null) return;
-                    if (!bar.sendFile(thread, generation, file.withCaption(words))) {
-                        note("Attachment was not queued");
-                        if (bar.acceptsFile(thread, generation)) return;
-                    }
-                    choice.dismiss();
-                }));
-                choice.setOnDismissListener(d -> { Arrays.fill(data,(byte)0); Arrays.fill(file.thumbnail,(byte)0); if (dialog == choice) dialog = null; });
-                show(choice);
-            });
+            pending = made.file.bytes;
+            pendingThumbnail = made.file.thumbnail;
+            activity.runOnUiThread(() -> confirm(opened, made, bar, thread, generation, encrypted, sticker, null, null));
             pending = pendingThumbnail = null; // The confirmation now owns both buffers.
         } catch (GifTranscoder.Failure refused) {
             String reason = refused.getMessage();
@@ -1851,6 +1819,256 @@ final class WebChatTools implements NativeInboxView.Features {
             if (pending != null) Arrays.fill(pending,(byte)0);
             if (pendingThumbnail != null) Arrays.fill(pendingThumbnail,(byte)0);
         }
+    }
+
+    /**
+     * Asks before one file goes. Takes over its buffers. A photo can be edited first; {@code draft} is set once
+     * it was in the editor, and {@code scaled} says when the edited picture is smaller than the file's.
+     */
+    private void confirm(Opened opened, Encoded made, NativeSendBar bar, String thread, long generation,
+            boolean encrypted, boolean sticker, PhotoDraft draft, String scaled) {
+        final NativeSendFlow.File file = made.file;
+        final boolean gif = file.gif;
+        final byte[] data = file.bytes;
+        if (disposed || activity.isFinishing() || activity.isDestroyed() || !bar.acceptsFile(thread, generation)) {
+            Arrays.fill(data,(byte)0);
+            Arrays.fill(file.thumbnail,(byte)0);
+            return;
+        }
+        AlertDialog.Builder confirm = new AlertDialog.Builder(activity)
+                .setTitle(encrypted ? (sticker ? "Send sticker?" : "Send attachment?")
+                        : (sticker ? "Send WebP image without end-to-end encryption?" : "Send without end-to-end encryption?"))
+                .setMessage(file.name + " · " + android.text.format.Formatter.formatFileSize(activity,data.length)
+                        + (scaled == null ? "" : "\n" + scaled)
+                        + (gif ? "\nThe GIF is converted to a short looping video. Its first frame is shown."
+                                : opened.clean ? "" : "\n" + METADATA_WARNING));
+        LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(16), 0, dp(16), dp(4));
+        if (made.preview != null) {
+            ImageView image = new ImageView(activity);
+            image.setAdjustViewBounds(true);
+            image.setMaxHeight(dp(180));
+            image.setImageBitmap(made.preview);
+            content.addView(image, new LinearLayout.LayoutParams(-1, -2));
+        }
+        EditText caption = !sticker && NativeSendFlow.File.supportsCaption(file.mime)
+                ? ForwardSheet.captionField(activity, null, draft == null ? "" : draft.caption) : null;
+        if (caption != null) content.addView(caption, new LinearLayout.LayoutParams(-1, -2));
+        if (content.getChildCount() > 0) confirm.setView(content);
+        boolean editable = !sticker && !gif && PhotoEdit.editable(file.mime, data);
+        if (editable) confirm.setNeutralButton("Edit", null);
+        // Edits are not thrown away by a touch beside the box, and Cancel asks first.
+        boolean edited = draft != null && draft.changed();
+        AlertDialog choice = confirm.setNegativeButton("Cancel",null).setPositiveButton("Send", null).create();
+        boolean[] kept = {false};
+        choice.setOnShowListener(d -> {
+            choice.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String words = ForwardSheet.captionText(caption);
+                if (words == null) return;
+                if (!bar.sendFile(thread, generation, file.withCaption(words))) {
+                    note("Attachment was not queued");
+                    // An edited photo stays here: Edit and Done makes a confirmation for the chat as it is now.
+                    if (edited || bar.acceptsFile(thread, generation)) return;
+                }
+                choice.dismiss();
+            });
+            if (edited) choice.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> discard(choice));
+            if (editable) choice.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                if (kept[0]) return;
+                kept[0] = true;
+                PhotoDraft next = draft != null ? draft
+                        : new PhotoDraft(thread, opened.title, opened.mime, opened.clean, data.clone());
+                if (caption != null) next.caption = caption.getText().toString();
+                if (photo != next) dropPhoto();
+                photo = next;
+                next.enter();
+                choice.dismiss();
+                openEditor(next);
+            });
+        });
+        if (edited) {
+            choice.setCancelable(false);
+            choice.setOnKeyListener((d, key, event) -> {
+                if (key != android.view.KeyEvent.KEYCODE_BACK) return false;
+                if (event.getAction() == android.view.KeyEvent.ACTION_UP) discard(choice);
+                return true;
+            });
+        }
+        choice.setOnDismissListener(d -> {
+            Arrays.fill(data,(byte)0);
+            Arrays.fill(file.thumbnail,(byte)0);
+            // Sent, cancelled or replaced by another box: the draft goes with it.
+            if (!kept[0] && draft != null && photo == draft) dropPhoto();
+            if (dialog == choice) dialog = null;
+        });
+        if (draft != null) draft.editing = false;
+        show(choice);
+    }
+
+    private void discard(AlertDialog confirm) {
+        new AlertDialog.Builder(activity).setTitle("Discard your changes?")
+                .setNegativeButton("Keep editing", null)
+                .setPositiveButton("Discard", (d, which) -> confirm.dismiss()).show();
+    }
+
+    // ---- the photo editor -----------------------------------------------------------------------
+
+    /** Reads the picture for the screen off the main thread, then puts the editor up. */
+    private void openEditor(PhotoDraft draft) {
+        draft.editing = true;
+        byte[] file = draft.copy();
+        if (file == null) return;
+        try {
+            files.execute(() -> {
+                Bitmap decoded = null;
+                int[] size = null;
+                try {
+                    size = PhotoRender.size(file);
+                    if (size != null) decoded = sample(file, EDIT_EDGE);
+                } catch (RuntimeException | OutOfMemoryError failed) { /* Said below. */ }
+                finally { Arrays.fill(file, (byte)0); }
+                Bitmap preview = decoded;
+                int[] full = size;
+                activity.runOnUiThread(() -> showEditor(draft, preview, full));
+            });
+        } catch (RejectedExecutionException closing) { Arrays.fill(file, (byte)0); }
+    }
+
+    private void showEditor(PhotoDraft draft, Bitmap preview, int[] size) {
+        if (disposed || photo != draft || editor != null || activity.isFinishing() || activity.isDestroyed()) {
+            if (preview != null) preview.recycle();
+            return;
+        }
+        if (preview == null) {
+            new AlertDialog.Builder(activity).setTitle("This photo can’t be shown for editing now")
+                    .setCancelable(false)
+                    .setNegativeButton("Discard", (d, which) -> { if (photo == draft) dropPhoto(); })
+                    .setPositiveButton("Try again", (d, which) -> { if (photo == draft) openEditor(draft); })
+                    .show();
+            return;
+        }
+        if (draft.edit == null) {
+            draft.edit = new PhotoEdit(size[0], size[1]);
+            draft.enter();
+        }
+        editor = new PhotoEditor(activity, palette, draft, preview, new PhotoEditor.Host() {
+            public void done() { present(draft, false); }
+            public void left() { present(draft, true); }
+        });
+        editor.show();
+    }
+
+    /**
+     * Goes from the editor back to the confirmation, with the photo as it is shown: drawn and cleaned anew when
+     * it was changed, else the picked file byte for byte. On any failure the editor stays with its steps.
+     *
+     * @param leaving the editor was left, so it must be possible to get out without a confirmation
+     */
+    private void present(PhotoDraft draft, boolean leaving) {
+        NativeSendBar bar = composerBar;
+        if (editor == null || photo != draft) return;
+        if (bar == null || !bar.acceptsFile(draft.thread, bar.generation())) {
+            cannotPresent(draft, leaving, CANNOT_TAKE);
+            return;
+        }
+        long generation = bar.generation();
+        boolean encrypted = bar.encrypted();
+        byte[] file = draft.copy();
+        PhotoEdit steps = null;
+        if (draft.changed()) {
+            steps = new PhotoEdit(draft.edit.width, draft.edit.height);
+            steps.restore(draft.edit.snapshot());
+        }
+        PhotoEdit drawing = steps;
+        editor.busy(true);
+        try {
+            files.execute(() -> {
+                Opened opened = null;
+                Encoded made = null;
+                String scaled = null, failure = null;
+                try {
+                    if (drawing == null) opened = new Opened(draft.title, draft.type, file, draft.clean);
+                    else {
+                        PhotoRender.Made drawn = PhotoRender.render(file, draft.type, drawing);
+                        if (drawn == null) failure = "This photo is over 8 MiB once edited. Crop it and try again.";
+                        else {
+                            opened = cleaned(PhotoEdit.name(draft.title, drawn.type), drawn.type, drawn.bytes);
+                            if (drawn.scaled) scaled = "Scaled to " + drawn.width + " × " + drawn.height + " to fit.";
+                        }
+                    }
+                    if (opened != null) made = encode(opened.raw, opened.title, opened.mime, encrypted, false, false);
+                } catch (OutOfMemoryError exhausted) {
+                    failure = "Not enough memory to save these edits. Nothing was sent, and your edits are kept.";
+                } catch (Exception | LinkageError failed) {
+                    failure = "These edits could not be saved. Nothing was sent.";
+                }
+                if (opened == null || opened.raw != file) Arrays.fill(file, (byte)0);
+                if (made == null && opened != null) Arrays.fill(opened.raw, (byte)0);
+                Opened ready = opened;
+                Encoded encoded = made;
+                String note = scaled, why = failure;
+                activity.runOnUiThread(() -> {
+                    boolean current = !disposed && photo == draft && editor != null;
+                    if (current && encoded != null && bar == composerBar && bar.acceptsFile(draft.thread, generation)) {
+                        editor.close();
+                        editor = null;
+                        confirm(ready, encoded, bar, draft.thread, generation, encrypted, false, draft, note);
+                        return;
+                    }
+                    if (encoded != null) {
+                        Arrays.fill(encoded.file.bytes, (byte)0);
+                        Arrays.fill(encoded.file.thumbnail, (byte)0);
+                    }
+                    if (!current) return;
+                    editor.busy(false);
+                    cannotPresent(draft, leaving, why != null ? why : CANNOT_TAKE);
+                });
+            });
+        } catch (RejectedExecutionException closing) {
+            Arrays.fill(file, (byte)0);
+            editor.busy(false);
+        }
+    }
+
+    private static final String CANNOT_TAKE = "This chat can’t take a photo right now. Your edits are kept.";
+
+    /** Says why there is no confirmation. One who was leaving is offered to drop the photo instead. */
+    private void cannotPresent(PhotoDraft draft, boolean leaving, String why) {
+        if (!leaving) editor.say(why);
+        else if (!draft.changed()) dropPhoto();
+        else new AlertDialog.Builder(activity).setTitle("Discard this photo?").setMessage(why)
+                .setNegativeButton("Keep editing", null)
+                .setPositiveButton("Discard", (d, which) -> { if (photo == draft) dropPhoto(); }).show();
+    }
+
+    /** Takes the editor down and wipes the draft. */
+    private void dropPhoto() {
+        if (editor != null) editor.close();
+        editor = null;
+        if (photo != null) photo.release();
+        photo = null;
+    }
+
+    /** For a screen that is being made again: the photo in the editor or edited, or null. */
+    PhotoDraft keepPhoto() {
+        if (photo == null || !photo.editing && !photo.changed()) return null;
+        PhotoDraft kept = photo;
+        photo = null;
+        if (editor != null) editor.close();
+        editor = null;
+        return kept;
+    }
+
+    /** Opens the editor on what the screen before left, or wipes it. */
+    void restorePhoto(PhotoDraft kept) {
+        if (disposed || photo != null || activity.isFinishing() || activity.isDestroyed()
+                || MessengerSyncState.signingOut) {
+            kept.release();
+            return;
+        }
+        photo = kept;
+        openEditor(kept);
     }
 
     private static final class Encoded {

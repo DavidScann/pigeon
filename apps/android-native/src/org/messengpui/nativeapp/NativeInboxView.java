@@ -61,6 +61,8 @@ final class NativeInboxView {
 
     interface Features {
         default ChatDrafts drafts() { return new ChatDrafts.Memory(); }
+        /** Hands over the composer of this screen's chats, when there is one. */
+        default void composer(NativeSendBar bar) {}
         /** Hands back who "@" can name in this chat: nobody unless it is a group. */
         default void mentionCandidates(String thread, java.util.function.Consumer<java.util.List<Mentions.Member>> ready) {}
         /** Whether the chat list offers "New message". */
@@ -547,6 +549,7 @@ final class NativeInboxView {
             showWaiting();
         }, features);
         composerView = sendBar == null ? null : root.getChildAt(beforeBar);
+        if (sendBar != null && features != null) features.composer(sendBar);
         if (sendBar != null) {
             sendBar.onHeldChange(this::chatChanged);
             if (readOnly) sendBar.onSent(this::toNewest);
