@@ -68,6 +68,19 @@ final class AttachChoices {
     /** Whether the picker lets several files be chosen. */
     static boolean multiple(Kind kind) { return kind == Kind.PHOTOS || kind == Kind.FILES; }
 
+    /**
+     * Whether Android has its own photo picker, which needs no permission: Android 13, or Android 11 and 12
+     * with the system update that carries it.
+     *
+     * @param extension the Android R extension version, 0 below Android 11
+     */
+    static boolean photoPicker(int sdk, int extension) { return sdk >= 33 || sdk >= 30 && extension >= 2; }
+
+    /** What "Photos &amp; videos" takes. The system photo picker cannot narrow videos to MP4 by itself. */
+    static boolean photo(String mime) {
+        return mime != null && (mime.startsWith("image/") || "video/mp4".equals(mime));
+    }
+
     /** Narrows {@code *}{@code /*} to photos and MP4 videos in one picker, or null. */
     static String[] pickerTypes(Kind kind) {
         return kind == Kind.PHOTOS ? new String[]{"image/*", "video/mp4"} : null;

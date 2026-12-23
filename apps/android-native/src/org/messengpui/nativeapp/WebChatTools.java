@@ -63,6 +63,8 @@ final class WebChatTools implements NativeInboxView.Features {
     private NativeSendBar target;
     private String targetThread;
     private boolean asSticker;
+    /** The pick that is out went to Android's photo picker. */
+    private boolean fromPhotos;
     private long targetGeneration, pendingVoiceGeneration, voiceGeneration;
     private boolean targetEncrypted;
     private byte[] exporting;
@@ -1054,6 +1056,8 @@ final class WebChatTools implements NativeInboxView.Features {
                 targetThread = thread;
                 target = bar;
                 asSticker = kind == AttachChoices.Kind.STICKER_FILE;
+                fromPhotos = kind == AttachChoices.Kind.PHOTOS && photoPicker();
+                if (fromPhotos) return;
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                         .setType(AttachChoices.pickerType(kind));
                 if (AttachChoices.multiple(kind)) pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
@@ -1061,6 +1065,20 @@ final class WebChatTools implements NativeInboxView.Features {
                 if (types != null) pick.putExtra(Intent.EXTRA_MIME_TYPES, types);
                 try { activity.startActivityForResult(pick, PICK); }
                 catch (RuntimeException unavailable) { target = null; note("No file picker available"); }
+        }
+    }
+
+    /** Opens Android's photo picker where there is one. False leaves the choice to the file picker. */
+    private boolean photoPicker() {
+        int extension = Build.VERSION.SDK_INT >= 30
+                ? android.os.ext.SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) : 0;
+        if (!AttachChoices.photoPicker(Build.VERSION.SDK_INT, extension)) return false;
+        try {
+            activity.startActivityForResult(new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES)
+                    .putExtra(android.provider.MediaStore.EXTRA_PICK_IMAGES_MAX, FileBatch.LIMIT), PICK);
+            return true;
+        } catch (RuntimeException unavailable) {
+            return false;
         }
     }
 
@@ -1478,7 +1496,8 @@ final class WebChatTools implements NativeInboxView.Features {
             NativeSendBar bar = target;
             target = null;
             if (bar != null && code == Activity.RESULT_OK && intent != null)
-                offer(picked(intent), bar, targetThread, opened, encrypted, asSticker);
+                offer(fromPhotos ? photos(picked(intent)) : picked(intent), bar, targetThread, opened, encrypted,
+                        asSticker);
             return true;
         }
         if (request != EXPORT) return false;
@@ -1514,6 +1533,14 @@ final class WebChatTools implements NativeInboxView.Features {
         if (chosen.isEmpty() && intent.getData() != null) chosen.add(intent.getData());
         for (Uri uri : chosen) if (!"content".equals(uri.getScheme())) return new ArrayList<>();
         return chosen;
+    }
+
+    /** The photo picker offers every video; this leaves what the file picker's filter would have. */
+    private List<Uri> photos(List<Uri> chosen) {
+        List<Uri> kept = new ArrayList<>();
+        for (Uri uri : chosen) if (AttachChoices.photo(activity.getContentResolver().getType(uri))) kept.add(uri);
+        if (kept.size() < chosen.size()) note("Videos must be MP4");
+        return kept;
     }
 
     /** One file goes to its own confirm, several to one confirm for all of them. */
