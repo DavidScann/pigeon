@@ -39,6 +39,7 @@
 //! Text stays in ordinary `String`s. `Debug` output shows only the byte
 //! length of strings, so logs do not carry message text, names or cursors.
 
+mod admins;
 mod decode;
 mod people;
 mod polls;
@@ -59,6 +60,7 @@ pub use records::{
     ThreadSource, ThreadType, ThreadUpdate,
     ThreadsRange, ThreadsRangeQuery, UnsentMessage, UserBlockStatus, XmaCard, procedure, records,
 };
+pub use admins::{AdminChange, admin_changes, admin_status};
 pub use polls::{PollChange, PollRow};
 pub use people::{MAX_PEOPLE, Person, is_search_row, people};
 pub use search::{

@@ -81,6 +81,9 @@ pub use pictures::{MAX_PICTURE_ROWS, MAX_PICTURE_UPDATES, MAX_PICTURE_URL_BYTES,
 mod folders;
 pub use folders::{ThreadFolder, ThreadList};
 
+#[path = "inbox_admins.rs"]
+mod admins;
+pub use admins::{AdminUpdate, MAX_ADMIN_UPDATES};
 #[path = "inbox_marks.rs"]
 mod marks;
 #[path = "inbox_receipts_off.rs"]
@@ -387,6 +390,7 @@ impl InboxStore {
             cards::migrate(&tx)?;
             pins::migrate(&tx)?;
             marks::migrate(&tx)?;
+            admins::migrate(&tx)?;
             receipts_off::migrate(&tx)?;
             reaction_news::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
@@ -474,6 +478,7 @@ impl InboxStore {
         cards::migrate(&tx)?;
         pins::migrate(&tx)?;
         marks::migrate(&tx)?;
+        admins::migrate(&tx)?;
         receipts_off::migrate(&tx)?;
         reaction_news::migrate(&tx)?;
         tx.commit()?;

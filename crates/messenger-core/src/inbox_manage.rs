@@ -6,7 +6,7 @@
 //! or formats one outside a result value.
 
 use super::{
-    InboxReader, InboxStore, StorageError, ThreadFolder, blocks, directory, error, folders,
+    InboxReader, InboxStore, StorageError, ThreadFolder, admins, blocks, directory, error, folders,
     nicknames, read_progress, read_thread, state, threads_schema, valid_id,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
@@ -26,6 +26,8 @@ pub struct ChatMember {
     pub name: Option<String>,
     /// What this chat calls them.
     pub nickname: Option<String>,
+    /// The server's rows say they are an admin of the group.
+    pub admin: bool,
 }
 
 /// One saved chat, as chat management needs it. `Debug` shows no names or IDs.
@@ -37,6 +39,8 @@ pub struct ChatInfo {
     pub member: bool,
     /// The participant list has any row at all.
     pub listed: bool,
+    /// The account is a listed member the server's rows name as an admin.
+    pub admin: bool,
     /// The name the server saved, if any.
     pub name: Option<String>,
     /// Sorted by the name shown here, unnamed last, at most [`MAX_LISTED_MEMBERS`].
@@ -123,10 +127,15 @@ fn info_in_transaction(
                     contact_id: r.get(0)?,
                     name: r.get(1)?,
                     nickname: r.get(2)?,
+                    admin: false,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?
     };
+    let mut members = members;
+    for member in &mut members {
+        member.admin = admins::is_admin(tx, thread, &member.contact_id)?;
+    }
     let other = blocks::other_person(tx, account, thread, meta.kind, meta.encrypted)?;
     Ok(Some(ChatInfo {
         folder: folders::read(tx, thread)?,
@@ -136,6 +145,7 @@ fn info_in_transaction(
         encrypted: meta.encrypted,
         member: ours > 0,
         listed: rows > 0,
+        admin: ours > 0 && admins::is_admin(tx, thread, account)?,
         name: meta.name.filter(|name| !name.trim().is_empty()),
         members,
         mute_until_ms: mute_of(tx, thread)?,
