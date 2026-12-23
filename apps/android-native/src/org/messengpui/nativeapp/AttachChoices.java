@@ -24,6 +24,8 @@ final class AttachChoices {
     }
 
     private static final String LIMIT = "Up to " + (AttachmentInput.LIMIT >> 20) + " MiB";
+    private static final String SEVERAL = "Up to " + FileBatch.LIMIT + " at once, " + (AttachmentInput.LIMIT >> 20)
+            + " MiB each";
 
     private AttachChoices() {}
 
@@ -36,8 +38,8 @@ final class AttachChoices {
         List<Choice> choices = new ArrayList<>();
         if (photoCamera || videoCamera) choices.add(new Choice(Kind.CAMERA, "Camera", LIMIT));
         choices.add(new Choice(Kind.PHOTOS, "Photos & videos",
-                (encrypted ? "A GIF is sent as a short video. " : "") + "Videos must be MP4. " + LIMIT));
-        choices.add(new Choice(Kind.FILES, "Files", LIMIT));
+                (encrypted ? "A GIF is sent as a short video. " : "") + "Videos must be MP4. " + SEVERAL));
+        choices.add(new Choice(Kind.FILES, "Files", SEVERAL));
         // A chat without end-to-end encryption is never offered a sticker from an encrypted chat.
         choices.add(new Choice(Kind.STICKERS, "Stickers", encrypted ? "Recent and favorites"
                 : "Recent and favorites from chats without end-to-end encryption"));
@@ -62,6 +64,9 @@ final class AttachChoices {
             default: return null;
         }
     }
+
+    /** Whether the picker lets several files be chosen. */
+    static boolean multiple(Kind kind) { return kind == Kind.PHOTOS || kind == Kind.FILES; }
 
     /** Narrows {@code *}{@code /*} to photos and MP4 videos in one picker, or null. */
     static String[] pickerTypes(Kind kind) {

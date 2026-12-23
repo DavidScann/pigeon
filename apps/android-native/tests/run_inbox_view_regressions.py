@@ -31,7 +31,7 @@ def main():
         "LatestButton", "StateMark", "NativeSendBar", "NativeSendFlow", "Mentions", "MentionStyle", "NativeE2eeText", "Palette", "EmojiText", "ChatDrafts", "NativeHistory", "ServerSearch", "RowTime", "InitialDrawable",
         "PollCard", "Polls", "PollFlow", "ChatManageFlow", "NewMessageFlow",
         "MessageActions", "MessageActionIcon", "MessageOverlay", "MessageOverlayPlacement",
-        "ComposerPanel", "ComposerPanelState", "ComposerFold", "AttachChoices", "AttachSheet", "AttachmentInput",
+        "ComposerPanel", "ComposerPanelState", "ComposerFold", "AttachChoices", "AttachSheet", "AttachmentInput", "FileBatch",
         "EmojiCatalog", "EmojiSearch",
         "ScreenParts", "PinnedList", "ReactionSheet", "SettingsRows", "SettingsList", "DarkMode", "LogOutQuestion", "MessengerSyncState",
     )]

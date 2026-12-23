@@ -442,6 +442,18 @@ final class NativeSendBar {
         return handedOver(acceptsFile(target, opened) && flow.submitFile(target, file));
     }
 
+    /** Whether {@code target} is still the chat of generation {@code opened}, open and connected. */
+    boolean holds(String target, long opened) { return generation() == opened && flow.reaches(target); }
+
+    /** {@link #sendFile} for one of several files: its request number, or 0. */
+    long sendNumbered(String target, long opened, NativeSendFlow.File file) {
+        return sendFile(target, opened, file) ? flow.request() : 0;
+    }
+
+    NativeSendFlow.Outcome outcome(long request) { return flow.outcome(request); }
+
+    boolean live() { return flow.live(); }
+
     private boolean handedOver(boolean accepted) {
         if (accepted && sent != null) sent.run();
         return accepted;
