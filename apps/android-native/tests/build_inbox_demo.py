@@ -150,7 +150,7 @@ def build(production, work, packets=False, updates=False, chat=False):
     resources = inputs("build/resources", "*.flat")
     # Reproduce the inputs without the launcher first. This catches stale or
     # mixed intermediate files even if the supplied production APK is intact.
-    dex_args = [d8, "--lib", platform, "--min-api", "26", "--output"]
+    dex_args = [d8, "--release", "--lib", platform, "--min-api", "26", "--output"]
     prod_dex = work / "production-dex"
     prod_dex.mkdir()
     run(*dex_args, prod_dex, *classes)

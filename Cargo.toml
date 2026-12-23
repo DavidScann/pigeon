@@ -13,3 +13,9 @@ debug = 0
 
 [profile.test]
 debug = 0
+
+# The library in the Android app: one optimised whole, without the parts it never calls.
+[profile.android]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

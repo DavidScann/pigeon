@@ -14,6 +14,8 @@ ABIS = {
     "x86_64": ("x86_64-linux-android", "x86_64-linux-android"),
     "arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
 }
+# The Cargo profile of the shipped library, and the folder Cargo puts it in.
+PROFILE = "android"
 
 
 def run(*args, env=None):
@@ -78,9 +80,11 @@ def main():
             env[f"CC_{target.replace('-', '_')}"] = str(compiler)
             env[f"AR_{target.replace('-', '_')}"] = str(tool(compiler_dir / "llvm-ar"))
             env["RUSTFLAGS"] = "-C link-arg=-Wl,-z,max-page-size=16384"
-            run("cargo", "build", "--release", "--locked", "--offline", "-p", "messenger-android", "--target", target, "--target-dir", output / "cargo", env=env)
+            run("cargo", "build", "--profile", PROFILE, "--locked", "--offline", "-p", "messenger-android", "--target", target, "--target-dir", output / "cargo", env=env)
             library.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(output / "cargo" / target / "release/libmessenger_android.so", library)
+            # The unstripped library stays in the cargo folder, to read a crash trace with.
+            built = output / "cargo" / target / PROFILE / "libmessenger_android.so"
+            run(tool(compiler_dir / "llvm-strip"), "--strip-unneeded", "-o", library, built)
         tool(library)
         native[abi] = {"path": str(library.relative_to(ROOT)), "sha256": digest(library), "bytes": library.stat().st_size}
     apk = None
@@ -113,7 +117,7 @@ def main():
             raise SystemExit("No Android Java sources found")
         run("javac", "-encoding", "UTF-8", "--release", "8", "-classpath", android_jar, "-d", build / "classes", *sources)
         classes = sorted((build / "classes").rglob("*.class"))
-        run(d8, "--lib", android_jar, "--min-api", "26", "--output", build / "dex", *classes)
+        run(d8, "--release", "--lib", android_jar, "--min-api", "26", "--output", build / "dex", *classes)
         unsigned = build / "unsigned.apk"
         shutil.copy2(base, unsigned)
         with zipfile.ZipFile(unsigned, "a") as archive:
