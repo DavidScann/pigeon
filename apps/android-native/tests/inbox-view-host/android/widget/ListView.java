@@ -68,7 +68,10 @@ public class ListView extends ViewGroup {
         previousPosition = firstVisiblePosition;
         previousTop = syntheticFirstChild.getTop();
     }
-    protected void layoutChildren() {}
+    private int layouts;
+    /** How often the rows were really laid out. */
+    public int layoutsForTest() { return layouts; }
+    protected void layoutChildren() { layouts++; }
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {}
     public void requestLayout() {}
     public int getFirstVisiblePosition() { return firstVisiblePosition; }

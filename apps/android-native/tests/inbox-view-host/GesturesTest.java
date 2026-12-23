@@ -33,6 +33,7 @@ public final class GesturesTest {
         aSwipeLeavesScrollingAndTheEdges();
         aRightToLeftSwipeGoesTheOtherWay();
         talkBackHasTheActions();
+        theRowsWaitForAFingerAtRest();
         aPullReadsTheListAgain();
         aPullWithoutAConnectionTriesItAgain();
         aPullNeedsTheTopOfTheChatList();
@@ -321,6 +322,49 @@ public final class GesturesTest {
             node = new AccessibilityNodeInfo();
             other.onInitializeAccessibilityNodeInfo(node);
             check(node.getActionList().size() == 2, "an encrypted chat has no delete");
+        }
+    }
+
+    /** How many times the rows are laid out when the list asks for it now. */
+    private static int laid(Screen s, int height) {
+        int before = s.h.rows.layoutsForTest();
+        s.h.rows.layout(0, 0, 400, height);
+        return s.h.rows.layoutsForTest() - before;
+    }
+
+    private static void theRowsWaitForAFingerAtRest() {
+        try (Screen s = new Screen(CHAT, NativeInboxViewTest.FIRST)) {
+            check(laid(s, 600) == 1, "as usual without a finger");
+            touch(s.h.rows, MotionEvent.ACTION_DOWN, 100, 300, 0);
+            check(laid(s, 600) == 0, "not under a finger, which would end its long press");
+            touch(s.h.rows, MotionEvent.ACTION_MOVE, 104, 303, 100);
+            check(laid(s, 600) == 0, "a finger is never quite still");
+            touch(s.h.rows, MotionEvent.ACTION_UP, 104, 303, 200);
+            check(laid(s, 600) == 0, "nor before the click the row has posted");
+            s.h.rows.runPosted();
+            check(laid(s, 600) == 1, "then what waited is shown");
+
+            touch(s.h.rows, MotionEvent.ACTION_DOWN, 100, 300, 1000);
+            touch(s.h.rows, MotionEvent.ACTION_MOVE, 100, 280, 1050);
+            check(laid(s, 600) == 1, "scrolling is not resting");
+            touch(s.h.rows, MotionEvent.ACTION_UP, 100, 280, 1100);
+
+            touch(s.h.rows, MotionEvent.ACTION_DOWN, 100, 300, 2000);
+            check(laid(s, 500) == 1, "a list of another size is laid out");
+            touch(s.h.rows, MotionEvent.ACTION_CANCEL, 100, 300, 2100);
+            s.h.rows.runPosted();
+
+            touch(s.h.rows, MotionEvent.ACTION_DOWN, 100, 300, 3000);
+            check(laid(s, 500) == 0 && s.h.rows.runDelayed(), "it does not wait for ever");
+            check(laid(s, 500) == 1, "a forgotten finger lets go");
+            touch(s.h.rows, MotionEvent.ACTION_UP, 100, 300, 9000);
+
+            touch(s.h.rows, MotionEvent.ACTION_DOWN, 100, 300, 10000);
+            s.h.row(0, null).performClick();
+            s.h.drain();
+            s.h.complete(THREAD, null, new NativeInbox.Page(new NativeInbox.Message[] {text("m1", false, null)},
+                    null, null, 0));
+            check(s.h.rows.getChildCount() > 0 && laid(s, 500) > 0, "another screen never waits");
         }
     }
 

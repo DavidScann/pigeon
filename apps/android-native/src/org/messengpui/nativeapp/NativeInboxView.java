@@ -12,6 +12,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
@@ -905,6 +906,7 @@ final class NativeInboxView {
         showAction(find, history && state.searchThreadId == null && state.selectedMessageId == null
                 && pane.loaded && !pane.rows.isEmpty());
         if (routeChanged) {
+            rows.letGo();
             boolean scoped = searching && state.searchThreadId != null;
             // The thread screen is showing Message requests, Spam, Archived or the unread chats.
             boolean folder = state.screen == Screen.THREADS && state.list != ThreadList.CHATS;
@@ -2247,6 +2249,15 @@ final class NativeInboxView {
         private Runnable onEdge, onPlace, onTouch, onCover;
         private PullRefresh pull;
         private boolean posted;
+        /**
+         * While a finger rests on a row the rows stay as they are: a new message would otherwise end a long
+         * press half way, or put another chat under a tap. Never longer than this.
+         */
+        private static final long REST_MS = 1000;
+        private boolean resting, owed;
+        private float restX, restY;
+        private int restWidth, restHeight;
+        private final Runnable letGo = this::letGo;
         private final Runnable check = () -> {
             posted = false;
             if (!hasWindowFocus() || !isShown()) return;
@@ -2256,6 +2267,25 @@ final class NativeInboxView {
         };
 
         InboxList(Context context) { super(context); }
+
+        private void rest(MotionEvent event) {
+            removeCallbacks(letGo);
+            resting = true;
+            restX = event.getX();
+            restY = event.getY();
+            restWidth = getWidth();
+            restHeight = getHeight();
+            postDelayed(letGo, REST_MS);
+        }
+
+        /** Lays out what came in while a finger rested. */
+        void letGo() {
+            if (!resting) return;
+            removeCallbacks(letGo);
+            resting = false;
+            if (owed) requestLayout();
+            owed = false;
+        }
 
         void watchHead(Runnable observer) {
             onVisible = observer;
@@ -2356,10 +2386,23 @@ final class NativeInboxView {
         }
 
         @Override public boolean dispatchTouchEvent(MotionEvent event) {
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
                 cancelPosition();
                 if (onTouch != null) onTouch.run();
+                rest(event);
+            } else if (resting && (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_MOVE
+                    && Math.hypot(event.getX() - restX, event.getY() - restY)
+                            > ViewConfiguration.get(getContext()).getScaledTouchSlop())) letGo();
+            try {
+                return touched(event);
+            } finally {
+                // The row posts its click; the rows may change only after it ran.
+                if (resting && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) post(letGo);
             }
+        }
+
+        private boolean touched(MotionEvent event) {
             PullRefresh.Touch pulling = pull == null ? PullRefresh.Touch.PASS : pull.touch(event);
             if (pulling == PullRefresh.Touch.PASS) return super.dispatchTouchEvent(event);
             if (pulling == PullRefresh.Touch.CLAIMED) {
@@ -2402,6 +2445,10 @@ final class NativeInboxView {
         }
 
         @Override protected void layoutChildren() {
+            if (resting && getChildCount() > 0 && getWidth() == restWidth && getHeight() == restHeight) {
+                owed = true;
+                return;
+            }
             // The selector padding is now measured and a change in height has already
             // captured the old pane's first row. Apply the new pane's anchor once.
             boolean end = pendingEnd;
