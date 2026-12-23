@@ -39,7 +39,8 @@
 //! | `replaceOptimsiticMessage` | [`SendConfirmation`] | 0 otid, 1 message ID |
 //! | `markOptimisticMessageFailed` | [`SendFailure`] | 0 otid, 1 message |
 //! | `verifyContactRowExists` | [`Contact`] | 0 ID, 2 picture, 3 name |
-//! | `deleteThenInsertContact` | [`Contact`] | 0 ID, 2 picture, 5 large picture, 9 name |
+//! | `deleteThenInsertContact` | [`Contact`] | 0 ID, 2 picture, 5 large picture, 9 name, 43 username (tail) |
+//! | `upsertTheme` | [`ThemeRow`] | 0 theme ID, 2 fallback color, 3 reverse radial, 8 background address; a row without an ID stays unhandled |
 //! | `addParticipantIdToGroupThread` | [`ThreadParticipant`] | 0 thread, 1 contact, 4 delivered watermark (tail), 5 nickname (tail), 6 admin flag (tail) |
 //! | `removeParticipantFromThread` | `ParticipantRemoved` | 0 thread, 1 contact |
 //! | `removeAllParticipantsForThread` | `ParticipantsCleared` | 0 thread |
@@ -127,6 +128,7 @@ pub mod procedure {
     pub const MARK_THREAD_READ_V2: &str = "markThreadReadV2";
     pub const UPDATE_THREAD_MUTE: &str = "updateThreadMuteSetting";
     pub const RESET_USER_BLOCK_STATUS: &str = "resetUserBlockStatus";
+    pub const UPSERT_THEME: &str = "upsertTheme";
     pub const EXECUTE_FIRST_BLOCK: &str = "executeFirstBlockForSyncTransaction";
     pub const EXECUTE_FIRST_BLOCK_V4: &str = "executeFirstBlockForSyncTransactionV4";
     pub const EXECUTE_FINALLY_BLOCK: &str = "executeFinallyBlockForSyncTransaction";
@@ -143,8 +145,9 @@ pub mod procedure {
     pub const HANDLE_FAILED_TASK: &str = "handleFailedTask";
     pub const ISSUE_NEW_ERROR: &str = "issueNewError";
 
-    /// Every name above whose mapping is strict. `updateThreadMuteSetting`, `resetUserBlockStatus`
-    /// and `insertAttachmentCta` are left out: an unexpected shape of one stays unhandled.
+    /// Every name above whose mapping is strict. `updateThreadMuteSetting`, `resetUserBlockStatus`,
+    /// `upsertTheme` and `insertAttachmentCta` are left out: an unexpected shape of one stays
+    /// unhandled.
     pub const TYPED: &[&str] = &[
         DELETE_THEN_INSERT_THREAD,
         UPDATE_OR_INSERT_THREAD,
@@ -505,6 +508,9 @@ pub struct Contact {
     pub name: Option<String>,
     /// The large rendition when the row has one.
     pub profile_picture_url: Option<String>,
+    /// The person's username, from a full contact row. Absent when the row holds none, or it is
+    /// not text. The position is taken from public definitions and is unverified.
+    pub username: Option<String>,
 }
 
 /// A contact belongs to a thread. Despite the name, 1:1 threads receive
@@ -701,6 +707,29 @@ pub enum TaskSignal {
     Error(TaskError),
 }
 
+/// Longest theme background address kept.
+pub const MAX_THEME_URL_BYTES: usize = 4_096;
+
+/// `upsertTheme`: one chat theme. The positions come from a single public source and no saved
+/// sample holds this row, so nothing is decided or drawn from it yet. The gradient colors are
+/// not in this row.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ThemeRow {
+    pub theme_id: i64,
+    pub fallback_color: Option<i64>,
+    pub reverse_radial: bool,
+    /// An `https` address, never fetched.
+    pub background_url: Option<String>,
+}
+
+impl fmt::Debug for ThemeRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ThemeRow")
+            .field("background", &self.background_url.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 /// `resetUserBlockStatus`: what became of a block or unblock of one contact.
 #[derive(Clone, PartialEq, Eq)]
 pub struct UserBlockStatus {
@@ -755,6 +784,7 @@ impl fmt::Debug for ThreadUpdate {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Record {
     Thread(Thread),
+    Theme(ThemeRow),
     ThreadVerified(ThreadIdentity),
     ThreadSnippet(ThreadSnippet),
     ThreadUpdate(ThreadUpdate),
@@ -975,6 +1005,7 @@ impl Record {
                     contact_id: a.i64(0)?,
                     profile_picture_url: a.opt_string(2)?,
                     name: a.opt_string(3)?,
+                    username: None,
                 })
             }
             p::DELETE_THEN_INSERT_CONTACT => {
@@ -986,6 +1017,8 @@ impl Record {
                     contact_id: a.i64(0)?,
                     profile_picture_url: large.or(small),
                     name: a.opt_string(9)?,
+                    // A tail column we only match links against never stops a sync.
+                    username: a.opt_string(43).unwrap_or(None),
                 })
             }
             p::ADD_PARTICIPANT => {
@@ -1227,6 +1260,17 @@ impl Record {
                 Record::ThreadMute(ThreadMute {
                     thread_key: a.i64(0)?,
                     expire_time_ms: a.i64(1)?,
+                })
+            }
+            // Read only, and lenient: nothing draws these yet, and no saved sample holds one.
+            p::UPSERT_THEME if matches!(values.first(), Some(Value::I64(id)) if *id > 0) => {
+                let a = Args::new(p::UPSERT_THEME, values, 1)?;
+                Record::Theme(ThemeRow {
+                    theme_id: a.i64(0)?,
+                    fallback_color: a.opt_i64(2).unwrap_or(None),
+                    reverse_radial: a.flag(3).unwrap_or(false),
+                    background_url: a.opt_string(8).unwrap_or(None)
+                        .filter(|url| url.len() <= MAX_THEME_URL_BYTES && url.starts_with("https://")),
                 })
             }
             // Lenient for the same reason. The two tail columns read as absent when odd.
@@ -1673,6 +1717,7 @@ impl fmt::Debug for Contact {
             .field("contact_id", &self.contact_id)
             .field("name", &text(&self.name))
             .field("profile_picture_url", &text(&self.profile_picture_url))
+            .field("username", &text(&self.username))
             .finish()
     }
 }

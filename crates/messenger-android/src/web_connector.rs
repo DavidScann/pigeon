@@ -1775,7 +1775,7 @@ mod tests {
 
     fn contact(id: i64, name: Option<&str>) -> Record {
         Record::Contact(Contact { source: ContactSource::VerifyRowExists, contact_id: id, name: name.map(Into::into),
-            profile_picture_url: Some("https://example.invalid/p.jpg".into()) })
+            profile_picture_url: Some("https://example.invalid/p.jpg".into()), username: None })
     }
 
     fn participant(thread: i64, id: i64) -> Record {

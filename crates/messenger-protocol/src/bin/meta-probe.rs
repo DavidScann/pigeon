@@ -289,6 +289,7 @@ fn kind_name(record: &Record) -> &'static str {
         Record::SendConfirmed(_) => "send_confirmed",
         Record::SendFailed(_) => "send_failed",
         Record::Contact(_) => "contact",
+        Record::Theme(_) => "theme",
         Record::ParticipantAdded(_) => "participant_added",
         Record::ParticipantRemoved { .. } => "participant_removed",
         Record::ParticipantsCleared { .. } => "participants_cleared",
