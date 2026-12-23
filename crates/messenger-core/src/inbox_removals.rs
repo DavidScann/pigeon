@@ -298,6 +298,7 @@ impl InboxStore {
                     "DELETE FROM inbox_history_spans WHERE thread_id=?1",
                     "DELETE FROM inbox_folders WHERE thread_id=?1",
                     "DELETE FROM inbox_mutes WHERE thread_id=?1",
+                    "DELETE FROM inbox_unread_marks WHERE thread_id=?1",
                     "DELETE FROM inbox_threads WHERE thread_id=?1",
                 ] {
                     tx.execute(sql, [thread])?;

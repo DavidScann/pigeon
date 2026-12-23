@@ -2368,6 +2368,104 @@ public final class NativeInboxViewTest {
         }
     }
 
+    private static CharSequence excerpt(LinearLayout row) {
+        return ((TextView) ((LinearLayout) ((LinearLayout) row.getChildAt(1)).getChildAt(1)).getChildAt(0)).getText();
+    }
+
+    private static void signedInListSaysWhoIsBeingTyped() {
+        String[][] typing = {null};
+        featuresForNext = new NativeInboxView.Features() {
+            public void avatar(TextView view, String thread) {}
+            public void openMedia(NativeInbox.Message row) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public int accent(String thread) { return Palette.LIGHT.outgoing; }
+            public void details(String thread, Runnable refresh, Runnable search) {}
+            public void dispose() {}
+            public String[] typingThreads() { return typing[0]; }
+        };
+        senderForNext = new ScriptedSender();
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, FIRST, SECOND));
+            // The double shows one real row beside its own stand-in.
+            LinearLayout shown = h.row(1, null);
+            h.rows.showNextRowForTest(shown);
+            String before = excerpt(shown).toString(), said = shown.getContentDescription().toString();
+            h.drain();
+            typing[0] = new String[] {SECOND.threadId};
+            h.view.refreshSend();
+            check("Typing…".contentEquals(excerpt(shown)), "the row says who is being typed to " + excerpt(shown));
+            check(shown.getContentDescription().toString().contains("Typing…"), "and reads it out");
+            check(!"Typing…".contentEquals(excerpt(h.row(0, null))), "no other row");
+            check("Typing…".contentEquals(excerpt(h.row(1, null))), "a row drawn later says it too");
+            typing[0] = null;
+            h.view.refreshSend();
+            check(before.contentEquals(excerpt(shown)) && said.contentEquals(shown.getContentDescription()),
+                    "the preview returns");
+            check(h.worker.isEmpty(), "typing reads nothing");
+        } finally { senderForNext = null; featuresForNext = null; }
+    }
+
+    private static void signedInListShowsAndClearsUnreadMarks() {
+        ArrayList<String> asked = new ArrayList<>(), openedChats = new ArrayList<>();
+        NativeInbox.Message marked = SECOND.with(null, NativeInbox.Activity.EMPTY);
+        marked.marked = true;
+        featuresForNext = new NativeInboxView.Features() {
+            public void avatar(TextView view, String thread) {}
+            public void openMedia(NativeInbox.Message row) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public int accent(String thread) { return Palette.LIGHT.outgoing; }
+            public void details(String thread, Runnable refresh, Runnable search) {}
+            public void dispose() {}
+            public void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {
+                asked.add(thread + " " + unread);
+            }
+            public void opened(String thread) { openedChats.add(thread); }
+        };
+        senderForNext = new ScriptedSender();
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, FIRST, marked));
+            LinearLayout read = h.row(0, null), unread = h.row(1, null);
+            check(read.getChildAt(2).getVisibility() == View.GONE && unread.getChildAt(2).getVisibility() == View.VISIBLE,
+                    "a marked chat carries the unread dot");
+            check(unread.getContentDescription().toString().contains("Marked unread")
+                    && !read.getContentDescription().toString().contains("unread"), "and says so");
+            check(read.performLongClick() && unread.performLongClick()
+                    && asked.equals(java.util.Arrays.asList(FIRST.threadId + " false", SECOND.threadId + " true")),
+                    "the menu knows which it is " + asked);
+            check(openedChats.isEmpty(), "a held chat stays closed");
+            unread.performClick();
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, SECOND));
+            check(openedChats.equals(java.util.Collections.singletonList(SECOND.threadId)), "opening tells it once " + openedChats);
+        } finally { senderForNext = null; featuresForNext = null; }
+    }
+
+    private static TextView unreadButton(Inbox h) {
+        LinearLayout searching = (LinearLayout) h.rootView.getChildAt(1);
+        return (TextView) ((LinearLayout) searching.getChildAt(0)).getChildAt(2);
+    }
+
+    private static void signedInUnreadChats() {
+        try (Inbox h = signedIn(new ScriptedSender(), SECOND, FIRST)) {
+            TextView button = unreadButton(h);
+            check(button.getVisibility() == View.VISIBLE && "Unread".contentEquals(button.getText())
+                    && "Show unread chats only".contentEquals(button.getContentDescription()), "beside the search box");
+            button.performClick();
+            check(h.controller.state().list == NativeInboxController.ThreadList.UNREAD, "the unread chats");
+            h.drain();
+            h.complete(null, null, page(null));
+            check(h.requestedList == NativeInboxController.ThreadList.UNREAD && h.requestedList.code == 4,
+                    "read from the saved inbox");
+            check("Unread".contentEquals(h.title.getText()), "named");
+            h.notice("No unread chats");
+            check(button.getVisibility() == View.GONE, "not offered inside itself");
+            h.view.back();
+            h.drain();
+            check(h.controller.state().list == NativeInboxController.ThreadList.CHATS && h.exits == 0
+                    && h.adapter.getCount() == 2, "Back returns to every chat as it was");
+            check(button.getVisibility() == View.VISIBLE, "offered again");
+        }
+    }
+
     private static void messageSearchFromTheSearchBox() {
         try (Inbox h = signedIn(new ScriptedSender(), SECOND, FIRST)) {
             h.search.setText("  ");
@@ -2821,7 +2919,9 @@ public final class NativeInboxViewTest {
             public void details(String thread, Runnable refresh, Runnable search) {}
             public void dispose() {}
             public void viewed(String thread, String id) { reads.add(thread + "|" + id); }
-            public boolean typing(String thread) { return active[0] && SECOND.threadId.equals(thread); }
+            public String[] typing(String thread) {
+                return active[0] && SECOND.threadId.equals(thread) ? new String[0] : null;
+            }
             public boolean muted(String thread) { return muted[0] && SECOND.threadId.equals(thread); }
         };
         // A disappearing message timer: the chat on screen, its header line and what was seen.
@@ -3372,6 +3472,17 @@ public final class NativeInboxViewTest {
             scroll(h, 0, 0);
             server.expect();
         }
+        // The unread list holds what is saved: reaching its end asks Messenger for nothing.
+        try (Inbox h = signedIn(server)) {
+            h.complete(null, null, page(null, Arrays.copyOf(chats, 20)));
+            server.asked.clear();
+            h.view.showList(NativeInboxController.ThreadList.UNREAD);
+            h.drain();
+            h.complete(null, null, page(null, Arrays.copyOf(chats, 20)));
+            scroll(h, 19, 0);
+            h.rows.runPosted();
+            server.expect();
+        }
         // An encrypted chat has no older messages on the server.
         try (Inbox h = signedIn(server)) {
             NativeInbox.Message sealed = new NativeInbox.Message("s", "77", "peer", "sample", 5, null,
@@ -3531,7 +3642,7 @@ public final class NativeInboxViewTest {
                 detailed.add(new HeldAsked(thread, null, refresh));
                 searches.add(search);
             }
-            public void listMenu(String thread, Runnable refresh, Runnable search) {
+            public void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {
                 optioned.add(new HeldAsked(thread, null, refresh));
                 searches.add(search);
             }
@@ -4678,6 +4789,9 @@ public final class NativeInboxViewTest {
         holdingAChatOpensItsOptions();
         signedInChatSearch();
         signedInListHeader();
+        signedInListSaysWhoIsBeingTyped();
+        signedInListShowsAndClearsUnreadMarks();
+        signedInUnreadChats();
         messageSearchFromTheSearchBox();
         chatDetailsFromTheChat();
         signedInServerSearch();

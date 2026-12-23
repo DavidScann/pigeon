@@ -5,7 +5,9 @@
 //!   `applicationData (2)`, `signal (3)` and `subProtocol (4)`.
 //! - `Content` oneof: `messageText (1)`, `imageMessage (2)`, `extendedTextMessage (5)`,
 //!   `documentMessage (7)`, `audioMessage (8)`, `videoMessage (9)`, `stickerMessage (12)`,
-//!   `reactionMessage (16)`, `editMessage (19)`; other members are reported unsupported.
+//!   `reactionMessage (16)`, `editMessage (19)`. Contacts `(3, 10)`, locations `(4, 11)`, invites
+//!   `(13)`, view-once media `(14)` and polls `(17)` are reported by type only; the rest are
+//!   unsupported.
 //! - `ApplicationData.revoke (1)`: `RevokeMessage { key (1) }`.
 //!
 //! Media messages are stubs: the kind, caption or file name, and the opaque
@@ -39,8 +41,38 @@ pub enum Content {
     Media(MediaStub),
     /// A shared post, reel, story or link.
     Share(Share),
+    /// Something a person sent that is named here by its type and otherwise not read.
+    Unshown(Unshown),
     /// Anything else, by name.
     Unsupported(&'static str),
+}
+
+/// A message whose type is known to be something a person sent. Nothing from its body is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unshown {
+    ViewOnce,
+    /// Camera media that its sender let stay in the chat.
+    Media,
+    Location,
+    LiveLocation,
+    /// One contact or several.
+    Contacts,
+    Poll,
+    /// An invitation to a group.
+    Invite,
+}
+
+/// Whether `body` holds at least one field and every field parses. An empty or broken body says
+/// nothing about whether anything was sent.
+pub(super) fn well_formed(body: &mut Reader<'_>) -> bool {
+    let mut any = false;
+    loop {
+        match body.next_field() {
+            Ok(Some(_)) => any = true,
+            Ok(None) => return any,
+            Err(_) => return false,
+        }
+    }
 }
 
 impl Content {
@@ -264,18 +296,23 @@ fn decode_content(r: &mut Reader<'_>) -> Result<Content, WireError> {
             12 => decode_media(MediaKind::Sticker, &mut body)?,
             16 => Content::Reaction(decode_reaction(&mut body)?),
             19 => Content::Edit(decode_edit(&mut body)?),
-            3 => Content::Unsupported("contactMessage"),
-            4 => Content::Unsupported("locationMessage"),
+            3 => unshown(&mut body, Unshown::Contacts, "contactMessage"),
+            4 => unshown(&mut body, Unshown::Location, "locationMessage"),
             6 => Content::Unsupported("statusTextMessage"),
-            10 => Content::Unsupported("contactsArrayMessage"),
-            11 => Content::Unsupported("liveLocationMessage"),
-            13 => Content::Unsupported("groupInviteMessage"),
-            14 => Content::Unsupported("viewOnceMessage"),
-            17 => Content::Unsupported("pollCreationMessage"),
+            10 => unshown(&mut body, Unshown::Contacts, "contactsArrayMessage"),
+            11 => unshown(&mut body, Unshown::LiveLocation, "liveLocationMessage"),
+            13 => unshown(&mut body, Unshown::Invite, "groupInviteMessage"),
+            14 => unshown(&mut body, Unshown::ViewOnce, "viewOnceMessage"),
+            17 => unshown(&mut body, Unshown::Poll, "pollCreationMessage"),
+            // A vote on a poll is not a message of its own.
             _ => Content::Unsupported("pollUpdateMessage"),
         };
     }
     Ok(out)
+}
+
+fn unshown(body: &mut Reader<'_>, kind: Unshown, name: &'static str) -> Content {
+    if well_formed(body) { Content::Unshown(kind) } else { Content::Unsupported(name) }
 }
 
 fn decode_extended_text(r: &mut Reader<'_>) -> Result<ExtendedText, WireError> {
@@ -528,6 +565,7 @@ mod tests {
     #[test]
     fn everything_else_is_unsupported() {
         let empty = Writer::new();
+        // Empty bodies: nothing says that anything was sent.
         for (field, name) in [
             (3, "contactMessage"),
             (4, "locationMessage"),
@@ -544,6 +582,30 @@ mod tests {
         // Unknown content member and empty messages.
         assert_eq!(decode(&content(40, &empty)).unwrap(), Content::Unsupported("empty"));
         assert_eq!(decode(&[]).unwrap(), Content::Unsupported("empty"));
+    }
+
+    #[test]
+    fn what_a_person_sent_but_is_not_read_is_named_by_type() {
+        let mut body = Writer::new();
+        body.string(1, "synthetic");
+        for (field, kind) in [(3, Unshown::Contacts), (4, Unshown::Location), (10, Unshown::Contacts),
+            (11, Unshown::LiveLocation), (13, Unshown::Invite), (14, Unshown::ViewOnce), (17, Unshown::Poll)] {
+            let found = decode(&content(field, &body)).unwrap();
+            assert_eq!(found, Content::Unshown(kind), "field {field}");
+            assert!(!format!("{found:?}").contains("synthetic"));
+        }
+        // A vote, a status and an unknown member are not messages here.
+        for field in [6, 18, 40] {
+            assert!(matches!(decode(&content(field, &body)).unwrap(), Content::Unsupported(_)), "field {field}");
+        }
+        // A body that does not parse is not believed, and does not fail the message.
+        let mut broken = Writer::new();
+        broken.bytes(1, b"x");
+        let mut bytes = content(4, &broken);
+        // Make the inner field claim more bytes than the body holds.
+        let at = bytes.len() - 2;
+        bytes[at] = 9;
+        assert_eq!(decode(&bytes).unwrap(), Content::Unsupported("locationMessage"));
     }
 
     #[test]

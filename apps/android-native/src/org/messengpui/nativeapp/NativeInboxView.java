@@ -23,8 +23,10 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import java.text.DateFormat;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 
@@ -161,7 +163,10 @@ final class NativeInboxView {
         default boolean serverSearchMore(long search) { return false; }
         default void endServerSearch(long search) {}
         default boolean muted(String thread) { return false; }
-        default boolean typing(String thread) { return false; }
+        /** Who types in this chat, as {@link NativeWebSession#typingNative} answers. */
+        default String[] typing(String thread) { return null; }
+        /** The chats someone types in now, or null. */
+        default String[] typingThreads() { return null; }
         /** Opens the emoji picker and hands back the one chosen. Nothing happens if the screen goes away first. */
         default void pickEmoji(java.util.function.Consumer<String> done) { }
         /** The chat is dimmed under a held message, or bright again: the space around it goes along. */
@@ -176,7 +181,9 @@ final class NativeInboxView {
          */
         void details(String thread, Runnable refresh, Runnable search);
         /** Opens the short menu of a chat held in the list, from which the details screen opens too. */
-        default void listMenu(String thread, Runnable refresh, Runnable search) {}
+        default void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {}
+        /** A chat was just opened: a mark left on it on this device goes. */
+        default void opened(String thread) {}
         /** Adds what a chat held in requests or spam allows. {@code refresh} runs after a confirmed change. */
         default void heldActions(String thread, LinearLayout column, Runnable refresh) {}
         /** Opens Meta's Messenger on this chat for a call. This app never places one. */
@@ -200,6 +207,8 @@ final class NativeInboxView {
     private final LinearLayout titles;
     /** Offered while the chat list is filtered: search the text of all messages for the same words. */
     private final TextView searchMessages;
+    /** Opens the unread chats. */
+    private final TextView unreadOnly;
     private final EditText search;
     private final InboxList rows;
     private final NativeInboxAdapter adapter;
@@ -412,6 +421,16 @@ final class NativeInboxView {
         editor.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
         submit = action("Search", this::submitQuery);
         editor.addView(submit, new LinearLayout.LayoutParams(-2, -2));
+        // Beside the search box of the signed-in chat list only.
+        unreadOnly = action("Unread", () -> {
+            if (!sameRoute(controller.state()) || displayed.screen != Screen.THREADS
+                    || displayed.list != ThreadList.CHATS) return;
+            hideKeyboard();
+            showList(ThreadList.UNREAD);
+        });
+        unreadOnly.setContentDescription("Show unread chats only");
+        unreadOnly.setVisibility(View.GONE);
+        editor.addView(unreadOnly, new LinearLayout.LayoutParams(-2, -2));
         LinearLayout searching = new LinearLayout(context);
         searching.setOrientation(LinearLayout.VERTICAL);
         searching.addView(editor, new LinearLayout.LayoutParams(-1, -2));
@@ -806,7 +825,7 @@ final class NativeInboxView {
                 && pane.loaded && !pane.rows.isEmpty());
         if (routeChanged) {
             boolean scoped = searching && state.searchThreadId != null;
-            // The thread screen is showing Message requests, Spam or Archived.
+            // The thread screen is showing Message requests, Spam, Archived or the unread chats.
             boolean folder = state.screen == Screen.THREADS && state.list != ThreadList.CHATS;
             boolean chats = state.screen == Screen.THREADS && !folder;
             String opened = history ? state.selectedThreadId : null;
@@ -836,6 +855,7 @@ final class NativeInboxView {
             if (readOnly && (history || scoped)) refreshHeading();
             // The signed-in list searches messages from its search box; Settings lead to the status.
             showAction(messages, chats && !readOnly);
+            showAction(unreadOnly, chats && readOnly);
             if (compose != null) showAction(compose, chats);
             if (settings != null) showAction(settings, chats);
             boolean root = settings != null && chats;
@@ -912,6 +932,7 @@ final class NativeInboxView {
         boolean end = history && rows.atEnd();
         boolean waited = adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply,
                 waiting(state));
+        if (!history) showTypingRows();
         if (changed || firstPage || reset) {
             if (history && state.selectedMessageId == null) restoreHistory(controller.historyPosition(state));
             else rows.restorePosition(adapter.receivedPosition(pane.firstVisible), pane.topOffsetPx);
@@ -996,7 +1017,9 @@ final class NativeInboxView {
     /** Whether older rows of the list on show can be asked for. A search pages its own server matches. */
     private boolean serverHasOlder() {
         if (features == null || !live()) return false;
-        if (displayed.screen == Screen.THREADS) return !NativeInboxController.hasQueryText(query(displayed));
+        // The unread chats are the saved ones: opening that list asks Messenger for nothing.
+        if (displayed.screen == Screen.THREADS)
+            return displayed.list != ThreadList.UNREAD && !NativeInboxController.hasQueryText(query(displayed));
         NativeInbox.Message thread = threadRow(displayed);
         return thread == null || !thread.encrypted;
     }
@@ -1320,7 +1343,8 @@ final class NativeInboxView {
             if (!current()) return;
             hideKeyboard();
             String thread = message.threadId;
-            features.listMenu(thread, chatRefresh(thread), () -> searchIn(thread));
+            features.listMenu(thread, message.unread > 0 || message.marked, chatRefresh(thread),
+                    () -> searchIn(thread));
             return;
         }
         if (readOnly) {
@@ -2322,7 +2346,11 @@ final class NativeInboxView {
         String text = sendBar != null && sendBar.visible() ? sendBar.notice() : baseBanner;
         if (features != null && sendThread != null) {
             if (features.muted(sendThread)) text += text.isEmpty() ? "Messages muted" : " · Messages muted";
-            if (features.typing(sendThread)) text = text.isEmpty() ? "Typing…" : "Typing… · " + text;
+            String[] typers = features.typing(sendThread);
+            if (typers != null) {
+                String said = NativeWebInbox.typing(typers);
+                text = text.isEmpty() ? said : said + " · " + text;
+            }
         }
         String timer = expiry == null || sendThread == null ? null : expiry.line(sendThread);
         if (timer != null) text += text.isEmpty() ? timer : "\n" + timer;
@@ -2363,6 +2391,7 @@ final class NativeInboxView {
                 ? state.selectedThreadId : null;
         if (Objects.equals(wanted, sendThread)) return;
         sendThread = wanted;
+        if (features != null && wanted != null) features.opened(wanted);
         if (sendBar != null) { if (wanted == null) sendBar.close(); else sendBar.open(wanted); }
         if (expiry != null) expiry.show(wanted, this::showBanner);
     }
@@ -2377,6 +2406,14 @@ final class NativeInboxView {
             keepComposerPlace();
         }
         if (sendThread != null) showBanner();
+        showTypingRows();
+    }
+
+    /** The list says who is being typed to it. Only the rows that change are drawn again. */
+    private void showTypingRows() {
+        if (features == null || adapter == null) return;
+        String[] found = displayed != null && displayed.screen == Screen.THREADS ? features.typingThreads() : null;
+        adapter.typing(found == null ? Collections.emptySet() : new HashSet<>(Arrays.asList(found)), rows);
     }
 
     void pauseTyping() {

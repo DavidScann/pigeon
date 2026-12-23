@@ -295,7 +295,8 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public boolean canForward(NativeInbox.Message row) {
         if (row.unsent || row.event() || disposed || MessengerSyncState.signingOut || !senders.get().allowed()) return false;
         return row.kind == NativeInbox.KIND_TEXT ? NativeInboxController.hasQueryText(sentText(row))
-                : row.kind != NativeInbox.KIND_OTHER && source.session() != 0;
+                : row.kind != NativeInbox.KIND_OTHER && !NativeInbox.Message.unshown(row.kind)
+                && source.session() != 0;
     }
 
     /** What a forwarded text message says: a card goes as its text and link. */
@@ -564,9 +565,14 @@ final class WebChatTools implements NativeInboxView.Features {
         return thread == null ? NativeHistory.chatsStateNative(session) : NativeHistory.stateNative(session, thread);
     }
 
-    @Override public boolean typing(String thread) {
+    @Override public String[] typing(String thread) {
         long session = handle();
-        return session != 0 && NativeWebSession.typingNative(session, thread);
+        return session != 0 ? NativeWebSession.typingNative(session, thread) : null;
+    }
+
+    @Override public String[] typingThreads() {
+        long session = handle();
+        return session != 0 ? NativeWebSession.typingThreadsNative(session) : null;
     }
 
     @Override public void heldActions(String thread, LinearLayout column, Runnable refresh) {
@@ -674,12 +680,37 @@ final class WebChatTools implements NativeInboxView.Features {
         };
     }
 
-    @Override public void listMenu(String thread, Runnable refresh, Runnable search) {
+    @Override public void opened(String thread) {
+        String path = inboxPath();
+        try {
+            NativeInbox.execute(() -> {
+                if (NativeWebSession.openedNative(path, account, thread)) NativeInbox.Changes.publish(path, account);
+            });
+        } catch (RejectedExecutionException busy) { /* The mark stays until the chat is opened again. */ }
+    }
+
+    private String inboxPath() {
+        return new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
+    }
+
+    private void markUnread(String thread, boolean unread) {
+        String path = inboxPath();
+        try {
+            NativeInbox.execute(() -> {
+                if (!NativeWebSession.markUnread(path, account, thread, unread)) {
+                    activity.runOnUiThread(() -> { if (!disposed) note("Could not mark this chat"); });
+                }
+            });
+        } catch (RejectedExecutionException busy) { note("Could not mark this chat"); }
+    }
+
+    @Override public void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {
         if (thread == null || disposed) return;
         manager.load(thread, chat -> {
             if (disposed || MessengerSyncState.signingOut) return;
             Runnable changed = after(thread, refresh);
-            List<ChatDetails.Item> items = ChatDetails.menu(chat, alerts.muted(thread), System.currentTimeMillis());
+            List<ChatDetails.Item> items = ChatDetails.menu(chat, alerts.muted(thread), unread,
+                    System.currentTimeMillis());
             String[] labels = new String[items.size()];
             for (int i = 0; i < labels.length; i++) labels[i] = items.get(i).label;
             String name = chat == null ? "" : chat.shownName();
@@ -722,6 +753,8 @@ final class WebChatTools implements NativeInboxView.Features {
                     changed.run();
                 } else chooseMute(thread, changed);
                 break;
+            case MARK_READ: markUnread(thread, false); break;
+            case MARK_UNREAD: markUnread(thread, true); break;
             case MANAGE: manager.choose(item.option, thread, chat, changed); break;
             default: break;
         }

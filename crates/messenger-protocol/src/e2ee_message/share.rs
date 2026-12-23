@@ -11,6 +11,7 @@
 use core::fmt;
 
 use super::common::{SubProtocolRef, decode_sub_protocol};
+use super::content::{Unshown, well_formed};
 use super::wire::{Reader, WireError};
 use crate::link_card::{self, Card};
 
@@ -75,6 +76,37 @@ pub(super) fn decode<'a>(parent: &Reader<'a>, sub: SubProtocolRef<'a>) -> Option
     let mut content = oneof(&mut payload, 1)?;
     let mut share = oneof(&mut content, 4)?;
     decode_share(&mut share).ok().filter(|share| !CALLS.contains(&share.target_type))
+}
+
+/// Camera media, `Armadillo.payload.content.ravenMessage (5)` or `ravenMessageMsgr (14)`:
+/// `ephemeralType = 1` (0 view once, 1 replay once, 2 keep in chat), `imageMessage = 2` or
+/// `videoMessage = 3`. `None` without a picture or video that parses. Nothing from them is read
+/// further. Unverified against a live account.
+pub(super) fn camera_media<'a>(parent: &Reader<'a>, sub: SubProtocolRef<'a>) -> Option<Unshown> {
+    if sub.version != Some(ARMADILLO_APPLICATION_VERSION) {
+        return None;
+    }
+    let mut root = parent.child(sub.payload).ok()?;
+    let mut payload = member(&mut root, 1)?;
+    let mut content = oneof(&mut payload, 1)?;
+    let mut raven = None;
+    while let Some(f) = content.next_field().ok()? {
+        raven = if matches!(f.number, 5 | 14) { Some(f.nested(&content).ok()?) } else { None };
+    }
+    let mut raven = raven?;
+    let (mut media, mut ephemeral) = (false, 0);
+    while let Some(f) = raven.next_field().ok()? {
+        match f.number {
+            1 => ephemeral = f.int32().ok()?,
+            2 | 3 => media = well_formed(&mut f.nested(&raven).ok()?),
+            _ => {}
+        }
+    }
+    media.then_some(match ephemeral {
+        0 | 1 => Unshown::ViewOnce,
+        // Kept in the chat, or a value that says nothing about how long it stays.
+        _ => Unshown::Media,
+    })
 }
 
 /// The nested message in `field`, the last one winning.

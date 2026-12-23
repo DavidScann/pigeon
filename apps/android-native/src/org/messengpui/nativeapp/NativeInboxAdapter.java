@@ -29,6 +29,7 @@ import java.util.function.BooleanSupplier;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.ToLongFunction;
 
@@ -73,6 +74,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     private Predicate<String> ownerId;
     private ChatDrafts drafts;
     private BooleanSupplier showDraft;
+    /** Chats someone types in now. Their rows in the list say so in place of a preview. */
+    private Set<String> typing = Collections.emptySet();
     private ToLongFunction<NativeInbox.Message> replyGeneration;
     private Consumer<NativeInbox.Message> reply;
     private final java.util.EnumMap<RowTime.Kind, DateFormat> rowTimes = new java.util.EnumMap<>(RowTime.Kind.class);
@@ -206,6 +209,16 @@ final class NativeInboxAdapter extends BaseAdapter {
     void showDrafts(ChatDrafts drafts, BooleanSupplier allowed) {
         this.drafts = drafts;
         this.showDraft = allowed;
+    }
+
+    /** Draws again only the rows on screen that started or stopped typing. */
+    void typing(Set<String> now, ViewGroup list) {
+        if (typing.equals(now)) return;
+        typing = now;
+        for (int i = 0; i < list.getChildCount(); i++) {
+            Object row = list.getChildAt(i).getTag();
+            if (row instanceof WebRow) ((WebRow) row).retype();
+        }
     }
 
     private boolean mine(NativeInbox.Message message) {
@@ -732,7 +745,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             date.setPaddingRelative(Math.max(0, end - side), dp(10), Math.max(0, side - end), dp(7));
             bindPicture(message, theirs && (next == null || next.event() || startsRun(next, message)));
             boolean blue = own && !message.unsent && !selected;
-            boolean attachment = features != null && !message.unsent && message.kind != NativeInbox.KIND_TEXT;
+            boolean attachment = features != null && !message.unsent && message.kind != NativeInbox.KIND_TEXT
+                    && !NativeInbox.Message.unshown(message.kind);
             long mediaStamp = attachment ? features.mediaStamp(message) : 0;
             int count = (int)(mediaStamp & 63);
             // A non-media rebind must also unregister the old media key.
@@ -1269,9 +1283,22 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.setTag(this);
         }
 
+        private NativeInbox.Message shown;
+        private long shownGeneration;
+        private boolean writing;
+
+        /** A row from before the last submit is bound again by the list itself. */
+        void retype() {
+            if (shown != null && shownGeneration == generation && writing != typing.contains(shown.threadId))
+                bind(shown);
+        }
+
         void bind(NativeInbox.Message row) {
+            shown = row;
+            shownGeneration = generation;
+            writing = typing.contains(row.threadId);
             String title = NativeWebInbox.title(row);
-            boolean fresh = row.unread > 0;
+            boolean fresh = row.unread > 0 || row.marked;
             circle.setColor(avatarColor(row.threadId));
             avatar.setBackground(circle);
             avatar.setText(initial(title));
@@ -1279,7 +1306,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean muted = features != null && features.muted(row.threadId);
             identity.setText(muted ? title + " · Muted" : title);
             identity.setTypeface(fresh ? bold : medium);
-            String preview = NativeWebInbox.preview(row, mine(row));
+            String preview = writing ? NativeWebInbox.TYPING : NativeWebInbox.preview(row, mine(row));
             excerpt.setText(preview);
             excerpt.setTypeface(fresh ? bold : normal);
             excerpt.setTextColor(fresh ? palette.ink : palette.subtle);
@@ -1288,11 +1315,11 @@ final class NativeInboxAdapter extends BaseAdapter {
             stamp.setText(when);
             unread.setVisibility(fresh ? View.VISIBLE : View.GONE);
             String prefix = title + (muted ? ". Messages muted" : "") + (row.encrypted ? ". End-to-end encrypted" : "")
-                    + (fresh ? ". " + row.unread + " unread" : "") + ". ";
+                    + (row.unread > 0 ? ". " + row.unread + " unread" : row.marked ? ". Marked unread" : "") + ". ";
             container.setContentDescription(prefix + preview + (preview.endsWith(".") ? " " : ". ") + when);
             long bound = generation;
             long mine = ++binding;
-            if (drafts != null && showDraft.getAsBoolean()) {
+            if (!writing && drafts != null && showDraft.getAsBoolean()) {
                 drafts.preview(row.encrypted, row.threadId, text -> {
                     if (text == null || bound != generation || binding != mine || !showDraft.getAsBoolean()) return;
                     String label = ChatDrafts.label(text);

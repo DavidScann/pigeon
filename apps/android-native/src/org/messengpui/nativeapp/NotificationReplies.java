@@ -78,6 +78,8 @@ final class NotificationReplies {
                 MessengerSyncState.Snapshot session = MessengerSyncState.get();
                 if (message != null && live(session, account))
                     NativeWebSession.viewedNative(session.handle, thread, message);
+                String inbox = inboxPath(app, account);
+                if (NativeWebSession.openedNative(inbox, account, thread)) NativeInbox.Changes.publish(inbox, account);
             } finally {
                 MessageNotifier.cancelMessages(app, thread);
                 done.run();

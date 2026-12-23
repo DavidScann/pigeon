@@ -54,11 +54,22 @@ public final class NativeInboxStateTest {
                     "a chat list cursor cannot be used in a folder list");
         }
         check(!await(NativeInbox.readThreadList(database, "99", 1, null, 20)).isSuccess(), "no cross-account folder");
+        // The unread list and this device's marks, through the real native reader.
+        check("p1".equals(NativeWebSession.markUnreadNative(database, account, "other", true)), "marked, newest named");
+        NativeInbox.Page unread = await(NativeInbox.readThreadList(database, account, 4, null, 20));
+        check(unread.isSuccess() && unread.messages.size() == 2 && thread.equals(unread.messages.get(0).threadId)
+                && !unread.messages.get(0).marked && unread.messages.get(0).unread == 2
+                && "other".equals(unread.messages.get(1).threadId) && unread.messages.get(1).marked
+                && unread.messages.get(1).unread == 0, "a count and a mark both list a chat");
+        check(NativeWebSession.openedNative(database, account, "other")
+                && !NativeWebSession.openedNative(database, account, "other"), "opening removes the mark once");
+        check(await(NativeInbox.readThreadList(database, account, 4, null, 20)).messages.size() == 1, "mark gone");
+        check(NativeWebSession.markUnreadNative(database, "99", "other", true) == null, "no mark for another account");
         // Past the Java facade, the native side checks the folder itself.
         java.lang.reflect.Method raw = NativeInbox.class.getDeclaredMethod("readThreadListNative",
                 String.class, String.class, int.class, String.class, int.class);
         raw.setAccessible(true);
-        for (int list : new int[]{Integer.MIN_VALUE, -1, 0, 4, Integer.MAX_VALUE}) {
+        for (int list : new int[]{Integer.MIN_VALUE, -1, 0, 5, Integer.MAX_VALUE}) {
             check(await(NativeInbox.readThreadList(database, account, list, null, 1)).error
                     == NativeInbox.Error.INVALID_REQUEST, "unknown folder refused in Java");
             NativeInbox.Page refused = (NativeInbox.Page) raw.invoke(null, database, account, list, null, 1);
@@ -183,7 +194,8 @@ public final class NativeInboxStateTest {
         NativeWebSession.setActivityNative(0,false);
         NativeWebSession.viewedNative(0,"other","p1");
         NativeWebSession.composingNative(0,"other",NativeWebSession.SEND_PLAIN,true);
-        check(!NativeWebSession.typingNative(0,"other"), "absent session has no typing activity");
+        check(NativeWebSession.typingNative(0,"other") == null && NativeWebSession.typingThreadsNative(0) == null,
+                "absent session has no typing activity");
         for (int kind : new int[]{NativeWebSession.SEND_PLAIN, NativeWebSession.SEND_ENCRYPTED}) {
             check(NativeWebSession.sendMediaNative(0,kind,"other","a.png","image/png",new byte[]{0},false,false,false,0,0,new byte[0],"snow 🎿")==0,
                     "absent session refuses media");

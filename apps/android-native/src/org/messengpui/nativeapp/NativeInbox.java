@@ -167,6 +167,9 @@ final class NativeInbox {
             KIND_DOCUMENT = 5, KIND_STICKER = 6, KIND_OTHER = 7;
     /** A group event line of a history page, such as a new name. It is shown and nothing else. */
     static final int KIND_EVENT = 8;
+    /** Messages this client knows only by their type: a line stands in for what they carry. Codes match Rust. */
+    static final int KIND_VIEW_ONCE = 9, KIND_LOCATION = 10, KIND_LIVE_LOCATION = 11, KIND_CONTACT = 12,
+            KIND_POLL = 13, KIND_INVITE = 14, KIND_CAMERA = 15;
 
     /** What stands for a message that was unsent for everyone when its sender has no name. Its text is gone. */
     static final String UNSENT_TEXT = "Message unsent";
@@ -205,6 +208,8 @@ final class NativeInbox {
         final String seenBy;
         /** Someone else's device has this message of ours. Set once by the reader. */
         boolean delivered;
+        /** The chat is marked unread on this device. Set once by the reader, on a chat list row. */
+        boolean marked;
         /** ID and name pairs of those whose newest read message of ours is this one, or null. Set once by the reader. */
         String[] readers;
         /** How many such people there are beyond {@link #readers}. Set once by the reader. */
@@ -347,8 +352,21 @@ final class NativeInbox {
                 case KIND_DOCUMENT: return "📄 File";
                 case KIND_STICKER: return "Sticker";
                 case KIND_OTHER: return "📎 Attachment";
+                // The same words as Rust's `unshown_line`: saved rows and notifications say one thing.
+                case KIND_VIEW_ONCE: return "Sent a view-once photo or video. Open Messenger to see it.";
+                case KIND_LOCATION: return "Shared a location. Open Messenger to see it.";
+                case KIND_LIVE_LOCATION: return "Shared a live location. Open Messenger to see it.";
+                case KIND_CONTACT: return "Shared contact details. Open Messenger to see them.";
+                case KIND_POLL: return "Created a poll. Open Messenger to see it.";
+                case KIND_INVITE: return "Sent a group invite. Open Messenger to see it.";
+                case KIND_CAMERA: return "Sent a photo or video. Open Messenger to see it.";
                 default: return null;
             }
+        }
+
+        /** Whether a row of this kind is only a line about what came: nothing in it to copy, send on or open. */
+        static boolean unshown(int kind) {
+            return kind >= KIND_VIEW_ONCE && kind <= KIND_CAMERA;
         }
 
         /** The notice in place of a message unsent for everyone. Never names a sender by ID. */
@@ -401,6 +419,7 @@ final class NativeInbox {
             copy.chat = chat;
             copy.pinned = pinned;
             copy.delivered = delivered;
+            copy.marked = marked;
             copy.readers = readers;
             copy.moreReaders = moreReaders;
             return copy;
@@ -470,11 +489,11 @@ final class NativeInbox {
     }
 
     /**
-     * Like {@link #readThreadMetas} for one folder list: 1 message requests, 2 spam, 3 archived.
+     * Like {@link #readThreadMetas} for one other list: 1 message requests, 2 spam, 3 archived, 4 unread.
      * The Chats list holds none of them.
      */
     static Future<Page> readThreadList(String path, String account, int list, String cursor, int limit) {
-        if (!validCommon(path, account, cursor, limit) || list < 1 || list > 3) {
+        if (!validCommon(path, account, cursor, limit) || list < 1 || list > 4) {
             return completed(Page.failure(Error.INVALID_REQUEST));
         }
         return submit(() -> readThreadListNative(path, account, list, cursor, limit));

@@ -318,6 +318,9 @@ mod android {
                     JValue::Object(&JObject::null()),
                 ],
             )?;
+            if summary.marked {
+                env.set_field(&item, "marked", "Z", JValue::Bool(true.into()))?;
+            }
             env.set_object_array_element(&array, index as i32, &item)?;
             env.delete_local_ref(item)?;
             env.delete_local_ref(id)?;
@@ -356,6 +359,7 @@ mod android {
             1 => Some(ThreadList::Requests),
             2 => Some(ThreadList::Spam),
             3 => Some(ThreadList::Archived),
+            4 => Some(ThreadList::Unread),
             _ => None,
         }
     }
@@ -872,11 +876,12 @@ mod android {
         use super::{ThreadList, folder_list};
 
         #[test]
-        fn only_the_three_folder_codes_name_a_list() {
+        fn only_the_four_list_codes_name_a_list() {
             assert_eq!(folder_list(1), Some(ThreadList::Requests));
             assert_eq!(folder_list(2), Some(ThreadList::Spam));
             assert_eq!(folder_list(3), Some(ThreadList::Archived));
-            for code in [i32::MIN, -1, 0, 4, 5, i32::MAX] {
+            assert_eq!(folder_list(4), Some(ThreadList::Unread));
+            for code in [i32::MIN, -1, 0, 5, i32::MAX] {
                 assert_eq!(folder_list(code), None, "{code}");
             }
         }

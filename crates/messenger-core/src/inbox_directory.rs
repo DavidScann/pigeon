@@ -427,6 +427,16 @@ pub(super) fn name_of(connection: &Connection, contact_id: &str) -> Result<Optio
 }
 
 impl InboxStore {
+    /// What to call someone typing in one chat: their nickname there, else their name. None when
+    /// neither is saved.
+    pub fn name_of_typer(&self, account: &str, thread_id: &str, contact_id: &str)
+        -> Result<Option<String>, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        valid_id(thread_id)?;
+        valid_id(contact_id)?;
+        Self::name_in_thread(&self.connection, thread_id, contact_id)
+    }
+
     /// A dedicated rename never changes the chat's position, unread count,
     /// participants or encryption. Empty names restore the derived title.
     pub fn rename_threads(&mut self, account:&str, updates:&[(String,Option<String>)]) -> Result<usize,StorageError> {

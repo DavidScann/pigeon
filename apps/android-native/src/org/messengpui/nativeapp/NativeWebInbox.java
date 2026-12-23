@@ -19,6 +19,18 @@ final class NativeWebInbox {
     }
 
     /** Only the saved message can supply preview text. Never infer content from metadata. */
+    /** For one person, and for any chat in the list. */
+    static final String TYPING = "Typing…";
+
+    /** What the open chat says while being typed to. Names are those of {@link NativeWebSession#typingNative}. */
+    static String typing(String[] names) {
+        if (names.length == 0) return TYPING;
+        String first = names[0].trim(), second = names.length > 1 ? names[1].trim() : "";
+        if (names.length == 1) return (first.isEmpty() ? "Someone" : first) + " is typing…";
+        if (names.length > 2 || first.isEmpty() || second.isEmpty()) return names.length + " people are typing…";
+        return first + " and " + second + " are typing…";
+    }
+
     static String preview(NativeInbox.Message row, boolean mine) {
         if (!row.hasMessages) return EMPTY;
         if (row.unsent) return row.unsentNotice(mine);

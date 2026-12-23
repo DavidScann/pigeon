@@ -15,7 +15,10 @@ use super::{InboxMessage, InboxStore, StorageError, error, insert_message, read_
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::HashMap;
 
-pub(super) const STATE_TABLE: &str = "CREATE TABLE inbox_message_state(message_id TEXT PRIMARY KEY,kind INTEGER NOT NULL CHECK(kind BETWEEN 0 AND 7),edited_at_ms INTEGER CHECK(edited_at_ms IS NULL OR edited_at_ms>=0),unsent INTEGER NOT NULL CHECK(unsent IN (0,1))) STRICT";
+pub(super) const STATE_TABLE: &str = "CREATE TABLE inbox_message_state(message_id TEXT PRIMARY KEY,kind INTEGER NOT NULL CHECK(kind BETWEEN 0 AND 31),edited_at_ms INTEGER CHECK(edited_at_ms IS NULL OR edited_at_ms>=0),unsent INTEGER NOT NULL CHECK(unsent IN (0,1))) STRICT";
+/// The table of inboxes made before there were more than eight kinds. Readers take either; the
+/// next writer rebuilds it.
+const NARROW_STATE_TABLE: &str = "CREATE TABLE inbox_message_state(message_id TEXT PRIMARY KEY,kind INTEGER NOT NULL CHECK(kind BETWEEN 0 AND 7),edited_at_ms INTEGER CHECK(edited_at_ms IS NULL OR edited_at_ms>=0),unsent INTEGER NOT NULL CHECK(unsent IN (0,1))) STRICT";
 pub(super) const REACTIONS_TABLE: &str = "CREATE TABLE inbox_reactions(message_id TEXT NOT NULL,sender_id TEXT NOT NULL,emoji TEXT NOT NULL,timestamp_ms INTEGER NOT NULL CHECK(timestamp_ms>=0),PRIMARY KEY(message_id,sender_id)) STRICT";
 
 pub(super) const EDITS_TABLE: &str = "CREATE TABLE inbox_edit_versions(message_id TEXT PRIMARY KEY,edit_count INTEGER NOT NULL CHECK(edit_count>0)) STRICT";
@@ -64,6 +67,16 @@ pub enum MessageKind {
     Sticker,
     /// Attachment of a kind this client does not recognize.
     Other,
+    // The kinds below stand for a message that only says what came. Nothing of it is kept.
+    // Code 8 is what Java calls an event line, so no stored message has it.
+    ViewOnce,
+    Location,
+    LiveLocation,
+    Contact,
+    Poll,
+    Invite,
+    /// Camera media that stays in the chat.
+    Camera,
 }
 
 impl MessageKind {
@@ -77,7 +90,29 @@ impl MessageKind {
             Self::Document => 5,
             Self::Sticker => 6,
             Self::Other => 7,
+            Self::ViewOnce => 9,
+            Self::Location => 10,
+            Self::LiveLocation => 11,
+            Self::Contact => 12,
+            Self::Poll => 13,
+            Self::Invite => 14,
+            Self::Camera => 15,
         }
+    }
+
+    /// The line shown for a message of which only the type is known, or None. Android's
+    /// `NativeInbox.Message.placeholder` says the same.
+    pub fn unshown_line(self) -> Option<&'static str> {
+        Some(match self {
+            Self::ViewOnce => "Sent a view-once photo or video. Open Messenger to see it.",
+            Self::Location => "Shared a location. Open Messenger to see it.",
+            Self::LiveLocation => "Shared a live location. Open Messenger to see it.",
+            Self::Contact => "Shared contact details. Open Messenger to see them.",
+            Self::Poll => "Created a poll. Open Messenger to see it.",
+            Self::Invite => "Sent a group invite. Open Messenger to see it.",
+            Self::Camera => "Sent a photo or video. Open Messenger to see it.",
+            _ => return None,
+        })
     }
 
     /// Mirror the visible attachment text used when starting a draft on
@@ -92,6 +127,8 @@ impl MessageKind {
             Self::Document => "📄 File",
             Self::Sticker => "Sticker",
             Self::Other => "📎 Attachment",
+            Self::ViewOnce | Self::Location | Self::LiveLocation | Self::Contact | Self::Poll
+                | Self::Invite | Self::Camera => self.unshown_line().unwrap_or_default(),
         };
         if body.is_empty() { return label.into(); }
         super::compose::excerpt(&format!("{label}\n{body}"))
@@ -107,6 +144,13 @@ impl MessageKind {
             5 => Self::Document,
             6 => Self::Sticker,
             7 => Self::Other,
+            9 => Self::ViewOnce,
+            10 => Self::Location,
+            11 => Self::LiveLocation,
+            12 => Self::Contact,
+            13 => Self::Poll,
+            14 => Self::Invite,
+            15 => Self::Camera,
             _ => return None,
         })
     }
@@ -197,25 +241,61 @@ pub enum ChangeOutcome {
 /// True when both tables exist with exactly the definitions this store creates.
 /// A foreign definition is refused rather than trusted.
 pub(super) fn available(connection: &Connection) -> Result<bool, StorageError> {
-    Ok(exact(connection, "inbox_message_state", STATE_TABLE)? && exact(connection, "inbox_reactions", REACTIONS_TABLE)?)
+    Ok(state_table(connection)?.is_some() && exact(connection, "inbox_reactions", REACTIONS_TABLE)?)
+}
+
+/// Whether the state table is there, and if so whether it is the narrow one.
+fn state_table(connection: &Connection) -> Result<Option<bool>, StorageError> {
+    match schema_of(connection, "inbox_message_state")?.as_deref() {
+        None => Ok(None),
+        Some(STATE_TABLE) => Ok(Some(false)),
+        Some(NARROW_STATE_TABLE) => Ok(Some(true)),
+        Some(_) => Err(unsupported()),
+    }
+}
+
+fn unsupported() -> StorageError { error("schema_unsupported", "Unsupported inbox database schema") }
+
+fn schema_of(connection: &Connection, name: &str) -> Result<Option<String>, StorageError> {
+    // A page asks this for many tables. Kept compiled, it still reads the schema every time.
+    Ok(connection
+        .prepare_cached("SELECT sql FROM sqlite_schema WHERE name=?1 COLLATE NOCASE AND type IN ('table','view')")?
+        .query_row([name], |r| r.get(0))
+        .optional()?)
+}
+
+/// Rebuilds the narrow table with every row. The sticker index goes with the old table and is
+/// made again if it was there.
+fn widen(tx: &Transaction<'_>) -> Result<(), StorageError> {
+    let index: Option<String> = tx.query_row(
+        "SELECT sql FROM sqlite_schema WHERE name='inbox_live_stickers' AND type='index'", [], |r| r.get(0))
+        .optional()?;
+    tx.execute_batch("ALTER TABLE inbox_message_state RENAME TO inbox_message_state_narrow")?;
+    tx.execute_batch(STATE_TABLE)?;
+    tx.execute_batch("INSERT INTO inbox_message_state SELECT message_id,kind,edited_at_ms,unsent FROM inbox_message_state_narrow;
+        DROP TABLE inbox_message_state_narrow")?;
+    if let Some(index) = index {
+        tx.execute_batch(&index)?;
+    }
+    Ok(())
 }
 
 pub(super) fn exact(connection: &Connection, name: &str, expected: &str) -> Result<bool, StorageError> {
-    // A page asks this for many tables. Kept compiled, it still reads the schema every time.
-    let schema: Option<String> = connection
-        .prepare_cached("SELECT sql FROM sqlite_schema WHERE name=?1 COLLATE NOCASE AND type IN ('table','view')")?
-        .query_row([name], |r| r.get(0))
-        .optional()?;
-    match schema.as_deref() {
+    match schema_of(connection, name)?.as_deref() {
         None => Ok(false),
         Some(sql) if sql == expected => Ok(true),
-        Some(_) => Err(error("schema_unsupported", "Unsupported inbox database schema")),
+        Some(_) => Err(unsupported()),
     }
 }
 
 /// Create the missing companion tables.
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
-    for (name, ddl) in [("inbox_message_state", STATE_TABLE), ("inbox_reactions", REACTIONS_TABLE), ("inbox_replies", REPLIES_TABLE), ("inbox_edit_versions", EDITS_TABLE)] {
+    match state_table(tx)? {
+        None => tx.execute_batch(STATE_TABLE)?,
+        Some(true) => widen(tx)?,
+        Some(false) => {}
+    }
+    for (name, ddl) in [("inbox_reactions", REACTIONS_TABLE), ("inbox_replies", REPLIES_TABLE), ("inbox_edit_versions", EDITS_TABLE)] {
         if !exact(tx, name, ddl)? {
             tx.execute_batch(ddl)?;
         }
@@ -689,4 +769,71 @@ fn details_for(connection: &Connection, account: &str, ids: &[String]) -> Result
     super::cards::fill(connection, ids, &mut found)?;
     super::receipts::fill(connection, account, ids, &mut found)?;
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(id: &str, at: u64) -> InboxMessage {
+        InboxMessage { id: id.into(), thread_id: "7".into(), sender_id: "2".into(), body: String::new(), timestamp_ms: at }
+    }
+
+    #[test]
+    fn every_code_round_trips_and_an_unknown_one_stays_unknown() {
+        let kinds = [MessageKind::Text, MessageKind::Image, MessageKind::Video, MessageKind::Voice, MessageKind::Audio,
+            MessageKind::Document, MessageKind::Sticker, MessageKind::Other, MessageKind::ViewOnce, MessageKind::Location,
+            MessageKind::LiveLocation, MessageKind::Contact, MessageKind::Poll, MessageKind::Invite, MessageKind::Camera];
+        for kind in kinds {
+            assert_eq!(MessageKind::from_code(kind.code()), Some(kind));
+            // A line is for exactly the kinds past the event line's code.
+            assert_eq!(kind.unshown_line().is_some(), kind.code() > 8, "{kind:?}");
+            if let Some(line) = kind.unshown_line() {
+                assert!(line.ends_with("Open Messenger to see it.") || line.ends_with("Open Messenger to see them."));
+                assert_eq!(kind.reply_text(""), line);
+            }
+        }
+        for code in [-1, 8, 16, 31] {
+            assert_eq!(MessageKind::from_code(code), None);
+        }
+    }
+
+    #[test]
+    fn a_narrow_state_table_is_read_as_it_is_and_widened_by_the_next_writer_with_its_rows() {
+        let dir = std::env::temp_dir().join(format!("messenger-inbox-widen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut store = InboxStore::open(&path, "100").unwrap();
+            // The table an earlier version made, with a sticker row and its index.
+            store.connection.execute_batch(&format!("DROP TABLE inbox_message_state; {NARROW_STATE_TABLE};
+                CREATE INDEX inbox_live_stickers ON inbox_message_state(message_id) WHERE kind=6 AND unsent=0")).unwrap();
+            store.insert_attachment("100", &message("sticker", 1), MessageKind::Sticker).unwrap();
+            store.apply_unsend("100", "sticker", "2").unwrap();
+            store.insert_attachment("100", &message("photo", 2), MessageKind::Image).unwrap();
+        }
+        let old = InboxStore::open_read_only(&path, "100").unwrap();
+        assert_eq!(old.message_detail("photo").unwrap().kind, MessageKind::Image);
+        assert!(old.message_detail("sticker").unwrap().unsent);
+        drop(old);
+
+        let mut store = InboxStore::open(&path, "100").unwrap();
+        assert_eq!(schema_of(&store.connection, "inbox_message_state").unwrap().as_deref(), Some(STATE_TABLE));
+        assert!(schema_of(&store.connection, "inbox_message_state_narrow").unwrap().is_none());
+        let indexed: i64 = store.connection.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='inbox_live_stickers' AND tbl_name='inbox_message_state'",
+            [], |r| r.get(0)).unwrap();
+        assert_eq!(indexed, 1);
+        assert_eq!(store.message_detail("photo").unwrap().kind, MessageKind::Image);
+        assert!(store.message_detail("sticker").unwrap().unsent);
+        store.insert_attachment("100", &message("place", 3), MessageKind::Location).unwrap();
+        assert_eq!(store.message_detail("place").unwrap().kind, MessageKind::Location);
+        // A code this build does not know shows the text, as before.
+        store.connection.execute("UPDATE inbox_message_state SET kind=30 WHERE message_id='place'", []).unwrap();
+        assert_eq!(store.message_detail("place").unwrap().kind, MessageKind::Text);
+        drop(store);
+        InboxStore::open(&path, "100").unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -292,8 +292,12 @@ impl InboxStore {
             };
             row.title = value.0.clone();
             row.encrypted = value.1;
-            if row.body.is_empty() && row.kind == MessageKind::Text {
-                row.body = super::cards::label_of(tx, &row.id)?.unwrap_or_default();
+            if row.body.is_empty() {
+                if row.kind == MessageKind::Text {
+                    row.body = super::cards::label_of(tx, &row.id)?.unwrap_or_default();
+                } else if let Some(line) = row.kind.unshown_line() {
+                    row.body = line.to_owned();
+                }
             }
             let shown = super::mentions::present(tx, account, &row.thread_id, &row.id, &row.body)
                 .unwrap_or_default();

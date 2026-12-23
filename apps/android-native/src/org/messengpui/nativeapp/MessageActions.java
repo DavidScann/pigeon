@@ -77,7 +77,7 @@ final class MessageActions {
         boolean linked = f.card != null && f.card.openable();
         if (f.sendable) out.add(Action.REPLY);
         if (f.tools && NativeInboxController.hasQueryText(f.body)) out.add(Action.COPY);
-        if (f.tools && f.forwardable) out.add(Action.FORWARD);
+        if (f.tools && f.forwardable && !NativeInbox.Message.unshown(f.kind)) out.add(Action.FORWARD);
         // A card without words of its own has no text to edit.
         if (f.own && f.modifiable && f.kind == NativeInbox.KIND_TEXT && (f.card == null || !f.body.isEmpty())) {
             out.add(Action.EDIT);

@@ -41,7 +41,9 @@ final class NativeInboxController implements AutoCloseable {
         CHATS(0, "Chats", ""),
         REQUESTS(1, "Message requests", "No message requests"),
         SPAM(2, "Spam", "No spam messages"),
-        ARCHIVED(3, "Archived", "No archived chats.");
+        ARCHIVED(3, "Archived", "No archived chats."),
+        /** Not a folder: the chats of Chats that are unread or marked unread. */
+        UNREAD(4, "Unread", "No unread chats");
 
         final int code;
         final String title, empty;

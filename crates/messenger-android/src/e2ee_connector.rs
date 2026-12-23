@@ -31,7 +31,7 @@ use messenger_e2ee::{
 };
 use messenger_protocol::{
     connector::Transport,
-    e2ee_message::{Content, Edit, EphemeralSetting, MediaKind, MediaStub, Reaction, Revoke, common::{MessageKey, MessageText}},
+    e2ee_message::{Content, Edit, EphemeralSetting, MediaKind, MediaStub, Reaction, Revoke, Unshown, common::{MessageKey, MessageText}},
     mention::{self, Mention},
     lightspeed::Record,
     web_session::{BootstrapPage, WebHost, WebSessionCookies},
@@ -1151,7 +1151,8 @@ fn attachment_text(stub: &MediaStub) -> &str {
 /// For a one-to-one chat that is the other person's account ID, not the LightSpeed thread key of
 /// the same conversation, so the message is stored under a key with no thread row until
 /// [`adopt`] moves it into its encrypted thread. An attachment is stored the same way, with its kind.
-/// An edit, unsend or reaction becomes a change to the message it names. Anything else is only counted.
+/// An edit, unsend or reaction becomes a change to the message it names. A message of a type that
+/// is known but not read becomes a row of that kind. Anything else is only counted.
 pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
     let Some(thread) = message.thread_key.as_deref().filter(|key| usable_id(key)) else { return Mapped::Unmapped };
     let sender = message.sender.user.as_str();
@@ -1193,7 +1194,26 @@ pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
                 timestamp_ms: stated(reaction.sender_timestamp_ms) }),
             _ => Mapped::Other,
         },
+        // A row that says what came, with nothing of the message itself.
+        Content::Unshown(unshown) => {
+            if !usable_id(&message.message_id) { return Mapped::Other; }
+            let message = InboxMessage { id: message.message_id.clone(), thread_id: thread.to_owned(), sender_id: sender.to_owned(),
+                body: String::new(), timestamp_ms: stanza_ms };
+            Mapped::Change(InboxChange::Attachment { message, kind: unshown_kind(*unshown) })
+        }
         Content::Unsupported(_) => Mapped::Other,
+    }
+}
+
+fn unshown_kind(unshown: Unshown) -> MessageKind {
+    match unshown {
+        Unshown::ViewOnce => MessageKind::ViewOnce,
+        Unshown::Media => MessageKind::Camera,
+        Unshown::Location => MessageKind::Location,
+        Unshown::LiveLocation => MessageKind::LiveLocation,
+        Unshown::Contacts => MessageKind::Contact,
+        Unshown::Poll => MessageKind::Poll,
+        Unshown::Invite => MessageKind::Invite,
     }
 }
 
@@ -1769,7 +1789,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                     ClientEvent::ChatActivity(activity) => activities.push(activity),
                     other => {
                         if let ClientEvent::Message(msg) = &other {
-                            if !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_) | Content::Share(_)) {
+                            if !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_) | Content::Share(_) | Content::Unshown(_)) {
                                 activities.push(ChatActivity::Typing {
                                     chat: if msg.is_group { msg.chat.to_string() } else { msg.sender.user.clone() },
                                     member: msg.is_group.then(|| msg.sender.user.clone()), active:false});
@@ -2148,7 +2168,7 @@ mod tests {
         assert_eq!(long.error_details[1].len(), MAX_ERROR_DETAIL_BYTES);
     }
     use messenger_e2ee::jid::Jid;
-    use messenger_protocol::e2ee_message::{Edit, ExtendedText, Reaction, Revoke, common::{MessageKey, MessageText}};
+    use messenger_protocol::e2ee_message::{Edit, ExtendedText, Reaction, Revoke, Unshown, common::{MessageKey, MessageText}};
 
     fn incoming(thread_key: Option<&str>, content: Content) -> IncomingMessage {
         IncomingMessage { chat: Jid::new("200", "msgr"), thread_key: thread_key.map(Into::into),
@@ -2194,6 +2214,24 @@ mod tests {
         let mut no_sender = incoming(Some("200"), text("synthetic"));
         no_sender.sender = Jid::server_only("msgr");
         assert_eq!(map_message(&no_sender, 0), Mapped::Other);
+    }
+
+    #[test]
+    fn a_message_known_only_by_its_type_becomes_a_row_that_says_what_came() {
+        let kinds = [(Unshown::ViewOnce, MessageKind::ViewOnce), (Unshown::Media, MessageKind::Camera),
+            (Unshown::Location, MessageKind::Location), (Unshown::LiveLocation, MessageKind::LiveLocation),
+            (Unshown::Contacts, MessageKind::Contact), (Unshown::Poll, MessageKind::Poll),
+            (Unshown::Invite, MessageKind::Invite)];
+        for (unshown, kind) in kinds {
+            let mapped = map_message(&incoming(Some("200"), Content::Unshown(unshown)), 5);
+            assert_eq!(mapped, Mapped::Change(InboxChange::Attachment { kind,
+                message: InboxMessage { id: "3EB0SYNTHETIC".into(), thread_id: "200".into(),
+                    sender_id: "100000000000002".into(), body: String::new(), timestamp_ms: 1_700_000_000_000 } }));
+            assert_eq!(map_message(&incoming(None, Content::Unshown(unshown)), 5), Mapped::Unmapped);
+            let mut no_id = incoming(Some("200"), Content::Unshown(unshown));
+            no_id.message_id.clear();
+            assert_eq!(map_message(&no_id, 0), Mapped::Other);
+        }
     }
 
     #[test]
@@ -2742,6 +2780,39 @@ mod tests {
     }
 
     #[test]
+    fn a_line_for_an_unread_type_is_saved_once_keeps_its_timer_and_is_unsent_like_any_message() {
+        let dir = scratch("unshown");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let mut sequence = 0;
+        let location = || Content::Unshown(Unshown::Location);
+        let delivered = [
+            stating("where", location(), 20, None),
+            stating("once", Content::Unshown(Unshown::ViewOnce), 10, Some((0, None, 1))),
+            stating("late", Content::Unshown(Unshown::Poll), 7200, Some((60, None, 2))),
+        ];
+        let saved = pump(&mut store, &mut sequence, delivered.to_vec());
+        assert_eq!(saved.outcomes.iter().filter(|o| **o == ChangeOutcome::Applied).count(), 2);
+        assert_eq!(store.message_detail("where").unwrap().kind, MessageKind::Location);
+        assert_eq!(store.message("where").unwrap().unwrap().body, "");
+        assert!(store.message_even_if_due("late").unwrap().is_none(), "a timer that ran out stores nothing");
+        // "Seen once" starts its clock when it is read, as a photo does.
+        assert_eq!(store.next_expiry().unwrap(), None);
+        assert_eq!(store.seen_here(&account, THREAD, "once", now_ms()).unwrap(), 1);
+        assert!(store.next_expiry().unwrap().is_some());
+
+        // Delivered again: one row each, and nothing to tell anyone.
+        let again = pump(&mut store, &mut sequence, delivered.to_vec());
+        assert!(again.outcomes.iter().all(|o| *o == ChangeOutcome::Unchanged), "{:?}", again.outcomes);
+        assert_eq!(store.history_page(&account, THREAD, None, 10).unwrap().messages.len(), 2);
+
+        let revoke = stating("where", Content::Revoke(Revoke { key: target("where") }), 0, None);
+        pump(&mut store, &mut sequence, vec![revoke]);
+        assert!(store.message_detail("where").unwrap().unsent);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_setting_change_is_kept_newest_first_and_ordinary_messages_leave_it_alone() {
         let dir = scratch("settings");
         let mut store = inbox_for_sends(&dir);
@@ -3009,7 +3080,7 @@ mod tests {
 
     #[test]
     fn a_group_we_are_in_is_addressed_as_one_and_names_who_wrote_the_target() {
-        use messenger_core::sqlite::inbox::{ParticipantChange, ThreadMeta};
+        use messenger_core::sqlite::inbox::{ContactName, ParticipantChange, ThreadMeta};
         const GROUP: &str = "2234567890123456";
         const THIRD: &str = "100000000000003";
         let dir = scratch("send-group");
@@ -3053,13 +3124,13 @@ mod tests {
         // Typing shows for a known member until they stop, and never for a stranger.
         let typing = |member: &str, active| ChatActivity::Typing { chat: to.clone(), member: Some(member.into()), active };
         shared.sealed_activity(&mut store, &account, typing("100000000000004", true));
-        assert!(!shared.typing_now(GROUP));
+        assert!(shared.typing_now(GROUP).is_none());
         shared.sealed_activity(&mut store, &account, typing(PEER, true));
         shared.sealed_activity(&mut store, &account, typing(THIRD, true));
         shared.sealed_activity(&mut store, &account, typing(PEER, false));
-        assert!(shared.typing_now(GROUP), "one of them still types");
+        assert!(shared.typing_now(GROUP).is_some(), "one of them still types");
         shared.sealed_activity(&mut store, &account, typing(THIRD, false));
-        assert!(!shared.typing_now(GROUP));
+        assert!(shared.typing_now(GROUP).is_none());
         // A delivery receipt marks the message it names, from a member of the group it came in.
         let has = |member: Option<&str>, chat: &str, id: &str| ChatActivity::Delivered { chat: chat.into(),
             member: member.map(str::to_owned), ids: vec![id.into()] };
@@ -3074,6 +3145,22 @@ mod tests {
         // A member's read mark lands under our own message.
         shared.sealed_activity(&mut store, &account, ChatActivity::Read { chat: to.clone(), member: Some(PEER.into()), ids: vec!["newest".into()] });
         assert_eq!(store.message_detail("newest").unwrap().seen_by.as_deref(), Some("Seen by 1 person"));
+        // A typer goes by their name in this chat, and our own other device is nobody typing.
+        shared.sealed_activity(&mut store, &account, typing(&account, true));
+        assert!(shared.typing_now(GROUP).is_none());
+        store.upsert_contacts(&account, &[PEER, THIRD].map(|id| ContactName { contact_id: id.into(), name: Some(format!("Contact {id}")) })).unwrap();
+        store.apply_participants(&account, &[ParticipantChange::Nickname { thread_id: GROUP.into(), contact_id: THIRD.into(), name: Some("Nickname".into()) }]).unwrap();
+        for member in [THIRD, PEER] {
+            shared.sealed_activity(&mut store, &account, typing(member, true));
+        }
+        let mut expected = [(PEER, format!("Contact {PEER}")), (THIRD, "Nickname".to_owned())];
+        expected.sort();
+        assert_eq!(shared.typing_now(GROUP), Some(expected.map(|(_, name)| name).to_vec()));
+        assert_eq!(shared.typing_threads(), [GROUP]);
+        assert!(!shared.status_json().contains("Nickname"));
+        for member in [THIRD, PEER] {
+            shared.sealed_activity(&mut store, &account, typing(member, false));
+        }
 
         // Once the account has left, nothing reaches the client.
         store.apply_participants(&account, &[ParticipantChange::Remove { thread_id: GROUP.into(), contact_id: account.clone() }]).unwrap();
@@ -3316,9 +3403,9 @@ mod tests {
         shared.sealed_activity(&mut store,&account,ChatActivity::Read{chat:PEER.into(),member:None,ids:vec!["own".into()]});
         assert!(store.message_detail("own").unwrap().seen);
         shared.sealed_activity(&mut store,&account,ChatActivity::Typing {chat:PEER.into(),member:None,active:true});
-        assert!(shared.typing_now(THREAD));
+        assert!(shared.typing_now(THREAD).is_some());
         shared.sealed_activity(&mut store,&account,ChatActivity::Typing {chat:PEER.into(),member:None,active:false});
-        assert!(!shared.typing_now(THREAD));
+        assert!(shared.typing_now(THREAD).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

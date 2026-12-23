@@ -29,6 +29,8 @@ pub struct ThreadPreview {
 pub struct ThreadSummary {
     pub thread: ThreadMeta,
     pub latest: Option<ThreadPreview>,
+    /// Marked unread on this device, whatever the server's count says.
+    pub marked: bool,
 }
 
 pub struct ThreadSummaryPage {
@@ -350,6 +352,7 @@ impl InboxReader {
             })?)
         } else { None };
         let mut rows = Vec::with_capacity(limit.min(100));
+        let marked = super::marks::all(tx)?;
         let next_cursor = InboxStore::visit_thread_metas(tx, account, list, cursor, limit, true, filter, |thread| {
             let latest = if thread.has_messages {
                 let latest = head.query_row([&thread.thread_id], |row| {
@@ -398,7 +401,10 @@ impl InboxReader {
                 }
                 if !found { return Ok(false); }
             }
-            if rows.len() < limit { rows.push(ThreadSummary { thread, latest }); }
+            if rows.len() < limit {
+                let marked = marked.contains(&thread.thread_id);
+                rows.push(ThreadSummary { thread, latest, marked });
+            }
             Ok(true)
         })?;
         Ok(ThreadSummaryPage { rows, next_cursor })
@@ -433,7 +439,9 @@ impl InboxReader {
                  WHERE m.thread_id=?1 AND m.id=?2 AND s.unsent=0 AND s.kind<>0
                  AND (coalesce(t.encrypted,1)=1 OR t.kind IN (1,2))",
                 rusqlite::params![thread,id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-            Ok(found.and_then(|(kind,encrypted)|Some((MessageKind::from_code(kind)?,encrypted))))
+            // A message that only says what came has no media to fetch.
+            Ok(found.and_then(|(kind,encrypted)|Some((MessageKind::from_code(kind)?,encrypted)))
+                .filter(|(kind,_)|kind.unshown_line().is_none()))
         })
     }
 

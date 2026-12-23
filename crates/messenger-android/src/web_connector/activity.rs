@@ -4,6 +4,7 @@
 
 use super::*;
 use messenger_core::sqlite::inbox::{GroupRead, Receipt, ThreadPeer};
+use std::path::{Path, PathBuf};
 use messenger_e2ee::activity::ChatActivity;
 
 const LIFETIME: Duration = Duration::from_secs(6);
@@ -13,7 +14,14 @@ const MAX_TYPERS: usize = 128;
 pub(super) struct Activity {
     visible: VecDeque<View>,
     typing: VecDeque<Typing>,
-    inbound: HashMap<(String, String), Instant>,
+    inbound: HashMap<(String, String), Typer>,
+}
+
+/// Someone typing now, in memory only.
+struct Typer {
+    until: Instant,
+    /// Set for a group: the name that chat uses for them, empty when none is saved.
+    name: Option<String>,
 }
 
 struct View {
@@ -50,19 +58,40 @@ impl Activity {
         self.inbound.retain(|(thread, _), _| !threads.contains(thread));
     }
 
-    fn update(&mut self, thread: &str, peer: &str, active: bool, now: Instant) {
-        self.inbound.retain(|_, until| *until > now);
+    /// `name` is for a group only; see [`Typer::name`].
+    fn update(&mut self, thread: &str, peer: &str, active: bool, name: Option<String>, now: Instant) {
+        self.expire(now);
         let key = (thread.to_owned(), peer.to_owned());
         if !active {
             self.inbound.remove(&key);
         } else if self.inbound.len() < MAX_TYPERS || self.inbound.contains_key(&key) {
-            self.inbound.insert(key, now + LIFETIME);
+            self.inbound.insert(key, Typer { until: now + LIFETIME, name });
         }
     }
 
-    fn typing_now(&mut self, thread: &str, now: Instant) -> bool {
-        self.inbound.retain(|_, until| *until > now);
-        self.inbound.keys().any(|(id, _)| id == thread)
+    fn expire(&mut self, now: Instant) {
+        self.inbound.retain(|_, typer| typer.until > now);
+    }
+
+    /// None when nobody types in this chat. Otherwise the names of those typing in a group, in a
+    /// steady order, and nothing for a one-to-one.
+    fn typing_now(&mut self, thread: &str, now: Instant) -> Option<Vec<String>> {
+        self.expire(now);
+        let mut found: Vec<_> = self.inbound.iter().filter(|((id, _), _)| id == thread).collect();
+        if found.is_empty() {
+            return None;
+        }
+        found.sort_by(|a, b| a.0.1.cmp(&b.0.1));
+        Some(found.into_iter().filter_map(|(_, typer)| typer.name.clone()).collect())
+    }
+
+    /// Every chat someone types in now.
+    fn typing_threads(&mut self, now: Instant) -> Vec<String> {
+        self.expire(now);
+        let mut threads: Vec<String> = self.inbound.keys().map(|(id, _)| id.clone()).collect();
+        threads.sort();
+        threads.dedup();
+        threads
     }
 
     pub(super) fn cancel_share(&mut self, sending_off: bool) {
@@ -100,6 +129,56 @@ pub(crate) fn encrypted_peer(store: &InboxStore, account: &str, thread: &str) ->
     };
     Some(peer)
 }
+
+/// Sets or removes this device's unread mark on one saved chat, and queues nothing to be sent.
+/// Returns the chat's newest saved message, empty when it has none: marking read then reports that
+/// one as seen, exactly as opening the chat does. None when the inbox could not be written.
+pub(crate) fn mark_unread(inbox: &Path, account: &str, thread: &str, unread: bool) -> Option<String> {
+    let _writer = inbox_write_lock();
+    let mut store = InboxStore::open_existing(inbox, account).ok()?;
+    store.set_unread_mark(account, thread, unread).ok()?;
+    if let Some(known) = lock(&MARKS).as_mut().filter(|known| known.is_of(inbox, account)) {
+        if unread { known.threads.insert(thread.to_owned()); } else { known.threads.remove(thread); }
+    }
+    Some(store.newest_message_id(account, thread).ok()?.unwrap_or_default())
+}
+
+/// Opening a chat removes its mark. True when it had one; a chat without one touches no file.
+pub(crate) fn clear_mark_on_open(inbox: &Path, account: &str, thread: &str) -> bool {
+    let marked = |known: &Marks| known.is_of(inbox, account).then(|| known.threads.contains(thread));
+    let cached = lock(&MARKS).as_ref().and_then(marked);
+    let marked = match cached {
+        Some(marked) => marked,
+        None => {
+            // The same order as in `mark_unread`, so a mark set meanwhile is not lost from the cache.
+            let _writer = inbox_write_lock();
+            let Ok(threads) = InboxStore::open_read_only(inbox, account).and_then(|store| store.unread_marks(account))
+            else {
+                return false;
+            };
+            let marked = threads.contains(thread);
+            *lock(&MARKS) = Some(Marks { inbox: inbox.to_owned(), account: account.to_owned(), threads });
+            marked
+        }
+    };
+    marked && mark_unread(inbox, account, thread, false).is_some()
+}
+
+/// One inbox's marks, read once. It may still name a chat that was since deleted, which costs one
+/// needless write; it never misses a mark, since every new one passes through `mark_unread`.
+struct Marks {
+    inbox: PathBuf,
+    account: String,
+    threads: HashSet<String>,
+}
+
+impl Marks {
+    fn is_of(&self, inbox: &Path, account: &str) -> bool {
+        self.inbox == inbox && self.account == account
+    }
+}
+
+static MARKS: Mutex<Option<Marks>> = Mutex::new(None);
 
 impl Shared {
     pub(crate) fn activity_allowed(&self) -> bool {
@@ -162,8 +241,20 @@ impl Shared {
         }
     }
 
-    pub(crate) fn typing_now(&self, thread: &str) -> bool {
+    pub(crate) fn typing_now(&self, thread: &str) -> Option<Vec<String>> {
         lock(&self.activity).typing_now(thread, Instant::now())
+    }
+
+    pub(crate) fn typing_threads(&self) -> Vec<String> {
+        lock(&self.activity).typing_threads(Instant::now())
+    }
+
+    /// A signal from a group. The name is looked up as it arrives, off the UI thread.
+    fn group_typing(&self, store: &InboxStore, account: &str, thread: &str, member: &str, active: bool, now: Instant) {
+        let name = active.then(|| {
+            store.name_of_typer(account, thread, member).ok().flatten().unwrap_or_default()
+        });
+        lock(&self.activity).update(thread, member, active, name, now);
     }
 
     pub(crate) fn sealed_activity(
@@ -210,12 +301,13 @@ impl Shared {
             }
             ChatActivity::Typing { chat, member: Some(member), active } => {
                 let Some(thread) = chat.strip_suffix("@g.us") else { return };
-                // Only someone we know to be in a group we are in.
+                // Only someone else we know to be in a group we are in.
                 if !active
-                    || (matches!(store.encrypted_peer(account, thread), Ok(ThreadPeer::Group))
+                    || (member != account
+                        && matches!(store.encrypted_peer(account, thread), Ok(ThreadPeer::Group))
                         && store.is_participant(account, thread, &member).unwrap_or(false))
                 {
-                    lock(&self.activity).update(thread, &member, active, Instant::now());
+                    self.group_typing(store, account, thread, &member, active, Instant::now());
                 }
             }
             ChatActivity::Typing {
@@ -231,7 +323,7 @@ impl Shared {
                 if let Ok(Some(thread)) = store.thread_with_peer(account, &peer)
                     && encrypted_peer(store, account, &thread).as_deref() == Some(peer.as_str())
                 {
-                    lock(&self.activity).update(&thread, &peer, active, Instant::now());
+                    lock(&self.activity).update(&thread, &peer, active, None, Instant::now());
                 }
             }
         }
@@ -261,12 +353,12 @@ impl Shared {
                 {
                     let thread = t.thread_key.to_string();
                     if plain::plain_thread(store, account, &thread) {
-                        lock(&self.activity).update(
-                            &thread,
-                            &t.sender_id.to_string(),
-                            t.typing,
-                            now,
-                        );
+                        let sender = t.sender_id.to_string();
+                        if store.thread_meta(&thread).ok().flatten().is_some_and(|meta| meta.kind == 2) {
+                            self.group_typing(store, account, &thread, &sender, t.typing, now);
+                        } else {
+                            lock(&self.activity).update(&thread, &sender, t.typing, None, now);
+                        }
                     }
                 }
                 Record::Message(m) if m.sender_id.is_some() => {
@@ -274,7 +366,7 @@ impl Shared {
                     if !state.inbound.is_empty()
                         && let Some(peer) = m.sender_id
                     {
-                        state.update(&m.thread_key.to_string(), &peer.to_string(), false, now);
+                        state.update(&m.thread_key.to_string(), &peer.to_string(), false, None, now);
                     }
                 }
                 Record::ReadReceipt(r) if r.contact_id > 0 && r.thread_key > 0 => {
@@ -543,19 +635,101 @@ mod tests {
     }
 
     #[test]
+    fn an_unread_mark_sends_nothing_and_survives_a_restart_and_a_sync() {
+        use messenger_core::sqlite::inbox::{InboxReader, ThreadList, ThreadMeta};
+        let dir = std::env::temp_dir().join(format!("messengpui-mark-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let chat = |id: &str, at: u64, unread| ThreadMeta { thread_id: id.into(), name: None, kind: 1,
+            encrypted: false, last_activity_ms: at, unread_count: Some(unread), has_messages: false };
+        let mut store = InboxStore::open(&path, "7").unwrap();
+        store.upsert_threads("7", &[chat("11", 100, 0), chat("12", 200, 0), chat("13", 50, 3)]).unwrap();
+        for (id, thread) in [("a", "11"), ("b", "11")] {
+            let message = InboxMessage { id: id.into(), thread_id: thread.into(), sender_id: "8".into(),
+                body: "synthetic".into(), timestamp_ms: 100 };
+            persist(&mut store, "7", &[], &[message], &mut 0).unwrap();
+        }
+        drop(store);
+        let listed = |list| {
+            InboxReader::default().thread_summaries_in_list(&path, "7", list, None, 10).unwrap().rows.into_iter()
+                .map(|row| (row.thread.thread_id, row.marked, row.thread.unread_count))
+                .collect::<Vec<_>>()
+        };
+        let row = |id: &str, marked, unread| (id.to_owned(), marked, Some(unread));
+        assert_eq!(listed(ThreadList::Unread), [row("13", false, 3)]);
+        // The newest message is what a read mark would name.
+        assert_eq!(mark_unread(&path, "7", "11", true).as_deref(), Some("b"));
+        assert_eq!(mark_unread(&path, "7", "12", true).as_deref(), Some(""));
+        // A chat that is not saved gets no mark.
+        assert_eq!(mark_unread(&path, "7", "99", true).as_deref(), Some(""));
+        assert_eq!(listed(ThreadList::Unread), [row("12", true, 0), row("11", true, 0), row("13", false, 3)]);
+        // A sync that says the chats are read elsewhere changes counts, never marks.
+        let mut store = InboxStore::open(&path, "7").unwrap();
+        store.upsert_threads("7", &[chat("11", 300, 0), chat("13", 300, 0)]).unwrap();
+        store.sync_read_marks("7", &[("11".into(), 300)]).unwrap();
+        drop(store);
+        assert_eq!(listed(ThreadList::Unread), [row("11", true, 0), row("12", true, 0)]);
+        assert_eq!(listed(ThreadList::Chats), [row("13", false, 0), row("11", true, 0), row("12", true, 0)]);
+        let mut shared = Recorder::default();
+        let mut store = InboxStore::open(&path, "7").unwrap();
+        Shared::new(true).drain_activity(&mut store, "7", &mut shared);
+        assert!(shared.reads.is_empty() && shared.typing.is_empty());
+        drop(store);
+        // Opening a chat removes its mark and no other; an unmarked one is left alone.
+        assert!(!clear_mark_on_open(&path, "7", "13"));
+        assert!(clear_mark_on_open(&path, "7", "12"));
+        assert!(!clear_mark_on_open(&path, "7", "12"));
+        assert_eq!(listed(ThreadList::Unread), [row("11", true, 0)]);
+        assert_eq!(mark_unread(&path, "7", "12", true).as_deref(), Some(""));
+        assert!(clear_mark_on_open(&path, "7", "12"), "a mark set after the first look is seen");
+        assert_eq!(mark_unread(&path, "7", "11", false).as_deref(), Some("b"));
+        assert!(listed(ThreadList::Unread).is_empty());
+        assert_eq!(mark_unread(&path, "7", "12", true).as_deref(), Some(""));
+        assert_eq!(mark_unread(&dir.join("missing.sqlite"), "7", "11", true), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_plain_group_names_its_typer_and_a_plain_one_to_one_does_not() {
+        use messenger_core::sqlite::inbox::{ContactName, ThreadMeta};
+        use messenger_protocol::lightspeed::TypingIndicator;
+        let dir = std::env::temp_dir().join(format!("messengpui-typers-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"), "7").unwrap();
+        let chat = |id: &str, kind| ThreadMeta { thread_id: id.into(), name: None, kind, encrypted: false,
+            last_activity_ms: 1, unread_count: None, has_messages: false };
+        store.upsert_threads("7", &[chat("11", 1), chat("12", 2)]).unwrap();
+        store.upsert_contacts("7", &[ContactName { contact_id: "8".into(), name: Some("synthetic name".into()) }]).unwrap();
+        let shared = Shared::new(true);
+        let typing = |thread_key, sender_id| Record::Typing(TypingIndicator { thread_key, sender_id, typing: true });
+        shared.plain_activity(&mut store, "7", &[typing(11, 8), typing(12, 8), typing(12, 7)]);
+        assert_eq!(shared.typing_now("11"), Some(Vec::new()));
+        assert_eq!(shared.typing_now("12"), Some(vec!["synthetic name".to_owned()]));
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn typing_is_bounded_per_peer_expires_and_stays_out_of_status() {
         let mut state = Activity::default();
         let now = Instant::now();
-        state.update("a", "1", true, now);
-        state.update("a", "2", true, now);
-        state.update("a", "1", false, now);
-        assert!(state.typing_now("a", now));
-        assert!(!state.typing_now("b", now));
-        state.update("a", "2", true, now + Duration::from_secs(4));
-        assert!(state.typing_now("a", now + LIFETIME));
-        assert!(!state.typing_now("a", now + Duration::from_secs(10)));
+        state.update("a", "1", true, None, now);
+        state.update("a", "2", true, None, now);
+        state.update("a", "1", false, None, now);
+        // A one-to-one says that someone types, never who.
+        assert_eq!(state.typing_now("a", now), Some(Vec::new()));
+        assert_eq!(state.typing_now("b", now), None);
+        state.update("a", "2", true, None, now + Duration::from_secs(4));
+        assert!(state.typing_now("a", now + LIFETIME).is_some());
+        assert!(state.typing_now("a", now + Duration::from_secs(10)).is_none());
+        assert!(state.typing_threads(now + Duration::from_secs(10)).is_empty());
+        state.update("g", "22", true, Some(String::new()), now);
+        state.update("g", "11", true, Some("synthetic name".into()), now);
+        state.update("h", "33", true, None, now);
+        assert_eq!(state.typing_now("g", now), Some(vec!["synthetic name".into(), String::new()]));
+        assert_eq!(state.typing_threads(now), ["g", "h"]);
         for i in 0..300 {
-            state.update("g", &i.to_string(), true, now);
+            state.update("g", &i.to_string(), true, None, now);
         }
         assert_eq!(state.inbound.len(), MAX_TYPERS);
         let shared = Shared::new(true);

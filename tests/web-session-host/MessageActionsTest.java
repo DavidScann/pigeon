@@ -59,6 +59,9 @@ public final class MessageActionsTest {
             new Sample("file", NativeInbox.KIND_DOCUMENT, "", null),
             new Sample("sticker", NativeInbox.KIND_STICKER, "", null),
             new Sample("other", NativeInbox.KIND_OTHER, "", null),
+            new Sample("view-once line", NativeInbox.KIND_VIEW_ONCE, "", null),
+            new Sample("location line", NativeInbox.KIND_LOCATION, "", null),
+            new Sample("camera line", NativeInbox.KIND_CAMERA, "", null),
             new Sample("card", NativeInbox.KIND_TEXT, "", linkCard()),
             new Sample("card with words", NativeInbox.KIND_TEXT, "words", linkCard()),
     };
@@ -76,7 +79,8 @@ public final class MessageActionsTest {
         boolean words = !s.body.isEmpty();
         if (sends) out.append("REPLY,");
         if (words) out.append("COPY,");
-        if (s.kind != NativeInbox.KIND_OTHER) out.append("FORWARD,");
+        // A line about what came has nothing to send on, whatever the caller thought.
+        if (s.kind < NativeInbox.KIND_VIEW_ONCE && s.kind != NativeInbox.KIND_OTHER) out.append("FORWARD,");
         if (own && modifies && text && (s.card == null || words)) out.append("EDIT,");
         if (own && modifies) out.append("UNSEND,");
         if (words || s.card != null) out.append("SHARE,");
