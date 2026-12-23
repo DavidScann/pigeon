@@ -163,14 +163,14 @@ final class ViewerRegion {
 
     /**
      * The orientation the base decode applied, which a region has to repeat, or 0 to leave this file alone.
-     * Below API 28 the base applies none. From 28 it applies a JPEG's own {@code tag}. A PNG or WebP with
-     * EXIF data is left alone, as it is not certain the base applied it.
+     * It applies a JPEG's own {@code tag}. From API 28 a PNG or WebP with EXIF data is left alone, as it is not
+     * certain the base applied it; below 28 it never does.
      */
     static int orientation(int sdk, byte[] data, int tag) {
         int format = format(data);
         if (format == OTHER) return 0;
-        if (sdk < 28) return 1;
         if (format == JPEG) return tag >= 1 && tag <= 8 ? tag : 1;
+        if (sdk < 28) return 1;
         return hasChunk(data, format) ? 0 : 1;
     }
 

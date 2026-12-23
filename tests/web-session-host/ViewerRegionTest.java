@@ -224,7 +224,7 @@ public final class ViewerRegionTest {
         }
         for (int o = 1; o <= 8; o++) {
             check(ViewerRegion.orientation(28, jpeg, o) == o, "a JPEG turns as the base did");
-            check(ViewerRegion.orientation(27, jpeg, o) == 1, "below 28 the base never turns");
+            check(ViewerRegion.orientation(27, jpeg, o) == o, "below 28 too");
         }
         check(ViewerRegion.orientation(34, jpeg, 0) == 1 && ViewerRegion.orientation(34, jpeg, 9) == 1,
                 "no such orientation is none");

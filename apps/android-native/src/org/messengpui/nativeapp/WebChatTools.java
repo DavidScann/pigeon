@@ -946,7 +946,20 @@ final class WebChatTools implements NativeInboxView.Features {
         o.inSampleSize = 1;
         while (Math.max(o.outWidth,o.outHeight)/o.inSampleSize > edge) o.inSampleSize *= 2;
         o.inJustDecodeBounds = false;
-        return BitmapFactory.decodeByteArray(data,0,data.length,o);
+        return upright(BitmapFactory.decodeByteArray(data,0,data.length,o), MediaCleaner.turn(data));
+    }
+
+    /** {@code stored}, or a copy turned as its file asks. This decoder does not do that itself. */
+    private static Bitmap upright(Bitmap stored, int turn) {
+        if (stored == null || turn <= 1) return stored;
+        Matrix matrix = new Matrix();
+        if (turn == 3 || turn == 4) matrix.setRotate(180);
+        else if (turn == 5 || turn == 6) matrix.setRotate(90);
+        else if (turn >= 7) matrix.setRotate(270);
+        if (turn == 2 || turn == 4 || turn == 5 || turn == 7) matrix.postScale(-1, 1);
+        Bitmap made = Bitmap.createBitmap(stored, 0, 0, stored.getWidth(), stored.getHeight(), matrix, true);
+        if (made != stored) stored.recycle();
+        return made;
     }
 
     @Override public void pick(String thread, NativeSendBar bar) {
@@ -1762,6 +1775,12 @@ final class WebChatTools implements NativeInboxView.Features {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         if (picture != null) BitmapFactory.decodeByteArray(raw,0,raw.length,bounds);
+        // The size as shown, like the thumbnail.
+        if (picture != null && ViewerRegion.turned(MediaCleaner.turn(raw))) {
+            int width = bounds.outWidth;
+            bounds.outWidth = bounds.outHeight;
+            bounds.outHeight = width;
+        }
         if ("video/mp4".equals(mime)) {
             android.media.MediaMetadataRetriever meta = new android.media.MediaMetadataRetriever();
             try {

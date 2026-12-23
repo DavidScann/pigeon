@@ -134,6 +134,7 @@ public final class MediaCleanerTest {
                 String what = (little ? "little" : "big") + "-endian EXIF, orientation " + turn;
                 byte[] file = jpeg(segment(0xe1, "Exif\0\0", exif(little, turn)));
                 check(has(file, SECRET), "the file starts with a place");
+                check(MediaCleaner.turn(file) == turn, what + " is read from the header");
                 MediaCleaner.Cleaned made = cleaned(file, what);
                 check(made.whole, what + " leaves nothing to warn about");
                 check(orientationOf(made.bytes) == turn, what + " keeps the orientation");
@@ -149,6 +150,14 @@ public final class MediaCleanerTest {
         // The first EXIF block is the one viewers read.
         MediaCleaner.Cleaned two = cleaned(jpeg(segment(0xe1, "Exif\0\0", exif(true, 6)),
                 segment(0xe1, "Exif\0\0", exif(true, 3))), "two EXIF blocks");
+        check(MediaCleaner.turn(two.bytes) == 6 && MediaCleaner.turn(jpeg()) == 1 && MediaCleaner.turn(odd.bytes) == 1,
+                "and so does ours");
+        byte[] whole = jpeg(segment(0xe0, "JFIF\0", new byte[9]), segment(0xe1, "Exif\0\0", exif(true, 6)));
+        for (int cut = 0; cut <= whole.length; cut++) {
+            int turn = MediaCleaner.turn(Arrays.copyOf(whole, cut));
+            check(turn == 1 || turn == 6 && cut < whole.length || cut == whole.length, "a cut header never fails");
+        }
+        check(MediaCleaner.turn(png()) == 1 && MediaCleaner.turn(new byte[0]) == 1, "only a JPEG is asked");
         check(orientationOf(two.bytes) == 6 && two.bytes.length == jpeg().length + 36, "one block, from the first");
     }
 

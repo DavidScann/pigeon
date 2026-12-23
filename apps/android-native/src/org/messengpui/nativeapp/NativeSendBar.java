@@ -290,7 +290,10 @@ final class NativeSendBar {
                 button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 return true;
             }
-            @Override public void finish() { features.voiceRelease(); }
+            @Override public void finish() {
+                holdHint.setVisibility(View.GONE);
+                features.voiceRelease();
+            }
             @Override public void discard(boolean tooShort) {
                 features.voiceDiscard();
                 flash(tooShort ? "Hold longer to record, or tap" : "Recording discarded");

@@ -159,6 +159,8 @@ final class ViewerSharpener implements ComponentCallbacks2 {
 
     private static int tag(byte[] data) {
         if (ViewerRegion.format(data) != ViewerRegion.JPEG) return ExifInterface.ORIENTATION_NORMAL;
+        // There the base is turned by WebChatTools.sample, which asks this.
+        if (Build.VERSION.SDK_INT < 28) return MediaCleaner.turn(data);
         try {
             return new ExifInterface(new ByteArrayInputStream(data))
                     .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);

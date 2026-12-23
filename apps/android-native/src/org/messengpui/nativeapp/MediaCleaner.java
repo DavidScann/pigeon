@@ -200,6 +200,23 @@ final class MediaCleaner {
         return 1;
     }
 
+    /** How a JPEG asks to be turned, 1 to 8. 1 when it does not say, or is no JPEG. Reads no further than its header. */
+    static int turn(byte[] d) {
+        if (!"image/jpeg".equals(imageType(d))) return 1;
+        int at = 2;
+        while (d.length - at >= 4 && d[at] == (byte) 0xff) {
+            int marker = d[at + 1] & 255;
+            if (marker == 0xff) { at++; continue; }
+            int length = u16(d, at + 2);
+            // The scan ends the header.
+            if (marker == 0xda || marker == 0xd9 || length < 2 || length > d.length - at - 2) return 1;
+            if (marker == 0xe1 && length >= 8 && is(d, at + 4, "Exif\0\0"))
+                return Math.max(1, orientation(d, at + 10, length - 8));
+            at += 2 + length;
+        }
+        return 1;
+    }
+
     /** A TIFF block that holds the orientation and nothing else. */
     private static byte[] tiff(int turn) {
         return new byte[] {'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, (byte) turn, 0, 0,

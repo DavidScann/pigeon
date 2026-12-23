@@ -370,6 +370,15 @@ public final class ComposerTest {
         check(c.voice.equals(java.util.Arrays.asList("hold 100", "discard"))
                 && hint.getText().toString().equals("Recording discarded") && c.sender.sent.isEmpty(), "nothing kept");
 
+        c.voice.clear();
+        touch(mic, android.view.MotionEvent.ACTION_DOWN, 0, 0);
+        mic.runDelayed();
+        c.bar.voiceState(true, "0:04");
+        try { Thread.sleep(HoldToRecord.MIN_MILLIS + 50); } catch (InterruptedException stopped) { throw new AssertionError(stopped); }
+        touch(mic, android.view.MotionEvent.ACTION_UP, 0, 0);
+        check(c.voice.equals(java.util.Arrays.asList("hold 100", "review")) && hint.getVisibility() == View.GONE,
+                "let go: the review, and no hint left behind");
+
         // A touch the system takes away, an incoming call for one, ends the recording and keeps nothing.
         c.voice.clear();
         touch(mic, android.view.MotionEvent.ACTION_DOWN, 0, 0);
