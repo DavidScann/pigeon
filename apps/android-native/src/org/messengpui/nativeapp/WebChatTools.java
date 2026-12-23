@@ -1584,6 +1584,12 @@ final class WebChatTools implements NativeInboxView.Features {
         FullScreen.statusIcons(activity.getWindow(), palette.dark || on);
         // Beside a camera cutout there is only the window's own background.
         activity.getWindow().getDecorView().setBackgroundColor(color);
+        // The chat lies under a shade of its own, so it keeps its color while the window's is darker.
+        android.view.ViewGroup screen = activity.findViewById(android.R.id.content);
+        View root = screen == null ? null : screen.getChildAt(0);
+        if (root == null) return;
+        if (on) root.setBackgroundColor(palette.background);
+        else root.setBackground(null);
     }
 
     @Override public void searchEmoji(java.util.function.Consumer<String> done) { pickEmoji(done, true); }

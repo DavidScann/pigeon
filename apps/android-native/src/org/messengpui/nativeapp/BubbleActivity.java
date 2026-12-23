@@ -57,7 +57,7 @@ public final class BubbleActivity extends Activity {
         palette = Palette.forUiMode(getResources().getConfiguration().uiMode);
         line = ScreenParts.text(this, "Opening chat…", 16, palette.ink);
         line.setGravity(android.view.Gravity.CENTER);
-        line.setBackgroundColor(palette.background);
+        FullScreen.paint(this, line, palette);
         line.setFitsSystemWindows(true);
         setContentView(line);
         MessengerSyncState.Snapshot now = MessengerSyncState.get();
@@ -136,7 +136,7 @@ public final class BubbleActivity extends Activity {
     private void show() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(palette.background);
+        FullScreen.paint(this, root, palette);
         root.setFitsSystemWindows(true);
         NativeSendSetting.Store settings = NativeSendSetting.of(
                 getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE));

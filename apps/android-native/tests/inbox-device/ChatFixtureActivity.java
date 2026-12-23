@@ -906,7 +906,7 @@ public final class ChatFixtureActivity extends Activity {
         sampleThemes();
         features = new WebChatTools(this, "7", new SampleFiles(), () -> new Pretend(stub));
         features.sampleAnswers(PretendAccount::new);
-        root.setBackgroundColor(features.palette().background);
+        FullScreen.paint(this, root, features.palette());
         features.settings = this::openSettings;
         setContentView(root);
         boolean restored = keptInbox != null && controller.restoreState(keptInbox);

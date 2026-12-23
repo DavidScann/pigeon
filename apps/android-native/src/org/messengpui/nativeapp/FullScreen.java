@@ -43,7 +43,6 @@ final class FullScreen {
     static LinearLayout frame(Context context, Dialog dialog, Palette palette, TextView back, TextView title) {
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setBackgroundColor(palette.background);
         column.setFitsSystemWindows(true);
 
         LinearLayout header = new LinearLayout(context);
@@ -82,6 +81,15 @@ final class FullScreen {
         int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         int now = decor.getSystemUiVisibility();
         decor.setSystemUiVisibility(palette.dark ? now & ~light : now | light);
+    }
+
+    /**
+     * Has the window paint the screen's color and {@code root} not, so that no pixel is painted twice in every
+     * frame. {@link WebChatTools#dim} is the one time the root paints it.
+     */
+    static void paint(android.app.Activity activity, View root, Palette palette) {
+        activity.getWindow().setBackgroundDrawable(new ColorDrawable(palette.background));
+        root.setBackground(null);
     }
 
     /** Light icons in the status bar, for a dark color behind them, or dark ones. */

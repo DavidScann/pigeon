@@ -154,7 +154,6 @@ public final class WebSessionStatusActivity extends Activity {
         int pad = Math.round(20 * density);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(palette.background);
         root.setFitsSystemWindows(true);
         root.setPadding(pad, pad, pad, pad);
         TextView title = new TextView(this);
@@ -195,7 +194,7 @@ public final class WebSessionStatusActivity extends Activity {
         root.addView(detail);
         root.addView(actions);
         statusRoot = new android.widget.ScrollView(this);
-        statusRoot.setBackgroundColor(palette.background);
+        FullScreen.paint(this, statusRoot, palette);
         statusRoot.setFitsSystemWindows(true);
         root.setFitsSystemWindows(false);
         statusRoot.addView(root);
@@ -763,7 +762,7 @@ public final class WebSessionStatusActivity extends Activity {
         inboxPath = new File(getNoBackupFilesDir(), "web-inbox-" + accountId + ".sqlite").getAbsolutePath();
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(palette.background);
+        FullScreen.paint(this, root, palette);
         root.setFitsSystemWindows(true);
         NativeSendFlow.Sender sender = new NativeSessionSender(
                 NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId,
