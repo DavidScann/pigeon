@@ -1026,7 +1026,7 @@ pub(crate) fn send_kind(inbox: &std::path::Path, account: &str, thread_id: &str)
 
 #[cfg(any(target_os = "android", feature = "host-jni"))]
 mod jni_boundary {
-    use jni::{JNIEnv, objects::{JByteArray, JClass, JIntArray, JObjectArray, JString}, sys::{jboolean, jint, jlong, jstring, JNI_FALSE}};
+    use jni::{JNIEnv, objects::{JByteArray, JClass, JIntArray, JObject, JObjectArray, JString}, sys::{jboolean, jint, jlong, jobjectArray, jstring, JNI_FALSE}};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use zeroize::Zeroizing;
 
@@ -1487,14 +1487,36 @@ mod jni_boundary {
         }));
     }
 
+    /// Null when nobody types in the chat; see [`super::Shared::typing_now`].
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_typingNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>,
-    ) -> jboolean {
+    ) -> jobjectArray {
         catch_unwind(AssertUnwindSafe(|| {
             let shared=super::session(handle as u64)?;
-            Some(shared.typing_now(&crate::inbox_jni::identifier(&mut env,&thread).ok()?))
-        })).ok().flatten().unwrap_or(false) as jboolean
+            let names = shared.typing_now(&crate::inbox_jni::identifier(&mut env,&thread).ok()?)?;
+            strings(&mut env, &names)
+        })).ok().flatten().unwrap_or(std::ptr::null_mut())
+    }
+
+    /// The chats someone types in now, or null when there is none.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_typingThreadsNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
+    ) -> jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let threads = super::session(handle as u64)?.typing_threads();
+            if threads.is_empty() { None } else { strings(&mut env, &threads) }
+        })).ok().flatten().unwrap_or(std::ptr::null_mut())
+    }
+
+    fn strings(env: &mut JNIEnv<'_>, values: &[String]) -> Option<jobjectArray> {
+        let array = env.new_object_array(values.len() as i32, "java/lang/String", JObject::null()).ok()?;
+        for (index, value) in values.iter().enumerate() {
+            let text = env.auto_local(env.new_string(value).ok()?);
+            env.set_object_array_element(&array, index as i32, &text).ok()?;
+        }
+        Some(array.into_raw())
     }
 
     #[unsafe(no_mangle)]

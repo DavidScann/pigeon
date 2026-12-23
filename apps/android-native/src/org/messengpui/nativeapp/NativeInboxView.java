@@ -23,8 +23,10 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import java.text.DateFormat;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 
@@ -154,7 +156,10 @@ final class NativeInboxView {
         default boolean serverSearchMore(long search) { return false; }
         default void endServerSearch(long search) {}
         default boolean muted(String thread) { return false; }
-        default boolean typing(String thread) { return false; }
+        /** Who types in this chat, as {@link NativeWebSession#typingNative} answers. */
+        default String[] typing(String thread) { return null; }
+        /** The chats someone types in now, or null. */
+        default String[] typingThreads() { return null; }
         /** Opens the emoji picker and hands back the one chosen. Nothing happens if the screen goes away first. */
         default void pickEmoji(java.util.function.Consumer<String> done) { }
         /** The chat is dimmed under a held message, or bright again: the space around it goes along. */
@@ -905,6 +910,7 @@ final class NativeInboxView {
         boolean end = history && rows.atEnd();
         boolean waited = adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply,
                 waiting(state));
+        if (!history) showTypingRows();
         if (changed || firstPage || reset) {
             if (history && state.selectedMessageId == null) restoreHistory(controller.historyPosition(state));
             else rows.restorePosition(adapter.receivedPosition(pane.firstVisible), pane.topOffsetPx);
@@ -2315,7 +2321,11 @@ final class NativeInboxView {
         String text = sendBar != null && sendBar.visible() ? sendBar.notice() : baseBanner;
         if (features != null && sendThread != null) {
             if (features.muted(sendThread)) text += text.isEmpty() ? "Messages muted" : " · Messages muted";
-            if (features.typing(sendThread)) text = text.isEmpty() ? "Typing…" : "Typing… · " + text;
+            String[] typers = features.typing(sendThread);
+            if (typers != null) {
+                String said = NativeWebInbox.typing(typers);
+                text = text.isEmpty() ? said : said + " · " + text;
+            }
         }
         String timer = expiry == null || sendThread == null ? null : expiry.line(sendThread);
         if (timer != null) text += text.isEmpty() ? timer : "\n" + timer;
@@ -2370,6 +2380,14 @@ final class NativeInboxView {
             keepComposerPlace();
         }
         if (sendThread != null) showBanner();
+        showTypingRows();
+    }
+
+    /** The list says who is being typed to it. Only the rows that change are drawn again. */
+    private void showTypingRows() {
+        if (features == null || adapter == null) return;
+        String[] found = displayed != null && displayed.screen == Screen.THREADS ? features.typingThreads() : null;
+        adapter.typing(found == null ? Collections.emptySet() : new HashSet<>(Arrays.asList(found)), rows);
     }
 
     void pauseTyping() {

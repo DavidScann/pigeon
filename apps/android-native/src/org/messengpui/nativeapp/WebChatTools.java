@@ -546,9 +546,14 @@ final class WebChatTools implements NativeInboxView.Features {
         return thread == null ? NativeHistory.chatsStateNative(session) : NativeHistory.stateNative(session, thread);
     }
 
-    @Override public boolean typing(String thread) {
+    @Override public String[] typing(String thread) {
         long session = handle();
-        return session != 0 && NativeWebSession.typingNative(session, thread);
+        return session != 0 ? NativeWebSession.typingNative(session, thread) : null;
+    }
+
+    @Override public String[] typingThreads() {
+        long session = handle();
+        return session != 0 ? NativeWebSession.typingThreadsNative(session) : null;
     }
 
     @Override public void heldActions(String thread, LinearLayout column, Runnable refresh) {

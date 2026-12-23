@@ -2368,6 +2368,43 @@ public final class NativeInboxViewTest {
         }
     }
 
+    private static CharSequence excerpt(LinearLayout row) {
+        return ((TextView) ((LinearLayout) ((LinearLayout) row.getChildAt(1)).getChildAt(1)).getChildAt(0)).getText();
+    }
+
+    private static void signedInListSaysWhoIsBeingTyped() {
+        String[][] typing = {null};
+        featuresForNext = new NativeInboxView.Features() {
+            public void avatar(TextView view, String thread) {}
+            public void openMedia(NativeInbox.Message row) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public int accent(String thread) { return Palette.LIGHT.outgoing; }
+            public void details(String thread, Runnable refresh, Runnable search) {}
+            public void dispose() {}
+            public String[] typingThreads() { return typing[0]; }
+        };
+        senderForNext = new ScriptedSender();
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, FIRST, SECOND));
+            // The double shows one real row beside its own stand-in.
+            LinearLayout shown = h.row(1, null);
+            h.rows.showNextRowForTest(shown);
+            String before = excerpt(shown).toString(), said = shown.getContentDescription().toString();
+            h.drain();
+            typing[0] = new String[] {SECOND.threadId};
+            h.view.refreshSend();
+            check("Typing…".contentEquals(excerpt(shown)), "the row says who is being typed to " + excerpt(shown));
+            check(shown.getContentDescription().toString().contains("Typing…"), "and reads it out");
+            check(!"Typing…".contentEquals(excerpt(h.row(0, null))), "no other row");
+            check("Typing…".contentEquals(excerpt(h.row(1, null))), "a row drawn later says it too");
+            typing[0] = null;
+            h.view.refreshSend();
+            check(before.contentEquals(excerpt(shown)) && said.contentEquals(shown.getContentDescription()),
+                    "the preview returns");
+            check(h.worker.isEmpty(), "typing reads nothing");
+        } finally { senderForNext = null; featuresForNext = null; }
+    }
+
     private static void messageSearchFromTheSearchBox() {
         try (Inbox h = signedIn(new ScriptedSender(), SECOND, FIRST)) {
             h.search.setText("  ");
@@ -2821,7 +2858,9 @@ public final class NativeInboxViewTest {
             public void details(String thread, Runnable refresh, Runnable search) {}
             public void dispose() {}
             public void viewed(String thread, String id) { reads.add(thread + "|" + id); }
-            public boolean typing(String thread) { return active[0] && SECOND.threadId.equals(thread); }
+            public String[] typing(String thread) {
+                return active[0] && SECOND.threadId.equals(thread) ? new String[0] : null;
+            }
             public boolean muted(String thread) { return muted[0] && SECOND.threadId.equals(thread); }
         };
         // A disappearing message timer: the chat on screen, its header line and what was seen.
@@ -4678,6 +4717,7 @@ public final class NativeInboxViewTest {
         holdingAChatOpensItsOptions();
         signedInChatSearch();
         signedInListHeader();
+        signedInListSaysWhoIsBeingTyped();
         messageSearchFromTheSearchBox();
         chatDetailsFromTheChat();
         signedInServerSearch();

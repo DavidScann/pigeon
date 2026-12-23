@@ -3080,7 +3080,7 @@ mod tests {
 
     #[test]
     fn a_group_we_are_in_is_addressed_as_one_and_names_who_wrote_the_target() {
-        use messenger_core::sqlite::inbox::{ParticipantChange, ThreadMeta};
+        use messenger_core::sqlite::inbox::{ContactName, ParticipantChange, ThreadMeta};
         const GROUP: &str = "2234567890123456";
         const THIRD: &str = "100000000000003";
         let dir = scratch("send-group");
@@ -3124,13 +3124,13 @@ mod tests {
         // Typing shows for a known member until they stop, and never for a stranger.
         let typing = |member: &str, active| ChatActivity::Typing { chat: to.clone(), member: Some(member.into()), active };
         shared.sealed_activity(&mut store, &account, typing("100000000000004", true));
-        assert!(!shared.typing_now(GROUP));
+        assert!(shared.typing_now(GROUP).is_none());
         shared.sealed_activity(&mut store, &account, typing(PEER, true));
         shared.sealed_activity(&mut store, &account, typing(THIRD, true));
         shared.sealed_activity(&mut store, &account, typing(PEER, false));
-        assert!(shared.typing_now(GROUP), "one of them still types");
+        assert!(shared.typing_now(GROUP).is_some(), "one of them still types");
         shared.sealed_activity(&mut store, &account, typing(THIRD, false));
-        assert!(!shared.typing_now(GROUP));
+        assert!(shared.typing_now(GROUP).is_none());
         // A delivery receipt marks the message it names, from a member of the group it came in.
         let has = |member: Option<&str>, chat: &str, id: &str| ChatActivity::Delivered { chat: chat.into(),
             member: member.map(str::to_owned), ids: vec![id.into()] };
@@ -3145,6 +3145,22 @@ mod tests {
         // A member's read mark lands under our own message.
         shared.sealed_activity(&mut store, &account, ChatActivity::Read { chat: to.clone(), member: Some(PEER.into()), ids: vec!["newest".into()] });
         assert_eq!(store.message_detail("newest").unwrap().seen_by.as_deref(), Some("Seen by 1 person"));
+        // A typer goes by their name in this chat, and our own other device is nobody typing.
+        shared.sealed_activity(&mut store, &account, typing(&account, true));
+        assert!(shared.typing_now(GROUP).is_none());
+        store.upsert_contacts(&account, &[PEER, THIRD].map(|id| ContactName { contact_id: id.into(), name: Some(format!("Contact {id}")) })).unwrap();
+        store.apply_participants(&account, &[ParticipantChange::Nickname { thread_id: GROUP.into(), contact_id: THIRD.into(), name: Some("Nickname".into()) }]).unwrap();
+        for member in [THIRD, PEER] {
+            shared.sealed_activity(&mut store, &account, typing(member, true));
+        }
+        let mut expected = [(PEER, format!("Contact {PEER}")), (THIRD, "Nickname".to_owned())];
+        expected.sort();
+        assert_eq!(shared.typing_now(GROUP), Some(expected.map(|(_, name)| name).to_vec()));
+        assert_eq!(shared.typing_threads(), [GROUP]);
+        assert!(!shared.status_json().contains("Nickname"));
+        for member in [THIRD, PEER] {
+            shared.sealed_activity(&mut store, &account, typing(member, false));
+        }
 
         // Once the account has left, nothing reaches the client.
         store.apply_participants(&account, &[ParticipantChange::Remove { thread_id: GROUP.into(), contact_id: account.clone() }]).unwrap();
@@ -3387,9 +3403,9 @@ mod tests {
         shared.sealed_activity(&mut store,&account,ChatActivity::Read{chat:PEER.into(),member:None,ids:vec!["own".into()]});
         assert!(store.message_detail("own").unwrap().seen);
         shared.sealed_activity(&mut store,&account,ChatActivity::Typing {chat:PEER.into(),member:None,active:true});
-        assert!(shared.typing_now(THREAD));
+        assert!(shared.typing_now(THREAD).is_some());
         shared.sealed_activity(&mut store,&account,ChatActivity::Typing {chat:PEER.into(),member:None,active:false});
-        assert!(!shared.typing_now(THREAD));
+        assert!(shared.typing_now(THREAD).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -13,7 +13,14 @@ const MAX_TYPERS: usize = 128;
 pub(super) struct Activity {
     visible: VecDeque<View>,
     typing: VecDeque<Typing>,
-    inbound: HashMap<(String, String), Instant>,
+    inbound: HashMap<(String, String), Typer>,
+}
+
+/// Someone typing now, in memory only.
+struct Typer {
+    until: Instant,
+    /// Set for a group: the name that chat uses for them, empty when none is saved.
+    name: Option<String>,
 }
 
 struct View {
@@ -50,19 +57,40 @@ impl Activity {
         self.inbound.retain(|(thread, _), _| !threads.contains(thread));
     }
 
-    fn update(&mut self, thread: &str, peer: &str, active: bool, now: Instant) {
-        self.inbound.retain(|_, until| *until > now);
+    /// `name` is for a group only; see [`Typer::name`].
+    fn update(&mut self, thread: &str, peer: &str, active: bool, name: Option<String>, now: Instant) {
+        self.expire(now);
         let key = (thread.to_owned(), peer.to_owned());
         if !active {
             self.inbound.remove(&key);
         } else if self.inbound.len() < MAX_TYPERS || self.inbound.contains_key(&key) {
-            self.inbound.insert(key, now + LIFETIME);
+            self.inbound.insert(key, Typer { until: now + LIFETIME, name });
         }
     }
 
-    fn typing_now(&mut self, thread: &str, now: Instant) -> bool {
-        self.inbound.retain(|_, until| *until > now);
-        self.inbound.keys().any(|(id, _)| id == thread)
+    fn expire(&mut self, now: Instant) {
+        self.inbound.retain(|_, typer| typer.until > now);
+    }
+
+    /// None when nobody types in this chat. Otherwise the names of those typing in a group, in a
+    /// steady order, and nothing for a one-to-one.
+    fn typing_now(&mut self, thread: &str, now: Instant) -> Option<Vec<String>> {
+        self.expire(now);
+        let mut found: Vec<_> = self.inbound.iter().filter(|((id, _), _)| id == thread).collect();
+        if found.is_empty() {
+            return None;
+        }
+        found.sort_by(|a, b| a.0.1.cmp(&b.0.1));
+        Some(found.into_iter().filter_map(|(_, typer)| typer.name.clone()).collect())
+    }
+
+    /// Every chat someone types in now.
+    fn typing_threads(&mut self, now: Instant) -> Vec<String> {
+        self.expire(now);
+        let mut threads: Vec<String> = self.inbound.keys().map(|(id, _)| id.clone()).collect();
+        threads.sort();
+        threads.dedup();
+        threads
     }
 
     pub(super) fn cancel_share(&mut self, sending_off: bool) {
@@ -162,8 +190,20 @@ impl Shared {
         }
     }
 
-    pub(crate) fn typing_now(&self, thread: &str) -> bool {
+    pub(crate) fn typing_now(&self, thread: &str) -> Option<Vec<String>> {
         lock(&self.activity).typing_now(thread, Instant::now())
+    }
+
+    pub(crate) fn typing_threads(&self) -> Vec<String> {
+        lock(&self.activity).typing_threads(Instant::now())
+    }
+
+    /// A signal from a group. The name is looked up as it arrives, off the UI thread.
+    fn group_typing(&self, store: &InboxStore, account: &str, thread: &str, member: &str, active: bool, now: Instant) {
+        let name = active.then(|| {
+            store.name_of_typer(account, thread, member).ok().flatten().unwrap_or_default()
+        });
+        lock(&self.activity).update(thread, member, active, name, now);
     }
 
     pub(crate) fn sealed_activity(
@@ -210,12 +250,13 @@ impl Shared {
             }
             ChatActivity::Typing { chat, member: Some(member), active } => {
                 let Some(thread) = chat.strip_suffix("@g.us") else { return };
-                // Only someone we know to be in a group we are in.
+                // Only someone else we know to be in a group we are in.
                 if !active
-                    || (matches!(store.encrypted_peer(account, thread), Ok(ThreadPeer::Group))
+                    || (member != account
+                        && matches!(store.encrypted_peer(account, thread), Ok(ThreadPeer::Group))
                         && store.is_participant(account, thread, &member).unwrap_or(false))
                 {
-                    lock(&self.activity).update(thread, &member, active, Instant::now());
+                    self.group_typing(store, account, thread, &member, active, Instant::now());
                 }
             }
             ChatActivity::Typing {
@@ -231,7 +272,7 @@ impl Shared {
                 if let Ok(Some(thread)) = store.thread_with_peer(account, &peer)
                     && encrypted_peer(store, account, &thread).as_deref() == Some(peer.as_str())
                 {
-                    lock(&self.activity).update(&thread, &peer, active, Instant::now());
+                    lock(&self.activity).update(&thread, &peer, active, None, Instant::now());
                 }
             }
         }
@@ -261,12 +302,12 @@ impl Shared {
                 {
                     let thread = t.thread_key.to_string();
                     if plain::plain_thread(store, account, &thread) {
-                        lock(&self.activity).update(
-                            &thread,
-                            &t.sender_id.to_string(),
-                            t.typing,
-                            now,
-                        );
+                        let sender = t.sender_id.to_string();
+                        if store.thread_meta(&thread).ok().flatten().is_some_and(|meta| meta.kind == 2) {
+                            self.group_typing(store, account, &thread, &sender, t.typing, now);
+                        } else {
+                            lock(&self.activity).update(&thread, &sender, t.typing, None, now);
+                        }
                     }
                 }
                 Record::Message(m) if m.sender_id.is_some() => {
@@ -274,7 +315,7 @@ impl Shared {
                     if !state.inbound.is_empty()
                         && let Some(peer) = m.sender_id
                     {
-                        state.update(&m.thread_key.to_string(), &peer.to_string(), false, now);
+                        state.update(&m.thread_key.to_string(), &peer.to_string(), false, None, now);
                     }
                 }
                 Record::ReadReceipt(r) if r.contact_id > 0 && r.thread_key > 0 => {
@@ -546,16 +587,23 @@ mod tests {
     fn typing_is_bounded_per_peer_expires_and_stays_out_of_status() {
         let mut state = Activity::default();
         let now = Instant::now();
-        state.update("a", "1", true, now);
-        state.update("a", "2", true, now);
-        state.update("a", "1", false, now);
-        assert!(state.typing_now("a", now));
-        assert!(!state.typing_now("b", now));
-        state.update("a", "2", true, now + Duration::from_secs(4));
-        assert!(state.typing_now("a", now + LIFETIME));
-        assert!(!state.typing_now("a", now + Duration::from_secs(10)));
+        state.update("a", "1", true, None, now);
+        state.update("a", "2", true, None, now);
+        state.update("a", "1", false, None, now);
+        // A one-to-one says that someone types, never who.
+        assert_eq!(state.typing_now("a", now), Some(Vec::new()));
+        assert_eq!(state.typing_now("b", now), None);
+        state.update("a", "2", true, None, now + Duration::from_secs(4));
+        assert!(state.typing_now("a", now + LIFETIME).is_some());
+        assert!(state.typing_now("a", now + Duration::from_secs(10)).is_none());
+        assert!(state.typing_threads(now + Duration::from_secs(10)).is_empty());
+        state.update("g", "22", true, Some(String::new()), now);
+        state.update("g", "11", true, Some("synthetic name".into()), now);
+        state.update("h", "33", true, None, now);
+        assert_eq!(state.typing_now("g", now), Some(vec!["synthetic name".into(), String::new()]));
+        assert_eq!(state.typing_threads(now), ["g", "h"]);
         for i in 0..300 {
-            state.update("g", &i.to_string(), true, now);
+            state.update("g", &i.to_string(), true, None, now);
         }
         assert_eq!(state.inbound.len(), MAX_TYPERS);
         let shared = Shared::new(true);

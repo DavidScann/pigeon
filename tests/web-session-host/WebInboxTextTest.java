@@ -76,6 +76,13 @@ public final class WebInboxTextTest {
         }
         if (NativeInbox.Message.unshown(NativeInbox.KIND_CAMERA + 1)) throw new AssertionError("unknown code");
         if (!sealed.with(null, NativeInbox.Activity.EMPTY).hasMessages) throw new AssertionError("flag lost by with()");
+        // Who types: nobody is named in a one-to-one, and a group names at most two.
+        eq("Typing…", NativeWebInbox.typing(new String[0]));
+        eq("Ada is typing…", NativeWebInbox.typing(new String[] {"Ada"}));
+        eq("Someone is typing…", NativeWebInbox.typing(new String[] {""}));
+        eq("Ada and Grace are typing…", NativeWebInbox.typing(new String[] {"Ada", "Grace"}));
+        eq("2 people are typing…", NativeWebInbox.typing(new String[] {"Ada", ""}));
+        eq("3 people are typing…", NativeWebInbox.typing(new String[] {"Ada", "Grace", "Edsger"}));
         System.out.println("WebInboxTextTest ok");
     }
 

@@ -137,8 +137,13 @@ final class NativeWebSession {
     /** Report an actually visible conversation head. Local read state is independent of sending. */
     static native void viewedNative(long handle, String thread, String messageId);
 
-    /** Session-local typing lookup. No contact ID or message text is returned. */
-    static native boolean typingNative(long handle, String thread);
+    /**
+     * Who types in one chat now, from memory: null for nobody, the names used in that group (empty
+     * where none is saved), or none at all for a one-to-one.
+     */
+    static native String[] typingNative(long handle, String thread);
+    /** The chats someone types in now, or null when there is none. */
+    static native String[] typingThreadsNative(long handle);
     static native void composingNative(long handle, String thread, int route, boolean active);
 
     /** The thread cannot be sent into: groups we left, unknown threads, anything unreadable. */
