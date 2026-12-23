@@ -165,12 +165,31 @@ public final class ReadableRowsViewTest {
         check(look.listed.size() == 1, "and nothing to open");
     }
 
+    /** A long chat of ordinary rows builds none of the new views. */
+    private static void aLongChatOfTextBuildsNoCard() {
+        NativeInbox.Message[] many = new NativeInbox.Message[1200];
+        for (int i = 0; i < many.length; i++) {
+            many[i] = message("m" + i, NativeInbox.KIND_TEXT, "sample", i % 10 == 0, false);
+        }
+        NativeInboxAdapter adapter = adapter(many);
+        LinearLayout row = null;
+        int cards = 0, views = 0;
+        for (int i = 0; i < many.length; i++) {
+            row = (LinearLayout) adapter.getView(i, row, null);
+            if (card(row) != null) cards++;
+            views = Math.max(views, row.getChildCount());
+        }
+        int first = ((LinearLayout) adapter.getView(0, null, null)).getChildCount();
+        check(cards == 0 && views == first, "one recycled row, the same views throughout: " + views + " " + first);
+    }
+
     public static void main(String[] args) {
         aPlaceIsACardThatOpensOnlyOnATap();
         typedWordsStayAndALiveOneIsNeverCurrent();
         anUnsentOrUnreadOneHasNoCard();
         aPollShowsItsWordsAndNoVoteButtons();
         editedListsEarlierTextsOnlyWhereThereAreAny();
+        aLongChatOfTextBuildsNoCard();
         System.out.println("ReadableRowsViewTest: " + assertions + " assertions passed");
     }
 }
