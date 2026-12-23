@@ -66,6 +66,21 @@ impl InboxStore {
         all(&self.connection)
     }
 
+    /// The chat's newest activity, from its row and its saved messages, in Unix milliseconds: what
+    /// a mark unread on the account is placed just before. 0 when neither is saved.
+    pub fn last_activity_ms(&self, account: &str, thread: &str) -> Result<i64, StorageError> {
+        if account != self.account {
+            return Err(error("owner_mismatch", "Inbox belongs to another account"));
+        }
+        valid_id(thread)?;
+        Ok(self.connection.query_row(
+            "SELECT max(coalesce((SELECT last_activity_ms FROM inbox_threads WHERE thread_id=?1),0),
+                        coalesce((SELECT max(timestamp_ms) FROM inbox_messages WHERE thread_id=?1),0))",
+            [thread],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The newest saved message of a chat, which "Mark as read" reports as seen. None for a chat
     /// without one.
     pub fn newest_message_id(&self, account: &str, thread: &str) -> Result<Option<String>, StorageError> {

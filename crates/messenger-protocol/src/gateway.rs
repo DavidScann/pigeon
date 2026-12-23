@@ -5,6 +5,8 @@
 //! sockets or threads), [`request`], [`task`] and [`sync`] (LightSpeed
 //! payloads) and [`response`] (published-response parser).
 
+pub mod admin;
+pub mod archive;
 pub mod connect;
 pub mod frame;
 pub mod ids;
@@ -18,3 +20,4 @@ pub mod response;
 pub mod search;
 pub mod sync;
 pub mod task;
+pub mod unread;

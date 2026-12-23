@@ -25,7 +25,7 @@ public final class ChatDetailsTest {
     private static ChatManageFlow.Chat chat(String encrypted, String kind, String member, String listed,
             String folder, String peer, String blocked, String muteUntil) {
         return ChatManageFlow.Chat.parse(new String[] {encrypted, kind, member, listed, "Synthetic", muteUntil,
-                folder, peer, blocked, "7", "", "", "8", "Sam Sample", ""});
+                folder, peer, blocked, "0", "7", "", "", "0", "8", "Sam Sample", "", "0"});
     }
 
     private static ChatManageFlow.Chat direct() { return chat("0", "1", "1", "1", "0", "8", "0", "0"); }
@@ -61,12 +61,15 @@ public final class ChatDetailsTest {
 
     private static void eachKindInOrder() {
         expect(direct(), BUTTONS + LOOK + " | Nicknames\nChat info: " + GROUPED + PINNED
-                + "\nPrivacy & support: " + CALLS + " | Block | Delete chat", "one to one");
+                + "\nPrivacy & support: " + CALLS + " | Archive | Block | Delete chat", "one to one");
         expect(group(), BUTTONS + LOOK
                 + "\nChat info: Members | Edit group name | Change group photo | Create poll | " + PINNED
-                + "\nPrivacy & support: " + CALLS + " | Delete chat | Leave group", "group");
+                + "\nPrivacy & support: " + CALLS + " | Archive | Delete chat | Leave group", "group");
+        expect(chat("0", "2", "1", "1", "3", "", "0", "0"), BUTTONS + LOOK
+                + "\nChat info: Members | Edit group name | Change group photo | Create poll | " + PINNED
+                + "\nPrivacy & support: " + CALLS + " | Unarchive | Delete chat | Leave group", "an archived group");
         expect(chat("0", "2", "0", "1", "0", "", "0", "0"), BUTTONS + LOOK + "\nChat info: " + PINNED
-                + "\nPrivacy & support: " + CALLS + " | Delete chat", "a left group");
+                + "\nPrivacy & support: " + CALLS + " | Archive | Delete chat", "a left group");
         for (String kind : new String[] {"15", "16"}) {
             String peer = kind.equals("15") ? "8" : "";
             String own = kind.equals("16") ? "Members | Edit group name | Change group photo | " : "";
@@ -84,7 +87,7 @@ public final class ChatDetailsTest {
         expect(chat("1", "15", "1", "1", "1", "8", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
                 + "\nPrivacy & support: Accept request | " + CALLS + " | Block", "an encrypted request");
         expect(chat("0", "1", "1", "1", "0", "8", "1", "0"), BUTTONS + LOOK + " | Nicknames\nChat info: " + PINNED
-                + "\nPrivacy & support: " + CALLS + " | Unblock | Delete chat", "a blocked person");
+                + "\nPrivacy & support: " + CALLS + " | Archive | Unblock | Delete chat", "a blocked person");
         expect(null, BUTTONS + LOOK + "\nChat info: " + MEDIA + "\nPrivacy & support: " + CALLS, "unreadable");
         expect(chat("0", "3", "1", "1", "0", "", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
                 + "\nPrivacy & support: " + CALLS, "an unknown kind");
@@ -140,6 +143,8 @@ public final class ChatDetailsTest {
             case MUTE: return ChatManageFlow.Command.mute("42", 0);
             case LEAVE: return ChatManageFlow.Command.leave("42");
             case DELETE: return ChatManageFlow.Command.delete("42", false, true);
+            case ARCHIVE: return ChatManageFlow.Command.archive("42");
+            case UNARCHIVE: return ChatManageFlow.Command.unarchive("42");
             case ACCEPT: return ChatManageFlow.Command.accept("42");
             case BLOCK: return ChatManageFlow.Command.block("42", "Sam");
             default: return ChatManageFlow.Command.unblock("42");
@@ -203,8 +208,27 @@ public final class ChatDetailsTest {
             for (ChatDetails.Item item : leaves(menu)) if (item.option != null) listed1.add(item.option);
             wanted.retainAll(Arrays.asList(ChatManageFlow.Option.MUTE, ChatManageFlow.Option.ACCEPT,
                     ChatManageFlow.Option.BLOCK, ChatManageFlow.Option.UNBLOCK, ChatManageFlow.Option.DELETE,
-                    ChatManageFlow.Option.LEAVE));
+                    ChatManageFlow.Option.LEAVE, ChatManageFlow.Option.ARCHIVE, ChatManageFlow.Option.UNARCHIVE));
             check(sorted(listed1).equals(sorted(wanted)), "the menu holds only list actions " + shape);
+            // What a row's swipe actions reach: an archive act only ever an archive, never a delete.
+            for (SwipeRow.Act act : SwipeRow.Act.values()) {
+                for (boolean marked : new boolean[] {false, true}) {
+                    ChatDetails.Item found = ChatDetails.of(ChatDetails.menu(chat, false, marked, NOW, true),
+                            act.item, act.option);
+                    boolean deletes = found != null && found.option == ChatManageFlow.Option.DELETE;
+                    check(!deletes || act == SwipeRow.Act.DELETE, "only the delete act deletes " + act + shape);
+                    if (act == SwipeRow.Act.ARCHIVE)
+                        check(found == null ? !today.contains(ChatManageFlow.Option.ARCHIVE)
+                                : found.option == ChatManageFlow.Option.ARCHIVE, "archive " + shape);
+                    if (act == SwipeRow.Act.UNARCHIVE)
+                        check(found == null ? !today.contains(ChatManageFlow.Option.UNARCHIVE)
+                                : found.option == ChatManageFlow.Option.UNARCHIVE, "unarchive " + shape);
+                }
+            }
+            // With sending on, the mark says it reaches the account only where it does.
+            if (chat != null && !chat.held()) check(ChatDetails.menu(chat, false, false, NOW, true).get(1).label
+                    .equals(chat.plain() ? ChatDetails.MARK_UNREAD_ACCOUNT : ChatDetails.MARK_UNREAD),
+                    "how far the mark reaches " + shape);
             // One entry turns the unread mark on or off, in every chat that is not held or unreadable.
             List<ChatDetails.Item> unreadMenu = ChatDetails.menu(chat, false, true, NOW);
             List<ChatDetails.Action> offeredMarks = new ArrayList<>(), unreadMarks = new ArrayList<>();

@@ -56,6 +56,18 @@ impl ManageGateway for Fake {
     fn delete(&mut self, key: i64) -> Option<i64> {
         self.task(format!("delete {key}"))
     }
+    fn archive(&mut self, key: i64) -> Option<i64> {
+        self.task(format!("archive {key}"))
+    }
+    fn unarchive(&mut self, key: i64) -> Option<i64> {
+        self.task(format!("unarchive {key}"))
+    }
+    fn mark_unread(&mut self, key: i64, last_activity_ms: i64) -> Option<i64> {
+        self.task(format!("unread {key} {last_activity_ms}"))
+    }
+    fn set_admin(&mut self, key: i64, contact: i64, admin: bool) -> Option<i64> {
+        self.task(format!("admin {key} {contact} {admin}"))
+    }
     fn mute(&mut self, key: i64, expire: i64) -> Option<i64> {
         self.task(format!("mute {key} {expire}"))
     }
@@ -189,7 +201,7 @@ impl Fixture {
     }
 
     fn observe(&self, records: &[Record]) {
-        self.shared.observe_manage(OWN, records);
+        self.shared.observe_manage(&self.store, OWN, records);
     }
 
     fn last_task(&self) -> i64 {
@@ -217,8 +229,14 @@ fn every_action() -> Vec<Action> {
         nick(8, "Sammy"),
         emoji("🌻"),
         Action::Theme(DEFAULT_THEME.0),
+        Action::Archive,
+        Action::Unarchive,
+        Action::MarkUnread,
+        Action::Admin { contact: 8, admin: true },
     ]
 }
+
+mod chat_state;
 
 fn emoji(value: &str) -> Action {
     Action::QuickEmoji(value.into())

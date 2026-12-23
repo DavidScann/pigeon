@@ -11,6 +11,7 @@
 //! messages page, open the gateway socket, open one persistent stream per
 //! sync database, then exchange one-off task requests for sends and reads.
 
+mod chat_state;
 mod core;
 mod history;
 mod http;

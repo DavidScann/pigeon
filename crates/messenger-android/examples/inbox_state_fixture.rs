@@ -1,6 +1,6 @@
 //! Synthetic, offline fixture for the Java/JNI test of edited, unsent, attachment and reacted messages.
 
-use messenger_core::sqlite::inbox::{ChatTimer, ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PinUpdate, PlainCard, PollChange, PollUpdate, Readable, Receipt, ReplyLink, StoredPlace, StoredPoll, ThreadFolder, ThreadMeta};
+use messenger_core::sqlite::inbox::{AdminUpdate, ChatTimer, ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PinUpdate, PlainCard, PollChange, PollUpdate, Readable, Receipt, ReplyLink, StoredPlace, StoredPoll, ThreadFolder, ThreadMeta};
 use std::error::Error;
 
 const ACCOUNT: &str = "7";
@@ -335,6 +335,9 @@ fn add_events(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     let join = |id: &str| ParticipantChange::Add { thread_id: CHAT.into(), contact_id: id.into() };
     store.apply_participants(ACCOUNT, &[join(ACCOUNT), join("8"), join("9"),
         ParticipantChange::Nickname { thread_id: CHAT.into(), contact_id: "9".into(), name: Some("Captain".into()) }])?;
+    // The account and one other run the group, so that admin changes are offered on its member screen.
+    let admin = |id: &str| AdminUpdate::Set { thread_id: CHAT.into(), contact_id: id.into(), admin: true };
+    store.apply_admins(ACCOUNT, &[admin(ACCOUNT), admin("8")])?;
     store.store_mentions(ACCOUNT, &[MessageMentions { thread_id: CHAT.into(), message_id: "e3".into(),
         spans: vec![MentionSpan { offset: 0, length: 8, target: "9".into() }] }])?;
     store.store_events(ACCOUNT, &[

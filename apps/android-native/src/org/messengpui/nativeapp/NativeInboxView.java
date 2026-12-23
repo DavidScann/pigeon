@@ -1035,6 +1035,7 @@ final class NativeInboxView {
             if (sendBar != null) sendBar.nameReply();
         }
         if (history) adapter.reading(onScreen(), end);
+        adapter.archivedList = state.screen == Screen.THREADS && state.list == ThreadList.ARCHIVED;
         boolean waited = adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply,
                 waiting(state));
         if (!history) showTypingRows();

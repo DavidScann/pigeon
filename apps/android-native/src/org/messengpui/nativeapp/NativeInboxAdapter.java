@@ -419,6 +419,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     }
 
     private BiConsumer<NativeInbox.Message, SwipeRow.Act> listAction;
+    /** The rows are the Archived list, whose chats can be brought back instead of put away. */
+    boolean archivedList;
 
     void listActions(BiConsumer<NativeInbox.Message, SwipeRow.Act> listAction) { this.listAction = listAction; }
 
@@ -1750,13 +1752,15 @@ final class NativeInboxAdapter extends BaseAdapter {
                 container.bind(null, null, new SwipeRow.Act[0], new String[0]);
                 return;
             }
-            // An encrypted chat cannot be deleted.
+            // An encrypted chat cannot be archived or deleted.
             SwipeRow.Act[] acts = row.encrypted ? new SwipeRow.Act[] {SwipeRow.Act.MUTE, SwipeRow.Act.MARK}
-                    : new SwipeRow.Act[] {SwipeRow.Act.MUTE, SwipeRow.Act.MARK, SwipeRow.Act.DELETE};
+                    : new SwipeRow.Act[] {SwipeRow.Act.MUTE, SwipeRow.Act.MARK,
+                            archivedList ? SwipeRow.Act.UNARCHIVE : SwipeRow.Act.ARCHIVE, SwipeRow.Act.DELETE};
             String[] labels = new String[acts.length];
             labels[0] = features.muted(row.threadId) ? "Unmute" : "Mute";
             labels[1] = fresh ? ChatDetails.MARK_READ : "Mark as unread";
-            if (labels.length > 2) labels[2] = ChatDetails.label(ChatManageFlow.Option.DELETE);
+            // Each label comes from its own act's option, so a label and what it does cannot drift apart.
+            for (int i = 2; i < acts.length; i++) labels[i] = ChatDetails.label(acts[i].option);
             container.bind(() -> {
                 if (bound == generation) actions.accept(row);
             }, act -> {

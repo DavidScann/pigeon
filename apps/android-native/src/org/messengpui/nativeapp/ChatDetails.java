@@ -16,7 +16,7 @@ final class ChatDetails {
     /** Where a button or row sits. A choice shown after a tap keeps its row's ID. */
     enum Id {
         AUDIO_CALL, VIDEO_CALL, MUTE, SEARCH, THEME, QUICK_REACTION, NICKNAMES, MEMBERS, NAME, PHOTO, POLL,
-        MEDIA, PINNED, ACCEPT, MESSENGER, BLOCK, DELETE, LEAVE, DETAILS, MARK, GROUP, READ_RECEIPTS, MENTIONS
+        MEDIA, PINNED, ACCEPT, MESSENGER, BLOCK, ARCHIVE, DELETE, LEAVE, DETAILS, MARK, GROUP, READ_RECEIPTS, MENTIONS
     }
 
     /**
@@ -33,6 +33,8 @@ final class ChatDetails {
     static final String SEARCH_SPOKEN = "Search in conversation";
     static final String THIS_DEVICE = "This device only";
     static final String MARK_READ = "Mark as read", MARK_UNREAD = "Mark as unread on this device only";
+    /** The same press where it can also reach the account: a plain chat with sending on. */
+    static final String MARK_UNREAD_ACCOUNT = "Mark as unread";
     static final String EITHER = "This device only, or everyone in the chat";
 
     static final String RECEIPTS = "Read receipts", OFF_IN_SETTINGS = "Off in Settings";
@@ -202,8 +204,9 @@ final class ChatDetails {
         if (options.contains(ChatManageFlow.Option.ACCEPT))
             support.add(manage(ChatManageFlow.Option.ACCEPT));
         support.add(Item.of(Id.MESSENGER, "Open Meta\u2019s Messenger for calls", Action.MESSENGER));
-        for (ChatManageFlow.Option option : new ChatManageFlow.Option[] {ChatManageFlow.Option.BLOCK,
-                ChatManageFlow.Option.UNBLOCK, ChatManageFlow.Option.DELETE, ChatManageFlow.Option.LEAVE}) {
+        for (ChatManageFlow.Option option : new ChatManageFlow.Option[] {ChatManageFlow.Option.ARCHIVE,
+                ChatManageFlow.Option.UNARCHIVE, ChatManageFlow.Option.BLOCK, ChatManageFlow.Option.UNBLOCK,
+                ChatManageFlow.Option.DELETE, ChatManageFlow.Option.LEAVE}) {
             if (options.contains(option)) support.add(manage(option));
         }
 
@@ -220,6 +223,12 @@ final class ChatDetails {
      * the way to the details screen.
      */
     static List<Item> menu(ChatManageFlow.Chat chat, boolean deviceMuted, boolean unread, long now) {
+        return menu(chat, deviceMuted, unread, now, false);
+    }
+
+    /** {@code sending} is the account's "Allow sending" switch, which decides how far a mark reaches. */
+    static List<Item> menu(ChatManageFlow.Chat chat, boolean deviceMuted, boolean unread, long now,
+            boolean sending) {
         List<ChatManageFlow.Option> options = ChatManageFlow.options(chat);
         List<Item> items = new ArrayList<>();
         items.add(mute(chat, options, deviceMuted,
@@ -227,9 +236,11 @@ final class ChatDetails {
         // A request or spam chat is not reported seen, and is not in the list this filters.
         if (chat != null && !chat.held()) {
             items.add(unread ? Item.of(Id.MARK, MARK_READ, Action.MARK_READ)
-                    : Item.of(Id.MARK, MARK_UNREAD, Action.MARK_UNREAD));
+                    : Item.of(Id.MARK, sending && chat.plain() ? MARK_UNREAD_ACCOUNT : MARK_UNREAD,
+                            Action.MARK_UNREAD));
         }
-        for (ChatManageFlow.Option option : new ChatManageFlow.Option[] {ChatManageFlow.Option.ACCEPT,
+        for (ChatManageFlow.Option option : new ChatManageFlow.Option[] {ChatManageFlow.Option.ARCHIVE,
+                ChatManageFlow.Option.UNARCHIVE, ChatManageFlow.Option.ACCEPT,
                 ChatManageFlow.Option.BLOCK, ChatManageFlow.Option.UNBLOCK, ChatManageFlow.Option.DELETE,
                 ChatManageFlow.Option.LEAVE}) {
             if (options.contains(option)) items.add(manage(option));
@@ -251,12 +262,24 @@ final class ChatDetails {
                 Action.DEVICE_RECEIPTS, account && !local.receiptsOff, account);
     }
 
-    /** Accept, block, unblock, delete and leave, under the same labels wherever they appear. */
+    /**
+     * The item of a short menu that a named action on a list row stands for, or null when the chat
+     * does not offer it. It is matched on the option too, so that an archive press can only ever
+     * reach the archive item, and never a delete.
+     */
+    static Item of(List<Item> menu, Id id, ChatManageFlow.Option option) {
+        for (Item item : menu) if (item.id == id && (option == null || item.option == option)) return item;
+        return null;
+    }
+
+    /** Accept, block, unblock, archive, delete and leave, under the same labels wherever they appear. */
     private static Item manage(ChatManageFlow.Option option) {
         switch (option) {
             case ACCEPT: return Item.manage(Id.ACCEPT, label(option), option, false);
             case BLOCK: return Item.manage(Id.BLOCK, label(option), option, true);
             case UNBLOCK: return Item.manage(Id.BLOCK, label(option), option, false);
+            case ARCHIVE: return Item.manage(Id.ARCHIVE, label(option), option, false);
+            case UNARCHIVE: return Item.manage(Id.ARCHIVE, label(option), option, false);
             case LEAVE: return Item.manage(Id.LEAVE, label(option), option, true);
             case DELETE: return Item.manage(Id.DELETE, label(option), option, true);
             default: throw new IllegalArgumentException("Not a chat action: " + option);
@@ -268,6 +291,8 @@ final class ChatDetails {
             case ACCEPT: return "Accept request";
             case BLOCK: return "Block";
             case UNBLOCK: return "Unblock";
+            case ARCHIVE: return "Archive";
+            case UNARCHIVE: return "Unarchive";
             case LEAVE: return "Leave group";
             case DELETE: return "Delete chat";
             default: throw new IllegalArgumentException("Not a chat action: " + option);
