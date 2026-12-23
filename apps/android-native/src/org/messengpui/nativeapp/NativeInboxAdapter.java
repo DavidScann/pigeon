@@ -469,6 +469,24 @@ final class NativeInboxAdapter extends BaseAdapter {
         }
     }
 
+    /** Turns the dots of the rows on screen on and off, and leaves every row that did not change. */
+    void presence(ViewGroup list) {
+        for (int i = 0; i < list.getChildCount(); i++) {
+            Object row = list.getChildAt(i).getTag();
+            if (row instanceof WebRow) ((WebRow) row).presence();
+        }
+    }
+
+    /** The chats of the list on screen, for the question about who is active. */
+    List<String> shownChats(ViewGroup list) {
+        List<String> found = new ArrayList<>(list.getChildCount());
+        for (int i = 0; i < list.getChildCount(); i++) {
+            Object row = list.getChildAt(i).getTag();
+            if (row instanceof WebRow && ((WebRow) row).shown != null) found.add(((WebRow) row).shown.threadId);
+        }
+        return found;
+    }
+
     private boolean mine(NativeInbox.Message message) {
         return fromOwner != null && fromOwner.test(message);
     }
@@ -1698,6 +1716,10 @@ final class NativeInboxAdapter extends BaseAdapter {
         final TextView stamp = new TextView(context);
         final TextView unread = new TextView(context);
         final View pinSign = new View(context);
+        /** Built once: a row turns it on and off. */
+        PresenceDot dot;
+        private boolean active;
+        private int nameEnd;
         final Typeface bold = Typeface.create("sans-serif", Typeface.BOLD);
         final Typeface normal = Typeface.create("sans-serif", Typeface.NORMAL);
         final Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
@@ -1750,6 +1772,25 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.setTag(this);
         }
 
+        private boolean activeNow() { return features != null && features.activeNow(shown.threadId); }
+
+        private void showDot() {
+            if (active && dot == null) dot = new PresenceDot(palette.background, density,
+                    container.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL);
+            avatar.setForeground(active ? dot : null);
+        }
+
+        /** Only the dot and what TalkBack says of it: nothing else of the row is bound again. */
+        void presence() {
+            if (shown == null || shownGeneration != generation || activeNow() == active) return;
+            active = !active;
+            showDot();
+            String said = container.getContentDescription().toString();
+            container.setContentDescription(active
+                    ? said.substring(0, nameEnd) + Presence.SPOKEN + said.substring(nameEnd)
+                    : said.substring(0, nameEnd) + said.substring(nameEnd + Presence.SPOKEN.length()));
+        }
+
         private NativeInbox.Message shown;
         private long shownGeneration;
         private boolean writing;
@@ -1782,9 +1823,13 @@ final class NativeInboxAdapter extends BaseAdapter {
             stamp.setText(when);
             unread.setVisibility(fresh ? View.VISIBLE : View.GONE);
             pinSign.setVisibility(row.chatPinned ? View.VISIBLE : View.GONE);
-            String prefix = title + (row.chatPinned ? ". " + ChatDetails.PINNED : "") + (muted ? ". Messages muted" : "") + (row.encrypted ? ". End-to-end encrypted" : "")
+            active = activeNow();
+            nameEnd = title.length();
+            showDot();
+            String rest = (row.chatPinned ? ". " + ChatDetails.PINNED : "") + (muted ? ". Messages muted" : "") + (row.encrypted ? ". End-to-end encrypted" : "")
                     + (row.unread > 0 ? ". " + row.unread + " unread" : row.marked ? ". Marked unread" : "") + ". ";
-            container.setContentDescription(prefix + preview + (preview.endsWith(".") ? " " : ". ") + when);
+            container.setContentDescription(title + (active ? Presence.SPOKEN : "") + rest + preview
+                    + (preview.endsWith(".") ? " " : ". ") + when);
             long bound = generation;
             long mine = ++binding;
             if (!writing && drafts != null && showDraft.getAsBoolean()) {
@@ -1793,7 +1838,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                     String label = ChatDrafts.label(text);
                     excerpt.setText(label);
                     excerpt.setTextColor(palette.danger);
-                    container.setContentDescription(prefix + label + ". " + when);
+                    container.setContentDescription(title + (active ? Presence.SPOKEN : "") + rest + label + ". " + when);
                 });
             }
             container.setOnClickListener(view -> {

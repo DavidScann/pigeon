@@ -105,6 +105,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private StickerShelf shelf, searchShelf;
     private Dialog stickerSearch;
     private final DataSaver stickerSaver;
+    private final ChatPresence presence;
     // Camera capture: the one cache file the camera app writes to, remembered until its result lands.
     private Uri pendingCapture;
     // Voice note: at most one recording at a time, owned by this inbox, deleted after send or discard.
@@ -191,6 +192,7 @@ final class WebChatTools implements NativeInboxView.Features {
         media = new ChatMedia(activity, account, source);
         videos = new VideoSends(activity, this);
         stickerSaver = new DataSaver(activity);
+        presence = new ChatPresence(activity);
         looks = new ThemeScreen(activity, account, palette, themes, this::handle);
         sounds.allowCoreThreadTimeOut(true);
         VoiceOutput output = new VoiceOutput(activity);
@@ -234,6 +236,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     void pause() {
         ++mediaGeneration;
+        presence.pause(handle());
         sounding.pause();
         media.rest();
         if (playback != null) playback.dismiss();
@@ -1302,6 +1305,14 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (RejectedExecutionException busy) { done.accept(null); }
     }
 
+    @Override public boolean activeNow(String thread) {
+        return ChatPresence.latest().active(thread, System.currentTimeMillis());
+    }
+
+    @Override public String lastActive(String thread) {
+        return ChatPresence.latest().line(thread, System.currentTimeMillis());
+    }
+
     private void pinChat(String thread, boolean pin, Runnable changed) {
         String path = inboxPath();
         String failed = pin ? "Couldn\u2019t pin this chat" : "Couldn\u2019t unpin this chat";
@@ -1318,9 +1329,12 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     /** Says a refusal the session has not said yet. */
-    @Override public void statusMoved() {
+    @Override public void statusMoved(java.util.function.Supplier<List<String>> shown) {
         long session = handle();
-        if (disposed || session == 0) return;
+        if (disposed) return;
+        presence.tick(session, screen != null && MessengerSyncState.watching(screen),
+                MessengerSyncState.get().live(), shown);
+        if (session == 0) return;
         int refused = NativeWebSession.chatPinRefusedNative(session);
         if (refused != 0) {
             note(refused == 1 ? "Couldn\u2019t pin this chat" : "Couldn\u2019t unpin this chat");

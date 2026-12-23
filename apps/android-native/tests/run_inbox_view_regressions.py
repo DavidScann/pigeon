@@ -35,7 +35,7 @@ def main():
         "EmojiCatalog", "EmojiSearch",
         "VoiceBubble", "VoicePlayer", "VoiceRows", "TypingDots","ChatMotion",
         "ScreenParts", "PinnedList", "ViewerAnswer", "ReactionSheet", "SettingsRows", "SettingsList", "DarkMode", "LogOutQuestion", "MessengerSyncState",
-        "ChatDetails", "PersonPage", "DoubleTap", "PullRefresh", "RecentPanel", "SwipeRow", "DataSaver", "PhotoRuns", "PhotoGridRow",
+        "ChatDetails", "PersonPage", "DoubleTap", "PullRefresh", "RecentPanel", "SwipeRow", "DataSaver", "PhotoRuns", "PhotoGridRow", "Presence", "PresenceDot", "ActiveRow",
     )]
     sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
     android = Path(sdk or Path.home() / "Android/Sdk").resolve() / "platforms/android-35/android.jar"
@@ -65,7 +65,7 @@ def main():
             host / "MessageOverlayViewTest.java", host / "ComposerTest.java", host / "SettingsViewTest.java",
             host / "PinsAndReactionsViewTest.java", host / "JumpInChatTest.java", host / "InConversationTest.java",
             host / "GesturesTest.java", host / "ReadableRowsViewTest.java", host / "PhotoGridTest.java",
-            host / "PhotoGridRowsTest.java", host / "ThemeViewTest.java")
+            host / "PhotoGridRowsTest.java", host / "ThemeViewTest.java", host / "PresenceViewTest.java")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
             "org.messengpui.nativeapp.NativeInboxViewTest")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
@@ -90,6 +90,8 @@ def main():
             "org.messengpui.nativeapp.PhotoGridRowsTest")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
             "org.messengpui.nativeapp.ThemeViewTest")
+        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
+            "org.messengpui.nativeapp.PresenceViewTest")
     print("PASS Android API 35 compile and host inbox interactions. Device layout remains untested.")
 
 

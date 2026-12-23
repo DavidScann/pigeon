@@ -166,6 +166,15 @@ final class NativeWebSession {
         return true;
     }
 
+    /**
+     * "See when others are active", whether others may be asked about now, and the chats on screen.
+     * Returns the version of what {@link #presenceSnapshotNative} reads, or -1 without a session.
+     * Nothing about this account is ever told.
+     */
+    static native long presenceNative(long handle, boolean enabled, boolean mayAsk, String[] threads);
+    /** Triples of id, active until (ms, 0 when not) and last active (ms, 0 when unknown). */
+    static native String[] presenceSnapshotNative(long handle);
+
     /** Clears the mark of a chat just opened; true when it had one. */
     static native boolean openedNative(String inbox, String account, String thread);
     /** This chat's own read receipt switch, saved on this device. False when it could not be saved. */

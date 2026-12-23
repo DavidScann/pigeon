@@ -52,6 +52,8 @@ public final class SettingsTest {
 
     private static final String SAVER = " [Data saver off] [Save photos off disabled]";
 
+    private static final String ACTIVE = "\nActive status: [See when others are active on]";
+
     private static SettingsRows.Row saver(SettingsRows.Facts facts) {
         for (SettingsRows.Section section : SettingsRows.of(facts))
             for (SettingsRows.Row row : section.rows)
@@ -151,13 +153,13 @@ public final class SettingsTest {
         facts.account = true;
         facts.screenLock = true;
         facts.lockAfter = "After 1 minute";
-        expect(facts, PLAIN + SAVER + "\nPrivacy & safety: [App lock off]\n"
+        expect(facts, PLAIN + SAVER + ACTIVE + "\nPrivacy & safety: [App lock off]\n"
                 + "Account: [Connection = Connected] [Log out]", "offered to a signed-in account");
         facts.appLock = true;
-        expect(facts, PLAIN + SAVER + "\nPrivacy & safety: [App lock on] [Lock after = After 1 minute]\n"
+        expect(facts, PLAIN + SAVER + ACTIVE + "\nPrivacy & safety: [App lock on] [Lock after = After 1 minute]\n"
                 + "Account: [Connection = Connected] [Log out]", "on, with its delay");
         facts.screenLock = false;
-        expect(facts, PLAIN + SAVER + "\nPrivacy & safety: [App lock off disabled]\n"
+        expect(facts, PLAIN + SAVER + ACTIVE + "\nPrivacy & safety: [App lock off disabled]\n"
                 + "Account: [Connection = Connected] [Log out]", "no screen lock: it cannot be on");
         for (SettingsRows.Section section : SettingsRows.of(facts)) for (SettingsRows.Row row : section.rows)
             if (row.id == SettingsRows.Id.APP_LOCK)
@@ -167,6 +169,28 @@ public final class SettingsTest {
         check(!layout(facts).contains("App lock"), "not while logging out");
     }
 
+    /** The one switch is about seeing others: nothing here offers to show that the user is active. */
+    private static void activeStatus() {
+        SettingsRows.Facts facts = facts(Connection.LIVE, true, true);
+        facts.account = true;
+        List<SettingsRows.Row> found = new java.util.ArrayList<>();
+        for (SettingsRows.Section section : SettingsRows.of(facts))
+            if (section.heading.equals("Active status")) found.addAll(section.rows);
+        check(found.size() == 1 && found.get(0).id == SettingsRows.Id.SEE_ACTIVE, "one row in its section");
+        SettingsRows.Row row = found.get(0);
+        check(row.title.equals("See when others are active") && row.toggle && row.checked && row.enabled,
+                "on until turned off");
+        check(row.note.equals("This app does not show when you are active. Messenger may hide others\u2019 "
+                + "status for that reason."), "what it says: " + row.note);
+        facts.seeActive = false;
+        check(layout(facts).contains("[See when others are active off]"), "off once chosen");
+        facts.account = false;
+        check(!layout(facts).contains("Active status"), "not without an account");
+        facts.account = true;
+        facts.connection = Connection.SIGNING_OUT;
+        check(!layout(facts).contains("Active status"), "not while logging out");
+    }
+
     private static void theSendingNotesKeepTheirLimits() {
         SettingsRows.Facts facts = facts(Connection.LIVE, true, true);
         String sending = "", activity = "";
@@ -174,7 +198,7 @@ public final class SettingsTest {
             if (row.id == SettingsRows.Id.SENDING) sending = row.note;
             if (row.id == SettingsRows.Id.ACTIVITY) activity = row.note;
             check(row.id != SettingsRows.Id.LOG_OUT || row.danger, "log out is marked");
-            check(!row.title.toLowerCase(java.util.Locale.ROOT).contains("active"), "no Active status row");
+            check(!row.title.toLowerCase(java.util.Locale.ROOT).contains("active"), "not without an account");
         }
         for (String limit : new String[] {"also marks it read for others", "check your phone",
                 "never retries"})
@@ -254,6 +278,7 @@ public final class SettingsTest {
         eachState();
         dataSaver();
         appLock();
+        activeStatus();
         savePhotos();
         peopleRows();
         theSendingNotesKeepTheirLimits();

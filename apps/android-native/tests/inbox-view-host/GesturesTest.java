@@ -102,7 +102,9 @@ public final class GesturesTest {
             ready.accept("Name of " + thread);
         }
         @Override public void opens(java.util.function.Consumer<String> open) { opens = open; }
-        @Override public void statusMoved() { did.add("status"); }
+        @Override public void statusMoved(java.util.function.Supplier<List<String>> shown) {
+            did.add("status " + shown.get());
+        }
 
         int count(String start) {
             int count = 0;

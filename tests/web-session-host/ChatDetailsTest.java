@@ -421,6 +421,46 @@ public final class ChatDetailsTest {
                 && of(direct()).sections.get(2).rows.get(0).checked == null, "no row without the saved choices");
     }
 
+    private static List<String> menu(ChatManageFlow.Chat chat, Boolean pinned) {
+        return labels(ChatDetails.menu(chat, false, false, NOW, false, pinned));
+    }
+
+    private static List<String> rows(ChatManageFlow.Chat chat, Boolean pinned) {
+        List<String> found = new ArrayList<>();
+        ChatDetails.Local local = new ChatDetails.Local(null, true, true, false, pinned);
+        for (ChatDetails.Section section : ChatDetails.of(chat, false, THUMB, NOW, local).sections)
+            found.addAll(labels(section.rows));
+        return found;
+    }
+
+    /** Pin or Unpin, in the list menu and the details, for the chats of the main list alone. */
+    private static void pinning() {
+        // Plain and encrypted, one-to-one and group.
+        for (ChatManageFlow.Chat chat : new ChatManageFlow.Chat[] {direct(), group(),
+                chat("1", "15", "1", "1", "0", "8", "0", "0"), chat("1", "16", "1", "1", "0", "", "0", "0")}) {
+            check(menu(chat, false).contains("Pin") && !menu(chat, false).contains("Unpin"), "offers to pin");
+            check(menu(chat, true).contains("Unpin") && !menu(chat, true).contains("Pin"), "offers to unpin");
+            check(rows(chat, false).contains("Pin") && !rows(chat, false).contains("Unpin"), "details pin");
+            check(rows(chat, true).contains("Unpin") && !rows(chat, true).contains("Pin"), "details unpin");
+            for (ChatDetails.Item item : ChatDetails.menu(chat, false, false, NOW, false, false))
+                if ("Pin".equals(item.label)) check(item.action == ChatDetails.Action.PIN_CHAT && !item.danger, "pins");
+            for (ChatDetails.Item item : ChatDetails.menu(chat, false, false, NOW, false, true))
+                if ("Unpin".equals(item.label)) check(item.action == ChatDetails.Action.UNPIN_CHAT, "unpins");
+        }
+        // Not where the pin is unreadable, nor in a request, spam, archived, hidden or unreadable chat.
+        List<String> unread = menu(direct(), null);
+        check(!unread.contains("Pin") && !unread.contains("Unpin") && !rows(direct(), null).contains("Pin"),
+                "an unreadable pin offers neither");
+        for (String folder : new String[] {"1", "2", "3", "4"}) {
+            ChatManageFlow.Chat away = chat("0", "1", "1", "1", folder, "8", "0", "0");
+            for (Boolean pinned : new Boolean[] {false, true}) {
+                check(!menu(away, pinned).contains("Pin") && !menu(away, pinned).contains("Unpin"), "menu " + folder);
+                check(!rows(away, pinned).contains("Pin") && !rows(away, pinned).contains("Unpin"), "rows " + folder);
+            }
+        }
+        check(!menu(null, false).contains("Pin"), "an unknown chat");
+    }
+
     public static void main(String[] args) {
         eachKindInOrder();
         readReceipts();
@@ -430,6 +470,7 @@ public final class ChatDetailsTest {
         twoVersionsSayWhomTheyAffect();
         muteSaysWhereItIsOn();
         theLineUnderTheName();
+        pinning();
         System.out.println("ChatDetailsTest: " + checks + " checks passed");
     }
 }
