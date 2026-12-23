@@ -53,18 +53,20 @@ public final class ChatFixtureActivity extends Activity {
      * {@code adb shell am broadcast -a org.messengpui.chatfixture.CHANGED -p org.messengpui.chatfixture} */
     private final android.content.BroadcastReceiver changed = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context context, Intent intent) {
-            if (LIVE.equals(intent.getAction())) goLive(intent.getStringExtra("thread"));
+            if (LIVE.equals(intent.getAction())) goLive(intent.getStringExtra("thread"),
+                    intent.getStringExtra("reaction"), intent.getBooleanExtra("mention", false));
             else if (path != null) NativeInbox.Changes.publish(path, "7");
         }
     };
     /** Stands in for a running session, for links and bubbles. No session has its handle, so nothing can be sent or fetched.
      * With a chat it also posts one made-up message:
-     * {@code adb shell am broadcast -a org.messengpui.chatfixture.LIVE --es thread 700 -p org.messengpui.chatfixture} */
+     * {@code adb shell am broadcast -a org.messengpui.chatfixture.LIVE --es thread 700 -p org.messengpui.chatfixture},
+     * a made-up reaction with {@code --es reaction} and an emoji, or a mention with {@code --ez mention true}. */
     private static final String LIVE = "org.messengpui.chatfixture.LIVE";
     private final LockGate gate = new LockGate(this, this::hideChats, () -> { if (path != null) ready(path); },
             () -> moveTaskToBack(true));
 
-    private void goLive(String thread) {
+    private void goLive(String thread, String reaction, boolean mention) {
         MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING, 1, "7", null, false));
         if (thread == null) return;
         Context app = getApplicationContext();
@@ -73,9 +75,13 @@ public final class ChatFixtureActivity extends Activity {
             MessageNotifier.bind(app, "7");
             ChatShortcuts.refresh(app, "7");
             long now = System.currentTimeMillis();
-            MessageNotifier.post(app, "7", new ChatAlerts(app, "7"), java.util.Collections.singletonList(
+            ChatAlerts alerts = new ChatAlerts(app, "7");
+            // Reply and Like are offered. Without a session neither can leave the phone.
+            if (reaction == null) MessageNotifier.post(app, "7", alerts, java.util.Collections.singletonList(
                     new NotificationPlanner.Notice("live-" + now, thread, "8", "synthetic notice", now, "Sample chat",
-                            "Sample")), false);
+                            "Sample", 0, mention)), true);
+            else MessageNotifier.react(app, "7", alerts, now, new ReactionNews.Row(now, "live-mine", thread, "8", reaction,
+                    now, NativeInbox.KIND_IMAGE, "Sample chat", "Sample").notice(), true);
         }, "sample-notice").start();
     }
 
@@ -843,6 +849,8 @@ public final class ChatFixtureActivity extends Activity {
             facts.sending = sending;
             facts.sharing = sharing;
             facts.previews = previews;
+            facts.dataSaver = DataSaver.chosen(ChatFixtureActivity.this);
+            facts.androidSaver = DataSaver.androidSaver(ChatFixtureActivity.this);
             facts.account = true;
             facts.appLock = LockGate.on(ChatFixtureActivity.this);
             facts.screenLock = LockGate.screenLock(ChatFixtureActivity.this);
@@ -869,6 +877,7 @@ public final class ChatFixtureActivity extends Activity {
             if (id == SettingsRows.Id.SENDING) sending = on;
             else if (id == SettingsRows.Id.ACTIVITY) sharing = on;
             else if (id == SettingsRows.Id.PREVIEWS) previews = on;
+            else if (id == SettingsRows.Id.DATA_SAVER) DataSaver.choose(ChatFixtureActivity.this, on);
             else if (id == SettingsRows.Id.APP_LOCK && LockGate.screenLock(ChatFixtureActivity.this))
                 LockGate.confirm(ChatFixtureActivity.this, on ? "Turn on app lock" : "Turn off app lock", () -> {
                     LockGate.save(ChatFixtureActivity.this, on);

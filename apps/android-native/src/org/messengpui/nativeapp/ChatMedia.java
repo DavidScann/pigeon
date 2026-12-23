@@ -185,6 +185,9 @@ final class ChatMedia {
         }
     }
     private final WebChatTools.MediaSource source;
+    private final DataSaver saver;
+    /** Attachments the person tapped to load while the network was spared, by thread and message. */
+    private final Set<String> asked = new HashSet<>();
     private final ThreadPoolExecutor loader = new ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(20), new ThreadPoolExecutor.AbortPolicy());
     private final android.util.LruCache<String, Sized> thumbnails = new android.util.LruCache<String, Sized>(THUMBNAIL_CACHE_BYTES) {
@@ -243,6 +246,7 @@ final class ChatMedia {
 
     ChatMedia(Activity activity, String account, WebChatTools.MediaSource source) {
         this.source = source;
+        saver = new DataSaver(activity);
         this.activity = activity;
         palette = Palette.forUiMode(activity.getResources().getConfiguration().uiMode);
         local.allowCoreThreadTimeOut(true);
@@ -310,7 +314,9 @@ final class ChatMedia {
             return true;
         }
         view.setImageDrawable(new PictureMark(palette.muted));
-        if (handle == 0 || !retryAllowed(failedAt.get(job), System.currentTimeMillis()) || !loadingPreviews.add(job))
+        // A plain attachment's small version comes from the network, so it too waits while that is spared.
+        if (handle == 0 || token != 0 && saver.sparing()
+                || !retryAllowed(failedAt.get(job), System.currentTimeMillis()) || !loadingPreviews.add(job))
             return true;
         try {
             (token == 0 ? local : loader).execute(() -> {
@@ -421,7 +427,10 @@ final class ChatMedia {
         long handle = source.session();
         long token = stamp >>> 6;
         String key = row.threadId + "\n" + row.id + (token == 0 ? "" : "\n" + handle + "/" + token);
+        boolean sparing = saver.sparing(), held = sparing && !asked.contains(asking(row));
         motion.keep(view, key);
+        // Moving pictures and clips keep still, and are not fetched to move.
+        if (sparing) motion.drop(view);
         Sized full = previews.get(key);
         Sized cached = full == null ? thumbnails.get(key) : full;
         long now = System.currentTimeMillis();
@@ -438,14 +447,31 @@ final class ChatMedia {
             if (cached == null) view.setImageDrawable(new PictureMark(palette.muted));
             else view.setImageBitmap(cached.bitmap);
         }
-        offer(view, row, key, handle, token, full);
+        if (!sparing) offer(view, row, key, handle, token, full);
+        if (held && full == null && loadsFull(row.kind)) view.setForeground(new LoadMark());
         if (full == null && handle != 0 && retryAllowed(failedAt.get(key), now)
-                && (cached == null || token == 0 && loadsFull(row.kind)) && loadingPreviews.add(key)) {
+                && DataSaver.starts(cached != null, token == 0, loadsFull(row.kind), held)
+                && loadingPreviews.add(key)) {
             if (cached != null) requestFull(handle, row, key, token);
             else requestThumbnail(handle, row, key, token);
         }
         return true;
     }
+
+    private static String asking(NativeInbox.Message row) { return row.threadId + "\n" + row.id; }
+
+    private boolean held(NativeInbox.Message row) { return saver.sparing() && !asked.contains(asking(row)); }
+
+    /** Whether {@link #preview} left this view's picture for a tap. */
+    boolean waits(ImageView view) { return view.getForeground() instanceof LoadMark; }
+
+    /** The person asked for this picture: binding it again fetches it. */
+    void loadNow(NativeInbox.Message row) {
+        asked.add(asking(row));
+        failedAt.keySet().removeIf(key -> key.startsWith(asking(row)));
+    }
+
+    boolean sparing() { return saver.sparing(); }
 
     /**
      * A card's preview picture, at the size its view already has. The view is left hidden when the card has
@@ -457,7 +483,9 @@ final class ChatMedia {
         long handle = source.session();
         String key = "card\n" + row.threadId + "\n" + row.id + "\n" + row.card.url;
         Sized cached = previews.get(key);
-        if (cached == null && (handle == 0 || !retryAllowed(failedAt.get(key), System.currentTimeMillis()))) {
+        // While the network is spared a card goes without its picture: a tap still opens the link.
+        if (cached == null && (handle == 0 || saver.sparing()
+                || !retryAllowed(failedAt.get(key), System.currentTimeMillis()))) {
             release(view);
             return;
         }
@@ -540,8 +568,11 @@ final class ChatMedia {
                 activity.runOnUiThread(() -> {
                     if (!current(handle, key)) { loadingPreviews.remove(key); return; }
                     if (result != null) deliverPreview(row, key, result, token != 0);
-                    if (loadsFull(row.kind) && (token == 0 || result == null)) requestFull(handle, row, key, token);
-                    else finishLoad(handle, row, key, result != null);
+                    boolean held = held(row);
+                    if (loadsFull(row.kind) && (token == 0 || result == null) && !held)
+                        requestFull(handle, row, key, token);
+                    // Held for a tap is not a failure, also where no small version came with the message.
+                    else finishLoad(handle, row, key, result != null || held);
                 });
             });
         } catch (RejectedExecutionException full) { finishLoad(handle, row, key, false); }
@@ -560,9 +591,12 @@ final class ChatMedia {
             if (view != null && key.equals(entry.getValue()) && key.equals(view.getTag())) {
                 if (!motion.moving(view, key)) {
                     view.setImageBitmap(bitmap);
-                    if (!(view instanceof Tile)) style(view, row.kind, sized, dp(PHOTO_WIDTH_DP));
+                    if (!(view instanceof Tile)) {
+                        style(view, row.kind, sized, dp(PHOTO_WIDTH_DP));
+                        if (!full && loadsFull(row.kind) && held(row)) view.setForeground(new LoadMark());
+                    }
                 }
-                if (moves && !(view instanceof Tile)) {
+                if (moves && !(view instanceof Tile) && !saver.sparing()) {
                     offer(view, row, key, source.session(), tokenOf(key), sized);
                     motion.place();
                 }
@@ -731,7 +765,8 @@ final class ChatMedia {
     private void want(String thread, Avatar cached) {
         long now = System.currentTimeMillis();
         if (disposed || !disk.current() || loadingAvatars.contains(thread)
-                || cached != null && cached.appearance == appearance && !avatarStale(cached.saved, now)
+                || cached != null && cached.appearance == appearance
+                        && !DataSaver.refreshes(saver.sparing(), avatarStale(cached.saved, now))
                 || !retryAllowed(failedAt.get("a:" + thread), now)) return;
         long handle = source.session();
         if (handle == 0) return;
@@ -771,7 +806,7 @@ final class ChatMedia {
         long now = System.currentTimeMillis();
         if (cached != null && version == cached.version) {
             deliver(thread, cached.bitmap, version, cached.saved, handle, revision);
-            if (!avatarStale(cached.saved, now)) return true;
+            if (!DataSaver.refreshes(saver.sparing(), avatarStale(cached.saved, now))) return true;
         } else {
             AvatarDisk.Entry saved = disk.read(thread, version);
             if (saved != null) {
@@ -781,7 +816,7 @@ final class ChatMedia {
                 if (bitmap != null) {
                     try { deliver(thread, round(bitmap), version, saved.saved, handle, revision); }
                     finally { bitmap.recycle(); }
-                    if (!avatarStale(saved.saved, now)) return true;
+                    if (!DataSaver.refreshes(saver.sparing(), avatarStale(saved.saved, now))) return true;
                 }
             }
         }
@@ -888,6 +923,37 @@ final class ChatMedia {
             canvas.drawPath(hills, paint);
             paint.setStyle(Paint.Style.FILL);
             canvas.drawCircle(x-r*.45f, y-r*.34f, r*.14f, paint);
+        }
+        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
+        @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
+        @Override @SuppressWarnings("deprecation") public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    /** A dark disc with a downward arrow: the picture waits for a tap. */
+    private static final class LoadMark extends Drawable {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path arrow = new Path();
+        @Override public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            float r = Math.min(b.width(), b.height()) / 7f;
+            float x = b.exactCenterX(), y = b.exactCenterY();
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(PLAY_DISC);
+            canvas.drawCircle(x, y, r, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(2f, r / 9f));
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setColor(PLAY_ARROW);
+            arrow.reset();
+            arrow.moveTo(x, y - r * .45f);
+            arrow.lineTo(x, y + r * .25f);
+            arrow.moveTo(x - r * .32f, y - r * .05f);
+            arrow.lineTo(x, y + r * .27f);
+            arrow.lineTo(x + r * .32f, y - r * .05f);
+            arrow.moveTo(x - r * .4f, y + r * .5f);
+            arrow.lineTo(x + r * .4f, y + r * .5f);
+            canvas.drawPath(arrow, paint);
         }
         @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
         @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }

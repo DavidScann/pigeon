@@ -842,6 +842,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean voiced = attachment && count <= 1 && features.playsVoice()
                     && (message.kind == NativeInbox.KIND_VOICE || message.kind == NativeInbox.KIND_AUDIO);
             boolean available = attachment && !voiced && (message.kind != NativeInbox.KIND_OTHER || count > 0);
+            // Data saving may have left the picture for a tap.
+            boolean waits = previewed && features.waitsForTap(preview);
             String action = count > 1 ? count + " attachments · Tap to choose"
                     : available ? "Tap to open" : "Preview unavailable";
             String shown = previewed || voiced ? caption : message.unsent ? message.unsentNotice(own) : message.display();
@@ -873,8 +875,9 @@ final class NativeInboxAdapter extends BaseAdapter {
             String told = reached == null ? "" : ". " + reached;
             body.setContentDescription(showName ? null : author + ". " + shown + told);
             bindVoice(message, voiced, blue, selected, showName ? "" : author + ". ", told);
-            preview.setContentDescription(previewed ? (showName ? "" : author + ". ") + kindLabel(message.kind)
-                    + (caption.isEmpty() ? "" : ". " + caption) + ". " + action + told : null);
+            String pictured = previewed ? (showName ? "" : author + ". ") + kindLabel(message.kind)
+                    + (caption.isEmpty() ? "" : ". " + caption) + ". " : "";
+            preview.setContentDescription(previewed ? pictured + (waits ? "Tap to load" : action) + told : null);
             if (previewed) {
                 long binding = generation;
                 preview.fallback = () -> {
@@ -944,7 +947,14 @@ final class NativeInboxAdapter extends BaseAdapter {
                 return true;
             });
             preview.setOnClickListener(!previewed ? null : view -> {
-                if (bound == generation) features.openMedia(message);
+                if (bound != generation) return;
+                if (!features.waitsForTap(preview)) {
+                    features.openMedia(message);
+                    return;
+                }
+                features.loadNow(message);
+                features.preview(preview, message, dp(260), mediaStamp);
+                preview.setContentDescription(pictured + action + told);
             });
             preview.setOnLongClickListener(!previewed ? null : view -> {
                 if (bound != generation) return false;

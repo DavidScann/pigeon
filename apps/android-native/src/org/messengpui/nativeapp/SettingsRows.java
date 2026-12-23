@@ -15,7 +15,7 @@ import java.util.List;
  */
 final class SettingsRows {
     enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
-            CONNECTION, LOG_OUT }
+            CONNECTION, LOG_OUT, DATA_SAVER }
 
     /** The connection in one line. */
     enum Connection {
@@ -37,6 +37,9 @@ final class SettingsRows {
     static final String LOCK_NOTE = "Ask for your fingerprint, face or screen lock when you come back. It hides "
             + "the screen; it does not encrypt what is saved on this phone. Turning it on also turns off "
             + "notification previews and screenshots.";
+    static final String DATA_SAVER_NOTE = "On mobile data and other metered networks, pictures and videos "
+            + "load when you tap them";
+    static final String ANDROID_SAVER_NOTE = DATA_SAVER_NOTE + ". On because of Android’s Data Saver.";
     static final String NO_SCREEN_LOCK = "Set a screen lock on this phone to use app lock.";
 
     /** What the signed-in screen knows right now. */
@@ -47,6 +50,8 @@ final class SettingsRows {
         /** This account's switches are shown, by the status screen's own rule. */
         boolean switches;
         boolean previews, sending, sharing;
+        /** Data saver as chosen here, and Android's own for this app, which counts as on. */
+        boolean dataSaver, androidSaver;
         /** An account is signed in, so app lock is offered. */
         boolean account;
         /** App lock is on, the phone has a screen lock to check, and the chosen delay in words. */
@@ -109,6 +114,9 @@ final class SettingsRows {
                 facts.notifications ? "On" : "Off in Android settings", open));
         if (switches)
             preferences.add(toggle(Id.PREVIEWS, "Notification previews", PREVIEWS_NOTE, facts.previews, true));
+        preferences.add(toggle(Id.DATA_SAVER, "Data saver",
+                facts.androidSaver ? ANDROID_SAVER_NOTE : DATA_SAVER_NOTE,
+                facts.dataSaver || facts.androidSaver, open && !facts.androidSaver));
         sections.add(new Section(PREFERENCES, preferences));
         List<Row> privacy = new ArrayList<>();
         if (facts.account && open) {

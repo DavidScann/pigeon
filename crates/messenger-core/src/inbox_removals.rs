@@ -69,6 +69,7 @@ fn retire_message(tx: &Transaction<'_>, thread: &str, id: &str) -> Result<usize,
         tx.prepare_cached(sql)?.execute([id])?;
     }
     super::mentions::forget(tx, id)?;
+    super::reaction_news::forget(tx, id)?;
     super::cards::forget(tx, id)?;
     super::pins::forget(tx, thread, id)?;
     tx.execute(
@@ -281,6 +282,7 @@ impl InboxStore {
                     )?;
                 }
                 super::mentions::forget_thread(&tx, thread)?;
+                super::reaction_news::forget_thread(&tx, thread)?;
                 polls::retire_thread(&tx, thread)?;
                 super::cards::forget_thread(&tx, thread)?;
                 super::pins::forget_thread(&tx, thread)?;

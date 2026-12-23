@@ -289,7 +289,9 @@ final class MessageNotifier {
                 String thread = change.thread;
                 if (!current.contains(thread)) { RECENT.remove(thread); continue; }
                 if (!RECENT.apply(change)) continue;
-                boolean quiet = alerts.muted(thread) || silenced.contains(thread);
+                boolean muted = alerts.muted(thread) || silenced.contains(thread);
+                // A muted chat keeps showing only what mentions or answers the person, where asked for.
+                boolean quiet = muted && !(alerts.mentionsWhenMuted(thread) && RECENT.onlyForViewer(thread));
                 if (!RECENT.tracks(thread) || MessengerSyncState.open(thread) || quiet) {
                     RECENT.remove(thread);
                     // Cancelling would close a bubble the person is in, also one that was only read.
@@ -404,14 +406,16 @@ final class MessageNotifier {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null || conversation.isEmpty()) return;
         String thread = conversation.get(0).threadId;
-        if (alerts.accountMuted(thread)) return;
+        boolean onAccount = alerts.accountMuted(thread);
+        boolean muted = onAccount || alerts.muted(thread);
+        conversation = NotificationPlanner.audible(conversation, muted, alerts.mentionsWhenMuted(thread));
+        if (conversation.isEmpty()) return;
         // Only a chat that can be written to: never a request, spam, a blocked or a left one. Reads the inbox.
-        boolean bubble = Build.VERSION.SDK_INT >= 30 && alerts.previews() && !MessengerSyncState.open(thread)
-                && ChatShortcuts.writable(new java.io.File(context.getNoBackupFilesDir(),
-                        "web-inbox-" + account + ".sqlite").getAbsolutePath(), account, thread);
+        boolean bubble = bubbles(context, account, alerts, thread);
         synchronized (RECENT) {
+            // Asked again under the lock: muted since, unless it was muted already and only mentions are here.
             if (MessengerSyncState.signingOut || !RECENT.belongsTo(account) || MessengerSyncState.open(thread)
-                    || alerts.muted(thread)) return;
+                    || alerts.muted(thread) && !(muted && alerts.mentionsWhenMuted(thread))) return;
             if (bubble) BUBBLES.add(thread);
             else BUBBLES.remove(thread);
             String oldest = RECENT.oldestToEvict(thread);
@@ -421,8 +425,9 @@ final class MessageNotifier {
             // A reply notice kept across a restart carries over, so a new message does not hide it.
             Bundle kept = tracked ? null : extras(manager, thread);
             boolean previews = alerts.previews();
+            // A muted chat keeps no line from before it was muted beside a mention.
             List<Notice> lines = RECENT.append(thread,previews ? conversation : ActiveNotices.privateLines(conversation),
-                    current!=null && current.contains(thread));
+                    current!=null && current.contains(thread) && (!muted || RECENT.onlyForViewer(thread)));
             if (lines.isEmpty()) return;
             if (kept != null && kept.getBoolean(REPLY_ALONE) && account.equals(kept.getString(REPLY_ACCOUNT)))
                 RECENT.reply(thread, ReplyOutbox.Result.values()[kept.getInt(REPLY_STATE)],
@@ -432,17 +437,91 @@ final class MessageNotifier {
         }
     }
 
+    /** Whether this chat's notification may float. Reads the inbox. */
+    private static boolean bubbles(Context context, String account, ChatAlerts alerts, String thread) {
+        return Build.VERSION.SDK_INT >= 30 && alerts.previews() && !MessengerSyncState.open(thread)
+                && ChatShortcuts.writable(new java.io.File(context.getNoBackupFilesDir(),
+                        "web-inbox-" + account + ".sqlite").getAbsolutePath(), account, thread);
+    }
+
+    /** The numbers of the reactions shown now. */
+    static long[] reactionNumbers() {
+        synchronized (RECENT) { return RECENT.reactionNumbers(); }
+    }
+
+    /**
+     * A reaction to one of the person's messages, added to that chat's notification without a sound.
+     * Nothing for a muted chat, an open one or hidden names, whose notices say no more than that
+     * something is new.
+     */
+    static void react(Context context, String account, ChatAlerts alerts, long seq, Notice notice,
+            boolean replyable) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        String thread = notice.threadId;
+        if (manager == null || !alerts.previews() || alerts.muted(thread) || alerts.accountMuted(thread)) return;
+        boolean bubble = bubbles(context, account, alerts, thread);
+        synchronized (RECENT) {
+            if (MessengerSyncState.signingOut || !RECENT.belongsTo(account) || MessengerSyncState.open(thread)
+                    || alerts.muted(thread) || !alerts.previews()) return;
+            if (bubble) BUBBLES.add(thread);
+            else BUBBLES.remove(thread);
+            boolean tracked = RECENT.tracks(thread);
+            if (tracked) {
+                Set<String> current = posted(manager);
+                // Swiped away: the chat starts over with the reaction alone.
+                if (current == null || !current.contains(thread)) RECENT.remove(thread);
+            }
+            String oldest = RECENT.oldestToEvict(thread);
+            if (oldest != null) manager.cancel(TAG_PREFIX+oldest, THREAD_ID);
+            Bundle kept = tracked ? null : extras(manager, thread);
+            RECENT.react(seq, notice);
+            if (!RECENT.tracks(thread)) return;
+            if (kept != null && kept.getBoolean(REPLY_ALONE) && account.equals(kept.getString(REPLY_ACCOUNT)))
+                RECENT.reply(thread, ReplyOutbox.Result.values()[kept.getInt(REPLY_STATE)],
+                        kept.getString(REPLY_TEXT), notice.timestampMs);
+            RECENT.offer(thread, replyable);
+            publish(context, manager, thread, true, true, true);
+        }
+    }
+
+    /** Takes back the reactions among {@code asked} that the store no longer holds as they were. */
+    static void unreact(Context context, String account, ChatAlerts alerts, long[] asked,
+            Set<Long> standing) {
+        synchronized (RECENT) {
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            if (manager == null || MessengerSyncState.signingOut || !RECENT.belongsTo(account)) return;
+            Set<String> current = posted(manager);
+            if (current == null) return;
+            for (String thread : RECENT.unreact(asked, standing)) {
+                if (!current.contains(thread)) RECENT.remove(thread);
+                else if (RECENT.tracks(thread)) publish(context, manager, thread, true, alerts.previews());
+                else if (floats(context, manager, account, thread)) empty(context, manager, account, thread);
+                else manager.cancel(TAG_PREFIX+thread, THREAD_ID);
+            }
+            syncSummary(manager, Collections.<String>emptySet());
+        }
+    }
+
     /** Holds the lock. Posts the chat as it stands. */
     private static void publish(Context context, NotificationManager manager, String thread, boolean quiet,
             boolean previews) {
+        publish(context, manager, thread, quiet, previews, false);
+    }
+
+    /** Holds the lock. @param silent never sounds, also where nothing of the chat was posted yet */
+    private static void publish(Context context, NotificationManager manager, String thread, boolean quiet,
+            boolean previews, boolean silent) {
         List<Notice> lines = RECENT.lines(thread);
         ActiveNotices.Reply reply = RECENT.reply(thread);
         String token = RECENT.token(thread);
         if (token == null || lines.isEmpty() && reply == null) return;
         NoticeContent content = NoticeContent.of(lines, reply, RECENT.owner(), previews);
         String replyToken = previews ? RECENT.replyToken(thread) : null;
+        String likeToken = previews ? RECENT.likeToken(thread) : null;
+        boolean onlyReactions = RECENT.onlyReactions(thread);
         manager.notify(TAG_PREFIX + thread, THREAD_ID, message(context, RECENT.owner(), thread, content, reply,
-                quiet, token, replyToken, RECENT.newestReceived(thread)));
+                quiet, token, replyToken, likeToken, RECENT.newestReceived(thread), silent || onlyReactions,
+                onlyReactions));
         // A quiet update of one chat leaves the summary alone, unless the group has none yet.
         if (!quiet || !summaryShown) {
             manager.notify(SUMMARY_ID, summary(context));
@@ -549,6 +628,18 @@ final class MessageNotifier {
      */
     static Notification message(Context context, String account, String thread, NoticeContent content,
             ActiveNotices.Reply reply, boolean quiet, String token, String replyToken, String readMessage) {
+        return message(context, account, thread, content, reply, quiet, token, replyToken, null, readMessage, false,
+                false);
+    }
+
+    /**
+     * @param likeToken the Like action's one-use identity; null leaves the action out
+     * @param silent no sound or heads-up even where this posts the chat's notification anew
+     * @param nothingToRead no message is shown, so there is no Mark as read
+     */
+    static Notification message(Context context, String account, String thread, NoticeContent content,
+            ActiveNotices.Reply reply, boolean quiet, String token, String replyToken, String likeToken,
+            String readMessage, boolean silent, boolean nothingToRead) {
         Intent dismiss = new Intent(context, MessageDismissReceiver.class)
                 .setData(Uri.fromParts("messengpui", "dismiss-message/" + token, null))
                 .putExtra(MessageDismissReceiver.TOKEN, token);
@@ -557,9 +648,14 @@ final class MessageNotifier {
         Notification.Builder builder = builder(context, account, thread, content, quiet)
                 .setGroup(GROUP)
                 .setDeleteIntent(dismissPending);
+        // The summary is silent, so leaving the alert to it silences this one.
+        if (silent) builder.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY);
         if (reply != null) builder.addExtras(replyExtras(account, reply));
         if (replyToken != null && !content.hidden) builder.addAction(replyAction(context, account, thread, replyToken));
-        builder.addAction(readAction(context, account, thread, readMessage));
+        // One tap sends, so with app lock on there is none: it could not ask for the lock.
+        if (likeToken != null && !content.hidden && !LockGate.on(context))
+            builder.addAction(likeAction(context, account, thread, likeToken));
+        if (!nothingToRead) builder.addAction(readAction(context, account, thread, readMessage));
         if (Build.VERSION.SDK_INT >= 30 && !content.hidden && BUBBLES.contains(thread))
             builder.setBubbleMetadata(Bubble.of(context, account, thread, false));
         return builder.build();
@@ -580,6 +676,20 @@ final class MessageNotifier {
                 .addRemoteInput(new RemoteInput.Builder(MessageActionReceiver.TEXT).setLabel("Reply").build())
                 .setAllowGeneratedReplies(false);
         if (Build.VERSION.SDK_INT >= 28) action.setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY);
+        if (Build.VERSION.SDK_INT >= 31) action.setAuthenticationRequired(true);
+        return action.build();
+    }
+
+    /** A thumbs-up, sent as a reply of that one character through the reply outbox and its checks. */
+    @SuppressWarnings("deprecation")
+    private static Notification.Action likeAction(Context context, String account, String thread, String token) {
+        Intent like = actionIntent(context, MessageActionReceiver.LIKE, "like/" + token, account, thread)
+                .putExtra(MessageActionReceiver.TOKEN, token);
+        Notification.Action.Builder action = new Notification.Action.Builder(
+                Icon.createWithResource(context, android.R.drawable.ic_menu_send), MessageActionReceiver.LIKE_TEXT,
+                PendingIntent.getBroadcast(context, 12, like,
+                        PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE));
+        if (Build.VERSION.SDK_INT >= 28) action.setSemanticAction(Notification.Action.SEMANTIC_ACTION_THUMBS_UP);
         if (Build.VERSION.SDK_INT >= 31) action.setAuthenticationRequired(true);
         return action.build();
     }

@@ -14,7 +14,7 @@ partial packet, Retry full packet and Replay packet in order. Open Chats → Ope
 local inbox → 7 → Open at any time to inspect the result. Search for lighthouse
 or picnic. Each launcher preserves its own inbox across restarts and updates.
 Use --chat for the signed-in layout with a synthetic database, a sender that
-always refuses and no network. Its two permissions are for app lock and one
+always refuses and no network. Its three permissions are for data saver, app lock and one
 made-up notification that a bubble can come from. It accepts a single-ABI production build.
 The gear in its chat list header opens Settings, with made-up values; Dark mode
 works there, and Log out only asks and writes a log line.
@@ -41,7 +41,8 @@ ABIS = ("arm64-v8a", "x86_64")
 
 
 # App lock's check and the made-up notice that bubbles need. Never the network.
-CHAT_PERMISSIONS = ("android.permission.POST_NOTIFICATIONS", "android.permission.USE_BIOMETRIC")
+CHAT_PERMISSIONS = ("android.permission.ACCESS_NETWORK_STATE", "android.permission.POST_NOTIFICATIONS",
+        "android.permission.USE_BIOMETRIC")
 
 
 def demo_manifest(package, label, launcher):

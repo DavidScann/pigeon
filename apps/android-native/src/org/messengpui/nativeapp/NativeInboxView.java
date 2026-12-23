@@ -105,6 +105,12 @@ final class NativeInboxView {
          */
         default boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx, long stamp) { return false; }
         default long mediaStamp(NativeInbox.Message row) { return 0; }
+        /** Whether {@link #preview} left the picture in {@code view} for a tap, to spare the network. */
+        default boolean waitsForTap(ImageView view) { return false; }
+        /** The person asked for that picture: previewing the row again fetches it. */
+        default void loadNow(NativeInbox.Message row) {}
+        /** Whether older rows are asked for only once the reader is at the end of what is saved. */
+        default boolean sparingData() { return false; }
         /** Whether voice messages and audio files play in their own bubble. */
         default boolean playsVoice() { return false; }
         /**
@@ -1127,12 +1133,18 @@ final class NativeInboxView {
                 : rows.getLastVisiblePosition() >= adapter.getCount() - 1 - ahead;
     }
 
+    /** How near the end the reader is before more is asked of the server. Saved rows page as ever. */
+    private int serverReach() {
+        return DataSaver.reach(features != null && features.sparingData(), AHEAD);
+    }
+
     /** Whether the reader is close to where saved rows end or a hole can start. */
     private boolean nearGap() {
-        if (displayed.active().nextCursor == null && oldestWithin(AHEAD)) return true;
+        int reach = serverReach();
+        if (displayed.active().nextCursor == null && oldestWithin(reach)) return true;
         long floor = older >> 3;
         if (displayed.screen != Screen.HISTORY || floor <= 0) return false;
-        long time = adapter.time(Math.max(0, rows.visiblePosition() - AHEAD));
+        long time = adapter.time(Math.max(0, rows.visiblePosition() - reach));
         return time > 0 && time <= floor;
     }
 
@@ -1141,7 +1153,7 @@ final class NativeInboxView {
         if (!current() || choosing != null) return;
         NativeInboxController.Pane pane = displayed.active();
         if (!pane.loaded || displayed.loading || pane.error != NativeInbox.Error.NONE || catchUp()) return;
-        if (displayed.screen == Screen.SEARCH && oldestWithin(AHEAD)) moreFromServer();
+        if (displayed.screen == Screen.SEARCH && oldestWithin(serverReach())) moreFromServer();
         if (pane.nextCursor != null && oldestWithin(AHEAD)) {
             controller.loadMore(displayed.screen);
             return;

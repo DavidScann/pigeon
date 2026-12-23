@@ -17,6 +17,14 @@ final class NativeNotify {
     /** Recheck at most 50 already posted rows by ID, without moving the arrival cursor. */
     static native String activeNative(String inboxPath, String account, String[] ids);
 
+    /**
+     * The reactions to this account's messages saved after the number {@code after} (none when it is
+     * negative) and stamped from {@code sinceMs}, with which of the {@code posted} numbers still stand.
+     * JSON: {@code {"ok":true,"head":n,"reactions":[{seq,message_id,thread_id,sender_id,emoji,
+     * timestamp_ms,kind,title,sender_name}],"standing":[n]}} or {@code {"ok":false,...}}.
+     */
+    static native String reactionsNative(String inboxPath, String account, long after, long sinceMs, long[] posted);
+
     /** Largest {@code limit} the native side accepts. */
     static final int MAX_LIMIT = 50;
 

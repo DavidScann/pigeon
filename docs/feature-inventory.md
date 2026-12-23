@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**177 rows: 91 yes, 30 partly, 56 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
+**177 rows: 95 yes, 31 partly, 51 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
 
 How to read it:
 
@@ -185,7 +185,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Media, files and links | **partly**: saved on this device only | `SharedMediaScreen.java:121` | facts |
 | Pinned messages row | **partly**: plain chats | `ChatDetails.java:137` | live |
 | Create a group with this person † | **yes**: from the chat's details | `ChatDetails.java` | live |
-| Read receipts for this chat only | **no**: one switch for the account | `SettingsRows.java:106` | offline |
+| Read receipts for this chat only | **yes**: on this device | `inbox_receipts_off.rs`, `activity.rs` | live |
 | Verify end-to-end encryption keys | **no** | ref “Verify end-to-end encryption” | facts |
 | Delete chat | **partly**: plain chats | `ChatManageFlow.java:292` | live, facts |
 
@@ -202,7 +202,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Approve people who ask to join | **no** | ref “Admin approval” | facts |
 | Invite link and QR code for a group | **no** | ref “Copy group link” | facts |
 | Send messages in encrypted groups | **yes**: tried only on synthetic data | `NativeSendBar.java:33` | live |
-| Mute @mention and reply notifications separately † | **no** | `NoticeContent.java:10` | offline |
+| Mute @mention and reply notifications separately † | **yes**: a muted group can still tell of them; not of @everyone | `NotificationPlanner.java`, `inbox_notify.rs` | live |
 | Communities and channels | **no** | ref “Suggested channel” | facts, owner |
 
 ## Calls
@@ -223,12 +223,12 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Push when the app is stopped | **no**: needs the foreground connection | `MessengerSyncService.java:31` | facts, owner |
 | Reply from the notification | **yes** | `MessageNotifier.java:560` | live |
 | Mark as read from the notification | **yes** | `MessageNotifier.java:572` | live |
-| React with a like from the notification † | **no** | `MessageNotifier.java:572` | offline |
+| React with a like from the notification † | **partly**: sends 👍 as a reply, not a reaction on the message | `MessageActionReceiver.java` | live |
 | Bubbles / chat heads | **yes**: Android bubbles from version 11; no floating heads before that | `BubbleActivity.java` | live |
 | Mute a chat for a time | **yes**: this device or the account | `ChatAlerts.java:12`, `ChatManager.java:386` | live |
 | Hide names and text | **yes** | `SettingsRows.java:101` | — |
 | Sounds and vibration | **yes**: through Android's notification settings | `SettingsRows.java:98` | — |
-| Reaction notifications † | **no** | `MessageNotifier.java:52` | offline |
+| Reaction notifications † | **yes**: silent, none for old reactions | `ReactionNews.java`, `inbox_reaction_news.rs` | live |
 
 ## Settings, privacy and safety
 
@@ -244,7 +244,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Who can message you (delivery settings) † | **no** | ref “Choose who can share your contact info” | facts |
 | Secure storage and chat restore | **no**: offline decrypt core only, linked by nothing | ref “Turn on secure storage”, `code.rs:12` | owner |
 | App lock | **yes** | `AppLock.java`, `LockGate.java` | — |
-| Data saver | **no** | ref “Data saver” | offline |
+| Data saver | **yes**: on metered networks pictures load on a tap | `DataSaver.java` | live |
 | Language choice | **partly**: English text only; logged-out language sheet | `MainActivity.java:87` | owner |
 | Name and profile picture shown in Settings | **yes** | `SettingsScreen.java:19` | — |
 | Your QR code and message link | **no** | ref “Show QR code” | facts |

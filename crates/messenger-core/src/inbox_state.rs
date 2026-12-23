@@ -403,20 +403,24 @@ fn apply_one(tx: &Transaction<'_>, change: &InboxChange) -> Result<ChangeOutcome
         }
         InboxChange::Reaction { message_id, sender_id, emoji, timestamp_ms } => {
             let at = *timestamp_ms as i64;
-            let known: Option<i64> = tx
+            let known: Option<(i64, String)> = tx
                 .query_row(
-                    "SELECT timestamp_ms FROM inbox_reactions WHERE message_id=?1 AND sender_id=?2",
+                    "SELECT timestamp_ms,emoji FROM inbox_reactions WHERE message_id=?1 AND sender_id=?2",
                     [message_id, sender_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
             match known {
-                Some(seen) if seen >= at => Ok(ChangeOutcome::Unchanged),
-                Some(_) => {
+                Some((seen, _)) if seen >= at => Ok(ChangeOutcome::Unchanged),
+                Some((_, before)) => {
                     tx.execute(
                         "UPDATE inbox_reactions SET emoji=?3,timestamp_ms=?4 WHERE message_id=?1 AND sender_id=?2",
                         params![message_id, sender_id, emoji, at],
                     )?;
+                    // The same emoji under a newer stamp is the same reaction, told already.
+                    if !emoji.is_empty() && before != *emoji {
+                        super::reaction_news::note(tx, message_id, sender_id)?;
+                    }
                     Ok(ChangeOutcome::Applied)
                 }
                 None => {
@@ -428,6 +432,9 @@ fn apply_one(tx: &Transaction<'_>, change: &InboxChange) -> Result<ChangeOutcome
                         "INSERT INTO inbox_reactions(message_id,sender_id,emoji,timestamp_ms) VALUES(?1,?2,?3,?4)",
                         params![message_id, sender_id, emoji, at],
                     )?;
+                    if !emoji.is_empty() {
+                        super::reaction_news::note(tx, message_id, sender_id)?;
+                    }
                     Ok(ChangeOutcome::Applied)
                 }
             }

@@ -690,13 +690,14 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void details(String thread, Runnable refresh, Runnable search) {
         if (thread == null || disposed || details != null || MessengerSyncState.signingOut) return;
         detailsThread = thread;
-        manager.load(thread, chat -> chatHeading(thread, title -> {
+        ChatDetailsScreen.Host host = detailsHost(thread, refresh, search);
+        host.chat(chat -> chatHeading(thread, title -> {
             if (details != null || !thread.equals(detailsThread)) return;
             if (activity.isFinishing() || activity.isDestroyed()) {
                 detailsThread = null;
                 return;
             }
-            details = new ChatDetailsScreen(activity, account, palette, detailsHost(thread, refresh, search), () -> {
+            details = new ChatDetailsScreen(activity, account, palette, host, () -> {
                 details = null;
                 detailsThread = null;
             });
@@ -725,10 +726,22 @@ final class WebChatTools implements NativeInboxView.Features {
     private ChatDetailsScreen.Host detailsHost(String thread, Runnable refresh, Runnable search) {
         Runnable changed = after(thread, refresh);
         return new ChatDetailsScreen.Host() {
-            public void chat(java.util.function.Consumer<ChatManageFlow.Chat> done) { manager.load(thread, done); }
+            /** This chat's receipt switch, read with the chat so that both are of one moment. */
+            private Boolean receiptsOff;
+
+            public void chat(java.util.function.Consumer<ChatManageFlow.Chat> done) {
+                manager.load(thread, chat -> readReceiptsOff(thread, off -> {
+                    receiptsOff = off;
+                    done.accept(chat);
+                }));
+            }
             public void name(java.util.function.Consumer<String> done) { chatHeading(thread, done); }
             public ChatDetails details(ChatManageFlow.Chat chat) {
-                return ChatDetails.of(chat, alerts.muted(thread), quickEmoji(thread), System.currentTimeMillis());
+                NativeSendSetting.Store switches = NativeSendSetting.of(activity.getSharedPreferences(
+                        MessengerSyncService.PREFERENCES, Context.MODE_PRIVATE));
+                return ChatDetails.of(chat, alerts.muted(thread), quickEmoji(thread), System.currentTimeMillis(),
+                        new ChatDetails.Local(receiptsOff, NativeSendSetting.allowed(switches, account),
+                                NativeSendSetting.sharesActivity(switches, account), alerts.mentionsWhenMuted(thread)));
             }
             public void avatar(TextView view) { media.avatar(view, thread); }
             public int pictureColor() { return NativeInboxAdapter.avatarColor(thread); }
@@ -754,6 +767,32 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private String inboxPath() {
         return new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
+    }
+
+    /** Null when the saved choice cannot be read, which leaves the row out. */
+    private void readReceiptsOff(String thread, java.util.function.Consumer<Boolean> done) {
+        String path = inboxPath();
+        try {
+            NativeInbox.execute(() -> {
+                int state = NativeWebSession.receiptsOffNative(path, account, thread);
+                activity.runOnUiThread(() -> done.accept(state < 0 ? null : state == 1));
+            });
+        } catch (RejectedExecutionException busy) { done.accept(null); }
+    }
+
+    private void setReceiptsOff(String thread, boolean off, Runnable changed) {
+        String path = inboxPath();
+        try {
+            NativeInbox.execute(() -> {
+                boolean saved = NativeWebSession.setReceiptsOffNative(path, account, thread, off);
+                if (saved) NativeInbox.Changes.publish(path, account);
+                activity.runOnUiThread(() -> {
+                    if (disposed) return;
+                    if (!saved) note("Could not change read receipts");
+                    changed.run();
+                });
+            });
+        } catch (RejectedExecutionException busy) { note("Could not change read receipts"); }
     }
 
     private void markUnread(String thread, boolean unread) {
@@ -836,6 +875,11 @@ final class WebChatTools implements NativeInboxView.Features {
                 break;
             case MARK_READ: markUnread(thread, false); break;
             case MARK_UNREAD: markUnread(thread, true); break;
+            case DEVICE_MENTIONS:
+                alerts.mentionsWhenMuted(thread, !Boolean.TRUE.equals(item.checked));
+                changed.run();
+                break;
+            case DEVICE_RECEIPTS: setReceiptsOff(thread, Boolean.TRUE.equals(item.checked), changed); break;
             case NEW_GROUP:
                 if (details != null) details.dismiss();
                 manager.newGroup(opened -> { if (!disposed && openChat != null) openChat.accept(opened); },
@@ -1079,6 +1123,9 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void cardPicture(ImageView view, NativeInbox.Message row) { media.card(view, row); }
+    @Override public boolean waitsForTap(ImageView view) { return media.waits(view); }
+    @Override public void loadNow(NativeInbox.Message row) { media.loadNow(row); }
+    @Override public boolean sparingData() { return media.sparing(); }
 
     static Bitmap sample(byte[] data, int edge) {
         BitmapFactory.Options o = new BitmapFactory.Options();

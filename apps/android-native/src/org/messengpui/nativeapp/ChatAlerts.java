@@ -61,6 +61,19 @@ final class ChatAlerts {
         editor.apply();
     }
 
+    /** A second key beside {@link #key}, for the choice to hear of mentions in a muted chat. */
+    static String mentionKey(String thread) { return "mention." + key(thread).substring("mute.".length()); }
+
+    /** Whether a muted chat still tells of mentions and replies. Off until chosen. */
+    boolean mentionsWhenMuted(String thread) { return preferences.getBoolean(mentionKey(thread), false); }
+
+    void mentionsWhenMuted(String thread, boolean on) {
+        SharedPreferences.Editor editor = preferences.edit();
+        if (on) editor.putBoolean(mentionKey(thread), true);
+        else editor.remove(mentionKey(thread));
+        editor.apply();
+    }
+
     boolean previews() { return !preferences.getBoolean(HIDE,false); }
     void previews(boolean show) { preferences.edit().putBoolean(HIDE,!show).apply(); }
     void clear() { preferences.edit().clear().apply(); }
