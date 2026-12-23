@@ -16,15 +16,19 @@ import java.util.function.IntConsumer;
  * <p>One video at a time in the whole process, on a thread of its own. The caller waits and watches it: a cancel, or
  * a codec that puts nothing out for {@link #STALL_MS}, ends the wait within a second even when a call into the codec
  * never returns. Such a thread is left to close what it holds when it does return, and nothing more is converted
- * until then.
+ * until then. A converter that only crawls is given up on too, after a time that follows from the video's length.
  */
 final class VideoMaker {
     static final long STALL_MS = 10_000;
     /** How long an ending thread is waited for. */
     static final long END_MS = 900;
+    /** The most a conversion takes: this, and {@link #SLOW_TIMES} the video's length. */
+    static final long SLOW_MS = 120_000;
+    static final long SLOW_TIMES = 10;
 
     static final String STALLED = "This phone\u2019s video converter stopped responding, so the video wasn\u2019t sent";
     static final String STUCK = "This phone\u2019s video converter stopped responding. Restart the app to try again";
+    static final String TOO_SLOW = "This phone\u2019s video converter is too slow for this video, so it wasn\u2019t sent";
 
     static final class Result {
         /** The finished file, which the caller lets go of. */
@@ -62,6 +66,9 @@ final class VideoMaker {
     private static final class Job {
         volatile boolean stop;
         volatile long beat = System.nanoTime();
+        final long began = beat;
+        /** How long it may take in all, in nanoseconds; set once the length is known. */
+        volatile long most = Long.MAX_VALUE;
         /** Being written; deleted by whichever thread ends first. */
         File file;
         boolean left, over;
@@ -75,16 +82,22 @@ final class VideoMaker {
     private static Thread working;
     private static boolean stuck;
 
-    private final long stallMs, endMs;
+    private final long stallMs, endMs, slowMs, slowTimes;
     /** Run first on the working thread. */
     private final Runnable background;
 
     VideoMaker(Runnable background) { this(background, STALL_MS, END_MS); }
 
     VideoMaker(Runnable background, long stallMs, long endMs) {
+        this(background, stallMs, endMs, SLOW_MS, SLOW_TIMES);
+    }
+
+    VideoMaker(Runnable background, long stallMs, long endMs, long slowMs, long slowTimes) {
         this.background = background;
         this.stallMs = stallMs;
         this.endMs = endMs;
+        this.slowMs = slowMs;
+        this.slowTimes = slowTimes;
     }
 
     /** What the source is, read under the same watch. */
@@ -135,12 +148,13 @@ final class VideoMaker {
             }
         }, "video");
         start(thread, cancelled);
-        boolean stalled = false;
+        boolean stalled = false, slow = false;
         while (thread.isAlive()) {
             join(thread, 50);
             boolean given = cancelled.getAsBoolean() || Thread.currentThread().isInterrupted();
             stalled = !given && System.nanoTime() - job.beat > stallMs * 1_000_000;
-            if (!given && !stalled) continue;
+            slow = !given && !stalled && System.nanoTime() - job.began > job.most;
+            if (!given && !stalled && !slow) continue;
             job.stop = true;
             join(thread, endMs);
             break;
@@ -157,6 +171,7 @@ final class VideoMaker {
         }
         if (thread.isAlive()) giveUp(thread);
         if (stalled) throw new VideoRules.Refused(STALLED);
+        if (slow) throw new VideoRules.Refused(TOO_SLOW);
         throw new LargeAttachment.Cancelled();
     }
 
@@ -204,6 +219,7 @@ final class VideoMaker {
         catch (VideoRules.Refused refused) { throw refused; }
         catch (IOException | RuntimeException unreadable) { throw new VideoRules.Refused(VideoRules.UNREADABLE); }
         job.beat();
+        job.most = (slowMs + slowTimes * (facts.durationUs / 1000)) * 1_000_000;
         List<VideoRules.Attempt> attempts = VideoRules.plan(facts, limit, toneMaps);
         long room = files.take(sealed, limit);
         try {

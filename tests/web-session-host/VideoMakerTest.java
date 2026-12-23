@@ -531,6 +531,7 @@ public final class VideoMakerTest {
             codecTrouble();
             cancel();
             stalls();
+            crawls();
             oneAtATime();
             room();
             memory();
@@ -769,6 +770,22 @@ public final class VideoMakerTest {
         settle(codecs);
         clean(codecs, "hung");
         check(refused(next, PLAIN) == null, "once it returns, conversion works again");
+    }
+
+    /** Something keeps coming out, so it is no stall, yet it would never be done. */
+    private static void crawls() throws Exception {
+        Fake codecs = new Fake();
+        codecs.seconds = 120;
+        codecs.slowMs = 5;
+        long before = System.nanoTime();
+        String why = null;
+        try { new VideoMaker(() -> {}, 5_000, 300, 300, 0).make(codecs, PLAIN, false, true, files, new Person())
+                .data.release(); }
+        catch (VideoRules.Refused no) { why = no.getMessage(); }
+        long took = (System.nanoTime() - before) / 1_000_000;
+        check(VideoMaker.TOO_SLOW.equals(why) && took >= 300 && took < 2_000, "a crawl is given up on: " + why + " " + took);
+        settle(codecs);
+        clean(codecs, "crawling");
     }
 
     private static void settle(Fake codecs) {
