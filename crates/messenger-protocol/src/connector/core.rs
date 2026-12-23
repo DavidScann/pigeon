@@ -27,7 +27,7 @@ use crate::{
         machine::{Event, FatalError, GatewayConfig, GatewayError, GatewayMachine, OneOffMode},
         request::{RequestError, RequestType, encode_request},
         response::parse_publish_response,
-        sync::{DatabaseSync, INITIAL_DATABASES, SyncParams},
+        sync::{DATABASE_MAILBOX, DatabaseSync, INITIAL_DATABASES, SyncParams},
         task::{MarkThreadRead, ModifyMessage, SendReaction, SendTextMessage, TaskBatch},
     },
     lightspeed::{
@@ -363,6 +363,7 @@ struct Live {
     machine: GatewayMachine,
     pending: BTreeMap<StreamId, Pending>,
     databases: BTreeMap<i64, DatabaseState>,
+    mailbox: super::mailbox::Mailbox,
     encrypted_threads: BTreeSet<i64>,
     dead: bool,
 }
@@ -511,6 +512,7 @@ impl Connector {
             machine: GatewayMachine::new(GatewayConfig::default(), Instant::now()),
             pending: BTreeMap::new(),
             databases: BTreeMap::new(),
+            mailbox: Default::default(),
             encrypted_threads: BTreeSet::new(),
             dead: false,
         });
@@ -546,12 +548,11 @@ impl Connector {
                     channel,
                 );
             }
-            // Resuming without a cursor makes the gateway end the stream at once.
-            if !sync.send_sync_params && sync.last_applied_cursor.is_none() {
-                self.page.errors.push(ConnectorEvent::Error {
-                    detail: format!("database {database} has no starting cursor from the page"),
-                });
-                continue;
+            // Some bootstrap pages omit the prefetched mailbox and database 95.
+            // A null cursor ends a resume stream immediately. Start a fresh sync
+            // on that database's channel so it can also receive later pushes.
+            if sync.last_applied_cursor.is_none() {
+                sync.send_sync_params = true;
             }
             let query = sync.query(&self.sync_params, epoch, version)?;
             let envelope = encode_request(
@@ -799,7 +800,7 @@ impl Connector {
         out.append(&mut self.page.errors);
         let page_records = std::mem::take(&mut self.page.records);
         if !page_records.is_empty() {
-            self.handle_records(&mut live, page_records, now, &mut out);
+            self.handle_records(&mut live, page_records, false, now, &mut out);
         }
         live.machine.handle_timeout(now);
         flush(&mut live);
@@ -831,6 +832,18 @@ impl Connector {
         let at = now + started.elapsed();
         live.machine.handle_timeout(at);
         self.process_events(&mut live, at, &mut out);
+        if !live.dead && let Some(state) = live.databases.get(&DATABASE_MAILBOX).filter(|s| s.done) {
+            live.mailbox.dispatch(at, || {
+                let mut sync = DatabaseSync::initial(DATABASE_MAILBOX)?;
+                sync.send_sync_params = true;
+                let epoch = self.time_ids.next_now().ok()?;
+                let query = sync.query(&self.sync_params, epoch, self.version().ok()?).ok()?;
+                let request = self.requests.next_id();
+                let envelope = encode_request(&self.gateway_app_id, request, query.kind, &query.payload).ok()?;
+                live.machine.send(state.stream, envelope.as_bytes(), at).ok()?;
+                Some(i64::from(request))
+            });
+        }
         flush(&mut live);
         if live.dead {
             live.transport.close();
@@ -910,14 +923,14 @@ impl Connector {
             match event {
                 Event::Response { stream, payload } => {
                     let pending = live.pending.remove(&stream);
-                    self.handle_payload(live, payload.as_bytes(), pending.as_ref(), now, out);
+                    self.handle_payload(live, stream, payload.as_bytes(), pending.as_ref(), now, out);
                 }
                 Event::Data {
                     stream,
                     payload,
                     ack_id,
                 } => {
-                    self.handle_payload(live, payload.as_bytes(), None, now, out);
+                    self.handle_payload(live, stream, payload.as_bytes(), None, now, out);
                     if let Some(ack_id) = ack_id {
                         let _ = live.machine.acknowledge(stream, ack_id);
                     }
@@ -1045,6 +1058,7 @@ impl Connector {
     fn handle_payload(
         &mut self,
         live: &mut Live,
+        stream: StreamId,
         bytes: &[u8],
         pending: Option<&Pending>,
         now: Instant,
@@ -1064,6 +1078,7 @@ impl Connector {
         }
         #[cfg(feature = "shape-recorder")]
         let source = pending.map_or(shape::Source::Other, |p| p.source);
+        let mut refresh = false;
         let decoded = (|| {
             let envelope = parse_publish_response(bytes).map_err(|e| {
                 #[cfg(feature = "shape-recorder")]
@@ -1102,11 +1117,21 @@ impl Connector {
             })?;
             #[cfg(feature = "shape-recorder")]
             shape::table().calls(source, &steps.calls);
-            lightspeed::records(&steps).map(Some).map_err(|e| {
+            let parsed = lightspeed::records(&steps).map(Some).map_err(|e| {
                 #[cfg(feature = "shape-recorder")]
                 shape::table().unreadable(source, shape::Stage::Record, "RecordError", bytes.len());
                 error_event("lightspeed record", &e)
-            })
+            });
+            if live.databases.get(&DATABASE_MAILBOX).is_some_and(|db| db.stream == stream) {
+                refresh = envelope.request_id().is_some_and(|id|
+                    live.mailbox.answered(id, parsed.is_ok(), now));
+                // A cursor resume can itself answer with a sequence-only
+                // transaction. It must not start another snapshot.
+                if !refresh && let Ok(Some(records)) = &parsed {
+                    live.mailbox.observe(records, now);
+                }
+            }
+            parsed
         })();
         // A different stream, a missing request ID or an undecodable answer cannot
         // acknowledge an optimistic reaction. Never treat removal from a queue as success.
@@ -1168,7 +1193,7 @@ impl Connector {
                 records.retain(|record| {
                     !lightspeed::is_search_row(record) && !lightspeed::is_message_search_row(record)
                 });
-                self.handle_records(live, records, now, out)
+                self.handle_records(live, records, refresh, now, out)
             }
             Ok(None) => (),
             Err(event) => out.push(event),
@@ -1181,6 +1206,7 @@ impl Connector {
         &mut self,
         live: &mut Live,
         records: Vec<Record>,
+        refresh: bool,
         now: Instant,
         out: &mut Vec<ConnectorEvent>,
     ) {
@@ -1271,7 +1297,7 @@ impl Connector {
                         });
                     }
                 }
-                Record::SyncStart(start) => self.advance_sync(live, start, now, &mut derived),
+                Record::SyncStart(start) => self.advance_sync(live, start, refresh, now, &mut derived),
                 Record::SyncFailed(failure) => derived.push(ConnectorEvent::Error {
                     detail: format!("sync of database {} failed", failure.database_id),
                 }),
@@ -1291,13 +1317,15 @@ impl Connector {
         &mut self,
         live: &mut Live,
         start: &lightspeed::SyncTransactionStart,
+        refresh: bool,
         now: Instant,
         out: &mut Vec<ConnectorEvent>,
     ) {
         let Some(state) = live.databases.get_mut(&start.database_id) else {
             return;
         };
-        if state.done {
+        let refreshing = refresh && start.database_id == DATABASE_MAILBOX;
+        if state.done && !refreshing {
             return;
         }
         let current = start.current_cursor.as_deref().unwrap_or("");
@@ -1310,6 +1338,9 @@ impl Connector {
             .sync
             .advance(current, next, start.send_sync_params, channel);
         if !more {
+            if refreshing {
+                return;
+            }
             state.done = true;
             out.push(ConnectorEvent::Synced {
                 database: start.database_id,
@@ -1324,13 +1355,12 @@ impl Connector {
                 .next_now()
                 .map_err(|_| ConnectorError::Clock)?;
             let query = state.sync.query(&self.sync_params, epoch, version)?;
-            let envelope = encode_request(
-                &self.gateway_app_id,
-                self.requests.next_id(),
-                query.kind,
-                &query.payload,
-            )?;
+            let request = self.requests.next_id();
+            let envelope = encode_request(&self.gateway_app_id, request, query.kind, &query.payload)?;
             live.machine.send(stream, envelope.as_bytes(), now)?;
+            if refreshing {
+                live.mailbox.resume(request, next, now);
+            }
             Ok(())
         });
         if let Err(error) = sent {

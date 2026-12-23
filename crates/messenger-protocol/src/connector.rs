@@ -14,6 +14,7 @@
 mod chat_state;
 mod core;
 mod history;
+mod mailbox;
 mod http;
 mod join;
 mod manage;

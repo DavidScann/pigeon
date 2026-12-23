@@ -589,7 +589,7 @@ fn page_records_arrive_on_the_first_poll_without_sync_starts() {
 }
 
 #[test]
-fn a_database_without_a_page_cursor_is_not_opened() {
+fn missing_page_cursors_start_fresh_streams_on_their_own_channels() {
     let mut h = harness_with_page(page_html_with_calls(
         ACCOUNT,
         vec![thread_call(THREAD, 2, "Synthetic group")],
@@ -600,22 +600,19 @@ fn a_database_without_a_page_cursor_is_not_opened() {
         .iter()
         .filter(|f| matches!(f, Frame::EstablishStream { .. }))
         .count();
-    assert_eq!(establishes, 1, "only database 2 starts from sync params");
-    let details: Vec<String> = h
-        .poll(1)
-        .into_iter()
-        .filter_map(|event| match event {
-            ConnectorEvent::Error { detail } => Some(detail),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        details,
-        [
-            "database 1 has no starting cursor from the page",
-            "database 95 has no starting cursor from the page"
-        ]
-    );
+    assert_eq!(establishes, 3);
+    let requests: Vec<_> = frames.iter().filter(|f| matches!(f, Frame::Data(_)))
+        .map(request_json).collect();
+    assert_eq!(requests.len(), 3);
+    for (request, (database, channel)) in requests.iter().zip([(1, "mailbox"), (2, "contact"), (95, "contact")]) {
+        assert_eq!(request["type"], RequestType::SyncWithParams.code());
+        let payload: Value = serde_json::from_str(request["payload"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["database"], database);
+        assert!(payload["last_applied_cursor"].is_null());
+        let params: Value = serde_json::from_str(payload["sync_params"].as_str().unwrap()).unwrap();
+        assert_eq!(params["synthetic"], channel);
+    }
+    assert!(!h.poll(1).iter().any(|e| matches!(e, ConnectorEvent::Error { .. })));
 }
 
 #[test]
@@ -738,6 +735,62 @@ fn sync_follows_cursors_then_reports_synced() {
     assert!(events.iter().any(
         |e| matches!(e, ConnectorEvent::Synced { database: 1, cursor } if cursor.as_deref() == Some("c1"))
     ), "{events:?}");
+}
+
+#[test]
+fn sequence_notices_refresh_the_live_stream_without_repeating_startup() {
+    let mut h = harness();
+    h.connector.request_initial_sync().unwrap();
+    h.wire.take_sent();
+    let stream = StreamId(0);
+    let start = |current: &str, next: &str| {
+        call("executeFirstBlockForSyncTransactionV4", vec![
+            int(1), int(42), json!(current), json!(next), int(1), int(2),
+            json!(false), int(0), json!(false), int(1), int(0),
+        ])
+    };
+    let notice = |sequence| envelope(None, vec![
+        start("c1", "c2"),
+        call("disableSyncForSyncGroup", vec![int(95)]),
+        call("upsertSequenceId", vec![int(sequence), json!([9]), int(1)]),
+    ]);
+    h.wire.push(&[
+        establish_ok(stream),
+        data(stream, 0, false, &envelope(Some(1), vec![start("c0", "dummy_cursor")])),
+        data(stream, 1, true, &notice(10)),
+        data(stream, 2, true, &notice(11)),
+    ]);
+    let synced = |events: &[ConnectorEvent]| events.iter()
+        .filter(|e| matches!(e, ConnectorEvent::Synced { database: 1, .. })).count();
+    assert_eq!(synced(&h.poll(1)), 1);
+    let requests = |h: &Harness| h.wire.take_sent().iter().filter_map(|f| match f {
+        Frame::Data(d) if d.stream == stream => Some(request_json(f)),
+        Frame::EstablishStream { .. } => panic!("replaced the mailbox subscription"),
+        _ => None,
+    }).collect::<Vec<_>>();
+    let sent = requests(&h);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["type"], RequestType::SyncWithParams.code());
+    let snapshot = envelope(Some(4), vec![
+        start("", "fresh"), message_call(THREAD, "mid.$new", "group message"),
+    ]);
+    h.wire.push(&[data(stream, 3, true, &snapshot)]);
+    let events = h.poll(2);
+    assert_eq!(synced(&events), 0);
+    assert!(events.iter().any(|e| matches!(e, ConnectorEvent::Records { records, .. }
+        if records.iter().any(|r| matches!(r, Record::Message(m) if m.message_id == "mid.$new")))));
+    let sent = requests(&h);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["type"], RequestType::SyncWithCursor.code());
+    h.wire.push(&[
+        data(stream, 4, true, &envelope(Some(5), vec![start("fresh", "dummy_cursor")])),
+        data(stream, 5, true, &notice(11)),
+    ]);
+    assert_eq!(synced(&h.poll(4)), 0);
+    assert!(requests(&h).is_empty());
+    h.wire.push(&[data(stream, 6, true, &notice(12))]);
+    h.poll(5);
+    assert_eq!(requests(&h).len(), 1);
 }
 
 #[test]
