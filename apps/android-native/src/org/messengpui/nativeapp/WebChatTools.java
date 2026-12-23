@@ -171,6 +171,7 @@ final class WebChatTools implements NativeInboxView.Features {
     void pause() {
         ++mediaGeneration;
         sounding.pause();
+        media.rest();
         if (playback != null) playback.dismiss();
         closeReactions();
         if (viewer != null) viewer.pause();
@@ -997,7 +998,14 @@ final class WebChatTools implements NativeInboxView.Features {
         sounding.bind(view, row, said, told);
     }
 
-    @Override public void leftChat() { sounding.stop(); }
+    @Override public void leftChat() {
+        sounding.stop();
+        media.forgetMotion();
+    }
+
+    @Override public void placed() { media.place(); }
+
+    @Override public void rest() { media.rest(); }
 
     @Override public void historyChanged() { sounding.changed(); }
 

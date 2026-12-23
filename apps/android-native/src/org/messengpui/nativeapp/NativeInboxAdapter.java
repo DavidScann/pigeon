@@ -552,6 +552,10 @@ final class NativeInboxAdapter extends BaseAdapter {
                 reactions.setTranslationX(offset);
                 if (card != null) card.setTranslationX(offset);
                 if (voice != null) voice.setTranslationX(offset);
+                for (int i = 0; i < getChildCount(); i++) {
+                    View child = getChildAt(i);
+                    if (child.getTag() == ChatMotion.OVERLAY) child.setTranslationX(offset);
+                }
             }
         }
         private float downX, downY;

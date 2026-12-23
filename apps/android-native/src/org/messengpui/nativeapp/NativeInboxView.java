@@ -109,6 +109,10 @@ final class NativeInboxView {
          * null. TalkBack hears {@code said} before what it is, and {@code told} after it.
          */
         default void voiceBubble(VoiceBubble view, NativeInbox.Message row, String said, String told) {}
+        /** The list of the chat was laid out or scrolled: what is on screen may move, the rest must not. */
+        default void placed() {}
+        /** The list is covered or away: nothing moves until it is placed again. */
+        default void rest() {}
         /** The chat on screen was left, for the list or another chat. */
         default void leftChat() {}
         /** The open chat's messages were read again: what stopped being there must not go on. */
@@ -539,7 +543,11 @@ final class NativeInboxView {
         root.addView(options, new LinearLayout.LayoutParams(-1, -2));
         if (readOnly) {
             rows.watchEdges(this::loadAhead);
-            rows.watchPlace(this::placeButton, () -> jumping = null);
+            rows.watchPlace(() -> {
+                placeButton();
+                if (features != null) features.placed();
+            }, () -> jumping = null);
+            rows.watchCover(features == null ? null : features::rest);
         }
         controller.setListener(this::render);
         render(controller.state());
@@ -2013,7 +2021,7 @@ final class NativeInboxView {
         private boolean pendingEnd;
         private int pendingMatch = -1;
         private Runnable onVisible;
-        private Runnable onEdge, onPlace, onTouch;
+        private Runnable onEdge, onPlace, onTouch, onCover;
         private boolean posted;
         private final Runnable check = () -> {
             posted = false;
@@ -2031,6 +2039,9 @@ final class NativeInboxView {
         }
 
         void watchEdges(Runnable observer) { onEdge = observer; }
+
+        /** Runs when another window comes over the list, or the screen goes away. */
+        void watchCover(Runnable cover) { onCover = cover; }
 
         /** {@code place} runs after each layout or scroll, {@code touch} when a finger comes down. */
         void watchPlace(Runnable place, Runnable touch) {
@@ -2062,7 +2073,7 @@ final class NativeInboxView {
         }
 
         private void checkAfterLayout() {
-            if ((onVisible != null || onEdge != null) && !posted) posted = post(check);
+            if ((onVisible != null || onEdge != null || onPlace != null) && !posted) posted = post(check);
         }
 
         boolean visibleEndOf(int index) {
@@ -2077,6 +2088,7 @@ final class NativeInboxView {
         @Override public void onWindowFocusChanged(boolean focused) {
             super.onWindowFocusChanged(focused);
             if (focused) checkAfterLayout();
+            else if (onCover != null) onCover.run();
         }
 
         @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) {
@@ -2484,6 +2496,7 @@ final class NativeInboxView {
         rows.watchHead(null);
         rows.watchEdges(null);
         rows.watchPlace(null, null);
+        rows.watchCover(null);
         search.removeCallbacks(searchPause);
         status.removeCallbacks(searchPoll);
         header.removeCallbacks(dayTurn);
