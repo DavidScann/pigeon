@@ -25,6 +25,11 @@ final class ChatManageFlow {
     static final int PHOTO = 15;
     /** Also numbers in {@code web_connector/manage.rs}; the command's name is the message ID. */
     static final int PIN = 17, UNPIN = 18;
+    /**
+     * Also numbers in {@code web_connector/manage.rs}. Archiving has its own number all the way down:
+     * on the wire it is the delete task with one value changed, and nothing here may stand for both.
+     */
+    static final int ARCHIVE = 19, UNARCHIVE = 20, MARK_UNREAD = 21, MAKE_ADMIN = 22, REMOVE_ADMIN = 23;
     static final int MAX_NICKNAME = 50;
     static final long POLL_MS = 300, TIMEOUT_MS = 60_000, SAVED_TIMEOUT_MS = 15_000;
     /** Longer than the upload and the task together, so a late task is never reported early. */
@@ -43,18 +48,47 @@ final class ChatManageFlow {
     static final String FAILED = "Failed. The change was not made.";
     static final String UNKNOWN = "Unknown: Messenger has not confirmed this change. It may or may not have "
             + "happened. It will not be sent again; check the chat before trying again.";
+    static final String ARCHIVE_UNKNOWN = "Messenger has not shown this chat as archived, so it cannot be told "
+            + "whether it was. It will not be sent again. Look in Chats and in Archived chats, and in Meta’s "
+            + "Messenger, before trying again.";
+    static final String UNARCHIVE_UNKNOWN = "Messenger has not shown this chat back in Chats, so it cannot be told "
+            + "whether it is. It will not be sent again. Look in Chats and in Archived chats before trying again.";
+    static final String GONE_TITLE = "Check this chat";
+    static final String GONE = "Messenger said this chat was removed, not moved. It cannot be told whether it "
+            + "was deleted on your account. Look for it in Meta’s Messenger. Nothing more is sent.";
+    static final String ARCHIVED = "Chat archived", UNARCHIVED = "Chat unarchived", UNREAD_DONE = "Marked as unread";
+    static final String UNREAD_ENCRYPTED = "Marked unread on this device only. An encrypted chat cannot be marked "
+            + "on your account from here.";
+    static final String UNREAD_SENDING_OFF = "Marked unread on this device only. Turn on Allow sending to mark it "
+            + "on your account.";
+    static final String UNREAD_OFFLINE = "Marked unread on this device only. You are offline.";
+    static final String UNREAD_REFUSED = "Marked unread on this device only. Messenger did not accept the change "
+            + "on your account.";
+    static final String UNREAD_UNKNOWN = "Marked unread on this device. Messenger has not confirmed it on your "
+            + "account.";
+    static final String LIST_STALE = "This member list was out of date. Nothing was sent. Check it and try again.";
 
-    /** {@code PARTIAL} is an add that only some of the people were part of. */
-    enum Outcome { DONE, PARTIAL, FAILED, UNKNOWN }
+    /**
+     * {@code PARTIAL} is an add that only some of the people were part of. {@code GONE} is an archive
+     * or unarchive after which Messenger said the chat was removed.
+     */
+    enum Outcome { DONE, PARTIAL, FAILED, UNKNOWN, GONE }
 
     static final class Member {
         /** The saved name and what this chat calls the person; either can be empty. */
         final String id, name, nickname;
+        /** Messenger's rows name them an admin of the group. */
+        final boolean admin;
 
         Member(String id, String name, String nickname) {
+            this(id, name, nickname, false);
+        }
+
+        Member(String id, String name, String nickname, boolean admin) {
             this.id = id;
             this.name = name;
             this.nickname = nickname;
+            this.admin = admin;
         }
 
         /** The nickname when there is one, else the name. */
@@ -64,6 +98,8 @@ final class ChatManageFlow {
     /** One saved chat, as {@code NativeChatManager.infoNative} lays it out. */
     static final class Chat {
         final boolean encrypted, member, listed, blocked;
+        /** The account is an admin of this group. */
+        final boolean admin;
         final int kind;
         /** The folder the chat is in: inbox 0, requests 1, spam 2, archived 3, hidden 4. */
         final String folder;
@@ -82,15 +118,17 @@ final class ChatManageFlow {
             this.folder = v[6];
             this.peer = v[7];
             this.blocked = "1".equals(v[8]);
+            this.admin = "1".equals(v[9]);
             this.muteUntil = muteUntil;
             this.members = members;
         }
 
         static Chat parse(String[] v) {
-            if (v == null || v.length < 9 || v.length % 3 != 0) return null;
+            if (v == null || v.length < 10 || (v.length - 10) % 4 != 0) return null;
             try {
                 List<Member> members = new ArrayList<>();
-                for (int i = 9; i < v.length; i += 3) members.add(new Member(v[i], v[i + 1], v[i + 2]));
+                for (int i = 10; i < v.length; i += 4)
+                    members.add(new Member(v[i], v[i + 1], v[i + 2], "1".equals(v[i + 3])));
                 return new Chat(v, Integer.parseInt(v[1]), Long.parseLong(v[5]),
                         Collections.unmodifiableList(members));
             } catch (NumberFormatException malformed) {
@@ -103,6 +141,9 @@ final class ChatManageFlow {
 
         /** A plain group the account is in. */
         boolean inGroup() { return plain() && kind == 2 && member; }
+
+        /** A plain group the account is in and runs. */
+        boolean runsGroup() { return inGroup() && admin; }
 
         /** An encrypted group the account is in: only its name, photo and members can change. */
         boolean sealedGroup() { return encrypted && kind == 16 && member; }
@@ -137,7 +178,10 @@ final class ChatManageFlow {
         }
     }
 
-    enum Option { MEMBERS, RENAME, PHOTO, NICKNAMES, QUICK_EMOJI, THEME, MUTE, LEAVE, DELETE, ACCEPT, BLOCK, UNBLOCK }
+    enum Option {
+        MEMBERS, RENAME, PHOTO, NICKNAMES, QUICK_EMOJI, THEME, MUTE, ARCHIVE, UNARCHIVE, LEAVE, DELETE, ACCEPT, BLOCK,
+        UNBLOCK
+    }
 
     /** What to offer in place of the composer. A blocked person's chat elsewhere needs only the way back. */
     static List<Option> heldOptions(Chat chat) {
@@ -182,6 +226,9 @@ final class ChatManageFlow {
             out.add(Option.THEME);
         }
         if (inside) out.add(Option.MUTE);
+        // By the folder alone, as for deleting: a group that was left can be put away too.
+        if ("0".equals(chat.folder)) out.add(Option.ARCHIVE);
+        else if ("3".equals(chat.folder)) out.add(Option.UNARCHIVE);
         if (chat.inGroup()) out.add(Option.LEAVE);
         if (block != null) out.add(block);
         out.add(Option.DELETE);
@@ -216,6 +263,48 @@ final class ChatManageFlow {
 
         private Command asking(String title, String message, String button) {
             return new Command(action, thread, name, ids, muteUntil, photo, title, message, button);
+        }
+
+        /**
+         * The command of an option that needs nothing typed or picked, or null for every other option.
+         * Delete is made for {@link Option#DELETE} and for nothing else; there is no fallback.
+         */
+        static Command chosen(Option option, String thread, Chat chat) {
+            switch (option) {
+                case ARCHIVE: return archive(thread);
+                case UNARCHIVE: return unarchive(thread);
+                case LEAVE: return leave(thread);
+                case ACCEPT: return accept(thread);
+                case BLOCK: return block(thread, chat.who());
+                case UNBLOCK: return unblock(thread);
+                case DELETE: return delete(thread, chat.inGroup(), !chat.held());
+                default: return null;
+            }
+        }
+
+        static Command archive(String thread) {
+            return of(ARCHIVE, thread, "", new String[0], 0).asking("Archive this chat?",
+                    "It moves out of Chats to Archived chats on your account, on all your devices. Archiving does "
+                            + "not delete it. You find it in Settings under Archived chats.", "Archive");
+        }
+
+        static Command unarchive(String thread) {
+            return of(UNARCHIVE, thread, "", new String[0], 0);
+        }
+
+        static Command markUnread(String thread) {
+            return of(MARK_UNREAD, thread, "", new String[0], 0);
+        }
+
+        /** {@code who} names the person in the question. */
+        static Command admin(String thread, String id, String who, boolean make) {
+            return of(make ? MAKE_ADMIN : REMOVE_ADMIN, thread, "", new String[]{ id }, 0).asking(
+                    make ? "Make " + who + " an admin?" : "Remove " + who + " as admin?",
+                    make ? who + " will be able to remove people from this group and choose its admins, including "
+                            + "removing you as admin. Everyone in the group can see this change."
+                            : who + " stays in the group but can no longer manage it as an admin. Everyone in the "
+                                    + "group can see this change.",
+                    make ? "Make admin" : "Remove admin");
         }
 
         static Command quickEmoji(String thread, String emoji) {
@@ -355,8 +444,49 @@ final class ChatManageFlow {
             case DONE: return DONE;
             case PARTIAL: return PARTIAL;
             case FAILED: return FAILED;
+            case GONE: return GONE;
             default: return UNKNOWN;
         }
+    }
+
+    /** As {@link #text(Outcome)}, saying for an archive or unarchive what could not be told. */
+    static String text(Command command, Outcome outcome) {
+        if (outcome == Outcome.UNKNOWN && command.action == ARCHIVE) return ARCHIVE_UNKNOWN;
+        if (outcome == Outcome.UNKNOWN && command.action == UNARCHIVE) return UNARCHIVE_UNKNOWN;
+        return text(outcome);
+    }
+
+    /**
+     * The press that marked a chat unread on this device, taken to the account where that can be
+     * done: at most one request, and the device's mark stays whatever happens.
+     */
+    void markUnread(String thread, Chat chat) {
+        if (closed || chat == null || chat.held() || !chat.known()) return;
+        String kept = !chat.plain() ? UNREAD_ENCRYPTED : !port.sendingAllowed() ? UNREAD_SENDING_OFF
+                : !port.online() ? UNREAD_OFFLINE : null;
+        if (kept != null) screen.status(kept);
+        else start(Command.markUnread(thread), null);
+    }
+
+    /**
+     * The second line of a member's row: the saved name under a nickname, and in a plain group that
+     * the person is an admin. Empty when there is nothing to add.
+     */
+    static String underName(Member member, String account, boolean plain) {
+        String name = member.nickname.isEmpty() ? "" : member.id.equals(account) ? "You" : member.name;
+        if (!plain || !member.admin) return name;
+        return name.isEmpty() ? "Admin" : name + " \u00B7 Admin";
+    }
+
+    /**
+     * Whether a change of admin may still be asked for, from the chat as saved now. {@code shown} is
+     * the role the list drew. Null when it may; else what to say.
+     */
+    static String staleRole(Chat now, String id, boolean shown) {
+        if (now == null || !now.runsGroup()) return LIST_STALE;
+        for (Member one : now.members)
+            if (one.id.equals(id)) return one.admin == shown ? null : LIST_STALE;
+        return LIST_STALE;
     }
 
     private boolean ready() {
@@ -442,6 +572,7 @@ final class ChatManageFlow {
             }
             // "absent" means the session that took the command is gone, so its fate is not known.
             Outcome outcome = "done".equals(state) ? Outcome.DONE
+                    : "gone".equals(state) ? Outcome.GONE
                     : "partial".equals(state) ? Outcome.PARTIAL
                     : "failed".equals(state) ? Outcome.FAILED : Outcome.UNKNOWN;
             String created = outcome == Outcome.DONE && command.action == CREATE ? port.created(request) : null;

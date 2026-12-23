@@ -795,12 +795,18 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (RejectedExecutionException busy) { note("Could not change read receipts"); }
     }
 
-    private void markUnread(String thread, boolean unread) {
+    /** This device's mark first; a new mark is then asked for on the account where that can be done. */
+    private void markUnread(String thread, boolean unread, ChatManageFlow.Chat chat) {
         String path = inboxPath();
         try {
             NativeInbox.execute(() -> {
-                if (!NativeWebSession.markUnread(path, account, thread, unread)) {
+                boolean saved = NativeWebSession.markUnread(path, account, thread, unread);
+                if (!saved) {
                     activity.runOnUiThread(() -> { if (!disposed) note("Could not mark this chat"); });
+                } else if (unread) {
+                    activity.runOnUiThread(() -> {
+                        if (!disposed && !MessengerSyncState.signingOut) manager.markUnread(thread, chat);
+                    });
                 }
             });
         } catch (RejectedExecutionException busy) { note("Could not mark this chat"); }
@@ -812,7 +818,7 @@ final class WebChatTools implements NativeInboxView.Features {
             if (disposed || MessengerSyncState.signingOut) return;
             Runnable changed = after(thread, refresh);
             List<ChatDetails.Item> items = ChatDetails.menu(chat, alerts.muted(thread), unread,
-                    System.currentTimeMillis());
+                    System.currentTimeMillis(), manager.sendingAllowed());
             String[] labels = new String[items.size()];
             for (int i = 0; i < labels.length; i++) labels[i] = items.get(i).label;
             String name = chat == null ? "" : chat.shownName();
@@ -829,18 +835,13 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void listAction(String thread, SwipeRow.Act act, boolean unread, Runnable refresh,
             Runnable search) {
         if (thread == null || disposed) return;
-        ChatDetails.Id wanted = act == SwipeRow.Act.MUTE ? ChatDetails.Id.MUTE
-                : act == SwipeRow.Act.MARK ? ChatDetails.Id.MARK : ChatDetails.Id.DELETE;
         manager.load(thread, chat -> {
             if (disposed || MessengerSyncState.signingOut) return;
-            for (ChatDetails.Item item : ChatDetails.menu(chat, alerts.muted(thread), unread,
-                    System.currentTimeMillis())) {
-                if (item.id != wanted) continue;
-                choose(item, thread, chat, after(thread, refresh), search);
-                return;
-            }
+            ChatDetails.Item item = ChatDetails.of(ChatDetails.menu(chat, alerts.muted(thread), unread,
+                    System.currentTimeMillis(), manager.sendingAllowed()), act.item, act.option);
             // Not offered for this chat: the menu shows what is.
-            listMenu(thread, unread, refresh, search);
+            if (item == null) listMenu(thread, unread, refresh, search);
+            else choose(item, thread, chat, after(thread, refresh), search);
         });
     }
 
@@ -873,8 +874,8 @@ final class WebChatTools implements NativeInboxView.Features {
                     changed.run();
                 } else chooseMute(thread, changed);
                 break;
-            case MARK_READ: markUnread(thread, false); break;
-            case MARK_UNREAD: markUnread(thread, true); break;
+            case MARK_READ: markUnread(thread, false, chat); break;
+            case MARK_UNREAD: markUnread(thread, true, chat); break;
             case DEVICE_MENTIONS:
                 alerts.mentionsWhenMuted(thread, !Boolean.TRUE.equals(item.checked));
                 changed.run();

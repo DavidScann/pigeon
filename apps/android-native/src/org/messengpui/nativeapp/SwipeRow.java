@@ -13,8 +13,22 @@ import android.widget.LinearLayout;
  * beside either screen edge is left to the system's back gesture. An implementation choice.
  */
 final class SwipeRow extends LinearLayout {
-    /** What TalkBack can do with a row without swiping. */
-    enum Act { MUTE, MARK, DELETE }
+    /** What TalkBack can do with a row without swiping, and the menu item each one stands for. */
+    enum Act {
+        MUTE(ChatDetails.Id.MUTE, null), MARK(ChatDetails.Id.MARK, null),
+        ARCHIVE(ChatDetails.Id.ARCHIVE, ChatManageFlow.Option.ARCHIVE),
+        UNARCHIVE(ChatDetails.Id.ARCHIVE, ChatManageFlow.Option.UNARCHIVE),
+        DELETE(ChatDetails.Id.DELETE, ChatManageFlow.Option.DELETE);
+
+        final ChatDetails.Id item;
+        /** The account-wide option the item must be, or null where the item's ID says enough. */
+        final ChatManageFlow.Option option;
+
+        Act(ChatDetails.Id item, ChatManageFlow.Option option) {
+            this.item = item;
+            this.option = option;
+        }
+    }
 
     /** Custom accessibility action IDs, kept clear of the framework's own. */
     static final int FIRST_ACTION = 0x7f5a0001;

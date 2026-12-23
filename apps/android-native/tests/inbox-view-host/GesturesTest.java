@@ -313,15 +313,32 @@ public final class GesturesTest {
             List<String> labels = new ArrayList<>();
             for (AccessibilityNodeInfo.AccessibilityAction one : node.getActionList())
                 labels.add(one.getLabel().toString());
-            check(labels.equals(Arrays.asList("Mute", "Mark as unread", "Delete chat")), "actions " + labels);
+            check(labels.equals(Arrays.asList("Mute", "Mark as unread", "Archive", "Delete chat")),
+                    "actions " + labels);
             for (AccessibilityNodeInfo.AccessibilityAction one : node.getActionList())
                 check(row.performAccessibilityAction(one.getId(), null), "handled");
-            check(s.phone.did.equals(Arrays.asList("MUTE " + THREAD, "MARK " + THREAD, "DELETE " + THREAD)),
-                    "each asks for its own: " + s.phone.did);
+            check(s.phone.did.equals(Arrays.asList("MUTE " + THREAD, "MARK " + THREAD, "ARCHIVE " + THREAD,
+                    "DELETE " + THREAD)), "each asks for its own: " + s.phone.did);
             LinearLayout other = s.h.row(1, null);
             node = new AccessibilityNodeInfo();
             other.onInitializeAccessibilityNodeInfo(node);
-            check(node.getActionList().size() == 2, "an encrypted chat has no delete");
+            check(node.getActionList().size() == 2, "an encrypted chat has no archive or delete");
+
+            // The same row in the Archived list brings the chat back instead, under its own name.
+            s.h.view.showList(NativeInboxController.ThreadList.ARCHIVED);
+            s.h.drain();
+            s.h.complete(null, null, NativeInboxViewTest.page(null, CHAT));
+            s.phone.did.clear();
+            LinearLayout away = s.h.row(0, null);
+            node = new AccessibilityNodeInfo();
+            away.onInitializeAccessibilityNodeInfo(node);
+            labels.clear();
+            for (AccessibilityNodeInfo.AccessibilityAction one : node.getActionList())
+                labels.add(one.getLabel().toString());
+            check(labels.equals(Arrays.asList("Mute", "Mark as unread", "Unarchive", "Delete chat")),
+                    "archived actions " + labels);
+            check(away.performAccessibilityAction(node.getActionList().get(2).getId(), null)
+                    && s.phone.did.equals(Arrays.asList("UNARCHIVE " + THREAD)), "asks to unarchive: " + s.phone.did);
         }
     }
 

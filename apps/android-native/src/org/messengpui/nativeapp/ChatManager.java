@@ -76,6 +76,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private String memberThread;
     /** Nicknames are offered only in a chat without encryption. */
     private boolean memberNicknames;
+    private boolean memberRuns;
     private Consumer<String> openGroup;
     private Runnable changed;
     private long requestedOn;
@@ -191,21 +192,15 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             case MUTE:
                 mute(thread, chat);
                 break;
-            case LEAVE:
-                flow.start(ChatManageFlow.Command.leave(thread), null);
-                break;
-            case ACCEPT:
-                flow.start(ChatManageFlow.Command.accept(thread), null);
-                break;
-            case BLOCK:
-                flow.start(ChatManageFlow.Command.block(thread, chat.who()), null);
-                break;
-            case UNBLOCK:
-                flow.start(ChatManageFlow.Command.unblock(thread), null);
-                break;
             default:
-                flow.start(ChatManageFlow.Command.delete(thread, chat.inGroup(), !chat.held()), null);
+                ChatManageFlow.Command command = ChatManageFlow.Command.chosen(option, thread, chat);
+                if (command != null) flow.start(command, null);
         }
+    }
+
+    /** After this device's mark was set. */
+    void markUnread(String thread, ChatManageFlow.Chat chat) {
+        if (usable()) flow.markUnread(thread, chat);
     }
 
     /** Fills {@code column}, under the line saying why a held chat cannot be replied to, with what it allows. */
@@ -431,6 +426,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         dismiss(memberScreen);
         memberThread = thread;
         memberNicknames = chat.plain();
+        memberRuns = chat.runsGroup();
         members.clear();
         members.addAll(chat.members);
         Dialog screen = new Dialog(activity, palette.dark ? android.R.style.Theme_Material_NoActionBar
@@ -500,16 +496,19 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             row.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
             row.addView(action("Nickname", "Nickname", palette.link, () -> {}));
             row.addView(action("Remove", "Remove", palette.danger, () -> {}));
+            row.addView(action("\u22EE", "Admin options", palette.link, () -> {}),
+                    new LinearLayout.LayoutParams(dp(48), dp(48)));
         }
         TextView circle = (TextView) row.getChildAt(0);
         InitialDrawable.fill(circle, member.id, member.shown());
         avatar.accept(circle, member.id);
         LinearLayout names = (LinearLayout) row.getChildAt(1);
         ((TextView) names.getChildAt(0)).setText(shown(member));
-        // The real name stays readable under a nickname.
+        // The real name stays readable under a nickname, and who runs a plain group is said there.
         TextView real = (TextView) names.getChildAt(1);
-        real.setText(member.id.equals(account) ? "You" : member.name);
-        real.setVisibility(member.nickname.isEmpty() ? View.GONE : View.VISIBLE);
+        String under = ChatManageFlow.underName(member, account, memberNicknames);
+        real.setText(under);
+        real.setVisibility(under.isEmpty() ? View.GONE : View.VISIBLE);
         View nickname = row.getChildAt(2);
         nickname.setVisibility(memberNicknames ? View.VISIBLE : View.GONE);
         nickname.setContentDescription("Nickname for " + shown(member));
@@ -520,10 +519,51 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         remove.setContentDescription("Remove " + shown(member));
         String thread = memberThread;
         remove.setOnClickListener(v -> {
-            if (usable()) flow.start(ChatManageFlow.Command.remove(thread, member.id,
-                    member.shown().isEmpty() ? "this person" : member.shown()), null);
+            if (usable()) flow.start(ChatManageFlow.Command.remove(thread, member.id, asked(member)), null);
         });
+        View role = row.getChildAt(4);
+        role.setVisibility(memberRuns && !member.id.equals(account) ? View.VISIBLE : View.GONE);
+        role.setContentDescription("Admin options for " + shown(member));
+        role.setOnClickListener(v -> { if (usable()) role(thread, member); });
         return row;
+    }
+
+    private static String asked(ChatManageFlow.Member member) {
+        return member.shown().isEmpty() ? "this person" : member.shown();
+    }
+
+    /** The one change of role a member can have, offered only from a list that still matches what is saved. */
+    private void role(String thread, ChatManageFlow.Member member) {
+        load(thread, now -> {
+            String stale = ChatManageFlow.staleRole(now, member.id, member.admin);
+            if (stale != null) {
+                status(stale);
+                reloadMembers(thread);
+                return;
+            }
+            boolean make = !member.admin;
+            ask(new ChatQuestion(activity)
+                    .setTitle(shown(member))
+                    .setItems(new CharSequence[]{ make ? "Make admin" : "Remove admin" }, (d, which) -> {
+                        if (usable()) flow.start(ChatManageFlow.Command.admin(thread, member.id, asked(member), make),
+                                null);
+                    })
+                    .setNegativeButton("Cancel", null).create());
+        });
+    }
+
+    private void reloadMembers(String thread) {
+        if (memberScreen == null || !memberScreen.isShowing() || !thread.equals(memberThread)) return;
+        load(thread, chat -> {
+            if (chat == null || !chat.inGroup() && !chat.sealedGroup()) {
+                dismiss(memberScreen);
+                return;
+            }
+            memberRuns = chat.runsGroup();
+            members.clear();
+            members.addAll(chat.members);
+            memberAdapter.notifyDataSetChanged();
+        });
     }
 
     private void addPeople(String thread) {
@@ -608,15 +648,23 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             }
             return;
         }
+        if (command.action == ChatManageFlow.MARK_UNREAD) {
+            // The chat is marked here either way, so a line is enough.
+            status(done ? ChatManageFlow.UNREAD_DONE : outcome == ChatManageFlow.Outcome.FAILED
+                    ? ChatManageFlow.UNREAD_REFUSED : ChatManageFlow.UNREAD_UNKNOWN);
+            return;
+        }
         if (done) {
-            status(ChatManageFlow.DONE);
+            status(command.action == ChatManageFlow.ARCHIVE ? ChatManageFlow.ARCHIVED
+                    : command.action == ChatManageFlow.UNARCHIVE ? ChatManageFlow.UNARCHIVED : ChatManageFlow.DONE);
         } else {
             String failed = command.action == ChatManageFlow.PIN ? "Can’t pin message" : "Not changed";
             ask(new ChatQuestion(activity)
                     .setTitle(outcome == ChatManageFlow.Outcome.FAILED ? failed
                             : outcome == ChatManageFlow.Outcome.PARTIAL ? ChatManageFlow.PARTIAL_TITLE
+                            : outcome == ChatManageFlow.Outcome.GONE ? ChatManageFlow.GONE_TITLE
                             : "Not confirmed")
-                    .setMessage(ChatManageFlow.text(outcome))
+                    .setMessage(ChatManageFlow.text(command, outcome))
                     .setPositiveButton("OK", null).create());
         }
         if (done && command.action == ChatManageFlow.CREATE) {
@@ -632,19 +680,9 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             MessageNotifier.cancelThread(activity, command.thread);
         }
         if (done && (command.action == ChatManageFlow.DELETE || command.action == ChatManageFlow.LEAVE
-                || command.action == ChatManageFlow.BLOCK)) ChatShortcuts.drop(activity, account, command.thread);
-        if (memberScreen != null && memberScreen.isShowing() && command.thread.equals(memberThread)) {
-            String thread = memberThread;
-            load(thread, chat -> {
-                if (chat == null || !chat.inGroup() && !chat.sealedGroup()) {
-                    dismiss(memberScreen);
-                    return;
-                }
-                members.clear();
-                members.addAll(chat.members);
-                memberAdapter.notifyDataSetChanged();
-            });
-        }
+                || command.action == ChatManageFlow.ARCHIVE || command.action == ChatManageFlow.BLOCK))
+            ChatShortcuts.drop(activity, account, command.thread);
+        reloadMembers(command.thread);
         if (done && changed != null) changed.run();
     }
 
