@@ -89,6 +89,7 @@ public final class LargeAttachmentTest {
             limits(files);
             room(files);
             movie(files);
+            memory(files);
         } finally {
             files.sweep();
             files.directory.delete();
@@ -164,6 +165,29 @@ public final class LargeAttachmentTest {
         MediaFiles.giveBack(last);
         MediaFiles.giveBack(more);
         MediaFiles.giveBack(most);
+    }
+
+    /** What a send allocates on the Java side, under a heap smaller than the largest file. */
+    private static void memory(MediaFiles files) throws Exception {
+        com.sun.management.ThreadMXBean threads =
+                (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        long id = Thread.currentThread().getId();
+        // Within the memory limit a file is read as it always was.
+        long before = threads.getThreadAllocatedBytes(id);
+        check(AttachmentInput.read(new Made(5_000_000, new byte[0]), 5_000_000).length == 5_000_000, "read");
+        System.out.println("PEAK java send 5 MB (in memory): "
+                + (threads.getThreadAllocatedBytes(id) - before) + " bytes allocated");
+        for (int mb : new int[] {25, 100}) {
+            int media = mb * 1_000_000 - movieHead(0).length;
+            byte[] head = movieHead(media);
+            Made in = new Made(head.length + (long) media, head);
+            before = threads.getThreadAllocatedBytes(id);
+            LargeAttachment made = LargeAttachment.copy(in, head.length + (long) media, files, true);
+            long used = threads.getThreadAllocatedBytes(id) - before;
+            System.out.println("PEAK java send " + mb + " MB video, copy and clean: " + used + " bytes allocated");
+            check(made.data.length() == mb * 1_000_000L && used < 2 << 20, "no more than a few pieces: " + used);
+            made.data.release();
+        }
     }
 
     private static void movie(MediaFiles files) throws Exception {
