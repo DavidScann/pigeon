@@ -126,4 +126,56 @@ mod tests {
         assert!(reader.thread_summaries_in_list(&path, "7", ThreadList::Chats, Some(&unread), 4).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    /// Run by name in a release build; it prints and asserts no time.
+    #[test]
+    #[ignore = "timing"]
+    fn time_the_list_read_for_300_chats() {
+        use super::super::{InboxBatch, InboxMessage};
+        let dir = std::env::temp_dir().join(format!("messengpui-list-time-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let _ = std::fs::remove_file(&path);
+        let mut store = InboxStore::open(&path, "7").unwrap();
+        let chats: Vec<_> = (0..300u64).map(|id| ThreadMeta { thread_id: (1000 + id).to_string(),
+            name: Some(format!("Chat {id}")), kind: 1, encrypted: false, last_activity_ms: 1_000 + id,
+            unread_count: Some(u32::from(id % 10 == 0)), has_messages: false }).collect();
+        store.upsert_threads("7", &chats).unwrap();
+        // 100 messages in each chat.
+        for round in 0..30u64 {
+            let messages = (0..1000u64).map(|i| InboxMessage { id: format!("m{round}-{i}"),
+                thread_id: (1000 + i % 300).to_string(), sender_id: "8".into(), body: "synthetic words".into(),
+                timestamp_ms: 1 + round * 1000 + i }).collect();
+            let expected_checkpoint = store.checkpoint().unwrap();
+            store.apply_batch(&InboxBatch { account: "7".into(), expected_checkpoint,
+                next_checkpoint: format!("c{round}"), messages }).unwrap();
+        }
+        for id in (5..300).step_by(50) {
+            store.set_unread_mark("7", &(1000 + id).to_string(), true).unwrap();
+        }
+        drop(store);
+        let mut reader = InboxReader::default();
+        for (name, list) in [("chats", ThreadList::Chats), ("unread", ThreadList::Unread)] {
+            let mut first = Vec::new();
+            let (mut rows, mut pages) = (0, 0);
+            for _ in 0..101 {
+                let start = std::time::Instant::now();
+                let page = reader.thread_summaries_in_list(&path, "7", list, None, 50).unwrap();
+                first.push(start.elapsed());
+                rows = page.rows.len();
+            }
+            let start = std::time::Instant::now();
+            let mut cursor = None::<String>;
+            loop {
+                let page = reader.thread_summaries_in_list(&path, "7", list, cursor.as_deref(), 50).unwrap();
+                pages += 1;
+                cursor = page.next_cursor;
+                if cursor.is_none() { break; }
+            }
+            first.sort();
+            println!("{name}: first page {rows} rows, median {:?}, max {:?}; all {pages} pages {:?}",
+                first[50], first[100], start.elapsed());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
