@@ -19,6 +19,10 @@ public final class ReadableContentTest {
         check("Sample park".equals(park.title()) && "1 Sample Road".equals(park.detail()), "a named place");
         check("geo:51.5000000,-0.1250000?q=51.5000000,-0.1250000".equals(park.geoUri()), park.geoUri());
         check(park.liveLine("12:00").isEmpty(), "not live");
+        check(ChatLinks.mappable(park.geoUri()), "what a card builds opens");
+        for (String other : new String[] {null, "geo:0,0?q=somewhere", "geo:1,2?q=1,2&z=1", "https://example.org"}) {
+            check(!ChatLinks.mappable(other), "nothing else does: " + other);
+        }
         ReadableContent.Place bare = place("-900000000", "1800000000", "", "", "0");
         check("Shared location".equals(bare.title()) && "-90.00000, 180.00000".equals(bare.detail()), "coordinates");
         ReadableContent.Place moving = place("7", "-7", "", "", "1");

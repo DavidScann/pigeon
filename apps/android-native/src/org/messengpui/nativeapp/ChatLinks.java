@@ -97,9 +97,14 @@ final class ChatLinks {
         }
     }
 
-    /** Hands a shared place to a map app. Only a {@code geo:} address of numbers, as built here. */
+    /** A {@code geo:} address of numbers, as {@link ReadableContent.Place} builds one, and nothing added to it. */
+    static boolean mappable(String geoUri) {
+        return geoUri != null && geoUri.matches("geo:-?[0-9.]+,-?[0-9.]+\\?q=-?[0-9.]+,-?[0-9.]+");
+    }
+
+    /** Hands a shared place to a map app. */
     static void openMap(Context context, String geoUri) {
-        if (geoUri == null || !geoUri.matches("geo:-?[0-9.]+,-?[0-9.]+\\?q=-?[0-9.]+,-?[0-9.]+")) return;
+        if (!mappable(geoUri)) return;
         try { context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(geoUri))); }
         catch (ActivityNotFoundException | SecurityException unavailable) {
             Toast.makeText(context, "No app can show this place", Toast.LENGTH_SHORT).show();
