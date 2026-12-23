@@ -83,7 +83,7 @@ pub use folders::{ThreadFolder, ThreadList};
 
 #[path = "inbox_receipts.rs"]
 mod receipts;
-pub use receipts::{GroupRead, Receipt, VisibleHead};
+pub use receipts::{GroupRead, Receipt, SeenReader, VisibleHead};
 
 #[path = "inbox_history.rs"]
 mod history;

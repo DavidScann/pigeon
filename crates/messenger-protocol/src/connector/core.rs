@@ -1105,6 +1105,7 @@ impl Connector {
                 Record::Reaction(r) => !encrypted.contains(&r.thread_key),
                 Record::Typing(t) => !encrypted.contains(&t.thread_key),
                 Record::ReadReceipt(r) => !encrypted.contains(&r.thread_key),
+                Record::DeliveryReceipt(r) => !encrypted.contains(&r.thread_key),
                 Record::Message(message) => !encrypted.contains(&message.thread_key),
                 Record::MessageRange(range) => !encrypted.contains(&range.thread_key),
                 Record::MessageRangeLimit(limit) => !encrypted.contains(&limit.thread_key),

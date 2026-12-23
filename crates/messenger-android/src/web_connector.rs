@@ -1623,6 +1623,38 @@ mod tests {
     }
 
     #[test]
+    fn delivery_rows_and_participant_positions_mark_delivery_without_sending_anything() {
+        use messenger_protocol::lightspeed::DeliveryReceipt;
+        let path = std::env::temp_dir().join(format!("messengpui-delivery-{}",rand::random::<u64>()));
+        std::fs::create_dir(&path).unwrap();
+        let mut store = InboxStore::open(&path.join("db"),"7").unwrap();
+        let shared = Shared::new(false);
+        let Record::Thread(group) = thread(17,2,"") else {unreachable!()};
+        let joined = |id, watermark| Record::ParticipantAdded(ThreadParticipant { thread_key: 17, contact_id: id,
+            nickname: None, is_admin: false, delivered_watermark_ms: watermark });
+        let (threads,_) = map_records(&[Record::Thread(group)]);
+        let message = |id: &str, at| InboxMessage { id: id.into(), thread_id: "17".into(), sender_id: "7".into(),
+            body: "synthetic".into(), timestamp_ms: at };
+        persist(&mut store,"7",&threads,&[message("a",100), message("b",200), message("c",300)],&mut 0).unwrap();
+        let rows = [joined(7, Some(900)), joined(9, Some(100)), joined(10, None)];
+        persist_metadata(&mut store,"7",&map_directory(&rows),&[]).unwrap();
+        // Our own position, at 900, counts for nothing.
+        shared.plain_activity(&mut store,"7",&rows);
+        let state = |store: &InboxStore, id: &str| store.message_detail(id).unwrap().delivered;
+        assert!(state(&store,"a") && !state(&store,"b"));
+        let receipt = |contact_id, at| Record::DeliveryReceipt(DeliveryReceipt { thread_key: 17, contact_id,
+            delivered_watermark_ms: at });
+        shared.plain_activity(&mut store,"7",&[receipt(7,Some(900)), receipt(42,Some(900)), receipt(10,None)]);
+        assert!(!state(&store,"b"), "ourselves, a stranger and no position");
+        shared.plain_activity(&mut store,"7",&[receipt(10,Some(200))]);
+        assert!(state(&store,"b") && !state(&store,"c"));
+        assert_eq!(lock(&shared.status).changes,2);
+        assert!(lock(&shared.outgoing).is_empty());
+        drop(store);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn maps_plain_threads_and_text_messages_and_skips_the_rest() {
         let mut admin = message("mid.admin", 42, Some("synthetic admin"));
         admin.is_admin_message = true;
@@ -1650,13 +1682,13 @@ mod tests {
 
     fn participant(thread: i64, id: i64) -> Record {
         Record::ParticipantAdded(ThreadParticipant { thread_key: thread, contact_id: id,
-            nickname: None, is_admin: false })
+            nickname: None, is_admin: false , delivered_watermark_ms: None})
     }
 
     #[test]
     fn a_full_participant_row_sets_or_clears_the_nickname_after_adding() {
         let row = |nickname: Option<&str>| Record::ParticipantAdded(ThreadParticipant {
-            thread_key: 42, contact_id: 7, nickname: nickname.map(Into::into), is_admin: false });
+            thread_key: 42, contact_id: 7, nickname: nickname.map(Into::into), is_admin: false , delivered_watermark_ms: None});
         let add = ParticipantChange::Add { thread_id: "42".into(), contact_id: "7".into() };
         let named = |name: Option<&str>| ParticipantChange::Nickname {
             thread_id: "42".into(), contact_id: "7".into(), name: name.map(Into::into) };

@@ -90,10 +90,27 @@ public final class NativeInboxStateTest {
 
         NativeInbox.Page own = await(NativeInbox.readHistory(database, account, "other", null, 20));
         check(own.isSuccess() && own.messages.get(0).seen && !top.seen, "peer receipt on history only");
+        NativeInbox.Message looked = own.messages.get(0);
+        check(looked.delivered && looked.moreReaders == 0 && !top.delivered && top.readers == null
+                && java.util.Arrays.equals(looked.readers, new String[]{"8", "Ada"}), "the reader through JNI");
 
         NativeInbox.Page group = await(NativeInbox.readHistory(database, account, "group", null, 20));
         check(group.isSuccess() && "Seen by Morgan and Sam".equals(group.messages.get(0).seenBy)
-                && !group.messages.get(0).seen && own.messages.get(0).seenBy == null, "group readers through JNI");
+                && group.messages.get(0).seen && group.messages.get(0).delivered && own.messages.get(0).seenBy == null,
+                "group readers through JNI");
+        String[] both = group.messages.get(0).readers;
+        check(both.length == 4 && java.util.Arrays.asList(both).containsAll(
+                java.util.Arrays.asList("9", "Morgan", "10", "Sam")), "who to picture under it");
+        NativeInbox.Page states = await(NativeInbox.readHistory(new java.io.File(args[1]).getPath(), account, "look", null, 20));
+        // Newest first: k19, k18, k17, k16.
+        NativeInbox.Message sent = states.messages.get(0), arrived = states.messages.get(1),
+                one = states.messages.get(2), several = states.messages.get(3);
+        check(sent.id.equals("k19") && !sent.delivered && !sent.seen && sent.readers == null, "only sent");
+        check(arrived.id.equals("k18") && arrived.delivered && !arrived.seen && arrived.readers == null, "delivered");
+        check(one.id.equals("k17") && one.seen && one.readers.length == 2 && one.readers[1].equals("Kim")
+                && one.moreReaders == 0, "seen by one");
+        check(several.id.equals("k16") && several.seen && several.readers.length == 6 && several.moreReaders == 1
+                && several.seenBy.startsWith("Seen by "), "seen by several, the rest counted");
 
         NativeInbox.Page history = await(NativeInbox.readHistory(database, account, thread, null, 20));
         check(history.isSuccess() && history.messages.size() == 5, "history reads");

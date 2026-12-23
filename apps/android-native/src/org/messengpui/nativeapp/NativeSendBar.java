@@ -665,6 +665,8 @@ final class NativeSendBar {
     /** True while the bar is shown. */
     boolean visible() { return flow.visible(); }
 
+    String sendingText() { return flow.sendingText(); }
+
     /** Cover the entry controls without detaching the editor or retiring its draft. */
     void choosing(boolean active) {
         choosing = active;

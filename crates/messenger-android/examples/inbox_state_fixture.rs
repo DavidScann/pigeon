@@ -111,8 +111,9 @@ fn add_people(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
 }
 
 /// The newest chat, for looking at rows: an encrypted group of several people, two with a picture (the
-/// activity serves them for contacts 21 and 22) and one without, with runs, replies, reactions and unsent
-/// messages.
+/// activity serves them for contacts 21 and 22) and the rest without, with runs, replies, reactions and unsent
+/// messages. It ends with one of our messages in each state: read by more people than a row names, read by
+/// one, delivered and only sent.
 fn add_conversation_look(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     const CHAT: &str = "look";
     const START: u64 = 1_766_500_000_000;
@@ -135,6 +136,10 @@ fn add_conversation_look(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
         row("k13", "21", "synthetic answer to a message that is not here", 12),
         row("k14", "23", "synthetic answer to themself", 13),
         row("k15", "23", "synthetic many reactions", 14),
+        row("k16", ACCOUNT, "synthetic mine, seen by several", 15),
+        row("k17", ACCOUNT, "synthetic mine, seen by one", 16),
+        row("k18", ACCOUNT, "synthetic mine, delivered", 17),
+        row("k19", ACCOUNT, "synthetic mine, sent", 18),
     ];
     store.apply_batch(&InboxBatch {
         account: ACCOUNT.into(),
@@ -146,13 +151,21 @@ fn add_conversation_look(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
         ContactName { contact_id: "21".into(), name: Some("Robin".into()) },
         ContactName { contact_id: "22".into(), name: Some("Jules".into()) },
         ContactName { contact_id: "23".into(), name: Some("Kim".into()) },
+        ContactName { contact_id: "24".into(), name: Some("Noor".into()) },
+        ContactName { contact_id: "25".into(), name: Some("Pat".into()) },
     ])?;
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
         thread_id: CHAT.into(), name: Some("Look check".into()), kind: 16, encrypted: true,
-        last_activity_ms: START + 14 * 60_000, unread_count: Some(0), has_messages: false,
+        last_activity_ms: START + 18 * 60_000, unread_count: Some(0), has_messages: false,
     }])?;
     let join = |id: &str| ParticipantChange::Add { thread_id: CHAT.into(), contact_id: id.into() };
-    store.apply_participants(ACCOUNT, &[join(ACCOUNT), join("21"), join("22"), join("23")])?;
+    store.apply_participants(ACCOUNT,
+        &[join(ACCOUNT), join("21"), join("22"), join("23"), join("24"), join("25")])?;
+    let read = |who: &str, minute: u64| GroupRead {
+        thread: CHAT.into(), contact: who.into(), through_ms: (START + minute * 60_000) as i64,
+    };
+    store.note_group_reads(ACCOUNT, &[read("21", 15), read("22", 15), read("24", 15), read("25", 15), read("23", 16)])?;
+    store.note_delivered(ACCOUNT, Some(CHAT), "21", &["k18".into()])?;
     let reply = |from: &str, to: &str| ReplyLink { thread_id: CHAT.into(), message_id: from.into(), target_id: to.into() };
     store.link_replies(ACCOUNT, &[reply("k7", "k6"), reply("k8", "k6"), reply("k9", "k2"), reply("k12", "k10"),
         reply("k13", "k-absent"), reply("k14", "k5")])?;

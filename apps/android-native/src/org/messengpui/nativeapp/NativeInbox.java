@@ -199,9 +199,16 @@ final class NativeInbox {
         /** Saved reactions as a compact summary such as "❤️ 2  😂 1", or null for none. */
         final String reactions, myReaction;
         final NativeInboxCompose.Reply reply;
+        /** Someone else has read this message of ours. */
         final boolean seen;
-        /** Who read our newest message in a group, as one line. Null anywhere else. */
+        /** Who read this message of ours in a group, as one line. Null anywhere else. */
         final String seenBy;
+        /** Someone else's device has this message of ours. Set once by the reader. */
+        boolean delivered;
+        /** ID and name pairs of those whose newest read message of ours is this one, or null. Set once by the reader. */
+        String[] readers;
+        /** How many such people there are beyond {@link #readers}. Set once by the reader. */
+        int moreReaders;
         /** Offset and length pairs of the mentions in {@link #body}, or null. Set once by the reader. */
         int[] mentions;
         /** A poll announced by this event line, as {@code Polls.parse} reads it; set by the reader. */
@@ -393,6 +400,9 @@ final class NativeInbox {
             copy.serverMatch = serverMatch;
             copy.chat = chat;
             copy.pinned = pinned;
+            copy.delivered = delivered;
+            copy.readers = readers;
+            copy.moreReaders = moreReaders;
             return copy;
         }
     }

@@ -295,6 +295,7 @@ fn kind_name(record: &Record) -> &'static str {
         Record::Reaction(_) => "reaction",
         Record::Typing(_) => "typing",
         Record::ReadReceipt(_) => "read_receipt",
+        Record::DeliveryReceipt(_) => "delivery_receipt",
         Record::ThreadRead(_) => "thread_read",
         Record::SyncStart(_) => "sync_start",
         Record::SyncEnd(_) => "sync_end",

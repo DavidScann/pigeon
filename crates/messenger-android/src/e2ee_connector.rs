@@ -3059,6 +3059,17 @@ mod tests {
         assert!(shared.typing_now(GROUP), "one of them still types");
         shared.sealed_activity(&mut store, &account, typing(THIRD, false));
         assert!(!shared.typing_now(GROUP));
+        // A delivery receipt marks the message it names, from a member of the group it came in.
+        let has = |member: Option<&str>, chat: &str, id: &str| ChatActivity::Delivered { chat: chat.into(),
+            member: member.map(str::to_owned), ids: vec![id.into()] };
+        for wrong in [has(None, PEER, "newest"), has(Some(PEER), "elsewhere@g.us", "newest"), has(Some(PEER), GROUP, "newest"),
+            has(Some("100000000000004"), &to, "newest"), has(Some(&account), &to, "newest")] {
+            shared.sealed_activity(&mut store, &account, wrong);
+            assert!(!store.message_detail("newest").unwrap().delivered);
+        }
+        shared.sealed_activity(&mut store, &account, has(Some(PEER), &to, "newest"));
+        let detail = store.message_detail("newest").unwrap();
+        assert!(detail.delivered && !detail.seen);
         // A member's read mark lands under our own message.
         shared.sealed_activity(&mut store, &account, ChatActivity::Read { chat: to.clone(), member: Some(PEER.into()), ids: vec!["newest".into()] });
         assert_eq!(store.message_detail("newest").unwrap().seen_by.as_deref(), Some("Seen by 1 person"));

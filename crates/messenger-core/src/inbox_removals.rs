@@ -64,6 +64,7 @@ fn retire_message(tx: &Transaction<'_>, thread: &str, id: &str) -> Result<usize,
         "DELETE FROM inbox_edit_versions WHERE message_id=?1",
         "DELETE FROM inbox_replies WHERE message_id=?1",
         "DELETE FROM inbox_expiry WHERE message_id=?1",
+        "DELETE FROM inbox_delivered WHERE message_id=?1",
     ] {
         tx.prepare_cached(sql)?.execute([id])?;
     }
@@ -269,6 +270,7 @@ impl InboxStore {
                     "inbox_message_state",
                     "inbox_edit_versions",
                     "inbox_replies",
+                    "inbox_delivered",
                 ] {
                     tx.execute(
                         &format!(
@@ -289,6 +291,7 @@ impl InboxStore {
                     "DELETE FROM inbox_events WHERE thread_id=?1",
                     "DELETE FROM inbox_read_state WHERE thread_id=?1",
                     "DELETE FROM inbox_group_reads WHERE thread_id=?1",
+                    "DELETE FROM inbox_delivery WHERE thread_id=?1",
                     "DELETE FROM inbox_pictures WHERE kind=0 AND id=?1",
                     "DELETE FROM inbox_themes WHERE thread_id=?1",
                     "DELETE FROM inbox_quick_emoji WHERE thread_id=?1",

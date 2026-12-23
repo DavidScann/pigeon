@@ -207,6 +207,14 @@ final class NativeSendFlow {
     /** Whether a request is waiting for the session to say how it ended. */
     boolean sending() { return tracked.request != 0; }
 
+    /**
+     * The text of the new message now being sent into the open conversation, or null. Only a text or a
+     * reply has one; a request that ended, however it ended, has none.
+     */
+    String sendingText() {
+        return sending() && threadId != null && threadId.equals(tracked.thread) ? tracked.pendingText : null;
+    }
+
     /** The line under the text box for the open conversation: empty, or the state of its newest send. */
     String line() { return threadId != null && threadId.equals(tracked.thread) ? tracked.line : ""; }
 

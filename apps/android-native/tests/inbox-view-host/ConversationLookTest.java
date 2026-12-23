@@ -142,7 +142,8 @@ public final class ConversationLookTest {
             boolean expected = Arrays.binarySearch(shown, position) >= 0;
             check((face(row).getVisibility() == View.VISIBLE) == expected, "picture ends a run, row " + position);
             boolean own = position == 3;
-            check(row.getPaddingStart() == (own ? 14 : 44) && row.getPaddingEnd() == 14,
+            // Our own rows keep room at the end for the state mark.
+            check(row.getPaddingStart() == (own ? 14 : 44) && row.getPaddingEnd() == (own ? 24 : 14),
                     "received rows keep the picture's room, row " + position);
         }
         TextView face = face(chat.row(1));
@@ -310,6 +311,10 @@ public final class ConversationLookTest {
         LinearLayout unsent = chat.row(1);
         check(shape(body(unsent)).strokeColorForTest() == Palette.DARK.divider
                 && body(unsent).getCurrentTextColor() == Palette.DARK.muted, "outline in the dark");
+        StateMark mark = mark(new Chat(Palette.DARK, null, ours("c", 1, true, false)).row(0));
+        mark.layout(0, 0, 14, 14);
+        check(drawn(mark).contains("line " + Integer.toHexString(Palette.DARK.background) + ";"),
+                "the check of a filled mark is in the dark ground");
     }
 
     private static void touch(LinearLayout row, int action, float x, long at) {
@@ -363,7 +368,203 @@ public final class ConversationLookTest {
         }
     }
 
+    /** One of ours in a group, and what is known of where it got. */
+    private static NativeInbox.Message ours(String id, long at, boolean delivered, boolean seen, String... readers) {
+        NativeInbox.Message message = new NativeInbox.Message(id, GROUP, OWNER, "mine " + id, at, null, null, null,
+                false, -1, null, false, NativeInbox.KIND_TEXT, false, false, null, null, seen);
+        message.delivered = delivered;
+        if (readers.length > 0) message.readers = readers;
+        return message;
+    }
+
+    private static StateMark mark(LinearLayout row) {
+        for (int i = 0; i < row.getChildCount(); i++) {
+            if (row.getChildAt(i) instanceof StateMark) return (StateMark) row.getChildAt(i);
+        }
+        throw new AssertionError("row without a mark");
+    }
+
+    /** -1 where the row shows none. */
+    private static int marked(Chat chat, int position) {
+        StateMark mark = mark(chat.row(position));
+        return mark.getVisibility() == View.VISIBLE ? mark.state() : -1;
+    }
+
+    private static void marks(Chat chat, int... expected) {
+        StringBuilder shown = new StringBuilder(), wanted = new StringBuilder();
+        for (int i = 0; i < expected.length; i++) {
+            shown.append(marked(chat, i)).append(' ');
+            wanted.append(expected[i]).append(' ');
+        }
+        check(wanted.toString().contentEquals(shown), "marks " + shown + "for " + wanted);
+    }
+
+    private static void theMarkSaysNoMoreThanIsKnown() {
+        final int no = -1, sent = StateMark.SENT, got = StateMark.DELIVERED;
+        // Only the newest of a run in one state carries it.
+        marks(new Chat(ours("a", 1, false, false), ours("b", 2, false, false)), no, sent);
+        marks(new Chat(ours("a", 1, true, false), ours("b", 2, true, false)), no, got);
+        // A newer message further along than an older one leaves the older one its own mark.
+        marks(new Chat(ours("a", 1, false, false), ours("b", 2, false, false), ours("c", 3, true, false)),
+                sent, sent, got);
+        marks(new Chat(ours("a", 1, true, false), ours("b", 2, true, false), ours("c", 3, false, false)),
+                no, got, sent);
+        // Read messages carry pictures, not marks; what is not read behind a read one keeps its mark.
+        marks(new Chat(ours("a", 1, true, false), ours("b", 2, true, true), ours("c", 3, true, false)),
+                got, no, got);
+        marks(new Chat(ours("a", 1, true, true), ours("b", 2, true, true)), no, no);
+        // Someone else's message and an unsent one have none, and an unsent one does not stand for the newest.
+        marks(new Chat(ours("a", 1, false, false), said("b", "ada", "Ada", 2, "theirs"),
+                message("c", OWNER, null, 3, "", true, null, null, null)), sent, no, no);
+        // The local inbox knows of no account, so it marks nothing.
+        NativeInboxAdapter local = new NativeInboxAdapter(new Context(), 1f, m -> {}, p -> {}, m -> {}, r -> {});
+        local.submit(NativeInboxController.Screen.HISTORY, Arrays.asList(ours("a", 1, true, false)), null,
+                Collections.<NativeInboxCompose.Pending>emptyList());
+        check(mark((LinearLayout) local.getView(0, null, null)).getVisibility() == View.GONE, "no account, no mark");
+    }
+
+    private static void theMarkIsDrawnInTheChatsColorBesideTheBubble() {
+        Chat chat = new Chat(ours("a", 1, false, false));
+        chat.adapter.accent = 0xff112233;
+        StateMark mark = mark(chat.row(0));
+        check(place(mark).width == 14 && place(mark).height == 14 && place(mark).topMargin == -14
+                && place(mark).getMarginEnd() == -19, "in the end padding, adding no height");
+        check(mark.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                && mark.getContentDescription() == null && !mark.isClickable(), "the picture says nothing by itself");
+        mark.layout(0, 0, 14, 14);
+        check("circle ff112233 6.25;line ff112233;line ff112233;".equals(drawn(mark)), "sent: a ring with a check, "
+                + drawn(mark));
+        mark.show(StateMark.DELIVERED, 0xff112233, 0xff445566);
+        check("circle ff112233 7.0;line ff445566;line ff445566;".equals(drawn(mark)), "delivered: filled, "
+                + drawn(mark));
+        mark.show(StateMark.SENDING, 0xff112233, 0xff445566);
+        check("circle ff112233 6.25;".equals(drawn(mark)), "sending: an empty ring, " + drawn(mark));
+    }
+
+    private static String drawn(View view) {
+        android.graphics.Canvas canvas = new android.graphics.Canvas();
+        view.draw(canvas);
+        return canvas.drawn.toString();
+    }
+
+    private static void aTapAndTalkBackSayHowFarAMessageGot() {
+        Chat chat = new Chat(ours("a", 1, false, false), ours("b", 2, true, false), ours("c", 3, true, true));
+        String[] words = {"Sent", "Delivered", "Seen"};
+        for (int i = 0; i < 3; i++) {
+            LinearLayout row = chat.row(i);
+            TextView line = last(row, 1);
+            check(line.getVisibility() == View.GONE, "not written out before a tap, row " + i);
+            check(("You. mine " + "abc".charAt(i) + ". " + words[i]).contentEquals(body(row).getContentDescription()),
+                    "TalkBack hears " + body(row).getContentDescription());
+            body(row).performClick();
+            chat.row(i, row);
+            check(line.getVisibility() == View.VISIBLE && words[i].contentEquals(line.getText())
+                    && row.getChildAt(0).getVisibility() == View.VISIBLE, "a tap shows the time and " + words[i]);
+        }
+        NativeInbox.Message group = new NativeInbox.Message("g", GROUP, OWNER, "mine", 4, null, null, null, false, -1,
+                null, false, NativeInbox.KIND_TEXT, false, false, null, null, true, null, "Seen by Ada, 1 more");
+        Chat named = new Chat(group);
+        LinearLayout row = named.row(0);
+        check(last(row, 1).getVisibility() == View.GONE
+                && "You. mine. Seen by Ada, 1 more".contentEquals(body(row).getContentDescription()),
+                "the names moved into what a tap shows and TalkBack reads");
+        body(row).performClick();
+        named.row(0, row);
+        check("Seen by Ada, 1 more".contentEquals(last(row, 1).getText()), "a tap names the readers");
+        LinearLayout theirs = new Chat(said("1", "ada", "Ada", 0, "one")).row(0);
+        check(!String.valueOf(body(theirs).getContentDescription()).contains("Sent"), "nothing is claimed of theirs");
+    }
+
+    private static LinearLayout readers(LinearLayout row) {
+        View before = row.getChildAt(row.getChildCount() - 2);
+        return before instanceof LinearLayout ? (LinearLayout) before : null;
+    }
+
+    private static List<TextView> faces(LinearLayout row) {
+        List<TextView> shown = new ArrayList<>();
+        LinearLayout strip = readers(row);
+        if (strip == null || strip.getVisibility() != View.VISIBLE) return shown;
+        for (int i = 0; i < strip.getChildCount() - 1; i++) {
+            if (strip.getChildAt(i).getVisibility() == View.VISIBLE) shown.add((TextView) strip.getChildAt(i));
+        }
+        return shown;
+    }
+
+    private static TextView more(LinearLayout row) {
+        LinearLayout strip = readers(row);
+        return (TextView) strip.getChildAt(strip.getChildCount() - 1);
+    }
+
+    private static void readersArePicturesUnderTheMessage() {
+        NativeInbox.Message many = ours("a", 1, true, true, "ada", "Ada", "bo", "Bo", "100", "");
+        many.moreReaders = 2;
+        Chat chat = new Chat(many, ours("b", 2, true, true, "bo", "Bo"), ours("c", 3, true, false));
+        Drawable ada = new Drawable();
+        chat.look.pictures.put("c:ada", ada);
+        LinearLayout row = chat.row(0);
+        List<TextView> faces = faces(row);
+        check(faces.size() == 3 && faces.get(0).getBackground() == ada && "B".contentEquals(faces.get(1).getText()),
+                "a picture where one is saved, an initial elsewhere");
+        check("F".contentEquals(faces.get(2).getText()), "a nameless account number is not shown");
+        check("c:bo".equals(chat.look.waiting.get(faces.get(1))), "asked by the reader's ID");
+        check(more(row).getVisibility() == View.VISIBLE && "+2".contentEquals(more(row).getText()), "then a count");
+        for (TextView face : faces) {
+            check(place(face).width == 14 && place(face).height == 14 && face.getContentDescription() == null
+                    && face.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO, "small and silent");
+        }
+        check(place(readers(row)).getMarginEnd() == -19, "in the mark's column");
+
+        // A recycled row lets go of the pictures it no longer shows.
+        chat.row(1, row);
+        check(faces(row).size() == 1 && more(row).getVisibility() == View.GONE
+                && chat.look.waiting.containsKey(faces.get(0)) && !chat.look.waiting.containsKey(faces.get(1))
+                && !chat.look.waiting.containsKey(faces.get(2)), "one reader left");
+        chat.row(2, row);
+        check(faces(row).isEmpty() && readers(row).getVisibility() == View.GONE
+                && !chat.look.waiting.containsKey(faces.get(0)), "an unread message waits for no picture");
+        check(readers(chat.row(2)) == null, "a row that never had a reader builds nothing for one");
+
+        // The other person of a one-to-one is the header's picture.
+        NativeInbox.Message direct = new NativeInbox.Message("d", "mai", OWNER, "hi", 0, null, null, null, false, -1,
+                null, false, NativeInbox.KIND_TEXT, false, false, null, null, true);
+        direct.readers = new String[] {"mai", "Mai"};
+        Chat plain = new Chat(direct);
+        check("mai".equals(plain.look.waiting.get(faces(plain.row(0)).get(0))), "one-to-one uses the chat's picture");
+    }
+
+    private static void aMessageOnItsWayHasAnEmptyRing() {
+        Chat chat = new Chat(ours("a", 1, true, false));
+        check(chat.adapter.getCount() == 1 && chat.adapter.getViewTypeCount() == 5, "nothing on its way");
+        chat.adapter.sending("on its way");
+        check(chat.adapter.getCount() == 2 && chat.adapter.getItemViewType(1) == 4 && chat.adapter.key(1) == null
+                && chat.adapter.time(1) == 0, "a last row that names no saved message");
+        check(chat.adapter.capture(1, 0).receivedIndex == 0 && chat.adapter.capture(1, 0).clientId == null,
+                "coming back lands on the newest saved row");
+        LinearLayout row = chat.row(1);
+        TextView body = (TextView) row.getChildAt(0);
+        check("on its way".contentEquals(body.getText())
+                && "You. on its way. Sending".contentEquals(body.getContentDescription())
+                && mark(row).state() == StateMark.SENDING && row.getPaddingEnd() == 24, "an empty ring beside it");
+        check(marked(chat, 0) == StateMark.DELIVERED, "the saved message keeps its mark");
+        // A new page of rows keeps it last, and it goes when the send ends.
+        chat.adapter.submit(NativeInboxController.Screen.HISTORY,
+                Arrays.asList(ours("b", 2, false, false), ours("a", 1, true, false)), null,
+                Collections.<NativeInboxCompose.Pending>emptyList());
+        check(chat.adapter.getCount() == 3 && chat.adapter.getItemViewType(2) == 4, "still last");
+        chat.adapter.sending(null);
+        check(chat.adapter.getCount() == 2, "gone with the send");
+        chat.adapter.sending("x");
+        chat.adapter.submit(NativeInboxController.Screen.THREADS, Arrays.asList(ours("a", 1, true, false)), null,
+                Collections.<NativeInboxCompose.Pending>emptyList());
+        check(chat.adapter.getCount() == 1, "the chat list has no such row");
+    }
+
     public static void main(String[] args) {
+        theMarkSaysNoMoreThanIsKnown();
+        theMarkIsDrawnInTheChatsColorBesideTheBubble();
+        aTapAndTalkBackSayHowFarAMessageGot();
+        readersArePicturesUnderTheMessage();
+        aMessageOnItsWayHasAnEmptyRing();
         senderPicturesEndEachRun();
         recycledRowsNeverShowAnotherPerson();
         quotedRepliesSayWhoAnsweredWhom();
