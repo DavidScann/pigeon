@@ -82,6 +82,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         add_sharp(&mut store)?;
         add_conversation_look(&mut store)?;
         add_people(&mut store)?;
+        add_unshown(&mut store)?;
     }
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
         thread_id: "group".into(), name: Some("Group".into()), kind: 16, encrypted: true,
@@ -92,6 +93,28 @@ fn main() -> Result<(), Box<dyn Error>> {
     let read = |id:&str,at| GroupRead {thread:"group".into(),contact:id.into(),through_ms:at};
     store.note_group_reads(ACCOUNT,&[read("9",100),read("10",101)])?;
     store.note_seen(ACCOUNT,Receipt::Plain {thread:"other",contact:"8",through_ms:4000})?;
+    Ok(())
+}
+
+/// An unread encrypted chat of messages known only by their type, for the lines they leave and for the
+/// unread list. The activity has someone typing in "look", and the group of event lines is marked unread.
+fn add_unshown(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
+    const CHAT: &str = "32";
+    const START: u64 = 1_766_400_000_000;
+    store.upsert_contacts(ACCOUNT, &[ContactName { contact_id: CHAT.into(), name: Some("Taylor".into()) }])?;
+    let lines = [MessageKind::Location, MessageKind::ViewOnce, MessageKind::Poll];
+    for (at, kind) in lines.into_iter().enumerate() {
+        let message = InboxMessage { id: format!("unshown-{at}"), thread_id: CHAT.into(), sender_id: CHAT.into(),
+            body: String::new(), timestamp_ms: START + at as u64 };
+        store.insert_attachment(ACCOUNT, &message, kind)?;
+    }
+    store.upsert_threads(ACCOUNT, &[ThreadMeta {
+        thread_id: CHAT.into(), name: None, kind: 15, encrypted: true,
+        last_activity_ms: START + 2, unread_count: Some(3), has_messages: false,
+    }])?;
+    let join = |id: &str| ParticipantChange::Add { thread_id: CHAT.into(), contact_id: id.into() };
+    store.apply_participants(ACCOUNT, &[join(ACCOUNT), join(CHAT)])?;
+    store.set_unread_mark(ACCOUNT, "700", true)?;
     Ok(())
 }
 

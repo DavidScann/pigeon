@@ -551,6 +551,11 @@ public final class ChatFixtureActivity extends Activity {
         return (NativeInboxView.Features) java.lang.reflect.Proxy.newProxyInstance(
                 ChatFixtureActivity.class.getClassLoader(), new Class<?>[] {NativeInboxView.Features.class}, (self, method, args) -> {
             switch (method.getName()) {
+                // Someone types in the "look" group for as long as the fixture runs.
+                case "typingThreads":
+                    return new String[] {"look"};
+                case "typing":
+                    return "look".equals(args[0]) ? new String[] {"Robin"} : null;
                 case "searchServer":
                     due[1] = asked[0].equals(args[1]) ? 1 : 0;
                     asked[0] = (String) args[1];
