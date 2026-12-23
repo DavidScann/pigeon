@@ -310,7 +310,8 @@ fn at_most_twenty_requests_a_visit() {
     let mut f = Fixture::new();
     let visit = f.open("42");
     let mut asked = 0i64;
-    while f.ask(visit, (asked % 2) as usize) {
+    // Bounded, so that a missing cap fails the test and does not hang it.
+    while asked < 40 && f.ask(visit, (asked % 2) as usize) {
         asked += 1;
         f.answer(asked, vec![photo(&format!("mid.{asked}"), 1_000 - asked)]);
     }
