@@ -150,6 +150,9 @@ impl InboxStore {
         }
         let mut changed = 0;
         for (thread, folder) in last {
+            if folder == ThreadFolder::Archived {
+                super::pinned_chats::forget(&tx, thread)?;
+            }
             changed += match folder.code() {
                 None => tx
                     .prepare_cached("DELETE FROM inbox_folders WHERE thread_id=?1")?
