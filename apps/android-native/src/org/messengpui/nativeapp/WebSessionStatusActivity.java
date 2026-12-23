@@ -37,7 +37,7 @@ import org.json.JSONObject;
  * "Allow sending (beta)" in Settings enables outgoing messages, reactions and plain read marks.
  * See {@link NativeSendBar}. A tap on a message notification opens
  * this screen on that conversation. With app lock on ({@link LockGate}), nothing of a chat is built until
- * the phone's check passed.
+ * the phone's check passed. A chat can also be in a bubble ({@link BubbleActivity}).
  */
 public final class WebSessionStatusActivity extends Activity {
     /** Extra naming the conversation a message notification opens. */
@@ -83,15 +83,15 @@ public final class WebSessionStatusActivity extends Activity {
     private NativeInboxView inboxView;
     private WebChatTools chatTools;
     private NativeInboxController inboxController;
-    private String inboxPath, lastSignature = "", pendingThread, announcedThread;
+    private String inboxPath, pendingThread, announcedThread;
     private String pendingAccount;
     private NativeInboxController.SavedState retainedInbox;
     /** The media viewer as it was before a turn, until the inbox is back to show it. */
     private ViewerKept retainedViewer;
     /** The chat whose details screen was open before a rotation. */
     private String retainedDetails;
-    private long lastAppearance, lastInboxHandle, lastDirectory, lastHistory;
-    private boolean lastOnline;
+    private final InboxFollow follow = new InboxFollow();
+    private final MessengerSyncState.Screen seen = new MessengerSyncState.Screen(false);
     private NativeSendFlow.Tracking sends = new NativeSendFlow.Tracking();
     private final LockGate gate = new LockGate(this, this::hideChats, this::showChats,
             () -> moveTaskToBack(true));
@@ -714,12 +714,7 @@ public final class WebSessionStatusActivity extends Activity {
         NativeInboxController controller = NativeInboxController.forReader(
                 inboxPath, accountId, new NativeWebInbox.Reader(sender), null);
         // The initial page already includes these writes. Only later changes require a refresh.
-        lastSignature = snapshot.inboxSignature;
-        lastAppearance = snapshot.appearance;
-        lastDirectory = snapshot.directory;
-        lastInboxHandle = snapshot.handle;
-        lastHistory = snapshot.history;
-        lastOnline = false;
+        follow.from(snapshot);
         boolean resumed = pendingThread == null && retainedInbox != null && controller.restoreState(retainedInbox);
         retainedInbox = null;
         if (!resumed) controller.start();
@@ -730,6 +725,7 @@ public final class WebSessionStatusActivity extends Activity {
                 NativeSendSetting.of(getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), owner,
                 new File(saved), worker, task -> main.post(task), new NativeSendFlow.Tracking()));
         chatTools.settings = this::openSettings;
+        chatTools.screen = seen;
         inboxView = new NativeInboxView(this, root, controller, density, this::closeInbox, chatTools);
         MessageExpiry.watch(this, inboxPath, accountId);
         inboxView.setExpiry(MessageExpiry.VIEW);
@@ -770,10 +766,10 @@ public final class WebSessionStatusActivity extends Activity {
     // Reading a conversation clears its notification, and its new messages stop notifying while it is open.
     private void trackOpenThread() {
         // Only a resumed screen is being looked at; a paused one leaves every conversation free to notify.
-        if (!MessengerSyncState.watched) return;
+        if (!MessengerSyncState.watching(seen)) return;
         NativeInboxController.State state = inboxController == null ? null : inboxController.state();
         String thread = state == null ? null : state.selectedThreadId;
-        MessengerSyncState.openThread = thread;
+        MessengerSyncState.watch(seen, thread);
         if (thread != null && !thread.equals(announcedThread)) MessageNotifier.cancelThread(getApplicationContext(), thread);
         announcedThread = thread;
     }
@@ -790,7 +786,7 @@ public final class WebSessionStatusActivity extends Activity {
         chatTools = null;
         inboxView = null;
         inboxController = null;
-        MessengerSyncState.openThread = null;
+        if (MessengerSyncState.watching(seen)) MessengerSyncState.watch(seen, null);
         announcedThread = null;
         if (!isDestroyed()) setContentView(statusRoot);
     }
@@ -804,31 +800,8 @@ public final class WebSessionStatusActivity extends Activity {
         } else super.onBackPressed();
     }
 
-    // The sync writes without going through Java, so tell the open inbox when its counts moved.
     private void publishIfChanged(MessengerSyncState.Snapshot snapshot) {
-        if (inboxView == null || inboxPath == null) return;
-        // A send in flight is answered through the status; look every poll, it costs one small JSON read.
-        inboxView.refreshSend();
-        boolean reconnect = lastInboxHandle != snapshot.handle;
-        if (reconnect || lastDirectory != snapshot.directory) {
-            lastDirectory = snapshot.directory;
-            inboxView.refreshHeading();
-        }
-        if (reconnect || lastAppearance != snapshot.appearance) {
-            lastAppearance = snapshot.appearance;
-            lastInboxHandle = snapshot.handle;
-            inboxView.refreshAppearance();
-        }
-        if (reconnect || !snapshot.inboxSignature.equals(lastSignature)) {
-            lastSignature = snapshot.inboxSignature;
-            NativeInbox.Changes.publish(inboxPath, accountId);
-        }
-        // After publishing, so that one read covers both the new rows and the longer list.
-        boolean online = snapshot.canSend(NativeSendFlow.Kind.PLAIN);
-        boolean again = reconnect || online && !lastOnline;
-        if (again || lastHistory != snapshot.history) inboxView.refreshOlder(again);
-        lastHistory = snapshot.history;
-        lastOnline = online;
+        if (inboxView != null && inboxPath != null) follow.follow(snapshot, inboxView, inboxPath, accountId);
     }
 
     @Override protected void onStart() {
@@ -843,7 +816,7 @@ public final class WebSessionStatusActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        MessengerSyncState.watched = true;
+        MessengerSyncState.watch(seen, null);
         gate.resume();
         // A pause can span several syncs. Re-read once when the screen returns.
         MessageExpiry.resumed();
@@ -855,14 +828,21 @@ public final class WebSessionStatusActivity extends Activity {
         trackOpenThread();
     }
 
+    // A bubble can be on the same chat: this screen writes its draft as it is left, and reads it as it returns.
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (inboxView == null) return;
+        if (focused) inboxView.reclaimDraft();
+        else inboxView.keepDraft();
+    }
+
     @Override protected void onPause() {
         if (inboxView != null) inboxView.pauseTyping();
         if (chatTools != null) chatTools.pause();
         // Home before the viewer is back closes it, as it would an open one.
         if (!isChangingConfigurations() && retainedViewer != null && !retainedViewer.leaving) dropRetainedViewer();
         // The service keeps running; it only notifies for a conversation again once this screen is not on it.
-        MessengerSyncState.watched = false;
-        MessengerSyncState.openThread = null;
+        MessengerSyncState.leave(seen);
         announcedThread = null;
         super.onPause();
     }
@@ -876,8 +856,7 @@ public final class WebSessionStatusActivity extends Activity {
         closeSettings();
         if (!isChangingConfigurations()) dropRetainedViewer();
         if (inboxView != null) { inboxView.dispose(); inboxView = null; inboxController = null; }
-        MessengerSyncState.watched = false;
-        MessengerSyncState.openThread = null;
+        MessengerSyncState.leave(seen);
         worker.shutdown();
         super.onDestroy();
     }

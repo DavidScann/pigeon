@@ -11,7 +11,8 @@ final class NoticeContent {
     static final String SENDING = "Sending…",
             FAILED = "Not sent. Open the chat to send it.",
             KEPT = "Not sent. Saved as a draft in the chat.",
-            UNKNOWN = "Not confirmed. Open the chat to check before sending again.";
+            UNKNOWN = "Not confirmed. Open the chat to check before sending again.",
+            SEEN = "No new messages";
 
     static final class Line {
         /** Null for the person's own reply. */
@@ -38,6 +39,13 @@ final class NoticeContent {
         this.hidden = hidden;
         this.lines = Collections.unmodifiableList(lines);
         this.atMs = atMs;
+    }
+
+    /** What stays on a bubble's notification once its lines have been read or taken back: no message. */
+    static NoticeContent seen(String title, long now) {
+        String chat = first(title, "Messenger");
+        return new NoticeContent(chat, SEEN, false,
+                new ArrayList<>(Collections.singletonList(new Line(chat, SEEN, now))), now);
     }
 
     /**

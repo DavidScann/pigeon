@@ -253,7 +253,7 @@ public final class MessengerSyncService extends Service {
             reconnect();
             return;
         }
-        worker.postDelayed(this::tick, MessengerSyncState.watched ? TICK_WATCHED_MS : TICK_BACKGROUND_MS);
+        worker.postDelayed(this::tick, MessengerSyncState.watched() ? TICK_WATCHED_MS : TICK_BACKGROUND_MS);
     }
 
     private void refreshNotification(String status) {
@@ -396,7 +396,7 @@ public final class MessengerSyncService extends Service {
             for (List<NotificationPlanner.Notice> conversation : plan.conversations()) {
                 if (stopped || MessengerSyncState.signingOut) return false;
                 String thread = conversation.get(0).threadId;
-                if (!thread.equals(MessengerSyncState.openThread))
+                if (!MessengerSyncState.open(thread))
                     MessageNotifier.post(this, account, alerts, conversation,
                             NotificationReplies.offered(this, account, alerts, thread));
             }

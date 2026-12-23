@@ -106,6 +106,8 @@ final class WebChatTools implements NativeInboxView.Features {
     /** The chat whose details are open or being read, or null. */
     private String detailsThread;
     private MediaViewer viewer;
+    /** The chat screen this belongs to, so that only one in use marks a chat read. Null draws no chat. */
+    MessengerSyncState.Screen screen;
     /** Opens Settings; null where there is none, as on the share screen. */
     Runnable settings;
     private java.util.function.Consumer<NativeInbox.Message> showInChat;
@@ -519,7 +521,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void viewed(String thread, String messageId) {
         long session = handle();
-        if (session != 0 && MessengerSyncState.watched) NativeWebSession.viewedNative(session, thread, messageId);
+        if (session != 0 && MessengerSyncState.seen(screen)) NativeWebSession.viewedNative(session, thread, messageId);
     }
 
     @Override public long askOlder(String thread, long shownMs) {

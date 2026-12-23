@@ -262,6 +262,23 @@ final class NativeInboxView {
     /** Whether this list has asked, and whether an answer still has to be read from the device. */
     private boolean olderAsked, growing;
 
+    /** The one chat of a bubble, or null. */
+    private String only;
+
+    /** Holds this screen to one chat: leaving it leaves the screen, never for the list. */
+    void only(String thread) { only = thread; }
+
+    /** This screen lost the window: what was typed is written for whichever screen opens the chat next. */
+    void keepDraft() {
+        flushDraft();
+        if (!disposed && sendBar != null) sendBar.keep();
+    }
+
+    /** This screen is in use again: a draft another screen took over is read afresh. */
+    void reclaimDraft() {
+        if (!disposed && sendBar != null) sendBar.reclaim();
+    }
+
     NativeInboxView(Context context, LinearLayout root, NativeInboxController controller,
             float density, Runnable onExit) {
         this(context, root, controller, density, onExit, null);
@@ -2278,7 +2295,9 @@ final class NativeInboxView {
             if (waitForDraft(NativeInboxEditor.Destination.BACK)) return;
         }
         State state = controller.state();
-        if (state.screen == Screen.THREADS && state.list == ThreadList.CHATS) onExit.run();
+        if (state.screen == Screen.THREADS && state.list == ThreadList.CHATS || only != null
+                && state.screen == Screen.HISTORY && state.selectedMessageId == null && state.searchThreadId == null)
+            onExit.run();
         else {
             saveViewport();
             controller.back();

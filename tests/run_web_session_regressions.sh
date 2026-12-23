@@ -60,6 +60,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/CallPlannerTest.java" \
     "$web_repo/tests/web-session-host/CallHandoffTest.java" \
     "$web_repo/tests/web-session-host/NativeChatDraftsTest.java" \
+    "$web_repo/tests/web-session-host/WatchedChatsTest.java" \
     "$web_repo/tests/web-session-host/NativeSendFlowTest.java" \
     "$web_repo/tests/web-session-host/NativeSendSettingTest.java" \
     "$web_repo/tests/web-session-host/PaletteTest.java" \
@@ -106,6 +107,7 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MediaViewerT
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ViewerRegionTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AttachmentInputTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeChatDraftsTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WatchedChatsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AttachmentExportTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AvatarDiskTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ActiveNoticesTest
