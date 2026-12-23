@@ -1,0 +1,266 @@
+# Feature inventory: Messenger 589 for Android against this app
+
+**177 rows: 72 yes, 32 partly, 73 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
+
+How to read it:
+
+- **State:** yes, partly (the text says what lacks) or no. “Yes” means the control and the path behind it exist, not that it was seen working live.
+- **Proof:** our file and line, or `ref “…”`, English wording in the reference app. Wording proves the text ships, not that the feature is switched on for any account or region.
+- **Needs:** — nothing; offline (buildable from known facts); facts (no public protocol facts known to this project); live (built or buildable, a live check is missing); owner (a decision or approved action); outside (ads, shops, payments, AI, Meta-only).
+- † marks a row whose wording may come from a test or from old code.
+
+Encrypted and unencrypted chats differ often; “plain” below means unencrypted.
+
+## Ten most used gaps that can be built offline
+
+The order is a judgment about everyday use, not a measurement. Sizes: S is under a day of agent work on known code, M touches several layers.
+
+| # | Gap | Size | What is known |
+| --- | --- | --- | --- |
+| 1 | Send several photos, videos or files at once | M | The picker asks for one file. Sharing into the app already sends several one after another (`ForwardFlow`); Android's picker has a multiple mode. |
+| 2 | Play voice messages in the conversation, with speed | M | Playback exists (`ChatPlayer`) but opens in a dialog. Android's player can set speed. |
+| 3 | Hold the microphone to record, release to send, slide to cancel | S | Recorder, review step and send path exist; only the gesture is new. |
+| 4 | Mark a chat unread from the chat list | S | Local unread marking exists for the offline inbox. Keep it on this device: the one known server task has a doubtful watermark (R12 §4). |
+| 5 | “Typing…” in the chat list, and who is typing in a group | M | Typing already arrives on both routes; the call to Java returns only yes or no. The sender's ID must be carried through. |
+| 6 | GIFs, stickers and pictures from the keyboard or clipboard into the composer | S | Android's content-insert API on the edit box; the attachment confirm and send path exists. |
+| 7 | Show a line for received encrypted view-once, location, contact, poll and invite messages | S | These are recognised and then dropped, so the chat silently misses a message. A placeholder needs no new protocol facts; showing their content is separate work. |
+| 8 | Unread filter on the chat list | S | Unread counts are already on every row. |
+| 9 | Notification bubbles | M | Android conversation APIs; the per-chat shortcuts they require exist (`ChatShortcuts`). |
+| 10 | Open `m.me` and `fb-messenger://` links in the matching chat | S | The reference package accepts both (`docs/native-android.md`). Numeric IDs only; a username would need a lookup with no known request. |
+
+## Chat list
+
+| Feature | State here | Proof | Needs |
+| --- | --- | --- | --- |
+| Recent chats with picture, name, preview and time | **yes** | `NativeInboxAdapter.java:1272` | — |
+| Unread dot and bold row | **yes** | `NativeInboxAdapter.java:1274` | — |
+| Muted marker on a row | **yes** | `NativeInboxAdapter.java:1280` | — |
+| Draft shown in the row | **yes** | `NativeInboxAdapter.java:1298` | — |
+| Load older chats | **partly**: saved chats page; more from the server is asked for only in limited rounds | `NativeInboxView.java:465`, `history.rs:19` | live |
+| Long press a chat: mute, delete, leave, block, info | **partly**: no archive, pin, mark unread or report | `ChatDetails.java:160`, `WebChatTools.java:658` | offline, facts |
+| Swipe a chat for actions | **no** | ref “Swipe left on a chat in your inbox to delete it any time.” | offline |
+| Mark a chat read or unread | **partly**: opening marks read; no manual mark in the signed-in list | `NativeInboxView.java:1380` | offline |
+| Unread filter | **no** | ref “Filter to view unread messages.” | offline |
+| Archive a chat | **no** | ref “Archive” | facts |
+| Archived chats list | **yes** | `SettingsRows.java:92` | live |
+| Pin a chat to the top | **no** | ref “Pin” | facts |
+| Message requests and Spam lists | **yes** | `SettingsRows.java:90`, `SettingsRows.java:91` | live |
+| “Typing…” in a row | **no** | `NativeInboxView.java:2318` | offline |
+| Active-now dot and row of active people | **no** | ref “Active status” | facts |
+| Notes row above chats | **no** | ref “Notes” | facts |
+| Stories row or Stories tab | **no** | ref “Add to story” | facts |
+| Bottom tabs and side menu | **no**: one list with compose and Settings | `NativeInboxView.java:347` | owner |
+| Pull down to refresh | **partly**: live sync plus a Retry button; no gesture † | `NativeInboxView.java:423` | offline |
+| Connection state shown | **yes** | `SettingsRows.java:21` | — |
+
+## Search and new message
+
+| Feature | State here | Proof | Needs |
+| --- | --- | --- | --- |
+| Search saved chats by name, member or preview | **yes** | `NativeInboxView.java:854` | — |
+| Search all saved message text | **yes** | `NativeInboxView.java:851` | — |
+| Server search of all chats' messages | **no**: saved messages only | `NativeInboxView.java:877` | facts |
+| Server search for people | **yes** | `NewMessage.java:162` | live |
+| Search for Pages, businesses and groups | **no**: people only | `NewMessage.java:161` | facts |
+| Recent searches | **no** | ref “Recent searches” | offline |
+| Suggested people before typing | **yes**: from saved chats | `NewMessage.java:52` | — |
+| Start a one-to-one chat | **yes** | `NewMessage.java:341` | live |
+| Create a group | **yes**: plain groups | `ChatManager.java:548` | live |
+
+## Conversation
+
+| Feature | State here | Proof | Needs |
+| --- | --- | --- | --- |
+| History with own and others' bubbles, sender pictures and names | **yes** | `NativeInboxAdapter.java:201` | — |
+| Older history from the server | **partly**: plain chats page; encrypted history from before sign-in is not restored (core library only) | `NativeInboxView.java:465`, ref “Turn on secure storage” | owner, live |
+| Time stamps between messages and on tap | **yes** | `NativeInboxAdapter.java:43` | — |
+| Jump to latest button | **yes** | `LatestButton.java:20` | — |
+| Swipe a message to reply | **yes** | `NativeInboxAdapter.java:201` | live |
+| Tap a quote to jump to the original | **yes** | `NativeInboxAdapter.java:293` | — |
+| Sending, sent, delivered and seen marks | **yes**: delivery never observed live | `StateMark.java:14` | live |
+| Who has seen a group message | **yes** | ref “Seen by %s”, `NativeInbox.java:175` | live |
+| Incoming typing indicator | **partly**: a header line, no name, no bubble | `NativeInboxView.java:2318` | offline |
+| Big emoji | **yes** | `EmojiText.java:16` | — |
+| Tappable web links | **yes** | `ChatLinks.java:45` | — |
+| Tappable phone numbers, emails and street addresses | **partly**: emails open; phone numbers and addresses are not marked | `ChatLinks.java:71` | offline |
+| Select part of a message's text | **yes** | `NativeInboxAdapter.java:590` | — |
+| Link preview cards received | **yes** | `LinkCardView.java:16` | live |
+| Link preview on links we send | **no** | `LinkCard.java:10` | facts |
+| Shared posts and reels as cards | **partly**: card opens a browser; no in-app playback | `LinkCard.java:10` | live |
+| Group event lines (renamed, added, theme) | **partly**: plain chats only | `NativeInboxAdapter.java:953` | live, offline |
+| Photo, video and sticker previews inline | **yes** | `ChatMedia.java:47` | live |
+| GIFs animate inline | **partly**: animate in the viewer and tray; chat rows show a still | `ChatMedia.java:47` | offline |
+| Voice messages | **partly**: play in a dialog; no in-bubble player, waveform or speed | `ChatPlayer.java:20`, ref “Playback speed” | offline |
+| Voice message transcription | **no** | ref “Transcribe” | outside |
+| Files received | **yes**: up to 8 MiB | `AttachmentInput.java:9` | live |
+| View-once photos and videos | **no**: encrypted ones are dropped without a line | `content.rs:273`, `e2ee_connector.rs:1196` | offline, facts |
+| Received location and live location | **no**: dropped in encrypted chats | `content.rs:271`, ref “Live location” | offline, facts |
+| Received contact card | **no**: dropped in encrypted chats | `content.rs:267` | offline, facts |
+| Disappearing messages honoured | **partly**: encrypted chats; only timers learned from received messages | `NativeInboxView.java:2320` | live |
+| Turn disappearing messages on or off † | **no** | ref “View Once Off” | facts |
+| Vanish mode † | **no** | ref “Vanish Mode” | facts |
+| Translate a message | **no** | ref “Translate” | outside |
+
+## Composer and sending
+
+| Feature | State here | Proof | Needs |
+| --- | --- | --- | --- |
+| Send text | **yes**: behind “Allow sending (beta)” | `NativeSendBar.java:225` | live, owner |
+| Drafts kept per chat | **yes** | `NativeSendBar.java:784` | — |
+| Quick reaction button on an empty box | **yes** | `NativeSendBar.java:648` | live |
+| Hold the quick reaction to send it larger † | **no** | `NativeSendBar.java:648` | facts |
+| @mentions in groups, with “everyone” | **yes** | `Mentions.java:17` | live |
+| Emoji picker with search, recents, skin tones | **yes** | `ComposerPanel.java:209` | — |
+| Recent and favorite stickers | **yes** | `StickerTray.java:106` | live |
+| Sticker store and sticker search | **no** | ref “Sticker store” | facts |
+| Avatar stickers | **no** | ref “Open Avatar Sticker tray” | outside |
+| GIF search | **no** | ref “Search GIPHY and Klipy” | facts, owner |
+| Send a GIF file | **yes**: MP4 in encrypted chats | `GifTranscoder.java:27` | live |
+| GIF, sticker or image from the keyboard or clipboard | **no** | `NativeSendBar.java:786` | offline |
+| Send a photo or video from the gallery | **partly**: one at a time, 8 MiB, video MP4 only | `AttachChoices.java:39` | offline, live |
+| Send several at once from the composer | **no** | `WebChatTools.java:991`, ref “You can attach up to %d files.” | offline |
+| Photo grid inside the attachment sheet † | **no**: opens the system picker | `AttachSheet.java:20` | offline |
+| HD photo toggle | **partly**: the picked file is sent as it is; no choice of quality | `AttachmentInput.java:13`, ref “HD quality” | owner |
+| Large files (Meta says up to 100 MB) | **partly**: 8 MiB | `AttachmentInput.java:9` | offline, live |
+| Take a photo or record video | **yes**: through the camera app | `AttachChoices.java:51` | live |
+| In-app camera with effects and drawing | **no** | ref “Face and hand effects” | outside |
+| Edit a photo before sending (crop, draw, text) † | **no** | `ForwardSheet.java:104` | offline |
+| Record a voice message | **partly**: tap to start and stop; no hold-to-record | `NativeSendBar.java:217`, ref “Tap and hold to record and send audio” | offline |
+| Caption on an attachment | **partly**: when forwarding or sharing in, not from the composer | `ForwardSheet.java:104` | offline |
+| Share current or live location | **no** | ref “Share location” | facts |
+| Share a contact | **no** | ref “Share contact” | facts |
+| Create a poll | **partly**: plain groups | `ChatDetails.java:134` | live, facts |
+| Vote in a poll, see voters | **partly**: plain groups; cannot add an option; encrypted polls dropped | `PollCard.java:104` | live, facts |
+| Create an event or reminder | **no** | ref “Create event” | facts |
+| Schedule a message | **no** | ref “Schedule message” | facts |
+| Send silently † | **no** | ref “Silent” | facts |
+| Word effects and message effects † | **no** | ref “You set %s as the word effect for %s.” | facts |
+| Payments | **no** | ref “PIN protection to secure payments” | outside |
+| Meta AI in chats and composer | **no** | ref “Meta AI does not support transcription for this language at this time.” | outside |
+
+## Message actions
+
+| Feature | State here | Proof | Needs |
+| --- | --- | --- | --- |
+| Long press: overlay with quick reactions and actions | **yes** | `MessageOverlay.java:68` | — |
+| React with any emoji and take it back | **yes** | `MessageOverlay.java:205` | live |
+| Double tap to react † | **no** | `NativeInboxAdapter.java:841` | offline |
+| See who reacted | **yes**: from saved data | `ReactionSheet.java:73` | — |
+| Reply with a quote | **yes** | `MessageActions.java:16` | live |
+| Copy text | **yes** | `MessageActions.java:16` | — |
+| Forward to several chats | **yes**: one Send per chat | `ForwardSheet.java:50` | live |
+| Edit your message | **yes** | `MessageActions.java:16` | live |
+| See earlier versions of an edited message † | **no**: only “Edited” | `NativeInboxAdapter.java:793` | facts |
+| Unsend for everyone | **yes** | `MessageOverlay.java:68` | live |
+| Remove for you | **yes**: encrypted chats remove on this device only | `MessageActions.java:18` | live |
+| Pin a message and list pins | **partly**: plain chats | `MessageActions.java:17`, `PinnedMessagesScreen.java:22` | live, facts |
+| Share a message out to other apps | **yes** | `MessageActions.java:17` | — |
+| Bump a message † | **no** | ref “%s bumped your message” | facts |
+| Report a message | **no** | ref “Report” | facts |
+
+## Photo and video viewer
+
+| Feature | State here | Proof | Needs |
+| --- | --- | --- | --- |
+| Full screen with zoom and swipe between a chat's media | **yes** | `MediaViewer.java:43` | — |
+| Video play, pause and seek | **yes** | `ChatPlayer.java:94` | — |
+| Save to gallery, save a copy | **yes**: gallery save from Android 10 | `MediaViewer.java:266` | — |
+| Share and forward from the viewer | **yes** | `MediaViewer.java:270` | — |
+| Reply or react from the viewer † | **no** | `MediaViewer.java:617` | offline |
+| Auto-save received photos | **no** | ref “Auto-save photos” | owner |
+| Shared albums in groups | **no** | ref “View album” | facts |
+
+## Chat details
+
+| Feature | State here | Proof | Needs |
+| --- | --- | --- | --- |
+| Details screen with call, mute and search buttons | **yes** | `ChatDetailsScreen.java:25` | — |
+| View a person's profile | **no** | ref “See profile” | offline |
+| Search in the conversation | **partly**: saved messages; server search in plain chats only | `NativeInboxView.java:310`, `ServerSearch.java:14` | live, facts |
+| Change theme for everyone | **partly**: plain chats, only themes already seen, color only | `ChatManager.java:326` | live, facts |
+| Theme backgrounds and gradients | **no** | `ChatManager.java:321` | facts |
+| Chat color on this device only | **yes** | `WebChatTools.java:766` | — |
+| Change quick reaction | **yes**: device-only anywhere, for everyone in plain chats | `ChatDetails.java:123` | live |
+| Nicknames | **partly**: plain chats | `ChatDetails.java:125` | live, facts |
+| Media, files and links | **partly**: saved on this device only | `SharedMediaScreen.java:121` | facts |
+| Pinned messages row | **partly**: plain chats | `ChatDetails.java:137` | live |
+| Create a group with this person † | **no**: only from New message | `NewMessage.java:182` | offline |
+| Read receipts for this chat only | **no**: one switch for the account | `SettingsRows.java:106` | offline |
+| Verify end-to-end encryption keys | **no** | ref “Verify end-to-end encryption” | facts |
+| Delete chat | **partly**: plain chats | `ChatManageFlow.java:292` | live, facts |
+
+## Groups
+
+| Feature | State here | Proof | Needs |
+| --- | --- | --- | --- |
+| Member list | **yes** | `ChatManager.java:443` | live |
+| Add and remove people | **yes**: encrypted groups may refuse an add | `ChatManager.java:448` | live |
+| Group name | **yes** | `ChatDetails.java:131` | live |
+| Group photo | **yes** | `ChatDetails.java:133` | live |
+| Leave group | **yes** | `ChatDetails.java:191` | live |
+| Make or remove admins | **no** | ref “Add chat admin?” | facts |
+| Approve people who ask to join | **no** | ref “Admin approval” | facts |
+| Invite link and QR code for a group | **no** | ref “Copy group link” | facts |
+| Send messages in encrypted groups | **yes**: tried only on synthetic data | `NativeSendBar.java:33` | live |
+| Mute @mention and reply notifications separately † | **no** | `NoticeContent.java:10` | offline |
+| Communities and channels | **no** | ref “Suggested channel” | facts, owner |
+
+## Calls
+
+| Feature | State here | Proof | Needs |
+| --- | --- | --- | --- |
+| Voice or video call a person | **partly**: confirms, then opens Meta's Messenger | `NativeInboxView.java:315` | outside |
+| Group calls, rooms, screen sharing | **no**: handed to Meta's app only | `CallHandoff.java:95`, ref “Screen sharing” | outside |
+| Incoming call rings | **partly**: encrypted calls only; answer in Meta's app | `MessageNotifier.java:92` | facts, live |
+| Missed call notice | **partly**: encrypted calls only | `MessageNotifier.java:153` | facts, live |
+| Call history lines and calls tab | **partly**: plain chats show server event lines; no tab | `NativeInboxAdapter.java:953`, ref “Missed call” | facts |
+
+## Notifications
+
+| Feature | State here | Proof | Needs |
+| --- | --- | --- | --- |
+| New message notifications, one per chat | **yes**: while the sync service stays connected | `MessageNotifier.java:52` | live |
+| Push when the app is stopped | **no**: needs the foreground connection | `MessengerSyncService.java:31` | facts, owner |
+| Reply from the notification | **yes** | `MessageNotifier.java:560` | live |
+| Mark as read from the notification | **yes** | `MessageNotifier.java:572` | live |
+| React with a like from the notification † | **no** | `MessageNotifier.java:572` | offline |
+| Bubbles / chat heads | **no** | ref “Turn on bubbles” | offline |
+| Mute a chat for a time | **yes**: this device or the account | `ChatAlerts.java:12`, `ChatManager.java:386` | live |
+| Hide names and text | **yes** | `SettingsRows.java:101` | — |
+| Sounds and vibration | **yes**: through Android's notification settings | `SettingsRows.java:98` | — |
+| Reaction notifications † | **no** | `MessageNotifier.java:52` | offline |
+
+## Settings, privacy and safety
+
+| Feature | State here | Proof | Needs |
+| --- | --- | --- | --- |
+| Dark mode | **yes** | `SettingsScreen.java:119` | — |
+| Turn Active Status on or off, appear offline | **no** | `SettingsRows.java:13` | facts |
+| Turn read receipts and typing off | **yes** | `SettingsRows.java:106` | live |
+| Block and unblock | **yes**: from a chat | `ChatDetails.java:189` | live |
+| List of blocked people | **no** | ref “You haven't blocked anyone” | facts |
+| Restrict or ignore a person | **no** | ref “Restrict” | facts |
+| Report a person or chat, report a problem | **no** | ref “Report a problem” | facts |
+| Who can message you (delivery settings) † | **no** | ref “Choose who can share your contact info” | facts |
+| Secure storage and chat restore | **no**: offline decrypt core only, linked by nothing | ref “Turn on secure storage”, `code.rs:12` | owner |
+| App lock | **no** | ref “App lock” | offline |
+| Data saver | **no** | ref “Data saver” | offline |
+| Language choice | **partly**: English text only; logged-out language sheet | `MainActivity.java:87` | owner |
+| Name and profile picture shown in Settings | **yes** | `SettingsScreen.java:19` | — |
+| Your QR code and message link | **no** | ref “Show QR code” | facts |
+| Change name, photo or avatar † | **no** | ref “Create avatar audio message” | facts |
+
+## Account and system
+
+| Feature | State here | Proof | Needs |
+| --- | --- | --- | --- |
+| Sign in, including checkpoints | **yes**: Facebook's own web page | `WebSessionLoginActivity.java:40` | — |
+| Create account and recover password | **partly**: screens stop at an offline boundary | `MainActivity.java:607` | owner |
+| Switch between accounts | **no** | ref “Switch accounts” | owner |
+| Log out | **yes** | `SettingsRows.java:115` | — |
+| Upload or sync phone contacts | **no** | ref “Upload contacts” | facts, owner |
+| Share into the app from other apps | **yes** | `ShareActivity.java:23` | live |
+| Chat shortcuts and direct share targets | **yes** | `ChatShortcuts.java:30` | — |
+| Open m.me and fb-messenger links | **no** | `AndroidManifest.xml:19` | offline |
+| Reconnect after restart | **yes** | `AndroidManifest.xml:9` | — |
+| Marketplace and business chats, ads, shops | **no** | ref “Marketplace” | outside |
