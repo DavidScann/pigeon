@@ -258,6 +258,7 @@ public final class BubbleActivity extends Activity {
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == WebChatTools.VOICE_REQUEST && tools != null) tools.voicePermissionResult(results);
+        if (request == RecentMedia.REQUEST && tools != null) tools.galleryPermissionResult(results);
     }
 
     @Override public void onBackPressed() {

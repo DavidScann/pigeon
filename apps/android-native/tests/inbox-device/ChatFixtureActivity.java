@@ -1058,6 +1058,12 @@ public final class ChatFixtureActivity extends Activity {
         if (features != null) features.result(request, result, data);
     }
 
+    /** For the recent photos of the attach sheet, which reads the emulator's own gallery. */
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == RecentMedia.REQUEST && features != null) features.galleryPermissionResult(results);
+    }
+
     @Override public void onBackPressed() { if (view != null) view.back(); else finish(); }
     /** As the signed-in screen does. */
     @Override public Object onRetainNonConfigurationInstance() {

@@ -68,6 +68,15 @@ class WaysIntoChatsTest(unittest.TestCase):
                            "gate.errand()", "gate.result(", "gate.locked()"):
                 self.assertIn(wiring, source, f"{name} lacks {wiring}")
 
+    def test_the_gallery_is_only_read_and_only_these_permissions_are_added(self):
+        android = "{http://schemas.android.com/apk/res/android}"
+        manifest = ElementTree.parse(ROOT / "apps/android-native/AndroidManifest.xml").getroot()
+        media = {one.get(android + "name").rsplit(".", 1)[1]: one.get(android + "maxSdkVersion")
+                 for one in manifest.iter("uses-permission")
+                 if any(word in one.get(android + "name") for word in ("STORAGE", "MEDIA_"))}
+        self.assertEqual(media, {"READ_EXTERNAL_STORAGE": "32", "READ_MEDIA_IMAGES": None,
+                                 "READ_MEDIA_VIDEO": None, "READ_MEDIA_VISUAL_USER_SELECTED": None})
+
     def test_every_window_over_a_chat_is_kept_out_of_screenshots(self):
         # These windows hold nothing of a chat: icons, emoji, and a question with fixed words.
         plain = {"MainActivity", "AttachSheet", "EmojiPicker", "LogOutQuestion", "ChatQuestion"}
