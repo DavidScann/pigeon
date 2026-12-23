@@ -255,6 +255,14 @@ public final class NewMessageFlowTest {
         check(h.flow.chosen().size() == NewMessageFlow.MAX_CHOSEN
                 && NewMessageFlow.TOO_MANY.equals(h.status), "bounded");
 
+        Harness preset = new Harness("7");
+        preset.flow.pick(new NewMessageFlow.Person("201", "Ada", "", null));
+        preset.flow.start();
+        preset.suggestedReads.get(0).accept(NewMessageFlow.suggestions(new String[]{"201", "Ada", ""}));
+        check(preset.saved.size() == 1 && "201".equals(preset.flow.chosen().get(0).userId)
+                && preset.suggested.isEmpty() && preset.searches.isEmpty() && preset.creates.isEmpty(),
+                "someone picked before the screen opens is shown as picked, and only that");
+
         Harness offline = new Harness("7");
         offline.online = false;
         offline.flow.query("sam");

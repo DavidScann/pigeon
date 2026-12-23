@@ -1,0 +1,438 @@
+package org.messengpui.nativeapp;
+
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/** Double tap to react, swiping a chat row, pulling the list down and the recent searches. */
+public final class GesturesTest {
+    private static final NativeInbox.Message CHAT = NativeInboxViewTest.SECOND;
+    private static final String THREAD = CHAT.threadId;
+    private static final String HEART = MessageActions.QUICK.get(0);
+    private static final int BODY = 4;
+    private static int assertions;
+
+    private static void check(boolean condition, String message) {
+        assertions++;
+        if (!condition) throw new AssertionError(message);
+    }
+
+    public static void main(String[] args) {
+        oneTapWaitsOnlyForTheTime();
+        aSecondTapSendsOneHeart();
+        aSecondTapTakesTheHeartBack();
+        nothingToReactToDoesNotWait();
+        aLinkAndAFileOpenAtOnce();
+        aSwipeOnlyOpensTheActions();
+        aSwipeLeavesScrollingAndTheEdges();
+        aRightToLeftSwipeGoesTheOtherWay();
+        talkBackHasTheActions();
+        aPullAsksOnceForOlderChats();
+        aPullWithoutAConnectionSaysSo();
+        aPullNeedsTheTopOfTheChatList();
+        aChatOpenedFromASearchIsKept();
+        theRecentSearchesStandWhereTheListIs();
+        aNewGroupOpensUnderTheDetails();
+        System.out.println("PASS " + assertions + " gesture assertions.");
+    }
+
+    /** What the screen asked of the features, and what they answer. */
+    private static final class Phone implements NativeInboxView.Features {
+        final List<String> did = new ArrayList<>(), recent = new ArrayList<>();
+        boolean online = true, link;
+        long answer = NativeHistory.LOADING;
+        int parts;
+        java.util.function.Consumer<String> opens;
+        @Override public void avatar(TextView view, String thread) {}
+        @Override public void openMedia(NativeInbox.Message row) { did.add("media " + row.id); }
+        @Override public void pick(String thread, NativeSendBar bar) {}
+        @Override public int accent(String thread) { return Palette.LIGHT.outgoing; }
+        @Override public void details(String thread, Runnable refresh, Runnable search) {}
+        @Override public void dispose() {}
+        @Override public long mediaStamp(NativeInbox.Message row) { return parts; }
+        @Override public boolean openLink(TextView message, float x, float y) {
+            if (link) did.add("link");
+            return link;
+        }
+        @Override public void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {
+            did.add("menu " + thread);
+        }
+        @Override public void listAction(String thread, SwipeRow.Act act, boolean unread, Runnable refresh,
+                Runnable search) {
+            did.add(act + " " + thread);
+        }
+        @Override public boolean connected() { return online; }
+        @Override public long askOlder(String thread, long shownMs) {
+            did.add("ask " + thread + " " + shownMs);
+            return answer;
+        }
+        @Override public long olderState(String thread) { return answer; }
+        @Override public List<String> recentSearches() { return new ArrayList<>(recent); }
+        @Override public void rememberSearch(String thread) {
+            did.add("remember " + thread);
+            recent.remove(thread);
+            recent.add(0, thread);
+        }
+        @Override public void forgetSearch(String thread) {
+            if (thread == null) recent.clear();
+            else recent.remove(thread);
+        }
+        @Override public void chatHeading(String thread, java.util.function.Consumer<String> ready) {
+            ready.accept("Name of " + thread);
+        }
+        @Override public void opens(java.util.function.Consumer<String> open) { opens = open; }
+
+        int count(String start) {
+            int count = 0;
+            for (String one : did) if (one.startsWith(start)) count++;
+            return count;
+        }
+    }
+
+    private static final class Screen implements AutoCloseable {
+        final Phone phone = new Phone();
+        final NativeInboxViewTest.ScriptedSender session = new NativeInboxViewTest.ScriptedSender();
+        final NativeInboxViewTest.Inbox h;
+
+        Screen(NativeInbox.Message... chats) {
+            NativeInboxViewTest.senderForNext = session;
+            NativeInboxViewTest.featuresForNext = phone;
+            try {
+                h = new NativeInboxViewTest.Inbox();
+                h.complete(null, null, NativeInboxViewTest.page(null, chats));
+            } finally {
+                NativeInboxViewTest.senderForNext = null;
+                NativeInboxViewTest.featuresForNext = null;
+            }
+            phone.did.clear();
+        }
+
+        /** Opens the first chat with these messages, newest first, and lets it send. */
+        Screen open(NativeInbox.Message... newestFirst) {
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(THREAD, null, new NativeInbox.Page(newestFirst, null, null, 0));
+            if (!session.checks.isEmpty()) session.checks.remove(0).accept(NativeSendFlow.Kind.PLAIN);
+            settle();
+            phone.did.clear();
+            return this;
+        }
+
+        void settle() {
+            h.drain();
+            h.rows.runPosted();
+            h.drain();
+        }
+
+        LinearLayout row(String id, LinearLayout recycled) {
+            return (LinearLayout) h.adapter.getView(h.adapter.find(id), recycled, h.rows);
+        }
+
+        /** The recent searches, over the list. */
+        RecentPanel panel() {
+            FrameLayout area = (FrameLayout) h.rootView.getChildAt(4);
+            return (RecentPanel) area.getChildAt(3);
+        }
+
+        PullRefresh sign() {
+            return (PullRefresh) ((FrameLayout) h.rootView.getChildAt(4)).getChildAt(2);
+        }
+
+        @Override public void close() { h.close(); }
+    }
+
+    private static NativeInbox.Message text(String id, boolean unsent, String mine) {
+        return new NativeInbox.Message(id, THREAD, "peer", "words " + id, 1000, null, null, null, false, -1, "Robin",
+                false, NativeInbox.KIND_TEXT, false, unsent, mine == null ? null : mine + " 1", null, false, mine);
+    }
+
+    private static boolean timed(Screen screen, String id, LinearLayout row) {
+        screen.row(id, row);
+        return row.getChildAt(0).getVisibility() == View.VISIBLE;
+    }
+
+    private static void tap(LinearLayout row) { row.getChildAt(BODY).performClick(); }
+
+    private static void oneTapWaitsOnlyForTheTime() {
+        // Two messages, so that the older one's time is not already shown by a tap.
+        try (Screen s = new Screen(CHAT).open(text("m2", false, null), text("m1", false, null))) {
+            LinearLayout row = s.row("m2", null);
+            tap(row);
+            check(!timed(s, "m2", row), "the time waits for a second tap");
+            check(row.getChildAt(BODY).runDelayed(), "a wait is running");
+            check(timed(s, "m2", row) && s.session.sent.isEmpty(), "then the time shows and nothing is sent");
+        }
+    }
+
+    private static void aSecondTapSendsOneHeart() {
+        try (Screen s = new Screen(CHAT).open(text("m2", false, null), text("m1", false, null))) {
+            LinearLayout row = s.row("m2", null);
+            tap(row);
+            tap(row);
+            check(s.session.sent.equals(Arrays.asList(THREAD + "|react|m2|" + HEART)), "sent " + s.session.sent);
+            tap(row);
+            tap(row);
+            check(s.session.sent.size() == 1, "a third and fourth tap add nothing: " + s.session.sent);
+            row.getChildAt(BODY).runDelayed();
+            check(!timed(s, "m2", row), "and no time shows");
+        }
+    }
+
+    private static void aSecondTapTakesTheHeartBack() {
+        try (Screen s = new Screen(CHAT).open(text("m2", false, HEART), text("m1", false, null))) {
+            LinearLayout row = s.row("m2", null);
+            tap(row);
+            tap(row);
+            check(s.session.sent.equals(Arrays.asList(THREAD + "|react|m2|")), "removed " + s.session.sent);
+        }
+    }
+
+    private static void nothingToReactToDoesNotWait() {
+        try (Screen s = new Screen(CHAT)) {
+            s.session.off = true;
+            s.open(text("m2", false, null), text("m1", false, null));
+            LinearLayout row = s.row("m2", null);
+            tap(row);
+            check(timed(s, "m2", row), "sending off: the time shows at once");
+            tap(row);
+            check(!timed(s, "m2", row) && s.session.sent.isEmpty(), "and a second tap is just a tap");
+        }
+        try (Screen s = new Screen(CHAT).open(text("m2", true, null), text("m1", false, null))) {
+            LinearLayout row = s.row("m2", null);
+            tap(row);
+            tap(row);
+            check(s.session.sent.isEmpty(), "an unsent message cannot be reacted to");
+        }
+    }
+
+    private static void aLinkAndAFileOpenAtOnce() {
+        try (Screen s = new Screen(CHAT).open(text("m1", false, null))) {
+            s.phone.link = true;
+            tap(s.row("m1", null));
+            check(s.phone.did.equals(Arrays.asList("link")) && s.session.sent.isEmpty(), "link " + s.phone.did);
+        }
+        NativeInbox.Message file = new NativeInbox.Message("f1", THREAD, "peer", "a file", 1000, null, null, null,
+                false, -1, "Robin", false, NativeInbox.KIND_DOCUMENT, false, false, null);
+        try (Screen s = new Screen(CHAT)) {
+            s.phone.parts = 1;
+            s.open(file);
+            LinearLayout row = s.row("f1", null);
+            tap(row);
+            tap(row);
+            check(s.phone.count("media f1") == 2 && s.session.sent.isEmpty(), "files open at once: " + s.phone.did);
+        }
+    }
+
+    private static void touch(View view, int action, float x, float y, long at) {
+        view.dispatchTouchEvent(new MotionEvent(action, x, y, at, 1));
+    }
+
+    private static void swipe(View row, float from, float to, float rise) {
+        touch(row, MotionEvent.ACTION_DOWN, from, 40, 0);
+        touch(row, MotionEvent.ACTION_MOVE, (from + to) / 2, 40 + rise / 2, 50);
+        touch(row, MotionEvent.ACTION_MOVE, to, 40 + rise, 100);
+        touch(row, MotionEvent.ACTION_UP, to, 40 + rise, 150);
+    }
+
+    private static void aSwipeOnlyOpensTheActions() {
+        try (Screen s = new Screen(CHAT, NativeInboxViewTest.FIRST)) {
+            LinearLayout row = s.h.row(0, null);
+            touch(row, MotionEvent.ACTION_DOWN, 180, 40, 0);
+            touch(row, MotionEvent.ACTION_MOVE, 130, 40, 50);
+            check(row.getChildAt(0).getTranslationX() == -50 && row.getTranslationX() == 0, "the contents follow");
+            touch(row, MotionEvent.ACTION_UP, 130, 40, 100);
+            check(row.getChildAt(0).getTranslationX() == 0 && s.phone.did.isEmpty(), "half a swipe returns");
+            swipe(row, 180, 90, 0);
+            check(s.phone.did.equals(Arrays.asList("menu " + THREAD)), "the long press menu: " + s.phone.did);
+            check(row.getChildAt(0).getTranslationX() == 0, "and the row is back");
+            s.phone.did.clear();
+            swipe(row, 60, 180, 0);
+            check(s.phone.did.isEmpty(), "toward the end does nothing");
+            touch(row, MotionEvent.ACTION_DOWN, 180, 40, 0);
+            touch(row, MotionEvent.ACTION_MOVE, 90, 40, 400);
+            touch(row, MotionEvent.ACTION_UP, 90, 40, 450);
+            check(s.phone.did.isEmpty(), "a held press belongs to the long press");
+            touch(row, MotionEvent.ACTION_DOWN, 180, 40, 0);
+            touch(row, MotionEvent.ACTION_MOVE, 100, 40, 50);
+            row.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 90, 40, 60, 2));
+            touch(row, MotionEvent.ACTION_UP, 90, 40, 100);
+            check(s.phone.did.isEmpty() && row.getChildAt(0).getTranslationX() == 0, "a second finger ends it");
+            swipe(row, 180, 90, 0);
+            s.h.row(1, row);
+            check(row.getChildAt(0).getTranslationX() == 0, "a recycled row is in place");
+        }
+    }
+
+    private static void aSwipeLeavesScrollingAndTheEdges() {
+        try (Screen s = new Screen(CHAT)) {
+            LinearLayout row = s.h.row(0, null);
+            swipe(row, 180, 90, 100);
+            check(s.phone.did.isEmpty() && row.getChildAt(0).getTranslationX() == 0, "mostly vertical scrolls");
+            swipe(row, 230, 120, 0);
+            check(s.phone.did.isEmpty(), "the end edge belongs to the system");
+            swipe(row, 30, -80, 0);
+            check(s.phone.did.isEmpty(), "so does the start edge");
+        }
+    }
+
+    private static void aRightToLeftSwipeGoesTheOtherWay() {
+        try (Screen s = new Screen(CHAT)) {
+            LinearLayout row = s.h.row(0, null);
+            row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+            swipe(row, 180, 90, 0);
+            check(s.phone.did.isEmpty(), "leftward is toward the end here");
+            swipe(row, 60, 150, 0);
+            check(s.phone.did.equals(Arrays.asList("menu " + THREAD)), "rightward opens: " + s.phone.did);
+        }
+    }
+
+    private static void talkBackHasTheActions() {
+        NativeInbox.Message sealed = new NativeInbox.Message("e1", "sealed", "peer", "words", 5, null, null, null,
+                true, 0);
+        try (Screen s = new Screen(CHAT, sealed)) {
+            LinearLayout row = s.h.row(0, null);
+            AccessibilityNodeInfo node = new AccessibilityNodeInfo();
+            row.onInitializeAccessibilityNodeInfo(node);
+            List<String> labels = new ArrayList<>();
+            for (AccessibilityNodeInfo.AccessibilityAction one : node.getActionList())
+                labels.add(one.getLabel().toString());
+            check(labels.equals(Arrays.asList("Mute", "Mark as unread", "Delete chat")), "actions " + labels);
+            for (AccessibilityNodeInfo.AccessibilityAction one : node.getActionList())
+                check(row.performAccessibilityAction(one.getId(), null), "handled");
+            check(s.phone.did.equals(Arrays.asList("MUTE " + THREAD, "MARK " + THREAD, "DELETE " + THREAD)),
+                    "each asks for its own: " + s.phone.did);
+            LinearLayout other = s.h.row(1, null);
+            node = new AccessibilityNodeInfo();
+            other.onInitializeAccessibilityNodeInfo(node);
+            check(node.getActionList().size() == 2, "an encrypted chat has no delete");
+        }
+    }
+
+    private static void pull(Screen s, float to) {
+        touch(s.h.rows, MotionEvent.ACTION_DOWN, 100, 100, 0);
+        touch(s.h.rows, MotionEvent.ACTION_MOVE, 100, 130, 30);
+        touch(s.h.rows, MotionEvent.ACTION_MOVE, 100, to, 60);
+        touch(s.h.rows, MotionEvent.ACTION_UP, 100, to, 90);
+    }
+
+    private static void aPullAsksOnceForOlderChats() {
+        try (Screen s = new Screen(CHAT)) {
+            check(s.sign().getVisibility() == View.GONE, "idle and hidden");
+            pull(s, 160);
+            check(s.phone.did.isEmpty() && s.sign().getVisibility() == View.GONE, "a short pull does nothing");
+            pull(s, 260);
+            check(s.phone.did.equals(Arrays.asList("ask null 0")), "one request: " + s.phone.did);
+            check(PullRefresh.WAITING.contentEquals(s.sign().getText()) && s.sign().getVisibility() == View.VISIBLE,
+                    "the sign stays while it is waited for");
+            pull(s, 260);
+            check(s.phone.count("ask") == 1, "not a second one meanwhile");
+            s.phone.answer = NativeHistory.LOADED;
+            s.h.view.refreshOlder(false);
+            check(s.sign().getVisibility() == View.GONE, "the answer takes it away");
+            s.phone.did.clear();
+            s.phone.answer = NativeHistory.LOADING;
+            pull(s, 260);
+            check(s.phone.count("ask null") == 1, "a later pull asks again: " + s.phone.did);
+            check(s.sign().runDelayed() && s.sign().getVisibility() == View.GONE, "and the wait ends by itself");
+        }
+    }
+
+    private static void aPullWithoutAConnectionSaysSo() {
+        try (Screen s = new Screen(CHAT)) {
+            s.phone.online = false;
+            pull(s, 260);
+            check(s.phone.did.isEmpty(), "nothing is asked");
+            check(PullRefresh.OFFLINE.contentEquals(s.sign().getText()), "says " + s.sign().getText());
+            check(s.sign().runDelayed() && s.sign().getVisibility() == View.GONE, "then goes");
+        }
+    }
+
+    private static void aPullNeedsTheTopOfTheChatList() {
+        try (Screen s = new Screen(CHAT, NativeInboxViewTest.FIRST)) {
+            touch(s.h.rows, MotionEvent.ACTION_DOWN, 100, 100, 0);
+            touch(s.h.rows, MotionEvent.ACTION_MOVE, 200, 130, 30);
+            touch(s.h.rows, MotionEvent.ACTION_UP, 200, 260, 60);
+            check(s.phone.did.isEmpty(), "sideways is not a pull");
+            s.h.rows.setSelectionFromTop(1, 0);
+            pull(s, 260);
+            check(s.phone.did.isEmpty(), "nor is scrolling back up the list");
+        }
+        try (Screen s = new Screen(CHAT).open(text("m1", false, null))) {
+            pull(s, 260);
+            check(s.phone.count("ask null") == 0, "a chat has no pull");
+        }
+    }
+
+    private static void aChatOpenedFromASearchIsKept() {
+        try (Screen s = new Screen(CHAT)) {
+            s.h.row(0, null).performClick();
+            check(s.phone.recent.isEmpty(), "the unfiltered list is not a search");
+        }
+        try (Screen s = new Screen(CHAT)) {
+            s.h.search.typeForTest("zo");
+            s.h.drain();
+            s.h.complete(null, null, NativeInboxViewTest.page(null, CHAT));
+            s.h.row(0, null).performClick();
+            check(s.phone.recent.equals(Arrays.asList(THREAD)), "the chat, not the words: " + s.phone.recent);
+        }
+    }
+
+    private static TextView recentRow(Screen s, int index, int child) {
+        LinearLayout column = (LinearLayout) s.panel().getChildAt(0);
+        return index < 0 ? (TextView) ((LinearLayout) column.getChildAt(0)).getChildAt(child)
+                : (TextView) ((LinearLayout) ((LinearLayout) column.getChildAt(index + 1)).getChildAt(0))
+                        .getChildAt(1);
+    }
+
+    private static View recentButton(Screen s, int index, int child) {
+        LinearLayout column = (LinearLayout) s.panel().getChildAt(0);
+        return ((LinearLayout) column.getChildAt(index + 1)).getChildAt(child);
+    }
+
+    private static void theRecentSearchesStandWhereTheListIs() {
+        try (Screen s = new Screen(CHAT)) {
+            s.phone.recent.addAll(Arrays.asList("a", "b", "c"));
+            check(s.panel().getVisibility() == View.GONE && s.h.rows.getVisibility() == View.VISIBLE, "not at first");
+            s.h.search.focusForTest(true);
+            check(s.panel().getVisibility() == View.GONE, "focus alone is not asking");
+            s.h.search.performClick();
+            check(s.panel().getVisibility() == View.VISIBLE && s.h.rows.getVisibility() == View.INVISIBLE, "shown");
+            check("Name of a".contentEquals(recentRow(s, 0, 0).getText()), "named from this device");
+            recentButton(s, 1, 1).performClick();
+            check(s.phone.recent.equals(Arrays.asList("a", "c")), "one removed: " + s.phone.recent);
+            s.h.view.back();
+            check(s.panel().getVisibility() == View.GONE && s.h.exits == 0, "back closes it first");
+            s.h.search.performClick();
+            s.h.search.typeForTest("z");
+            check(s.panel().getVisibility() == View.GONE && s.h.rows.getVisibility() == View.VISIBLE,
+                    "typing shows the list");
+            s.h.search.typeForTest("");
+            check(s.panel().getVisibility() == View.VISIBLE, "and clearing the box shows them again");
+            recentRow(s, -1, 1).performClick();
+            check(s.phone.recent.isEmpty() && s.panel().getVisibility() == View.GONE
+                    && s.h.rows.getVisibility() == View.VISIBLE, "cleared");
+            s.phone.recent.add("b");
+            s.h.drain();
+            s.h.search.performClick();
+            recentButton(s, 0, 0).performClick();
+            s.h.drain();
+            check(s.panel().getVisibility() == View.GONE && s.phone.recent.equals(Arrays.asList("b")),
+                    "one opened is closed away");
+            check("Name of b".contentEquals(s.h.title.getText()), "the chat opens: " + s.h.title.getText());
+        }
+    }
+
+    private static void aNewGroupOpensUnderTheDetails() {
+        try (Screen s = new Screen(CHAT)) {
+            s.phone.opens.accept("new-group");
+            s.h.drain();
+            check("Name of new-group".contentEquals(s.h.title.getText()), "opened " + s.h.title.getText());
+        }
+    }
+}
