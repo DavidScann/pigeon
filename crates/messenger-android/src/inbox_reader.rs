@@ -12,7 +12,7 @@ mod android {
         sys::{jint, jlong, jobject},
     };
     use messenger_core::sqlite::inbox::{
-        ComposePreview, InboxMessage, LocalActivity, MessageDetail, PageRequest, Poll,
+        ComposePreview, InboxMessage, InboxStore, LocalActivity, MAX_USERNAME_BYTES, MessageDetail, PageRequest, Poll,
         ThreadList, ThreadSummary,
     };
     use std::{
@@ -171,6 +171,20 @@ mod android {
             if let Some(poll) = polls.get(&message.id) {
                 attach_poll(env, &item, poll)?;
             }
+            // A shared place: latitude and longitude in ten-millionths, name, address, live.
+            if let Some(place) = detail.and_then(|d| d.place.as_ref()) {
+                let values = [place.latitude_e7.to_string(), place.longitude_e7.to_string(), place.name.clone(),
+                    place.address.clone(), if place.live { "1" } else { "0" }.to_owned()];
+                set_strings(env, &item, "place", values.iter().map(String::as_str))?;
+            }
+            // A received poll's words: the question, then each option.
+            if let Some(poll) = detail.and_then(|d| d.poll_text.as_ref()) {
+                let values = std::iter::once(&poll.question).chain(&poll.options);
+                set_strings(env, &item, "pollText", values.map(String::as_str))?;
+            }
+            if let Some(detail) = detail.filter(|d| d.earlier > 0) {
+                env.set_field(&item, "earlier", "I", JValue::Int(detail.earlier as jint))?;
+            }
             if detail.is_some_and(|d| d.pinned) {
                 env.set_field(&item, "pinned", "Z", JValue::Bool(true.into()))?;
             }
@@ -244,6 +258,20 @@ mod android {
             ],
         )?;
         Ok(page.into_raw())
+    }
+
+    /// Set a `String[]` field of the row.
+    fn set_strings<'a>(env: &mut JNIEnv<'_>, item: &JObject<'_>, field: &str,
+        values: impl Iterator<Item = &'a str>) -> jni::errors::Result<()> {
+        let values: Vec<&str> = values.collect();
+        let array = env.new_object_array(values.len() as i32, "java/lang/String", JObject::null())?;
+        let array = env.auto_local(array);
+        for (at, value) in values.iter().enumerate() {
+            let text = env.new_string(value)?;
+            let text = env.auto_local(text);
+            env.set_object_array_element(&array, at as i32, &text)?;
+        }
+        env.set_field(item, field, "[Ljava/lang/String;", JValue::Object(&array))
     }
 
     /// Set the row's `poll`: poll ID, question, then for each option its ID, text, whether the
@@ -320,6 +348,9 @@ mod android {
             )?;
             if summary.marked {
                 env.set_field(&item, "marked", "Z", JValue::Bool(true.into()))?;
+            }
+            if latest.is_some_and(|p| p.shown) {
+                env.set_field(&item, "shownHere", "Z", JValue::Bool(true.into()))?;
             }
             env.set_object_array_element(&array, index as i32, &item)?;
             env.delete_local_ref(item)?;
@@ -711,6 +742,63 @@ mod android {
                 env.delete_local_ref(item).ok()?;
             }
             Some(result.into_raw())
+        })).ok().flatten().unwrap_or(ptr::null_mut())
+    }
+
+    /// The texts a message had before its edits, oldest first: each the time of the edit that
+    /// replaced it (0 when unknown), then the text. Null when the inbox cannot be read.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_earlierTextsNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>,
+        thread: JString<'_>, id: JString<'_>,
+    ) -> jni::sys::jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let thread = identifier(&mut env, &thread).ok()?;
+            let id = identifier(&mut env, &id).ok()?;
+            let texts = READER.with_borrow_mut(|reader| {
+                reader.earlier_texts(Path::new(&path), &account, &thread, &id)
+            }).ok()?;
+            let result = env.new_object_array(texts.len() as i32 * 2, "java/lang/String", JObject::null()).ok()?;
+            for (i, earlier) in texts.iter().enumerate() {
+                for (offset, value) in [earlier.replaced_ms.to_string(), earlier.body.clone()].iter().enumerate() {
+                    let text = env.auto_local(env.new_string(value).ok()?);
+                    env.set_object_array_element(&result, (i * 2 + offset) as i32, &text).ok()?;
+                }
+            }
+            Some(result.into_raw())
+        })).ok().flatten().unwrap_or(ptr::null_mut())
+    }
+
+    /// Drops every earlier text, for logging out. False when that could not be done. Call only for an
+    /// inbox that exists, off the main thread.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_forgetEarlierNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>,
+    ) -> jni::sys::jboolean {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let _writer = crate::web_connector::inbox_write_lock();
+            InboxStore::open(Path::new(&path), &account).ok()?.forget_earlier(&account).ok()
+        })).ok().flatten().is_some().into()
+    }
+
+    /// The saved chat with the one contact who has this username. Null when none or more than one
+    /// has it, there is no chat, or the inbox cannot be read.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeInbox_usernameChatNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>, username: JString<'_>,
+    ) -> jni::sys::jstring {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let username = read_text(&mut env, &username, MAX_USERNAME_BYTES as i32).ok()?;
+            let thread = READER.with_borrow_mut(|reader| {
+                reader.chat_for_username(Path::new(&path), &account, &username)
+            }).ok()??;
+            Some(env.new_string(thread).ok()?.into_raw())
         })).ok().flatten().unwrap_or(ptr::null_mut())
     }
 

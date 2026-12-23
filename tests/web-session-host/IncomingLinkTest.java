@@ -37,6 +37,14 @@ public final class IncomingLinkTest {
 
         IncomingLink name = IncomingLink.parse("https://m.me/sample.page?ref=x");
         check(name != null && name.thread == null && "https://m.me/sample.page".equals(name.web), "a username");
+        check("sample.page".equals(name.username), "an m.me username is matched against saved contacts");
+        check("Sample.Page".equals(IncomingLink.parse("http://m.me/Sample.Page/#x").username), "as it was written");
+        check(IncomingLink.parse("https://m.me/1234567").username == null, "a number is not a username");
+        for (String other : new String[] {"https://messenger.com/t/sample.page",
+                "https://facebook.com/messages/t/sample.page", "fb-messenger://user/sample.page"}) {
+            IncomingLink browsed = IncomingLink.parse(other);
+            check(browsed != null && browsed.username == null && browsed.thread == null, "only m.me: " + other);
+        }
         check(IncomingLink.parse("https://m.me/123456789012345678901") == null, "too long for a number, no letter");
 
         refused(null);

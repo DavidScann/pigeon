@@ -5,9 +5,9 @@
 //!   `applicationData (2)`, `signal (3)` and `subProtocol (4)`.
 //! - `Content` oneof: `messageText (1)`, `imageMessage (2)`, `extendedTextMessage (5)`,
 //!   `documentMessage (7)`, `audioMessage (8)`, `videoMessage (9)`, `stickerMessage (12)`,
-//!   `reactionMessage (16)`, `editMessage (19)`. Contacts `(3, 10)`, locations `(4, 11)`, invites
-//!   `(13)`, view-once media `(14)` and polls `(17)` are reported by type only; the rest are
-//!   unsupported.
+//!   `reactionMessage (16)`, `editMessage (19)`. Locations `(4, 11)` and polls `(17)` are read
+//!   by [`super::readable`]; where that refuses, and for contacts `(3, 10)`, invites `(13)` and
+//!   view-once media `(14)`, the message is reported by type only. The rest are unsupported.
 //! - `ApplicationData.revoke (1)`: `RevokeMessage { key (1) }`.
 //!
 //! Media messages are stubs: the kind, caption or file name, and the opaque
@@ -20,6 +20,7 @@ use core::fmt;
 use super::common::{
     MessageKey, MessageText, Redacted, decode_message_key, decode_message_text, decode_sub_protocol,
 };
+use super::readable::{self, Place, PollText};
 use super::share::{MAX_PREVIEW_BYTES, Share};
 use super::wire::{Reader, WireError};
 use crate::link_card::{self, Card};
@@ -41,6 +42,10 @@ pub enum Content {
     Media(MediaStub),
     /// A shared post, reel, story or link.
     Share(Share),
+    /// A location, or a live location, whose point could be read.
+    Place(Place),
+    /// A poll whose question and options could be read. Its votes are not.
+    Poll(PollText),
     /// Something a person sent that is named here by its type and otherwise not read.
     Unshown(Unshown),
     /// Anything else, by name.
@@ -297,13 +302,16 @@ fn decode_content(r: &mut Reader<'_>) -> Result<Content, WireError> {
             16 => Content::Reaction(decode_reaction(&mut body)?),
             19 => Content::Edit(decode_edit(&mut body)?),
             3 => unshown(&mut body, Unshown::Contacts, "contactMessage"),
-            4 => unshown(&mut body, Unshown::Location, "locationMessage"),
+            4 => readable::location(&mut body.clone(), false).map_or_else(
+                || unshown(&mut body, Unshown::Location, "locationMessage"), Content::Place),
             6 => Content::Unsupported("statusTextMessage"),
             10 => unshown(&mut body, Unshown::Contacts, "contactsArrayMessage"),
-            11 => unshown(&mut body, Unshown::LiveLocation, "liveLocationMessage"),
+            11 => readable::location(&mut body.clone(), true).map_or_else(
+                || unshown(&mut body, Unshown::LiveLocation, "liveLocationMessage"), Content::Place),
             13 => unshown(&mut body, Unshown::Invite, "groupInviteMessage"),
             14 => unshown(&mut body, Unshown::ViewOnce, "viewOnceMessage"),
-            17 => unshown(&mut body, Unshown::Poll, "pollCreationMessage"),
+            17 => readable::poll(&mut body.clone()).map_or_else(
+                || unshown(&mut body, Unshown::Poll, "pollCreationMessage"), Content::Poll),
             // A vote on a poll is not a message of its own.
             _ => Content::Unsupported("pollUpdateMessage"),
         };
@@ -606,6 +614,38 @@ mod tests {
         let at = bytes.len() - 2;
         bytes[at] = 9;
         assert_eq!(decode(&bytes).unwrap(), Content::Unsupported("locationMessage"));
+    }
+
+    #[test]
+    fn a_readable_location_or_poll_keeps_what_it_says() {
+        let mut point = Writer::new();
+        point.fixed64(1, 10.5f64.to_bits()).fixed64(2, (-106.25f64).to_bits()).string(3, "Synthetic pier");
+        let mut body = Writer::new();
+        body.message(1, &point).string(2, "1 Example Street");
+        let Content::Place(place) = decode(&content(4, &body)).unwrap() else { panic!() };
+        assert_eq!((place.latitude_e7, place.name.as_str(), place.live), (105_000_000, "Synthetic pier", false));
+        // Field 2 of a live location is its accuracy, not an address.
+        let mut live = Writer::new();
+        live.message(1, &point).uint64(2, 12).uint64(3, 1);
+        let Content::Place(place) = decode(&content(11, &live)).unwrap() else { panic!() };
+        assert!(place.live && place.address.is_empty());
+        assert!(!format!("{place:?}").contains("pier"));
+
+        let mut option = Writer::new();
+        option.string(1, "Monday");
+        let mut poll = Writer::new();
+        poll.bytes(1, b"synthetic-key").string(2, "Which day?").message(3, &option).uint64(4, 1);
+        let found = decode(&content(17, &poll)).unwrap();
+        let Content::Poll(text) = &found else { panic!("{found:?}") };
+        assert_eq!((text.question.as_str(), text.options.as_slice()), ("Which day?", &["Monday".to_owned()][..]));
+        assert!(!format!("{found:?}").contains("Monday") && !format!("{found:?}").contains("synthetic"));
+        // A point out of range is the line it was before.
+        let mut far = Writer::new();
+        far.fixed64(1, 200.0f64.to_bits()).fixed64(2, 0.0f64.to_bits());
+        let mut body = Writer::new();
+        body.message(1, &far);
+        assert_eq!(decode(&content(4, &body)).unwrap(), Content::Unshown(Unshown::Location));
+        assert_eq!(decode(&content(11, &body)).unwrap(), Content::Unshown(Unshown::LiveLocation));
     }
 
     #[test]

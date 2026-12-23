@@ -82,6 +82,12 @@ class WaysIntoChatsTest(unittest.TestCase):
                 self.assertTrue("FullScreen.apply(" in source or "LockGate.guard(" in source or name == "FullScreen",
                                 f"{name}: a window without LockGate.guard")
 
+    def test_logging_out_drops_the_earlier_texts(self):
+        # Log out keeps the saved messages, so what their text was before an edit has to be erased by name.
+        source = (ROOT / "apps/android-native/src/org/messengpui/nativeapp/WebSessionStatusActivity.java").read_text(
+            encoding="utf-8")
+        self.assertIn("NativeInbox.forgetEarlier(dir, owner)", source)
+
     def test_the_bubble_is_private_and_trusts_no_extra(self):
         app = ROOT / "apps/android-native"
         android = "{http://schemas.android.com/apk/res/android}"

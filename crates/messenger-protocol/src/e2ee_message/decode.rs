@@ -106,7 +106,10 @@ fn application_content(mut app_reader: Reader<'_>) -> Result<(ApplicationMeta, C
             decode_consumer(&mut r).map_err(in_layer("ConsumerApplication"))?
         }
         ApplicationPayload::Armadillo(armadillo) => share::decode(&app_reader, armadillo)
-            .map(Content::Share)
+            .map(|share| match share.place() {
+                Some(place) => Content::Place(place),
+                None => Content::Share(share),
+            })
             .or_else(|| share::camera_media(&app_reader, armadillo).map(Content::Unshown))
             .unwrap_or(Content::Unsupported("armadillo")),
         ApplicationPayload::Other(kind) => Content::Unsupported(kind),
@@ -295,6 +298,40 @@ mod tests {
         for private in ["Title", "Look", "example", "descriptor"] {
             assert!(!debug.contains(private));
         }
+    }
+
+    fn location_share(url: &str, typed: Option<&str>) -> Vec<u8> {
+        extended(2003, |share| {
+            let mut action = Writer::new();
+            action.int32(1, 11).string(4, url);
+            share.message(7, &action).string(9, "Synthetic café").string(10, "1 Example Street");
+            if let Some(typed) = typed {
+                share.string(20, typed);
+            }
+        })
+    }
+
+    #[test]
+    fn a_location_share_with_a_readable_point_is_a_place() {
+        let body = location_share("messenger://location_share?lat=10.5&long=-106.25", Some("meet here"));
+        let Content::Place(place) = content(&body) else { panic!() };
+        assert_eq!((place.latitude_e7, place.longitude_e7, place.live), (105_000_000, -1_062_500_000, false));
+        assert_eq!((place.name.as_str(), place.address.as_str()), ("Synthetic café", "1 Example Street"));
+        assert_eq!(place.typed.as_deref(), Some("meet here"));
+        assert!(!format!("{place:?}").contains("meet"));
+        // A point that cannot be read leaves the share as it always was.
+        for url in ["messenger://location_share?lat=91&long=0", "messenger://location_share?lat=NaN&long=0",
+            "https://example.org/?lat=1&long=2", "messenger://location_share?long=2"]
+        {
+            assert!(matches!(content(&location_share(url, None)), Content::Share(share) if share.card().is_some()), "{url}");
+        }
+        // The same button on any other share is not a place.
+        let body = extended(1000, |share| {
+            let mut action = Writer::new();
+            action.string(4, "messenger://location_share?lat=1&long=2");
+            share.message(7, &action).string(9, "Post");
+        });
+        assert!(matches!(content(&body), Content::Share(_)));
     }
 
     #[test]

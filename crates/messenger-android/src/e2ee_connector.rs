@@ -14,7 +14,7 @@ use crate::{
     web_connector::{self, Shared, lock},
 };
 use messenger_core::sqlite::inbox::{ChangeOutcome, ChatTimer, Ephemeral, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MAX_MENTIONS, MentionSpan, MessageKind, MessageMentions,
-    MessageTimer, ReplyLink, ThreadPeer};
+    MessageTimer, Readable, ReplyLink, StoredPlace, StoredPoll, ThreadPeer};
 use messenger_e2ee::{
     activity::ChatActivity,
     client::{Client, ClientConfig, ClientError},
@@ -1160,12 +1160,56 @@ fn attachment_text(stub: &MediaStub) -> &str {
     caption.or(name).unwrap_or("")
 }
 
+/// A shared place or a poll's words, to be saved beside the row that says one came.
+pub(crate) struct Read {
+    thread: String,
+    id: String,
+    sender: String,
+    content: ReadContent,
+}
+
+enum ReadContent {
+    Place(StoredPlace),
+    Poll(StoredPoll),
+}
+
+/// What [`map_message`] leaves out of the row for this content.
+fn read_content(content: &Content) -> Option<ReadContent> {
+    match content {
+        Content::Place(place) => Some(ReadContent::Place(StoredPlace {
+            latitude_e7: place.latitude_e7, longitude_e7: place.longitude_e7,
+            name: place.name.clone(), address: place.address.clone(), live: place.live,
+        })),
+        Content::Poll(poll) => Some(ReadContent::Poll(StoredPoll {
+            question: poll.question.clone(), options: poll.options.clone(),
+        })),
+        _ => None,
+    }
+}
+
+/// Saves them once their rows are stored. A failure leaves the plain line and never ends the
+/// connection.
+fn save_read(store: &mut InboxStore, account: &str, read: &[Read]) {
+    if read.is_empty() {
+        return;
+    }
+    let _writer = web_connector::inbox_write_lock();
+    for row in read {
+        let content = match &row.content {
+            ReadContent::Place(place) => Readable::Place(place),
+            ReadContent::Poll(poll) => Readable::Poll(poll),
+        };
+        let _ = store.store_readable(account, &row.thread, &row.id, &row.sender, content);
+    }
+}
+
 /// Text with a thread key becomes an inbox message. The thread key is the chat JID's user part.
 /// For a one-to-one chat that is the other person's account ID, not the LightSpeed thread key of
 /// the same conversation, so the message is stored under a key with no thread row until
 /// [`adopt`] moves it into its encrypted thread. An attachment is stored the same way, with its kind.
-/// An edit, unsend or reaction becomes a change to the message it names. A message of a type that
-/// is known but not read becomes a row of that kind. Anything else is only counted.
+/// An edit, unsend or reaction becomes a change to the message it names. A location or poll, and
+/// a message of a type that is known but not read, becomes a row of its kind. Anything else is
+/// only counted.
 pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
     let Some(thread) = message.thread_key.as_deref().filter(|key| usable_id(key)) else { return Mapped::Unmapped };
     let sender = message.sender.user.as_str();
@@ -1207,6 +1251,18 @@ pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
                 timestamp_ms: stated(reaction.sender_timestamp_ms) }),
             _ => Mapped::Other,
         },
+        // The place or poll itself is saved beside the row. A place may come with typed words.
+        Content::Place(_) | Content::Poll(_) => {
+            if !usable_id(&message.message_id) { return Mapped::Other; }
+            let (kind, typed) = match &message.content {
+                Content::Place(place) => (if place.live { MessageKind::LiveLocation } else { MessageKind::Location },
+                    place.typed.as_deref().filter(|text| usable_text(text))),
+                _ => (MessageKind::Poll, None),
+            };
+            let message = InboxMessage { id: message.message_id.clone(), thread_id: thread.to_owned(), sender_id: sender.to_owned(),
+                body: typed.unwrap_or("").to_owned(), timestamp_ms: stanza_ms };
+            Mapped::Change(InboxChange::Attachment { message, kind })
+        }
         // A row that says what came, with nothing of the message itself.
         Content::Unshown(unshown) => {
             if !usable_id(&message.message_id) { return Mapped::Other; }
@@ -1238,6 +1294,7 @@ pub(crate) struct Incoming {
     replies: Vec<ReplyLink>,
     mentions: Vec<MessageMentions>,
     cards: Vec<web_connector::cards::Received>,
+    read: Vec<Read>,
     pub(crate) changes: Vec<InboxChange>,
     /// Deadlines of the messages above, and each chat's newly stated setting.
     timers: Vec<MessageTimer>,
@@ -1306,6 +1363,10 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
             }
             if let Mapped::Save(row) = &mapped && let Some((card, _)) = web_connector::cards::sealed(&message.content) {
                 out.cards.push(web_connector::cards::Received { thread: row.thread_id.clone(), id: row.id.clone(), card });
+            }
+            if let Mapped::Change(InboxChange::Attachment { message: row, .. }) = &mapped
+                && let Some(content) = read_content(&message.content) {
+                out.read.push(Read { thread: row.thread_id.clone(), id: row.id.clone(), sender: row.sender_id.clone(), content });
             }
             match mapped {
                 Mapped::Save(saved) => out.messages.push(saved),
@@ -1434,6 +1495,7 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
     // Before the changes, so an edit or unsend in the same batch also applies to the card.
     let pictured = web_connector::cards::save(store, account, &incoming.cards);
     let outcomes = persist_changes_expiring(store, account, &changes, expiry)?;
+    save_read(store, account, &incoming.read);
     web_connector::save_links(store,account,&incoming.replies)?;
     // A mention only decorates a saved message, so a failure never ends the connection.
     let _ = web_connector::save_mentions(store, account, &incoming.mentions);
@@ -1802,7 +1864,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                     ClientEvent::ChatActivity(activity) => activities.push(activity),
                     other => {
                         if let ClientEvent::Message(msg) = &other {
-                            if !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_) | Content::Share(_) | Content::Unshown(_)) {
+                            if !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_) | Content::Share(_) | Content::Unshown(_) | Content::Place(_) | Content::Poll(_)) {
                                 activities.push(ChatActivity::Typing {
                                     chat: if msg.is_group { msg.chat.to_string() } else { msg.sender.user.clone() },
                                     member: msg.is_group.then(|| msg.sender.user.clone()), active:false});
@@ -2822,6 +2884,42 @@ mod tests {
         let revoke = stating("where", Content::Revoke(Revoke { key: target("where") }), 0, None);
         pump(&mut store, &mut sequence, vec![revoke]);
         assert!(store.message_detail("where").unwrap().unsent);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_place_or_poll_is_saved_with_the_row_that_says_one_came() {
+        use messenger_protocol::e2ee_message::{Place, PollText};
+        let dir = scratch("readable");
+        let mut store = inbox_for_sends(&dir);
+        let mut sequence = 0;
+        let place = |live, typed: Option<&str>| Content::Place(Place { latitude_e7: 515_000_000, longitude_e7: -1_250_000,
+            name: "Sample park".into(), address: "1 Sample Road".into(), live, typed: typed.map(Into::into) });
+        let poll = Content::Poll(PollText { question: "Which day?".into(), options: vec!["Friday".into()] });
+        let delivered = [
+            stating("where", place(false, Some("sample words")), 30, None),
+            stating("live", place(true, None), 20, None),
+            stating("vote", poll, 10, None),
+            stating("late", place(false, None), 7200, Some((60, None, 2))),
+        ];
+        pump(&mut store, &mut sequence, delivered.to_vec());
+        let detail = |store: &InboxStore, id| store.message_detail(id).unwrap();
+        assert_eq!((detail(&store, "where").kind, store.message("where").unwrap().unwrap().body.as_str()),
+            (MessageKind::Location, "sample words"));
+        let saved = detail(&store, "where").place.unwrap();
+        assert_eq!((saved.latitude_e7, saved.longitude_e7, saved.name.as_str(), saved.live),
+            (515_000_000, -1_250_000, "Sample park", false));
+        assert_eq!(detail(&store, "live").kind, MessageKind::LiveLocation);
+        assert!(detail(&store, "live").place.unwrap().live);
+        assert_eq!(detail(&store, "vote").poll_text.unwrap().options, ["Friday"]);
+        assert!(store.message_even_if_due("late").unwrap().is_none());
+
+        let revoke = |id: &'static str| stating(id, Content::Revoke(Revoke { key: target(id) }), 0, None);
+        pump(&mut store, &mut sequence, vec![revoke("where"), revoke("vote")]);
+        assert_eq!((detail(&store, "where").place, detail(&store, "vote").poll_text), (None, None));
+        // Delivered again after the unsend: still nothing.
+        pump(&mut store, &mut sequence, delivered.to_vec());
+        assert_eq!((detail(&store, "where").place, detail(&store, "vote").poll_text), (None, None));
         let _ = std::fs::remove_dir_all(dir);
     }
 

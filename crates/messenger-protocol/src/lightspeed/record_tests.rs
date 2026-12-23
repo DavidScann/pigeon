@@ -651,6 +651,41 @@ fn optimistic_replacement_confirms_a_send() {
 }
 
 #[test]
+fn a_full_contact_row_carries_the_username_and_an_odd_one_does_not_stop_it() {
+    let with = |value| {
+        let args = row(50, &[(0, int(PEER)), (43, value)]);
+        let Record::Contact(contact) = one("deleteThenInsertContact", args).unwrap() else { panic!() };
+        contact.username
+    };
+    assert_eq!(with(json!("alex.example")).as_deref(), Some("alex.example"));
+    assert_eq!(with(json!(true)), None);
+    let Record::Contact(short) = one("deleteThenInsertContact", row(10, &[(0, int(PEER))])).unwrap() else { panic!() };
+    assert_eq!(short.username, None);
+    let verify = row(50, &[(0, int(PEER)), (43, json!("alex.example"))]);
+    let Record::Contact(verified) = one("verifyContactRowExists", verify).unwrap() else { panic!() };
+    assert_eq!(verified.username, None);
+}
+
+#[test]
+fn a_theme_row_is_read_leniently_and_only_with_an_id() {
+    let args = row(15, &[(0, int(77)), (2, int(-16_776_961)), (3, json!(true)), (8, json!("https://example.invalid/bg.jpg"))]);
+    let record = one("upsertTheme", args).unwrap();
+    let Record::Theme(theme) = &record else { panic!("{record:?}") };
+    assert_eq!((theme.theme_id, theme.fallback_color, theme.reverse_radial), (77, Some(-16_776_961), true));
+    assert_eq!(theme.background_url.as_deref(), Some("https://example.invalid/bg.jpg"));
+    assert!(!format!("{theme:?}").contains("example"));
+    // Odd tail values read as absent; an address that is not https is not kept.
+    let long = format!("https://example.invalid/{}", "a".repeat(5_000));
+    for url in [json!("http://example.invalid/bg.jpg"), json!("file:///x"), json!(long), json!(7)] {
+        let Record::Theme(theme) = one("upsertTheme", row(9, &[(0, int(1)), (2, json!("red")), (8, url)])).unwrap() else { panic!() };
+        assert_eq!((theme.fallback_color, theme.background_url), (None, None));
+    }
+    for first in [int(0), int(-3), json!("77")] {
+        assert!(matches!(one("upsertTheme", row(9, &[(0, first)])).unwrap(), Record::Unhandled { .. }));
+    }
+}
+
+#[test]
 fn contacts_map_id_name_and_picture() {
     let args = row(
         22,

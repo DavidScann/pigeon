@@ -13,10 +13,13 @@ final class IncomingLink {
     final String thread;
     /** A web address made again from the parts that passed, for a browser. */
     final String web;
+    /** The username of an {@code m.me} link, the one form that is matched against saved contacts; else null. */
+    final String username;
 
-    private IncomingLink(String thread, String web) {
+    private IncomingLink(String thread, String web, String username) {
         this.thread = thread;
         this.web = web;
+        this.username = username;
     }
 
     /** Null for anything that is not one of the forms. */
@@ -51,8 +54,9 @@ final class IncomingLink {
         if (!rest.startsWith(prefix)) return null;
         String name = rest.substring(prefix.length());
         if (name.endsWith("/")) name = name.substring(0, name.length() - 1);
-        if (number(name)) return new IncomingLink(name, web + name);
-        return username(name) ? new IncomingLink(null, web + name) : null;
+        if (number(name)) return new IncomingLink(name, web + name, null);
+        if (!username(name)) return null;
+        return new IncomingLink(null, web + name, host.equals("m.me") ? name : null);
     }
 
     private static boolean number(String value) {

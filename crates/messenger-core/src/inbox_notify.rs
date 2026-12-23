@@ -347,7 +347,7 @@ impl InboxStore {
             if row.body.is_empty() {
                 if row.kind == MessageKind::Text {
                     row.body = super::cards::label_of(tx, &row.id)?.unwrap_or_default();
-                } else if let Some(line) = row.kind.unshown_line() {
+                } else if let Some(line) = super::readable::line(tx, &row.id, row.kind)?.or_else(|| row.kind.unshown_line()) {
                     row.body = line.to_owned();
                 }
             }

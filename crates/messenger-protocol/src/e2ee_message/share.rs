@@ -12,6 +12,7 @@ use core::fmt;
 
 use super::common::{SubProtocolRef, decode_sub_protocol};
 use super::content::{Unshown, well_formed};
+use super::readable::{self, Place};
 use super::wire::{Reader, WireError};
 use crate::link_card::{self, Card};
 
@@ -19,6 +20,8 @@ use crate::link_card::{self, Card};
 pub const ARMADILLO_APPLICATION_VERSION: i32 = 1;
 /// `ExtendedContentType.EXTERNAL_LINK_SHARE`: a link rather than a post.
 const EXTERNAL_LINK: i32 = 2000;
+/// `ExtendedContentType.MSG_LOCATION_SHARING_V2`.
+const LOCATION: i32 = 2003;
 /// Call invitations and records. They are not shares (implementation choice).
 const CALLS: core::ops::RangeInclusive<i32> = 3000..=3099;
 const MAX_ACTIONS: usize = 8;
@@ -41,6 +44,21 @@ pub struct Share {
 }
 
 impl Share {
+    /// The place of a location share whose button states a point in range. Any other share,
+    /// or one whose point cannot be read, stays a share.
+    pub fn place(&self) -> Option<Place> {
+        if self.target_type != LOCATION {
+            return None;
+        }
+        let (latitude, longitude) =
+            self.actions.iter().find_map(|(native, _)| readable::linked(native.as_deref()?))?;
+        let name = self.title.as_deref().or(self.header_title.as_deref()).unwrap_or_default();
+        let address = self.subtitle.as_deref().or(self.header_subtitle.as_deref()).unwrap_or_default();
+        let mut place = Place::new(latitude, longitude, name, address, false)?;
+        place.typed.clone_from(&self.message_text);
+        Some(place)
+    }
+
     /// What may be shown and opened. `None` when there is neither text nor a usable address.
     pub fn card(&self) -> Option<Card> {
         let urls: Vec<Option<&str>> = self.actions.iter()

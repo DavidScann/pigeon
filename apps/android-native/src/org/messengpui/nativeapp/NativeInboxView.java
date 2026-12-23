@@ -130,6 +130,10 @@ final class NativeInboxView {
         default void cardPicture(ImageView view, NativeInbox.Message row) {}
         /** Hands the address of a tapped card to another app. */
         default void open(String url) {}
+        /** Hands a shared place's coordinates to another app's map. */
+        default void openMap(String geoUri) {}
+        /** Lists the texts an edited message had before. */
+        default void earlierTexts(NativeInbox.Message row) {}
         void openMedia(NativeInbox.Message row);
         /** A card shown under an event line that carries a poll, or null for the line alone. */
         default View pollCard(String thread, String[] poll) { return null; }

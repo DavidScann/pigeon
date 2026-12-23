@@ -115,9 +115,20 @@ impl MessageKind {
         })
     }
 
+    /// The line for a message of this kind whose content is saved and shown here.
+    pub fn shown_line(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Location => "Shared a location.",
+            Self::LiveLocation => "Shared a live location.",
+            Self::Poll => "Created a poll.",
+            _ => return None,
+        })
+    }
+
     /// Mirror the visible attachment text used when starting a draft on
     /// Android. Rebuild it from current message state, never a saved quote.
-    pub(super) fn reply_text(self, body: &str) -> String {
+    /// `shown` is set when what the message says is saved here.
+    pub(super) fn reply_text(self, body: &str, shown: Option<&'static str>) -> String {
         let label = match self {
             Self::Text => return super::compose::excerpt(body),
             Self::Image => "📷 Photo",
@@ -128,7 +139,7 @@ impl MessageKind {
             Self::Sticker => "Sticker",
             Self::Other => "📎 Attachment",
             Self::ViewOnce | Self::Location | Self::LiveLocation | Self::Contact | Self::Poll
-                | Self::Invite | Self::Camera => self.unshown_line().unwrap_or_default(),
+                | Self::Invite | Self::Camera => shown.or_else(|| self.unshown_line()).unwrap_or_default(),
         };
         if body.is_empty() { return label.into(); }
         super::compose::excerpt(&format!("{label}\n{body}"))
@@ -192,6 +203,12 @@ pub struct MessageDetail {
     pub pinned: bool,
     /// The link or shared post the message carries.
     pub card: Option<super::MessageCard>,
+    /// The shared place the message is.
+    pub place: Option<super::StoredPlace>,
+    /// The question and options of the poll the message is.
+    pub poll_text: Option<super::StoredPoll>,
+    /// How many earlier texts are kept for an edited message.
+    pub earlier: u32,
 }
 
 impl MessageDetail {
@@ -374,6 +391,7 @@ fn apply_one(tx: &Transaction<'_>, change: &InboxChange) -> Result<ChangeOutcome
                 return Ok(ChangeOutcome::Unchanged);
             }
             super::cards::edited(tx, message_id, text)?;
+            super::readable::keep(tx, message_id, text, *edited_at_ms)?;
             tx.execute("UPDATE inbox_messages SET body=?2 WHERE id=?1", params![message_id, text])?;
             tx.execute(
                 "INSERT INTO inbox_message_state(message_id,kind,edited_at_ms,unsent) VALUES(?1,0,?2,0)
@@ -521,6 +539,8 @@ impl InboxStore {
                 let (thread,sender)=edit.original.unzip();
                 if advance.execute(params![edit.message_id,edit.version,thread,sender])?==0 {continue;}
                 super::cards::edited(&tx,edit.message_id,edit.text)?;
+                // The server's edit count says nothing about when.
+                super::readable::keep(&tx,edit.message_id,edit.text,0)?;
                 body.execute([edit.message_id,edit.text])?;
                 state.execute([edit.message_id])?;
                 changed+=1;
@@ -761,7 +781,8 @@ fn details_for(connection: &Connection, account: &str, ids: &[String]) -> Result
             if body.is_empty() && kind == MessageKind::Text {
                 body = super::cards::label_of(connection, &message_id)?.unwrap_or_default();
             }
-            let excerpt = kind.reply_text(&body);
+            let shown = super::readable::line(connection, &message_id, kind)?;
+            let excerpt = kind.reply_text(&body, shown);
             let sender_name = match names.entry((thread_id, sender_id.clone())) {
                 std::collections::hash_map::Entry::Occupied(known) => known.get().clone(),
                 std::collections::hash_map::Entry::Vacant(unknown) => {
@@ -774,6 +795,7 @@ fn details_for(connection: &Connection, account: &str, ids: &[String]) -> Result
         }
     }
     super::cards::fill(connection, ids, &mut found)?;
+    super::readable::fill(connection, ids, &mut found)?;
     super::receipts::fill(connection, account, ids, &mut found)?;
     Ok(found)
 }
@@ -797,7 +819,7 @@ mod tests {
             assert_eq!(kind.unshown_line().is_some(), kind.code() > 8, "{kind:?}");
             if let Some(line) = kind.unshown_line() {
                 assert!(line.ends_with("Open Messenger to see it.") || line.ends_with("Open Messenger to see them."));
-                assert_eq!(kind.reply_text(""), line);
+                assert_eq!(kind.reply_text("", None), line);
             }
         }
         for code in [-1, 8, 16, 31] {

@@ -28,7 +28,7 @@ use messenger_core::sqlite::inbox::{
 };
 use messenger_protocol::{
     connector::{Connector, ConnectorError, ConnectorEvent, ReqwestHttp, TungsteniteTransport, fetch_bootstrap},
-    lightspeed::{Record, ThreadSource, ThreadUpdate},
+    lightspeed::{ContactSource, Record, ThreadSource, ThreadUpdate},
     mention::{MAX_MENTIONS, Mention},
     web_session::{WebHost, WebSessionCookies},
 };
@@ -629,7 +629,7 @@ pub(crate) fn inbox_write_lock() -> MutexGuard<'static, ()> { lock(&INBOX_WRITE)
 /// arrival order.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Directory { contacts: Vec<ContactName>, participants: Vec<ParticipantChange>,
-    folders: Vec<(String, ThreadFolder)>, blocks: Vec<(String, bool)> }
+    folders: Vec<(String, ThreadFolder)>, blocks: Vec<(String, bool)>, usernames: Vec<(String, Option<String>)> }
 
 /// The folder change one record carries. A row without a folder value changes nothing.
 fn folder_change(record: &Record) -> Option<(i64, ThreadFolder)> {
@@ -652,10 +652,16 @@ pub(crate) fn map_directory(records: &[Record]) -> Directory {
     for record in records {
         if let Some((key, folder)) = folder_change(record) { directory.folders.push((key.to_string(), folder)); }
         match record {
-            Record::Contact(contact) if contact.contact_id > 0 => directory.contacts.push(ContactName {
-                contact_id: contact.contact_id.to_string(),
-                name: contact.name.clone().filter(|name| !name.trim().is_empty() && name.len() <= MAX_NAME_BYTES),
-            }),
+            Record::Contact(contact) if contact.contact_id > 0 => {
+                directory.contacts.push(ContactName {
+                    contact_id: contact.contact_id.to_string(),
+                    name: contact.name.clone().filter(|name| !name.trim().is_empty() && name.len() <= MAX_NAME_BYTES),
+                });
+                // Only a full row says what the username is now; a row that merely exists says nothing.
+                if contact.source == ContactSource::DeleteThenInsert {
+                    directory.usernames.push((contact.contact_id.to_string(), contact.username.clone()));
+                }
+            }
             Record::ParticipantAdded(added) if added.thread_key > 0 && added.contact_id > 0 => {
                 directory.participants.push(ParticipantChange::Add {
                     thread_id: added.thread_key.to_string(), contact_id: added.contact_id.to_string() });
@@ -691,6 +697,10 @@ fn persist_metadata(store: &mut InboxStore, account: &str, directory: &Directory
     let mut names = 0;
     for chunk in directory.contacts.chunks(MAX_DIRECTORY_UPDATES) {
         names += store.upsert_contacts(account, chunk).map_err(|e| ("contacts", e.code()))?;
+    }
+    // Nothing listed shows a username, so these do not count as a change to redraw for.
+    for chunk in directory.usernames.chunks(MAX_DIRECTORY_UPDATES) {
+        store.apply_usernames(account, chunk).map_err(|e| ("usernames", e.code()))?;
     }
     let mut changed = 0;
     // Before the thread rows and this batch's messages, so a request is never
@@ -1802,7 +1812,30 @@ mod tests {
 
     fn contact(id: i64, name: Option<&str>) -> Record {
         Record::Contact(Contact { source: ContactSource::VerifyRowExists, contact_id: id, name: name.map(Into::into),
-            profile_picture_url: Some("https://example.invalid/p.jpg".into()) })
+            profile_picture_url: Some("https://example.invalid/p.jpg".into()), username: None })
+    }
+
+    #[test]
+    fn only_a_full_contact_row_says_what_a_username_is() {
+        let full = |username: Option<&str>| Record::Contact(Contact { source: ContactSource::DeleteThenInsert,
+            contact_id: 8, name: Some("Sample".into()), profile_picture_url: None, username: username.map(Into::into) });
+        assert_eq!(map_directory(&[full(Some("sample.one")), contact(8, Some("Sample")), full(None)]).usernames,
+            [("8".into(), Some("sample.one".into())), ("8".into(), None)]);
+        let account = "100000000000001";
+        let path = std::env::temp_dir().join(format!("web-usernames-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut store = InboxStore::open(&path, account).unwrap();
+        let chat = ThreadMeta { thread_id: "8".into(), name: None, kind: 1, encrypted: false,
+            last_activity_ms: 1, unread_count: None, has_messages: false };
+        persist_metadata(&mut store, account, &map_directory(&[full(Some("sample.one"))]), &[chat]).unwrap();
+        // A row that only exists says nothing about it.
+        persist_metadata(&mut store, account, &map_directory(&[contact(8, Some("Sample"))]), &[]).unwrap();
+        let find = || messenger_core::sqlite::inbox::InboxReader::default()
+            .chat_for_username(&path, account, "Sample.One").unwrap();
+        assert_eq!(find(), Some("8".into()));
+        persist_metadata(&mut store, account, &map_directory(&[full(None)]), &[]).unwrap();
+        assert_eq!(find(), None);
+        let _ = std::fs::remove_file(&path);
     }
 
     fn participant(thread: i64, id: i64) -> Record {

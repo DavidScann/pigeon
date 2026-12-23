@@ -469,9 +469,8 @@ public final class MessengerSyncService extends Service {
         List<NotificationPlanner.Notice> found = new ArrayList<>(rows.length());
         for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.getJSONObject(i);
-            String label = NativeInbox.Message.placeholder(row.optInt("kind", NativeInbox.KIND_TEXT));
-            String body = row.isNull("body") ? null : row.optString("body");
-            if (label != null) body = body == null || body.isEmpty() ? label : label + " · " + body;
+            String body = NativeInbox.Message.noticeText(row.optInt("kind", NativeInbox.KIND_TEXT),
+                    row.isNull("body") ? null : row.optString("body"));
             found.add(new NotificationPlanner.Notice(row.getString("id"), row.getString("thread_id"),
                     row.getString("sender_id"), body, row.getLong("timestamp_ms"),
                     row.isNull("title") ? null : row.optString("title"),

@@ -1,0 +1,195 @@
+package org.messengpui.nativeapp;
+
+import android.content.Context;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+
+/** The cards of a shared place and a received poll, and the way to an edited message's earlier texts. */
+public final class ReadableRowsViewTest {
+    private static final String OWNER = "owner", PEER = "ada";
+    private static int assertions;
+
+    private static void check(boolean condition, String message) {
+        assertions++;
+        if (!condition) throw new AssertionError(message);
+    }
+
+    private static final class Look implements NativeInboxView.Features {
+        final List<String> mapped = new ArrayList<>();
+        final List<NativeInbox.Message> listed = new ArrayList<>();
+
+        @Override public void openMap(String geoUri) { mapped.add(geoUri); }
+        @Override public void avatar(TextView view, String key) {}
+        @Override public void earlierTexts(NativeInbox.Message row) { listed.add(row); }
+        @Override public void openMedia(NativeInbox.Message row) {}
+        @Override public void pick(String thread, NativeSendBar bar) {}
+        @Override public int accent(String thread) { return Palette.LIGHT.outgoing; }
+        @Override public void details(String thread, Runnable refresh, Runnable search) {}
+        @Override public void dispose() {}
+    }
+
+    private static final Look look = new Look();
+
+    /** A chat's adapter; rows are given newest first, and shown oldest first. */
+    private static NativeInboxAdapter adapter(NativeInbox.Message... newestFirst) {
+        NativeInboxAdapter adapter = new NativeInboxAdapter(new Context(), 1f, m -> {}, p -> {}, m -> {}, r -> {});
+        adapter.features = look;
+        adapter.palette = Palette.LIGHT;
+        adapter.showWebThreads(one -> OWNER.equals(one.senderId), OWNER::equals);
+        adapter.submit(NativeInboxController.Screen.HISTORY, Arrays.asList(newestFirst), null,
+                Collections.<NativeInboxCompose.Pending>emptyList());
+        return adapter;
+    }
+
+    private static NativeInbox.Message message(String id, int kind, String body, boolean edited, boolean unsent) {
+        return new NativeInbox.Message(id, PEER, PEER, body, 1, null, null, null, false, -1, "Ada", false, kind,
+                edited, unsent, null);
+    }
+
+    private static NativeInbox.Message place(String words, boolean live, boolean unsent) {
+        NativeInbox.Message row = message("p", live ? NativeInbox.KIND_LIVE_LOCATION : NativeInbox.KIND_LOCATION,
+                words, false, unsent);
+        row.place = new String[] {"515000000", "-1250000", "Sample park", "1 Sample Road", live ? "1" : "0"};
+        return row;
+    }
+
+    private static void texts(View view, List<String> into) {
+        if (view.getVisibility() != View.VISIBLE) return;
+        if (view instanceof TextView) into.add(String.valueOf(((TextView) view).getText()));
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) texts(group.getChildAt(i), into);
+        }
+    }
+
+    private static List<String> texts(View view) {
+        List<String> found = new ArrayList<>();
+        texts(view, found);
+        return found;
+    }
+
+    private static ReadableCard card(LinearLayout row) {
+        for (int i = 0; i < row.getChildCount(); i++) {
+            if (row.getChildAt(i) instanceof ReadableCard) return (ReadableCard) row.getChildAt(i);
+        }
+        return null;
+    }
+
+    private static TextView labelled(LinearLayout row, String start) {
+        for (int i = 0; i < row.getChildCount(); i++) {
+            View child = row.getChildAt(i);
+            if (child instanceof TextView && String.valueOf(((TextView) child).getText()).startsWith(start)) {
+                return (TextView) child;
+            }
+        }
+        return null;
+    }
+
+    private static void aPlaceIsACardThatOpensOnlyOnATap() {
+        NativeInboxAdapter adapter = adapter(message("t", NativeInbox.KIND_TEXT, "sample", false, false),
+                place("", false, false));
+        LinearLayout row = (LinearLayout) adapter.getView(0, null, null);
+        ReadableCard card = card(row);
+        check(card != null && card.getVisibility() == View.VISIBLE, "a card");
+        List<String> said = texts(card);
+        check(said.equals(Arrays.asList("Sample park", "1 Sample Road", "Open in maps")), said.toString());
+        check(row.getChildAt(4).getVisibility() == View.GONE, "no bubble over a card with no words");
+        check(look.mapped.isEmpty(), "showing it opens nothing");
+        check(card.open.performClick() && look.mapped.equals(Collections.singletonList(
+                "geo:51.5000000,-0.1250000?q=51.5000000,-0.1250000")), look.mapped.toString());
+
+        // The same row reused for words: the card goes, and its button does nothing for the old message.
+        TextView old = card.open;
+        LinearLayout other = (LinearLayout) adapter.getView(1, row, null);
+        check(other == row, "the row was reused");
+        check(card(other) == null || card(other).getVisibility() == View.GONE, "no card left behind");
+        look.mapped.clear();
+        old.performClick();
+        check(look.mapped.isEmpty(), "a button of an earlier binding opens nothing");
+    }
+
+    private static void typedWordsStayAndALiveOneIsNeverCurrent() {
+        LinearLayout row = (LinearLayout) adapter(place("sample words", true, false)).getView(0, null, null);
+        check("sample words".contentEquals(((TextView) row.getChildAt(4)).getText())
+                && row.getChildAt(4).getVisibility() == View.VISIBLE, "only the typed words in the bubble");
+        boolean stated = false;
+        for (String line : texts(card(row))) {
+            stated |= line.startsWith("Live location · received ") && line.endsWith("Not updated here.");
+        }
+        check(stated, texts(card(row)).toString());
+    }
+
+    private static void anUnsentOrUnreadOneHasNoCard() {
+        NativeInbox.Message gone = place("", false, true);
+        check(card((LinearLayout) adapter(gone).getView(0, null, null)) == null, "unsent");
+        NativeInbox.Message bare = message("b", NativeInbox.KIND_LOCATION, "", false, false);
+        LinearLayout row = (LinearLayout) adapter(bare).getView(0, null, null);
+        check(card(row) == null && "Shared a location. Open Messenger to see it."
+                .contentEquals(((TextView) row.getChildAt(4)).getText()), "an old row keeps its line");
+        NativeInbox.Message wild = place("", false, false);
+        wild.place = new String[] {"999999999", "0", "", "", "0"};
+        check(card((LinearLayout) adapter(wild).getView(0, null, null)) == null, "out of range is not drawn");
+    }
+
+    private static void aPollShowsItsWordsAndNoVoteButtons() {
+        NativeInbox.Message row = message("v", NativeInbox.KIND_POLL, "", false, false);
+        row.pollText = new String[] {"Which day?", "Friday", "Sunday"};
+        LinearLayout shown = (LinearLayout) adapter(row).getView(0, null, null);
+        ReadableCard card = card(shown);
+        check(texts(card).equals(Arrays.asList("Which day?", "• Friday", "• Sunday", "Votes can’t be shown here.")),
+                texts(card).toString());
+        check(card.open == null && shown.getChildAt(4).getVisibility() == View.GONE, "nothing to press, no bubble");
+        for (int i = 0; i < card.getChildCount(); i++) check(!card.getChildAt(i).isClickable(), "no vote buttons");
+    }
+
+    private static void editedListsEarlierTextsOnlyWhereThereAreAny() {
+        NativeInbox.Message with = message("e", NativeInbox.KIND_TEXT, "new", true, false);
+        with.earlier = 2;
+        LinearLayout row = (LinearLayout) adapter(with).getView(0, null, null);
+        TextView edited = labelled(row, "Edited");
+        check(edited.isClickable() && "Edited. Show edit history".contentEquals(edited.getContentDescription()),
+                "offered");
+        check(edited.performClick() && look.listed.size() == 1 && look.listed.get(0) == with, "asks for this message");
+
+        NativeInboxAdapter before = adapter(message("o", NativeInbox.KIND_TEXT, "new", true, false));
+        LinearLayout reused = (LinearLayout) before.getView(0, row, null);
+        TextView plain = labelled(reused, "Edited");
+        check(!plain.isClickable() && plain.getContentDescription() == null, "none saved: a label and no more");
+        plain.performClick();
+        check(look.listed.size() == 1, "and nothing to open");
+    }
+
+    /** A long chat of ordinary rows builds none of the new views. */
+    private static void aLongChatOfTextBuildsNoCard() {
+        NativeInbox.Message[] many = new NativeInbox.Message[1200];
+        for (int i = 0; i < many.length; i++) {
+            many[i] = message("m" + i, NativeInbox.KIND_TEXT, "sample", i % 10 == 0, false);
+        }
+        NativeInboxAdapter adapter = adapter(many);
+        LinearLayout row = null;
+        int cards = 0, views = 0;
+        for (int i = 0; i < many.length; i++) {
+            row = (LinearLayout) adapter.getView(i, row, null);
+            if (card(row) != null) cards++;
+            views = Math.max(views, row.getChildCount());
+        }
+        int first = ((LinearLayout) adapter.getView(0, null, null)).getChildCount();
+        check(cards == 0 && views == first, "one recycled row, the same views throughout: " + views + " " + first);
+    }
+
+    public static void main(String[] args) {
+        aPlaceIsACardThatOpensOnlyOnATap();
+        typedWordsStayAndALiveOneIsNeverCurrent();
+        anUnsentOrUnreadOneHasNoCard();
+        aPollShowsItsWordsAndNoVoteButtons();
+        editedListsEarlierTextsOnlyWhereThereAreAny();
+        aLongChatOfTextBuildsNoCard();
+        System.out.println("ReadableRowsViewTest: " + assertions + " assertions passed");
+    }
+}
