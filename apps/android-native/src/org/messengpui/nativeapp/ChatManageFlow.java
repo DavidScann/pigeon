@@ -30,6 +30,8 @@ final class ChatManageFlow {
      * on the wire it is the delete task with one value changed, and nothing here may stand for both.
      */
     static final int ARCHIVE = 19, UNARCHIVE = 20, MARK_UNREAD = 21, MAKE_ADMIN = 22, REMOVE_ADMIN = 23;
+    /** Also numbers in {@code web_connector/manage.rs}. */
+    static final int APPROVAL_ON = 24, APPROVAL_OFF = 25;
     static final int MAX_NICKNAME = 50;
     static final long POLL_MS = 300, TIMEOUT_MS = 60_000, SAVED_TIMEOUT_MS = 15_000;
     /** Longer than the upload and the task together, so a late task is never reported early. */
@@ -67,6 +69,7 @@ final class ChatManageFlow {
     static final String UNREAD_UNKNOWN = "Marked unread on this device. Messenger has not confirmed it on your "
             + "account.";
     static final String LIST_STALE = "This member list was out of date. Nothing was sent. Check it and try again.";
+    static final String SETTING_STALE = "This setting was out of date. Nothing was sent. Check it and try again.";
 
     /**
      * {@code PARTIAL} is an add that only some of the people were part of. {@code GONE} is an archive
@@ -107,6 +110,12 @@ final class ChatManageFlow {
         final String peer;
         final String name;
         final long muteUntil;
+        /** The group's invite link while it is on, or empty. It lets anyone join: never logged. */
+        final String invite;
+        /** Whether an admin must approve new members, or null when Messenger never said. */
+        final Boolean approval;
+        /** A disappearing timer is set. Nothing is deleted because of it. */
+        final boolean disappearing;
         final List<Member> members;
 
         private Chat(String[] v, int kind, long muteUntil, List<Member> members) {
@@ -119,15 +128,18 @@ final class ChatManageFlow {
             this.peer = v[7];
             this.blocked = "1".equals(v[8]);
             this.admin = "1".equals(v[9]);
+            this.invite = v[10];
+            this.approval = "1".equals(v[11]) ? Boolean.TRUE : "0".equals(v[11]) ? Boolean.FALSE : null;
+            this.disappearing = "1".equals(v[12]);
             this.muteUntil = muteUntil;
             this.members = members;
         }
 
         static Chat parse(String[] v) {
-            if (v == null || v.length < 10 || (v.length - 10) % 4 != 0) return null;
+            if (v == null || v.length < 13 || (v.length - 13) % 4 != 0) return null;
             try {
                 List<Member> members = new ArrayList<>();
-                for (int i = 10; i < v.length; i += 4)
+                for (int i = 13; i < v.length; i += 4)
                     members.add(new Member(v[i], v[i + 1], v[i + 2], "1".equals(v[i + 3])));
                 return new Chat(v, Integer.parseInt(v[1]), Long.parseLong(v[5]),
                         Collections.unmodifiableList(members));
@@ -180,7 +192,7 @@ final class ChatManageFlow {
 
     enum Option {
         MEMBERS, RENAME, PHOTO, NICKNAMES, QUICK_EMOJI, THEME, MUTE, ARCHIVE, UNARCHIVE, LEAVE, DELETE, ACCEPT, BLOCK,
-        UNBLOCK
+        UNBLOCK, APPROVAL
     }
 
     /** What to offer in place of the composer. A blocked person's chat elsewhere needs only the way back. */
@@ -215,6 +227,8 @@ final class ChatManageFlow {
             out.add(Option.MEMBERS);
             out.add(Option.RENAME);
             out.add(Option.PHOTO);
+            // Offered as a change of admin is, and only when the setting is known.
+            if (chat.admin && chat.approval != null) out.add(Option.APPROVAL);
         }
         // A group sets nicknames from its member list.
         if (chat.kind == 1 && !chat.peer.isEmpty() && (chat.member || !chat.listed)) out.add(Option.NICKNAMES);
@@ -305,6 +319,17 @@ final class ChatManageFlow {
                             : who + " stays in the group but can no longer manage it as an admin. Everyone in the "
                                     + "group can see this change.",
                     make ? "Make admin" : "Remove admin");
+        }
+
+        /** Turns the approval of new members on or off for the group. */
+        static Command approval(String thread, boolean on) {
+            return of(on ? APPROVAL_ON : APPROVAL_OFF, thread, "", new String[0], 0).asking(
+                    on ? "Require approval to join?" : "Stop requiring approval?",
+                    on ? "New people need to be approved by group admins before they join. Everyone in the group "
+                            + "can see this change. Requests to join are not listed in this app."
+                            : "New people can join this group without an admin approving them. Everyone in the "
+                                    + "group can see this change.",
+                    on ? "Require approval" : "Turn off");
         }
 
         static Command quickEmoji(String thread, String emoji) {
@@ -487,6 +512,15 @@ final class ChatManageFlow {
         for (Member one : now.members)
             if (one.id.equals(id)) return one.admin == shown ? null : LIST_STALE;
         return LIST_STALE;
+    }
+
+    /**
+     * As {@link #staleRole}, for the approval setting: {@code shown} is how the screen drew it. Null
+     * when it may be switched; else what to say.
+     */
+    static String staleApproval(Chat now, Boolean shown) {
+        if (now == null || !now.runsGroup() || shown == null || !shown.equals(now.approval)) return SETTING_STALE;
+        return null;
     }
 
     private boolean ready() {

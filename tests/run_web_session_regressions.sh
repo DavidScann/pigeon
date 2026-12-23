@@ -28,6 +28,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/StreetAddresses.java" "$web_repo/tests/web-session-host/StreetAddressesTest.java" \
     "$web_src/PersonPage.java" "$web_repo/tests/web-session-host/PersonPageTest.java" \
     "$web_src/ChatDetails.java" "$web_src/ChatDetailsScreen.java" "$web_repo/tests/web-session-host/ChatDetailsTest.java" \
+    "$web_src/QrCode.java" "$web_src/InviteLink.java" "$web_repo/tests/web-session-host/QrCodeTest.java" \
     "$web_src/ScreenParts.java" "$web_src/SettingsRows.java" "$web_src/SettingsList.java" "$web_src/SettingsScreen.java" \
     "$web_src/DarkMode.java" "$web_src/LogOutQuestion.java" "$web_src/ShareActivity.java" \
     "$web_repo/tests/web-session-host/SettingsTest.java" \
@@ -97,6 +98,7 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ReactionNews
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.DataSaverTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallPlannerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ExpiryRulesTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.QrCodeTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ComposerRulesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallHandoffTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeSendFlowTest

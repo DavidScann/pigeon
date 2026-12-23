@@ -964,6 +964,19 @@ final class WebChatTools implements NativeInboxView.Features {
                         chat.peer, chat.shownName());
                 break;
             case MANAGE: manager.choose(item.option, thread, chat, changed); break;
+            case COPY_LINK:
+                if (InviteLink.copy(activity, chat.invite)) note(ChatDetails.COPIED);
+                break;
+            case SHARE_LINK:
+                if (!InviteLink.share(activity, chat.invite)) note("No app can share this link");
+                break;
+            case QR_CODE: {
+                android.widget.ImageView code = InviteLink.code(activity, chat.invite);
+                if (code == null) note("This link is too long for a QR code");
+                else show(new ChatQuestion(activity).setTitle(ChatDetails.QR).setView(code)
+                        .setPositiveButton("Close", null).create());
+                break;
+            }
             default: break;
         }
     }

@@ -25,7 +25,7 @@ public final class ChatDetailsTest {
     private static ChatManageFlow.Chat chat(String encrypted, String kind, String member, String listed,
             String folder, String peer, String blocked, String muteUntil) {
         return ChatManageFlow.Chat.parse(new String[] {encrypted, kind, member, listed, "Synthetic", muteUntil,
-                folder, peer, blocked, "0", "7", "", "", "0", "8", "Sam Sample", "", "0"});
+                folder, peer, blocked, "0", "", "", "0", "7", "", "", "0", "8", "Sam Sample", "", "0"});
     }
 
     private static ChatManageFlow.Chat direct() { return chat("0", "1", "1", "1", "0", "8", "0", "0"); }
@@ -146,6 +146,7 @@ public final class ChatDetailsTest {
             case ARCHIVE: return ChatManageFlow.Command.archive("42");
             case UNARCHIVE: return ChatManageFlow.Command.unarchive("42");
             case ACCEPT: return ChatManageFlow.Command.accept("42");
+            case APPROVAL: return ChatManageFlow.Command.approval("42", true);
             case BLOCK: return ChatManageFlow.Command.block("42", "Sam");
             default: return ChatManageFlow.Command.unblock("42");
         }
@@ -257,6 +258,44 @@ public final class ChatDetailsTest {
             }
         }
         check(shapes == 800, "every shape");
+    }
+
+    /** A plain group as account 7 sees it, with the given facts. */
+    private static ChatManageFlow.Chat facts(String kind, String member, String folder, String admin,
+            String invite, String approval, String disappearing) {
+        return ChatManageFlow.Chat.parse(new String[] {kind.equals("16") ? "1" : "0", kind, member, "1",
+                "Synthetic", "0", folder, "", "0", admin, invite, approval, disappearing, "7", "", "", admin});
+    }
+
+    private static void factsAreShownOnlyWhereTheyHold() {
+        String link = "https://example.org/j/abc";
+        ChatDetails.Id[] rows = {ChatDetails.Id.INVITE_COPY, ChatDetails.Id.INVITE_SHARE, ChatDetails.Id.INVITE_QR};
+        ChatDetails member = of(facts("2", "1", "0", "0", link, "1", "0"));
+        for (ChatDetails.Id id : rows)
+            check(row(member, id) != null && row(member, id).option == null, "a member reads the link " + id);
+        check(link.equals(row(member, ChatDetails.Id.INVITE_COPY).note), "the link is shown");
+        check(row(member, ChatDetails.Id.APPROVAL) == null, "only an admin switches approval");
+        check(member.notices.equals(Arrays.asList(ChatDetails.APPROVAL_ON)), "approval is said");
+        for (ChatManageFlow.Chat without : new ChatManageFlow.Chat[] {facts("2", "1", "0", "0", "", "", "0"),
+                facts("2", "0", "0", "0", link, "1", "0"), facts("2", "1", "1", "0", link, "1", "1"),
+                facts("1", "1", "0", "0", link, "1", "0")}) {
+            for (ChatDetails.Id id : rows) check(row(of(without), id) == null, "no link to show " + id);
+            check(of(without).notices.isEmpty(), "nothing is claimed");
+        }
+        for (String on : new String[] {"0", "1"}) {
+            ChatDetails.Item toggle = row(of(facts("2", "1", "0", "1", "", on, "0")), ChatDetails.Id.APPROVAL);
+            check(toggle != null && toggle.option == ChatManageFlow.Option.APPROVAL && !toggle.danger
+                    && toggle.checked == on.equals("1"), "the switch shows the saved setting " + on);
+        }
+        for (String unsure : new String[] {"", "2", "true"}) {
+            ChatDetails unknown = of(facts("2", "1", "0", "1", "", unsure, "0"));
+            check(row(unknown, ChatDetails.Id.APPROVAL) == null && unknown.notices.isEmpty(), "unknown setting");
+        }
+        check(row(of(facts("16", "1", "0", "1", "", "0", "0")), ChatDetails.Id.APPROVAL) == null
+                && of(facts("16", "1", "0", "1", "", "1", "1")).notices.isEmpty(), "plain chats only");
+        check(of(facts("2", "1", "0", "0", "", "1", "1")).notices
+                .equals(Arrays.asList(ChatDetails.APPROVAL_ON, ChatDetails.DISAPPEARING_ON)), "both");
+        check(of(chat("0", "1", "1", "1", "0", "8", "0", "0")).notices.isEmpty(), "quiet by default");
     }
 
     private static ChatDetails.Item row(ChatDetails details, ChatDetails.Id id) {
@@ -384,6 +423,7 @@ public final class ChatDetailsTest {
         readReceipts();
         mentionRows();
         everyChatKeepsItsOptions();
+        factsAreShownOnlyWhereTheyHold();
         twoVersionsSayWhomTheyAffect();
         muteSaysWhereItIsOn();
         theLineUnderTheName();

@@ -203,6 +203,9 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             case PHOTO:
                 pickPhoto(thread);
                 break;
+            case APPROVAL:
+                approval(thread, chat.approval);
+                break;
             case QUICK_EMOJI:
                 quickEmoji(thread);
                 break;
@@ -243,6 +246,20 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                 note.setPadding(dp(16), 0, dp(16), dp(12));
                 column.addView(note, new LinearLayout.LayoutParams(-1, -2));
             }
+        });
+    }
+
+    /** Reads the chat again and asks only if the setting is still the one the row showed. */
+    private void approval(String thread, Boolean shown) {
+        if (!flow.offer()) return;
+        load(thread, now -> {
+            String stale = ChatManageFlow.staleApproval(now, shown);
+            if (stale != null) {
+                status(stale);
+                if (changed != null) changed.run();
+                return;
+            }
+            flow.start(ChatManageFlow.Command.approval(thread, !shown), null);
         });
     }
 
