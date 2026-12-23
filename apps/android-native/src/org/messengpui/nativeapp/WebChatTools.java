@@ -86,9 +86,9 @@ final class WebChatTools implements NativeInboxView.Features {
     private long targetGeneration, pendingVoiceGeneration, voiceGeneration;
     private boolean targetEncrypted;
     private MediaData exporting;
-    /** Watches the message of the file that waits to be saved, and says whether it went. */
+    /** Watches the message of the file that waits for a place to be saved, and says whether it went. */
     private MessageGone exportWatch;
-    private volatile boolean exportRemoved;
+    private java.util.concurrent.atomic.AtomicBoolean exportRemoved;
     /** For the copy another app is reading, which outlives any screen. */
     private static MessageGone shareWatch;
     private static final ExecutorService LOOKS = Executors.newSingleThreadExecutor();
@@ -2090,10 +2090,13 @@ final class WebChatTools implements NativeInboxView.Features {
         final Uri document = uri;
         MediaData data = exporting;
         exporting = null;
+        // What is written from here is watched until it is written, whatever is saved next.
         MessageGone watch = exportWatch;
-        if (document == null) {
+        java.util.concurrent.atomic.AtomicBoolean removed = exportRemoved;
+        exportWatch = null;
+        if (data == null || document == null) {
             if (data != null) data.release();
-            forgetExport();
+            if (watch != null) watch.stop();
         }
         if (data != null && document != null) files.execute(() -> {
             try {
@@ -2106,11 +2109,12 @@ final class WebChatTools implements NativeInboxView.Features {
                 // Half a file is worse than none. The provider may refuse; then it stays empty or short.
                 try { android.provider.DocumentsContract.deleteDocument(activity.getContentResolver(), document); }
                 catch (Exception kept) { /* Told below. */ }
-                activity.runOnUiThread(() -> note(exportRemoved ? "This attachment was removed" : "Could not save file"));
+                activity.runOnUiThread(() -> note(removed != null && removed.get()
+                        ? "This attachment was removed" : "Could not save file"));
             }
             finally {
                 data.release();
-                activity.runOnUiThread(() -> { if (watch != null && watch == exportWatch) forgetExport(); });
+                activity.runOnUiThread(() -> { if (watch != null) watch.stop(); });
             }
         });
         return true;
@@ -3479,8 +3483,9 @@ final class WebChatTools implements NativeInboxView.Features {
         MediaData mine = exporting = data.share();
         if (exporting == null) { note("Could not save file"); return; }
         // Unsent while the picker is open, or while it is written: nothing of it is saved.
+        java.util.concurrent.atomic.AtomicBoolean removed = exportRemoved = new java.util.concurrent.atomic.AtomicBoolean();
         exportWatch = MessageGone.watch(inboxPath(), account, stillThere(row, part), LOOKS, voiceTick::post, () -> {
-            exportRemoved = true;
+            removed.set(true);
             mine.revoke();
         });
         try {
@@ -3498,7 +3503,6 @@ final class WebChatTools implements NativeInboxView.Features {
     private void forgetExport() {
         if (exportWatch != null) exportWatch.stop();
         exportWatch = null;
-        exportRemoved = false;
     }
 
     /**
