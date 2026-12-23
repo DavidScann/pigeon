@@ -3326,6 +3326,7 @@ dependencies = [
  "curve25519-dalek",
  "flate2",
  "hkdf",
+ "hmac",
  "messenger-protocol",
  "messenger-signal",
  "rand 0.8.8",

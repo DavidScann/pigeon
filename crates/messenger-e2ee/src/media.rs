@@ -19,6 +19,11 @@ use std::{io::Read, time::{Duration, Instant}};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+mod transfer;
+pub use transfer::{Received, MAX_LARGE_BYTES, Progress, Refusal, Staged, Target};
+
+/// What is held whole in memory: previews, tiles and whatever loads by itself. Larger files go
+/// through [`Target`], up to [`MAX_LARGE_BYTES`].
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_DESCRIPTOR: usize = 256 * 1024;
 
@@ -201,7 +206,7 @@ pub fn file_length(payload: &[u8]) -> Option<u64> {
             length = Some(f.uint64().ok()?);
         }
     }
-    length.filter(|n| (1..=MAX_BYTES as u64).contains(n))
+    length.filter(|n| (1..=MAX_LARGE_BYTES as u64).contains(n))
 }
 
 /// Bars kept of a voice note's shape. Senders are seen to state a few dozen.
@@ -423,6 +428,18 @@ pub fn plain_attachment(raw: &str) -> Option<Vec<u8>> {
     bounded(network()?.get(avatar_url(raw)?).send().ok()?, MAX_BYTES)
 }
 
+/// A plain attachment of any size up to [`MAX_LARGE_BYTES`], for one the person asked for.
+pub fn plain_fetch(raw: &str, target: &Target<'_>) -> Result<Received, Refusal> {
+    let response = network()
+        .and_then(|client| client.get(avatar_url(raw)?).send().ok())
+        .ok_or(Refusal::Failed)?;
+    if response.status().as_u16() != 200 {
+        return Err(Refusal::Failed);
+    }
+    let stated = response.content_length();
+    transfer::plain(response, stated, target)
+}
+
 pub(crate) fn cdn(host: &str) -> bool {
     host.len() <= 253
         && host
@@ -436,8 +453,7 @@ pub(crate) fn cdn(host: &str) -> bool {
 }
 
 impl DownloadHost {
-    pub fn download(&self, kind: MediaKind, payload: &[u8]) -> Option<Vec<u8>> {
-        let d = descriptor(payload)?;
+    fn request(&self, kind: MediaKind, d: &Descriptor<'_>) -> Option<Response> {
         let host = &self.0;
         let sep = if d.path.contains('?') { '&' } else { '?' };
         let media_type = if kind == MediaKind::Sticker {
@@ -454,13 +470,28 @@ impl DownloadHost {
         if url.host_str() != Some(host.as_str()) {
             return None;
         }
-        let response = network()?
+        network()?
             .get(url)
             .header("Origin", "https://www.facebook.com")
             .header("Referer", "https://www.facebook.com/")
             .send()
-            .ok()?;
-        open(kind, &d, bounded(response, MAX_BYTES + 26)?)
+            .ok()
+    }
+
+    pub fn download(&self, kind: MediaKind, payload: &[u8]) -> Option<Vec<u8>> {
+        let d = descriptor(payload)?;
+        open(kind, &d, bounded(self.request(kind, &d)?, MAX_BYTES + 26)?)
+    }
+
+    /// Like [`download`](Self::download), up to [`MAX_LARGE_BYTES`], through a private file when large.
+    pub fn fetch(&self, kind: MediaKind, payload: &[u8], target: &Target<'_>) -> Result<Received, Refusal> {
+        let d = descriptor(payload).ok_or(Refusal::Failed)?;
+        let response = self.request(kind, &d).ok_or(Refusal::Failed)?;
+        if response.status().as_u16() != 200 {
+            return Err(Refusal::Failed);
+        }
+        let stated = response.content_length();
+        transfer::sealed(response, stated, kind, &d, target)
     }
 }
 
@@ -659,6 +690,24 @@ mod tests {
                 ..d
             };
             assert!(open(kind, &bad, altered).is_none());
+        }
+    }
+
+    /// Hashes of what `seal` made before large files were added, for a fixed key: small files still
+    /// encrypt to the same bytes.
+    #[test]
+    fn sealed_bytes_have_not_changed() {
+        for (kind, size, sealed, hash) in [
+            (MediaKind::Image, 99usize, 122, "b67598f95d00122f5f3fec60fd0a1de9b2873ae4d9c611a5690d3e234f97a747"),
+            (MediaKind::Video, 65_536, 65_562, "cfb6f0903a25fc14f8a4c6f959b5675e179a82a96464b1b676f600c9b128ab96"),
+            (MediaKind::Document, 1_000_003, 1_000_026, "55aa59f354bdf10dade240afa0f381832b12e4a03809d846976c57734e092ab9"),
+            (MediaKind::Audio, 16, 42, "648d1c60ec6578126bee3700f75e43235516c34ff51ae0179164fe134e82a81b"),
+        ] {
+            let plain: Vec<u8> = (0..size).map(|i| (i * 31 % 251) as u8).collect();
+            let data = seal(kind, &[42; 32], &plain).unwrap();
+            assert_eq!(data.len(), sealed);
+            let digest: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(digest, hash, "{size}");
         }
     }
 
