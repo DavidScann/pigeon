@@ -468,7 +468,8 @@ final class NativeInboxAdapter extends BaseAdapter {
         NativeInbox.Message bound = held.container.bound;
         if (held.container != row || bound == null || !bound.id.equals(id)) return null;
         List<View> parts = new ArrayList<>();
-        for (View part : new View[] {held.quote, held.preview, held.voice, held.body, held.card, held.reactions}) {
+        for (View part : new View[] {held.quote, held.preview, held.voice, held.body, held.card, held.readable,
+                held.reactions}) {
             if (part != null && part.getVisibility() == View.VISIBLE) parts.add(part);
         }
         return parts;
@@ -628,6 +629,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         };
         /** Under the text. Built only for the first card this row shows. */
         LinkCardView card;
+        ReadableCard readable;
         /** In place of the text of a voice message. Built only for the first one this row shows. */
         VoiceBubble voice;
         /** Whether this row is the found message of the local inbox, and whether its bubble is ringed. */
@@ -844,10 +846,17 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean available = attachment && !voiced && (message.kind != NativeInbox.KIND_OTHER || count > 0);
             String action = count > 1 ? count + " attachments · Tap to choose"
                     : available ? "Tap to open" : "Preview unavailable";
-            String shown = previewed || voiced ? caption : message.unsent ? message.unsentNotice(own) : message.display();
+            boolean located = message.kind == NativeInbox.KIND_LOCATION || message.kind == NativeInbox.KIND_LIVE_LOCATION;
+            ReadableContent.Place shared = located && !message.unsent ? ReadableContent.Place.parse(message.place) : null;
+            ReadableContent.Poll asked = message.kind == NativeInbox.KIND_POLL && !message.unsent
+                    ? ReadableContent.Poll.parse(message.pollText) : null;
+            // A card says what came; the bubble then holds only words the sender typed with it.
+            boolean carded = shared != null || asked != null;
+            String shown = previewed || voiced || carded ? caption
+                    : message.unsent ? message.unsentNotice(own) : message.display();
             if (attachment && !voiced && (!previewed || count > 1)) shown += (shown.isEmpty() ? "" : "\n") + action;
             // A card stands in for text that is not there: no bubble with its label above it.
-            boolean onlyCard = message.card != null && !message.unsent && caption.isEmpty() && !attachment;
+            boolean onlyCard = (message.card != null && !message.unsent && !attachment || carded) && caption.isEmpty();
             body.setVisibility((previewed || voiced) && shown.isEmpty() || onlyCard ? View.GONE : View.VISIBLE);
             // One to three emoji and nothing else: large, with no bubble. An implementation choice.
             boolean big = message.kind == NativeInbox.KIND_TEXT && !message.unsent && EmojiText.isBig(message.display());
@@ -893,6 +902,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean pinned = message.pinned && !message.unsent;
             edited.setText(wasEdited && pinned ? "Edited · Pinned" : pinned ? "Pinned" : "Edited");
             edited.setVisibility(wasEdited || pinned ? View.VISIBLE : View.GONE);
+            bindHistory(message, wasEdited);
             // The store already omits them for an unsent message; do not rely on it here.
             String counts = message.unsent ? null : message.reactions;
             reactions.setVisibility(counts == null ? View.GONE : View.VISIBLE);
@@ -956,6 +966,56 @@ final class NativeInboxAdapter extends BaseAdapter {
             });
             reaction.setClickable(emoji != 0);
             bindCard(message, own, selected, showName ? "" : author + ". ", told);
+            bindReadable(message, shared, asked, selected, showName ? "" : author + ". ");
+        }
+
+        /** "Edited" opens the earlier texts where this phone has any. A recycled label is reset either way. */
+        private void bindHistory(NativeInbox.Message message, boolean wasEdited) {
+            boolean listed = wasEdited && message.earlier > 0 && features != null;
+            long bound = generation;
+            edited.setOnClickListener(!listed ? null : view -> {
+                if (bound == generation) features.earlierTexts(message);
+            });
+            edited.setClickable(listed);
+            edited.setFocusable(listed);
+            edited.setMinimumHeight(listed ? dp(32) : 0);
+            edited.setContentDescription(listed ? edited.getText() + ". Show edit history" : null);
+        }
+
+        private void bindReadable(NativeInbox.Message message, ReadableContent.Place shared,
+                ReadableContent.Poll asked, boolean selected, String said) {
+            if (readable == null) {
+                if (shared == null && asked == null) return;
+                readable = new ReadableCard(context, density);
+                LinearLayout.LayoutParams below = new LinearLayout.LayoutParams(-2, -2);
+                below.topMargin = dp(2);
+                container.addView(readable, container.indexOfChild(body) + 1, below);
+            }
+            readable.setVisibility(shared == null && asked == null ? View.GONE : View.VISIBLE);
+            long bound = generation;
+            int ground = selected ? palette.selectionBubble : palette.incoming;
+            if (shared != null) {
+                String point = shared.geoUri();
+                readable.place(shared, time.format(new Date(message.timestampMs)), palette, ground, said,
+                        features == null ? null : () -> {
+                            if (bound == generation) features.openMap(point);
+                        });
+            } else if (asked != null) {
+                readable.poll(asked, palette, ground, said);
+            } else {
+                readable.removeAllViews();
+            }
+            boolean on = shared != null || asked != null;
+            readable.setOnClickListener(!on || fromOwner == null ? null : view -> {
+                if (bound == generation) toggleDetail(message.id);
+            });
+            readable.setOnLongClickListener(!on ? null : view -> {
+                if (bound != generation) return false;
+                actions.accept(message);
+                return true;
+            });
+            readable.setClickable(on && fromOwner != null);
+            readable.setLongClickable(on);
         }
 
         /** The bubble of a voice message, in the colors the text bubble would have had. */

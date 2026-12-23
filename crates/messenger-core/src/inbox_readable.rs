@@ -6,7 +6,8 @@
 //! unsend, whichever code path does it, also in an app version from before these tables. Every
 //! writable open drops rows whose message is gone or unsent, and every read skips an unsent one.
 //! A disappearing message is removed like any other, and a read refuses to answer while one is
-//! due. Log out deletes the whole file.
+//! due. Log out keeps the saved messages, and so their places and polls; it removes the earlier
+//! texts with [`InboxStore::forget_earlier`].
 //!
 //! Places, polls and earlier texts are personal data: nothing here logs or formats one.
 
@@ -322,6 +323,20 @@ impl InboxStore {
         }
         tx.commit()?;
         Ok(saved > 0)
+    }
+
+    /// Drops every earlier text, for logging out. Returns how many there were.
+    pub fn forget_earlier(&mut self, account: &str) -> Result<usize, StorageError> {
+        if account != self.account {
+            return Err(error("owner_mismatch", "Inbox belongs to another account"));
+        }
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !available(&tx)? {
+            return Err(error("schema_unsupported", "Inbox message content state unavailable"));
+        }
+        let gone = tx.execute("DELETE FROM inbox_earlier_texts", [])?;
+        tx.commit()?;
+        Ok(gone)
     }
 
     /// The earlier texts of a live message of this chat, oldest first.

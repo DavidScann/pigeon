@@ -49,6 +49,10 @@ final class WebChatTools implements NativeInboxView.Features {
     private volatile boolean disposed;
     private AlertDialog dialog;
     private AlertDialog playback;
+    /** The list of an edited message's earlier texts, the message it is of and what it shows. */
+    private AlertDialog history;
+    private NativeInbox.Message historyRow;
+    private String historyText;
     /** The attachment sheet, while it is up. */
     private Dialog sheet;
     /** The list of who reacted, while it is up, and the way its own row removes a reaction. */
@@ -189,6 +193,7 @@ final class WebChatTools implements NativeInboxView.Features {
         media.rest();
         if (playback != null) playback.dismiss();
         closeReactions();
+        closeHistory();
         if (viewer != null) viewer.pause();
         // The mic must not stay hot while the screen is away. Implementation choice: a recording is
         // dropped rather than resumed, so no partial note lingers and no capture reaches the account.
@@ -203,6 +208,7 @@ final class WebChatTools implements NativeInboxView.Features {
         if (dialog != null) dialog.dismiss();
         closeSheet();
         closeReactions();
+        closeHistory();
         if (composer != null) composer.dismiss();
         if (forwarding != null) forwarding.close();
         if (sharedMedia != null) sharedMedia.dismiss();
@@ -279,6 +285,8 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public boolean openLink(TextView message, float x, float y) { return ChatLinks.openAt(message, x, y); }
 
     @Override public void open(String url) { ChatLinks.open(activity, url); }
+
+    @Override public void openMap(String geoUri) { ChatLinks.openMap(activity, geoUri); }
 
     @Override public void copy(String text) {
         android.content.ClipboardManager board =
@@ -1005,6 +1013,56 @@ final class WebChatTools implements NativeInboxView.Features {
         list.open();
     }
 
+    @Override public void earlierTexts(NativeInbox.Message row) {
+        if (row.unsent || disposed || MessengerSyncState.signingOut) return;
+        closeHistory();
+        historyRow = row;
+        readHistory();
+    }
+
+    /**
+     * Reads the earlier texts again. The list opens with the first answer and closes once they are not what
+     * it shows: the message was unsent, removed or edited again.
+     */
+    private void readHistory() {
+        NativeInbox.Message row = historyRow;
+        if (row == null) return;
+        String path = inboxPath();
+        try {
+            NativeInbox.execute(() -> {
+                String[] found = NativeInbox.locked(() -> NativeInbox.earlierTextsNative(
+                        path, account, row.threadId, row.id), null, null);
+                activity.runOnUiThread(() -> showHistory(row, found));
+            });
+        } catch (RejectedExecutionException busy) { closeHistory(); }
+    }
+
+    private void showHistory(NativeInbox.Message row, String[] found) {
+        if (historyRow != row || disposed || MessengerSyncState.signingOut
+                || activity.isFinishing() || activity.isDestroyed()) return;
+        String text = ReadableContent.history(found, at -> android.text.format.DateUtils.formatDateTime(activity, at,
+                android.text.format.DateUtils.FORMAT_SHOW_DATE | android.text.format.DateUtils.FORMAT_SHOW_TIME));
+        if (history != null) {
+            if (!text.equals(historyText)) closeHistory();
+            return;
+        }
+        if (text.isEmpty()) { historyRow = null; return; }
+        historyText = text;
+        AlertDialog opened = new ChatQuestion(activity).setTitle(ReadableContent.HISTORY).setMessage(text)
+                .setPositiveButton("Close", null).create();
+        opened.setOnDismissListener(d -> { if (history == opened) closeHistory(); });
+        history = opened;
+        opened.show();
+    }
+
+    private void closeHistory() {
+        AlertDialog shown = history;
+        history = null;
+        historyRow = null;
+        historyText = null;
+        if (shown != null) shown.dismiss();
+    }
+
     private void closeReactions() {
         if (reactions != null) reactions.dismiss();
         reactions = null;
@@ -1064,6 +1122,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void leftChat() {
+        closeHistory();
         sounding.stop();
         media.forgetMotion();
     }
@@ -1072,7 +1131,10 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void rest() { media.rest(); }
 
-    @Override public void historyChanged() { sounding.changed(); }
+    @Override public void historyChanged() {
+        sounding.changed();
+        readHistory();
+    }
 
     @Override public boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx, long stamp) {
         return media.preview(view, row, maxWidthPx, stamp);

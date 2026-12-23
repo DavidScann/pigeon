@@ -97,6 +97,15 @@ final class ChatLinks {
         }
     }
 
+    /** Hands a shared place to a map app. Only a {@code geo:} address of numbers, as built here. */
+    static void openMap(Context context, String geoUri) {
+        if (geoUri == null || !geoUri.matches("geo:-?[0-9.]+,-?[0-9.]+\\?q=-?[0-9.]+,-?[0-9.]+")) return;
+        try { context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(geoUri))); }
+        catch (ActivityNotFoundException | SecurityException unavailable) {
+            Toast.makeText(context, "No app can show this place", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     /** Fills the dialler with a number that {@link #dialable} allows. */
     static void dial(Context context, String url) {
         if (!dialable(url)) return;

@@ -16,9 +16,10 @@ import java.util.concurrent.Executors;
 /**
  * The target for m.me, messenger.com, facebook.com/messages and fb-messenger links. Any app can start it, so it
  * reads only the address, as {@link IncomingLink} allows, and never an extra. A number of a chat saved for the
- * signed-in account opens that chat. Anything else says so and can go on to a browser. Nothing is looked up
- * over the network, and nothing is sent or filled in. With app lock on, whether a chat is saved is not said
- * before the phone's check passed.
+ * signed-in account opens that chat, and so does an {@code m.me} username that exactly one saved contact with a
+ * chat has. Anything else says so and can go on to a browser. Nothing is looked up over the network, and
+ * nothing is sent or filled in. With app lock on, whether a chat is saved is not said before the phone's check
+ * passed.
  */
 public final class LinkActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -77,7 +78,7 @@ public final class LinkActivity extends Activity {
         if (MessengerSyncState.signingOut) { finish(); return; }
         if (asked || gate.locked()) return;
         asked = true;
-        if (link.thread == null) { missing(); return; }
+        if (link.thread == null && link.username == null) { missing(); return; }
         MessengerSyncState.Snapshot running = MessengerSyncState.get();
         String live = running.phase == MessengerSyncState.Phase.RUNNING ? running.account : null;
         // An exported activity must respect Disconnect, even when a session is still saved.
@@ -86,15 +87,17 @@ public final class LinkActivity extends Activity {
             return;
         }
         final android.content.Context app = getApplicationContext();
-        final String thread = link.thread;
+        final String number = link.thread, username = link.username;
         worker.execute(() -> {
             String account = live != null ? live : savedAccount(app);
-            boolean saved = account != null && saved(new File(app.getNoBackupFilesDir(),
-                    "web-inbox-" + account + ".sqlite").getAbsolutePath(), account, thread);
+            String thread = account == null ? null : chat(new File(app.getNoBackupFilesDir(),
+                    "web-inbox-" + account + ".sqlite").getAbsolutePath(), account, number, username);
             main.post(() -> {
                 if (isFinishing() || isDestroyed() || MessengerSyncState.signingOut) return;
                 if (account == null) line.setText("Open Messenger and sign in, then open the link again.");
-                else if (saved) open(account, thread);
+                // The app may have locked while the saved chats were read.
+                else if (gate.locked()) asked = false;
+                else if (thread != null) open(account, thread);
                 else missing();
             });
         });
@@ -108,9 +111,16 @@ public final class LinkActivity extends Activity {
         }
     }
 
-    private static boolean saved(String inbox, String account, String thread) {
-        try { return ChatManageFlow.Chat.parse(NativeChatManager.infoNative(inbox, account, thread)) != null; }
-        catch (RuntimeException | LinkageError unreadable) { return false; }
+    /** The saved chat the link names, or null. A username is never guessed at: the store decides. */
+    private static String chat(String inbox, String account, String number, String username) {
+        try {
+            String thread = number != null ? number : NativeInbox.usernameChatNative(inbox, account, username);
+            return thread != null
+                    && ChatManageFlow.Chat.parse(NativeChatManager.infoNative(inbox, account, thread)) != null
+                    ? thread : null;
+        } catch (RuntimeException | LinkageError unreadable) {
+            return null;
+        }
     }
 
     /** As a notification tap opens it. */

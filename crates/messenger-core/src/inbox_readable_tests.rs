@@ -332,6 +332,18 @@ fn a_disappearing_message_takes_all_of_it_and_is_never_read_late() {
     assert_eq!(dir.all_rows(), [0, 0, 0]);
 }
 
+#[test]
+fn logging_out_drops_the_earlier_texts_and_keeps_what_the_messages_say() {
+    let dir = Dir::new();
+    let mut store = dir.store();
+    filled(&mut store, SEALED);
+    assert!(store.forget_earlier("8").is_err());
+    assert_eq!(dir.all_rows(), [1, 1, 2]);
+    assert_eq!(store.forget_earlier(ME).unwrap(), 2);
+    assert_eq!(dir.all_rows(), [1, 1, 0]);
+    assert!(dir.earlier(SEALED, "said").is_empty());
+}
+
 /// The database as the version before these tables left it.
 fn as_before(dir: &Dir) {
     let raw = dir.raw();

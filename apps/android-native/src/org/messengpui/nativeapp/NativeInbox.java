@@ -228,6 +228,12 @@ final class NativeInbox {
         String chat;
         /** Pinned in a chat without end-to-end encryption. Set once by the reader. */
         boolean pinned;
+        /** A shared place and a received poll's words, as {@link ReadableContent} reads them; else null. */
+        String[] place, pollText;
+        /** How many earlier texts of this edited message are saved. Set once by the reader. */
+        int earlier;
+        /** On a chat list row: what the newest message says is saved here. Set once by the reader. */
+        boolean shownHere;
 
         Message(String id, String threadId, String senderId, String body, long timestampMs) {
             this(id, threadId, senderId, body, timestampMs, null);
@@ -364,6 +370,25 @@ final class NativeInbox {
             }
         }
 
+        /** The line for a message of this kind whose content is saved and shown here, as Rust's `shown_line`. */
+        static String shownLine(int kind) {
+            switch (kind) {
+                case KIND_LOCATION: return "Shared a location.";
+                case KIND_LIVE_LOCATION: return "Shared a live location.";
+                case KIND_POLL: return "Created a poll.";
+                default: return null;
+            }
+        }
+
+        /** A notification's words for a saved message: {@code body} is what the native reader gave. */
+        static String noticeText(int kind, String body) {
+            String label = placeholder(kind);
+            if (label == null) return body;
+            if (body == null || body.isEmpty()) return label;
+            // For a kind known only by a line, the reader's text already is that line, or the typed words.
+            return unshown(kind) ? body : label + " · " + body;
+        }
+
         /** Whether a row of this kind is only a line about what came: nothing in it to copy, send on or open. */
         static boolean unshown(int kind) {
             return kind >= KIND_VIEW_ONCE && kind <= KIND_CAMERA;
@@ -403,6 +428,7 @@ final class NativeInbox {
         String display() {
             if (unsent) return UNSENT_TEXT;
             String label = placeholder(kind);
+            if ((shownHere || place != null || pollText != null) && shownLine(kind) != null) label = shownLine(kind);
             if (label == null) return body.isEmpty() && card != null ? card.label() : body;
             return body.isEmpty() ? label : label + "\n" + body;
         }
@@ -418,6 +444,10 @@ final class NativeInbox {
             copy.serverMatch = serverMatch;
             copy.chat = chat;
             copy.pinned = pinned;
+            copy.place = place;
+            copy.pollText = pollText;
+            copy.earlier = earlier;
+            copy.shownHere = shownHere;
             copy.delivered = delivered;
             copy.marked = marked;
             copy.readers = readers;
@@ -648,6 +678,20 @@ final class NativeInbox {
     static native String[] reactionCountsNative(String path, String account, String thread, String id);
     /** Latest pinned first. A pin whose message is not saved here has an empty sender. */
     static native Message[] pinsNative(String path, String account, String thread);
+
+    /** The time of the edit that replaced it and the text, for each earlier text, oldest first. */
+    static native String[] earlierTextsNative(String path, String account, String thread, String id);
+    /** Drops every earlier text of the inbox, for logging out. False when that could not be done. */
+    static native boolean forgetEarlierNative(String path, String account);
+    /** Logging out keeps the saved messages; the texts they had before their edits go. Any worker thread. */
+    static boolean forgetEarlier(java.io.File directory, String account) {
+        java.io.File inbox = new java.io.File(directory, "web-inbox-" + account + ".sqlite");
+        if (!inbox.exists()) return true;
+        try { return locked(() -> forgetEarlierNative(inbox.getAbsolutePath(), account), false, false); }
+        catch (LinkageError unavailable) { return false; }
+    }
+    /** The chat of the one saved contact with this username, or null. */
+    static native String usernameChatNative(String path, String account, String username);
 
     private static native Page readThreadsNative(String path, String account, String cursor, int limit);
 
