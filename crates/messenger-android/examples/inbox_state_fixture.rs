@@ -1,6 +1,6 @@
 //! Synthetic, offline fixture for the Java/JNI test of edited, unsent, attachment and reacted messages.
 
-use messenger_core::sqlite::inbox::{ChatTimer, ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PinUpdate, PlainCard, PollChange, PollUpdate, Receipt, ReplyLink, ThreadFolder, ThreadMeta};
+use messenger_core::sqlite::inbox::{ChatTimer, ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PinUpdate, PlainCard, PollChange, PollUpdate, Readable, Receipt, ReplyLink, StoredPlace, StoredPoll, ThreadFolder, ThreadMeta};
 use std::error::Error;
 
 const ACCOUNT: &str = "7";
@@ -83,6 +83,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         add_conversation_look(&mut store)?;
         add_people(&mut store)?;
         add_unshown(&mut store)?;
+        add_readable(&mut store)?;
         add_sounds(&mut store)?;
     }
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
@@ -116,6 +117,53 @@ fn add_unshown(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     let join = |id: &str| ParticipantChange::Add { thread_id: CHAT.into(), contact_id: id.into() };
     store.apply_participants(ACCOUNT, &[join(ACCOUNT), join(CHAT)])?;
     store.set_unread_mark(ACCOUNT, "700", true)?;
+    Ok(())
+}
+
+/// An encrypted chat of what is shown from what arrived: a place with and without a name, one with
+/// typed words, a live location, a poll and a message edited twice. All made up.
+fn add_readable(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
+    const CHAT: &str = "33";
+    const START: u64 = 1_766_200_000_000;
+    store.upsert_contacts(ACCOUNT, &[ContactName { contact_id: CHAT.into(), name: Some("Jamie".into()) }])?;
+    store.upsert_threads(ACCOUNT, &[ThreadMeta {
+        thread_id: CHAT.into(), name: None, kind: 15, encrypted: true,
+        last_activity_ms: START, unread_count: Some(0), has_messages: false,
+    }])?;
+    let join = |id: &str| ParticipantChange::Add { thread_id: CHAT.into(), contact_id: id.into() };
+    store.apply_participants(ACCOUNT, &[join(ACCOUNT), join(CHAT)])?;
+    let row = |id: &str, body: &str, n: u64| InboxMessage {
+        id: id.into(), thread_id: CHAT.into(), sender_id: CHAT.into(), body: body.into(), timestamp_ms: START + n * 60_000,
+    };
+    let place = |name: &str, address: &str, live| StoredPlace {
+        latitude_e7: 515_007_000, longitude_e7: -1_246_000, name: name.into(), address: address.into(), live,
+    };
+    let places = [
+        ("place-named", "", place("Sample Park North Entrance Beside The Old Boathouse",
+            "1 Example Road, Sample Town, A Long Address That Wraps", false)),
+        ("place-bare", "", place("", "", false)),
+        ("place-words", "synthetic meet me by the gate", place("Sample Cafe", "2 Example Road", false)),
+        ("place-live", "", place("", "", true)),
+    ];
+    for (n, (id, body, shared)) in places.iter().enumerate() {
+        let kind = if shared.live { MessageKind::LiveLocation } else { MessageKind::Location };
+        store.insert_attachment(ACCOUNT, &row(id, body, n as u64), kind)?;
+        store.store_readable(ACCOUNT, CHAT, id, CHAT, Readable::Place(shared))?;
+    }
+    store.insert_attachment(ACCOUNT, &row("poll-words", "", 4), MessageKind::Poll)?;
+    let poll = StoredPoll {
+        question: "Which day suits everyone for the synthetic picnic?".into(),
+        options: vec!["Friday".into(), "Saturday afternoon, if the weather in this example holds".into(), "Sunday".into()],
+    };
+    store.store_readable(ACCOUNT, CHAT, "poll-words", CHAT, Readable::Poll(&poll))?;
+    store.apply_batch(&InboxBatch {
+        account: ACCOUNT.into(),
+        expected_checkpoint: store.checkpoint()?,
+        next_checkpoint: "readable-1".into(),
+        messages: vec![row("edited-twice", "synthetic see you at five", 5)],
+    })?;
+    store.apply_edit(ACCOUNT, "edited-twice", CHAT, "synthetic see you at six", START + 6 * 60_000)?;
+    store.apply_edit(ACCOUNT, "edited-twice", CHAT, "synthetic see you at half past six", START + 7 * 60_000)?;
     Ok(())
 }
 
