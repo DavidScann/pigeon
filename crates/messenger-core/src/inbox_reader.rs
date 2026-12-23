@@ -24,6 +24,8 @@ pub struct ThreadPreview {
     pub kind: MessageKind,
     pub edited: bool,
     pub unsent: bool,
+    /// What the message says is saved here, so its line need not send anyone elsewhere.
+    pub shown: bool,
 }
 
 pub struct ThreadSummary {
@@ -366,10 +368,13 @@ impl InboxReader {
                         kind: MessageKind::from_code(row.get(2)?).unwrap_or_default(),
                         edited: row.get(3)?,
                         unsent,
+                        shown: false,
                     }))
                 }).optional()?;
                 match latest {
                     Some((id, mut latest)) => {
+                        latest.shown = !latest.unsent
+                            && super::readable::line(tx, &id, latest.kind)?.is_some();
                         // A message that is only a card shows the card's label.
                         if latest.excerpt.is_empty() && !latest.unsent && latest.kind == MessageKind::Text {
                             latest.excerpt = super::cards::label_of(tx, &id)?.unwrap_or_default();
@@ -466,7 +471,8 @@ impl InboxReader {
             if body.is_empty() && kind == MessageKind::Text {
                 body = super::cards::label_of(tx, id)?.unwrap_or_default();
             }
-            Ok(Some(kind.reply_text(&body)).filter(|excerpt| !excerpt.is_empty()))
+            let shown = super::readable::line(tx, id, kind)?;
+            Ok(Some(kind.reply_text(&body, shown)).filter(|excerpt| !excerpt.is_empty()))
         })
     }
 

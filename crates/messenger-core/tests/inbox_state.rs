@@ -257,7 +257,7 @@ fn changes_apply_in_order_in_one_transaction_and_bad_input_rejects_all() {
         reactions: vec![ReactionCount { emoji: "🔥".into(), count: 1 }],
         my_reaction: None,
         reply: None,
-        delivered: false, seen: false, seen_by: None, readers: vec![], more_readers: 0, event: false, mentions: vec![], card: None, pinned: false,
+        delivered: false, seen: false, seen_by: None, readers: vec![], more_readers: 0, event: false, mentions: vec![], card: None, pinned: false, place: None, poll_text: None, earlier: 0,
     });
     // One invalid change rejects the call before anything is written.
     let bad = [
