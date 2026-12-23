@@ -14,7 +14,7 @@ import android.widget.TextView;
  * The accessible button label and click handling belong to the TextView. */
 final class ChatHeaderIcon extends Drawable {
     enum Icon { BACK, FIND, PHONE, VIDEO, MORE, ATTACH, FACE, MIC, SEND, BELL, BELL_OFF, COMPOSE, CHEVRON, KEYBOARD, CAMERA, PHOTOS, FILE, STICKER,
-            SETTINGS, REQUESTS, SPAM, ARCHIVE, MOON, PREVIEW, SEEN, SIGNAL, DATA, LOG_OUT, LOCK }
+            SETTINGS, REQUESTS, SPAM, ARCHIVE, MOON, PREVIEW, SEEN, SIGNAL, DATA, LOG_OUT, LOCK, PERSON, BLOCK, CODE }
     private final Icon icon;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -176,6 +176,20 @@ final class ChatHeaderIcon extends Drawable {
         } else if (icon == Icon.LOCK) {
             path.addRoundRect(4.5f,10.5f,19.5f,21,2.5f,2.5f, Path.Direction.CW);
             path.moveTo(8,10.5f); path.lineTo(8,7.5f); path.cubicTo(8,2.5f,16,2.5f,16,7.5f); path.lineTo(16,10.5f);
+        } else if (icon == Icon.PERSON) {
+            path.addCircle(12,8,4.5f, Path.Direction.CW);
+            path.moveTo(3.5f,21); path.cubicTo(4,13.5f,20,13.5f,20.5f,21); path.close();
+        } else if (icon == Icon.BLOCK) {
+            path.addCircle(12,12,9.4f, Path.Direction.CW);
+            path.moveTo(5.4f,5.4f); path.lineTo(18.6f,18.6f);
+        } else if (icon == Icon.CODE) {
+            path.addRoundRect(3,3,10,10,1.5f,1.5f, Path.Direction.CW);
+            path.addRoundRect(14,3,21,10,1.5f,1.5f, Path.Direction.CW);
+            path.addRoundRect(3,14,10,21,1.5f,1.5f, Path.Direction.CW);
+            path.moveTo(14,14); path.lineTo(17.5f,14); path.lineTo(17.5f,17.5f);
+            path.moveTo(21,14); path.lineTo(21,14.1f);
+            path.moveTo(14,18); path.lineTo(14,21);
+            path.moveTo(17.5f,21); path.lineTo(21,21); path.lineTo(21,18);
         } else if (icon == Icon.LOG_OUT) {
             path.moveTo(14,4); path.lineTo(5,4); path.lineTo(5,20); path.lineTo(14,20);
             path.moveTo(10,12); path.lineTo(21,12);

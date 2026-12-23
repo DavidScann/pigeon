@@ -1639,7 +1639,7 @@ final class WebChatTools implements NativeInboxView.Features {
             case RECORD_VIDEO: return ChatHeaderIcon.Icon.VIDEO;
             case PHOTOS: return ChatHeaderIcon.Icon.PHOTOS;
             case FILES: return ChatHeaderIcon.Icon.FILE;
-            case CONTACT: return ChatHeaderIcon.Icon.FACE;
+            case CONTACT: return ChatHeaderIcon.Icon.PERSON;
             default: return ChatHeaderIcon.Icon.STICKER;
         }
     }

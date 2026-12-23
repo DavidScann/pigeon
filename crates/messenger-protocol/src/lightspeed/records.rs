@@ -519,9 +519,10 @@ pub struct Contact {
     /// The person's username, from a full contact row. Absent when the row holds none, or it is
     /// not text. The position is taken from public definitions and is unverified.
     pub username: Option<String>,
-    /// Whether the account blocked this person, from the row's blocked-by-viewer column: 1 yes,
-    /// 0 no, and `None` for anything else, which says nothing. **The two values are an
-    /// assumption**: no public enum was read, and the column position is one source's.
+    /// Whether the account blocked this person, from the row's blocked-by-viewer column: 1 and 2
+    /// yes, 0 no, and `None` for anything else, which says nothing. The reference app's own
+    /// queries take these three values (report R46); how 1 and 2 differ is not known. **The
+    /// column's position is one public source's and is unverified.**
     pub blocked: Option<bool>,
 }
 
@@ -529,7 +530,7 @@ pub struct Contact {
 fn blocked_flag(value: Option<i64>) -> Option<bool> {
     match value {
         Some(0) => Some(false),
-        Some(1) => Some(true),
+        Some(1 | 2) => Some(true),
         _ => None,
     }
 }

@@ -7,9 +7,12 @@ import android.graphics.Typeface;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
+import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.TextView;
 import java.util.List;
 import java.util.function.BiConsumer;
@@ -31,8 +34,19 @@ final class PeopleScreen {
     private final Consumer<SavedPeople.Person> chosen;
     private final boolean unblock;
     private Dialog dialog;
-    private LinearLayout rows;
-    private List<SavedPeople.Person> people = java.util.Collections.emptyList();
+    private TextView empty;
+    /** Everyone, and those the typed text finds. A list, so that only the rows on the screen are made. */
+    private List<SavedPeople.Person> people = java.util.Collections.emptyList(), shown = people;
+    private final BaseAdapter adapter = new BaseAdapter() {
+        @Override public int getCount() { return shown.size(); }
+        @Override public Object getItem(int i) { return shown.get(i); }
+        @Override public long getItemId(int i) { return i; }
+        @Override public View getView(int i, View recycled, ViewGroup parent) {
+            Row row = recycled instanceof Row ? (Row) recycled : new Row(dialog.getContext());
+            row.show(shown.get(i));
+            return row;
+        }
+    };
     private String typed = "";
 
     /** With {@code unblock}, each row has its button; else a tap on a row chooses the person. */
@@ -63,7 +77,7 @@ final class PeopleScreen {
         TextView title = ScreenParts.text(context, unblock ? BLOCKED : CARD, 21, palette.ink);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         ScreenParts.heading(title);
-        LinearLayout content = FullScreen.column(context, dialog, palette, back, title);
+        LinearLayout content = FullScreen.frame(context, dialog, palette, back, title);
         ChatHeaderIcon.apply(back, ChatHeaderIcon.Icon.BACK, dp(48));
         typed = "";
         if (unblock) {
@@ -89,9 +103,16 @@ final class PeopleScreen {
             field.setMarginEnd(dp(12));
             content.addView(search, field);
         }
-        rows = new LinearLayout(context);
-        rows.setOrientation(LinearLayout.VERTICAL);
-        content.addView(rows, new LinearLayout.LayoutParams(-1, -2));
+        empty = ScreenParts.text(context, unblock ? EMPTY : NOBODY, 16, palette.muted);
+        empty.setPadding(dp(16), dp(16), dp(16), dp(16));
+        content.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+        ListView list = new ListView(context);
+        list.setDivider(null);
+        list.setItemsCanFocus(true);
+        list.setClipToPadding(false);
+        list.setPadding(0, 0, 0, dp(24));
+        list.setAdapter(adapter);
+        content.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
         people = found;
         draw();
         FullScreen.show(dialog);
@@ -105,37 +126,40 @@ final class PeopleScreen {
     }
 
     private void draw() {
-        Context context = dialog.getContext();
-        rows.removeAllViews();
-        List<SavedPeople.Person> shown = SavedPeople.matching(people, typed);
-        if (shown.isEmpty()) {
-            TextView empty = ScreenParts.text(context, unblock ? EMPTY : NOBODY, 16, palette.muted);
-            empty.setPadding(dp(16), dp(16), dp(16), dp(16));
-            rows.addView(empty, new LinearLayout.LayoutParams(-1, -2));
-        }
-        for (SavedPeople.Person person : shown) rows.addView(row(context, person));
+        shown = SavedPeople.matching(people, typed);
+        empty.setVisibility(shown.isEmpty() ? View.VISIBLE : View.GONE);
+        adapter.notifyDataSetChanged();
     }
 
-    private LinearLayout row(Context context, SavedPeople.Person person) {
-        LinearLayout row = new LinearLayout(context) {
-            @Override public CharSequence getAccessibilityClassName() {
-                return unblock ? super.getAccessibilityClassName() : "android.widget.Button";
+    private void choose(SavedPeople.Person person) {
+        if (person != null && !MessengerSyncState.signingOut) chosen.accept(person);
+    }
+
+    /** One person. It is used again for others while the list scrolls, so a tap reads who it shows now. */
+    private final class Row extends LinearLayout {
+        private final TextView circle, name, button;
+        private SavedPeople.Person person;
+
+        Row(Context context) {
+            super(context);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setMinimumHeight(dp(56));
+            setPadding(dp(16), dp(6), dp(8), dp(6));
+            circle = ScreenParts.text(context, "", 15, palette.ink);
+            ScreenParts.inCenter(circle);
+            circle.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(circle, new LayoutParams(dp(40), dp(40)));
+            name = ScreenParts.text(context, "", 16, palette.ink);
+            name.setPaddingRelative(dp(12), 0, dp(8), 0);
+            addView(name, new LayoutParams(0, -2, 1));
+            if (!unblock) {
+                button = null;
+                setFocusable(true);
+                ScreenParts.touchable(this);
+                setOnClickListener(view -> choose(person));
+                return;
             }
-        };
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(56));
-        row.setPadding(dp(16), dp(6), dp(8), dp(6));
-        TextView circle = ScreenParts.text(context, "", 15, palette.ink);
-        ScreenParts.inCenter(circle);
-        circle.setImportantForAccessibility(TextView.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        InitialDrawable.fill(circle, person.id, person.name);
-        picture.accept(circle, person.id);
-        row.addView(circle, new LinearLayout.LayoutParams(dp(40), dp(40)));
-        TextView name = ScreenParts.text(context, person.shown(), 16, palette.ink);
-        name.setPaddingRelative(dp(12), 0, dp(8), 0);
-        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-        if (unblock) {
-            TextView button = new TextView(context) {
+            button = new TextView(context) {
                 @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
             };
             button.setText(UNBLOCK);
@@ -146,14 +170,22 @@ final class PeopleScreen {
             button.setMinHeight(dp(48));
             button.setPadding(dp(12), 0, dp(12), 0);
             button.setFocusable(true);
-            button.setContentDescription(UNBLOCK + " " + person.shown());
-            button.setOnClickListener(view -> { if (!MessengerSyncState.signingOut) chosen.accept(person); });
-            row.addView(button, new ViewGroup.LayoutParams(-2, -2));
-        } else {
-            row.setFocusable(true);
-            ScreenParts.touchable(row);
-            row.setOnClickListener(view -> { if (!MessengerSyncState.signingOut) chosen.accept(person); });
+            button.setOnClickListener(view -> choose(person));
+            addView(button, new LayoutParams(-2, -2));
         }
-        return row;
+
+        void show(SavedPeople.Person now) {
+            if (person == null || !person.id.equals(now.id) || !person.name.equals(now.name)) {
+                InitialDrawable.fill(circle, now.id, now.name);
+                name.setText(now.shown());
+                if (button != null) button.setContentDescription(UNBLOCK + " " + now.shown());
+            }
+            person = now;
+            picture.accept(circle, now.id);
+        }
+
+        @Override public CharSequence getAccessibilityClassName() {
+            return unblock ? super.getAccessibilityClassName() : "android.widget.Button";
+        }
     }
 }

@@ -30,6 +30,17 @@ final class FullScreen {
      * back button and, when given, a title.
      */
     static LinearLayout column(Context context, Dialog dialog, Palette palette, TextView back, TextView title) {
+        LinearLayout content = new LinearLayout(context);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(0, 0, 0, ScreenParts.dp(context, 24));
+        ScrollView scroll = new ScrollView(context);
+        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+        frame(context, dialog, palette, back, title).addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        return content;
+    }
+
+    /** As {@link #column}, with only the header in it: the caller adds what is under it, a list for example. */
+    static LinearLayout frame(Context context, Dialog dialog, Palette palette, TextView back, TextView title) {
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
         column.setBackgroundColor(palette.background);
@@ -41,17 +52,10 @@ final class FullScreen {
         header.addView(back, new LinearLayout.LayoutParams(ScreenParts.dp(context, 48), ScreenParts.dp(context, 48)));
         if (title != null) header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         column.addView(header);
-
-        ScrollView scroll = new ScrollView(context);
-        LinearLayout content = new LinearLayout(context);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(0, 0, 0, ScreenParts.dp(context, 24));
-        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
-        column.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         dialog.setContentView(column);
         Window window = dialog.getWindow();
         if (window != null) apply(window, palette);
-        return content;
+        return column;
     }
 
     /** Shows a dialog made by {@link #dialog} over the whole window. */
