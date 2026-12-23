@@ -2831,8 +2831,7 @@ final class WebChatTools implements NativeInboxView.Features {
             Described file = describe(uri, null);
             if (!sticker && videos.wants(uri, file.mime, file.title, file.size, encrypted, asVideo)) {
                 handedOn = true;
-                activity.runOnUiThread(() -> videos.one(uri, file.title, file.size, bar, thread, opened, encrypted,
-                        after));
+                videos.one(uri, file.title, file.size, bar, thread, opened, encrypted, after);
                 return;
             }
             // A sticker is never made smaller or sent from disk.

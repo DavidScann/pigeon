@@ -55,6 +55,12 @@ final class VideoFlow {
         return VideoInput.open(activity.getContentResolver(), uri, stated, files(), watch);
     }
 
+    /** Off the main thread. The source where it lies, or null when {@link #open} has to be asked. */
+    VideoInput inPlace(Uri uri) {
+        try { return VideoInput.inPlace(activity.getContentResolver(), uri); }
+        catch (IOException | RuntimeException unopened) { return null; }
+    }
+
     /** Off the main thread. What the video is, or words why it cannot be read. */
     VideoRules.Facts facts(VideoInput input, LargeAttachment.Watch watch) throws IOException {
         try {

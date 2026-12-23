@@ -49,13 +49,26 @@ final class VideoSends {
     // ---- one, picked or recorded -----------------------------------------------------------------
 
     /**
-     * Main thread. Converts with the box up, then asks.
+     * Worker only. Converts with the box up, then asks.
+     *
+     * <p>A source that can be read where it lies is opened at once and {@code after} run: every recording goes to the
+     * same file, so the next one must not be written over what is still being converted.
      *
      * @param after runs once nothing more is read from {@code uri}
      */
     void one(Uri uri, String name, long stated, NativeSendBar bar, String thread, long opened, boolean encrypted,
             Runnable after) {
+        VideoInput early = flow.inPlace(uri);
+        if (early != null) after.run();
+        Runnable rest = early == null ? after : () -> {};
+        activity.runOnUiThread(() -> box(early, uri, name, stated, bar, thread, opened, encrypted, rest));
+    }
+
+    /** Main thread. Takes {@code early} over, the source when it is open already. */
+    private void box(VideoInput early, Uri uri, String name, long stated, NativeSendBar bar, String thread,
+            long opened, boolean encrypted, Runnable after) {
         if (tools.gone()) {
+            if (early != null) early.close();
             after.run();
             return;
         }
@@ -66,7 +79,7 @@ final class VideoSends {
             NativeSendFlow.File file = null;
             Bitmap[] preview = new Bitmap[1];
             String said = null, refusal = null;
-            try (VideoInput input = flow.open(uri, stated, watch)) {
+            try (VideoInput input = early != null ? early : flow.open(uri, stated, watch)) {
                 VideoMaker.Result made = flow.convert(input, limit, encrypted, watch);
                 said = VideoRules.said(made.repacked, made.width, made.height, input.length());
                 file = tools.diskForm(VideoRules.name(name), VideoRules.MP4, made.data, encrypted, preview);
@@ -90,6 +103,7 @@ final class VideoSends {
             });
         })) {
             tools.prepared(watch);
+            if (early != null) early.close();
             after.run();
         }
     }

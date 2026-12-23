@@ -43,6 +43,23 @@ final class VideoInput implements Closeable {
     }
 
     /**
+     * Worker only. Opens what a provider offers when it can be read where it lies, which is quick; else null.
+     */
+    static VideoInput inPlace(ContentResolver resolver, Uri uri) throws IOException {
+        AssetFileDescriptor file = resolver.openAssetFileDescriptor(uri, "r");
+        if (file == null) return null;
+        boolean kept = false;
+        try {
+            long size = seekable(file);
+            if (size < 0 || size > VideoRules.SOURCE_BYTES) return null;
+            kept = true;
+            return new VideoInput(file, file.getStartOffset(), size, null);
+        } finally {
+            if (!kept) file.close();
+        }
+    }
+
+    /**
      * Worker only. Opens what a provider offers; the open file stays readable after the permission to open it has
      * gone.
      *
