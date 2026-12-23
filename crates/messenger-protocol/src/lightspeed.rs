@@ -48,6 +48,8 @@ mod polls;
 mod presence;
 mod records;
 mod search;
+#[cfg(feature = "shape-recorder")]
+pub mod shape;
 mod thread_media;
 mod value;
 

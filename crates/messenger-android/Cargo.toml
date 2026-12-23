@@ -25,6 +25,8 @@ flate2 = "1.1"
 # Optional host JNI exposes the same boundary to the real Java/JVM regression harness.
 [features]
 host-jni = ["dep:jni"]
+# Write the shape of server answers to the app's files. Off in every shipped build.
+shape-recorder = ["messenger-protocol/shape-recorder"]
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 jni = { version = "0.21.1", default-features = false, optional = true }

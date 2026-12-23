@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 rust-version = "1.89"
 
+[features]
+# Count the shape of server answers for one read-only check. Never in a shipped build.
+shape-recorder = []
+
 [dependencies]
 md-5 = "=0.10.6"
 flate2 = { version = "=1.1.9", default-features = false, features = ["rust_backend"] }
