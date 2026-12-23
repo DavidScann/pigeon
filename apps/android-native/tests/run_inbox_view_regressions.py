@@ -64,7 +64,7 @@ def main():
         run(*javac, classes, *doubles, *production, host / "NativeInboxViewTest.java", host / "ConversationLookTest.java",
             host / "MessageOverlayViewTest.java", host / "ComposerTest.java", host / "SettingsViewTest.java",
             host / "PinsAndReactionsViewTest.java", host / "JumpInChatTest.java", host / "InConversationTest.java",
-            host / "GesturesTest.java")
+            host / "GesturesTest.java", host / "PhotoGridTest.java")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
             "org.messengpui.nativeapp.NativeInboxViewTest")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
@@ -81,6 +81,8 @@ def main():
             "org.messengpui.nativeapp.InConversationTest")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
             "org.messengpui.nativeapp.GesturesTest")
+        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
+            "org.messengpui.nativeapp.PhotoGridTest")
     print("PASS Android API 35 compile and host inbox interactions. Device layout remains untested.")
 
 

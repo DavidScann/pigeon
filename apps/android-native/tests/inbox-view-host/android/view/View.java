@@ -222,6 +222,9 @@ public class View {
     public int getImportantForAccessibility() { return accessibility; }
     public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {}
     public void setBackground(Drawable value) { background = value; }
+    private Drawable foreground;
+    public void setForeground(Drawable value) { foreground = value; }
+    public Drawable getForeground() { return foreground; }
     private int textAlignment = 1;
     public void setTextAlignment(int value) { textAlignment = value; }
     public int getTextAlignment() { return textAlignment; }
