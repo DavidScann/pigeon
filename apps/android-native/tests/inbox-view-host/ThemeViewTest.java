@@ -1,0 +1,303 @@
+package org.messengpui.nativeapp;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+
+/**
+ * Chat themes: which colors are used at all, and how an open chat's rows wear them. Made-up names and
+ * text only. Nothing here measures a real screen or draws a real pixel.
+ */
+public final class ThemeViewTest {
+    private static final String OWNER = "owner", GROUP = "group";
+    private static final long MINUTE = 60_000;
+    private static int assertions;
+
+    private static void check(boolean condition, String message) {
+        assertions++;
+        if (!condition) throw new AssertionError(message);
+    }
+
+    private static final int RED = 0xffb00020, BLUE = 0xff1a237e, PALE = 0xfffff3c4, MINT = 0xffd7f5dd;
+
+    private static String colors(int fallback, String own, String other, String ground, String picture) {
+        return fallback + "\t" + own + "\t" + other + "\t" + ground + "\t" + picture;
+    }
+
+    private static String list(int... stops) {
+        StringBuilder out = new StringBuilder();
+        for (int stop : stops) out.append(out.length() == 0 ? "" : ",").append(stop);
+        return out.toString();
+    }
+
+    private static ChatTheme theme(String light, String dark) {
+        Map<Long, ChatTheme> read = ChatTheme.parse(new String[]{ "7\tMade up\t" + light + "\t" + dark });
+        check(read.size() == 1, "the line reads");
+        return read.get(7L);
+    }
+
+    private static ThemeLook look(boolean night) {
+        return ThemeLook.of(theme(colors(RED, list(RED, BLUE), list(PALE, MINT), list(BLUE, BLUE), ""),
+                colors(BLUE, list(BLUE, RED), "", "", "")), night);
+    }
+
+    private static void linesThatDoNotReadAreLeftOut() {
+        String good = colors(RED, list(RED, BLUE), "", "", "");
+        Map<Long, ChatTheme> read = ChatTheme.parse(new String[]{
+                "1\tone\t" + good + "\t" + good, "two\tbad id\t" + good + "\t" + good,
+                "0\tno id\t" + good + "\t" + good, "3\tshort\t" + good, null,
+                "4\tno color\t" + colors(0, "", "", "", "") + "\t" + good,
+                "5\tbad stop\t" + colors(RED, "1,x", "", "", "") + "\t" + good,
+                "6\tfive\t" + good + "\t" + good });
+        check(read.keySet().equals(new java.util.LinkedHashSet<>(Arrays.asList(1L, 6L))), "only whole lines, in order");
+        check(read.get(1L).colors(false).own.length == 2, "the stops");
+        check(ChatTheme.parse(null).isEmpty(), "no answer, no themes");
+        int[] many = new int[40];
+        Arrays.fill(many, RED);
+        ChatTheme long_ = theme(colors(RED, list(many), "", "", ""), good);
+        check(long_.colors(false).own.length == 16, "a gradient is bounded");
+    }
+
+    /** Every gradient that is used reads at every point, sampled here without the rule's own arithmetic. */
+    private static void textReadsAtEveryPointOfEveryGradientUsed() {
+        Random random = new Random(7);
+        int used = 0, refused = 0;
+        for (int trial = 0; trial < 1500; trial++) {
+            int[] stops = new int[2 + random.nextInt(4)];
+            int base = random.nextInt(0x1000000);
+            for (int i = 0; i < stops.length; i++) {
+                int stop = 0xff000000;
+                for (int shift = 0; shift <= 16; shift += 8) {
+                    int channel = (base >> shift & 0xff) + (trial % 2 == 0 ? random.nextInt(241) - 120
+                            : random.nextInt(61) - 30);
+                    stop |= Math.max(0, Math.min(255, channel)) << shift;
+                }
+                stops[i] = stop;
+            }
+            ThemeLook.Fill fill = ThemeLook.fill(stops);
+            if (fill == null) {
+                refused++;
+                continue;
+            }
+            used++;
+            for (int point = 0; point <= 2000; point++) {
+                double at = point / 2000.0 * (stops.length - 1);
+                int from = Math.min(stops.length - 2, (int) at);
+                int color = 0xff000000;
+                for (int shift = 0; shift <= 16; shift += 8) {
+                    int a = stops[from] >> shift & 0xff, b = stops[from + 1] >> shift & 0xff;
+                    color |= (int) Math.round(a + (b - a) * (at - from)) << shift;
+                }
+                if (Palette.contrast(fill.ink, color) < 4.5) {
+                    check(false, "4.5:1 along the gradient, trial " + trial + " got " + Palette.contrast(fill.ink, color));
+                }
+            }
+        }
+        check(used > 200 && refused > 200, "both answers were met: " + used + " and " + refused);
+        // White reads on neither end of black to white, and nothing reads on all of it.
+        check(ThemeLook.fill(new int[]{ 0xff000000, 0xffffffff }) == null, "nothing reads on black to white");
+        for (int i = 0; i < 2000; i++) {
+            check(ThemeLook.fill(new int[]{ 0xff000000 | random.nextInt(0x1000000) }) != null, "one color always reads");
+        }
+    }
+
+    private static void anUnreadableGradientGivesWayToThePlainColor() {
+        ThemeLook look = ThemeLook.of(theme(
+                colors(RED, list(0xff000000, 0xffffffff), list(0xff000000, 0xffffffff), "", ""),
+                colors(PALE, "", "", "", "")), false);
+        check(look.own.colors.length == 1 && look.own.colors[0] == RED, "our bubbles take the plain color");
+        check(Palette.contrast(look.own.ink, RED) >= 4.5, "with text that reads");
+        check(look.other == null, "their bubbles stay as they were");
+        ThemeLook dark = ThemeLook.of(theme(colors(RED, "", "", "", ""), colors(PALE, "", "", "", "")), true);
+        check(dark.accent == PALE && Palette.contrast(dark.accentInk, PALE) >= 4.5, "the dark variant");
+    }
+
+    private static void aBackgroundIsVeiledUntilTheScreensTextReads() {
+        Random random = new Random(11);
+        for (Palette palette : new Palette[]{ Palette.LIGHT, Palette.DARK }) {
+            for (int trial = 0; trial < 300; trial++) {
+                int a = random.nextInt(0x1000000), b = random.nextInt(0x1000000), low = 0xff000000, high = 0xff000000;
+                for (int shift = 0; shift <= 16; shift += 8) {
+                    low |= Math.min(a >> shift & 0xff, b >> shift & 0xff) << shift;
+                    high |= Math.max(a >> shift & 0xff, b >> shift & 0xff) << shift;
+                }
+                int veil = ThemeLook.veil(palette, low, high);
+                for (int sample = 0; sample < 40; sample++) {
+                    int color = 0xff000000;
+                    for (int shift = 0; shift <= 16; shift += 8) {
+                        int least = low >> shift & 0xff, most = high >> shift & 0xff;
+                        color |= (sample == 0 ? least : sample == 1 ? most
+                                : least + random.nextInt(most - least + 1)) << shift;
+                    }
+                    int ground = ThemeLook.over(palette.background, color, veil);
+                    for (int ink : ThemeLook.texts(palette)) {
+                        if (Palette.contrast(ink, ground) < 4.5) check(false, "veiled ground, trial " + trial);
+                    }
+                }
+                assertions++;
+            }
+            check(ThemeLook.veil(palette, palette.background, palette.background) == 0, "the screen's own color");
+        }
+        int[] pixels = new int[64];
+        Arrays.fill(pixels, 0xff808080);
+        pixels[0] = 0xffffffff;
+        int[] found = ThemeLook.extremes(pixels, 8, 8, 4);
+        check((found[0] & 0xff) == 0x80 && (found[1] & 0xff) == 0x87, "a stray pixel is averaged into its block");
+        int[] half = new int[64];
+        for (int i = 0; i < half.length; i++) half[i] = i < 32 ? 0xff000000 : 0xffffffff;
+        found = ThemeLook.extremes(half, 8, 8, 4);
+        check(found[0] == 0xff000000 && found[1] == 0xffffffff, "a dark half and a light half are both seen");
+    }
+
+    private static NativeInbox.Message said(String id, String sender, long at, String body, boolean unsent) {
+        return new NativeInbox.Message(id, GROUP, sender, body, at, null, null, null, false, -1,
+                sender.equals(OWNER) ? null : "Ada", false, NativeInbox.KIND_TEXT, false, unsent, null);
+    }
+
+    private static final class Chat {
+        final NativeInboxAdapter adapter = new NativeInboxAdapter(new Context(), 1f, m -> {}, p -> {}, m -> {},
+                reply -> {});
+
+        Chat(Palette palette, ThemeLook look, NativeInbox.Message... oldestFirst) {
+            adapter.palette = palette;
+            adapter.showWebThreads(row -> OWNER.equals(row.senderId), OWNER::equals);
+            adapter.look(look);
+            List<NativeInbox.Message> received = new ArrayList<>(Arrays.asList(oldestFirst));
+            Collections.reverse(received);
+            adapter.submit(NativeInboxController.Screen.HISTORY, received, null,
+                    Collections.<NativeInboxCompose.Pending>emptyList());
+        }
+
+        LinearLayout row(int position, LinearLayout recycled) {
+            return (LinearLayout) adapter.getView(position, recycled, null);
+        }
+
+        LinearLayout row(int position) { return row(position, null); }
+    }
+
+    private static TextView body(LinearLayout row) { return (TextView) row.getChildAt(4); }
+    private static ThemedBubble bubble(LinearLayout row) { return (ThemedBubble) body(row).getBackground(); }
+
+    private static NativeInbox.Message[] talk() {
+        return new NativeInbox.Message[]{ said("1", "ada", 0, "theirs", false), said("2", OWNER, MINUTE, "ours", false),
+                said("3", OWNER, 2 * MINUTE, "gone", true), said("4", OWNER, 3 * MINUTE, "🎉", false) };
+    }
+
+    private static void aThemedChatsRowsWearIt() {
+        ThemeLook look = look(false);
+        Chat chat = new Chat(Palette.LIGHT, look, talk());
+        LinearLayout theirs = chat.row(0), ours = chat.row(1), unsent = chat.row(2), big = chat.row(3);
+        check(bubble(ours).shade() != null && bubble(ours).shade() != bubble(theirs).shade(), "a sheet for each side");
+        check(body(ours).getCurrentTextColor() == look.own.ink, "our text reads on our fill");
+        check(body(theirs).getCurrentTextColor() == look.other.ink, "their text reads on their fill");
+        check(body(ours).getLinkTextColors().colorForTest == look.own.ink, "and so does a link");
+        check(body(theirs).getLinkTextColors().colorForTest == look.other.ink, "theirs too");
+        check(bubble(unsent).shade() == null, "an unsent message stays an outline");
+        check(body(unsent).getCurrentTextColor() == Palette.LIGHT.muted, "in the quiet color");
+        check(bubble(big).shade() == null, "large emoji have no bubble");
+
+        // The same view, now showing an unsent message, gives the theme up and its links their color.
+        LinearLayout reused = chat.row(2, ours);
+        check(reused == ours && bubble(reused).shade() == null, "a recycled row drops the sheet");
+        check(body(reused).getLinkTextColors().colorForTest == 0xff0000ee, "and the usual link color returns");
+
+        Chat plain = new Chat(Palette.LIGHT, null, talk());
+        LinearLayout untouched = plain.row(1);
+        check(bubble(untouched).shade() == null, "no theme, no sheet");
+        check(body(untouched).getCurrentTextColor() == Palette.LIGHT.inkOn(Palette.LIGHT.outgoing), "as before");
+        check(body(untouched).getLinkTextColors().colorForTest == 0xff0000ee, "links as before");
+
+        ThemeLook oneSided = look(true);
+        check(oneSided.other == null, "this variant has no received colors");
+        Chat night = new Chat(Palette.DARK, oneSided, talk());
+        check(bubble(night.row(0)).shade() == null, "their bubbles are the usual ones");
+        check(body(night.row(0)).getCurrentTextColor() == Palette.DARK.ink, "with the usual text");
+    }
+
+    private static void rowsLeaveTheirGroundClearOverABackdrop() {
+        Chat chat = new Chat(Palette.LIGHT, look(false), talk());
+        chat.adapter.backdrop = true;
+        LinearLayout row = chat.row(1);
+        check(row.getBackgroundColor() == 0, "the backdrop shows through");
+        chat.adapter.backdrop = false;
+        check(chat.row(1, row).getBackgroundColor() == Palette.LIGHT.background, "without one, the usual ground");
+    }
+
+    /** A list that holds these rows one above the other, moved as a scroll would. */
+    private static final class Rows extends ViewGroup {
+        Rows() { super(new Context()); }
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {}
+    }
+
+    private static void scrollingBuildsNothingAndKeepsTheColorsWithTheScreen() {
+        Chat chat = new Chat(Palette.LIGHT, look(false), said("1", "ada", 0, "theirs", false),
+                said("2", OWNER, MINUTE, "ours", false), said("3", OWNER, 2 * MINUTE, "more", false));
+        Rows list = new Rows();
+        List<View> bodies = new ArrayList<>();
+        for (int position = 0; position < 3; position++) {
+            LinearLayout row = chat.row(position);
+            list.addView(row);
+            View body = row.getChildAt(4);
+            row.layout(0, position * 100, 400, position * 100 + 100);
+            body.layout(10, 10, 210, 60);
+            bubble(row).setBounds(0, 0, 200, 50);
+            bodies.add(body);
+        }
+        Canvas canvas = new Canvas();
+        for (View body : bodies) ((ThemedBubble) body.getBackground()).draw(canvas);
+        check(canvas.pathsForTest == 3 && canvas.shiftedForTest == -210, "each bubble looks through where it stands: "
+                + canvas.shiftedForTest);
+        Paint sheet = ((ThemedBubble) bodies.get(1).getBackground()).shade().paint;
+        check(((ThemedBubble) bodies.get(2).getBackground()).shade().paint == sheet, "one paint for one side");
+        check(sheet.getShader() instanceof LinearGradient, "a gradient");
+
+        int paints = Paint.madeForTest, gradients = LinearGradient.madeForTest, paths = Path.madeForTest,
+                built = Path.builtForTest;
+        int[] before = new int[3];
+        for (int i = 0; i < 3; i++) before[i] = bodies.get(i).getBackground().invalidationsForTest();
+        chat.adapter.follow(list);
+        for (int i = 0; i < 3; i++) check(bodies.get(i).getBackground().invalidationsForTest() == before[i],
+                "a bubble that did not move is left alone");
+        for (int frame = 1; frame <= 60; frame++) {
+            for (int position = 0; position < 3; position++) {
+                list.getChildAt(position).layout(0, position * 100 - frame, 400, position * 100 + 100 - frame);
+            }
+            chat.adapter.follow(list);
+            for (View body : bodies) ((ThemedBubble) body.getBackground()).draw(canvas);
+        }
+        for (int i = 0; i < 3; i++) check(bodies.get(i).getBackground().invalidationsForTest() == before[i] + 60,
+                "each moved bubble is drawn again");
+        check(canvas.shiftedForTest == -150, "the sheet stayed with the screen: " + canvas.shiftedForTest);
+        check(Paint.madeForTest == paints && LinearGradient.madeForTest == gradients, "no paint or shader per frame");
+        check(Path.madeForTest == paths && Path.builtForTest == built, "no path made or rebuilt per frame");
+        check(sheet.getShader() instanceof LinearGradient, "still the same sheet");
+
+        // The same colors at the same height build nothing, however often a row is bound.
+        chat.adapter.look(look(false));
+        check(LinearGradient.madeForTest == gradients, "opening the same theme again builds nothing");
+    }
+
+    public static void main(String[] args) {
+        linesThatDoNotReadAreLeftOut();
+        textReadsAtEveryPointOfEveryGradientUsed();
+        anUnreadableGradientGivesWayToThePlainColor();
+        aBackgroundIsVeiledUntilTheScreensTextReads();
+        aThemedChatsRowsWearIt();
+        rowsLeaveTheirGroundClearOverABackdrop();
+        scrollingBuildsNothingAndKeepsTheColorsWithTheScreen();
+        System.out.println("PASS chat themes: " + assertions + " checks");
+    }
+}

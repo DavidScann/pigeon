@@ -73,8 +73,9 @@ final class ThemeLook {
     }
 
     /**
-     * The lowest contrast of {@code ink} along a gradient through these stops. Each segment is looked at in
-     * every step its colors can take, since a mix of two colors can be darker than both.
+     * The lowest contrast of {@code ink} along a gradient through these stops. Each segment is walked in
+     * steps of at most one level of any channel, and both corners of each step are judged: a screen may
+     * round each channel either way, and every color it can show between two steps lies between them.
      */
     static double lowest(int ink, int[] stops) {
         double lowest = Palette.contrast(ink, stops[0]);
@@ -83,11 +84,25 @@ final class ThemeLook {
             for (int shift = 0; shift <= 16; shift += 8) {
                 steps = Math.max(steps, Math.abs((from >> shift & 0xff) - (to >> shift & 0xff)));
             }
+            int before = from;
             for (int step = 1; step <= steps; step++) {
-                lowest = Math.min(lowest, Palette.contrast(ink, mix(from, to, step / (float) steps)));
+                int next = mix(from, to, step / (float) steps);
+                lowest = Math.min(lowest, Math.min(Palette.contrast(ink, corner(before, next, false)),
+                        Palette.contrast(ink, corner(before, next, true))));
+                before = next;
             }
         }
         return lowest;
+    }
+
+    /** Each channel's lesser value of the two, or each one's greater. */
+    private static int corner(int a, int b, boolean greater) {
+        int out = BLACK;
+        for (int shift = 0; shift <= 16; shift += 8) {
+            int one = a >> shift & 0xff, two = b >> shift & 0xff;
+            out |= (greater ? Math.max(one, two) : Math.min(one, two)) << shift;
+        }
+        return out;
     }
 
     private static int mix(int from, int to, float amount) {
