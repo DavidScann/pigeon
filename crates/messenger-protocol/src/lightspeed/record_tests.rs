@@ -667,6 +667,24 @@ fn a_full_contact_row_carries_the_username_and_an_odd_one_does_not_stop_it() {
 }
 
 #[test]
+fn only_the_two_known_values_of_the_blocked_column_say_anything() {
+    for (name, position) in [("deleteThenInsertContact", 14), ("verifyContactRowExists", 11)] {
+        let read = |value| {
+            let args = row(50, &[(0, int(PEER)), (position, value)]);
+            let Record::Contact(contact) = one(name, args).unwrap() else { panic!() };
+            contact.blocked
+        };
+        assert_eq!(read(int(1)), Some(true));
+        assert_eq!(read(int(0)), Some(false));
+        for odd in [int(2), int(-1), int(3), json!(true), json!("1"), Json::Null] {
+            assert_eq!(read(odd), None);
+        }
+    }
+    let Record::Contact(short) = one("deleteThenInsertContact", row(10, &[(0, int(PEER))])).unwrap() else { panic!() };
+    assert_eq!(short.blocked, None);
+}
+
+#[test]
 fn a_theme_row_is_read_leniently_and_only_with_an_id() {
     let args = row(15, &[(0, int(77)), (2, int(-16_776_961)), (3, json!(true)), (8, json!("https://example.invalid/bg.jpg"))]);
     let record = one("upsertTheme", args).unwrap();

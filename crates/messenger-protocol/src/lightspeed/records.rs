@@ -519,6 +519,19 @@ pub struct Contact {
     /// The person's username, from a full contact row. Absent when the row holds none, or it is
     /// not text. The position is taken from public definitions and is unverified.
     pub username: Option<String>,
+    /// Whether the account blocked this person, from the row's blocked-by-viewer column: 1 yes,
+    /// 0 no, and `None` for anything else, which says nothing. **The two values are an
+    /// assumption**: no public enum was read, and the column position is one source's.
+    pub blocked: Option<bool>,
+}
+
+/// The blocked-by-viewer column, lenient: an absent or odd value never stops a sync.
+fn blocked_flag(value: Option<i64>) -> Option<bool> {
+    match value {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        _ => None,
+    }
 }
 
 /// A contact belongs to a thread. Despite the name, 1:1 threads receive
@@ -1014,6 +1027,7 @@ impl Record {
                     profile_picture_url: a.opt_string(2)?,
                     name: a.opt_string(3)?,
                     username: None,
+                    blocked: blocked_flag(a.opt_i64(11).unwrap_or(None)),
                 })
             }
             p::DELETE_THEN_INSERT_CONTACT => {
@@ -1027,6 +1041,7 @@ impl Record {
                     name: a.opt_string(9)?,
                     // A tail column we only match links against never stops a sync.
                     username: a.opt_string(43).unwrap_or(None),
+                    blocked: blocked_flag(a.opt_i64(14).unwrap_or(None)),
                 })
             }
             p::ADD_PARTICIPANT => {

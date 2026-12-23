@@ -129,6 +129,7 @@ mod tests {
             folders: vec![],
             blocks: vec![],
             usernames: vec![],
+            block_flags: vec![],
             participants: vec![
                 ParticipantChange::Clear {
                     thread_id: "10".into(),

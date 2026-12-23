@@ -1555,3 +1555,31 @@ fn a_contact_card_goes_once_into_a_plain_chat_behind_the_switch() {
     f.dispatch(0);
     assert_eq!((f.state(request), f.gateway.sent.len()), ("failed", 2));
 }
+
+#[test]
+fn a_person_on_the_blocked_list_is_unblocked_once_and_only_by_the_servers_status() {
+    let mut f = Fixture::new();
+    f.store.apply_block_flags(OWN, &[("11".into(), true)]).unwrap();
+    for nobody in [8, 7, 0, -1] {
+        assert_eq!(f.shared.queue_unblock(nobody), None);
+    }
+    f.shared.set_sending_allowed(false);
+    assert_eq!(f.shared.queue_unblock(11), None);
+    f.shared.set_sending_allowed(true);
+    // Nobody has a saved chat with them, and none is needed.
+    let request = f.shared.queue_unblock(11).unwrap();
+    f.dispatch(0);
+    f.dispatch(1);
+    assert_eq!(f.gateway.sent, ["block 11 false"]);
+    for row in [status(11, 0, false), status(11, 1, true), status(12, 0, true)] {
+        f.observe(&[row]);
+        assert_eq!(f.state(request), "sent");
+    }
+    f.observe(&[status(11, 0, true)]);
+    assert_eq!(f.state(request), "done");
+    // Unlisted by the time it leaves, so nothing does.
+    let request = f.shared.queue_unblock(11).unwrap();
+    f.store.apply_block_flags(OWN, &[("11".into(), false)]).unwrap();
+    f.dispatch(0);
+    assert_eq!((f.state(request), f.gateway.sent.len()), ("failed", 1));
+}

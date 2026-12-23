@@ -163,6 +163,8 @@ enum Target {
     },
     /// The other members, sorted.
     Group(Vec<i64>),
+    /// Unblock a person from the list of blocked people, who may have no saved chat.
+    Unblock(i64),
 }
 
 struct Command {
@@ -481,6 +483,12 @@ fn valid_input(action: &Action) -> bool {
 
 /// Server rows that show a sent command took effect. Returns true when they do.
 fn confirmed_by(command: &mut Command, account: i64, records: &[Record]) -> bool {
+    if let Target::Unblock(contact) = command.target {
+        return records.iter().any(|r| {
+            matches!(r, Record::UserBlockStatus(row)
+                if row.success && row.contact_id == contact && row.action == 0)
+        });
+    }
     let Target::Chat { key, action } = &command.target else {
         let Some(temporary) = command.temporary else {
             return false;
@@ -775,6 +783,12 @@ fn saved_in(store: &InboxStore, account: &str, thread: &str, folder: ThreadFolde
         && store.thread_folder(account, thread).is_ok_and(|saved| saved == folder)
 }
 
+/// Whether the saved rows list this person as blocked now.
+fn blocked_listed(store: &InboxStore, account: &str, contact: i64) -> bool {
+    let id = contact.to_string();
+    store.blocked_people(account).is_ok_and(|people| people.iter().any(|(listed, _)| *listed == id))
+}
+
 /// Whether the saved chat and message allow this pin or unpin. Only a saved,
 /// sent message is pinned; a pin whose message is not saved can be removed.
 fn pin_fits((pinnable, listed): (bool, bool), pin: bool) -> bool {
@@ -924,6 +938,25 @@ impl Shared {
         };
         let target = Target::Chat { key, action };
         self.queue(target, sealed, awaiting, Stage::Queued, photo)
+    }
+
+    /// Queue an unblock of someone on the list of blocked people. As any command: behind the
+    /// switch, at most once, and `done` only for the server's successful status.
+    pub(crate) fn queue_unblock(&self, contact: i64) -> Option<u64> {
+        if !self.sending_allowed() || !self.live() || contact <= 0 {
+            return None;
+        }
+        let (path, account) = self.inbox.get()?;
+        let listed = {
+            let _writer = inbox_write_lock();
+            InboxReader::default()
+                .blocked_people(path, account)
+                .is_ok_and(|people| people.iter().any(|(id, _)| *id == contact.to_string()))
+        };
+        if !listed || contact.to_string() == *account {
+            return None;
+        }
+        self.queue(Target::Unblock(contact), false, Vec::new(), Stage::Queued, None)
     }
 
     /// Queue a new group with these people. A set whose earlier request has an
@@ -1141,6 +1174,10 @@ impl Shared {
                     }
                 }
             }
+            // Only someone the saved rows still list as blocked.
+            Target::Unblock(contact) => blocked_listed(store, account, *contact)
+                .then(|| gateway.block(*contact, false))
+                .flatten(),
             Target::Group(others) => gateway.create(others).map(|(task, key)| {
                 temporary = Some(key);
                 task
@@ -1466,6 +1503,8 @@ mod jni_boundary {
     const REMOVE_ADMIN: jint = 23;
     /// Names the person as the only ID. 24 to 25 are fixed actions.
     const SHARE_CONTACT: jint = 26;
+    /// Unblock from the list of blocked people: no chat, the person as the only ID.
+    const UNBLOCK_PERSON: jint = 27;
     /// Longest ID list accepted from Java.
     const MAX_IDS: i32 = 64;
 
@@ -1612,6 +1651,12 @@ mod jni_boundary {
             if action == CREATE {
                 return shared.queue_group(ids);
             }
+            if action == UNBLOCK_PERSON {
+                return match ids.as_slice() {
+                    [contact] => shared.queue_unblock(*contact),
+                    _ => None,
+                };
+            }
             let thread = identifier(&mut env, &thread).ok()?;
             let action = match action {
                 RENAME => Action::Rename(Zeroizing::new(read_text(&mut env, &name, 512).ok()?)),
@@ -1680,6 +1725,57 @@ mod jni_boundary {
         .ok()
         .flatten()
         .map_or(0, |id| id as jlong)
+    }
+
+    /// The people the saved rows say the account blocked, as ID and name (or empty) pairs.
+    /// Null when the inbox cannot be read. Call off the main thread.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_blockedNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        inbox: JString<'_>,
+        account: JString<'_>,
+    ) -> jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &inbox).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let people = {
+                let _writer = super::super::inbox_write_lock();
+                READER
+                    .with_borrow_mut(|r| r.blocked_people(Path::new(&path), &account))
+                    .ok()?
+            };
+            let values: Vec<String> = people.into_iter().flat_map(|(id, name)| [id, name]).collect();
+            strings(&mut env, &values)
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(ptr::null_mut())
+    }
+
+    /// The account's own saved username, or empty. Null when the inbox cannot be read. Call off
+    /// the main thread.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_ownUsernameNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        inbox: JString<'_>,
+        account: JString<'_>,
+    ) -> jstring {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &inbox).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let username = {
+                let _writer = super::super::inbox_write_lock();
+                READER
+                    .with_borrow_mut(|r| r.username_of(Path::new(&path), &account, &account))
+                    .ok()?
+            };
+            Some(string(&env, &username.unwrap_or_default()))
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(ptr::null_mut())
     }
 
     /// The themes a chooser may offer, as ID and ARGB colour pairs. Null when the
