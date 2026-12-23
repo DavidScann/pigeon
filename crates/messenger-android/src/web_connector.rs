@@ -9,6 +9,7 @@
 pub(crate) mod activity;
 mod plain;
 mod attachments;
+pub(crate) mod transfers;
 mod appearance;
 mod routes;
 pub(crate) mod removals;

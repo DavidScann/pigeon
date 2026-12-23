@@ -536,6 +536,29 @@ impl Shared {
         conn.download(kind,&payload).map(Zeroizing::new)
     }
 
+    /// [`download`](Self::download) through whatever `fetch` does with the host and descriptor. A
+    /// message unsent or removed while it ran erased its descriptor, and gets nothing.
+    pub(crate) fn fetch_sealed<T>(
+        &self,
+        thread: String,
+        id: String,
+        fetch: impl FnOnce(&media::DownloadHost, MediaKind, &[u8]) -> Option<T>,
+    ) -> Option<T> {
+        let rx = self.queue_download(thread, id.clone(), std::time::Instant::now())?;
+        let (conn, kind, payload) = rx.recv_timeout(DOWNLOAD_WAIT).ok()?;
+        if stopping(self) {
+            return None;
+        }
+        self.while_kept(&id, &payload, || fetch(&conn, kind, &payload))
+    }
+
+    /// What `transfer` gives, unless the message's descriptor was erased or replaced while it ran.
+    fn while_kept<T>(&self, id: &str, payload: &[u8], transfer: impl FnOnce() -> Option<T>) -> Option<T> {
+        let out = transfer()?;
+        let kept = self.descriptor(id)?.read().ok()??;
+        (!stopping(self) && kept.as_slice() == payload).then_some(out)
+    }
+
     /// The JPEG preview stored inside the saved descriptor. It reads one local file and makes no
     /// request, so it works offline and never touches the session thread.
     pub(crate) fn thumbnail(&self, id: &str) -> Option<Zeroizing<Vec<u8>>> {
@@ -2110,6 +2133,22 @@ mod tests {
         assert!(resolve_media(&shared, &store, "200", "3EB0SYNTHETIC").is_none());
         assert!(shared.card_picture("200", "3EB0SYNTHETIC", |_| None, || Some(Zeroizing::new(vec![5]))).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_was_unsent_or_replaced_during_a_transfer_is_not_given() {
+        let dir = scratch("transfer-kept");
+        let keys = EncryptedFileStore::new(&dir, &ACCOUNT.to_string(), &[7; 32]).unwrap();
+        let shared = Shared::new(false);
+        *lock(&shared.e2ee.store) = Some(keys.clone());
+        keys.media("m").write(b"descriptor").unwrap();
+        assert_eq!(shared.while_kept("m", b"descriptor", || Some(1)), Some(1));
+        assert_eq!(shared.while_kept("m", b"descriptor", || { keys.media("m").erase().unwrap(); Some(1) }), None);
+        keys.media("m").write(b"descriptor").unwrap();
+        assert_eq!(shared.while_kept("m", b"descriptor", || { keys.media("m").write(b"another").unwrap(); Some(1) }), None);
+        keys.media("m").write(b"descriptor").unwrap();
+        assert_eq!(shared.while_kept("m", b"descriptor", || { shared.e2ee.stop.store(true, Ordering::Release); shared.stop.store(true, Ordering::Release); Some(1) }), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
