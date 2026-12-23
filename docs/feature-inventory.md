@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**177 rows: 72 yes, 32 partly, 73 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
+**177 rows: 79 yes, 32 partly, 66 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
 
 How to read it:
 
@@ -13,7 +13,7 @@ Encrypted and unencrypted chats differ often; “plain” below means unencrypte
 
 ## Ten most used gaps that can be built offline
 
-The order is a judgment about everyday use, not a measurement. Sizes: S is under a day of agent work on known code, M touches several layers.
+Written before N31 and N32, which built 1 and 3 to 8. The order is a judgment about everyday use, not a measurement. Sizes: S is under a day of agent work on known code, M touches several layers.
 
 | # | Gap | Size | What is known |
 | --- | --- | --- | --- |
@@ -39,13 +39,13 @@ The order is a judgment about everyday use, not a measurement. Sizes: S is under
 | Load older chats | **partly**: saved chats page; more from the server is asked for only in limited rounds | `NativeInboxView.java:465`, `history.rs:19` | live |
 | Long press a chat: mute, delete, leave, block, info | **partly**: no archive, pin, mark unread or report | `ChatDetails.java:160`, `WebChatTools.java:658` | offline, facts |
 | Swipe a chat for actions | **no** | ref “Swipe left on a chat in your inbox to delete it any time.” | offline |
-| Mark a chat read or unread | **partly**: opening marks read; no manual mark in the signed-in list | `NativeInboxView.java:1380` | offline |
-| Unread filter | **no** | ref “Filter to view unread messages.” | offline |
+| Mark a chat read or unread | **yes**: unread is kept on this device only | `ChatDetails.java:35` | live |
+| Unread filter | **yes** | `NativeInboxView.java:417` | — |
 | Archive a chat | **no** | ref “Archive” | facts |
 | Archived chats list | **yes** | `SettingsRows.java:92` | live |
 | Pin a chat to the top | **no** | ref “Pin” | facts |
 | Message requests and Spam lists | **yes** | `SettingsRows.java:90`, `SettingsRows.java:91` | live |
-| “Typing…” in a row | **no** | `NativeInboxView.java:2318` | offline |
+| “Typing…” in a row | **yes** | `NativeInboxAdapter.java:214` | live |
 | Active-now dot and row of active people | **no** | ref “Active status” | facts |
 | Notes row above chats | **no** | ref “Notes” | facts |
 | Stories row or Stories tab | **no** | ref “Add to story” | facts |
@@ -79,7 +79,7 @@ The order is a judgment about everyday use, not a measurement. Sizes: S is under
 | Tap a quote to jump to the original | **yes** | `NativeInboxAdapter.java:293` | — |
 | Sending, sent, delivered and seen marks | **yes**: delivery never observed live | `StateMark.java:14` | live |
 | Who has seen a group message | **yes** | ref “Seen by %s”, `NativeInbox.java:175` | live |
-| Incoming typing indicator | **partly**: a header line, no name, no bubble | `NativeInboxView.java:2318` | offline |
+| Incoming typing indicator | **partly**: a header line, with names in a group; no bubble | `NativeInboxView.java:2318` | offline |
 | Big emoji | **yes** | `EmojiText.java:16` | — |
 | Tappable web links | **yes** | `ChatLinks.java:45` | — |
 | Tappable phone numbers, emails and street addresses | **partly**: emails open; phone numbers and addresses are not marked | `ChatLinks.java:71` | offline |
@@ -93,9 +93,9 @@ The order is a judgment about everyday use, not a measurement. Sizes: S is under
 | Voice messages | **partly**: play in a dialog; no in-bubble player, waveform or speed | `ChatPlayer.java:20`, ref “Playback speed” | offline |
 | Voice message transcription | **no** | ref “Transcribe” | outside |
 | Files received | **yes**: up to 8 MiB | `AttachmentInput.java:9` | live |
-| View-once photos and videos | **no**: encrypted ones are dropped without a line | `content.rs:273`, `e2ee_connector.rs:1196` | offline, facts |
-| Received location and live location | **no**: dropped in encrypted chats | `content.rs:271`, ref “Live location” | offline, facts |
-| Received contact card | **no**: dropped in encrypted chats | `content.rs:267` | offline, facts |
+| View-once photos and videos | **partly**: encrypted ones leave a line; the media cannot be opened | `inbox_state.rs` | facts, live |
+| Received location and live location | **partly**: a line in encrypted chats, no map or place | `inbox_state.rs` | facts, live |
+| Received contact card | **partly**: a line in encrypted chats | `inbox_state.rs` | facts, live |
 | Disappearing messages honoured | **partly**: encrypted chats; only timers learned from received messages | `NativeInboxView.java:2320` | live |
 | Turn disappearing messages on or off † | **no** | ref “View Once Off” | facts |
 | Vanish mode † | **no** | ref “Vanish Mode” | facts |
@@ -116,17 +116,17 @@ The order is a judgment about everyday use, not a measurement. Sizes: S is under
 | Avatar stickers | **no** | ref “Open Avatar Sticker tray” | outside |
 | GIF search | **no** | ref “Search GIPHY and Klipy” | facts, owner |
 | Send a GIF file | **yes**: MP4 in encrypted chats | `GifTranscoder.java:27` | live |
-| GIF, sticker or image from the keyboard or clipboard | **no** | `NativeSendBar.java:786` | offline |
-| Send a photo or video from the gallery | **partly**: one at a time, 8 MiB, video MP4 only | `AttachChoices.java:39` | offline, live |
-| Send several at once from the composer | **no** | `WebChatTools.java:991`, ref “You can attach up to %d files.” | offline |
+| GIF, sticker or image from the keyboard or clipboard | **yes** | `PictureInput.java` | live |
+| Send a photo or video from the gallery | **partly**: 8 MiB each, video MP4 only | `AttachChoices.java:39` | offline, live |
+| Send several at once from the composer | **yes**: up to 10, each its own message | `FileBatch.java` | live |
 | Photo grid inside the attachment sheet † | **no**: opens the system picker | `AttachSheet.java:20` | offline |
 | HD photo toggle | **partly**: the picked file is sent as it is; no choice of quality | `AttachmentInput.java:13`, ref “HD quality” | owner |
 | Large files (Meta says up to 100 MB) | **partly**: 8 MiB | `AttachmentInput.java:9` | offline, live |
 | Take a photo or record video | **yes**: through the camera app | `AttachChoices.java:51` | live |
 | In-app camera with effects and drawing | **no** | ref “Face and hand effects” | outside |
 | Edit a photo before sending (crop, draw, text) † | **no** | `ForwardSheet.java:104` | offline |
-| Record a voice message | **partly**: tap to start and stop; no hold-to-record | `NativeSendBar.java:217`, ref “Tap and hold to record and send audio” | offline |
-| Caption on an attachment | **partly**: when forwarding or sharing in, not from the composer | `ForwardSheet.java:104` | offline |
+| Record a voice message | **yes**: tap, or hold and review before sending | `HoldToRecord.java` | live |
+| Caption on an attachment | **yes** | `ForwardSheet.java:104` | live |
 | Share current or live location | **no** | ref “Share location” | facts |
 | Share a contact | **no** | ref “Share contact” | facts |
 | Create a poll | **partly**: plain groups | `ChatDetails.java:134` | live, facts |
