@@ -167,6 +167,7 @@ final class LockGate {
             FullScreen.apply(window, palette);
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         }
+        root.getViewTreeObserver().addOnWindowFocusChangeListener(focused -> { if (focused) flow.focused(); });
         describe();
         FullScreen.show(cover);
     }

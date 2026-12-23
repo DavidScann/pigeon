@@ -38,7 +38,9 @@ public final class AppLockTest {
 
         /** As the screens do: content is built only when not locked. */
         void build() { if (!flow.locked()) content = true; }
-        void open() { flow.start(); build(); flow.resume(); }
+        void open() { flow.start(); build(); resume(); }
+        /** The cover, when there is one, gets the window once the screen is in front. */
+        void resume() { flow.resume(); if (covered) flow.focused(); }
         void leave() { flow.stop(); }
         /** A screen made again, in the same process. */
         void remake() {
@@ -52,7 +54,10 @@ public final class AppLockTest {
     private static void coldStart() {
         Phone phone = new Phone();
         check(phone.flow.locked(), "a new process is locked before any screen starts");
-        phone.open();
+        phone.flow.start();
+        phone.flow.resume();
+        check(phone.hidden() && phone.asks == 0, "nothing is asked before the cover has the window");
+        phone.flow.focused();
         check(phone.hidden() && phone.secured && phone.asks == 1, "a new process: covered, secured, asked once");
         phone.flow.passed();
         check(phone.shown(), "the passed check builds the chats");
@@ -67,8 +72,8 @@ public final class AppLockTest {
         Phone phone = new Phone();
         phone.open();
         // The prompt is cancelled: nothing comes back, and the screen resumes, again and again.
-        phone.flow.resume();
-        phone.flow.resume();
+        phone.resume();
+        phone.resume();
         check(phone.hidden() && phone.asks == 1, "a cancelled prompt leaves it locked and is not asked again by itself");
         phone.flow.ask();
         check(phone.hidden() && phone.asks == 2, "the button asks again");
@@ -88,14 +93,14 @@ public final class AppLockTest {
         phone.now += 5_000;
         phone.flow.start();
         phone.flow.answered(false);
-        phone.flow.resume();
+        phone.resume();
         check(phone.hidden() && phone.asks == 1, "cancelled on the keyguard's screen: locked, no second ask");
         phone.flow.ask();
         phone.leave();
         phone.now += 5_000;
         phone.flow.start();
         phone.flow.answered(true);
-        phone.flow.resume();
+        phone.resume();
         check(phone.shown() && phone.asks == 2, "passed there: open, even with no delay");
     }
 

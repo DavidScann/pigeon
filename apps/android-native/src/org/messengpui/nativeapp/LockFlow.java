@@ -51,10 +51,16 @@ final class LockFlow {
     void resume() {
         lock.resumed();
         sync();
-        if (!covered) return;
-        screen.describe();
+        if (covered) screen.describe();
+    }
+
+    /**
+     * The cover has the window. Only now is this app the one in front: Android takes down a check asked for
+     * sooner, as while the app is still opening.
+     */
+    void focused() {
         // Asked once by itself; after a cancel it is the person's tap.
-        if (!asked && screen.screenLock()) ask();
+        if (covered && !asked && screen.screenLock()) ask();
     }
 
     void stop() {
