@@ -1497,6 +1497,33 @@ mod jni_boundary {
         })).ok().flatten().unwrap_or(std::ptr::null_mut())
     }
 
+    /// One chat's read receipts on this device. See [`super::activity::set_receipts_off`].
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_setReceiptsOffNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, inbox: JString<'_>, account: JString<'_>, thread_id: JString<'_>,
+        off: jboolean,
+    ) -> jboolean {
+        use crate::inbox_jni::{identifier, read_path};
+        catch_unwind(AssertUnwindSafe(|| {
+            let (Ok(path), Ok(account), Ok(thread)) = (read_path(&mut env, &inbox), identifier(&mut env, &account),
+                identifier(&mut env, &thread_id)) else { return false };
+            super::activity::set_receipts_off(std::path::Path::new(&path), &account, &thread, off != JNI_FALSE)
+        })).unwrap_or(false) as jboolean
+    }
+
+    /// 1 when the chat's read receipts are off on this device, 0 when on, -1 when unreadable.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_receiptsOffNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, inbox: JString<'_>, account: JString<'_>, thread_id: JString<'_>,
+    ) -> jni::sys::jint {
+        use crate::inbox_jni::{identifier, read_path};
+        catch_unwind(AssertUnwindSafe(|| {
+            let (Ok(path), Ok(account), Ok(thread)) = (read_path(&mut env, &inbox), identifier(&mut env, &account),
+                identifier(&mut env, &thread_id)) else { return None };
+            super::activity::receipts_off(std::path::Path::new(&path), &account, &thread).map(i32::from)
+        })).ok().flatten().unwrap_or(-1)
+    }
+
     /// A chat was opened: see [`super::activity::clear_mark_on_open`].
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_openedNative(

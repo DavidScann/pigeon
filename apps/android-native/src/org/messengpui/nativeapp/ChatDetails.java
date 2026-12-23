@@ -16,7 +16,7 @@ final class ChatDetails {
     /** Where a button or row sits. A choice shown after a tap keeps its row's ID. */
     enum Id {
         AUDIO_CALL, VIDEO_CALL, MUTE, SEARCH, THEME, QUICK_REACTION, NICKNAMES, MEMBERS, NAME, PHOTO, POLL,
-        MEDIA, PINNED, ACCEPT, MESSENGER, BLOCK, DELETE, LEAVE, DETAILS, MARK, GROUP
+        MEDIA, PINNED, ACCEPT, MESSENGER, BLOCK, DELETE, LEAVE, DETAILS, MARK, GROUP, READ_RECEIPTS
     }
 
     /**
@@ -25,7 +25,7 @@ final class ChatDetails {
      */
     enum Action {
         AUDIO_CALL, VIDEO_CALL, SEARCH, MEDIA, PINNED, POLL, MESSENGER, DETAILS,
-        DEVICE_MUTE, DEVICE_COLOR, DEVICE_EMOJI, MARK_READ, MARK_UNREAD, NEW_GROUP, MANAGE
+        DEVICE_MUTE, DEVICE_COLOR, DEVICE_EMOJI, MARK_READ, MARK_UNREAD, NEW_GROUP, MANAGE, DEVICE_RECEIPTS
     }
 
     static final String CUSTOMIZATION = "Customization", CHAT_INFO = "Chat info", SUPPORT = "Privacy & support";
@@ -34,6 +34,30 @@ final class ChatDetails {
     static final String THIS_DEVICE = "This device only";
     static final String MARK_READ = "Mark as read", MARK_UNREAD = "Mark as unread on this device only";
     static final String EITHER = "This device only, or everyone in the chat";
+
+    static final String RECEIPTS = "Read receipts", OFF_IN_SETTINGS = "Off in Settings";
+
+    /** The choices this device keeps about one chat that the chat itself does not say. */
+    static final class Local {
+        /** Whether this chat's read receipts are turned off, or null when that cannot be read. */
+        final Boolean receiptsOff;
+        /** The account's switches, "Allow sending" and "Typing and read receipts". */
+        final boolean sending, sharing;
+
+        Local(Boolean receiptsOff, boolean sending, boolean sharing) {
+            this.receiptsOff = receiptsOff;
+            this.sending = sending;
+            this.sharing = sharing;
+        }
+    }
+
+    /**
+     * Whether the account lets a read receipt leave at all. A plain chat's goes with "Allow sending";
+     * an encrypted one needs "Typing and read receipts" too.
+     */
+    static boolean accountReceipts(boolean encrypted, boolean sending, boolean sharing) {
+        return sending && (!encrypted || sharing);
+    }
 
     static final class Item {
         final Id id;
@@ -47,9 +71,18 @@ final class ChatDetails {
         /** The account-wide option of {@link Action#MANAGE}, else null. */
         final ChatManageFlow.Option option;
         final List<Item> choices;
+        /** How a row drawn as a switch stands, or null for any other row. */
+        final Boolean checked;
+        /** False for a switch that something else holds off. */
+        final boolean enabled;
 
         private Item(Id id, String label, String note, boolean danger, Action action,
                 ChatManageFlow.Option option, List<Item> choices) {
+            this(id, label, note, danger, action, option, choices, null, true);
+        }
+
+        private Item(Id id, String label, String note, boolean danger, Action action,
+                ChatManageFlow.Option option, List<Item> choices, Boolean checked, boolean enabled) {
             this.id = id;
             this.label = label;
             this.note = note;
@@ -57,6 +90,13 @@ final class ChatDetails {
             this.action = action;
             this.option = option;
             this.choices = choices;
+            this.checked = checked;
+            this.enabled = enabled;
+        }
+
+        private static Item toggle(Id id, String label, String note, Action action, boolean checked,
+                boolean enabled) {
+            return new Item(id, label, note, false, action, null, Collections.<Item>emptyList(), checked, enabled);
         }
 
         private static Item of(Id id, String label, Action action) {
@@ -107,6 +147,10 @@ final class ChatDetails {
      * @param emoji this chat's quick reaction as shown now
      */
     static ChatDetails of(ChatManageFlow.Chat chat, boolean deviceMuted, String emoji, long now) {
+        return of(chat, deviceMuted, emoji, now, null);
+    }
+
+    static ChatDetails of(ChatManageFlow.Chat chat, boolean deviceMuted, String emoji, long now, Local local) {
         List<ChatManageFlow.Option> options = ChatManageFlow.options(chat);
         boolean accountMute = options.contains(ChatManageFlow.Option.MUTE) && chat.mutedAt(now);
 
@@ -146,6 +190,8 @@ final class ChatDetails {
             info.add(Item.of(Id.PINNED, "Pinned messages", Action.PINNED));
 
         List<Item> support = new ArrayList<>();
+        Item receipts = receipts(chat, local);
+        if (receipts != null) support.add(receipts);
         if (options.contains(ChatManageFlow.Option.ACCEPT))
             support.add(manage(ChatManageFlow.Option.ACCEPT));
         support.add(Item.of(Id.MESSENGER, "Open Meta\u2019s Messenger for calls", Action.MESSENGER));
@@ -183,6 +229,19 @@ final class ChatDetails {
         }
         items.add(Item.of(Id.DETAILS, "Chat info", Action.DETAILS));
         return Collections.unmodifiableList(items);
+    }
+
+    /**
+     * The switch for this chat alone. It only takes receipts away: with the account's switch off it
+     * shows off and cannot be moved, whatever was chosen for the chat.
+     */
+    private static Item receipts(ChatManageFlow.Chat chat, Local local) {
+        if (local == null || local.receiptsOff == null || chat == null || !chat.known() || chat.held()
+                || chat.blocked) return null;
+        if (chat.kind != 1 && chat.kind != 15 && !chat.inGroup() && !chat.sealedGroup()) return null;
+        boolean account = accountReceipts(chat.encrypted, local.sending, local.sharing);
+        return Item.toggle(Id.READ_RECEIPTS, RECEIPTS, account ? THIS_DEVICE : OFF_IN_SETTINGS,
+                Action.DEVICE_RECEIPTS, account && !local.receiptsOff, account);
     }
 
     /** Accept, block, unblock, delete and leave, under the same labels wherever they appear. */

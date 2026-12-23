@@ -83,6 +83,8 @@ pub use folders::{ThreadFolder, ThreadList};
 
 #[path = "inbox_marks.rs"]
 mod marks;
+#[path = "inbox_receipts_off.rs"]
+mod receipts_off;
 
 #[path = "inbox_receipts.rs"]
 mod receipts;
@@ -382,6 +384,7 @@ impl InboxStore {
             cards::migrate(&tx)?;
             pins::migrate(&tx)?;
             marks::migrate(&tx)?;
+            receipts_off::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -467,6 +470,7 @@ impl InboxStore {
         cards::migrate(&tx)?;
         pins::migrate(&tx)?;
         marks::migrate(&tx)?;
+        receipts_off::migrate(&tx)?;
         tx.commit()?;
         Ok(())
     }

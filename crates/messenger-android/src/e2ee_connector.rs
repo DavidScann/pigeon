@@ -337,6 +337,8 @@ impl ActivityJob {
         let chat = Chat::of(route.peer,&self.thread)?;
         let address = chat.address().to_owned();
         if let Some(id)=self.read {
+            // Asked again here: the chat's switch may have been turned off since it was queued.
+            if !web_connector::activity::receipts_on(store,account,&self.thread) {return None;}
             let message=store.message(&id).ok()??;
             if message.thread_id!=self.thread || message.sender_id==account || !chat.has(account,&message.sender_id)
                 || store.message_detail(&id).ok()?.unsent {return None;}
@@ -3417,6 +3419,29 @@ mod tests {
         assert!(shared.typing_now(THREAD).is_some());
         shared.sealed_activity(&mut store,&account,ChatActivity::Typing {chat:PEER.into(),member:None,active:false});
         assert!(shared.typing_now(THREAD).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_read_mark_queued_before_the_chats_receipts_went_off_is_not_sent() {
+        let dir = scratch("receipts-off");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        store_message(&mut store,&account,"peer",THREAD,PEER,1);
+        let shared = Shared::new(true);
+        shared.set_share_activity(true);
+        lock(&shared.status).e2ee.phase = E2eePhase::Online;
+        let queued = |read:Option<&str>| {
+            shared.queue_encrypted_activity(THREAD.into(),read.map(str::to_string),true);
+            let Some(Command::Activity(job)) = lock(&shared.e2ee.commands).pop_front() else {panic!("nothing queued")};
+            job
+        };
+        let (read, typing) = (queued(Some("peer")), queued(None));
+        store.set_receipts_off(&account,THREAD,true).unwrap();
+        assert_eq!(read.resolve(&store,&account),None);
+        assert_eq!(typing.resolve(&store,&account),Some(ChatActivity::Typing {chat:PEER.into(),member:None,active:true}));
+        store.set_receipts_off(&account,THREAD,false).unwrap();
+        assert_eq!(queued(Some("peer")).resolve(&store,&account),Some(ChatActivity::Read {chat:PEER.into(),member:None,ids:vec!["peer".into()]}));
         let _ = std::fs::remove_dir_all(dir);
     }
 

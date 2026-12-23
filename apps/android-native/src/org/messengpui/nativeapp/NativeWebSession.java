@@ -148,6 +148,10 @@ final class NativeWebSession {
     static native String markUnreadNative(String inbox, String account, String thread, boolean unread);
     /** Clears the mark of a chat just opened; true when it had one. */
     static native boolean openedNative(String inbox, String account, String thread);
+    /** This chat's own read receipt switch, saved on this device. False when it could not be saved. */
+    static native boolean setReceiptsOffNative(String inbox, String account, String thread, boolean off);
+    /** 1 when this chat's receipts are off, 0 when on, -1 when that cannot be read. */
+    static native int receiptsOffNative(String inbox, String account, String thread);
 
     /**
      * Blocking. Nothing about a mark is sent. Marking read then reports the newest message seen, as

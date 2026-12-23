@@ -12,7 +12,9 @@ import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 import java.io.File;
 import java.util.function.Consumer;
@@ -167,7 +169,8 @@ final class ChatDetailsScreen {
         for (ChatDetails.Item item : details.buttons) shown.append('\n').append(item.label);
         for (ChatDetails.Section section : details.sections)
             for (ChatDetails.Item item : section.rows)
-                shown.append('\n').append(item.label).append('\t').append(item.note);
+                shown.append('\n').append(item.label).append('\t').append(item.note).append('\t')
+                        .append(item.checked).append(item.enabled);
         // Rebuilding would move TalkBack's focus, so an unchanged screen is left alone.
         if (shown.toString().equals(drawn)) return;
         drawn = shown.toString();
@@ -233,6 +236,7 @@ final class ChatDetailsScreen {
     }
 
     private View row(ChatDetails.Item item) {
+        if (item.checked != null) return toggle(item);
         LinearLayout row = tap(() -> host.run(item, chat));
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(dp(52));
@@ -240,6 +244,42 @@ final class ChatDetailsScreen {
         row.addView(text(item.label, 16, item.danger ? palette.danger : palette.ink),
                 new ViewGroup.LayoutParams(-1, -2));
         if (!item.note.isEmpty()) row.addView(text(item.note, 13, palette.muted), new ViewGroup.LayoutParams(-1, -2));
+        return row;
+    }
+
+    /** A row with a switch, pressed and read as one. */
+    private View toggle(ChatDetails.Item item) {
+        boolean checked = item.checked;
+        LinearLayout row = new LinearLayout(context) {
+            @Override public CharSequence getAccessibilityClassName() { return "android.widget.Switch"; }
+            @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(info);
+                info.setCheckable(true);
+                info.setChecked(checked);
+            }
+        };
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(52));
+        row.setPadding(dp(16), dp(10), dp(16), dp(10));
+        LinearLayout words = new LinearLayout(context);
+        words.setOrientation(LinearLayout.VERTICAL);
+        words.addView(text(item.label, 16, palette.ink), new ViewGroup.LayoutParams(-1, -2));
+        if (!item.note.isEmpty()) words.addView(text(item.note, 13, palette.muted), new ViewGroup.LayoutParams(-1, -2));
+        row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        Switch mark = new Switch(context);
+        mark.setChecked(checked);
+        mark.setEnabled(item.enabled);
+        mark.setClickable(false);
+        mark.setFocusable(false);
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(mark, new LinearLayout.LayoutParams(-2, -2));
+        row.setContentDescription(item.note.isEmpty() ? item.label : item.label + ". " + item.note);
+        row.setEnabled(item.enabled);
+        if (item.enabled) {
+            row.setFocusable(true);
+            row.setOnClickListener(v -> { if (!done && !MessengerSyncState.signingOut) host.run(item, chat); });
+            ScreenParts.touchable(row);
+        }
         return row;
     }
 }

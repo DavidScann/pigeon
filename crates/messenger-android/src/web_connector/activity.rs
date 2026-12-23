@@ -123,6 +123,11 @@ fn may_share(store: &InboxStore, account: &str, thread: &str) -> bool {
         .is_ok_and(|route| route.held.is_none() && !route.blocked)
 }
 
+/// Whether the person left this chat's read receipts on. An unreadable choice sends none.
+pub(crate) fn receipts_on(store: &InboxStore, account: &str, thread: &str) -> bool {
+    matches!(store.receipts_off(account, thread), Ok(false))
+}
+
 pub(crate) fn encrypted_peer(store: &InboxStore, account: &str, thread: &str) -> Option<String> {
     let ThreadPeer::Peer(peer) = store.encrypted_peer(account, thread).ok()? else {
         return None;
@@ -141,6 +146,18 @@ pub(crate) fn mark_unread(inbox: &Path, account: &str, thread: &str, unread: boo
         if unread { known.threads.insert(thread.to_owned()); } else { known.threads.remove(thread); }
     }
     Some(store.newest_message_id(account, thread).ok()?.unwrap_or_default())
+}
+
+/// Turns one chat's read receipts off on this device, or back on. It needs no session, and
+/// sends nothing. False when the inbox could not be written.
+pub(crate) fn set_receipts_off(inbox: &Path, account: &str, thread: &str, off: bool) -> bool {
+    let _writer = inbox_write_lock();
+    InboxStore::open_existing(inbox, account).and_then(|mut store| store.set_receipts_off(account, thread, off)).is_ok()
+}
+
+/// What the chat's switch shows. None when it cannot be read.
+pub(crate) fn receipts_off(inbox: &Path, account: &str, thread: &str) -> Option<bool> {
+    InboxStore::open_read_only(inbox, account).and_then(|store| store.receipts_off(account, thread)).ok()
 }
 
 /// Opening a chat removes its mark. True when it had one; a chat without one touches no file.
@@ -442,7 +459,7 @@ impl Shared {
                 lock(&self.status).changes += 1;
             }
             if !send || !self.sending_allowed() || self.stop.load(Ordering::Acquire)
-                || !may_share(store, account, &thread)
+                || !may_share(store, account, &thread) || !receipts_on(store, account, &thread)
             {
                 continue;
             }
@@ -591,6 +608,68 @@ mod tests {
         shared.drain_activity(&mut store, "7", &mut gateway);
         assert!(gateway.reads.is_empty() && gateway.typing.is_empty());
         assert_eq!(sealed(), 0);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_chat_with_read_receipts_off_sends_no_read_mark_on_either_route() {
+        use messenger_core::sqlite::inbox::ThreadMeta;
+        let dir = std::env::temp_dir().join(format!("messengpui-receipts-off-activity-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"), "7").unwrap();
+        let meta = |id: &str, encrypted| ThreadMeta {
+            thread_id: id.into(),
+            name: None,
+            kind: if encrypted { 15 } else { 1 },
+            encrypted,
+            last_activity_ms: 100,
+            unread_count: Some(1),
+            has_messages: false,
+        };
+        // 11 and 13 are turned off below; 12 is a plain chat that is left alone.
+        store.upsert_threads("7", &[meta("11", false), meta("12", false), meta("13", true)]).unwrap();
+        let message = |id: &str, thread: &str| InboxMessage {
+            id: id.into(),
+            thread_id: thread.into(),
+            sender_id: "8".into(),
+            body: "synthetic".into(),
+            timestamp_ms: 100,
+        };
+        persist(&mut store, "7", &[], &[message("a", "11"), message("b", "12"), message("c", "13")], &mut 0).unwrap();
+        let shared = Shared::new(true);
+        shared.set_share_activity(true);
+        lock(&shared.status).e2ee.phase = crate::e2ee_connector::E2eePhase::Online;
+        let open_all = || {
+            for (thread, id) in [("11", "a"), ("12", "b"), ("13", "c")] {
+                assert!(shared.viewed(thread.into(), id.into()));
+            }
+        };
+        store.set_receipts_off("7", "11", true).unwrap();
+        store.set_receipts_off("7", "13", true).unwrap();
+        open_all();
+        shared.composing("11".into(), SEND_PLAIN, true, Instant::now());
+        let mut gateway = Recorder::default();
+        shared.drain_activity(&mut store, "7", &mut gateway);
+        assert_eq!(gateway.reads, [12], "only the chat left on");
+        assert_eq!(shared.take_commands(), 0, "no encrypted read mark is even queued");
+        assert_eq!(gateway.typing, [(11, false, true)], "the switch is about read receipts only");
+        assert_eq!(store.thread_meta("11").unwrap().unwrap().unread_count, Some(0), "still read here");
+        // Turned back on, both routes send again.
+        store.set_receipts_off("7", "11", false).unwrap();
+        store.set_receipts_off("7", "13", false).unwrap();
+        open_all();
+        let mut gateway = Recorder::default();
+        shared.drain_activity(&mut store, "7", &mut gateway);
+        assert_eq!(gateway.reads, [11, 12]);
+        assert_eq!(shared.take_commands(), 1);
+        // The account's switch wins: the chat's being on sends nothing.
+        shared.set_sending_allowed(false);
+        open_all();
+        let mut gateway = Recorder::default();
+        shared.drain_activity(&mut store, "7", &mut gateway);
+        assert!(gateway.reads.is_empty());
+        assert_eq!(shared.take_commands(), 0);
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }

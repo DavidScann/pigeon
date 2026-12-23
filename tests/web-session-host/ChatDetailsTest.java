@@ -291,8 +291,47 @@ public final class ChatDetailsTest {
         check(of(null).line.isEmpty() && of(chat("0", "3", "1", "1", "0", "", "0", "0")).line.isEmpty(), "unknown");
     }
 
+    private static ChatDetails.Item receipts(ChatManageFlow.Chat chat, Boolean off, boolean sending,
+            boolean sharing) {
+        ChatDetails details = ChatDetails.of(chat, false, THUMB, NOW, new ChatDetails.Local(off, sending, sharing));
+        for (ChatDetails.Section section : details.sections)
+            for (ChatDetails.Item item : section.rows)
+                if (item.id == ChatDetails.Id.READ_RECEIPTS) return item;
+        return null;
+    }
+
+    private static void stands(ChatDetails.Item item, boolean checked, boolean enabled, String label) {
+        check(item != null && item.checked == checked && item.enabled == enabled
+                && item.action == ChatDetails.Action.DEVICE_RECEIPTS
+                && item.note.equals(enabled ? ChatDetails.THIS_DEVICE : ChatDetails.OFF_IN_SETTINGS), label);
+    }
+
+    private static void readReceipts() {
+        ChatManageFlow.Chat sealed = chat("1", "15", "1", "1", "0", "8", "0", "0");
+        stands(receipts(direct(), false, true, false), true, true, "a plain chat needs only Allow sending");
+        stands(receipts(group(), true, true, true), false, true, "turned off for a group");
+        stands(receipts(direct(), false, false, true), false, false, "the account switch wins");
+        stands(receipts(direct(), true, false, false), false, false, "off both ways");
+        stands(receipts(sealed, false, true, true), true, true, "encrypted with both on");
+        stands(receipts(sealed, false, true, false), false, false, "encrypted needs sharing too");
+        stands(receipts(sealed, false, false, true), false, false, "encrypted needs sending too");
+        stands(receipts(chat("1", "16", "1", "1", "0", "", "0", "0"), false, true, true), true, true,
+                "an encrypted group");
+        check(receipts(direct(), null, true, true) == null, "nothing is shown when the choice cannot be read");
+        check(receipts(null, false, true, true) == null, "nor when the chat cannot");
+        check(receipts(chat("0", "1", "1", "1", "1", "8", "0", "0"), false, true, true) == null,
+                "a request is never told anyway");
+        check(receipts(chat("0", "1", "1", "1", "0", "8", "1", "0"), false, true, true) == null,
+                "nor is a blocked person");
+        check(receipts(chat("0", "2", "0", "1", "0", "", "0", "0"), false, true, true) == null, "a left group");
+        check(receipts(chat("0", "3", "1", "1", "0", "", "0", "0"), false, true, true) == null, "an unknown kind");
+        check(of(direct()).sections.get(2).rows.get(0).id != ChatDetails.Id.READ_RECEIPTS
+                && of(direct()).sections.get(2).rows.get(0).checked == null, "no row without the saved choices");
+    }
+
     public static void main(String[] args) {
         eachKindInOrder();
+        readReceipts();
         everyChatKeepsItsOptions();
         twoVersionsSayWhomTheyAffect();
         muteSaysWhereItIsOn();
