@@ -125,5 +125,13 @@ public final class ComposerRulesTest {
         check("image/webp".equals(AttachChoices.pickerType(AttachChoices.Kind.STICKER_FILE))
                 && AttachChoices.pickerType(AttachChoices.Kind.CAMERA) == null
                 && AttachChoices.pickerType(AttachChoices.Kind.STICKERS) == null, "a sticker file is WebP");
+
+        check(AttachChoices.photoPicker(33, 0) && AttachChoices.photoPicker(35, 0), "Android 13 has the photo picker");
+        check(AttachChoices.photoPicker(30, 2) && AttachChoices.photoPicker(32, 7), "so does an updated 11 or 12");
+        check(!AttachChoices.photoPicker(30, 1) && !AttachChoices.photoPicker(32, 0)
+                && !AttachChoices.photoPicker(29, 9) && !AttachChoices.photoPicker(26, 0), "older ones keep the file picker");
+        check(AttachChoices.photo("image/heic") && AttachChoices.photo("video/mp4"), "photos and MP4 videos");
+        check(!AttachChoices.photo("video/quicktime") && !AttachChoices.photo("video/webm") && !AttachChoices.photo(null)
+                && !AttachChoices.photo("application/pdf"), "and nothing else from the photo picker");
     }
 }

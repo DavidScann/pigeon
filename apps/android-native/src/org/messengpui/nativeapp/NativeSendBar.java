@@ -949,7 +949,8 @@ final class NativeSendBar {
         if (!clearing) input.postDelayed(saveLater, 600);
     }
 
-    private void flushDraft() {
+    /** Writes an unsaved draft now. Writes nothing while a send waits for the saved one to be erased. */
+    void flushDraft() {
         input.removeCallbacks(saveLater);
         if (!dirty || !ready()) return;
         Draft value = draft();
@@ -1003,6 +1004,13 @@ final class NativeSendBar {
         quote = null;
         updateMode();
         replaceInput("");
+    }
+
+    /** Another screen took this chat's draft. Read it afresh, and own it from here on. */
+    void reclaim() {
+        if (slot == null || slot.current()) return;
+        releaseDraft();
+        render();
     }
 
     /** The conversation was closed. */
@@ -1122,8 +1130,10 @@ final class NativeSendBar {
         root.setVisibility(visible && !choosing ? View.VISIBLE : View.GONE);
         showHeld();
         if (visible && slot == null) bindDraft();
-        String restored = loaded ? flow.takeRestore() : null;
-        String replyId = loaded ? flow.takeRestoredReply() : null;
+        // Text of a failed send stays with the flow until this screen owns the draft again.
+        boolean owns = loaded && slot.current();
+        String restored = owns ? flow.takeRestore() : null;
+        String replyId = owns ? flow.takeRestoredReply() : null;
         if (restored != null && input.getText().length() == 0 && quote == null && !editing()) {
             replaceInput(restored);
             if (submittedMentions != null && restored.equals(submittedText)) restoreMentions(submittedMentions);

@@ -18,7 +18,8 @@ import java.util.concurrent.Executors;
 
 /**
  * The target for Android's Share. It waits for the saved session, then opens the same chat list as Forward.
- * Nothing is sent until the person presses Send for a chat, whatever the other app asks for.
+ * Nothing is sent until the person presses Send for a chat, whatever the other app asks for. With app lock on,
+ * no chat is read or listed until the phone's check passed.
  */
 public final class ShareActivity extends Activity {
     private static final long POLL_MS = 300, START_GRACE_MS = 5_000, START_TIMEOUT_MS = 30_000;
@@ -33,6 +34,9 @@ public final class ShareActivity extends Activity {
     private long started;
     /** The list was closed, but what was pressed in it may still be on its way. */
     private boolean leaving;
+    /** What was shared is good, and the session is being waited for. */
+    private boolean waiting;
+    private final LockGate gate = new LockGate(this, () -> {}, this::unlocked, this::finish);
 
     @Override protected void attachBaseContext(android.content.Context base) {
         super.attachBaseContext(base);
@@ -69,13 +73,14 @@ public final class ShareActivity extends Activity {
             return;
         }
         if (MessengerSyncState.signingOut) { finish(); return; }
-        if (MessengerSyncState.get().phase == MessengerSyncState.Phase.RUNNING) { poll(); return; }
+        if (MessengerSyncState.get().phase == MessengerSyncState.Phase.RUNNING) { waiting = true; poll(); return; }
         // An exported activity must respect Disconnect, even when a session is still saved.
         if (!SyncRestartReceiver.wanted(this)) {
             line.setText("Open Messenger and connect, then share again.");
             return;
         }
         line.setText("Connecting to Messenger…");
+        waiting = true;
         started = SystemClock.elapsedRealtime();
         try { MessengerSyncService.start(getApplicationContext()); }
         catch (RuntimeException refused) { line.setText("The connection service could not start."); return; }
@@ -83,7 +88,7 @@ public final class ShareActivity extends Activity {
     }
 
     private void poll() {
-        if (isFinishing() || isDestroyed() || tools != null) return;
+        if (isFinishing() || isDestroyed() || tools != null || gate.locked()) return;
         MessengerSyncState.Snapshot now = MessengerSyncState.get();
         if (MessengerSyncState.signingOut) { finish(); return; }
         switch (now.phase) {
@@ -106,6 +111,40 @@ public final class ShareActivity extends Activity {
             return;
         }
         main.postDelayed(poll, POLL_MS);
+    }
+
+    /** The wait for the session starts over, as the time behind the lock is not its fault. */
+    private void unlocked() {
+        if (!waiting || tools != null) return;
+        main.removeCallbacks(poll);
+        started = SystemClock.elapsedRealtime();
+        poll();
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        gate.start();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        gate.resume();
+    }
+
+    @Override protected void onStop() {
+        gate.stop();
+        super.onStop();
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void startActivityForResult(Intent intent, int request, Bundle options) {
+        super.startActivityForResult(intent, request, options);
+        gate.errand();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        gate.result(request, result);
     }
 
     /** Null means invalid. Never turn a malformed file share into a text send. */
@@ -206,6 +245,7 @@ public final class ShareActivity extends Activity {
 
     @Override protected void onDestroy() {
         main.removeCallbacks(poll);
+        gate.destroy();
         // After the list was closed, its last send releases everything.
         if (!leaving) release();
         super.onDestroy();

@@ -232,6 +232,6 @@ public final class SettingsViewTest {
             }
         }
         check(signOuts == 1, "one way to sign out, found " + signOuts);
-        check(themed == 2, "the activities with palette colors, found " + themed);
+        check(themed == 4, "the activities with palette colors, found " + themed);
     }
 }

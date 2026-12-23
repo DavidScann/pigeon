@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from xml.etree import ElementTree
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +47,41 @@ class SourceIdentityTest(unittest.TestCase):
                 records["crates/messenger-protocol/src/lib.rs"],
                 updated_records["crates/messenger-protocol/src/lib.rs"],
             )
+
+
+class WaysIntoChatsTest(unittest.TestCase):
+    """Every activity either passes app lock or can never show a chat. A source check, not a device one."""
+
+    # Sign-in, the offline demo and a call handoff that draws nothing.
+    NO_CHATS = {".MainActivity", ".WebSessionLoginActivity", ".CallOpenActivity"}
+    GATED = {".WebSessionStatusActivity", ".ShareActivity", ".LinkActivity", ".BubbleActivity"}
+
+    def test_every_activity_is_accounted_for(self):
+        app = ROOT / "apps/android-native"
+        android = "{http://schemas.android.com/apk/res/android}"
+        manifest = ElementTree.parse(app / "AndroidManifest.xml").getroot()
+        activities = {activity.get(android + "name") for activity in manifest.iter("activity")}
+        self.assertEqual(activities, self.NO_CHATS | self.GATED)
+        for name in self.GATED:
+            source = (app / f"src/org/messengpui/nativeapp/{name[1:]}.java").read_text(encoding="utf-8")
+            for wiring in ("new LockGate(", "gate.start()", "gate.resume()", "gate.stop()", "gate.destroy()",
+                           "gate.errand()", "gate.result(", "gate.locked()"):
+                self.assertIn(wiring, source, f"{name} lacks {wiring}")
+
+    def test_the_bubble_is_private_and_trusts_no_extra(self):
+        app = ROOT / "apps/android-native"
+        android = "{http://schemas.android.com/apk/res/android}"
+        manifest = ElementTree.parse(app / "AndroidManifest.xml").getroot()
+        (bubble,) = (one for one in manifest.iter("activity") if one.get(android + "name") == ".BubbleActivity")
+        self.assertEqual(bubble.get(android + "exported"), "false")
+        self.assertEqual(list(bubble), [], "no intent filter")
+        for name, value in (("allowEmbedded", "true"), ("resizeableActivity", "true"),
+                            ("documentLaunchMode", "always")):
+            self.assertEqual(bubble.get(android + name), value, name)
+        source = (app / "src/org/messengpui/nativeapp/BubbleActivity.java").read_text(encoding="utf-8")
+        self.assertNotIn("Extra(", source)
+        self.assertNotIn("getExtras(", source)
+        self.assertNotIn("MessageNotifier", source, "cancelling its own notification would close the bubble")
 
 
 if __name__ == "__main__":

@@ -14,7 +14,8 @@ import java.util.List;
  * shows nor sets it.
  */
 final class SettingsRows {
-    enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, PREVIEWS, ACTIVITY, SENDING, CONNECTION, LOG_OUT }
+    enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
+            CONNECTION, LOG_OUT }
 
     /** The connection in one line. */
     enum Connection {
@@ -33,6 +34,10 @@ final class SettingsRows {
             + "If Messenger doesn't confirm a send, check your phone. The app never retries automatically.";
     static final String PREVIEWS_NOTE = "Show names and text in message notifications";
     static final String ACTIVITY_NOTE = "Share typing and encrypted read receipts";
+    static final String LOCK_NOTE = "Ask for your fingerprint, face or screen lock when you come back. It hides "
+            + "the screen; it does not encrypt what is saved on this phone. Turning it on also turns off "
+            + "notification previews and screenshots.";
+    static final String NO_SCREEN_LOCK = "Set a screen lock on this phone to use app lock.";
 
     /** What the signed-in screen knows right now. */
     static final class Facts {
@@ -42,6 +47,11 @@ final class SettingsRows {
         /** This account's switches are shown, by the status screen's own rule. */
         boolean switches;
         boolean previews, sending, sharing;
+        /** An account is signed in, so app lock is offered. */
+        boolean account;
+        /** App lock is on, the phone has a screen lock to check, and the chosen delay in words. */
+        boolean appLock, screenLock;
+        String lockAfter = "";
         /** Android lets the app post notifications. */
         boolean notifications;
         /** A sign-out has already removed the account from this phone. */
@@ -100,15 +110,22 @@ final class SettingsRows {
         if (switches)
             preferences.add(toggle(Id.PREVIEWS, "Notification previews", PREVIEWS_NOTE, facts.previews, true));
         sections.add(new Section(PREFERENCES, preferences));
+        List<Row> privacy = new ArrayList<>();
+        if (facts.account && open) {
+            // Without a screen lock there is nothing to check: it cannot be on, and the row says why.
+            boolean usable = facts.screenLock;
+            privacy.add(toggle(Id.APP_LOCK, "App lock", usable ? LOCK_NOTE : NO_SCREEN_LOCK,
+                    usable && facts.appLock, usable));
+            if (usable && facts.appLock) privacy.add(row(Id.LOCK_AFTER, "Lock after", facts.lockAfter, true));
+        }
         if (switches) {
-            List<Row> privacy = new ArrayList<>();
             // As the status screen had it: the choice is kept, and can change only while sending is on.
             privacy.add(toggle(Id.ACTIVITY, "Typing and read receipts",
                     facts.sending ? ACTIVITY_NOTE : ACTIVITY_NOTE + ". Needs Allow sending.",
                     facts.sharing, facts.sending));
             privacy.add(toggle(Id.SENDING, "Allow sending (beta)", SENDING_NOTE, facts.sending, true));
-            sections.add(new Section(PRIVACY, privacy));
         }
+        if (!privacy.isEmpty()) sections.add(new Section(PRIVACY, privacy));
         List<Row> account = new ArrayList<>();
         account.add(row(Id.CONNECTION, "Connection", facts.connection.line, open));
         if (!facts.loggedOut)

@@ -4243,6 +4243,141 @@ public final class NativeInboxViewTest {
         void drain() { while (!jobs.isEmpty()) run(); }
     }
 
+    /** {@link DraftQueue} with the signed-in store's ownership: the newest screen on a chat owns its draft. */
+    private static final class OwnedDrafts implements ChatDrafts {
+        final DraftQueue disk = new DraftQueue();
+        private final java.util.Map<String,Object> owners = new java.util.HashMap<>();
+        public Slot open(Kind kind, String thread) {
+            String key = kind + ":" + thread;
+            Object owner = new Object();
+            owners.put(key, owner);
+            Slot inner = disk.open(kind, thread);
+            return new Slot() {
+                public boolean current() { return owners.get(key) == owner; }
+                public void close() { owners.remove(key, owner); }
+                public void read(Consumer<Draft> done) { inner.read(done); }
+                public void write(Draft draft, Consumer<Boolean> done) {
+                    if (current()) inner.write(draft, ok -> done.accept(ok && current()));
+                    else done.accept(false);
+                }
+            };
+        }
+        String saved() {
+            String all = "";
+            for (ChatDrafts.Draft draft : disk.saved.values()) all += draft.text;
+            return all;
+        }
+    }
+
+    /** The app and a bubble on one chat: one of them owns its draft, and only that one sends. */
+    private static void twoScreensOneDraft() {
+        OwnedDrafts drafts = new OwnedDrafts();
+        ChatEditor app = new ChatEditor(drafts);
+        app.open(Kind.PLAIN);
+        drafts.disk.drain();
+        app.input.setText("typed in the app");
+        app.bar.flushDraft();
+        drafts.disk.drain();
+        check("typed in the app".equals(drafts.saved()), "leaving a screen writes its draft at once");
+
+        ChatEditor bubble = new ChatEditor(drafts);
+        bubble.open(Kind.PLAIN);
+        drafts.disk.drain();
+        check("typed in the app".contentEquals(bubble.input.getText()), "the other screen reads it");
+        app.bar.refresh();
+        check(!app.input.isEnabled() && app.status.getText().toString().contains("open in another screen"),
+                "the screen that lost the draft says so");
+        app.send.performClick();
+        drafts.disk.drain();
+        check(app.sender.sent.isEmpty(), "and cannot send");
+
+        bubble.send.performClick();
+        drafts.disk.drain();
+        check(bubble.sender.sent.size() == 1 && app.sender.sent.isEmpty(), "one owner of each send");
+        app.bar.reclaim();
+        drafts.disk.drain();
+        check(app.input.isEnabled() && app.input.getText().length() == 0, "what was sent does not come back");
+        app.bar.reclaim();
+        check(drafts.disk.jobs.isEmpty(), "a screen that owns its draft reads nothing again");
+
+        // Send waits for the saved draft to be erased; losing the window then must not write it back.
+        app.input.setText("saved once");
+        app.bar.flushDraft();
+        drafts.disk.drain();
+        app.input.setText("saved once, then more");
+        app.send.performClick();
+        app.bar.flushDraft();
+        drafts.disk.drain();
+        check(app.sender.sent.size() == 1 && drafts.saved().isEmpty(), "nothing already sent is left as a draft");
+        app.bar.dispose();
+
+        // A send that fails after the other screen took the chat keeps its text for the screen that sent it.
+        bubble.sender.outcomes.put(1L, new NativeSendFlow.Outcome("not_sent", "not_connected", 0));
+        ChatEditor later = new ChatEditor(drafts);
+        later.open(Kind.PLAIN);
+        drafts.disk.drain();
+        bubble.bar.refresh();
+        check(bubble.input.getText().length() == 0, "no text is put into a screen that does not own the draft");
+        later.bar.dispose();
+        bubble.bar.reclaim();
+        drafts.disk.drain();
+        check("typed in the app".contentEquals(bubble.input.getText()), "it comes back when the screen is used again");
+        bubble.bar.dispose();
+        drafts.disk.drain();
+        check("typed in the app".equals(drafts.saved()), "and closing that screen loses nothing");
+    }
+
+    /** Losing the window writes what is in the send box; saving the screen's state alone does not. */
+    private static void leavingAScreenWritesTheSendBox() {
+        ScriptedSender session = new ScriptedSender();
+        OwnedDrafts drafts = new OwnedDrafts();
+        senderForNext = session;
+        featuresForNext = themed(Palette.LIGHT, 0, drafts);
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            featuresForNext = null;
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            session.checks.remove(0).accept(Kind.PLAIN);
+            drafts.disk.drain();
+            EditText box = sendBox(h.rootView);
+            box.setText("half a sentence");
+            h.view.saveState();
+            drafts.disk.drain();
+            check(drafts.saved().isEmpty(), "the screen state does not hold the send box");
+            h.view.keepDraft();
+            drafts.disk.drain();
+            check("half a sentence".equals(drafts.saved()), "leaving the window writes it at once");
+
+            ChatEditor bubble = new ChatEditor(drafts);
+            bubble.bar.open(SECOND.threadId);
+            bubble.sender.checks.remove(0).accept(Kind.PLAIN);
+            drafts.disk.drain();
+            bubble.input.setText("finished in the bubble");
+            bubble.bar.flushDraft();
+            drafts.disk.drain();
+            h.view.reclaimDraft();
+            drafts.disk.drain();
+            check("finished in the bubble".contentEquals(box.getText()), "coming back reads what was written since");
+            check(session.sent.isEmpty() && bubble.sender.sent.isEmpty(), "none of this sends");
+        }
+    }
+
+    /** The text box of the send bar, told apart from the search box by its hint. */
+    private static EditText sendBox(View view) {
+        if (view instanceof EditText && ((EditText) view).getHint() != null
+                && "Message\u2026".contentEquals(((EditText) view).getHint())) return (EditText) view;
+        if (!(view instanceof ViewGroup)) return null;
+        ViewGroup group = (ViewGroup) view;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            EditText found = sendBox(group.getChildAt(i));
+            if (found != null) return found;
+        }
+        return null;
+    }
+
     private static final class ChatEditor {
         final ScriptedSender sender;
         final NativeSendBar bar;
@@ -4764,6 +4899,8 @@ public final class NativeInboxViewTest {
         signedInRows();
         chatHeaderShowsInitialAndStatus();
         draftsStayInTheirChat();
+        twoScreensOneDraft();
+        leavingAScreenWritesTheSendBox();
         signedInDraftPersistence();
         signedInQuickEmoji();
         signedInReconnection();

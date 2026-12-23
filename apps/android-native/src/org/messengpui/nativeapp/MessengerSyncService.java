@@ -253,7 +253,7 @@ public final class MessengerSyncService extends Service {
             reconnect();
             return;
         }
-        worker.postDelayed(this::tick, MessengerSyncState.watched ? TICK_WATCHED_MS : TICK_BACKGROUND_MS);
+        worker.postDelayed(this::tick, MessengerSyncState.watched() ? TICK_WATCHED_MS : TICK_BACKGROUND_MS);
     }
 
     private void refreshNotification(String status) {
@@ -300,15 +300,21 @@ public final class MessengerSyncService extends Service {
         if (step.cancel) MessageNotifier.cancelCall(this);
         if (step.missed != null && !MessengerSyncState.signingOut) {
             String[] named = lookup(step.missed.thread);
-            if (!stopped && !MessengerSyncState.signingOut) MessageNotifier.missed(this, step.missed, named[1]);
+            if (!stopped && !MessengerSyncState.signingOut)
+                MessageNotifier.missed(this, step.missed, shownCaller(named[1]));
         }
         if (step.ring != null) {
             String[] named = lookup(step.ring.thread);
             synchronized (calls) {
                 if (!stopped && !MessengerSyncState.signingOut && calls.ringing(step.ring.token))
-                    MessageNotifier.ring(this, step.ring, named[1], named[0]);
+                    MessageNotifier.ring(this, step.ring, shownCaller(named[1]), named[0]);
             }
         }
+    }
+
+    /** With app lock on, hidden previews take the caller's name out of call notifications too. */
+    private String shownCaller(String title) {
+        return LockGate.on(this) && !new ChatAlerts(this, account).previews() ? null : title;
     }
 
     /** {peer, title} of the conversation, or nulls. Read from the saved inbox, used at once, never kept. */
@@ -390,7 +396,7 @@ public final class MessengerSyncService extends Service {
             for (List<NotificationPlanner.Notice> conversation : plan.conversations()) {
                 if (stopped || MessengerSyncState.signingOut) return false;
                 String thread = conversation.get(0).threadId;
-                if (!thread.equals(MessengerSyncState.openThread))
+                if (!MessengerSyncState.open(thread))
                     MessageNotifier.post(this, account, alerts, conversation,
                             NotificationReplies.offered(this, account, alerts, thread));
             }

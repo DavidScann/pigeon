@@ -1,5 +1,7 @@
 package org.messengpui.nativeapp;
 
+import java.util.HashMap;
+import java.util.Map;
 import org.json.JSONObject;
 
 /**
@@ -64,14 +66,45 @@ final class MessengerSyncState {
     static final Snapshot IDLE = new Snapshot(Phase.IDLE, 0, null, null, false);
 
     private static volatile Snapshot current = IDLE;
-    /** True while the status screen is resumed; the service polls faster and skips notifying for what is open. */
-    static volatile boolean watched;
-    /** The conversation the inbox shows right now, or null. Its messages do not notify. */
-    static volatile String openThread;
     /** Set by the screen while it signs out, so the service does not reconnect underneath it. */
     static volatile boolean signingOut;
 
+    /** Stands for one chat screen, the app's or a bubble's, so that this holds no activity. */
+    static final class Screen {
+        final boolean bubble;
+        Screen(boolean bubble) { this.bubble = bubble; }
+    }
+
+    /** The screens in use now, each with the chat it shows or null. */
+    private static final Map<Screen, String> WATCHING = new HashMap<>();
+
     private MessengerSyncState() {}
+
+    /** A resumed chat screen and what it shows. The service polls faster while there is one. */
+    static synchronized void watch(Screen screen, String thread) { WATCHING.put(screen, thread); }
+
+    static synchronized void leave(Screen screen) { WATCHING.remove(screen); }
+
+    static synchronized boolean watched() { return !WATCHING.isEmpty(); }
+
+    /** Whether this screen is resumed. */
+    static synchronized boolean watching(Screen screen) { return screen != null && WATCHING.containsKey(screen); }
+
+    /** Whether what this screen draws is being looked at: it is resumed and no open bubble lies over it. */
+    static synchronized boolean seen(Screen screen) {
+        if (!watching(screen)) return false;
+        if (screen.bubble) return true;
+        for (Screen other : WATCHING.keySet()) if (other.bubble) return false;
+        return true;
+    }
+
+    /** Whether this chat is being looked at. Its messages do not notify. */
+    static synchronized boolean open(String thread) {
+        if (thread == null) return false;
+        for (Map.Entry<Screen, String> one : WATCHING.entrySet())
+            if (thread.equals(one.getValue()) && seen(one.getKey())) return true;
+        return false;
+    }
 
     static Snapshot get() { return current; }
 
