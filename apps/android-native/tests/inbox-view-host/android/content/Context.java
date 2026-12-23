@@ -7,7 +7,13 @@ public class Context {
     public static final String ACCESSIBILITY_SERVICE = "accessibility";
     /** The screen reader a test switches on. */
     public static Object readerForTest;
-    public Object getSystemService(String name) { return ACCESSIBILITY_SERVICE.equals(name) ? readerForTest : null; }
+    public static final String CLIPBOARD_SERVICE = "clipboard";
+    /** The clipboard a test fills. */
+    public static Object clipboardForTest;
+    public Object getSystemService(String name) {
+        return ACCESSIBILITY_SERVICE.equals(name) ? readerForTest
+                : CLIPBOARD_SERVICE.equals(name) ? clipboardForTest : null;
+    }
     public final <T> T getSystemService(Class<T> type) { return null; }
     public static final int MODE_PRIVATE = 0;
     /** Preference files by name, for every context of a test. */

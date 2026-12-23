@@ -142,6 +142,9 @@ final class NativeInboxView {
         default boolean voiceHold(String thread, NativeSendBar bar) { return false; }
         /** The held microphone was let go: end the recording and show it for review. */
         default void voiceRelease() {}
+        /** Pictures from the keyboard or clipboard. True when taken: {@code release} then runs after the copy. */
+        default boolean pictures(String thread, NativeSendBar bar, java.util.List<android.net.Uri> from,
+                Runnable release) { return false; }
         /** Report just the visible head. The session checks the account, route and sharing switches. */
         default void viewed(String thread, String messageId) {}
         /**

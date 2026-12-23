@@ -1363,6 +1363,44 @@ final class WebChatTools implements NativeInboxView.Features {
         show(choice);
     }
 
+    @Override public boolean pictures(String thread, NativeSendBar bar, List<Uri> from, Runnable release) {
+        if (disposed || from.isEmpty()) return false;
+        long opened = bar.generation();
+        String refusal = batch != null ? "Wait for the files to finish sending"
+                : !bar.acceptsFile(thread, opened) ? "A picture can\u2019t be sent right now"
+                : from.size() > FileBatch.LIMIT ? "Choose up to " + FileBatch.LIMIT + " files at a time." : null;
+        // Another app named these, so this app's own files are refused as in a share.
+        for (Uri uri : from) if (refusal == null && !readable(uri)) refusal = "This picture can\u2019t be read here";
+        if (refusal != null) { note(refusal); return false; }
+        List<Uri> pictures = new ArrayList<>(from);
+        boolean encrypted = bar.encrypted();
+        try {
+            files.execute(() -> {
+                try {
+                    if (pictures.size() == 1)
+                        prepare(() -> picture(pictures.get(0)), bar, thread, opened, encrypted, false);
+                    else collect(pictures, this::picture, bar, thread, opened, encrypted);
+                } finally {
+                    release.run();
+                }
+            });
+        } catch (RejectedExecutionException closing) { return false; }
+        return true;
+    }
+
+    /** A file that must be a picture, sent under the type its own bytes show. */
+    private Opened picture(Uri uri) throws IOException {
+        Opened read = open(uri, null);
+        String type = MediaCleaner.imageType(read.raw);
+        if (type != null) return new Opened(read.title, type, read.raw, read.clean);
+        Arrays.fill(read.raw, (byte)0);
+        throw new IOException("Not a picture");
+    }
+
+    private interface Reader { Opened read(Uri uri) throws IOException; }
+
+    private interface Source { Opened read() throws IOException; }
+
     boolean result(int request, int code, Intent intent) {
         final long opened = targetGeneration;
         final boolean encrypted = targetEncrypted;
@@ -1381,7 +1419,7 @@ final class WebChatTools implements NativeInboxView.Features {
             // prepare() reads the bytes into memory and shows the confirm; the cache file is then
             // deleted, so a capture never lingers on disk and is never sent twice from storage.
             files.execute(() -> {
-                try { prepare(capture, bar, thread, opened, encrypted, false); }
+                try { prepare(() -> open(capture, null), bar, thread, opened, encrypted, false); }
                 finally { CaptureProvider.discard(activity, capture); }
             });
             return true;
@@ -1438,13 +1476,15 @@ final class WebChatTools implements NativeInboxView.Features {
         if (chosen.isEmpty()) return;
         if (chosen.size() > FileBatch.LIMIT) { note("Choose up to " + FileBatch.LIMIT + " files at a time."); return; }
         files.execute(() -> {
-            if (chosen.size() == 1) prepare(chosen.get(0), bar, thread, opened, encrypted, sticker);
-            else collect(chosen, bar, thread, opened, encrypted);
+            if (chosen.size() == 1)
+                prepare(() -> open(chosen.get(0), null), bar, thread, opened, encrypted, sticker);
+            else collect(chosen, uri -> open(uri, null), bar, thread, opened, encrypted);
         });
     }
 
     /** Copies each file to disk while the permission to read it lasts, one in memory at a time, and then asks. */
-    private void collect(List<Uri> chosen, NativeSendBar bar, String thread, long opened, boolean encrypted) {
+    private void collect(List<Uri> chosen, Reader reader, NativeSendBar bar, String thread, long opened,
+            boolean encrypted) {
         List<BatchConfirm.Item> items = new ArrayList<>();
         ShareSpool spool = null;
         try {
@@ -1453,7 +1493,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 if (disposed) break;
                 byte[] raw = null;
                 try {
-                    Opened read = open(uri, null);
+                    Opened read = reader.read(uri);
                     raw = read.raw;
                     // Also tells now, and not in the middle of sending, that a picture or video cannot be read.
                     Bitmap preview = encode(raw, read.title, read.mime, false, false, false).preview;
@@ -1616,12 +1656,13 @@ final class WebChatTools implements NativeInboxView.Features {
         }
     }
 
-    private void prepare(Uri uri, NativeSendBar bar, String thread, long generation, boolean encrypted, boolean sticker) {
+    private void prepare(Source source, NativeSendBar bar, String thread, long generation, boolean encrypted,
+            boolean sticker) {
         byte[] pending = null;
         byte[] pendingThumbnail = null;
         try {
             if (disposed) return;
-            final Opened opened = open(uri, null);
+            final Opened opened = source.read();
             final byte[] raw = opened.raw;
             pending = raw;
             if (sticker && !"image/webp".equals(opened.mime)) throw new IOException();

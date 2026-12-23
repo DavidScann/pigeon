@@ -2,6 +2,7 @@ package org.messengpui.nativeapp;
 
 import android.content.Context;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.InputType;
@@ -15,6 +16,7 @@ import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -174,6 +176,21 @@ final class NativeSendBar {
                 if (inputLabel == null) return;
                 info.setHintText(inputLabel);
                 if (length() == 0) info.setText(inputLabel);
+            }
+            @Override public InputConnection onCreateInputConnection(EditorInfo info) {
+                InputConnection own = super.onCreateInputConnection(info);
+                return features == null ? own : PictureInput.connection(own, info, NativeSendBar.this::takePictures);
+            }
+            @Override public boolean onTextContextMenuItem(int item) {
+                if (item == android.R.id.paste && features != null) {
+                    List<Uri> pictures = PictureInput.pasted(getContext());
+                    if (!pictures.isEmpty()) {
+                        // Consumed even when refused: the address of a picture is not something to type.
+                        takePictures(pictures, () -> { });
+                        return true;
+                    }
+                }
+                return super.onTextContextMenuItem(item);
             }
         };
         input.setSaveEnabled(false);
@@ -336,6 +353,11 @@ final class NativeSendBar {
         mic.setPressed(false);
         hold.cancel();
         holdHint.setVisibility(View.GONE);
+    }
+
+    /** A picture from the keyboard or the clipboard, for the chat that is open now. */
+    private boolean takePictures(List<Uri> pictures, Runnable release) {
+        return features.pictures(thread, this, pictures, release);
     }
 
     private ComposerPanel.Keys panelKeys() {

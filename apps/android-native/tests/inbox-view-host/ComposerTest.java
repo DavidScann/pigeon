@@ -28,6 +28,7 @@ public final class ComposerTest {
         leaving();
         foldingButtons();
         holdingTheMicrophone();
+        pastingPictures();
         attachSheet();
         withoutAPanel();
         System.out.println("ComposerTest: " + assertions + " assertions passed");
@@ -119,6 +120,12 @@ public final class ComposerTest {
         }
         @Override public void voiceRelease() { voice.add("review"); bar.voiceState(false, null); }
         @Override public void voiceDiscard() { voice.add("discard"); bar.voiceState(false, null); }
+        final List<String> pictures = new ArrayList<>();
+        @Override public boolean pictures(String thread, NativeSendBar from, List<android.net.Uri> handed,
+                Runnable release) {
+            pictures.add(thread + " " + handed);
+            return false;
+        }
         @Override public void pickEmoji(Consumer<String> chosen) { popups.add(chosen); }
         @Override public void dispose() {}
         @Override public int accent(String thread) { return 0; }
@@ -397,6 +404,36 @@ public final class ComposerTest {
                         new android.view.MotionEvent(android.view.MotionEvent.ACTION_UP, 0, 0, 0, 1))
                 && c.voice.isEmpty(), "touch exploration keeps the tap way");
         Context.readerForTest = null;
+    }
+
+    private static void pastingPictures() {
+        Composer c = new Composer();
+        android.content.ClipboardManager clipboard = new android.content.ClipboardManager();
+        Context.clipboardForTest = clipboard;
+        android.content.ClipData.Item one = new android.content.ClipData.Item(android.net.Uri.parse("content://clip/1"));
+        android.content.ClipData.Item two = new android.content.ClipData.Item(android.net.Uri.parse("content://clip/2"));
+
+        // Nothing there, and plain text, are the box's own to paste.
+        c.input.onTextContextMenuItem(android.R.id.paste);
+        check(c.input.menuForTest == android.R.id.paste && c.pictures.isEmpty(), "an empty clipboard");
+        for (String[] types : new String[][] {{"text/plain"}, {"text/html", "image/png"}}) {
+            c.input.menuForTest = 0;
+            clipboard.clip = new android.content.ClipData(new android.content.ClipDescription("", types), one);
+            c.input.onTextContextMenuItem(android.R.id.paste);
+            check(c.input.menuForTest == android.R.id.paste && c.pictures.isEmpty(), "text pastes as before: " + types[0]);
+        }
+
+        c.input.menuForTest = 0;
+        clipboard.clip = new android.content.ClipData(
+                new android.content.ClipDescription("", new String[] {"image/png"}), one, two);
+        check(c.input.onTextContextMenuItem(android.R.id.paste) && c.input.menuForTest == 0, "pictures are taken");
+        check(c.pictures.equals(java.util.Arrays.asList("100 [content://clip/1, content://clip/2]")),
+                "for the open chat: " + c.pictures);
+        check(c.input.getText().length() == 0 && c.sender.sent.isEmpty(), "nothing typed and nothing sent");
+        c.input.onTextContextMenuItem(android.R.id.pasteAsPlainText);
+        check(c.input.menuForTest == android.R.id.pasteAsPlainText && c.pictures.size() == 1,
+                "paste as plain text is left alone");
+        Context.clipboardForTest = null;
     }
 
     private static void foldingButtons() {
