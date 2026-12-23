@@ -2,7 +2,6 @@ package org.messengpui.nativeapp;
 
 import android.content.Context;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -90,13 +89,10 @@ final class RecentPanel extends ScrollView {
         open.setGravity(Gravity.CENTER_VERTICAL);
         open.setPadding(dp(16), dp(6), dp(4), dp(6));
         open.setFocusable(true);
-        TextView picture = text("", 15, palette.ink);
-        picture.setGravity(Gravity.CENTER);
+        TextView picture = new TextView(getContext());
         picture.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        GradientDrawable circle = new GradientDrawable();
-        circle.setColor(NativeInboxAdapter.avatarColor(thread));
-        circle.setCornerRadius(dp(20));
-        picture.setBackground(circle);
+        InitialDrawable.fill(picture, thread, "");
+        android.graphics.drawable.Drawable empty = picture.getBackground();
         open.addView(picture, new LinearLayout.LayoutParams(dp(40), dp(40)));
         TextView name = text("Chat", 17, palette.ink);
         name.setMaxLines(1);
@@ -111,7 +107,8 @@ final class RecentPanel extends ScrollView {
         host.describe(thread, picture, title -> {
             if (title == null || title.trim().isEmpty()) return;
             name.setText(title);
-            picture.setText(NativeInboxAdapter.initial(title));
+            // The name can come after the picture, which then stays.
+            if (picture.getBackground() == empty) InitialDrawable.fill(picture, thread, title);
             open.setContentDescription(title);
             remove.setContentDescription("Remove " + title + " from recent searches");
         });

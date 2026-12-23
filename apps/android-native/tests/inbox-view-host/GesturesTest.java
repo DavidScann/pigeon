@@ -416,6 +416,9 @@ public final class GesturesTest {
             s.h.search.performClick();
             check(s.panel().getVisibility() == View.VISIBLE && s.h.rows.getVisibility() == View.INVISIBLE, "shown");
             check("Name of a".contentEquals(recentRow(s, 0, 0).getText()), "named from this device");
+            InitialDrawable circle = (InitialDrawable) ((LinearLayout) recentButton(s, 0, 0)).getChildAt(0).getBackground();
+            check(circle.letter.equals("N") && circle.color == NativeInboxAdapter.avatarColor("a"),
+                    "the circle is the chat list's own");
             recentButton(s, 1, 1).performClick();
             check(s.phone.recent.equals(Arrays.asList("a", "c")), "one removed: " + s.phone.recent);
             s.h.view.back();
