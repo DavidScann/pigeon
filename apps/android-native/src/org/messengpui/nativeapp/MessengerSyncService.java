@@ -54,6 +54,7 @@ public final class MessengerSyncService extends Service {
     private static volatile CallPlanner activeCalls;
     private boolean keyUnavailable, everLive, announcedPermanent;
     private NotificationPlanner planner;
+    private ReactionNews reactions;
     private ChatAlerts alerts;
     private long lastQuery, retryAt, backoff = RETRY_FIRST_MS;
 
@@ -224,6 +225,7 @@ public final class MessengerSyncService extends Service {
             MessageNotifier.bind(this, owner);
             NotificationPlanner.Cursor saved = storedCursor(owner);
             planner = new NotificationPlanner(owner, startedAtMs, saved);
+            reactions = new ReactionNews(startedAtMs);
             // Even a first session with no incoming messages needs a position to resume from.
             if (!planner.queryCursor().equals(saved) && !MessengerSyncState.signingOut)
                 saveCursor(owner, planner.queryCursor());
@@ -414,7 +416,53 @@ public final class MessengerSyncService extends Service {
             }
         }
         if (plan.persist != null && !stopped && !MessengerSyncState.signingOut) saveCursor(account, plan.persist);
+        announceReactions();
         return true;
+    }
+
+    /**
+     * Reactions to the person's own messages: taken back where they no longer stand, then the new
+     * ones added. With names hidden none is looked at, and a later look starts over. A failed read
+     * leaves what is shown as it is.
+     */
+    private void announceReactions() {
+        if (reactions == null || stopped || MessengerSyncState.signingOut) return;
+        if (!alerts.previews()) {
+            reactions.forget();
+            return;
+        }
+        long now = System.currentTimeMillis();
+        long[] posted = MessageNotifier.reactionNumbers();
+        long head;
+        java.util.Set<Long> standing = new java.util.HashSet<>();
+        List<ReactionNews.Row> rows = new ArrayList<>();
+        try {
+            JSONObject reply = new JSONObject(NativeNotify.reactionsNative(inboxPath, account, reactions.after(),
+                    reactions.since(now), posted));
+            if (!reply.optBoolean("ok")) return;
+            head = reply.getLong("head");
+            JSONArray still = reply.getJSONArray("standing");
+            for (int i = 0; i < still.length(); i++) standing.add(still.getLong(i));
+            JSONArray found = reply.getJSONArray("reactions");
+            for (int i = 0; i < found.length(); i++) {
+                JSONObject row = found.getJSONObject(i);
+                rows.add(new ReactionNews.Row(row.getLong("seq"), row.getString("message_id"),
+                        row.getString("thread_id"), row.getString("sender_id"), row.getString("emoji"),
+                        row.getLong("timestamp_ms"), row.optInt("kind", NativeInbox.KIND_TEXT),
+                        row.isNull("title") ? null : row.optString("title"),
+                        row.isNull("sender_name") ? null : row.optString("sender_name")));
+            }
+        } catch (Exception malformed) { return; }
+        if (stopped || MessengerSyncState.signingOut || !alerts.previews()) return;
+        if (posted.length > 0) MessageNotifier.unreact(this, account, alerts, posted, standing);
+        List<ReactionNews.Row> fresh = reactions.fresh(head, rows, now);
+        if (fresh.isEmpty() || !MessageNotifier.allowed(this)) return;
+        for (ReactionNews.Row row : fresh) {
+            if (stopped || MessengerSyncState.signingOut) return;
+            if (!MessengerSyncState.open(row.threadId))
+                MessageNotifier.react(this, account, alerts, row.seq, row.notice(),
+                        NotificationReplies.offered(this, account, alerts, row.threadId));
+        }
     }
 
     private static List<NotificationPlanner.Notice> parseRows(JSONArray rows) throws org.json.JSONException {

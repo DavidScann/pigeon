@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.messengpui.nativeapp.NotificationPlanner.Notice;
 
 public final class ActiveNoticesTest {
@@ -166,6 +167,61 @@ public final class ActiveNoticesTest {
         check(alone.title.equals("Secret title") && alone.lines.size()==1, "a reply alone keeps the chat's title");
     }
 
+    private static Notice reaction(String id, String thread, String body, long at) {
+        return new Notice("reaction:" + id, thread, "sender", body, at, "Title", "Name");
+    }
+
+    private static Set<Long> still(long... numbers) {
+        Set<Long> found = new HashSet<>();
+        for (long number : numbers) found.add(number);
+        return found;
+    }
+
+    private static void reactions() {
+        ActiveNotices current = new ActiveNotices();
+        current.switchOwner("account");
+        current.react(1, new Notice("reaction:x", "a", "account", "mine", 1, null, null));
+        check(current.empty(), "the person's own reaction is never posted");
+        current.react(5, reaction("m1", "a", "first", 500));
+        check(current.tracks("a") && current.token("a") != null && current.onlyReactions("a")
+                && current.newestReceived("a") == null, "a chat of its own, with nothing to mark read");
+        check(posted(current, "a").ids().isEmpty(), "a reaction is not rechecked as a message");
+        String token = current.token("a");
+        current.react(6, reaction("m1", "a", "changed", 600));
+        check(bodies(current.lines("a")).equals(Collections.singletonList("changed"))
+                && !token.equals(current.token("a")), "one line per person and message, posted anew");
+        check(Arrays.equals(current.reactionNumbers(), new long[] {6}), "only the newer number is asked about");
+        current.append("a", Collections.singletonList(notice(1, "a", "hello")), true);
+        check(!current.onlyReactions("a") && bodies(current.lines("a")).equals(Arrays.asList("hello", "changed")),
+                "a message joins the reaction");
+        // Reading the message leaves the reaction standing.
+        ActiveNotices.Update read = posted(current, "a").reconcile(Collections.<Notice>emptyList()).get(0);
+        check(current.apply(read) && current.tracks("a") && current.onlyReactions("a"), "the reaction stays");
+        check(current.unreact(new long[] {6}, still(6)).isEmpty(), "a standing one is left alone");
+        check(current.unreact(new long[0], still()).isEmpty() && current.tracks("a"),
+                "one that was not asked about is not taken back");
+        check(current.unreact(new long[] {6}, still()).equals(Collections.singletonList("a")) && current.empty(),
+                "taken back with the reaction, and the notification with it");
+        // Beside a message, only the reaction goes.
+        current.append("b", Collections.singletonList(notice(2, "b", "kept")), false);
+        current.react(7, reaction("m2", "b", "gone", 700));
+        check(current.unreact(new long[] {7}, still()).equals(Collections.singletonList("b"))
+                && bodies(current.lines("b")).equals(Collections.singletonList("kept")), "the message stays");
+        current.react(8, reaction("m2", "b", "again", 800));
+        current.append("b", Collections.singletonList(notice(3, "b", "new")), false);
+        check(current.reactionNumbers().length == 0, "a swiped chat forgets its reactions");
+        for (int i = 0; i < 10; i++) current.react(20 + i, reaction("n" + i, "c", "r" + i, 900 + i));
+        check(current.lines("c").size() == ActiveNotices.LINES && current.reactionNumbers().length == 6,
+                "six lines at most");
+        current.remove("c");
+        check(current.reactionNumbers().length == 0, "opening the chat retires them");
+        for (int i = 0; i < ActiveNotices.CHATS; i++) current.react(100 + i, reaction("p", "t" + i, "x", i));
+        check(current.threads().size() == ActiveNotices.CHATS && current.reactionNumbers().length == ActiveNotices.CHATS,
+                "the oldest chat makes room");
+        current.switchOwner("another");
+        check(current.empty() && current.reactionNumbers().length == 0, "none outlives the account");
+    }
+
     public static void main(String[] args) {
         ActiveNotices current = new ActiveNotices();
         current.switchOwner("account");
@@ -248,6 +304,7 @@ public final class ActiveNoticesTest {
         replies();
         readMark();
         content();
+        reactions();
         System.out.println("ActiveNoticesTest passed " + checks + " checks");
     }
 }

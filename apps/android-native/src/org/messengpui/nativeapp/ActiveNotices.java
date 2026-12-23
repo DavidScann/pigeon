@@ -22,7 +22,20 @@ final class ActiveNotices {
     // also removes an edit racing that swipe, but never a newer message.
     private final Map<String,String> dismissals = new LinkedHashMap<>();
     private final Map<String,Answer> answers = new HashMap<>();
+    // Reactions to the person's own messages, by line ID. Kept apart from the received lines,
+    // which are rechecked against the inbox as messages.
+    private final Map<String,Map<String,Reaction>> reactions = new HashMap<>();
     private String owner;
+
+    private static final class Reaction {
+        /** The store's number, to ask whether it still stands. */
+        final long seq;
+        final Notice notice;
+        Reaction(long seq, Notice notice) {
+            this.seq = seq;
+            this.notice = notice;
+        }
+    }
 
     /** A reply that is on its way, or one that did not arrive. A confirmed one becomes a line. */
     static final class Reply {
@@ -101,6 +114,7 @@ final class ActiveNotices {
         shown.clear();
         dismissals.clear();
         answers.clear();
+        reactions.clear();
         owner = account;
         return changed;
     }
@@ -109,8 +123,13 @@ final class ActiveNotices {
     boolean tracks(String thread) { return shown.containsKey(thread); }
     boolean empty() { return shown.isEmpty(); }
     java.util.Set<String> threads() { return new java.util.HashSet<>(shown.keySet()); }
-    void clear() { owner = null; shown.clear(); dismissals.clear(); answers.clear(); }
-    void remove(String thread) { shown.remove(thread); dismissals.remove(thread); answers.remove(thread); }
+    void clear() { owner = null; shown.clear(); dismissals.clear(); answers.clear(); reactions.clear(); }
+    void remove(String thread) {
+        shown.remove(thread);
+        dismissals.remove(thread);
+        answers.remove(thread);
+        reactions.remove(thread);
+    }
     boolean bound() { return owner != null; }
     String owner() { return owner; }
     String token(String thread) { return dismissals.get(thread); }
@@ -137,13 +156,15 @@ final class ActiveNotices {
         shown.keySet().retainAll(active);
         dismissals.keySet().retainAll(shown.keySet());
         answers.keySet().retainAll(shown.keySet());
+        reactions.keySet().retainAll(shown.keySet());
         return new Snapshot(new LinkedHashMap<>(shown));
     }
 
     boolean apply(Update change) {
         if (shown.get(change.thread) != change.previous) return false;
         // Reading the received lines must not hide that a reply did not arrive.
-        if (change.next.isEmpty() && reply(change.thread) == null) remove(change.thread);
+        if (change.next.isEmpty() && reply(change.thread) == null && !reactions.containsKey(change.thread))
+            remove(change.thread);
         else shown.put(change.thread, change.next);
         return true;
     }
@@ -155,6 +176,7 @@ final class ActiveNotices {
     List<Notice> append(String thread, List<Notice> fresh, boolean active) {
         List<Notice> old = shown.get(thread);
         Answer kept = active ? answers.get(thread) : null;
+        Map<String,Reaction> reacted = active ? reactions.get(thread) : null;
         remove(thread);
         Map<String, Notice> seen = new LinkedHashMap<>();
         if (active && old!=null) for (Notice n : old) seen.put(n.id, n);
@@ -171,8 +193,76 @@ final class ActiveNotices {
             shown.put(thread,result);
             dismissals.put(thread, java.util.UUID.randomUUID().toString());
             if (kept != null) answers.put(thread, kept);
+            if (reacted != null) reactions.put(thread, reacted);
         }
         return result;
+    }
+
+    // ---- reactions -----------------------------------------------------------------------------
+
+    /** Adds a reaction to its chat's notification, which then counts as newly posted. The caller
+     * makes room first, as for a new post, and drops a chat whose notification is gone. */
+    void react(long seq, Notice notice) {
+        String thread = notice.threadId;
+        if (notice.senderId.equals(owner)) return;
+        List<Notice> received = shown.get(thread);
+        if (received == null) {
+            String oldest = oldestToEvict(thread);
+            if (oldest != null) remove(oldest);
+            received = Collections.<Notice>emptyList();
+        }
+        shown.remove(thread);
+        shown.put(thread, received);
+        dismissals.put(thread, java.util.UUID.randomUUID().toString());
+        Map<String,Reaction> held = reactions.get(thread);
+        if (held == null) reactions.put(thread, held = new LinkedHashMap<>());
+        held.remove(notice.id);
+        held.put(notice.id, new Reaction(seq, notice));
+        while (held.size() > LINES) held.remove(held.keySet().iterator().next());
+    }
+
+    /** The numbers of the reactions shown, to ask which of them still stand. */
+    long[] reactionNumbers() {
+        List<Long> found = new ArrayList<>();
+        for (Map<String,Reaction> held : reactions.values())
+            for (Reaction reaction : held.values()) found.add(reaction.seq);
+        long[] numbers = new long[found.size()];
+        for (int i = 0; i < numbers.length; i++) numbers[i] = found.get(i);
+        return numbers;
+    }
+
+    /**
+     * Takes back the reactions that were asked about and no longer stand.
+     *
+     * @return the chats that changed. One with nothing left to show is no longer tracked.
+     */
+    List<String> unreact(long[] asked, java.util.Set<Long> standing) {
+        java.util.Set<Long> gone = new java.util.HashSet<>();
+        for (long seq : asked) if (!standing.contains(seq)) gone.add(seq);
+        List<String> changed = new ArrayList<>();
+        for (String thread : new ArrayList<>(reactions.keySet())) {
+            Map<String,Reaction> held = reactions.get(thread);
+            boolean taken = false;
+            for (java.util.Iterator<Reaction> each = held.values().iterator(); each.hasNext();)
+                if (gone.contains(each.next().seq)) {
+                    each.remove();
+                    taken = true;
+                }
+            if (!taken) continue;
+            changed.add(thread);
+            if (!held.isEmpty()) continue;
+            reactions.remove(thread);
+            if (shown.get(thread).isEmpty() && reply(thread) == null) remove(thread);
+        }
+        return changed;
+    }
+
+    /** Whether nothing but reactions is new in this chat: no message, no reply of the person's. */
+    boolean onlyReactions(String thread) {
+        List<Notice> received = shown.get(thread);
+        Answer answer = answers.get(thread);
+        return reactions.containsKey(thread) && received != null && received.isEmpty()
+                && (answer == null || answer.reply == null && answer.sent.isEmpty());
     }
 
     // ---- replies -------------------------------------------------------------------------------
@@ -213,13 +303,15 @@ final class ActiveNotices {
         while (answer.sent.size() > LINES) answer.sent.remove(0);
     }
 
-    /** Received lines and confirmed replies, oldest first. */
+    /** Received lines, reactions and confirmed replies, oldest first. */
     List<Notice> lines(String thread) {
         List<Notice> result = new ArrayList<>();
         List<Notice> received = shown.get(thread);
         if (received != null) result.addAll(received);
         Answer answer = answers.get(thread);
         if (answer != null) result.addAll(answer.sent);
+        Map<String,Reaction> held = reactions.get(thread);
+        if (held != null) for (Reaction reaction : held.values()) result.add(reaction.notice);
         result.sort(Comparator.comparing(Notice::position));
         if (result.size() > LINES) result.subList(0, result.size()-LINES).clear();
         return result;
