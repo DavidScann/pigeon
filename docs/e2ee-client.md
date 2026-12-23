@@ -293,6 +293,10 @@ The web-session thread starts the client on its own thread once the bootstrap pa
 - **Receive.** Text with a thread key is saved through the web connector's checkpoint chain (label
   `e2ee`, one shared write lock). Messages without a thread key count as `unmapped`; unsupported content,
   unusable ids or text and refused changes count as `other`; decrypt failures are counted with their kind code.
+  What a person sent but the client does not read (view-once media, location, live location, contacts, a new
+  poll, a group invite, the newer camera photo or video) is `Content::Unshown` and is saved as a row of its own
+  [kind](native-android.md#messages-only-messenger-can-show-unverified-live), with no body and nothing from the
+  payload. The type is read from the field number; an empty or malformed field stays unsupported.
   A one-to-one chat's thread key is the other person's account ID, which is not the web thread key, so
   the message first lands under a key with no thread row. `adopt_orphan_messages` then moves it into
   a unique encrypted type 15 thread containing just the account and that person.
