@@ -201,12 +201,10 @@ pub(super) fn available(connection: &Connection) -> Result<bool, StorageError> {
 }
 
 pub(super) fn exact(connection: &Connection, name: &str, expected: &str) -> Result<bool, StorageError> {
+    // A page asks this for many tables. Kept compiled, it still reads the schema every time.
     let schema: Option<String> = connection
-        .query_row(
-            "SELECT sql FROM sqlite_schema WHERE name=?1 COLLATE NOCASE AND type IN ('table','view')",
-            [name],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT sql FROM sqlite_schema WHERE name=?1 COLLATE NOCASE AND type IN ('table','view')")?
+        .query_row([name], |r| r.get(0))
         .optional()?;
     match schema.as_deref() {
         None => Ok(false),

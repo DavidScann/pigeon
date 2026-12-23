@@ -7,6 +7,7 @@
 
 use super::{InboxStore, StorageError, error, read_progress, state, threads_schema, valid_id};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use std::collections::HashSet;
 
 pub(super) const DDL: &str = "CREATE TABLE inbox_mentions(message_id TEXT NOT NULL,offset_units INTEGER NOT NULL CHECK(offset_units>=0),length_units INTEGER NOT NULL CHECK(length_units>0),target TEXT NOT NULL,PRIMARY KEY(message_id,offset_units)) STRICT, WITHOUT ROWID";
 
@@ -131,6 +132,18 @@ fn stale(connection: &Connection, message_id: &str) -> Result<bool, StorageError
              AND (edited_at_ms IS NOT NULL OR unsent=1))",
         )?
         .query_row([message_id], |r| r.get(0))?)
+}
+
+/// Which of these messages have mentions stored, so that a page looks no further for the rest.
+pub(super) fn among(connection: &Connection, ids: &[String]) -> Result<HashSet<String>, StorageError> {
+    if ids.is_empty() || !available(connection)? {
+        return Ok(HashSet::new());
+    }
+    let marks = std::iter::repeat_n("?", ids.len()).collect::<Vec<_>>().join(",");
+    let mut query = connection
+        .prepare(&format!("SELECT DISTINCT message_id FROM inbox_mentions WHERE message_id IN ({marks})"))?;
+    let rows = query.query_map(rusqlite::params_from_iter(ids), |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// What to show for one message. `body` may be a shortened preview: spans past its end are

@@ -199,7 +199,8 @@ impl InboxReader {
             drop(known);
             // Mentions decorate a message; a stored identifier in its text is shown as a name.
             let mut bodies = HashMap::<String, String>::new();
-            for m in &page.messages {
+            let mentioning = super::mentions::among(tx, &ids).unwrap_or_default();
+            for m in page.messages.iter().filter(|m| mentioning.contains(&m.id)) {
                 if details.get(&m.id).is_some_and(|detail| detail.event || detail.unsent) {
                     continue;
                 }

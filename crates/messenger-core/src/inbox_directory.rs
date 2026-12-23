@@ -6,7 +6,7 @@
 //! server left unnamed and to show who sent a message. Names are personal
 //! data: nothing here logs, formats or returns one outside a result value.
 
-use super::{InboxReader, InboxStore, MAX_NAME_BYTES, StorageError, ThreadFolder, blocks, error, folders, nicknames, read_progress, valid_id};
+use super::{InboxReader, InboxStore, MAX_NAME_BYTES, StorageError, ThreadFolder, blocks, error, folders, nicknames, read_progress, state::exact, valid_id};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::HashMap;
 
@@ -126,18 +126,6 @@ pub struct CallTarget {
 /// A foreign definition is refused rather than trusted.
 pub(super) fn available(connection: &Connection) -> Result<bool, StorageError> {
     Ok(exact(connection, "inbox_contacts", CONTACTS_TABLE)? && exact(connection, "inbox_participants", PARTICIPANTS_TABLE)?)
-}
-
-fn exact(connection: &Connection, name: &str, expected: &str) -> Result<bool, StorageError> {
-    let schema: Option<String> = connection.query_row(
-        "SELECT sql FROM sqlite_schema WHERE name=?1 COLLATE NOCASE AND type IN ('table','view')",
-        [name], |r| r.get(0),
-    ).optional()?;
-    match schema.as_deref() {
-        None => Ok(false),
-        Some(sql) if sql == expected => Ok(true),
-        Some(_) => Err(error("schema_unsupported", "Unsupported inbox database schema")),
-    }
 }
 
 /// Creates whichever of the two tables is absent.
