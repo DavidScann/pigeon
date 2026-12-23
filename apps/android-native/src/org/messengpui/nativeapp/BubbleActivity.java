@@ -259,6 +259,7 @@ public final class BubbleActivity extends Activity {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == WebChatTools.VOICE_REQUEST && tools != null) tools.voicePermissionResult(results);
         if (request == RecentMedia.REQUEST && tools != null) tools.galleryPermissionResult(results);
+        if (request == LocationPrompt.REQUEST && tools != null) tools.locationPermissionResult(results);
     }
 
     @Override public void onBackPressed() {

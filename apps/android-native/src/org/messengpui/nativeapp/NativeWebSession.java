@@ -114,6 +114,12 @@ final class NativeWebSession {
     static native long sendE2eeTextNative(long handle, String threadId, String text);
 
     /**
+     * Queues where the person is for an encrypted chat, on the same terms as {@link #sendE2eeTextNative}.
+     * Also 0 for a point out of range or at 0, 0. Only after the person confirmed it.
+     */
+    static native long sendE2eeLocationNative(long handle, String threadId, double latitude, double longitude);
+
+    /**
      * One reaction on the checked route. An empty emoji removes it. The worker verifies that
      * the target belongs to this thread. A zero return means nothing was queued.
      */

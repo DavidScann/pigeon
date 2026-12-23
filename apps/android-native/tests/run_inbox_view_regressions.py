@@ -28,7 +28,7 @@ def main():
     production = [source / (name + ".java") for name in (
         "StickerRecents", "NativeInbox", "LinkCard", "LinkCardView", "ReadableContent", "ReadableCard", "NativeWebInbox", "NativeInboxRows", "NativeInboxController", "NativeInputCallbacks",
         "NativeInboxView", "NativeInboxAdapter", "NativeInboxCompose", "NativeInboxEditor", "NativeInboxActivity",
-        "LatestButton", "ChatTheme", "ThemeLook", "ThemedBubble", "ChatThemes", "ThemeArt", "StateMark", "NativeSendBar", "NativeSendFlow", "Mentions", "MentionStyle", "NativeE2eeText", "Palette", "EmojiText", "ChatDrafts", "NativeHistory", "ServerSearch", "RowTime", "InitialDrawable",
+        "LatestButton", "ChatTheme", "ThemeLook", "ThemedBubble", "ChatThemes", "ThemeArt", "StateMark", "NativeSendBar", "NativeSendFlow", "LocationShare", "Mentions", "MentionStyle", "NativeE2eeText", "Palette", "EmojiText", "ChatDrafts", "NativeHistory", "ServerSearch", "RowTime", "InitialDrawable",
         "PollCard", "Polls", "PollFlow", "ChatManageFlow", "NewMessageFlow",
         "MessageActions", "MessageActionIcon", "MessageOverlay", "MessageOverlayPlacement",
         "ComposerPanel", "ComposerPanelState", "ComposerFold", "AttachChoices", "AttachSheet", "AttachmentInput", "MediaData", "MediaFiles", "MediaTransfer", "MediaCleaner", "LargeAttachment", "FileBatch", "HoldToRecord", "HoldToSize", "PictureInput",

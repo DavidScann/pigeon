@@ -25,6 +25,7 @@ mod e2ee_store;
 #[cfg(any(target_os = "android", feature = "host-jni", test))]
 mod chat_drafts;
 mod e2ee_connector;
+mod e2ee_group_lines;
 
 /// Compatibility exports of shared protocol code, independent of local JSON/JNI commands.
 pub use messenger_protocol::{auth_codec, auth_form, auth_request};

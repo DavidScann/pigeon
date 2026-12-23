@@ -94,13 +94,16 @@ public final class ComposerRulesTest {
 
     private static void choices() {
         List<AttachChoices.Choice> secret = AttachChoices.of(true, true, true), plain = AttachChoices.of(false, true, true);
-        check(labels(secret).equals("Camera, Photos & videos, Files, Stickers, Sticker file"), labels(secret));
-        check(labels(plain).equals(labels(secret) + ", Share contact"), "a contact card only without encryption");
-        check(labels(AttachChoices.of(true, false, false)).equals("Photos & videos, Files, Stickers, Sticker file"),
+        check(labels(secret).equals("Camera, Photos & videos, Files, Stickers, Sticker file, Location"), labels(secret));
+        check(labels(plain).equals("Camera, Photos & videos, Files, Stickers, Sticker file, Share contact"),
+                "a contact card only without encryption, and no location there");
+        check(labels(AttachChoices.of(true, false, false)).equals("Photos & videos, Files, Stickers, Sticker file, Location"),
                 "no camera row without a camera app");
+        check(AttachChoices.pickerType(AttachChoices.Kind.LOCATION) == null
+                && !AttachChoices.multiple(AttachChoices.Kind.LOCATION), "a place opens no file picker");
         check(find(plain, AttachChoices.Kind.CONTACT).note.equals("A person saved on this phone")
                 && AttachChoices.pickerType(AttachChoices.Kind.CONTACT) == null, "the card opens no file picker");
-        check(AttachChoices.of(true, true, false).size() == 5 && AttachChoices.of(true, false, true).size() == 5,
+        check(AttachChoices.of(true, true, false).size() == 6 && AttachChoices.of(true, false, true).size() == 6,
                 "either camera is enough");
         check(labels(AttachChoices.camera(true, true, true)).equals("Take photo, Record video"), "the camera's two uses");
         check(labels(AttachChoices.camera(true, false, true)).equals("Record video"), "only what there is");
@@ -122,7 +125,8 @@ public final class ComposerRulesTest {
                 "a plain chat says where its stickers come from");
         for (AttachChoices.Choice choice : secret) {
             check(!choice.label.contains("MP4") && !choice.label.contains("WebP"), "no format names in " + choice.label);
-            if (choice.kind != AttachChoices.Kind.STICKERS) check(choice.note.contains("MB"), choice.label + " says its limit");
+            if (choice.kind != AttachChoices.Kind.STICKERS && choice.kind != AttachChoices.Kind.LOCATION)
+                check(choice.note.contains("MB"), choice.label + " says its limit");
         }
         for (AttachChoices.Kind kind : new AttachChoices.Kind[] {AttachChoices.Kind.PHOTOS, AttachChoices.Kind.FILES})
             check(find(secret, kind).note.contains("10 at once, 100 MB each")

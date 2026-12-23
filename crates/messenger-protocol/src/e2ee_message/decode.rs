@@ -313,6 +313,24 @@ mod tests {
     }
 
     #[test]
+    fn what_we_send_as_a_location_reads_back_as_the_same_place() {
+        let point = crate::e2ee_message::Point::new(-10.25, 106.123_456_7).unwrap();
+        let timer = crate::e2ee_message::EphemeralSetting {
+            expiration_secs: 60, setting_timestamp: Some(1), reset: None, kind: 1,
+        };
+        for stated in [None, Some(&timer)] {
+            let application = crate::e2ee_message::encode::encode_location_application(point, &[7; 32], stated).unwrap();
+            let transport = crate::e2ee_message::encode::encode_transport(&application, 3, None).unwrap();
+            let decoded = decode_message(&transport).unwrap();
+            let Content::Place(place) = decoded.content else { panic!() };
+            assert_eq!((place.latitude_e7, place.longitude_e7, place.live), (-102_500_000, 1_061_234_570, false));
+            assert_eq!((place.name.as_str(), place.address.as_str(), place.typed), ("", "", None));
+            assert_eq!(decoded.application.franking_key.as_deref(), Some(&[7; 32][..]));
+            assert_eq!(decoded.application.ephemeral.is_some(), stated.is_some());
+        }
+    }
+
+    #[test]
     fn a_location_share_with_a_readable_point_is_a_place() {
         let body = location_share("messenger://location_share?lat=10.5&long=-106.25", Some("meet here"));
         let Content::Place(place) = content(&body) else { panic!() };

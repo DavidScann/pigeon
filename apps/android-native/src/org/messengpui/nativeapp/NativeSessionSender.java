@@ -170,6 +170,14 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         return request;
     }
 
+    @Override public long location(String thread, double latitude, double longitude) {
+        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
+        if (!allowed(snapshot) || !snapshot.canSend(Kind.ENCRYPTED)) return 0;
+        long request = NativeWebSession.sendE2eeLocationNative(snapshot.handle, thread, latitude, longitude);
+        if (request != 0) tracked.sentOn = snapshot.handle;
+        return request;
+    }
+
     @Override public long[] progress(long request) { return NativeMedia.uploadProgress(tracked.sentOn, request); }
 
     @Override public long react(String thread, Kind kind, String messageId, String emoji) {

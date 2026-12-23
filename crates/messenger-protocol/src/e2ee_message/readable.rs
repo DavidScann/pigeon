@@ -49,6 +49,57 @@ impl fmt::Debug for Place {
     }
 }
 
+/// Where the sender is now, as it is sent: millionths of a degree, in range and not 0, 0 (which
+/// is what a phone without a fix tends to say). `Debug` hides both numbers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Point {
+    latitude_micro: i32,
+    longitude_micro: i32,
+}
+
+impl fmt::Debug for Point {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Point(..)")
+    }
+}
+
+impl Point {
+    pub fn new(latitude: f64, longitude: f64) -> Option<Self> {
+        let micro = |value: f64, limit: f64| {
+            (value.is_finite() && value.abs() <= limit).then(|| (value * 1e6).round() as i32)
+        };
+        let point = Self { latitude_micro: micro(latitude, 90.0)?, longitude_micro: micro(longitude, 180.0)? };
+        (point.latitude_micro != 0 || point.longitude_micro != 0).then_some(point)
+    }
+
+    /// Ten-millionths of a degree, as a received place keeps them.
+    pub fn latitude_e7(self) -> i32 {
+        self.latitude_micro * 10
+    }
+
+    pub fn longitude_e7(self) -> i32 {
+        self.longitude_micro * 10
+    }
+
+    /// The address the share's button states. At most six decimals and always a point, as
+    /// integers are written the same in every language.
+    pub(super) fn link(self) -> String {
+        format!("{LOCATION_LINK}lat={}&long={}", degrees_text(self.latitude_micro), degrees_text(self.longitude_micro))
+    }
+}
+
+fn degrees_text(micro: i32) -> String {
+    let (sign, value) = (if micro < 0 { "-" } else { "" }, micro.unsigned_abs());
+    let mut out = format!("{sign}{}.{:06}", value / 1_000_000, value % 1_000_000);
+    while out.ends_with('0') {
+        out.pop();
+    }
+    if out.ends_with('.') {
+        out.pop();
+    }
+    out
+}
+
 /// A poll's question and choices. Votes are sealed to the poll and are not read.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PollText {
@@ -404,6 +455,34 @@ mod tests {
         let found = Contact::new("x", many.iter().map(String::as_str), []).unwrap();
         assert_eq!(found.details.len(), MAX_CONTACT_DETAILS);
         assert_eq!(Contact::new(&"é".repeat(5_000), ["55501000"], []).unwrap().name.chars().count(), MAX_CONTACT_NAME_CHARS + 1);
+    }
+
+    #[test]
+    fn a_sent_point_is_written_with_a_point_and_read_back_the_same() {
+        let link = |latitude, longitude| Point::new(latitude, longitude).map(Point::link);
+        for (latitude, longitude, text) in [
+            (10.5, -106.25, "lat=10.5&long=-106.25"),
+            (-0.5, 0.000_001, "lat=-0.5&long=0.000001"),
+            (12.0, 180.0, "lat=12&long=180"),
+            (-90.0, -180.0, "lat=-90&long=-180"),
+            (1.234_567_89, 100.000_000_4, "lat=1.234568&long=100"),
+            (0.0, 3.0, "lat=0&long=3"),
+        ] {
+            let sent = link(latitude, longitude).unwrap();
+            assert_eq!(sent, format!("{LOCATION_LINK}{text}"));
+            let point = Point::new(latitude, longitude).unwrap();
+            let (lat, long) = linked(&sent).unwrap();
+            assert_eq!(degrees_e7(lat, 90.0), Some(point.latitude_e7()));
+            assert_eq!(degrees_e7(long, 180.0), Some(point.longitude_e7()));
+        }
+        for (latitude, longitude) in [
+            (f64::NAN, 1.0), (1.0, f64::NAN), (f64::INFINITY, 1.0), (1.0, f64::NEG_INFINITY),
+            (90.000_001, 0.0), (-90.5, 0.0), (0.0, 180.000_001), (0.0, -181.0),
+            (0.0, 0.0), (-0.0, -0.0), (0.000_000_4, -0.000_000_4),
+        ] {
+            assert_eq!(link(latitude, longitude), None, "{latitude} {longitude}");
+        }
+        assert_eq!(format!("{:?}", Point::new(10.5, -106.25).unwrap()), "Point(..)");
     }
 
     #[test]

@@ -14,7 +14,7 @@ import android.widget.TextView;
  * The accessible button label and click handling belong to the TextView. */
 final class ChatHeaderIcon extends Drawable {
     enum Icon { BACK, FIND, PHONE, VIDEO, MORE, ATTACH, FACE, MIC, SEND, BELL, BELL_OFF, COMPOSE, CHEVRON, KEYBOARD, CAMERA, PHOTOS, FILE, STICKER,
-            SETTINGS, REQUESTS, SPAM, ARCHIVE, MOON, PREVIEW, SEEN, SIGNAL, DATA, LOG_OUT, LOCK, PERSON, BLOCK, CODE }
+            SETTINGS, REQUESTS, SPAM, ARCHIVE, MOON, PREVIEW, SEEN, SIGNAL, DATA, LOG_OUT, LOCK, PERSON, BLOCK, CODE, PIN }
     private final Icon icon;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -179,6 +179,11 @@ final class ChatHeaderIcon extends Drawable {
         } else if (icon == Icon.PERSON) {
             path.addCircle(12,8,4.5f, Path.Direction.CW);
             path.moveTo(3.5f,21); path.cubicTo(4,13.5f,20,13.5f,20.5f,21); path.close();
+        } else if (icon == Icon.PIN) {
+            path.moveTo(12,21.5f); path.cubicTo(7,15.5f,4.5f,12.5f,4.5f,9.5f);
+            path.cubicTo(4.5f,5.4f,7.9f,2.5f,12,2.5f); path.cubicTo(16.1f,2.5f,19.5f,5.4f,19.5f,9.5f);
+            path.cubicTo(19.5f,12.5f,17,15.5f,12,21.5f); path.close();
+            path.addCircle(12,9.5f,2.6f, Path.Direction.CW);
         } else if (icon == Icon.BLOCK) {
             path.addCircle(12,12,9.4f, Path.Direction.CW);
             path.moveTo(5.4f,5.4f); path.lineTo(18.6f,18.6f);

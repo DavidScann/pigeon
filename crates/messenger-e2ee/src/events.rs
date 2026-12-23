@@ -156,6 +156,9 @@ pub enum ClientEvent {
     /// so it was not missed (an implementation choice from the stanza's tag and `reason`).
     Call { token: u64, offer: bool, video: bool, timestamp: u64, caller: u64, answered: bool },
     ChatActivity(crate::activity::ChatActivity),
+    /// A group notice that states a change a chat shows a line for. Its acknowledgement
+    /// does not wait for the owner.
+    Group(Box<crate::group_notice::GroupNotice>),
     Message(Box<IncomingMessage>),
     DecryptFailed(DecryptFailed),
     /// Storage failed; the connection is being closed.

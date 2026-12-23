@@ -672,6 +672,17 @@ final class NativeSendBar {
         return handedOver(acceptsFile(target, opened) && flow.submitFile(target, file));
     }
 
+    /** Whether {@code target} is still the chat on screen, whatever the connection did meanwhile. */
+    boolean shows(String target) { return flow.shows(target); }
+
+    /**
+     * Where the person is, into the encrypted chat on screen. The connection may have been renewed while they looked
+     * at a map, so only the chat must be the same; leaving it ends the question before this.
+     */
+    boolean sendLocation(String target, double latitude, double longitude) {
+        return handedOver(acceptsFile(target, generation()) && flow.submitLocation(target, latitude, longitude));
+    }
+
     /** Whether {@code target} is still the chat of generation {@code opened}, open and connected. */
     boolean holds(String target, long opened) { return generation() == opened && flow.reaches(target); }
 

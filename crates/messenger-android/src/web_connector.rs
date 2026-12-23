@@ -1113,7 +1113,7 @@ pub(crate) fn send_kind(inbox: &std::path::Path, account: &str, thread_id: &str)
 
 #[cfg(any(target_os = "android", feature = "host-jni"))]
 mod jni_boundary {
-    use jni::{JNIEnv, objects::{JByteArray, JClass, JIntArray, JObject, JObjectArray, JString}, sys::{jboolean, jint, jlong, jobjectArray, jstring, JNI_FALSE}};
+    use jni::{JNIEnv, objects::{JByteArray, JClass, JIntArray, JObject, JObjectArray, JString}, sys::{jboolean, jdouble, jint, jlong, jobjectArray, jstring, JNI_FALSE}};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use zeroize::Zeroizing;
 
@@ -1431,6 +1431,19 @@ mod jni_boundary {
             let Ok(thread_id) = crate::inbox_jni::identifier(&mut env,&thread_id) else { return 0 };
             let Ok(text) = crate::inbox_jni::read_text(&mut env,&text,super::MAX_TEXT_BYTES as i32) else { return 0 };
             shared.queue_e2ee_text(&thread_id, &text).map_or(0, |request| request as jlong)
+        })).unwrap_or(0)
+    }
+
+    /// Where the person is, for an encrypted chat, after they confirmed it. 0 when refused:
+    /// sending is off, not connected, or no point at all. Nothing here logs the numbers.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendE2eeLocationNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_id: JString<'_>, latitude: jdouble, longitude: jdouble,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let Some(shared) = super::session(handle as u64) else { return 0 };
+            let Ok(thread_id) = crate::inbox_jni::identifier(&mut env,&thread_id) else { return 0 };
+            shared.queue_e2ee_location(&thread_id, latitude, longitude).map_or(0, |request| request as jlong)
         })).unwrap_or(0)
     }
 
