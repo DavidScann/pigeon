@@ -46,11 +46,21 @@ final class MediaCleaner {
     static Cleaned parse(byte[] d) {
         if (d.length > AttachmentInput.LIMIT) return null;
         String type = imageType(d);
-        if ("image/jpeg".equals(type)) return jpeg(d);
+        if ("image/jpeg".equals(type)) return jpeg(d, true);
         if ("image/png".equals(type)) return png(d);
         if ("image/webp".equals(type)) return webp(d);
         if (d.length >= 12 && is(d, 4, "ftyp")) return movie(d);
         return null;
+    }
+
+    /**
+     * A JPEG with its picture and nothing else: no colour profile either, for one that was decoded into sRGB.
+     * Null when it cannot be parsed for certain.
+     */
+    static Cleaned bare(byte[] jpeg) {
+        if (jpeg.length > AttachmentInput.LIMIT || !"image/jpeg".equals(imageType(jpeg))) return null;
+        try { return jpeg(jpeg, false); }
+        catch (RuntimeException unexpected) { return null; }
     }
 
     /** The picture type the first bytes name, or null. This says nothing about the rest of the file. */
@@ -111,7 +121,7 @@ final class MediaCleaner {
      * transform and the orientation. Every other application segment, every comment and whatever follows the end
      * of the picture is left out, which includes the further pictures of a multi-picture or motion photo.
      */
-    private static Cleaned jpeg(byte[] d) {
+    private static Cleaned jpeg(byte[] d, boolean profile) {
         Pieces out = new Pieces(d);
         out.keep(0, 2);
         int at = 2;
@@ -148,7 +158,7 @@ final class MediaCleaner {
                     }
                 }
             } else if (marker == 0xe2) {
-                if (n >= 12 && is(d, data, "ICC_PROFILE\0")) out.keep(at, end - at);
+                if (profile && n >= 12 && is(d, data, "ICC_PROFILE\0")) out.keep(at, end - at);
             } else if (marker == 0xee) {
                 if (n >= 12 && is(d, data, "Adobe")) {
                     out.add(new byte[] {(byte) 0xff, (byte) 0xee, 0, 14});
@@ -181,7 +191,7 @@ final class MediaCleaner {
     // ---- Orientation ----------------------------------------------------------------------------
 
     /** The orientation in the first directory of a TIFF block: 1 when it names none, -1 when it cannot be read. */
-    private static int orientation(byte[] d, int at, int n) {
+    static int orientation(byte[] d, int at, int n) {
         if (n < 8) return -1;
         boolean little = d[at] == 'I' && d[at + 1] == 'I';
         if (!little && !(d[at] == 'M' && d[at + 1] == 'M') || number(d, at + 2, 2, little) != 42) return -1;
