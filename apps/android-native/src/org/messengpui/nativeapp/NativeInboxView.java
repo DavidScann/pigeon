@@ -200,6 +200,8 @@ final class NativeInboxView {
     private final LinearLayout titles;
     /** Offered while the chat list is filtered: search the text of all messages for the same words. */
     private final TextView searchMessages;
+    /** Opens the unread chats. */
+    private final TextView unreadOnly;
     private final EditText search;
     private final InboxList rows;
     private final NativeInboxAdapter adapter;
@@ -412,6 +414,16 @@ final class NativeInboxView {
         editor.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
         submit = action("Search", this::submitQuery);
         editor.addView(submit, new LinearLayout.LayoutParams(-2, -2));
+        // Beside the search box of the signed-in chat list only.
+        unreadOnly = action("Unread", () -> {
+            if (!sameRoute(controller.state()) || displayed.screen != Screen.THREADS
+                    || displayed.list != ThreadList.CHATS) return;
+            hideKeyboard();
+            showList(ThreadList.UNREAD);
+        });
+        unreadOnly.setContentDescription("Show unread chats only");
+        unreadOnly.setVisibility(View.GONE);
+        editor.addView(unreadOnly, new LinearLayout.LayoutParams(-2, -2));
         LinearLayout searching = new LinearLayout(context);
         searching.setOrientation(LinearLayout.VERTICAL);
         searching.addView(editor, new LinearLayout.LayoutParams(-1, -2));
@@ -806,7 +818,7 @@ final class NativeInboxView {
                 && pane.loaded && !pane.rows.isEmpty());
         if (routeChanged) {
             boolean scoped = searching && state.searchThreadId != null;
-            // The thread screen is showing Message requests, Spam or Archived.
+            // The thread screen is showing Message requests, Spam, Archived or the unread chats.
             boolean folder = state.screen == Screen.THREADS && state.list != ThreadList.CHATS;
             boolean chats = state.screen == Screen.THREADS && !folder;
             String opened = history ? state.selectedThreadId : null;
@@ -836,6 +848,7 @@ final class NativeInboxView {
             if (readOnly && (history || scoped)) refreshHeading();
             // The signed-in list searches messages from its search box; Settings lead to the status.
             showAction(messages, chats && !readOnly);
+            showAction(unreadOnly, chats && readOnly);
             if (compose != null) showAction(compose, chats);
             if (settings != null) showAction(settings, chats);
             boolean root = settings != null && chats;
@@ -997,7 +1010,9 @@ final class NativeInboxView {
     /** Whether older rows of the list on show can be asked for. A search pages its own server matches. */
     private boolean serverHasOlder() {
         if (features == null || !live()) return false;
-        if (displayed.screen == Screen.THREADS) return !NativeInboxController.hasQueryText(query(displayed));
+        // The unread chats are the saved ones: opening that list asks Messenger for nothing.
+        if (displayed.screen == Screen.THREADS)
+            return displayed.list != ThreadList.UNREAD && !NativeInboxController.hasQueryText(query(displayed));
         NativeInbox.Message thread = threadRow(displayed);
         return thread == null || !thread.encrypted;
     }

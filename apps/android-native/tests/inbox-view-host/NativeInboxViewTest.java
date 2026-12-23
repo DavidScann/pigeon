@@ -2439,6 +2439,33 @@ public final class NativeInboxViewTest {
         } finally { senderForNext = null; featuresForNext = null; }
     }
 
+    private static TextView unreadButton(Inbox h) {
+        LinearLayout searching = (LinearLayout) h.rootView.getChildAt(1);
+        return (TextView) ((LinearLayout) searching.getChildAt(0)).getChildAt(2);
+    }
+
+    private static void signedInUnreadChats() {
+        try (Inbox h = signedIn(new ScriptedSender(), SECOND, FIRST)) {
+            TextView button = unreadButton(h);
+            check(button.getVisibility() == View.VISIBLE && "Unread".contentEquals(button.getText())
+                    && "Show unread chats only".contentEquals(button.getContentDescription()), "beside the search box");
+            button.performClick();
+            check(h.controller.state().list == NativeInboxController.ThreadList.UNREAD, "the unread chats");
+            h.drain();
+            h.complete(null, null, page(null));
+            check(h.requestedList == NativeInboxController.ThreadList.UNREAD && h.requestedList.code == 4,
+                    "read from the saved inbox");
+            check("Unread".contentEquals(h.title.getText()), "named");
+            h.notice("No unread chats");
+            check(button.getVisibility() == View.GONE, "not offered inside itself");
+            h.view.back();
+            h.drain();
+            check(h.controller.state().list == NativeInboxController.ThreadList.CHATS && h.exits == 0
+                    && h.adapter.getCount() == 2, "Back returns to every chat as it was");
+            check(button.getVisibility() == View.VISIBLE, "offered again");
+        }
+    }
+
     private static void messageSearchFromTheSearchBox() {
         try (Inbox h = signedIn(new ScriptedSender(), SECOND, FIRST)) {
             h.search.setText("  ");
@@ -4753,6 +4780,7 @@ public final class NativeInboxViewTest {
         signedInListHeader();
         signedInListSaysWhoIsBeingTyped();
         signedInListShowsAndClearsUnreadMarks();
+        signedInUnreadChats();
         messageSearchFromTheSearchBox();
         chatDetailsFromTheChat();
         signedInServerSearch();

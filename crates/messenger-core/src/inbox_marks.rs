@@ -79,3 +79,51 @@ impl InboxStore {
         Ok(rows.next()?.map(|row| row.get(0)).transpose()?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::{InboxReader, ThreadFolder, ThreadList, ThreadMeta};
+
+    #[test]
+    fn the_unread_list_pages_every_unread_or_marked_chat_of_the_main_list_and_no_other() {
+        let dir = std::env::temp_dir().join(format!("messengpui-unread-list-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let _ = std::fs::remove_file(&path);
+        let mut store = InboxStore::open(&path, "7").unwrap();
+        // Ids 100 to 129, newest last. Every third has a count, every fifth of the rest a mark.
+        let chats: Vec<_> = (100..130).map(|id: u64| ThreadMeta { thread_id: id.to_string(), name: None, kind: 1,
+            encrypted: false, last_activity_ms: id, unread_count: Some(u32::from(id % 3 == 0)), has_messages: false })
+            .collect();
+        store.upsert_threads("7", &chats).unwrap();
+        for id in (100..130).filter(|id| id % 3 != 0 && id % 5 == 0) {
+            assert!(store.set_unread_mark("7", &id.to_string(), true).unwrap());
+        }
+        assert!(!store.set_unread_mark("7", "999", true).unwrap(), "no such chat");
+        // A request is not in the main list, however unread it is; an archived chat is not either.
+        store.set_thread_folders("7", &[("129".into(), ThreadFolder::Requests), ("126".into(), ThreadFolder::Archived)])
+            .unwrap();
+        drop(store);
+        let expected: Vec<String> = (100..129).rev().filter(|id| *id != 126 && (id % 3 == 0 || id % 5 == 0))
+            .map(|id: u64| id.to_string()).collect();
+        let mut reader = InboxReader::default();
+        let (mut seen, mut cursor) = (Vec::new(), None::<String>);
+        loop {
+            let page = reader.thread_summaries_in_list(&path, "7", ThreadList::Unread, cursor.as_deref(), 4).unwrap();
+            assert!(page.rows.len() == 4 || page.next_cursor.is_none(), "full pages of unread chats");
+            seen.extend(page.rows.into_iter().map(|row| row.thread.thread_id));
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(seen, expected);
+        // A cursor belongs to its list.
+        let chats = reader.thread_summaries_in_list(&path, "7", ThreadList::Chats, None, 4).unwrap().next_cursor.unwrap();
+        let unread = reader.thread_summaries_in_list(&path, "7", ThreadList::Unread, None, 4).unwrap().next_cursor.unwrap();
+        assert!(reader.thread_summaries_in_list(&path, "7", ThreadList::Unread, Some(&chats), 4).is_err());
+        assert!(reader.thread_summaries_in_list(&path, "7", ThreadList::Chats, Some(&unread), 4).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
