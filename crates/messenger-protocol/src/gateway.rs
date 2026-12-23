@@ -13,6 +13,7 @@ pub mod ids;
 mod json;
 pub mod machine;
 pub mod manage;
+pub mod media;
 pub mod people;
 pub mod polls;
 pub mod request;

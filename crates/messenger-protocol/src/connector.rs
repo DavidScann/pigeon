@@ -16,6 +16,7 @@ mod core;
 mod history;
 mod http;
 mod manage;
+mod media;
 mod people;
 mod polls;
 mod search;

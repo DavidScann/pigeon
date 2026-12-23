@@ -992,6 +992,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                 ConnectorEvent::Draining => {}
                 ConnectorEvent::PeopleFound { task_id, people } => shared.people_found(task_id,people,&store,&account),
                 ConnectorEvent::HistoryAnswered { task_id, accepted } => shared.history_answered(task_id,accepted),
+                ConnectorEvent::MediaFound { .. } => {}
                 ConnectorEvent::MessagesFound { task_id, page } => shared.messages_found(task_id,page,&mut store,&account),
                 ConnectorEvent::ChatRequest { task_id, outcome, followups } => shared.chat_answered(task_id,outcome,&followups),
                 ConnectorEvent::ManageResult { task_id, outcome, created } => {
@@ -2254,7 +2255,7 @@ mod tests {
             (42,"https://example.fbcdn.net/a",0),
             (42,"https://example.fbcdn.net/a",0),
         ] {
-            let records = [Record::Message(message("m",42,None)),Record::Attachment(AttachmentRef { card: None,
+            let records = [Record::Message(message("m",42,None)),Record::Attachment(AttachmentRef { card: None, timestamp_ms: None,
                 kind:AttachmentKind::Sticker,thread_key:Some(thread), message_id:"m".into(),
                 url:Some(url.into()), mime:Some("image/webp".into()),
                 index:None, attachment_id:None, filename:None, preview_url:None,

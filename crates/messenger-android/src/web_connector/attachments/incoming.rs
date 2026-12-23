@@ -662,7 +662,7 @@ mod tests {
     }
 
     fn part(id: &str, thread: i64, index: u32, mime: &str) -> Record {
-        Record::Attachment(AttachmentRef { card: None,
+        Record::Attachment(AttachmentRef { card: None, timestamp_ms: None,
             kind: AttachmentKind::Blob,
             preview_url: Some(format!("https://example.fbcdn.net/preview-{index}")),
             thread_key: Some(thread),
