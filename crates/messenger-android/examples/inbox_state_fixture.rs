@@ -1,6 +1,6 @@
 //! Synthetic, offline fixture for the Java/JNI test of edited, unsent, attachment and reacted messages.
 
-use messenger_core::sqlite::inbox::{ChatTimer, ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PinUpdate, PlainCard, PollChange, PollUpdate, Readable, Receipt, ReplyLink, StoredPlace, StoredPoll, ThreadFolder, ThreadMeta};
+use messenger_core::sqlite::inbox::{ChatTimer, ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PinUpdate, PlainCard, PollChange, PollUpdate, Readable, Receipt, ReplyLink, StoredContact, StoredPlace, StoredPoll, ThreadFolder, ThreadMeta};
 use std::error::Error;
 
 const ACCOUNT: &str = "7";
@@ -122,7 +122,8 @@ fn add_unshown(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
 }
 
 /// An encrypted chat of what is shown from what arrived: a place with and without a name, one with
-/// typed words, a live location, a poll and a message edited twice. All made up.
+/// typed words, a live location, a poll, a message edited twice, a contact card, a line with a street address
+/// and a group shared with the other person, for their page. All made up.
 fn add_readable(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     const CHAT: &str = "33";
     const START: u64 = 1_766_200_000_000;
@@ -165,6 +166,24 @@ fn add_readable(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     })?;
     store.apply_edit(ACCOUNT, "edited-twice", CHAT, "synthetic see you at six", START + 6 * 60_000)?;
     store.apply_edit(ACCOUNT, "edited-twice", CHAT, "synthetic see you at half past six", START + 7 * 60_000)?;
+    store.insert_attachment(ACCOUNT, &row("contact-card", "", 8), MessageKind::Contact)?;
+    let contact = StoredContact {
+        name: "Sample Person".into(),
+        details: vec![(false, "+1 555 0100".into()), (true, "sample@example.com".into())],
+    };
+    store.store_readable(ACCOUNT, CHAT, "contact-card", CHAT, Readable::Contact(&contact))?;
+    store.apply_batch(&InboxBatch {
+        account: ACCOUNT.into(),
+        expected_checkpoint: store.checkpoint()?,
+        next_checkpoint: "readable-2".into(),
+        messages: vec![row("street", "synthetic come to 1600 Amphitheatre Parkway, Mountain View, CA 94043", 9)],
+    })?;
+    store.upsert_threads(ACCOUNT, &[ThreadMeta {
+        thread_id: "shared".into(), name: Some("Synthetic weekend".into()), kind: 16, encrypted: true,
+        last_activity_ms: START, unread_count: Some(0), has_messages: false,
+    }])?;
+    let member = |id: &str| ParticipantChange::Add { thread_id: "shared".into(), contact_id: id.into() };
+    store.apply_participants(ACCOUNT, &[member(ACCOUNT), member(CHAT), member("31")])?;
     Ok(())
 }
 
