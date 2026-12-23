@@ -23,6 +23,11 @@ public class EditText extends TextView {
     }
 
     public void setInputType(int type) {}
+    public android.view.inputmethod.InputConnection onCreateInputConnection(
+            android.view.inputmethod.EditorInfo info) { return null; }
+    /** The last menu item that reached the box itself. */
+    public int menuForTest;
+    public boolean onTextContextMenuItem(int item) { menuForTest = item; return true; }
     public void setHintTextColor(int color) {}
     public void setImeOptions(int value) { imeOptions = value; }
     public int getImeOptions() { return imeOptions; }

@@ -1,3 +1,5 @@
 package android.view;
 
-public interface ViewParent {}
+public interface ViewParent {
+    default void requestDisallowInterceptTouchEvent(boolean disallow) {}
+}

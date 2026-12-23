@@ -19,6 +19,8 @@ public final class MotionEvent {
     public long getDownTime() { return 0; }
     public float getX() { return x; }
     public float getY() { return y; }
+    public float getRawX() { return x; }
+    public float getRawY() { return y; }
     public MotionEvent(int action) { this.action = action; }
     public int getActionMasked() { return action; }
 }

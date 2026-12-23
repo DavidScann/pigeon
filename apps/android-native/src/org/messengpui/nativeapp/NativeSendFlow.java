@@ -269,6 +269,15 @@ final class NativeSendFlow {
                 && (checkedConnection != sender.connection() || checkedRoutes < 0 || checkedRoutes != sender.routeRevision(thread));
     }
 
+    /** The number of the request in flight, or 0. */
+    long request() { return tracked.request; }
+
+    /** What the session knows of one request, for whoever sends several in turn. */
+    Outcome outcome(long request) { return sender == null ? null : sender.outcome(request); }
+
+    /** Whether the session can still report. */
+    boolean live() { return sender != null && sender.live(); }
+
     /** Whether a request is waiting for the session to say how it ended. */
     boolean sending() { return tracked.request != 0; }
 

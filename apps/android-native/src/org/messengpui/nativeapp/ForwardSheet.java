@@ -71,6 +71,7 @@ final class ForwardSheet {
     private NativeInbox.Message first;
     private EditText query;
     private EditText caption;
+    private String warning;
     private TextView status;
     private BaseAdapter adapter;
     private String cursor;
@@ -140,6 +141,9 @@ final class ForwardSheet {
     /** Call before {@link #show}. Picking a chat sends nothing: its Send button still has to be pressed. */
     void first(NativeInbox.Message chat) { first = chat; }
 
+    /** Call before {@link #show}: what to say above the list about the files, or null. */
+    void warn(String line) { warning = line; }
+
     void show() {
         dialog = new Dialog(activity, palette.dark ? android.R.style.Theme_Material_NoActionBar
                 : android.R.style.Theme_Material_Light_NoActionBar);
@@ -182,6 +186,11 @@ final class ForwardSheet {
         what.setEllipsize(TextUtils.TruncateAt.END);
         content.addView(what, new LinearLayout.LayoutParams(0, -2, 1));
         column.addView(content);
+        if (warning != null) {
+            TextView note = text(warning, 14, palette.danger);
+            note.setPadding(dp(16), 0, dp(16), dp(8));
+            column.addView(note, new LinearLayout.LayoutParams(-1, -2));
+        }
         if (caption != null) {
             caption.setPadding(dp(16), dp(8), dp(16), dp(8));
             column.addView(caption, new LinearLayout.LayoutParams(-1, -2));

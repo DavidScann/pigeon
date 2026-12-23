@@ -37,6 +37,9 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/ChatLinks.java" "$web_repo/tests/web-session-host/ChatLinksTest.java" \
     "$web_src/Mentions.java" "$web_repo/tests/web-session-host/MentionsTest.java" \
     "$web_src/LinkCard.java" "$web_repo/tests/web-session-host/LinkCardTest.java" \
+    "$web_src/MediaCleaner.java" "$web_repo/tests/web-session-host/MediaCleanerTest.java" \
+    "$web_src/FileBatch.java" "$web_repo/tests/web-session-host/FileBatchTest.java" "$web_src/BatchConfirm.java" \
+    "$web_src/HoldToRecord.java" "$web_repo/tests/web-session-host/HoldToRecordTest.java" \
     "$web_src/VoiceRecorder.java" "$web_src/CameraCapture.java" "$web_src/CaptureProvider.java" \
     "$web_src/SharedMedia.java" "$web_src/SharedMediaScreen.java" "$web_src/PinnedMessagesScreen.java" "$web_src/PinnedList.java" "$web_src/ReactionSheet.java" "$web_src/ShareOut.java" "$web_src/SharedFileProvider.java" \
     "$web_src/ViewerActions.java" "$web_repo/tests/web-session-host/SharedMediaTest.java" \
@@ -90,6 +93,9 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.GifTranscode
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.StickerRecentsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatMediaTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.EmojiTextTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MediaCleanerTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.FileBatchTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.HoldToRecordTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VoiceRecorderTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CameraCaptureTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.SharedMediaTest

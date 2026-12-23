@@ -7,8 +7,8 @@ import android.provider.MediaStore;
 
 /**
  * Camera capture for a supported chat. The capture intent writes into one app-private cache
- * file exposed through {@link CaptureProvider}; nothing is stripped, and the confirm dialog keeps its
- * metadata warning. The pure rules — mime and file names — are static members for host tests.
+ * file exposed through {@link CaptureProvider}. What is read from it goes through {@link MediaCleaner} like any
+ * other file. The pure rules — mime and file names — are static members for host tests.
  *
  * <p>Implementation choice: photos are JPEG and videos MP4, the two formats every camera app writes
  * and the upload path accepts.
