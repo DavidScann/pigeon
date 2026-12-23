@@ -295,7 +295,8 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void forward(NativeInbox.Message row) {
         if (!canForward(row)) { note("This message can\u2019t be forwarded now"); return; }
         String text = sentText(row);
-        if (row.kind == NativeInbox.KIND_TEXT) showForward("Forward", text, null, text, null, 1, null, () -> {}, () -> {});
+        if (row.kind == NativeInbox.KIND_TEXT)
+            showForward("Forward", text, null, text, null, 1, null, null, () -> {}, () -> {});
         else openPart(source.session(), row, null, true);
     }
 
@@ -321,7 +322,7 @@ final class WebChatTools implements NativeInboxView.Features {
         if (shared.isEmpty()) {
             String text = ShareInput.text(words);
             if (text == null) return words == null ? "There is nothing to share." : "This text is empty or too long to send.";
-            showForward("Send to", text, null, text, null, 1, null, () -> closed.accept(null), released);
+            showForward("Send to", text, null, text, null, 1, null, null, () -> closed.accept(null), released);
             return null;
         }
         if (shared.size() > ShareInput.MAX_FILES) return "Share up to " + ShareInput.MAX_FILES + " files at a time.";
@@ -361,7 +362,8 @@ final class WebChatTools implements NativeInboxView.Features {
             boolean supported = NativeSendFlow.File.supportsCaption(read.mime);
             if (!supported && !caption.isEmpty()) note("Only the file will be shared. This format can’t include a caption.");
             offerFile("Send to", ShareInput.kind(read.mime), AttachmentExport.of(read.title, read.mime), read.raw,
-                    false, supported ? caption : null, () -> closed.accept(null), released);
+                    false, supported ? caption : null, read.clean ? null : METADATA_WARNING,
+                    () -> closed.accept(null), released);
         });
     }
 
@@ -371,6 +373,7 @@ final class WebChatTools implements NativeInboxView.Features {
         List<AttachmentExport> names = new ArrayList<>(shared.size());
         ShareSpool opened = null;
         Bitmap first = null;
+        int marked = 0;
         try {
             opened = new ShareSpool(new File(activity.getCacheDir(), "shared"));
             for (Uri file : shared) {
@@ -382,6 +385,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     AttachmentExport as = AttachmentExport.of(read.title, read.mime);
                     opened.add(raw);
                     names.add(as);
+                    if (!read.clean) marked++;
                     if (first == null && as.mime.startsWith("image/")) first = sample(raw, 160);
                 } catch (Exception | OutOfMemoryError unreadable) {
                     // Left out, and the list says so.
@@ -392,6 +396,8 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (IOException full) { /* Told below. */ }
         ShareSpool spool = opened;
         Bitmap picture = first;
+        String warning = marked == 0 ? null : marked == 1 ? "1 file may include location or other metadata."
+                : marked + " files may include location or other metadata.";
         activity.runOnUiThread(() -> {
             boolean gone = disposed || activity.isFinishing() || activity.isDestroyed();
             if (gone || names.isEmpty()) {
@@ -417,7 +423,7 @@ final class WebChatTools implements NativeInboxView.Features {
                         activity.runOnUiThread(() -> done.accept(made));
                     });
                 } catch (RejectedExecutionException closing) { done.accept(null); }
-            }, names.size(), null, () -> closed.accept(null), () -> {
+            }, names.size(), null, warning, () -> closed.accept(null), () -> {
                 later(() -> { wipe(last[0]); spool.close(); });
                 released.run();
             });
@@ -436,11 +442,12 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     private void showForward(String title, String label, Bitmap picture, String text, ForwardFlow.Files made,
-            int count, String caption, Runnable closed, Runnable release) {
+            int count, String caption, String warning, Runnable closed, Runnable release) {
         if (forwarding != null) forwarding.dismiss();
         forwarding = new ForwardSheet(activity, account, palette, media::avatar, senders.get(), title, label,
                 picture, text, made, count, caption, closed, release);
         forwarding.first(shareFirst);
+        forwarding.warn(warning);
         forwarding.show();
     }
 
@@ -450,12 +457,12 @@ final class WebChatTools implements NativeInboxView.Features {
     private void forwardFile(NativeWebSession.Part part, String body, byte[] raw, boolean loop) {
         offerFile("Forward", part.kind,
                 AttachmentExport.suggest(part.kind, AttachmentExport.filename(part, body), raw, loop), raw, loop,
-                null, () -> {}, () -> {});
+                null, null, () -> {}, () -> {});
     }
 
     /** {@code raw} is kept until the sheet is done with it, because each route needs its own form of the file. */
-    private void offerFile(String title, int kind, AttachmentExport as, byte[] raw, boolean loop, String caption, Runnable closed,
-            Runnable released) {
+    private void offerFile(String title, int kind, AttachmentExport as, byte[] raw, boolean loop, String caption,
+            String warning, Runnable closed, Runnable released) {
         NativeSendFlow.File[] made = new NativeSendFlow.File[2];
         Runnable wipe = () -> {
             Arrays.fill(raw, (byte)0);
@@ -474,7 +481,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     activity.runOnUiThread(() -> done.accept(made[slot]));
                 });
             } catch (RejectedExecutionException closing) { done.accept(null); }
-        }, 1, caption, closed, () -> {
+        }, 1, caption, warning, closed, () -> {
             later(wipe);
             released.run();
         });
@@ -999,7 +1006,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     /**
      * Hands one cache file to the camera app to write into, then sends it through the same confirm and
-     * upload path as a picked file. Nothing is stripped; the confirm keeps its metadata warning.
+     * upload path as a picked file, which takes the location and camera entries out.
      */
     private void camera(String thread, NativeSendBar bar, boolean video) {
         if (!CameraCapture.available(activity, video)) { note("No camera app is available"); return; }
@@ -1352,13 +1359,35 @@ final class WebChatTools implements NativeInboxView.Features {
         return true;
     }
 
+    /** What is said before a file whose location and camera entries could not all be taken out is sent. */
+    static final String METADATA_WARNING = "The original file may include location or other metadata.";
+
     private static final class Opened {
         final String title, mime;
         final byte[] raw;
-        Opened(String title, String mime, byte[] raw) { this.title = title; this.mime = mime; this.raw = raw; }
+        /** Whether {@link MediaCleaner} left nothing to warn about. */
+        final boolean clean;
+        Opened(String title, String mime, byte[] raw, boolean clean) {
+            this.title = title; this.mime = mime; this.raw = raw; this.clean = clean;
+        }
     }
 
-    /** Reads a whole file from its provider, off the main thread. {@code claimed} is a type to fall back on. */
+    /** {@code read}, or its copy without location and camera entries, which replaces it and wipes it. */
+    private static Opened cleaned(String title, String mime, byte[] read) {
+        byte[] send = read;
+        try {
+            MediaCleaner.Cleaned made = MediaCleaner.clean(read);
+            if (made != null) send = made.bytes;
+            return new Opened(title, mime, send, made != null && made.whole);
+        } finally {
+            if (send != read) Arrays.fill(read, (byte)0);
+        }
+    }
+
+    /**
+     * Reads a whole file from its provider, off the main thread, and takes its location and camera entries out.
+     * Every file from this phone that is sent comes through here. {@code claimed} is a type to fall back on.
+     */
     private Opened open(Uri uri, String claimed) throws IOException {
         String mime = ShareInput.mime(activity.getContentResolver().getType(uri), claimed), title = "Attachment";
         long expected = -1;
@@ -1373,7 +1402,7 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (RuntimeException unavailable) { expected = -1; }
         try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
             if (in == null) throw new IOException();
-            return new Opened(title, mime, AttachmentInput.read(in, expected));
+            return cleaned(title, mime, AttachmentInput.read(in, expected));
         }
     }
 
@@ -1410,7 +1439,7 @@ final class WebChatTools implements NativeInboxView.Features {
                                 : (sticker ? "Send WebP image without end-to-end encryption?" : "Send without end-to-end encryption?"))
                         .setMessage(name + " · " + android.text.format.Formatter.formatFileSize(activity,data.length)
                                 + (gif ? "\nThe GIF is converted to a short looping video. Its first frame is shown."
-                                        : "\nThe original file may include location or other metadata."));
+                                        : opened.clean ? "" : "\n" + METADATA_WARNING));
                 LinearLayout content = new LinearLayout(activity);
                 content.setOrientation(LinearLayout.VERTICAL);
                 content.setPadding(dp(16), 0, dp(16), dp(4));
