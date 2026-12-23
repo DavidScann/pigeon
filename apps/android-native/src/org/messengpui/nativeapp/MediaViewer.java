@@ -261,6 +261,7 @@ final class MediaViewer {
         who = text(context, 16);
         who.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         who.setSingleLine(true);
+        who.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
         who.setEllipsize(TextUtils.TruncateAt.END);
         when = text(context, 13);
         when.setSingleLine(true);

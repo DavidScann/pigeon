@@ -109,6 +109,8 @@ final class PhotoGridRow {
             if (more == null) {
                 if (hidden == 0) return;
                 more = new TextView(context);
+                // "+4" also on a right-to-left screen.
+                more.setTextDirection(View.TEXT_DIRECTION_LTR);
                 more.setGravity(Gravity.CENTER);
                 more.setTextSize(22);
                 more.setTextColor(Color.WHITE);
@@ -516,6 +518,8 @@ final class PhotoGridRow {
             readers = new LinearLayout(context);
             readers.setGravity(Gravity.CENTER_VERTICAL);
             moreReaders = new TextView(context);
+            // "+4" also on a right-to-left screen.
+            moreReaders.setTextDirection(View.TEXT_DIRECTION_LTR);
             moreReaders.setTextSize(11);
             moreReaders.setTextColor(host.palette().muted);
             moreReaders.setPaddingRelative(dp(3), 0, 0, 0);

@@ -232,6 +232,8 @@ public class View {
     public Drawable getForeground() { return foreground; }
     private int textAlignment = 1;
     public void setTextAlignment(int value) { textAlignment = value; }
+    public static final int TEXT_DIRECTION_LTR = 3;
+    public void setTextDirection(int value) {}
     public int getTextAlignment() { return textAlignment; }
     public Drawable getBackground() { return background; }
     public void setBackgroundColor(int color) { backgroundColor = color; }

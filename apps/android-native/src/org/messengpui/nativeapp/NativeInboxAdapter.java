@@ -918,6 +918,8 @@ final class NativeInboxAdapter extends BaseAdapter {
                 readers = new LinearLayout(context);
                 readers.setGravity(Gravity.CENTER_VERTICAL);
                 more = new TextView(context);
+                // "+4" also on a right-to-left screen.
+                more.setTextDirection(View.TEXT_DIRECTION_LTR);
                 more.setTextSize(11);
                 more.setTextColor(palette.muted);
                 more.setPaddingRelative(dp(3), 0, 0, 0);

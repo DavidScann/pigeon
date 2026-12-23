@@ -60,6 +60,8 @@ final class PollCard extends LinearLayout {
 
     private TextView text(String value, int size, int color) {
         TextView view = new TextView(getContext());
+        // By the screen's direction, not by the language of the words.
+        view.setTextAlignment(TEXT_ALIGNMENT_VIEW_START);
         view.setText(value);
         view.setTextSize(size);
         view.setTextColor(color);
