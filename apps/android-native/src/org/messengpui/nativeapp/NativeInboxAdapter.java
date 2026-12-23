@@ -988,6 +988,24 @@ final class NativeInboxAdapter extends BaseAdapter {
         }
     }
 
+    /** The message itself, or the line the chat list uses for what was sent, and its caption. */
+    private static String said(NativeSendFlow.Waiting row) {
+        if (row.thing == null) return row.words;
+        int kind;
+        switch (row.thing) {
+            case PHOTO: kind = NativeInbox.KIND_IMAGE; break;
+            case VIDEO: kind = NativeInbox.KIND_VIDEO; break;
+            case VOICE: kind = NativeInbox.KIND_VOICE; break;
+            case AUDIO: kind = NativeInbox.KIND_AUDIO; break;
+            case STICKER: kind = NativeInbox.KIND_STICKER; break;
+            default: kind = NativeInbox.KIND_DOCUMENT;
+        }
+        String line = NativeInbox.Message.sentLine(kind, "You");
+        // An audio file has no sentence of its own.
+        if (line == null) line = NativeInbox.Message.placeholder(kind);
+        return row.words.isEmpty() ? line : line + "\n" + row.words;
+    }
+
     /**
      * A new message of ours whose saved row is not shown yet: its words or what it is, and the ring of
      * how far it got. Laid out as the saved message will be, so that taking its place moves as little as
@@ -1068,12 +1086,13 @@ final class NativeInboxAdapter extends BaseAdapter {
                     + (mine(answered) ? "yourself" : name.isEmpty() ? "a message" : name));
             String excerpt = answered == null ? "" : Reply.from(answered).excerpt.replace('\n', ' ');
             quote.setText(answered != null && excerpt.isEmpty() ? "Attachment" : excerpt);
-            boolean big = row.text && EmojiText.isBig(row.words);
+            String said = said(row);
+            boolean big = row.thing == null && EmojiText.isBig(said);
             bubble.setColor(big ? 0 : accent);
             body.setTextSize(big ? 16 * EmojiText.BIG_SCALE : 16);
             body.setTextColor(palette.inkOn(accent));
-            body.setText(row.words);
-            body.setContentDescription("You. " + row.words + (row.confirmed() ? ". Sent" : ". Sending"));
+            body.setText(said);
+            body.setContentDescription("You. " + said + (row.confirmed() ? ". Sent" : ". Sending"));
             mark.show(row.confirmed() ? StateMark.SENT : StateMark.SENDING, accent, palette.background);
         }
     }

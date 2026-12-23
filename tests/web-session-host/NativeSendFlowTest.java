@@ -276,14 +276,14 @@ public final class NativeSendFlowTest {
         Fake kinds = new Fake();
         flow = drawing(kinds, now);
         check(flow.submitReply("100", "m7", "yes") && "m7".equals(flow.waiting(NOTHING).get(0).reply)
-                && flow.waiting(NOTHING).get(0).text, "reply");
+                && flow.waiting(NOTHING).get(0).thing == null, "reply");
         Object[][] files = {
-            { file("image/jpeg", false, false, ""), "You sent a photo." },
-            { file("video/mp4", false, false, "look"), "You sent a video.\nlook" },
-            { file("audio/mp4", false, true, ""), "You sent a voice message." },
-            { file("audio/mpeg", false, false, ""), "\uD83C\uDFB5 Audio" },
-            { file("application/pdf", false, false, ""), "You sent a file." },
-            { file("image/webp", true, false, ""), "You sent a sticker." },
+            { file("image/jpeg", false, false, ""), NativeSendFlow.Thing.PHOTO, "" },
+            { file("video/mp4", false, false, "look"), NativeSendFlow.Thing.VIDEO, "look" },
+            { file("audio/mp4", false, true, ""), NativeSendFlow.Thing.VOICE, "" },
+            { file("audio/mpeg", false, false, ""), NativeSendFlow.Thing.AUDIO, "" },
+            { file("application/pdf", false, false, ""), NativeSendFlow.Thing.FILE, "" },
+            { file("image/webp", true, false, ""), NativeSendFlow.Thing.STICKER, "" },
         };
         long next = 1;
         for (Object[] wanted : files) {
@@ -291,7 +291,8 @@ public final class NativeSendFlowTest {
             flow.refresh();
             check(flow.submitFile("100", (NativeSendFlow.File) wanted[0]), "file");
             NativeSendFlow.Waiting row = flow.waiting(NOTHING).get(0);
-            check(row.words.equals(wanted[1]) && !row.text && flow.line().isEmpty(), "a file's row: " + row.words);
+            check(row.thing == wanted[1] && row.words.equals(wanted[2]) && flow.line().isEmpty(),
+                    "a file's row: " + row.thing);
         }
         kinds.outcomes.put(next, out("unconfirmed", null, 0));
         flow.refresh();
@@ -299,7 +300,7 @@ public final class NativeSendFlowTest {
         flow.open("100");
         kinds.answerCheck();
         check(flow.submitSticker("100", "100", "s", 5)
-                && flow.waiting(NOTHING).get(0).words.equals("You sent a sticker."), "a sticker from the tray");
+                && flow.waiting(NOTHING).get(0).thing == NativeSendFlow.Thing.STICKER, "a sticker from the tray");
 
         // Rows of chats left before their saved message was read do not pile up.
         Fake many = new Fake();

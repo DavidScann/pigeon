@@ -368,10 +368,33 @@ public final class ConversationLookTest {
         }
     }
 
-    /** One of ours in a group, and what is known of where it got. */
-    /** The rows a flow holds for texts pressed one after another, the earlier ones confirmed. */
-    private static List<NativeSendFlow.Waiting> onTheirWay(String... words) {
-        final Map<Long, NativeSendFlow.Outcome> outcomes = new HashMap<>();
+    /** A row with no text of its own says what the chat list would, above its caption. */
+    private static void aFileOnItsWayIsNamed() {
+        Object[][] files = {
+            { "image/jpeg", false, false, "", "You sent a photo." },
+            { "video/mp4", false, false, "look", "You sent a video.\nlook" },
+            { "audio/mp4", false, true, "", "You sent a voice message." },
+            { "audio/mpeg", false, false, "", "\uD83C\uDFB5 Audio" },
+            { "application/pdf", false, false, "", "You sent a file." },
+            { "image/webp", true, false, "", "You sent a sticker." },
+        };
+        for (Object[] file : files) {
+            Chat chat = new Chat(ours("a", 1, true, false));
+            NativeSendFlow flow = accepting(new HashMap<>());
+            if (!flow.submitFile("thread", new NativeSendFlow.File("name", (String) file[0], new byte[]{1},
+                    (Boolean) file[1], false, (Boolean) file[2], 0, 0, new byte[0]).withCaption((String) file[3]))) {
+                throw new AssertionError("not sent");
+            }
+            chat.adapter.waiting(flow.waiting(id -> false));
+            TextView body = (TextView) chat.row(1).getChildAt(3);
+            check(((String) file[4]).contentEquals(body.getText())
+                    && ("You. " + file[4] + ". Sending").contentEquals(body.getContentDescription()),
+                    "names " + file[0]);
+        }
+    }
+
+    /** A checked plain chat whose sends are all taken and end as {@code outcomes} says. */
+    private static NativeSendFlow accepting(Map<Long, NativeSendFlow.Outcome> outcomes) {
         NativeSendFlow flow = new NativeSendFlow(new NativeSendFlow.Sender() {
             private long next = 1;
             @Override public boolean allowed() { return true; }
@@ -379,10 +402,20 @@ public final class ConversationLookTest {
                 done.accept(NativeSendFlow.Kind.PLAIN);
             }
             @Override public long send(String thread, NativeSendFlow.Kind kind, String text) { return next++; }
+            @Override public long sendFile(String thread, NativeSendFlow.Kind kind, NativeSendFlow.File file) {
+                return next++;
+            }
             @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
             @Override public boolean live() { return true; }
         }, null);
         flow.open("thread");
+        return flow;
+    }
+
+    /** The rows a flow holds for texts pressed one after another, the earlier ones confirmed. */
+    private static List<NativeSendFlow.Waiting> onTheirWay(String... words) {
+        final Map<Long, NativeSendFlow.Outcome> outcomes = new HashMap<>();
+        NativeSendFlow flow = accepting(outcomes);
         for (int i = 0; i < words.length; i++) {
             if (!flow.submit(words[i])) throw new AssertionError("not sent");
             if (i + 1 == words.length) break;
@@ -392,6 +425,7 @@ public final class ConversationLookTest {
         return flow.waiting(id -> false);
     }
 
+    /** One of ours in a group, and what is known of where it got. */
     private static NativeInbox.Message ours(String id, long at, boolean delivered, boolean seen, String... readers) {
         NativeInbox.Message message = new NativeInbox.Message(id, GROUP, OWNER, "mine " + id, at, null, null, null,
                 false, -1, null, false, NativeInbox.KIND_TEXT, false, false, null, null, seen);
@@ -591,6 +625,7 @@ public final class ConversationLookTest {
         aTapAndTalkBackSayHowFarAMessageGot();
         readersArePicturesUnderTheMessage();
         aMessageOnItsWayHasAnEmptyRing();
+        aFileOnItsWayIsNamed();
         senderPicturesEndEachRun();
         recycledRowsNeverShowAnotherPerson();
         quotedRepliesSayWhoAnsweredWhom();

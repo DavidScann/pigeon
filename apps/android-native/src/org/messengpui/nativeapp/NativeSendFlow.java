@@ -23,17 +23,20 @@ final class NativeSendFlow {
     /** Bounds the rows of chats that were left before their saved messages were read. */
     private static final int MAX_WAITING = 16;
 
+    /** What can be sent besides text and has a row of its own. */
+    enum Thing { PHOTO, VIDEO, VOICE, AUDIO, FILE, STICKER }
+
     /**
      * A new message of ours that its chat draws at the end until the saved row is on screen. In memory
      * only, like the request it belongs to. Confirmation makes a new one, so a drawn list shows it changed.
      */
     static final class Waiting {
-        /** What the row says: the message itself, or the line about what is being sent. */
+        /** The message itself; for anything else its caption, which may be empty. */
         final String words;
         /** The message replied to, or null. */
         final String reply;
-        /** Whether the words are the message itself. */
-        final boolean text;
+        /** What was sent instead of text, or null. The drawn list has the words for it. */
+        final Thing thing;
         /** Wall-clock time of the press, for the row's time heading. */
         final long sentAtMs;
         private final long request, session, confirmedAt;
@@ -42,15 +45,15 @@ final class NativeSendFlow {
         /** Whether the saved message has taken this row's place. */
         private boolean saved;
 
-        private Waiting(String thread, long session, long request, String words, boolean text, String reply,
+        private Waiting(String thread, long session, long request, String words, Thing thing, String reply,
                 long sentAtMs, long confirmedAt, String savedAs) {
             this.thread = thread; this.session = session; this.request = request;
-            this.words = words; this.text = text; this.reply = reply;
+            this.words = words; this.thing = thing; this.reply = reply;
             this.sentAtMs = sentAtMs; this.confirmedAt = confirmedAt; this.savedAs = savedAs;
         }
 
         private Waiting confirmedAt(long now) {
-            return new Waiting(thread, session, request, words, text, reply, sentAtMs, now, savedAs);
+            return new Waiting(thread, session, request, words, thing, reply, sentAtMs, now, savedAs);
         }
 
         boolean confirmed() { return confirmedAt >= 0; }
@@ -455,8 +458,7 @@ final class NativeSendFlow {
     boolean submitSticker(String target, String source, String id, long expected) {
         if (!canReact(target) || kind != Kind.PLAIN || expected <= 0 || source == null || source.isEmpty()
                 || id == null || id.isEmpty()) return false;
-        return accepted(sender.sticker(target, source, id, expected), null, null,
-                NativeInbox.Message.sentLine(NativeInbox.KIND_STICKER, "You"));
+        return accepted(sender.sticker(target, source, id, expected), null, null, Thing.STICKER, "");
     }
 
     boolean submitFile(String target, File file) {
@@ -466,19 +468,14 @@ final class NativeSendFlow {
                 || file.gif && (kind != Kind.ENCRYPTED || file.sticker || !"video/mp4".equals(file.mime))
                 || file.voiceNote && (file.sticker || file.gif || !("audio/ogg; codecs=opus".equals(file.mime) || "audio/mp4".equals(file.mime)))
                 || kind == Kind.ENCRYPTED && "image/gif".equals(file.mime)) return false;
-        return accepted(sender.sendFile(target, kind, file), null, null, about(file));
+        return accepted(sender.sendFile(target, kind, file), null, null, thing(file), file.caption);
     }
 
-    /** What the row of a file says, in the words the chat list uses, and its caption. */
-    private static String about(File file) {
-        int kind = file.sticker ? NativeInbox.KIND_STICKER : file.voiceNote ? NativeInbox.KIND_VOICE
-                : file.mime.startsWith("image/") ? NativeInbox.KIND_IMAGE
-                : file.mime.startsWith("video/") ? NativeInbox.KIND_VIDEO
-                : file.mime.startsWith("audio/") ? NativeInbox.KIND_AUDIO : NativeInbox.KIND_DOCUMENT;
-        String line = NativeInbox.Message.sentLine(kind, "You");
-        // An audio file has no sentence of its own.
-        if (line == null) line = NativeInbox.Message.placeholder(kind);
-        return file.caption.isEmpty() ? line : line + "\n" + file.caption;
+    private static Thing thing(File file) {
+        return file.sticker ? Thing.STICKER : file.voiceNote ? Thing.VOICE
+                : file.mime.startsWith("image/") ? Thing.PHOTO
+                : file.mime.startsWith("video/") ? Thing.VIDEO
+                : file.mime.startsWith("audio/") ? Thing.AUDIO : Thing.FILE;
     }
 
     /** Whether a reaction can be sent into the open conversation now: a checked chat with nothing in flight. */
@@ -528,11 +525,11 @@ final class NativeSendFlow {
     }
 
     private boolean accepted(long id, String text, String reply) {
-        return accepted(id, text, reply, null);
+        return accepted(id, text, reply, null, null);
     }
 
-    /** {@code text} goes back to the box if it never left. {@code about} is the row of what is not text. */
-    private boolean accepted(long id, String text, String reply, String about) {
+    /** {@code text} goes back to the box if it never left. {@code thing} is what has a row and no text. */
+    private boolean accepted(long id, String text, String reply, Thing thing, String caption) {
         tracked.thread = threadId;
         tracked.unknown = tracked.confirmed = tracked.progress = false;
         tracked.row = null;
@@ -553,9 +550,9 @@ final class NativeSendFlow {
         restore = restoreReply = null;
         tracked.line = NativeE2eeText.sendState("queued", null, 0);
         tracked.progress = true;
-        String words = text != null ? text : about;
+        String words = text != null ? text : caption;
         if (words != null) {
-            tracked.row = new Waiting(threadId, checkedConnection, id, words, text != null, reply,
+            tracked.row = new Waiting(threadId, checkedConnection, id, words, thing, reply,
                     System.currentTimeMillis(), -1, null);
             tracked.waiting.add(tracked.row);
             if (tracked.waiting.size() > MAX_WAITING) tracked.waiting.remove(0);
