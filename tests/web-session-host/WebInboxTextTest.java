@@ -53,6 +53,28 @@ public final class WebInboxTextTest {
                 null, null, "Ada", true, 2, "Ada", true, NativeInbox.KIND_IMAGE, false, false, null);
         eq("📷 Photo Day 1", NativeWebInbox.preview(photo, false));
         eq("You: 📷 Photo Day 1", NativeWebInbox.preview(photo, true));
+        // A message known only by its type says what came, in the list and in the chat.
+        String[] lines = {
+            "Sent a view-once photo or video. Open Messenger to see it.",
+            "Shared a location. Open Messenger to see it.",
+            "Shared a live location. Open Messenger to see it.",
+            "Shared contact details. Open Messenger to see them.",
+            "Created a poll. Open Messenger to see it.",
+            "Sent a group invite. Open Messenger to see it.",
+            "Sent a photo or video. Open Messenger to see it.",
+        };
+        for (int i = 0; i < lines.length; i++) {
+            int kind = NativeInbox.KIND_VIEW_ONCE + i;
+            if (!NativeInbox.Message.unshown(kind)) throw new AssertionError("unshown " + kind);
+            eq(lines[i], bare(kind, "Ada").display());
+            eq(lines[i], NativeWebInbox.preview(bare(kind, "Ada"), false));
+            eq("Ada: " + lines[i], NativeWebInbox.preview(bare(kind, "Team"), false));
+            eq("You: " + lines[i], NativeWebInbox.preview(bare(kind, "Team"), true));
+        }
+        for (int kind = NativeInbox.KIND_TEXT; kind <= NativeInbox.KIND_EVENT; kind++) {
+            if (NativeInbox.Message.unshown(kind)) throw new AssertionError("shown kind " + kind);
+        }
+        if (NativeInbox.Message.unshown(NativeInbox.KIND_CAMERA + 1)) throw new AssertionError("unknown code");
         if (!sealed.with(null, NativeInbox.Activity.EMPTY).hasMessages) throw new AssertionError("flag lost by with()");
         System.out.println("WebInboxTextTest ok");
     }

@@ -283,7 +283,8 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public boolean canForward(NativeInbox.Message row) {
         if (row.unsent || row.event() || disposed || MessengerSyncState.signingOut || !senders.get().allowed()) return false;
         return row.kind == NativeInbox.KIND_TEXT ? NativeInboxController.hasQueryText(sentText(row))
-                : row.kind != NativeInbox.KIND_OTHER && source.session() != 0;
+                : row.kind != NativeInbox.KIND_OTHER && !NativeInbox.Message.unshown(row.kind)
+                && source.session() != 0;
     }
 
     /** What a forwarded text message says: a card goes as its text and link. */

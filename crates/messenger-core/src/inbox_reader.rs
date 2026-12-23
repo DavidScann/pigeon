@@ -433,7 +433,9 @@ impl InboxReader {
                  WHERE m.thread_id=?1 AND m.id=?2 AND s.unsent=0 AND s.kind<>0
                  AND (coalesce(t.encrypted,1)=1 OR t.kind IN (1,2))",
                 rusqlite::params![thread,id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-            Ok(found.and_then(|(kind,encrypted)|Some((MessageKind::from_code(kind)?,encrypted))))
+            // A message that only says what came has no media to fetch.
+            Ok(found.and_then(|(kind,encrypted)|Some((MessageKind::from_code(kind)?,encrypted)))
+                .filter(|(kind,_)|kind.unshown_line().is_none()))
         })
     }
 

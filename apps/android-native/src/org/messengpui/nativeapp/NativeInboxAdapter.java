@@ -732,7 +732,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             date.setPaddingRelative(Math.max(0, end - side), dp(10), Math.max(0, side - end), dp(7));
             bindPicture(message, theirs && (next == null || next.event() || startsRun(next, message)));
             boolean blue = own && !message.unsent && !selected;
-            boolean attachment = features != null && !message.unsent && message.kind != NativeInbox.KIND_TEXT;
+            boolean attachment = features != null && !message.unsent && message.kind != NativeInbox.KIND_TEXT
+                    && !NativeInbox.Message.unshown(message.kind);
             long mediaStamp = attachment ? features.mediaStamp(message) : 0;
             int count = (int)(mediaStamp & 63);
             // A non-media rebind must also unregister the old media key.
