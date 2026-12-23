@@ -23,15 +23,16 @@ final class AttachChoices {
         }
     }
 
-    private static final String LIMIT = "Up to " + (AttachmentInput.LIMIT >> 20) + " MB";
-    private static final String SEVERAL = "Up to " + FileBatch.LIMIT + " at once, " + (AttachmentInput.LIMIT >> 20)
-            + " MB each";
+    /** The most that is sent from memory. A larger file goes from disk, and a larger picture is made smaller. */
+    private static final String SMALL = (AttachmentInput.LIMIT >> 20) + " MB";
 
     private AttachChoices() {}
 
-    /** One file by itself may be larger: it is sent from disk. */
-    private static String alone(String what, boolean encrypted) {
-        return ". One " + what + " by itself: up to " + LargeAttachment.limit(encrypted) / 1_000_000 + " MB";
+    private static String most(boolean encrypted) { return LargeAttachment.limit(encrypted) / 1_000_000 + " MB"; }
+
+    private static String several(boolean encrypted) {
+        return "Up to " + FileBatch.LIMIT + " at once, " + most(encrypted) + " each. Photos over " + SMALL
+                + " are made smaller";
     }
 
     static String heading(boolean encrypted) {
@@ -43,26 +44,26 @@ final class AttachChoices {
         List<Choice> choices = new ArrayList<>();
         if (photoCamera || videoCamera) choices.add(new Choice(Kind.CAMERA, "Camera", taken(photoCamera, videoCamera, encrypted)));
         choices.add(new Choice(Kind.PHOTOS, "Photos & videos",
-                (encrypted ? "A GIF is sent as a short video. " : "") + "Videos must be MP4. " + SEVERAL
-                        + alone("video", encrypted)));
-        choices.add(new Choice(Kind.FILES, "Files", SEVERAL + alone("file", encrypted)));
+                (encrypted ? "A GIF up to " + SMALL + " is sent as a short video. " : "") + "Videos must be MP4. "
+                        + several(encrypted)));
+        choices.add(new Choice(Kind.FILES, "Files", several(encrypted)));
         // A chat without end-to-end encryption is never offered a sticker from an encrypted chat.
         choices.add(new Choice(Kind.STICKERS, "Stickers", encrypted ? "Recent and favorites"
                 : "Recent and favorites from chats without end-to-end encryption"));
-        choices.add(new Choice(Kind.STICKER_FILE, "Sticker file", "WebP images only. " + LIMIT));
+        choices.add(new Choice(Kind.STICKER_FILE, "Sticker file", "WebP images only. Up to " + SMALL));
         return choices;
     }
 
     private static String taken(boolean photo, boolean video, boolean encrypted) {
-        String most = LargeAttachment.limit(encrypted) / 1_000_000 + " MB";
-        if (!video) return LIMIT;
-        return photo ? "Photos up to 8 MB, videos up to " + most : "Up to " + most;
+        if (!photo) return "Up to " + most(encrypted);
+        return (video ? "Photos and videos" : "Photos") + " up to " + most(encrypted) + "; photos over " + SMALL
+                + " are made smaller";
     }
 
     /** The two things a camera row can mean. */
     static List<Choice> camera(boolean encrypted, boolean photoCamera, boolean videoCamera) {
         List<Choice> choices = new ArrayList<>();
-        if (photoCamera) choices.add(new Choice(Kind.TAKE_PHOTO, "Take photo", LIMIT));
+        if (photoCamera) choices.add(new Choice(Kind.TAKE_PHOTO, "Take photo", taken(true, false, encrypted)));
         if (videoCamera) choices.add(new Choice(Kind.RECORD_VIDEO, "Record video", "MP4. " + taken(false, true, encrypted)));
         return choices;
     }

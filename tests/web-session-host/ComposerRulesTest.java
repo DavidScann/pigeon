@@ -104,8 +104,14 @@ public final class ComposerRulesTest {
         check(labels(AttachChoices.camera(true, false, true)).equals("Record video"), "only what there is");
 
         check(find(AttachChoices.camera(false, true, true), AttachChoices.Kind.RECORD_VIDEO).note.equals("MP4. Up to 25 MB")
-                && find(AttachChoices.camera(true, true, true), AttachChoices.Kind.TAKE_PHOTO).note.equals("Up to 8 MB"),
-                "a recorded video may be as large as a picked one");
+                && find(AttachChoices.camera(false, true, true), AttachChoices.Kind.TAKE_PHOTO).note.equals("Photos up to 25 MB; photos over 8 MB are made smaller"),
+                "a recorded video and a taken photo may be as large as a picked one");
+        check(find(AttachChoices.camera(true, true, false), AttachChoices.Kind.TAKE_PHOTO).note.contains("up to 100 MB")
+                && find(AttachChoices.of(true, true, true), AttachChoices.Kind.CAMERA).note
+                        .startsWith("Photos and videos up to 100 MB; ")
+                && find(AttachChoices.of(false, true, false), AttachChoices.Kind.CAMERA).note.startsWith("Photos up to 25 MB; ")
+                && find(AttachChoices.of(false, false, true), AttachChoices.Kind.CAMERA).note.equals("Up to 25 MB"),
+                "the camera says the chat's limit");
 
         check(AttachChoices.heading(true).equals("Attach to encrypted chat")
                 && AttachChoices.heading(false).equals("Attach without end-to-end encryption"), "each chat says which it is");
@@ -114,11 +120,14 @@ public final class ComposerRulesTest {
                 "a plain chat says where its stickers come from");
         for (AttachChoices.Choice choice : secret) {
             check(!choice.label.contains("MP4") && !choice.label.contains("WebP"), "no format names in " + choice.label);
-            if (choice.kind != AttachChoices.Kind.STICKERS) check(choice.note.contains("8 MB"), choice.label + " says its limit");
+            if (choice.kind != AttachChoices.Kind.STICKERS) check(choice.note.contains("MB"), choice.label + " says its limit");
         }
         for (AttachChoices.Kind kind : new AttachChoices.Kind[] {AttachChoices.Kind.PHOTOS, AttachChoices.Kind.FILES})
-            check(find(secret, kind).note.contains("by itself: up to 100 MB")
-                    && find(plain, kind).note.contains("by itself: up to 25 MB"), kind + " says what one alone may be");
+            check(find(secret, kind).note.contains("10 at once, 100 MB each")
+                    && find(plain, kind).note.contains("10 at once, 25 MB each")
+                    && find(plain, kind).note.contains("Photos over 8 MB are made smaller"), kind + " says what each may be");
+        check(find(secret, AttachChoices.Kind.STICKER_FILE).note.equals("WebP images only. Up to 8 MB"),
+                "a sticker file stays small");
         check(find(secret, AttachChoices.Kind.PHOTOS).note.contains("MP4")
                 && find(secret, AttachChoices.Kind.STICKER_FILE).note.contains("WebP"), "the types are said where they apply");
         check(find(secret, AttachChoices.Kind.PHOTOS).note.contains("GIF")
