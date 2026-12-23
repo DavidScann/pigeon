@@ -23,11 +23,16 @@ final class AttachChoices {
         }
     }
 
-    private static final String LIMIT = "Up to " + (AttachmentInput.LIMIT >> 20) + " MiB";
+    private static final String LIMIT = "Up to " + (AttachmentInput.LIMIT >> 20) + " MB";
     private static final String SEVERAL = "Up to " + FileBatch.LIMIT + " at once, " + (AttachmentInput.LIMIT >> 20)
-            + " MiB each";
+            + " MB each";
 
     private AttachChoices() {}
+
+    /** One file by itself may be larger: it is sent from disk. */
+    private static String alone(String what, boolean encrypted) {
+        return ". One " + what + " by itself: up to " + LargeAttachment.limit(encrypted) / 1_000_000 + " MB";
+    }
 
     static String heading(boolean encrypted) {
         return encrypted ? "Attach to encrypted chat" : "Attach without end-to-end encryption";
@@ -36,10 +41,11 @@ final class AttachChoices {
     /** The sheet for one chat. The camera row is there only when some app can take a photo or a video. */
     static List<Choice> of(boolean encrypted, boolean photoCamera, boolean videoCamera) {
         List<Choice> choices = new ArrayList<>();
-        if (photoCamera || videoCamera) choices.add(new Choice(Kind.CAMERA, "Camera", LIMIT));
+        if (photoCamera || videoCamera) choices.add(new Choice(Kind.CAMERA, "Camera", taken(photoCamera, videoCamera, encrypted)));
         choices.add(new Choice(Kind.PHOTOS, "Photos & videos",
-                (encrypted ? "A GIF is sent as a short video. " : "") + "Videos must be MP4. " + SEVERAL));
-        choices.add(new Choice(Kind.FILES, "Files", SEVERAL));
+                (encrypted ? "A GIF is sent as a short video. " : "") + "Videos must be MP4. " + SEVERAL
+                        + alone("video", encrypted)));
+        choices.add(new Choice(Kind.FILES, "Files", SEVERAL + alone("file", encrypted)));
         // A chat without end-to-end encryption is never offered a sticker from an encrypted chat.
         choices.add(new Choice(Kind.STICKERS, "Stickers", encrypted ? "Recent and favorites"
                 : "Recent and favorites from chats without end-to-end encryption"));
@@ -47,11 +53,17 @@ final class AttachChoices {
         return choices;
     }
 
+    private static String taken(boolean photo, boolean video, boolean encrypted) {
+        String most = LargeAttachment.limit(encrypted) / 1_000_000 + " MB";
+        if (!video) return LIMIT;
+        return photo ? "Photos up to 8 MB, videos up to " + most : "Up to " + most;
+    }
+
     /** The two things a camera row can mean. */
-    static List<Choice> camera(boolean photoCamera, boolean videoCamera) {
+    static List<Choice> camera(boolean encrypted, boolean photoCamera, boolean videoCamera) {
         List<Choice> choices = new ArrayList<>();
         if (photoCamera) choices.add(new Choice(Kind.TAKE_PHOTO, "Take photo", LIMIT));
-        if (videoCamera) choices.add(new Choice(Kind.RECORD_VIDEO, "Record video", "MP4. " + LIMIT));
+        if (videoCamera) choices.add(new Choice(Kind.RECORD_VIDEO, "Record video", "MP4. " + taken(false, true, encrypted)));
         return choices;
     }
 

@@ -455,7 +455,7 @@ final class WebChatTools implements NativeInboxView.Features {
         catch (Exception | OutOfMemoryError unreadable) { /* Told below. */ }
         Opened read = opened;
         activity.runOnUiThread(() -> {
-            if (read == null) { closed.accept("Choose a readable file up to 8 MiB"); return; }
+            if (read == null) { closed.accept("Choose a readable file up to 8 MB"); return; }
             if (disposed || activity.isFinishing() || activity.isDestroyed()) {
                 Arrays.fill(read.raw, (byte)0);
                 return;
@@ -503,7 +503,7 @@ final class WebChatTools implements NativeInboxView.Features {
             boolean gone = disposed || activity.isFinishing() || activity.isDestroyed();
             if (gone || names.isEmpty()) {
                 if (spool != null) later(spool::close);
-                if (!gone) closed.accept("None of these files could be opened. Each can be up to 8 MiB.");
+                if (!gone) closed.accept("None of these files could be opened. Each can be up to 8 MB.");
                 return;
             }
             NativeSendFlow.File[] last = new NativeSendFlow.File[1]; // files thread
@@ -555,7 +555,7 @@ final class WebChatTools implements NativeInboxView.Features {
     /** The chat the next {@link #share} lists first. */
     void shareTo(NativeInbox.Message chat) { shareFirst = chat; }
 
-    private static final String NO_FORWARD = "Files over 8 MiB can’t be forwarded yet";
+    private static final String NO_FORWARD = "Files over 8 MB can’t be forwarded yet";
 
     /** Takes {@code data} over. Sending takes the bytes in memory, so only what fits there goes on. */
     private void forwardFile(NativeWebSession.Part part, String body, MediaData data, boolean loop) {
@@ -1367,7 +1367,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 return;
             case CAMERA:
                 boolean photo = CameraCapture.available(activity, false), video = CameraCapture.available(activity, true);
-                if (photo && video) attachSheet(thread, bar, opened, AttachChoices.camera(true, true));
+                if (photo && video) attachSheet(thread, bar, opened, AttachChoices.camera(bar.encrypted(), true, true));
                 else camera(thread, bar, video);
                 return;
             case TAKE_PHOTO:
@@ -1417,7 +1417,7 @@ final class WebChatTools implements NativeInboxView.Features {
         target = bar;
         asSticker = false;
         pendingCapture = output;
-        try { activity.startActivityForResult(CameraCapture.captureIntent(video, output), CAPTURE); }
+        try { activity.startActivityForResult(CameraCapture.captureIntent(video, output, bar.encrypted()), CAPTURE); }
         catch (RuntimeException unavailable) { finishCapture(output); pendingCapture = null; target = null; note("No camera app is available"); }
     }
 
@@ -1803,10 +1803,10 @@ final class WebChatTools implements NativeInboxView.Features {
                 if (capture != null) CaptureProvider.discard(activity, capture);
                 return true;
             }
-            // prepare() reads the bytes into memory and shows the confirm; the cache file is then
+            // prepare() copies the file into memory, or a private file, and shows the confirm; the cache file is then
             // deleted, so a capture never lingers on disk and is never sent twice from storage.
             files.execute(() -> {
-                try { prepare(() -> open(capture, null), bar, thread, opened, encrypted, false); }
+                try { prepare(() -> openForSend(capture, encrypted, false), bar, thread, opened, encrypted, false); }
                 finally { CaptureProvider.discard(activity, capture); }
             });
             return true;
@@ -1921,7 +1921,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 return;
             }
             if (kept != null) later(kept::close);
-            if (usable) note("None of these files could be opened. Each can be up to 8 MiB.");
+            if (usable) note("None of these files could be opened. Each can be up to 8 MB.");
         });
     }
 
@@ -2138,7 +2138,7 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (LargeAttachment.NoRoom refused) {
             activity.runOnUiThread(() -> note("Not enough free space to send this file"));
         } catch (Exception failed) {
-            activity.runOnUiThread(() -> note("Choose a readable file. Pictures can be up to 8 MiB, other files up to "
+            activity.runOnUiThread(() -> note("Choose a readable file. Pictures can be up to 8 MB, other files up to "
                     + sendLimit(encrypted)));
         } finally {
             if (held != null) held.release();
@@ -2396,7 +2396,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     if (drawing == null) opened = new Opened(draft.title, draft.type, file, draft.clean);
                     else {
                         PhotoRender.Made drawn = PhotoRender.render(file, draft.type, drawing);
-                        if (drawn == null) failure = "This photo is over 8 MiB once edited. Crop it and try again.";
+                        if (drawn == null) failure = "This photo is over 8 MB once edited. Crop it and try again.";
                         else {
                             opened = cleaned(PhotoEdit.name(draft.title, drawn.type), drawn.type, drawn.bytes);
                             if (drawn.scaled) scaled = "Scaled to " + drawn.width + " × " + drawn.height + " to fit.";

@@ -49,7 +49,7 @@ final class ShareInput {
     static String label(int opened, int shared) {
         String files = opened == 1 ? "1 file" : opened + " files";
         int missing = shared - opened;
-        return missing == 0 ? files : files + " selected. Skipped " + missing + " (unreadable or over 8 MiB).";
+        return missing == 0 ? files : files + " selected. Skipped " + missing + " (unreadable or over 8 MB).";
     }
 
     /** The stored kind a file of this type is sent as. */

@@ -233,7 +233,10 @@ final class MediaViewer {
         message = text(context, 16);
         message.setGravity(Gravity.CENTER);
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        waiting.addView(message);
+        // It can lie over a bright preview.
+        message.setBackgroundColor(BAR);
+        message.setPadding(dp(12), dp(8), dp(12), dp(8));
+        waiting.addView(message, new LinearLayout.LayoutParams(-2, -2));
         retry = button(context, "Retry", 16, () -> {
             requested = true;
             showCurrent(ViewerMath.STAY, kept);

@@ -551,7 +551,7 @@ public final class ComposerTest {
         LinearLayout photos = (LinearLayout) sheet.getChildAt(2);
         LinearLayout words = (LinearLayout) photos.getChildAt(1);
         check(((TextView) words.getChildAt(0)).getText().toString().equals("Photos & videos")
-                && ((TextView) words.getChildAt(1)).getText().toString().contains("8 MiB"), "the limit is under its choice");
+                && ((TextView) words.getChildAt(1)).getText().toString().contains("8 MB"), "the limit is under its choice");
         check(photos.getContentDescription().toString().startsWith("Photos & videos. "), "read as one row");
         check(photos.performClick() && chosen.size() == 1 && chosen.get(0) == AttachChoices.Kind.PHOTOS, "its own choice");
     }

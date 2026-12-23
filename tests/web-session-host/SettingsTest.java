@@ -162,7 +162,7 @@ public final class SettingsTest {
             check(row.id != SettingsRows.Id.LOG_OUT || row.danger, "log out is marked");
             check(!row.title.toLowerCase(java.util.Locale.ROOT).contains("active"), "no Active status row");
         }
-        for (String limit : new String[] {"8 MiB", "also marks it read for others", "check your phone",
+        for (String limit : new String[] {"also marks it read for others", "check your phone",
                 "never retries"})
             check(sending.contains(limit), "sending says: " + limit);
         check(activity.endsWith("Needs Allow sending."), "what receipts wait for");

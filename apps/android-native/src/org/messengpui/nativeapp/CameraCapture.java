@@ -24,11 +24,11 @@ final class CameraCapture {
     }
 
     /** The capture intent writing {@code output}, with the write grant the camera app needs. */
-    static Intent captureIntent(boolean video, Uri output) {
+    static Intent captureIntent(boolean video, Uri output, boolean encrypted) {
         Intent intent = new Intent(action(video));
         intent.putExtra(MediaStore.EXTRA_OUTPUT, output);
         intent.setClipData(android.content.ClipData.newRawUri("Camera output", output));
-        if (video) intent.putExtra(MediaStore.EXTRA_SIZE_LIMIT, (long) AttachmentInput.LIMIT);
+        if (video) intent.putExtra(MediaStore.EXTRA_SIZE_LIMIT, LargeAttachment.limit(encrypted));
         intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         return intent;
     }

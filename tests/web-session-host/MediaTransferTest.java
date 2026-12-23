@@ -254,7 +254,7 @@ public final class MediaTransferTest {
         check(MediaProgress.refusal(MediaTransfer.NO_ROOM).contains("free space"), "no room");
         check(MediaProgress.refusal(MediaTransfer.TOO_LARGE).contains("100 MB"), "too large");
         check(MediaProgress.refusal(MediaTransfer.CANCELLED).equals("Cancelled"), "cancelled");
-        check(!MediaProgress.refusal(MediaTransfer.FAILED).contains("8 MiB"), "failed");
+        check(!MediaProgress.refusal(MediaTransfer.FAILED).contains("8 M"), "failed");
     }
 
     private static byte[] digest(MediaData data) throws IOException, NoSuchAlgorithmException {

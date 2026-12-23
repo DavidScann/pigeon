@@ -92,7 +92,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | GIFs animate inline | **yes**: only while on screen | `ChatMotion.java`, `ChatClips.java` | live |
 | Voice messages | **yes**: in the bubble, with place, drag and speed; the bars are not the sound's own shape | `VoiceBubble.java`, `VoicePlayer.java` | live |
 | Voice message transcription | **no** | ref “Transcribe” | outside |
-| Files received | **yes**: up to 8 MiB | `AttachmentInput.java:9` | live |
+| Files received | **yes**: up to 100 MB; over 8 MB from a private file | `MediaTransfer.java` | live |
 | View-once photos and videos | **partly**: encrypted ones leave a line; the media cannot be opened | `inbox_state.rs` | facts, live |
 | Received location and live location | **partly**: a card with “Open in maps” in encrypted chats; no map picture, and a live one is not followed | `ReadableCard.java`, `inbox_readable.rs` | live, facts |
 | Received contact card | **partly**: one of the two forms in encrypted chats, with call, email and Add to contacts; the other keeps a line | `ReadableContent.java`, `readable.rs` | live, facts |
@@ -118,11 +118,11 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | GIF search | **no** | ref “Search GIPHY and Klipy” | facts, owner |
 | Send a GIF file | **yes**: MP4 in encrypted chats | `GifTranscoder.java:27` | live |
 | GIF, sticker or image from the keyboard or clipboard | **yes** | `PictureInput.java` | live |
-| Send a photo or video from the gallery | **partly**: 8 MiB each, video MP4 only | `AttachChoices.java:39` | offline, live |
+| Send a photo or video from the gallery | **partly**: photos 8 MB each, one video by itself up to 100 MB (25 MB in plain chats), MP4 only | `AttachChoices.java:39` | offline, live |
 | Send several at once from the composer | **yes**: up to 10, each its own message | `FileBatch.java` | live |
 | Photo grid inside the attachment sheet † | **partly**: opens Android's photo picker, or the file picker on older phones | `WebChatTools.java` (`photoPicker`) | offline |
 | HD photo toggle | **partly**: the picked file is sent as it is; no choice of quality | `AttachmentInput.java:13`, ref “HD quality” | owner |
-| Large files (Meta says up to 100 MB) | **partly**: 8 MiB | `AttachmentInput.java:9` | offline, live |
+| Large files (Meta says up to 100 MB) | **partly**: received up to 100 MB; one picked file or recorded video sent up to 100 MB, 25 MB in plain chats; not yet several at once, share-in, forward or large pictures | `LargeAttachment.java` | offline; emulator with sample data |
 | Take a photo or record video | **yes**: through the camera app | `AttachChoices.java:51` | live |
 | In-app camera with effects and drawing | **no** | ref “Face and hand effects” | outside |
 | Edit a photo before sending (crop, draw, text) † | **yes**: crop, turn, draw, text and undo, for one still photo | `PhotoEditor.java`, `PhotoEdit.java` | live |

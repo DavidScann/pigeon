@@ -100,8 +100,12 @@ public final class ComposerRulesTest {
                 "no camera row without a camera app");
         check(AttachChoices.of(true, true, false).size() == 5 && AttachChoices.of(true, false, true).size() == 5,
                 "either camera is enough");
-        check(labels(AttachChoices.camera(true, true)).equals("Take photo, Record video"), "the camera's two uses");
-        check(labels(AttachChoices.camera(false, true)).equals("Record video"), "only what there is");
+        check(labels(AttachChoices.camera(true, true, true)).equals("Take photo, Record video"), "the camera's two uses");
+        check(labels(AttachChoices.camera(true, false, true)).equals("Record video"), "only what there is");
+
+        check(find(AttachChoices.camera(false, true, true), AttachChoices.Kind.RECORD_VIDEO).note.equals("MP4. Up to 25 MB")
+                && find(AttachChoices.camera(true, true, true), AttachChoices.Kind.TAKE_PHOTO).note.equals("Up to 8 MB"),
+                "a recorded video may be as large as a picked one");
 
         check(AttachChoices.heading(true).equals("Attach to encrypted chat")
                 && AttachChoices.heading(false).equals("Attach without end-to-end encryption"), "each chat says which it is");
@@ -110,8 +114,11 @@ public final class ComposerRulesTest {
                 "a plain chat says where its stickers come from");
         for (AttachChoices.Choice choice : secret) {
             check(!choice.label.contains("MP4") && !choice.label.contains("WebP"), "no format names in " + choice.label);
-            if (choice.kind != AttachChoices.Kind.STICKERS) check(choice.note.contains("8 MiB"), choice.label + " says its limit");
+            if (choice.kind != AttachChoices.Kind.STICKERS) check(choice.note.contains("8 MB"), choice.label + " says its limit");
         }
+        for (AttachChoices.Kind kind : new AttachChoices.Kind[] {AttachChoices.Kind.PHOTOS, AttachChoices.Kind.FILES})
+            check(find(secret, kind).note.contains("by itself: up to 100 MB")
+                    && find(plain, kind).note.contains("by itself: up to 25 MB"), kind + " says what one alone may be");
         check(find(secret, AttachChoices.Kind.PHOTOS).note.contains("MP4")
                 && find(secret, AttachChoices.Kind.STICKER_FILE).note.contains("WebP"), "the types are said where they apply");
         check(find(secret, AttachChoices.Kind.PHOTOS).note.contains("GIF")

@@ -376,7 +376,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                 if (raw != null) Arrays.fill(raw, (byte) 0);
             }
         }, null, jpeg -> {
-            if (jpeg == null) status("Choose a readable picture up to 8 MiB");
+            if (jpeg == null) status("Choose a readable picture up to 8 MB");
             else flow.start(ChatManageFlow.Command.photo(thread, jpeg), null);
         });
     }

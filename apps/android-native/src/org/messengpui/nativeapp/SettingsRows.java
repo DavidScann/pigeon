@@ -29,7 +29,7 @@ final class SettingsRows {
 
     static final String CHATS = "Chats", PREFERENCES = "Preferences", PRIVACY = "Privacy & safety",
             ACCOUNT = "Account";
-    static final String SENDING_NOTE = "Send messages, attachments up to 8 MiB and reactions in supported chats. "
+    static final String SENDING_NOTE = "Send messages, attachments and reactions in supported chats. "
             + "Opening a chat without end-to-end encryption also marks it read for others. "
             + "If Messenger doesn't confirm a send, check your phone. The app never retries automatically.";
     static final String PREVIEWS_NOTE = "Show names and text in message notifications";

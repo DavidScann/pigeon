@@ -94,7 +94,7 @@ final class BatchConfirm {
         }
         if (skipped > 0) {
             TextView left = new TextView(activity);
-            left.setText("Skipped " + skipped + " (unreadable or over 8 MiB).");
+            left.setText("Skipped " + skipped + " (unreadable or over 8 MB).");
             left.setTextSize(13);
             left.setPadding(0, gap, 0, 0);
             column.addView(left);
