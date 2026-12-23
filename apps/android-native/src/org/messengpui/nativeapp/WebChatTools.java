@@ -1123,6 +1123,9 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void cardPicture(ImageView view, NativeInbox.Message row) { media.card(view, row); }
+    @Override public boolean waitsForTap(ImageView view) { return media.waits(view); }
+    @Override public void loadNow(NativeInbox.Message row) { media.loadNow(row); }
+    @Override public boolean sparingData() { return media.sparing(); }
 
     static Bitmap sample(byte[] data, int edge) {
         BitmapFactory.Options o = new BitmapFactory.Options();

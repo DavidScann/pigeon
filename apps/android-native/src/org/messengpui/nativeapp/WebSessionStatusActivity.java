@@ -453,6 +453,8 @@ public final class WebSessionStatusActivity extends Activity {
         facts.notifications = MessageNotifier.allowed(this);
         facts.loggedOut = loggedOut;
         facts.dark = DarkMode.choice(DarkMode.of(this));
+        facts.dataSaver = DataSaver.chosen(this);
+        facts.androidSaver = DataSaver.androidSaver(this);
         return facts;
     }
 
@@ -494,6 +496,11 @@ public final class WebSessionStatusActivity extends Activity {
         }
 
         @Override public void set(SettingsRows.Id id, boolean on) {
+            if (id == SettingsRows.Id.DATA_SAVER) {
+                // Takes effect within a moment: the network is asked about every few seconds.
+                DataSaver.choose(WebSessionStatusActivity.this, on);
+                return;
+            }
             if (id == SettingsRows.Id.APP_LOCK) {
                 setAppLock(on);
                 return;

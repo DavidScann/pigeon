@@ -59,6 +59,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/ReplyOutboxTest.java" \
     "$web_repo/tests/web-session-host/NotificationPlannerTest.java" \
     "$web_src/ReactionNews.java" "$web_repo/tests/web-session-host/ReactionNewsTest.java" \
+    "$web_src/DataSaver.java" "$web_repo/tests/web-session-host/DataSaverTest.java" \
     "$web_repo/tests/web-session-host/CallPlannerTest.java" \
     "$web_repo/tests/web-session-host/CallHandoffTest.java" \
     "$web_repo/tests/web-session-host/NativeChatDraftsTest.java" \
@@ -89,6 +90,7 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeKeyNames
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeStatusTextTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NotificationPlannerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ReactionNewsTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.DataSaverTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallPlannerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ExpiryRulesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ComposerRulesTest

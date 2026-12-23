@@ -50,45 +50,70 @@ public final class SettingsTest {
     private static final String CHATS = "Chats: [Message requests] [Spam] [Archived chats]\n";
     private static final String PLAIN = "Preferences: [Dark mode = System] [Notifications & sounds = On]";
 
+    private static final String SAVER = " [Data saver off]";
+
+    private static SettingsRows.Row saver(SettingsRows.Facts facts) {
+        for (SettingsRows.Section section : SettingsRows.of(facts))
+            for (SettingsRows.Row row : section.rows)
+                if (row.id == SettingsRows.Id.DATA_SAVER) return row;
+        throw new AssertionError("no data saver row");
+    }
+
+    private static void dataSaver() {
+        SettingsRows.Facts facts = facts(Connection.LIVE, false, false);
+        SettingsRows.Row row = saver(facts);
+        check(row.toggle && !row.checked && row.enabled && row.note.equals(SettingsRows.DATA_SAVER_NOTE),
+                "off until chosen");
+        facts.dataSaver = true;
+        check(saver(facts).checked && saver(facts).enabled, "chosen here");
+        for (boolean chosen : new boolean[] {false, true}) {
+            facts.dataSaver = chosen;
+            facts.androidSaver = true;
+            row = saver(facts);
+            check(row.checked && !row.enabled && row.note.equals(SettingsRows.ANDROID_SAVER_NOTE),
+                    "Android's own counts as on, and is not turned off here");
+        }
+    }
+
     private static void eachState() {
         SettingsRows.Facts live = facts(Connection.LIVE, true, true);
         live.sending = live.sharing = true;
-        expect(live, CHATS + PLAIN + " [Notification previews on]\n"
+        expect(live, CHATS + PLAIN + " [Notification previews on] [Data saver off]\n"
                 + "Privacy & safety: [Typing and read receipts on] [Allow sending (beta) on]\n"
                 + "Account: [Connection = Connected] [Log out]", "live");
 
         live.sending = false;
         live.sharing = false;
         live.previews = false;
-        expect(live, CHATS + PLAIN + " [Notification previews off]\n"
+        expect(live, CHATS + PLAIN + " [Notification previews off] [Data saver off]\n"
                 + "Privacy & safety: [Typing and read receipts off disabled] [Allow sending (beta) off]\n"
                 + "Account: [Connection = Connected] [Log out]", "sending off");
 
         expect(facts(Connection.CONNECTING, false, false),
-                PLAIN + "\nAccount: [Connection = Connecting\u2026] [Log out]", "connecting, nothing known yet");
+                PLAIN + SAVER + "\nAccount: [Connection = Connecting\u2026] [Log out]", "connecting, nothing known yet");
         expect(facts(Connection.DISCONNECTED, true, false),
-                CHATS + PLAIN + "\nAccount: [Connection = Disconnected] [Log out]", "disconnected");
+                CHATS + PLAIN + SAVER + "\nAccount: [Connection = Disconnected] [Log out]", "disconnected");
         expect(facts(Connection.EXPIRED, true, false),
-                CHATS + PLAIN + "\nAccount: [Connection = Session expired] [Log out]", "expired");
+                CHATS + PLAIN + SAVER + "\nAccount: [Connection = Session expired] [Log out]", "expired");
         expect(facts(Connection.FAILED, false, false),
-                PLAIN + "\nAccount: [Connection = Connection failed] [Log out]", "failed");
+                PLAIN + SAVER + "\nAccount: [Connection = Connection failed] [Log out]", "failed");
 
         SettingsRows.Facts gone = facts(Connection.SIGNED_OUT, false, false);
         gone.loggedOut = true;
-        expect(gone, PLAIN + "\nAccount: [Connection = Signed out]", "logged out: nothing left to log out of");
+        expect(gone, PLAIN + SAVER + "\nAccount: [Connection = Signed out]", "logged out: nothing left to log out of");
         // A log-out that could not finish leaves the account, and the way to try again.
         expect(facts(Connection.SIGNED_OUT, false, false),
-                PLAIN + "\nAccount: [Connection = Signed out] [Log out]", "log out failed");
+                PLAIN + SAVER + "\nAccount: [Connection = Signed out] [Log out]", "log out failed");
 
         SettingsRows.Facts leaving = facts(Connection.SIGNING_OUT, true, true);
         leaving.dark = DarkMode.Choice.ON;
-        expect(leaving, "Preferences: [Dark mode = On disabled] [Notifications & sounds = On disabled]\n"
+        expect(leaving, "Preferences: [Dark mode = On disabled] [Notifications & sounds = On disabled] [Data saver off disabled]\n"
                 + "Account: [Connection = Logging out\u2026 disabled] [Log out disabled]", "while logging out");
 
         SettingsRows.Facts quiet = facts(Connection.LIVE, false, false);
         quiet.notifications = false;
         quiet.dark = DarkMode.Choice.OFF;
-        expect(quiet, "Preferences: [Dark mode = Off] [Notifications & sounds = Off in Android settings]\n"
+        expect(quiet, "Preferences: [Dark mode = Off] [Notifications & sounds = Off in Android settings] [Data saver off]\n"
                 + "Account: [Connection = Connected] [Log out]", "notifications off in Android");
     }
 
@@ -97,13 +122,13 @@ public final class SettingsTest {
         facts.account = true;
         facts.screenLock = true;
         facts.lockAfter = "After 1 minute";
-        expect(facts, PLAIN + "\nPrivacy & safety: [App lock off]\n"
+        expect(facts, PLAIN + SAVER + "\nPrivacy & safety: [App lock off]\n"
                 + "Account: [Connection = Connected] [Log out]", "offered to a signed-in account");
         facts.appLock = true;
-        expect(facts, PLAIN + "\nPrivacy & safety: [App lock on] [Lock after = After 1 minute]\n"
+        expect(facts, PLAIN + SAVER + "\nPrivacy & safety: [App lock on] [Lock after = After 1 minute]\n"
                 + "Account: [Connection = Connected] [Log out]", "on, with its delay");
         facts.screenLock = false;
-        expect(facts, PLAIN + "\nPrivacy & safety: [App lock off disabled]\n"
+        expect(facts, PLAIN + SAVER + "\nPrivacy & safety: [App lock off disabled]\n"
                 + "Account: [Connection = Connected] [Log out]", "no screen lock: it cannot be on");
         for (SettingsRows.Section section : SettingsRows.of(facts)) for (SettingsRows.Row row : section.rows)
             if (row.id == SettingsRows.Id.APP_LOCK)
@@ -198,6 +223,7 @@ public final class SettingsTest {
 
     public static void main(String[] args) {
         eachState();
+        dataSaver();
         appLock();
         theSendingNotesKeepTheirLimits();
         connectionInOneLine();
