@@ -127,6 +127,8 @@ final class NativeInboxView {
         /** A card shown under an event line that carries a poll, or null for the line alone. */
         default View pollCard(String thread, String[] poll) { return null; }
         default void showReactions(NativeInbox.Message row) {}
+        /** What the media viewer asks before it offers Reply and React. */
+        default void answers(java.util.function.Function<NativeInbox.Message, ViewerAnswer> answers) {}
         /**
          * Hands over the way to take back one's own reaction. It answers null where that cannot be done now,
          * and otherwise a press that says whether the removal was taken.
@@ -311,6 +313,7 @@ final class NativeInboxView {
         if (features != null) {
             features.jumps(this::showInChat);
             features.unreacts(this::takeBack);
+            features.answers(this::viewerAnswer);
         }
         this.palette = features == null ? Palette.LIGHT : features.palette();
         this.context = context;
@@ -1378,6 +1381,53 @@ final class NativeInboxView {
             }
             return false;
         };
+    }
+
+    /**
+     * Reply and React for the media viewer, or null where the chat would not take them. The message need not be
+     * on a loaded page, as the viewer also pages through older ones; a loaded copy of it is preferred.
+     */
+    private ViewerAnswer viewerAnswer(NativeInbox.Message shown) {
+        NativeInbox.Message first = loadedCopy(shown);
+        long opened = answerGeneration(first);
+        if (opened < 0) return null;
+        String mine = first.myReaction;
+        return new ViewerAnswer() {
+            @Override public boolean replies() { return !sendBar.editing(); }
+
+            @Override public boolean reply() {
+                NativeInbox.Message now = loadedCopy(shown);
+                if (answerGeneration(now) != opened || sendBar.editing()) return false;
+                sendBar.startReply(now);
+                return true;
+            }
+
+            @Override public String mine() { return mine; }
+
+            @Override public boolean react(String emoji) {
+                NativeInbox.Message now = loadedCopy(shown);
+                if (emoji == null || answerGeneration(now) != opened || !Objects.equals(mine, now.myReaction))
+                    return false;
+                return sendBar.react(now.threadId, now.id, MessageActions.sameReaction(emoji, mine) ? "" : emoji);
+            }
+
+            @Override public void another(java.util.function.Consumer<String> chosen) {
+                if (features != null) features.pickEmoji(emoji -> {
+                    if (emoji != null && EmojiText.count(emoji) == 1) chosen.accept(emoji);
+                });
+            }
+        };
+    }
+
+    private NativeInbox.Message loadedCopy(NativeInbox.Message shown) {
+        if (current() && displayed.screen == Screen.HISTORY)
+            for (NativeInbox.Message row : displayed.history.rows)
+                if (row.id.equals(shown.id) && row.threadId.equals(shown.threadId)) return row;
+        return shown;
+    }
+
+    private long answerGeneration(NativeInbox.Message message) {
+        return current() && choosing == null && !displayed.loading && canReactTo(message) ? sendBar.generation() : -1;
     }
 
     private long replyGeneration(NativeInbox.Message message) {

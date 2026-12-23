@@ -34,7 +34,7 @@ def main():
         "ComposerPanel", "ComposerPanelState", "ComposerFold", "AttachChoices", "AttachSheet", "AttachmentInput", "FileBatch", "HoldToRecord", "PictureInput",
         "EmojiCatalog", "EmojiSearch",
         "VoiceBubble", "VoicePlayer", "VoiceRows", "TypingDots","ChatMotion",
-        "ScreenParts", "PinnedList", "ReactionSheet", "SettingsRows", "SettingsList", "DarkMode", "LogOutQuestion", "MessengerSyncState",
+        "ScreenParts", "PinnedList", "ViewerAnswer", "ReactionSheet", "SettingsRows", "SettingsList", "DarkMode", "LogOutQuestion", "MessengerSyncState",
     )]
     sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
     android = Path(sdk or Path.home() / "Android/Sdk").resolve() / "platforms/android-35/android.jar"

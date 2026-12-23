@@ -54,6 +54,7 @@ final class WebChatTools implements NativeInboxView.Features {
     /** The list of who reacted, while it is up, and the way its own row removes a reaction. */
     private Dialog reactions;
     private java.util.function.Function<NativeInbox.Message, java.util.function.BooleanSupplier> unreact;
+    private java.util.function.Function<NativeInbox.Message, ViewerAnswer> answers;
     private PinnedMessagesScreen pinned;
     private android.app.Dialog composer;
     private final ChatManager manager;
@@ -967,6 +968,10 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void unreacts(java.util.function.Function<NativeInbox.Message,
             java.util.function.BooleanSupplier> remover) {
         unreact = remover;
+    }
+
+    @Override public void answers(java.util.function.Function<NativeInbox.Message, ViewerAnswer> made) {
+        answers = made;
     }
 
     @Override public void pinMessage(NativeInbox.Message row, boolean pin) {
@@ -2432,6 +2437,15 @@ final class WebChatTools implements NativeInboxView.Features {
         public void showInChat(NativeInbox.Message row) {
             if (sharedMedia != null) sharedMedia.dismiss();
             if (!disposed && showInChat != null) showInChat.accept(row);
+        }
+        public ViewerAnswer answer(NativeInbox.Message row) {
+            return disposed || answers == null || MessengerSyncState.signingOut ? null : answers.apply(row);
+        }
+        public boolean reply(ViewerAnswer answer) {
+            // The viewer may have come from a chat's details, which would cover the composer.
+            if (sharedMedia != null) sharedMedia.dismiss();
+            closeDetails();
+            return !disposed && answer.reply();
         }
     }
 
