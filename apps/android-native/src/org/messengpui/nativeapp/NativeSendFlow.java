@@ -134,6 +134,9 @@ final class NativeSendFlow {
 
         default void typing(String thread, Kind kind, boolean active) {}
 
+        /** {@link #send} for a held quick reaction, drawn larger. Plain chats only. */
+        default long large(String thread, Kind kind, String emoji, int size) { return 0; }
+
         default long reply(String thread, Kind kind, String target, String text) { return 0; }
 
         /** One text with mentions; {@code target} is the message replied to, or null. */
@@ -436,6 +439,16 @@ final class NativeSendFlow {
         if (!canSend() || sender == null || !sender.allowed()) return false;
         if (text == null || text.trim().isEmpty()) return false;
         return accepted(sender.send(threadId, kind, text), text);
+    }
+
+    /**
+     * {@link #submit} for a held quick reaction. Only into the plain chat it was held in; 0 sizes, other
+     * chats and a bar that cannot send hand nothing over.
+     */
+    boolean submitLarge(String target, String emoji, int size) {
+        if (!canSend() || !threadId.equals(target) || kind != Kind.PLAIN || !sender.allowed() || size < 1
+                || size > HoldToSize.LARGEST || emoji == null || emoji.isEmpty()) return false;
+        return accepted(sender.large(target, kind, emoji, size), emoji);
     }
 
     /**

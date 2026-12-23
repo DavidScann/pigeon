@@ -67,6 +67,11 @@ final class NativeSendBar {
     private TextView holdHint;
     private HoldToRecord hold;
     private Runnable holdTimer, hideHint;
+    /** The quick reaction held on Send, and what it was when the finger went down. */
+    private HoldToSize sizing;
+    private Runnable sizeTimer;
+    private String sizedEmoji;
+    private long sizedIn;
     /** The composer generation the microphone was pressed in, and the recording's time so far. */
     private long pressedIn;
     private String heldFor = "0:00";
@@ -266,6 +271,7 @@ final class NativeSendBar {
         send.setPadding(dp(14), dp(15), dp(14), dp(15));
         send.setFocusable(true);
         send.setOnClickListener(view -> press());
+        sizable(send);
         bar.addView(send, new LinearLayout.LayoutParams(-2, -2));
         root.addView(bar);
         ComposerPanel.Host host = features == null ? null : features.panelHost();
@@ -331,6 +337,82 @@ final class NativeSendBar {
         });
     }
 
+    /**
+     * Press and hold on the quick reaction, beside its tap, to send it larger. Only in a plain chat with an
+     * empty box; anywhere else, and under touch exploration, the button has its tap alone.
+     */
+    private void sizable(TextView button) {
+        sizing = new HoldToSize(new HoldToSize.Holder() {
+            @Override public boolean show(int size) {
+                if (!sizes() || flow.generation() != sizedIn) return false;
+                button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                button.setScaleX(1 + size * 0.3f);
+                button.setScaleY(1 + size * 0.3f);
+                return true;
+            }
+            @Override public void send(int size) { press(size); }
+            @Override public void end(boolean thrownAway) {
+                button.setScaleX(1);
+                button.setScaleY(1);
+                holdHint.setVisibility(View.GONE);
+                if (thrownAway) flash("Nothing was sent");
+            }
+        }, dp(48));
+        sizeTimer = new Runnable() {
+            @Override public void run() {
+                sizing.rest();
+                showSizing();
+                if (sizing.holding()) button.postDelayed(this, HoldToSize.STEP_MILLIS);
+            }
+        };
+        boolean[] ours = {false};
+        button.setOnTouchListener((view, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                ours[0] = sizes() && !exploring();
+                if (!ours[0]) return false;
+                sizedIn = flow.generation();
+                sizedEmoji = quickEmoji;
+                sizing.down(event.getRawX(), event.getRawY());
+                view.setPressed(true);
+                if (view.getParent() != null) view.getParent().requestDisallowInterceptTouchEvent(true);
+                view.postDelayed(sizeTimer, ViewConfiguration.getLongPressTimeout());
+                return true;
+            }
+            if (!ours[0]) return false;
+            if (action == MotionEvent.ACTION_MOVE) sizing.move(event.getRawX(), event.getRawY());
+            else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                view.removeCallbacks(sizeTimer);
+                view.setPressed(false);
+                if (action == MotionEvent.ACTION_CANCEL) sizing.cancel();
+                else if (sizing.up()) view.performClick();
+            }
+            showSizing();
+            return true;
+        });
+    }
+
+    /** Whether Send is now the quick reaction of a plain chat that can take it. */
+    private boolean sizes() {
+        return ready() && flow.kind() == NativeSendFlow.Kind.PLAIN && flow.canSend() && !recording && !choosing
+                && !editing() && quote == null && input.getText().length() == 0;
+    }
+
+    private void showSizing() {
+        if (!sizing.holding()) return;
+        holdHint.removeCallbacks(hideHint);
+        holdHint.setText(sizing.leaving() ? "Let go to send nothing"
+                : "Let go to send it larger. Slide away to cancel.");
+        holdHint.setVisibility(View.VISIBLE);
+    }
+
+    private void dropSizing() {
+        if (sizing == null) return;
+        send.removeCallbacks(sizeTimer);
+        send.setPressed(false);
+        sizing.cancel();
+    }
+
     private boolean exploring() {
         AccessibilityManager reader = (AccessibilityManager) context.getSystemService(Context.ACCESSIBILITY_SERVICE);
         return reader != null && reader.isTouchExplorationEnabled();
@@ -353,6 +435,7 @@ final class NativeSendBar {
 
     /** Ends a press that must not outlive its chat or the screen. */
     private void dropHold() {
+        dropSizing();
         if (mic == null) return;
         mic.removeCallbacks(holdTimer);
         mic.setPressed(false);
@@ -1084,7 +1167,12 @@ final class NativeSendBar {
         root.setVisibility(View.GONE);
     }
 
-    private void press() {
+    private void press() { press(0); }
+
+    /** A tap, or with a {@code size} the quick reaction held to that size. */
+    private void press(int size) {
+        // What was held is what goes: a chat or a symbol that changed meanwhile sends nothing.
+        if (size > 0 && (!sizes() || flow.generation() != sizedIn || !quickEmoji.equals(sizedEmoji))) return;
         long connection = flow.connection();
         if (!ready() || connection == 0 || recording || choosing) return;
         String text = input.getText().toString();
@@ -1104,7 +1192,7 @@ final class NativeSendBar {
         // Pin the symbol on the button at the moment of the tap. A chat
         // update arriving while storage is busy cannot change that choice.
         String tapped = value.text.isEmpty() ? quickEmoji : value.text;
-        if (!mayHaveSaved) { submitDraft(tapped); return; }
+        if (!mayHaveSaved) { submitDraft(tapped, size); return; }
         // Order the durable erase after every older save. Never offer a previously
         // submitted message after a crash, even if no send result came back.
         clearing = true;
@@ -1120,7 +1208,7 @@ final class NativeSendBar {
                 draftNotice = "Couldn’t clear the saved draft. Nothing was sent.";
             } else {
                 mayHaveSaved = false;
-                if (connection == flow.connection() && value.same(draft())) submitDraft(tapped);
+                if (connection == flow.connection() && value.same(draft())) submitDraft(tapped, size);
                 else {
                     changedDraft();
                     draftNotice = "Nothing was sent. Check the draft before sending.";
@@ -1130,10 +1218,11 @@ final class NativeSendBar {
         });
     }
 
-    private void submitDraft(String text) {
+    private void submitDraft(String text, int size) {
         // The quick emoji sent from an empty box names nobody.
         List<Mentions.Span> named = Mentions.valid(text, mentions);
-        if (quote == null ? flow.submit(text, named) : flow.submitReply(thread, quote.id, text, named)) {
+        if (size > 0 ? quote == null && flow.submitLarge(thread, text, size)
+                : quote == null ? flow.submit(text, named) : flow.submitReply(thread, quote.id, text, named)) {
             dirty = false;
             draftNotice = "";
             submittedQuote = quote;
