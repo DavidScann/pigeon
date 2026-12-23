@@ -3472,6 +3472,17 @@ public final class NativeInboxViewTest {
             scroll(h, 0, 0);
             server.expect();
         }
+        // The unread list holds what is saved: reaching its end asks Messenger for nothing.
+        try (Inbox h = signedIn(server)) {
+            h.complete(null, null, page(null, Arrays.copyOf(chats, 20)));
+            server.asked.clear();
+            h.view.showList(NativeInboxController.ThreadList.UNREAD);
+            h.drain();
+            h.complete(null, null, page(null, Arrays.copyOf(chats, 20)));
+            scroll(h, 19, 0);
+            h.rows.runPosted();
+            server.expect();
+        }
         // An encrypted chat has no older messages on the server.
         try (Inbox h = signedIn(server)) {
             NativeInbox.Message sealed = new NativeInbox.Message("s", "77", "peer", "sample", 5, null,
