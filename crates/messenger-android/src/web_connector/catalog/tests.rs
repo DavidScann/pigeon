@@ -1,0 +1,280 @@
+use super::*;
+use messenger_protocol::web_session::{WebHost, WebSessionCookies, parse_bootstrap_page};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+const ACCOUNT: &str = "100000000000001";
+
+fn session() -> GraphqlSession {
+    let cookies = WebSessionCookies::from_cookie_header(&format!(
+        "c_user={ACCOUNT}; xs=synthetic-xs; datr=synthetic-datr"
+    ))
+    .unwrap();
+    let define = |name: &str, config: Value| json!([name, [], config, 7]);
+    let script = json!({"require": [["ScheduledServerJS", "handle", null, [{"__bbox": {"define": [
+        define("DTSGInitialData", json!({"token": "synthetic-dtsg"})),
+        define("LSD", json!({"token": "synthetic-lsd"})),
+        define("CurrentUserInitialData", json!({"USER_ID": ACCOUNT, "ACCOUNT_ID": ACCOUNT, "APP_ID": "1000000000000099"})),
+        define("DGWWebConfig", json!({"appId": "1000000000000098"})),
+        define("MqttWebDeviceID", json!({"clientID": "synthetic-client"})),
+        define("LSPlatformMessengerSyncParams", json!({"mailbox": "{}", "contact": "{}", "e2ee": "{}"})),
+    ]}}]]]});
+    let html = format!("<script type=\"application/json\">{script}</script>");
+    let page = parse_bootstrap_page(html.as_bytes(), &cookies).unwrap();
+    GraphqlSession::new(WebHost::Facebook, &cookies, &page).unwrap()
+}
+
+/// Answers from a queue and keeps the body of each request.
+#[derive(Clone, Default)]
+struct Server {
+    answers: Arc<Mutex<VecDeque<(u16, Value)>>>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Server {
+    fn answer(&self, data: Value) {
+        lock(&self.answers).push_back((200, json!({"data": data})));
+    }
+
+    fn asked(&self) -> Vec<String> {
+        lock(&self.asked).clone()
+    }
+}
+
+impl Server {
+    fn post(&self, request: &GraphqlRequest) -> Option<HttpResponse> {
+        lock(&self.asked).push(String::from_utf8(request.body().to_vec()).unwrap());
+        let (status, body) = lock(&self.answers).pop_front()?;
+        Some(HttpResponse {
+            status,
+            headers: Vec::new(),
+            final_url: request.url().into(),
+            body: body.to_string().into_bytes(),
+        })
+    }
+}
+
+/// A signed-in session whose queries go to `server`, its inbox in a directory
+/// of its own.
+fn fixture(test: impl FnOnce(&Shared, &Server, &Path)) {
+    let dir = std::env::temp_dir().join(format!(
+        "catalog-{}-{}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let inbox = dir.join("inbox.sqlite");
+    let shared = Shared::new(true);
+    let server = Server::default();
+    let _ = shared.inbox.set((inbox.clone(), ACCOUNT.into()));
+    let asked = server.clone();
+    let _ = shared
+        .reads
+        .set(Reads::new(session(), Box::new(move |request| asked.post(request))));
+    test(&shared, &server, &inbox);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn themes(ids: &[i64]) -> Value {
+    let list: Vec<Value> = ids
+        .iter()
+        .map(|id| {
+            json!({"id": id.to_string(), "accessibility_label": "Sample", "app_color_mode": "LIGHT",
+                "fallback_color": "FF112233", "gradient_colors": ["FF112233", "FF445566"],
+                "background_asset": {"image": {"uri": "https://scontent.xx.fbcdn.net/a.jpg"}},
+                "alternative_themes": [{"id": "2", "app_color_mode": "DARK", "fallback_color": "FF000000",
+                    "background_asset": {"image": {"uri": "https://example.invalid/b.jpg"}}}]})
+        })
+        .collect();
+    json!({"messenger_thread_themes": list})
+}
+
+#[test]
+fn the_theme_list_is_asked_once_and_kept_for_later() {
+    fixture(|shared, server, inbox| {
+        assert_eq!(cached(inbox, ACCOUNT), Vec::<String>::new());
+        assert!(server.asked().is_empty());
+        server.answer(themes(&[11, 12]));
+        let lines = shared.fetch_themes().unwrap();
+        assert_eq!(server.asked().len(), 1);
+        assert!(server.asked()[0].contains("doc_id=24474714052117636"));
+        let fields: Vec<&str> = lines[0].split('\t').collect();
+        assert_eq!(fields.len(), 12);
+        assert_eq!(&fields[..2], ["11", "Sample"]);
+        assert_eq!(fields[6], "https://scontent.xx.fbcdn.net/a.jpg");
+        // A picture from anywhere else never leaves the parser.
+        assert_eq!(fields[11], "");
+        assert_eq!(cached(inbox, ACCOUNT), lines);
+        assert_eq!(listed_themes(inbox, ACCOUNT), HashSet::from([11, 12]));
+        // Another account has its own list, and an odd one none.
+        assert!(cached(inbox, "200").is_empty());
+        assert!(cached(inbox, "../x").is_empty());
+    });
+}
+
+#[test]
+fn a_failed_or_unknown_answer_keeps_the_list_and_is_not_retried() {
+    fixture(|shared, server, inbox| {
+        server.answer(themes(&[11]));
+        let kept = shared.fetch_themes().unwrap();
+        server.answer(json!({"something_else": []}));
+        assert!(shared.fetch_themes().is_none());
+        lock(&server.answers).push_back((500, json!({"data": themes(&[99])})));
+        assert!(shared.fetch_themes().is_none());
+        // No answer at all.
+        assert!(shared.fetch_themes().is_none());
+        assert_eq!(server.asked().len(), 4);
+        assert_eq!(cached(inbox, ACCOUNT), kept);
+    });
+}
+
+#[test]
+fn a_stopped_session_asks_nothing() {
+    fixture(|shared, server, _| {
+        server.answer(themes(&[11]));
+        shared.stop.store(true, Ordering::Release);
+        assert!(shared.fetch_themes().is_none());
+        assert!(shared.search_stickers("cat").is_none());
+        assert!(server.asked().is_empty());
+    });
+}
+
+fn stickers(ids: &[i64]) -> Value {
+    json!({"edges": ids.iter().map(|id| json!({"node": {"id": id.to_string(), "label": "Cat",
+        "image": {"uri": format!("https://scontent.xx.fbcdn.net/{id}.png")}}})).collect::<Vec<_>>(),
+        "page_info": {"has_next_page": false, "end_cursor": null}})
+}
+
+#[test]
+fn only_a_listed_sticker_can_be_asked_for_or_sent() {
+    fixture(|shared, server, _| {
+        assert!(!shared.listed_sticker(31));
+        assert!(shared.queue_listed_sticker("42", 31).is_none());
+        server.answer(json!({"sticker_search": {"sticker_results": stickers(&[31])}}));
+        assert_eq!(shared.search_stickers(" cat ").unwrap(), ["31\tCat"]);
+        assert!(server.asked()[0].contains("search_query%22%3A%22cat%22"));
+        assert!(shared.listed_sticker(31) && !shared.listed_sticker(32));
+        assert_eq!(
+            shared.sticker_address(31).as_deref(),
+            Some("https://scontent.xx.fbcdn.net/31.png")
+        );
+        assert!(shared.queue_listed_sticker("42", 32).is_none());
+        assert!(shared.queue_listed_sticker("not a chat", 31).is_none());
+        assert!(shared.queue_listed_sticker("42", 31).is_some());
+        // Nothing to say is nothing to ask.
+        assert!(shared.search_stickers("  ").is_none());
+        assert_eq!(server.asked().len(), 1);
+    });
+}
+
+#[test]
+fn a_sticker_is_not_queued_while_sending_is_off() {
+    fixture(|shared, server, _| {
+        server.answer(json!({"sticker_search": {"sticker_results": stickers(&[31])}}));
+        shared.search_stickers("cat").unwrap();
+        shared.set_sending_allowed(false);
+        assert!(shared.queue_listed_sticker("42", 31).is_none());
+        assert!(lock(&shared.outgoing).is_empty());
+    });
+}
+
+fn tray(next: Option<&str>, packs: &[i64]) -> Value {
+    json!({"id": "900", "tray_packs": {
+        "edges": packs.iter().map(|id| json!({"node": {"id": id.to_string(), "name": "Pack"}})).collect::<Vec<_>>(),
+        "page_info": {"has_next_page": next.is_some(), "end_cursor": next}}})
+}
+
+#[test]
+fn the_tray_pages_only_when_asked_and_stops_at_a_repeated_cursor() {
+    fixture(|shared, server, _| {
+        // Nothing has been listed, so there is nothing more to ask for.
+        assert_eq!(shared.sticker_tray(true).unwrap(), ["0"]);
+        assert!(server.asked().is_empty());
+        server.answer(json!({"picker_plugins": {"sticker_picker": {"sticker_store": tray(Some("c1"), &[21])}}}));
+        assert_eq!(shared.sticker_tray(false).unwrap(), ["1", "21\tPack"]);
+        server.answer(json!({"fetch__StickerStore": tray(Some("c2"), &[22])}));
+        assert_eq!(shared.sticker_tray(true).unwrap(), ["1", "22\tPack"]);
+        assert!(server.asked()[1].contains("after_cursor%22%3A%22c1%22"));
+        server.answer(json!({"fetch__StickerStore": tray(Some("c2"), &[23])}));
+        assert_eq!(shared.sticker_tray(true).unwrap(), ["0", "23\tPack"]);
+        assert_eq!(shared.sticker_tray(true).unwrap(), ["0"]);
+        assert_eq!(server.asked().len(), 3);
+    });
+}
+
+#[test]
+fn a_pack_pages_by_itself() {
+    fixture(|shared, server, _| {
+        let mut first = stickers(&[31]);
+        first["page_info"] = json!({"has_next_page": true, "end_cursor": "p1"});
+        server.answer(json!({"sticker_pack": {"id": "21", "stickers": first}}));
+        assert_eq!(shared.sticker_pack(21, false).unwrap(), ["1", "31\tCat"]);
+        // Another pack has nothing to continue.
+        assert_eq!(shared.sticker_pack(22, true).unwrap(), ["0"]);
+        server.answer(json!({"node": {"id": "21", "stickers": stickers(&[32])}}));
+        assert_eq!(shared.sticker_pack(21, true).unwrap(), ["0", "32\tCat"]);
+        assert_eq!(shared.sticker_pack(21, true).unwrap(), ["0"]);
+        assert_eq!(server.asked().len(), 2);
+        assert!(shared.listed_sticker(31) && shared.listed_sticker(32));
+        assert!(shared.sticker_pack(0, false).is_none());
+    });
+}
+
+#[test]
+fn remembered_stickers_are_bounded_and_need_an_allowed_address() {
+    let mut memory = Memory::default();
+    let sticker = |id: i64, host: &str| Sticker {
+        id,
+        label: String::new(),
+        picture: format!("https://{host}/{id}.png"),
+    };
+    assert!(memory.learn(&[sticker(1, "example.invalid")]).is_empty());
+    let many: Vec<_> = (1..=MAX_STICKERS_KNOWN as i64 + 5)
+        .map(|id| sticker(id, "scontent.xx.fbcdn.net"))
+        .collect();
+    memory.learn(&many);
+    // Seen again, it takes no second place.
+    memory.learn(&many[10..20]);
+    assert_eq!(memory.pictures.len(), MAX_STICKERS_KNOWN);
+    assert_eq!(memory.order.len(), MAX_STICKERS_KNOWN);
+    assert!(!memory.pictures.contains_key(&1));
+    assert!(memory.pictures.contains_key(&(MAX_STICKERS_KNOWN as i64 + 5)));
+}
+
+#[test]
+fn a_listed_theme_may_be_chosen_for_everyone() {
+    fixture(|shared, server, inbox| {
+        let known = |theme| super::super::manage::known_theme(inbox, ACCOUNT, theme);
+        assert!(!known(11));
+        server.answer(themes(&[11]));
+        shared.fetch_themes().unwrap();
+        assert!(known(11));
+        assert!(!known(12));
+    });
+}
+
+#[test]
+fn a_chats_theme_is_the_one_its_latest_row_named() {
+    use messenger_protocol::lightspeed::ThreadSource;
+    let row = |theme: Option<i64>, source: ThreadSource| {
+        let Record::Thread(mut thread) = super::super::tests::thread(42, 1, "Sample") else {
+            unreachable!()
+        };
+        thread.theme_id = theme;
+        thread.source = source;
+        Record::Thread(thread)
+    };
+    let mut known = super::super::Themes::default();
+    assert_eq!(known.theme_id(42), 0);
+    known.update(&[row(Some(11), ThreadSource::DeleteThenInsert)]);
+    assert_eq!(known.theme_id(42), 11);
+    assert!(std::mem::take(&mut known.ids_changed));
+    // A short update row that names none says nothing.
+    let update = ThreadSource::UpdateOrInsert;
+    known.update(&[row(None, update)]);
+    assert_eq!(known.theme_id(42), 11);
+    assert!(!known.ids_changed);
+    known.update(&[row(None, ThreadSource::DeleteThenInsert)]);
+    assert_eq!(known.theme_id(42), -1);
+    assert!(known.ids_changed);
+}

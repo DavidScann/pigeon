@@ -701,7 +701,7 @@ fn offered_themes(saved: Vec<(i64, i32)>) -> Vec<(i64, i32)> {
 }
 
 /// Whether this account may pick this theme. Reads the inbox; off the main thread.
-fn known_theme(path: &std::path::Path, account: &str, theme: i64) -> bool {
+pub(super) fn known_theme(path: &std::path::Path, account: &str, theme: i64) -> bool {
     let saved = {
         let _writer = inbox_write_lock();
         InboxReader::default()
@@ -709,6 +709,7 @@ fn known_theme(path: &std::path::Path, account: &str, theme: i64) -> bool {
             .unwrap_or_default()
     };
     offered_themes(saved).iter().any(|(id, _)| *id == theme)
+        || super::catalog::listed_themes(path, account).contains(&theme)
 }
 
 /// The plain photo upload on a thread of its own, or nothing when the session
