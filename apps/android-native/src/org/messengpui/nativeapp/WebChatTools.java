@@ -897,24 +897,27 @@ final class WebChatTools implements NativeInboxView.Features {
     /** A received video that is over some chats' limit. Takes {@code data} over. */
     private void forwardVideo(AttachmentExport as, MediaData data) {
         LargeAttachment.Watch watch = preparingBox();
-        if (!videos.flow.execute(() -> {
-            VideoSends.Offered video = null;
-            String refusal = null;
-            try { video = videos.offered(null, as.name, as.mime, -1, data, watch); }
-            catch (Exception | OutOfMemoryError failed) {
-                refusal = VideoFlow.refusal(failed, LargeAttachment.ENCRYPTED);
-            }
-            VideoSends.Offered ready = video;
-            String why = refusal;
-            activity.runOnUiThread(() -> {
-                prepared(watch);
-                boolean gone = gone() || watch.cancelled();
-                if (ready == null) {
-                    if (!gone && why != null) note(why);
-                } else if (gone) later(ready::release);
-                else videos.offer("Forward", ready, null, null, () -> {}, () -> {});
+        // Only read here, so it does not wait for a video that is being converted.
+        try {
+            files.execute(() -> {
+                VideoSends.Offered video = null;
+                String refusal = null;
+                try { video = videos.offered(null, as.name, as.mime, -1, data, watch); }
+                catch (Exception | OutOfMemoryError failed) {
+                    refusal = VideoFlow.refusal(failed, LargeAttachment.ENCRYPTED);
+                }
+                VideoSends.Offered ready = video;
+                String why = refusal;
+                activity.runOnUiThread(() -> {
+                    prepared(watch);
+                    boolean gone = gone() || watch.cancelled();
+                    if (ready == null) {
+                        if (!gone && why != null) note(why);
+                    } else if (gone) later(ready::release);
+                    else videos.offer("Forward", ready, null, null, () -> {}, () -> {});
+                });
             });
-        })) {
+        } catch (RejectedExecutionException closing) {
             prepared(watch);
             data.release();
         }

@@ -839,6 +839,9 @@ public final class VideoMakerTest {
         });
         one.start();
         pause(150);
+        long asked = System.nanoTime();
+        check(new VideoMaker(() -> {}, 5_000, 300).facts(new Fake(), () -> false).width == 1920
+                && System.nanoTime() - asked < 1_000_000_000L, "what a video is can be read meanwhile");
         boolean[] ran = {false};
         Thread two = new Thread(() -> {
             try {

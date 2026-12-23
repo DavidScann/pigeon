@@ -100,9 +100,9 @@ final class VideoMaker {
         this.slowTimes = slowTimes;
     }
 
-    /** What the source is, read under the same watch. */
+    /** What the source is, read under the same watch. It uses no codec, so it does not wait for a conversion. */
     VideoRules.Facts facts(VideoCodecs codecs, BooleanSupplier cancelled) throws IOException {
-        return supervise(job -> codecs.facts(), cancelled);
+        return supervise(job -> codecs.facts(), false, cancelled);
     }
 
     /**
@@ -122,11 +122,12 @@ final class VideoMaker {
                 return attempts(codecs, limit, sealed, toneMaps, files, watch, job);
             }
             @Override public void drop(Result result) { result.data.release(); }
-        }, watch::cancelled);
+        }, true, watch::cancelled);
     }
 
     @SuppressWarnings("unchecked")
-    private <T> T supervise(Work<T> work, BooleanSupplier cancelled) throws IOException {
+    /** @param takesTurn whether this is a conversion, of which there is one at a time */
+    private <T> T supervise(Work<T> work, boolean takesTurn, BooleanSupplier cancelled) throws IOException {
         Job job = new Job();
         Thread thread = new Thread(() -> {
             T made = null;
@@ -147,7 +148,9 @@ final class VideoMaker {
                 }
             }
         }, "video");
-        start(thread, cancelled);
+        thread.setDaemon(true);
+        if (takesTurn) start(thread, cancelled);
+        else thread.start();
         boolean stalled = false, slow = false;
         while (thread.isAlive()) {
             join(thread, 50);
@@ -187,7 +190,6 @@ final class VideoMaker {
                 if (working == null || !working.isAlive()) {
                     stuck = false;
                     working = thread;
-                    thread.setDaemon(true);
                     thread.start();
                     return;
                 }
