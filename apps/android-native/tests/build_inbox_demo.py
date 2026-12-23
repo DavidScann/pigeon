@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a separate, permission-free Inbox test APK from one local production build.
+"""Build a separate, offline Inbox test APK from one local production build.
 
 From the repository root, with the production build tools and debug key present,
 run this command with a fresh output directory outside the production tree.
@@ -14,7 +14,8 @@ partial packet, Retry full packet and Replay packet in order. Open Chats → Ope
 local inbox → 7 → Open at any time to inspect the result. Search for lighthouse
 or picnic. Each launcher preserves its own inbox across restarts and updates.
 Use --chat for the signed-in layout with a synthetic database, a sender that
-always refuses and no permissions. It accepts a single-ABI production build.
+always refuses and no network. Its two permissions are for app lock and one
+made-up notification that a bubble can come from. It accepts a single-ABI production build.
 The gear in its chat list header opens Settings, with made-up values; Dark mode
 works there, and Log out only asks and writes a log line.
 Use --updates for a separate Update test. Apply the same packet while reading
@@ -39,15 +40,26 @@ ART = "assets/registration-illustration.png"
 ABIS = ("arm64-v8a", "x86_64")
 
 
+# App lock's check and the made-up notice that bubbles need. Never the network.
+CHAT_PERMISSIONS = ("android.permission.POST_NOTIFICATIONS", "android.permission.USE_BIOMETRIC")
+
+
 def demo_manifest(package, label, launcher):
     theme = "SessionTheme" if launcher == "ChatFixtureActivity" else "AppTheme"
     # The chat fixture can try the viewer's Share; the authority follows the package.
     provider = "" if launcher != "ChatFixtureActivity" else f"""
         <provider android:name="{JAVA}.SharedFileProvider" android:authorities="{package}.share"
-            android:exported="false" android:grantUriPermissions="true"/>"""
+            android:exported="false" android:grantUriPermissions="true"/>
+        <activity android:name="{JAVA}.LinkActivity" android:exported="true" android:excludeFromRecents="true"/>
+        <activity android:name="{JAVA}.BubbleActivity" android:exported="false" android:allowEmbedded="true"
+            android:resizeableActivity="true" android:documentLaunchMode="always"/>
+        <activity-alias android:name="{JAVA}.WebSessionStatusActivity" android:exported="false"
+            android:targetActivity="{JAVA}.ChatFixtureActivity"/>"""
+    permissions = "".join(f"""
+    <uses-permission android:name="{name}"/>""" for name in CHAT_PERMISSIONS) if provider else ""
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{package}">
-    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>{permissions}
     <application android:label="{label}" android:theme="@style/{theme}"
         android:allowBackup="false" android:debuggable="false" android:supportsRtl="true">
         <activity android:name="{JAVA}.MainActivity" android:exported="false"
@@ -301,7 +313,9 @@ def build(production, work, packets=False, updates=False, chat=False):
         require(sorted(archive.namelist()) == sorted(expected) and archive.testzip() is None
                 and all(archive.read(k) == v for k, v in expected.items()), "Signed payload mismatch")
         check_offsets(signed, archive, abis)
-    require(run(aapt, "dump", "permissions", signed).strip() == f"package: {package}",
+    expected_permissions = [f"uses-permission: name='{name}'"
+                            for name in (CHAT_PERMISSIONS if launcher == "ChatFixtureActivity" else ())]
+    require(run(aapt, "dump", "permissions", signed).splitlines() == [f"package: {package}", *expected_permissions],
             "Unexpected package or permissions")
     badges = run(aapt, "dump", "badging", signed).splitlines()
     require(f"application-label:'{label}'" in badges and "application-debuggable" not in badges

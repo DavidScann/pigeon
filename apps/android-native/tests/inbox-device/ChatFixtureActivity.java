@@ -50,9 +50,42 @@ public final class ChatFixtureActivity extends Activity {
      * {@code adb shell am broadcast -a org.messengpui.chatfixture.CHANGED -p org.messengpui.chatfixture} */
     private final android.content.BroadcastReceiver changed = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context context, Intent intent) {
-            if (path != null) NativeInbox.Changes.publish(path, "7");
+            if (LIVE.equals(intent.getAction())) goLive(intent.getStringExtra("thread"));
+            else if (path != null) NativeInbox.Changes.publish(path, "7");
         }
     };
+    /** Stands in for a running session, for links and bubbles. No session has its handle, so nothing can be sent or fetched.
+     * With a chat it also posts one made-up message:
+     * {@code adb shell am broadcast -a org.messengpui.chatfixture.LIVE --es thread 700 -p org.messengpui.chatfixture} */
+    private static final String LIVE = "org.messengpui.chatfixture.LIVE";
+    private final LockGate gate = new LockGate(this, this::hideChats, () -> { if (path != null) ready(path); },
+            () -> moveTaskToBack(true));
+
+    private void goLive(String thread) {
+        MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING, 1, "7", null, false));
+        if (thread == null) return;
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            MessageNotifier.ensureChannels(app);
+            MessageNotifier.bind(app, "7");
+            ChatShortcuts.refresh(app, "7");
+            long now = System.currentTimeMillis();
+            MessageNotifier.post(app, "7", new ChatAlerts(app, "7"), java.util.Collections.singletonList(
+                    new NotificationPlanner.Notice("live-" + now, thread, "8", "synthetic notice", now, "Sample chat",
+                            "Sample")), false);
+        }, "sample-notice").start();
+    }
+
+    private void hideChats() {
+        if (settings != null) settings.dismiss();
+        if (view == null) return;
+        keptInbox = view.saveState();
+        keptDetails = features.detailsThread();
+        view.dispose();
+        view = null;
+        features = null;
+        setContentView(new android.view.View(this));
+    }
 
     // Earlier installed demos may have an older files/inbox.sqlite without
     // participants. Preserve it and seed the signed-in layout independently.
@@ -103,6 +136,7 @@ public final class ChatFixtureActivity extends Activity {
             previews = turned.previews;
         }
         android.content.IntentFilter filter = new android.content.IntentFilter("org.messengpui.chatfixture.CHANGED");
+        filter.addAction(LIVE);
         if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(changed, filter, RECEIVER_EXPORTED);
         else registerReceiver(changed, filter);
         new Thread(() -> {
@@ -132,7 +166,8 @@ public final class ChatFixtureActivity extends Activity {
                 stage = "shares";
                 checkShare();
                 stage = "notifications";
-                checkNotifications(path);
+                // With app lock on, Reply opens the app, which this check does not expect.
+                if (!LockGate.on(this)) checkNotifications(path);
                 stage = "GIF 128";
                 checkGif(128, 128, 1000);
                 stage = "GIF 640";
@@ -692,6 +727,7 @@ public final class ChatFixtureActivity extends Activity {
     private void ready(String path) {
         if (isDestroyed() || isFinishing()) return;
         this.path = path;
+        if (gate.locked()) return;
         NativeSendFlow.Sender stub = new NativeSendFlow.Sender() {
             @Override public boolean allowed() { return true; }
             @Override public void checkThread(String thread, Consumer<NativeSendFlow.Kind> done) {
@@ -731,6 +767,8 @@ public final class ChatFixtureActivity extends Activity {
         MessageExpiry.watch(this, path, "7");
         view.setExpiry(MessageExpiry.VIEW);
         if (restored) NativeInbox.Changes.publish(path, "7");
+        String asked = getIntent().getStringExtra(WebSessionStatusActivity.EXTRA_THREAD);
+        if (!restored && asked != null) view.openAtNewest(asked);
         watchPretendSends(path);
         String details = keptDetails;
         keptDetails = null;
@@ -783,6 +821,10 @@ public final class ChatFixtureActivity extends Activity {
             facts.sending = sending;
             facts.sharing = sharing;
             facts.previews = previews;
+            facts.account = true;
+            facts.appLock = LockGate.on(ChatFixtureActivity.this);
+            facts.screenLock = LockGate.screenLock(ChatFixtureActivity.this);
+            facts.lockAfter = AppLock.label(LockGate.after(ChatFixtureActivity.this));
             facts.dark = DarkMode.choice(DarkMode.of(ChatFixtureActivity.this));
             return facts;
         }
@@ -805,13 +847,23 @@ public final class ChatFixtureActivity extends Activity {
             if (id == SettingsRows.Id.SENDING) sending = on;
             else if (id == SettingsRows.Id.ACTIVITY) sharing = on;
             else if (id == SettingsRows.Id.PREVIEWS) previews = on;
+            else if (id == SettingsRows.Id.APP_LOCK && LockGate.screenLock(ChatFixtureActivity.this))
+                LockGate.confirm(ChatFixtureActivity.this, on ? "Turn on app lock" : "Turn off app lock", () -> {
+                    LockGate.save(ChatFixtureActivity.this, on);
+                    AppLock.PROCESS.unlocked();
+                    gate.secure();
+                    if (on) previews = false;
+                    if (settings != null) settings.refresh();
+                });
         }
+        @Override public void lockAfter(long delay) { LockGate.saveDelay(ChatFixtureActivity.this, delay); }
         @Override public void dark(DarkMode.Choice choice) { DarkMode.apply(ChatFixtureActivity.this, choice); }
     }
 
     /** For the attachment picker, which needs no permission. */
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (gate.result(request, result)) return;
         if (features != null) features.result(request, result, data);
     }
 
@@ -823,7 +875,14 @@ public final class ChatFixtureActivity extends Activity {
                 features == null ? keptDetails : features.detailsThread(), settings != null || keptSettings,
                 sending, sharing, previews);
     }
-    @Override protected void onResume() { super.onResume(); resumed = true; MessageExpiry.resumed(); if (view != null) view.refreshTimes(); }
+    @SuppressWarnings("deprecation")
+    @Override public void startActivityForResult(Intent intent, int request, Bundle options) {
+        super.startActivityForResult(intent, request, options);
+        gate.errand();
+    }
+    @Override protected void onStart() { super.onStart(); gate.start(); }
+    @Override protected void onStop() { gate.stop(); super.onStop(); }
+    @Override protected void onResume() { super.onResume(); resumed = true; gate.resume(); MessageExpiry.resumed(); if (view != null) view.refreshTimes(); }
     @Override protected void onPause() {
         if (view != null) view.pauseTyping();
         if (features != null) features.pause();
@@ -832,6 +891,7 @@ public final class ChatFixtureActivity extends Activity {
     }
     @Override protected void onDestroy() {
         unregisterReceiver(changed);
+        gate.destroy();
         if (settings != null) settings.dismiss();
         if (view != null) view.dispose();
         super.onDestroy();
