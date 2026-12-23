@@ -77,6 +77,7 @@ final class PollCard extends LinearLayout {
         int most = poll.most();
         for (Polls.Choice choice : poll.choices) {
             CheckBox box = new CheckBox(getContext());
+            box.setTextAlignment(TEXT_ALIGNMENT_VIEW_START);
             box.setText(choice.mine ? choice.text + "  ✓ your vote" : choice.text);
             box.setTextSize(15);
             box.setTextColor(palette.ink);
