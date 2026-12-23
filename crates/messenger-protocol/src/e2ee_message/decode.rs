@@ -106,7 +106,9 @@ fn application_content(mut app_reader: Reader<'_>) -> Result<(ApplicationMeta, C
             decode_consumer(&mut r).map_err(in_layer("ConsumerApplication"))?
         }
         ApplicationPayload::Armadillo(armadillo) => share::decode(&app_reader, armadillo)
-            .map_or(Content::Unsupported("armadillo"), Content::Share),
+            .map(Content::Share)
+            .or_else(|| share::camera_media(&app_reader, armadillo).map(Content::Unshown))
+            .unwrap_or(Content::Unsupported("armadillo")),
         ApplicationPayload::Other(kind) => Content::Unsupported(kind),
         ApplicationPayload::Missing => Content::Unsupported("empty"),
     };
@@ -117,6 +119,7 @@ fn application_content(mut app_reader: Reader<'_>) -> Result<(ApplicationMeta, C
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::e2ee_message::content::Unshown;
     use crate::e2ee_message::wire::Writer;
 
     /// Length-delimited field, hand-encoded (independent of `Writer`).
@@ -310,6 +313,39 @@ mod tests {
         });
         let Content::Share(share) = content(&body) else { panic!() };
         assert_eq!(share.card(), None);
+    }
+
+    #[test]
+    fn camera_media_is_named_by_whether_it_stays() {
+        let raven = |member: u32, ephemeral: i32, media: u32| {
+            let mut picture = Writer::new();
+            picture.bytes(1, b"synthetic").int32(2, 1);
+            let mut raven = Writer::new();
+            if ephemeral != 0 {
+                raven.int32(1, ephemeral);
+            }
+            raven.message(media, &picture);
+            let mut content = Writer::new();
+            content.message(member, &raven);
+            let mut payload = Writer::new();
+            payload.message(1, &content);
+            let mut root = Writer::new();
+            root.message(1, &payload);
+            root.finish()
+        };
+        for member in [5, 14] {
+            for media in [2, 3] {
+                for (ephemeral, kind) in [(0, Unshown::ViewOnce), (1, Unshown::ViewOnce), (2, Unshown::Media), (9, Unshown::Media)] {
+                    assert_eq!(content(&raven(member, ephemeral, media)), Content::Unshown(kind), "{member} {media} {ephemeral}");
+                }
+            }
+            // No picture or video: nothing says that anything was sent.
+            assert_eq!(content(&raven(member, 0, 7)), Content::Unsupported("armadillo"));
+        }
+        // Another member with the same body, and another version.
+        assert_eq!(content(&raven(6, 0, 2)), Content::Unsupported("armadillo"));
+        let other = decode_message(&armadillo(&raven(5, 0, 2), 2)).unwrap().content;
+        assert_eq!(other, Content::Unsupported("armadillo"));
     }
 
     #[test]
