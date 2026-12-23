@@ -16,7 +16,7 @@ final class ChatDetails {
     /** Where a button or row sits. A choice shown after a tap keeps its row's ID. */
     enum Id {
         AUDIO_CALL, VIDEO_CALL, MUTE, SEARCH, THEME, QUICK_REACTION, NICKNAMES, MEMBERS, NAME, PHOTO, POLL,
-        MEDIA, PINNED, ACCEPT, MESSENGER, BLOCK, ARCHIVE, DELETE, LEAVE, DETAILS, MARK, GROUP, READ_RECEIPTS, MENTIONS,
+        MEDIA, PINNED, PIN, ACCEPT, MESSENGER, BLOCK, ARCHIVE, DELETE, LEAVE, DETAILS, MARK, GROUP, READ_RECEIPTS, MENTIONS,
         PERSON, INVITE_COPY, INVITE_SHARE, INVITE_QR, APPROVAL
     }
 
@@ -27,7 +27,7 @@ final class ChatDetails {
     enum Action {
         AUDIO_CALL, VIDEO_CALL, SEARCH, MEDIA, PINNED, POLL, MESSENGER, DETAILS,
         DEVICE_MUTE, DEVICE_COLOR, DEVICE_EMOJI, MARK_READ, MARK_UNREAD, NEW_GROUP, MANAGE, DEVICE_RECEIPTS, DEVICE_MENTIONS,
-        PERSON, COPY_LINK, SHARE_LINK, QR_CODE
+        PERSON, COPY_LINK, SHARE_LINK, QR_CODE, PIN_CHAT, UNPIN_CHAT
     }
 
     static final String COPY_INVITE = "Copy invite link", SHARE_INVITE = "Share link", QR = "QR code",
@@ -45,6 +45,8 @@ final class ChatDetails {
     static final String MARK_UNREAD_ACCOUNT = "Mark as unread";
     static final String EITHER = "This device only, or everyone in the chat";
 
+    static final String PIN = "Pin", UNPIN = "Unpin", PINNED = "Pinned";
+
     static final String RECEIPTS = "Read receipts", OFF_IN_SETTINGS = "Off in Settings";
     static final String MENTIONS = "Mentions and replies", MENTIONS_NOTE = "Notify while muted · " + THIS_DEVICE;
 
@@ -56,8 +58,15 @@ final class ChatDetails {
         final boolean sending, sharing;
         /** Whether this chat, muted, still tells of mentions and replies. */
         final boolean mentions;
+        /** Whether this chat is pinned, or null when that cannot be read, which offers neither. */
+        final Boolean pinned;
 
         Local(Boolean receiptsOff, boolean sending, boolean sharing, boolean mentions) {
+            this(receiptsOff, sending, sharing, mentions, null);
+        }
+
+        Local(Boolean receiptsOff, boolean sending, boolean sharing, boolean mentions, Boolean pinned) {
+            this.pinned = pinned;
             this.receiptsOff = receiptsOff;
             this.sending = sending;
             this.sharing = sharing;
@@ -236,6 +245,8 @@ final class ChatDetails {
         if (options.contains(ChatManageFlow.Option.ACCEPT))
             support.add(manage(ChatManageFlow.Option.ACCEPT));
         support.add(Item.of(Id.MESSENGER, "Open Meta\u2019s Messenger for calls", Action.MESSENGER));
+        Item pin = local == null ? null : pin(chat, local.pinned);
+        if (pin != null) support.add(pin);
         for (ChatManageFlow.Option option : new ChatManageFlow.Option[] {ChatManageFlow.Option.ARCHIVE,
                 ChatManageFlow.Option.UNARCHIVE, ChatManageFlow.Option.BLOCK, ChatManageFlow.Option.UNBLOCK,
                 ChatManageFlow.Option.DELETE, ChatManageFlow.Option.LEAVE}) {
@@ -261,6 +272,12 @@ final class ChatDetails {
     /** {@code sending} is the account's "Allow sending" switch, which decides how far a mark reaches. */
     static List<Item> menu(ChatManageFlow.Chat chat, boolean deviceMuted, boolean unread, long now,
             boolean sending) {
+        return menu(chat, deviceMuted, unread, now, sending, null);
+    }
+
+    /** {@code pinned} is null when the chat's pin cannot be read. */
+    static List<Item> menu(ChatManageFlow.Chat chat, boolean deviceMuted, boolean unread, long now,
+            boolean sending, Boolean pinned) {
         List<ChatManageFlow.Option> options = ChatManageFlow.options(chat);
         List<Item> items = new ArrayList<>();
         items.add(mute(chat, options, deviceMuted,
@@ -271,6 +288,8 @@ final class ChatDetails {
                     : Item.of(Id.MARK, sending && chat.plain() ? MARK_UNREAD_ACCOUNT : MARK_UNREAD,
                             Action.MARK_UNREAD));
         }
+        Item pin = pin(chat, pinned);
+        if (pin != null) items.add(pin);
         for (ChatManageFlow.Option option : new ChatManageFlow.Option[] {ChatManageFlow.Option.ARCHIVE,
                 ChatManageFlow.Option.UNARCHIVE, ChatManageFlow.Option.ACCEPT,
                 ChatManageFlow.Option.BLOCK, ChatManageFlow.Option.UNBLOCK, ChatManageFlow.Option.DELETE,
@@ -279,6 +298,12 @@ final class ChatDetails {
         }
         items.add(Item.of(Id.DETAILS, "Chat info", Action.DETAILS));
         return Collections.unmodifiableList(items);
+    }
+
+    /** Pin or Unpin, for a chat of the main list alone: not an archived, held or unreadable one. */
+    private static Item pin(ChatManageFlow.Chat chat, Boolean pinned) {
+        if (chat == null || pinned == null || chat.held() || "3".equals(chat.folder)) return null;
+        return Item.of(Id.PIN, pinned ? UNPIN : PIN, pinned ? Action.UNPIN_CHAT : Action.PIN_CHAT);
     }
 
     /**

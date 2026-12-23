@@ -1181,12 +1181,14 @@ final class WebChatTools implements NativeInboxView.Features {
         return new ChatDetailsScreen.Host() {
             /** This chat's receipt switch, read with the chat so that both are of one moment. */
             private Boolean receiptsOff;
+            private Boolean pinnedHere;
 
             public void chat(java.util.function.Consumer<ChatManageFlow.Chat> done) {
-                manager.load(thread, chat -> readReceiptsOff(thread, off -> {
+                manager.load(thread, chat -> readReceiptsOff(thread, off -> readPin(thread, pin -> {
                     receiptsOff = off;
+                    pinnedHere = pin;
                     done.accept(chat);
-                }));
+                })));
             }
             public void name(java.util.function.Consumer<String> done) { chatHeading(thread, done); }
             public ChatDetails details(ChatManageFlow.Chat chat) {
@@ -1194,7 +1196,8 @@ final class WebChatTools implements NativeInboxView.Features {
                         MessengerSyncService.PREFERENCES, Context.MODE_PRIVATE));
                 return ChatDetails.of(chat, alerts.muted(thread), quickEmoji(thread), System.currentTimeMillis(),
                         new ChatDetails.Local(receiptsOff, NativeSendSetting.allowed(switches, account),
-                                NativeSendSetting.sharesActivity(switches, account), alerts.mentionsWhenMuted(thread)));
+                                NativeSendSetting.sharesActivity(switches, account), alerts.mentionsWhenMuted(thread),
+                                pinnedHere));
             }
             public void avatar(TextView view) { media.avatar(view, thread); }
             public int pictureColor() { return NativeInboxAdapter.avatarColor(thread); }
@@ -1270,11 +1273,11 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {
         if (thread == null || disposed) return;
-        manager.load(thread, chat -> {
+        manager.load(thread, chat -> readPin(thread, pin -> {
             if (disposed || MessengerSyncState.signingOut) return;
             Runnable changed = after(thread, refresh);
             List<ChatDetails.Item> items = ChatDetails.menu(chat, alerts.muted(thread), unread,
-                    System.currentTimeMillis(), manager.sendingAllowed());
+                    System.currentTimeMillis(), manager.sendingAllowed(), pin);
             String[] labels = new String[items.size()];
             for (int i = 0; i < labels.length; i++) labels[i] = items.get(i).label;
             String name = chat == null ? "" : chat.shownName();
@@ -1285,7 +1288,44 @@ final class WebChatTools implements NativeInboxView.Features {
                         if (item.action == ChatDetails.Action.DETAILS) details(thread, refresh, search);
                         else choose(item, thread, chat, changed, search);
                     }).setNegativeButton("Cancel",null).create());
-        });
+        }));
+    }
+
+    /** Null when the pin cannot be read, which offers neither Pin nor Unpin. */
+    private void readPin(String thread, java.util.function.Consumer<Boolean> done) {
+        String path = inboxPath();
+        try {
+            NativeInbox.execute(() -> {
+                int state = NativeWebSession.chatPinnedNative(path, account, thread);
+                activity.runOnUiThread(() -> done.accept(state < 0 ? null : state == 1));
+            });
+        } catch (RejectedExecutionException busy) { done.accept(null); }
+    }
+
+    private void pinChat(String thread, boolean pin, Runnable changed) {
+        String path = inboxPath();
+        String failed = pin ? "Couldn\u2019t pin this chat" : "Couldn\u2019t unpin this chat";
+        try {
+            NativeInbox.execute(() -> {
+                boolean saved = NativeWebSession.pinChat(path, account, thread, pin);
+                activity.runOnUiThread(() -> {
+                    if (disposed) return;
+                    if (!saved) note(failed);
+                    changed.run();
+                });
+            });
+        } catch (RejectedExecutionException busy) { note(failed); }
+    }
+
+    /** Says a refusal the session has not said yet. */
+    @Override public void statusMoved() {
+        long session = handle();
+        if (disposed || session == 0) return;
+        int refused = NativeWebSession.chatPinRefusedNative(session);
+        if (refused != 0) {
+            note(refused == 1 ? "Couldn\u2019t pin this chat" : "Couldn\u2019t unpin this chat");
+            if (details != null) details.refresh();
+        }
     }
 
     @Override public void listAction(String thread, SwipeRow.Act act, boolean unread, Runnable refresh,
@@ -1372,6 +1412,8 @@ final class WebChatTools implements NativeInboxView.Features {
                 break;
             case MARK_READ: markUnread(thread, false, chat); break;
             case MARK_UNREAD: markUnread(thread, true, chat); break;
+            case PIN_CHAT: pinChat(thread, true, changed); break;
+            case UNPIN_CHAT: pinChat(thread, false, changed); break;
             case DEVICE_MENTIONS:
                 alerts.mentionsWhenMuted(thread, !Boolean.TRUE.equals(item.checked));
                 changed.run();

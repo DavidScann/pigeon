@@ -149,6 +149,23 @@ final class NativeWebSession {
     static native String[] typingNative(long handle, String thread);
     /** Sets or clears this device's unread mark: the chat's newest message ID, "" for none, or null. */
     static native String markUnreadNative(String inbox, String account, String thread, boolean unread);
+    /** Pins or unpins one chat here at once, and asks the account where that may leave. */
+    static native boolean pinChatNative(long handle, String inbox, String account, String thread, boolean pin);
+    /** 1 when the chat is pinned, 0 when not, -1 when that cannot be read. */
+    static native int chatPinnedNative(String inbox, String account, String thread);
+    /** A refused pin (1) or unpin (2) not yet said, told once; 0 when there is none. */
+    static native int chatPinRefusedNative(long handle);
+
+    /** Blocking. */
+    static boolean pinChat(String inbox, String account, String thread, boolean pin) {
+        MessengerSyncState.Snapshot now = MessengerSyncState.get();
+        long handle = account.equals(now.account) && !MessengerSyncState.signingOut ? now.handle : 0;
+        if (!pinChatNative(handle, inbox, account, thread, pin)) return false;
+        // The whole list is read again from the top, where the order changed.
+        NativeInbox.Changes.publish(inbox, account);
+        return true;
+    }
+
     /** Clears the mark of a chat just opened; true when it had one. */
     static native boolean openedNative(String inbox, String account, String thread);
     /** This chat's own read receipt switch, saved on this device. False when it could not be saved. */

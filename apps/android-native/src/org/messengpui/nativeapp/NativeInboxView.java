@@ -241,6 +241,8 @@ final class NativeInboxView {
         default void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {}
         /** A chat was just opened: a mark left on it on this device goes. */
         default void opened(String thread) {}
+        /** The running session has something new to say, such as a refused pin. */
+        default void statusMoved() {}
         /** Adds what a chat held in requests or spam allows. {@code refresh} runs after a confirmed change. */
         default void heldActions(String thread, LinearLayout column, Runnable refresh) {}
         /** Opens Meta's Messenger on this chat for a call. This app never places one. */
@@ -2789,6 +2791,7 @@ final class NativeInboxView {
     /** Looks for the outcome of a send in flight. The screen calls it when the session status moves. */
     void refreshSend() {
         if (disposed) return;
+        if (features != null) features.statusMoved();
         if (sendBar != null) {
             sendBar.refresh();
             if (choosing != null && (optionRoute != sendBar.generation() || optionSend != canReactTo(choosing)))

@@ -1697,6 +1697,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         final TextView excerpt = new TextView(context);
         final TextView stamp = new TextView(context);
         final TextView unread = new TextView(context);
+        final View pinSign = new View(context);
         final Typeface bold = Typeface.create("sans-serif", Typeface.BOLD);
         final Typeface normal = Typeface.create("sans-serif", Typeface.NORMAL);
         final Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
@@ -1735,11 +1736,17 @@ final class NativeInboxAdapter extends BaseAdapter {
             detail.addView(stamp, new LinearLayout.LayoutParams(-2, -2));
             lines.addView(detail, new LinearLayout.LayoutParams(-1, -2));
             container.addView(lines, new LinearLayout.LayoutParams(0, -2, 1));
+            pinSign.setBackground(new MessageActionIcon(MessageActions.Action.PIN, palette.subtle, dp(18)));
+            // The row says "Pinned" itself.
+            pinSign.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             GradientDrawable dot = new GradientDrawable();
             dot.setColor(palette.dot);
             dot.setCornerRadius(dp(6));
             unread.setBackground(dot);
             container.addView(unread, new LinearLayout.LayoutParams(dp(12), dp(12)));
+            LinearLayout.LayoutParams pinPlace = new LinearLayout.LayoutParams(dp(18), dp(18));
+            pinPlace.setMarginStart(dp(6));
+            container.addView(pinSign, pinPlace);
             container.setTag(this);
         }
 
@@ -1774,7 +1781,8 @@ final class NativeInboxAdapter extends BaseAdapter {
                     NativeInboxAdapter.this::formatRowTime);
             stamp.setText(when);
             unread.setVisibility(fresh ? View.VISIBLE : View.GONE);
-            String prefix = title + (muted ? ". Messages muted" : "") + (row.encrypted ? ". End-to-end encrypted" : "")
+            pinSign.setVisibility(row.chatPinned ? View.VISIBLE : View.GONE);
+            String prefix = title + (row.chatPinned ? ". " + ChatDetails.PINNED : "") + (muted ? ". Messages muted" : "") + (row.encrypted ? ". End-to-end encrypted" : "")
                     + (row.unread > 0 ? ". " + row.unread + " unread" : row.marked ? ". Marked unread" : "") + ". ";
             container.setContentDescription(prefix + preview + (preview.endsWith(".") ? " " : ". ") + when);
             long bound = generation;
