@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows: 111 yes, 33 partly, 34 no.** State was read from our code on 2026-12-24; nothing was run on a device or an account.
+**178 rows: 111 yes, 34 partly, 33 no.** State was read from our code on 2026-12-24; nothing was run on a device or an account.
 
 How to read it:
 
@@ -87,7 +87,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Link preview cards received | **yes** | `LinkCardView.java:16` | live |
 | Link preview on links we send | **no** | `LinkCard.java:10` | facts |
 | Shared posts and reels as cards | **partly**: card opens a browser; no in-app playback | `LinkCard.java:10` | live |
-| Group event lines (renamed, added, theme) | **partly**: plain chats only | `NativeInboxAdapter.java:953` | live, offline |
+| Group event lines (renamed, added, theme) | **partly**: in encrypted groups people, names and admins, not theme, picture or nicknames | `NativeInboxAdapter.java:953`, `e2ee_group_lines.rs` | live, facts |
 | Photo, video and sticker previews inline | **yes** | `ChatMedia.java:47` | live |
 | GIFs animate inline | **yes**: only while on screen | `ChatMotion.java`, `ChatClips.java` | live |
 | Voice messages | **yes**: in the bubble, with place, drag and speed; the bars are not the sound's own shape | `VoiceBubble.java`, `VoicePlayer.java` | live |
@@ -128,7 +128,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Edit a photo before sending (crop, draw, text) † | **yes**: crop, turn, draw, text and undo, for one still photo | `PhotoEditor.java`, `PhotoEdit.java` | live |
 | Record a voice message | **yes**: tap, or hold and review before sending | `HoldToRecord.java` | live |
 | Caption on an attachment | **yes** | `ForwardSheet.java:104` | live |
-| Share current or live location | **no** | ref “Share location” | facts |
+| Share current or live location | **partly**: the current one, in encrypted chats; no live one and no map picture | `LocationShare.java`, `e2ee_connector.rs` | live, facts |
 | Share a contact | **yes**: into plain chats | `PeopleScreen.java`, `gateway/share_contact.rs` | facts |
 | Create a poll | **partly**: plain groups | `ChatDetails.java:134` | live, facts |
 | Vote in a poll, see voters | **partly**: plain groups, with adding an option; encrypted polls show their question and options only | `PollCard.java`, `ReadableCard.java` | live, facts |
