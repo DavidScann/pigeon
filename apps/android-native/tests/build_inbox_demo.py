@@ -44,6 +44,7 @@ ABIS = ("arm64-v8a", "x86_64")
 # App lock's check, the made-up notice that bubbles need, and the emulator's own gallery for the attach sheet.
 # Never the network.
 CHAT_PERMISSIONS = ("android.permission.ACCESS_NETWORK_STATE", "android.permission.POST_NOTIFICATIONS",
+        "android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.USE_BIOMETRIC", "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO",
         "android.permission.READ_MEDIA_VISUAL_USER_SELECTED")

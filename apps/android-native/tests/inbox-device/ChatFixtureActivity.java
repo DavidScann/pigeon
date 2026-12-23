@@ -1077,6 +1077,7 @@ public final class ChatFixtureActivity extends Activity {
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == RecentMedia.REQUEST && features != null) features.galleryPermissionResult(results);
+        if (request == LocationPrompt.REQUEST && features != null) features.locationPermissionResult(results);
     }
 
     @Override public void onBackPressed() { if (view != null) view.back(); else finish(); }
