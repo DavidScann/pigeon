@@ -672,6 +672,11 @@ final class NativeSendBar {
         return handedOver(acceptsFile(target, opened) && flow.submitFile(target, file));
     }
 
+    /** Where the person is, into an encrypted chat that is still the one they chose it in. */
+    boolean sendLocation(String target, long opened, double latitude, double longitude) {
+        return handedOver(acceptsFile(target, opened) && flow.submitLocation(target, latitude, longitude));
+    }
+
     /** Whether {@code target} is still the chat of generation {@code opened}, open and connected. */
     boolean holds(String target, long opened) { return generation() == opened && flow.reaches(target); }
 

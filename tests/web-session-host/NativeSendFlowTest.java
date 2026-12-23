@@ -70,6 +70,11 @@ public final class NativeSendFlowTest {
             sent.add(thread + "|file");
             return next++;
         }
+        @Override public long location(String thread, double latitude, double longitude) {
+            if (refuse) return 0;
+            sent.add(thread + "|location|" + latitude + "|" + longitude);
+            return next++;
+        }
         @Override public long react(String thread, Kind kind, String messageId, String emoji) {
             sentKind = kind;
             if (refuse) return 0;
@@ -129,6 +134,25 @@ public final class NativeSendFlowTest {
         flow.clock = () -> now[0];
         flow.drawn(true);
         return flow;
+    }
+
+    /** A place goes once, into the open encrypted chat only, with a row until it is saved. */
+    private static void location() {
+        Fake fake = new Fake();
+        NativeSendFlow flow = drawing(fake, new long[]{1000});
+        check(!flow.submitLocation("101", 1, 2) && !flow.submitLocation("100", 0, 0)
+                && !flow.submitLocation("100", Double.NaN, 2) && fake.sent.isEmpty(), "another chat or no point");
+        check(flow.submitLocation("100", 1.5, 2) && fake.sent.equals(Arrays.asList("100|location|1.5|2.0")),
+                "a place is one request");
+        List<NativeSendFlow.Waiting> rows = flow.waiting(NOTHING);
+        check(rows.size() == 1 && rows.get(0).thing == NativeSendFlow.Thing.LOCATION && rows.get(0).words.isEmpty(),
+                "with a row that holds no coordinates");
+        check(!flow.submitLocation("100", 1.5, 2) && fake.sent.size() == 1, "nothing while it is on its way");
+
+        Fake open = new Fake();
+        open.kind = Kind.PLAIN;
+        NativeSendFlow plain = ready(open, new int[1]);
+        check(!plain.submitLocation("100", 1.5, 2) && open.sent.isEmpty(), "never into a plain chat");
     }
 
     /** One row from the press until its saved message is on screen, and every other way it ends. */
@@ -403,6 +427,7 @@ public final class NativeSendFlowTest {
         largeFiles();
         int[] redraws = { 0 };
         waitingRows();
+        location();
         heldQuickReaction();
 
         // Off, or a read-only chat: no bar and nothing is asked twice.

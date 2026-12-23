@@ -106,6 +106,8 @@ final class WebChatTools implements NativeInboxView.Features {
     private Dialog stickerSearch;
     private final DataSaver stickerSaver;
     private final ChatPresence presence;
+    /** "Location" in an encrypted chat: nothing of a position is read before that choice. */
+    private final LocationPrompt location;
     // Camera capture: the one cache file the camera app writes to, remembered until its result lands.
     private Uri pendingCapture;
     // Voice note: at most one recording at a time, owned by this inbox, deleted after send or discard.
@@ -195,6 +197,7 @@ final class WebChatTools implements NativeInboxView.Features {
         videos = new VideoSends(activity, this);
         stickerSaver = new DataSaver(activity);
         presence = new ChatPresence(activity);
+        location = new LocationPrompt(activity, this::chatHeading, this::note);
         looks = new ThemeScreen(activity, account, palette, themes, this::handle);
         sounds.allowCoreThreadTimeOut(true);
         VoiceOutput output = new VoiceOutput(activity);
@@ -236,7 +239,10 @@ final class WebChatTools implements NativeInboxView.Features {
         next.show();
     }
 
+    void locationPermissionResult(int[] results) { if (!disposed) location.permissionResult(results); }
+
     void pause() {
+        location.paused();
         ++mediaGeneration;
         presence.pause(handle());
         sounding.pause();
@@ -252,6 +258,8 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void dispose() {
         disposed = true;
+        // App lock and a closed screen end it: the listener goes and nothing is sent.
+        location.end();
         // Before the screen's parts go: what has arrived is counted, and the person is told what did not go.
         if (batch != null) batch.stop();
         if (batchReport != null) batchReport.dismiss();
@@ -1722,6 +1730,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void leftChat() {
+        location.end();
         closeHistory();
         sounding.stop();
         media.forgetMotion();
@@ -1832,6 +1841,7 @@ final class WebChatTools implements NativeInboxView.Features {
             case PHOTOS: return ChatHeaderIcon.Icon.PHOTOS;
             case FILES: return ChatHeaderIcon.Icon.FILE;
             case CONTACT: return ChatHeaderIcon.Icon.PERSON;
+            case LOCATION: return ChatHeaderIcon.Icon.PIN;
             default: return ChatHeaderIcon.Icon.STICKER;
         }
     }
@@ -1845,6 +1855,9 @@ final class WebChatTools implements NativeInboxView.Features {
                 return;
             case CONTACT:
                 manager.shareContact(thread);
+                return;
+            case LOCATION:
+                location.start(thread, bar, opened);
                 return;
             case CAMERA:
                 boolean photo = CameraCapture.available(activity, false), video = CameraCapture.available(activity, true);

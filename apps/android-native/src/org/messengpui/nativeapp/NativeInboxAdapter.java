@@ -1490,6 +1490,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             case VOICE: kind = NativeInbox.KIND_VOICE; break;
             case AUDIO: kind = NativeInbox.KIND_AUDIO; break;
             case STICKER: kind = NativeInbox.KIND_STICKER; break;
+            case LOCATION: return NativeInbox.Message.shownLine(NativeInbox.KIND_LOCATION);
             default: kind = NativeInbox.KIND_DOCUMENT;
         }
         String line = NativeInbox.Message.sentLine(kind, "You");

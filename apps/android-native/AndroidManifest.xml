@@ -15,6 +15,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Only for "Location" in an encrypted chat: asked after that tap, read once, never in the background.
+         Approximate is enough; both are declared so that Android offers the choice. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- App lock asks the phone for its own fingerprint, face or screen lock. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <queries>

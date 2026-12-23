@@ -10,7 +10,7 @@ import java.util.List;
  * the choice it applies to; the limits themselves are enforced where a picked file is read, not here.
  */
 final class AttachChoices {
-    enum Kind { CAMERA, PHOTOS, FILES, STICKERS, STICKER_FILE, TAKE_PHOTO, RECORD_VIDEO, CONTACT }
+    enum Kind { CAMERA, PHOTOS, FILES, STICKERS, STICKER_FILE, TAKE_PHOTO, RECORD_VIDEO, CONTACT, LOCATION }
 
     static final class Choice {
         final Kind kind;
@@ -51,6 +51,8 @@ final class AttachChoices {
         choices.add(new Choice(Kind.STICKERS, "Stickers", encrypted ? "Recent and favorites"
                 : "Recent and favorites from chats without end-to-end encryption"));
         choices.add(new Choice(Kind.STICKER_FILE, "Sticker file", "WebP images only. Up to " + SMALL));
+        // Only the encrypted form of a shared place is known, so plain chats are not offered it.
+        if (encrypted) choices.add(new Choice(Kind.LOCATION, "Location", "Where you are now. You see it before it is sent"));
         // There is no encrypted form of the card.
         if (!encrypted) choices.add(new Choice(Kind.CONTACT, "Share contact", "A person saved on this phone"));
         return choices;

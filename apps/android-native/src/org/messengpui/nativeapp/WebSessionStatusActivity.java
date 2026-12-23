@@ -306,6 +306,7 @@ public final class WebSessionStatusActivity extends Activity {
         // The microphone ask belongs to the open inbox's voice note; only it can start the recording.
         if (request == WebChatTools.VOICE_REQUEST && chatTools != null) chatTools.voicePermissionResult(results);
         if (request == RecentMedia.REQUEST && chatTools != null) chatTools.galleryPermissionResult(results);
+        if (request == LocationPrompt.REQUEST && chatTools != null) chatTools.locationPermissionResult(results);
     }
 
     private void openNotificationSettings() {

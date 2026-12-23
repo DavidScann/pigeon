@@ -24,7 +24,7 @@ final class NativeSendFlow {
     private static final int MAX_WAITING = 16;
 
     /** What can be sent besides text and has a row of its own. */
-    enum Thing { PHOTO, VIDEO, VOICE, AUDIO, FILE, STICKER }
+    enum Thing { PHOTO, VIDEO, VOICE, AUDIO, FILE, STICKER, LOCATION }
 
     /**
      * A new message of ours that its chat draws at the end until the saved row is on screen. In memory
@@ -155,6 +155,9 @@ final class NativeSendFlow {
         default long listedSticker(String thread, long sticker) { return 0; }
 
         default long sendFile(String thread, Kind kind, File file) { return 0; }
+
+        /** Hands where the person is to the session once, for an encrypted chat. 0 means nothing was queued. */
+        default long location(String thread, double latitude, double longitude) { return 0; }
 
         /** Bytes sent and in all of a large upload that is not settled, else null. */
         default long[] progress(long request) { return null; }
@@ -509,6 +512,15 @@ final class NativeSendFlow {
                 || file.voiceNote && (file.sticker || file.gif || !("audio/ogg; codecs=opus".equals(file.mime) || "audio/mp4".equals(file.mime)))
                 || kind == Kind.ENCRYPTED && "image/gif".equals(file.mime)) return false;
         return accepted(sender.sendFile(target, kind, file), null, null, thing(file), file.caption);
+    }
+
+    /**
+     * Where the person is, after they confirmed it: one request, on the same terms as a text, and only into an
+     * encrypted chat.
+     */
+    boolean submitLocation(String target, double latitude, double longitude) {
+        if (!canReact(target) || kind != Kind.ENCRYPTED || !LocationShare.valid(latitude, longitude)) return false;
+        return accepted(sender.location(target, latitude, longitude), null, null, Thing.LOCATION, "");
     }
 
     /** Within what fits in memory, or for one sent from disk within its route's limit. */
