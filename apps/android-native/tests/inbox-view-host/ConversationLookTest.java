@@ -345,10 +345,12 @@ public final class ConversationLookTest {
                     Polls.parse(new String[] {"7", "Lunch?", "1", "Soup", "0", "2", "0"}), flow, choice -> {});
             TextView vote = (TextView) card.getChildAt(card.getChildCount() - 1);
             check("Vote".contentEquals(vote.getText()) && vote.getLayoutParams().height == -2
-                    && vote.getMinHeight() == 44 && vote.getMinimumHeight() == 44, "a minimum, so large text is not cut");
+                    && vote.getMinHeight() == 48 && vote.getMinimumHeight() == 48, "a minimum, so large text is not cut");
             for (int i = 0; i < card.getChildCount(); i++) {
                 View child = card.getChildAt(i);
                 check(!(child instanceof TextView) || child.getLayoutParams().height == -2, "no fixed height around words");
+                check(!(child instanceof TextView) || !child.isClickable() || ((TextView) child).getMinHeight() >= 48,
+                        "everything to press is at least 48dp high");
             }
             int free = View.MeasureSpec.UNSPECIFIED;
             int wide = card.measureForTest(View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY), free);

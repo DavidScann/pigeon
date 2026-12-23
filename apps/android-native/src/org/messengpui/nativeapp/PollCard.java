@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
@@ -77,6 +78,7 @@ final class PollCard extends LinearLayout {
             box.setText(choice.mine ? choice.text + "  ✓ your vote" : choice.text);
             box.setTextSize(15);
             box.setTextColor(palette.ink);
+            box.setMinHeight(dp(48));
             box.setButtonTintList(ColorStateList.valueOf(palette.linkStrong));
             box.setChecked(ticked.contains(choice.id));
             box.setEnabled(!flow.sending(poll.id));
@@ -91,7 +93,8 @@ final class PollCard extends LinearLayout {
             count.setPadding(0, dp(2), 0, dp(6));
             if (!choice.voters.isEmpty()) {
                 count.setText(Polls.count(choice.votes) + " · who voted");
-                count.setMinHeight(dp(32));
+                count.setMinHeight(dp(48));
+                count.setGravity(Gravity.CENTER_VERTICAL);
                 count.setContentDescription("Show who voted for " + choice.text + ", " + Polls.count(choice.votes));
                 count.setOnClickListener(view -> voters.show(choice));
             }
@@ -107,8 +110,8 @@ final class PollCard extends LinearLayout {
         vote.setTextColor(ready ? palette.inkOn(palette.linkStrong) : palette.muted);
         vote.setOnClickListener(view -> flow.vote(thread, poll));
         // A minimum, not a height: large text makes the button taller instead of cutting its label.
-        vote.setMinHeight(dp(44));
-        vote.setMinimumHeight(dp(44));
+        vote.setMinHeight(dp(48));
+        vote.setMinimumHeight(dp(48));
         addView(vote, new LayoutParams(-1, -2));
         String note = flow.sending(poll.id) ? PollFlow.SENDING : flow.note(poll.id);
         if (note != null) addView(text(note, 12, palette.secondary), new LayoutParams(-1, -2));

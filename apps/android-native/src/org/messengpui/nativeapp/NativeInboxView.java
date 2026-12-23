@@ -376,6 +376,7 @@ final class NativeInboxView {
         search.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                 | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         search.setTextSize(16);
+        search.setMinHeight(dp(48));
         search.setTextColor(palette.ink);
         search.setHintTextColor(palette.muted);
         GradientDrawable capsule = new GradientDrawable();
@@ -1677,6 +1678,7 @@ final class NativeInboxView {
             input.setImeOptions(EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                     | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
             input.setMaxLines(4);
+            input.setMinHeight(dp(48));
             input.setTextSize(16);
             input.setTextColor(palette.ink);
             input.setHintTextColor(palette.muted);
