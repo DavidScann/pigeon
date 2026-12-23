@@ -311,6 +311,10 @@ public final class ConversationLookTest {
         LinearLayout unsent = chat.row(1);
         check(shape(body(unsent)).strokeColorForTest() == Palette.DARK.divider
                 && body(unsent).getCurrentTextColor() == Palette.DARK.muted, "outline in the dark");
+        StateMark mark = mark(new Chat(Palette.DARK, null, ours("c", 1, true, false)).row(0));
+        mark.layout(0, 0, 14, 14);
+        check(drawn(mark).contains("line " + Integer.toHexString(Palette.DARK.background) + ";"),
+                "the check of a filled mark is in the dark ground");
     }
 
     private static void touch(LinearLayout row, int action, float x, long at) {
