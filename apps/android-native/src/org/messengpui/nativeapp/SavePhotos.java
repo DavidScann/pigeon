@@ -63,7 +63,7 @@ final class SavePhotos implements PhotoSaver.Phone {
 
     @android.annotation.TargetApi(29)
     @Override public boolean save(byte[] data, String name, String mime) {
-        return supported() && ViewerActions.saveToGallery(context.getContentResolver(), data, name, mime);
+        return supported() && ViewerActions.saveToGallery(context.getContentResolver(), MediaData.of(data), name, mime);
     }
 
     @Override public String saved() { return preferences(context).getString(SAVED, ""); }

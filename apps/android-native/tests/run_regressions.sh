@@ -11,6 +11,8 @@ javac --release 8 -Xlint:-options -d "$regression_out" \
     "$native_src/SyncRestart.java" "$regression_root/apps/android-native/tests/SyncRestartTest.java" \
     "$native_src/ActiveNotices.java" "$regression_root/tests/web-session-host/ActiveNoticesTest.java" \
     "$native_src/NoticeContent.java" "$native_src/ReplyLedger.java" "$native_src/NativeSendFlow.java" "$native_src/Mentions.java" \
+    "$native_src/AttachmentInput.java" "$native_src/MediaData.java" "$native_src/MediaFiles.java" \
+    "$native_src/MediaCleaner.java" "$native_src/LargeAttachment.java" \
     "$native_src/NativeE2eeText.java" "$native_src/ReplyOutbox.java" "$regression_root/tests/web-session-host/ReplyOutboxTest.java" \
     "$native_src/NotificationPlanner.java" "$regression_root/tests/web-session-host/NotificationPlannerTest.java" \
     "$native_src/CallPlanner.java" "$regression_root/tests/web-session-host/CallPlannerTest.java" \

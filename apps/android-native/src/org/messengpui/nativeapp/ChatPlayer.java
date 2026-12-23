@@ -49,6 +49,15 @@ final class ChatPlayer extends LinearLayout {
     static int clamp(int value, int duration) { return Math.max(0, Math.min(value, duration)); }
 
     ChatPlayer(Context context, byte[] bytes, boolean video, boolean gif) {
+        this(context, source(bytes), video, gif);
+    }
+
+    /** Plays what is held, from memory or from its private file. The caller keeps holding it. */
+    ChatPlayer(Context context, MediaData data, boolean video, boolean gif) {
+        this(context, source(data), video, gif);
+    }
+
+    private ChatPlayer(Context context, MediaDataSource media, boolean video, boolean gif) {
         super(context);
         loop = video && gif;
         starts = video;
@@ -150,7 +159,7 @@ final class ChatPlayer extends LinearLayout {
             } catch (IllegalStateException failed) { unavailable(); }
         });
         try {
-            player.setDataSource(source(bytes));
+            player.setDataSource(media);
             player.prepareAsync();
         } catch (Exception unsupported) { unavailable(); }
     }
@@ -268,6 +277,16 @@ final class ChatPlayer extends LinearLayout {
                 int read = Math.min(count,bytes.length - (int)pos);
                 System.arraycopy(bytes,(int)pos,dest,offset,read);
                 return read;
+            }
+            @Override public void close() {}
+        };
+    }
+
+    static MediaDataSource source(MediaData data) {
+        return new MediaDataSource() {
+            @Override public long getSize() { return data.length(); }
+            @Override public int readAt(long pos, byte[] dest, int offset, int count) {
+                return data.readAt(pos, dest, offset, count);
             }
             @Override public void close() {}
         };

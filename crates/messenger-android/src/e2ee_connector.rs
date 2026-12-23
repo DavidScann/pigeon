@@ -107,9 +107,12 @@ pub(crate) const HELD_THREAD: (&str, u32) = ("thread_held", 109);
 pub(crate) const BLOCKED_THREAD: (&str, u32) = ("thread_blocked", 110);
 /// A mention no longer fits the text, the chat is not a group, or someone named has left it.
 pub(crate) const MENTION_CHANGED: (&str, u32) = ("mention_changed", 111);
+/// The person stopped an upload.
+pub(crate) const CANCELLED: (&str, u32) = ("cancelled", 112);
+const UPLOAD_FAILED: (&str, u32) = ("upload_failed", 106);
 
 impl E2eeSend {
-    fn not_sent((reason, code): (&'static str, u32)) -> Self { Self::NotSent { reason, code } }
+    pub(crate) fn not_sent((reason, code): (&'static str, u32)) -> Self { Self::NotSent { reason, code } }
 
     fn to_value(&self, request: u64) -> serde_json::Value {
         let (state, reason, code) = match self {
@@ -317,6 +320,17 @@ pub(crate) enum Command {
     SendText(SendJob),
     Activity(ActivityJob),
     Download { thread: String, id: String, reply: mpsc::Sender<Download>, expires: std::time::Instant },
+    /// Where an upload may go, for a worker that uploads off the client thread.
+    MediaConnection { reply: mpsc::Sender<Option<media::Connection>>, expires: std::time::Instant },
+}
+
+/// A file to encrypt and upload without holding it. `meta.bytes` is not used.
+pub(crate) struct LargeFile {
+    pub(crate) meta: Upload,
+    pub(crate) source: Box<dyn std::io::Read + Send>,
+    pub(crate) length: u64,
+    /// Where its cipher text may wait.
+    pub(crate) directory: std::path::PathBuf,
 }
 
 /// Ephemeral requests expire before they can leak into a later connection.
@@ -383,6 +397,8 @@ enum SendAction {
     File(Upload),
     /// A text naming members of a group, optionally a reply.
     Mention { mentions: Vec<Mention>, reply: Option<String> },
+    /// A large file that is on the server already; only the message is left to send.
+    Uploaded(Box<MediaStub>),
 }
 
 pub(crate) struct SendJob {
@@ -492,6 +508,8 @@ impl Shared {
             SendAction::File(file) => (1..=media::MAX_BYTES).contains(&file.bytes.len())
                 && (text.is_empty() || valid_text() && matches!(file.kind, MediaKind::Image | MediaKind::Video)),
             SendAction::Mention { reply, .. } => reply.as_deref().is_none_or(usable_id) && valid_text(),
+            // Only an upload that finished makes one.
+            SendAction::Uploaded(_) => false,
         };
         if !valid { return None; }
         let mut status = lock(&self.status);
@@ -509,6 +527,81 @@ impl Shared {
             request, thread_id: thread_id.to_owned(), text: text.to_owned(), action,
         }));
         Some(request)
+    }
+
+    /// One large file for one thread: it is encrypted and uploaded on a worker of its own, so the
+    /// message pump goes on, and then sent once like any other. One at a time. What a lost
+    /// connection, the person or the switch stops is not sent, now or later.
+    pub(crate) fn queue_e2ee_large(self: &std::sync::Arc<Self>, thread: &str, caption: &str, file: LargeFile) -> Option<u64> {
+        self.queue_large_with(thread, caption, file, |shared, file, progress| {
+            let connection = shared.media_connection()?;
+            connection.upload_from(&file.meta, file.source, file.length, &file.directory, progress)
+        })
+    }
+
+    fn queue_large_with(self: &std::sync::Arc<Self>, thread: &str, caption: &str, file: LargeFile,
+        upload: impl FnOnce(&Shared, LargeFile, &std::sync::Arc<media::Progress>) -> Option<MediaStub> + Send + 'static)
+        -> Option<u64> {
+        let captioned = !caption.is_empty();
+        if !self.sending_allowed() || stopping(self) || !usable_id(thread)
+            || !(1..=media::MAX_LARGE_SEND).contains(&file.length)
+            || captioned && (caption.trim().is_empty() || caption.len() > web_connector::MAX_TEXT_BYTES
+                || !matches!(file.meta.kind, MediaKind::Image | MediaKind::Video)) {
+            return None;
+        }
+        let progress = std::sync::Arc::new(media::Progress::default());
+        let request = {
+            let mut status = lock(&self.status);
+            if status.e2ee.phase != E2eePhase::Online || self.e2ee.finished.load(Ordering::Acquire)
+                || status.e2ee.pending_sends() >= MAX_PENDING_SENDS { return None; }
+            let mut uploads = lock(&self.uploads);
+            if stopping(self) || !self.sending_allowed() || !uploads.is_empty() { return None; }
+            let request = self.next_request.fetch_add(1, Ordering::Relaxed);
+            status.e2ee.track_send(request, E2eeSend::Sending);
+            uploads.insert(request, web_connector::transfers::Active { progress: progress.clone(), encrypted: true });
+            request
+        };
+        let (shared, thread, caption) = (self.clone(), thread.to_owned(), caption.to_owned());
+        let worker = std::thread::Builder::new().name("sealed-upload".into()).spawn(move || {
+            let sent = upload(&shared, file, &progress);
+            shared.large_uploaded(request, thread, caption, sent);
+        });
+        if worker.is_err() { self.large_uploaded(request, String::new(), String::new(), None); }
+        Some(request)
+    }
+
+    /// Queues the one message for a finished upload, unless the request was settled while it ran.
+    fn large_uploaded(&self, request: u64, thread_id: String, caption: String, media: Option<MediaStub>) {
+        let mut status = lock(&self.status);
+        if lock(&self.uploads).remove(&request).is_none() { return; }
+        let Some(mut media) = media else {
+            return status.e2ee.track_send(request, E2eeSend::not_sent(UPLOAD_FAILED));
+        };
+        let mut queue = lock(&self.e2ee.commands);
+        if stopping(self) || !self.sending_allowed() || status.e2ee.phase != E2eePhase::Online
+            || self.e2ee.finished.load(Ordering::Acquire) {
+            return status.e2ee.track_send(request, E2eeSend::not_sent(NOT_CONNECTED));
+        }
+        if !caption.is_empty() { media.caption = Some(MessageText::plain(caption.clone())); }
+        status.e2ee.track_send(request, E2eeSend::Queued);
+        let at = queue.iter().position(|c| matches!(c, Command::Download { .. })).unwrap_or(queue.len());
+        queue.insert(at, Command::SendText(SendJob {
+            request, thread_id, text: caption, action: SendAction::Uploaded(Box::new(media)),
+        }));
+    }
+
+    /// Asks the client thread where an upload may go. Blocks the calling worker.
+    fn media_connection(&self) -> Option<media::Connection> {
+        let (reply, answer) = mpsc::channel();
+        {
+            let status = lock(&self.status);
+            if stopping(self) || self.e2ee.finished.load(Ordering::Acquire) || status.e2ee.phase != E2eePhase::Online {
+                return None;
+            }
+            let expires = std::time::Instant::now() + DOWNLOAD_WAIT;
+            lock(&self.e2ee.commands).push_back(Command::MediaConnection { reply, expires });
+        }
+        answer.recv_timeout(DOWNLOAD_WAIT).ok()?
     }
 
     fn queue_download(&self, thread: String, id: String, now: std::time::Instant) -> Option<mpsc::Receiver<Download>> {
@@ -534,6 +627,29 @@ impl Shared {
         let (conn, kind, payload) = rx.recv_timeout(DOWNLOAD_WAIT).ok()?;
         if stopping(self) {return None;}
         conn.download(kind,&payload).map(Zeroizing::new)
+    }
+
+    /// [`download`](Self::download) through whatever `fetch` does with the host and descriptor. A
+    /// message unsent or removed while it ran erased its descriptor, and gets nothing.
+    pub(crate) fn fetch_sealed<T>(
+        &self,
+        thread: String,
+        id: String,
+        fetch: impl FnOnce(&media::DownloadHost, MediaKind, &[u8]) -> Option<T>,
+    ) -> Option<T> {
+        let rx = self.queue_download(thread, id.clone(), std::time::Instant::now())?;
+        let (conn, kind, payload) = rx.recv_timeout(DOWNLOAD_WAIT).ok()?;
+        if stopping(self) {
+            return None;
+        }
+        self.while_kept(&id, &payload, || fetch(&conn, kind, &payload))
+    }
+
+    /// What `transfer` gives, unless the message's descriptor was erased or replaced while it ran.
+    fn while_kept<T>(&self, id: &str, payload: &[u8], transfer: impl FnOnce() -> Option<T>) -> Option<T> {
+        let out = transfer()?;
+        let kept = self.descriptor(id)?.read().ok()??;
+        (!stopping(self) && kept.as_slice() == payload).then_some(out)
     }
 
     /// The JPEG preview stored inside the saved descriptor. It reads one local file and makes no
@@ -594,13 +710,14 @@ impl Shared {
             let mut status = lock(&self.status);
             if status.e2ee.phase == E2eePhase::Online { status.e2ee.phase = E2eePhase::Off; }
             self.retire_group_change();
+            self.stop_uploads(&mut status, Some(true), NOT_CONNECTED);
             std::mem::take(&mut *lock(&self.e2ee.commands))
         };
         for command in pending {
             match command {
                 Command::SendText(job) => self.refuse_send(job.request, NOT_CONNECTED),
                 Command::SignOut { reply, .. } => { let _ = reply.send(SignOutOutcome::NotConnected); }
-                Command::Download { .. } | Command::Activity(_) | Command::Register => {}
+                Command::Download { .. } | Command::MediaConnection { .. } | Command::Activity(_) | Command::Register => {}
             }
         }
     }
@@ -741,6 +858,11 @@ pub(crate) trait TextSender {
         timeout: Duration) -> SendReport;
     fn send_file(&mut self, _peer: &str, _file: &Upload, _caption: &str, _timer: Option<Disappearing>, _timeout: Duration)
         -> Option<(SendReport, MediaStub)> { None }
+    /// The message for a file that is already uploaded.
+    fn send_uploaded(&mut self, _peer: &str, _media: &MediaStub, _timer: Option<Disappearing>, _timeout: Duration)
+        -> SendReport {
+        SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
+    }
     fn send_mention(&mut self, _peer: &str, _text: &str, _mentions: &[Mention], _reply: Option<(&str, &str)>,
         _timer: Option<Disappearing>, _timeout: Duration) -> SendReport {
         SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
@@ -771,6 +893,10 @@ impl<T: Transport> TextSender for Client<T> {
         let mut media = self.media_connection(timeout)?.upload(file)?;
         if !caption.is_empty() { media.caption = Some(MessageText::plain(caption)); }
         Some((self.timed(timer, |client| client.send_media(peer, &media, timeout)), media))
+    }
+    fn send_uploaded(&mut self, peer: &str, media: &MediaStub, timer: Option<Disappearing>, timeout: Duration)
+        -> SendReport {
+        self.timed(timer, |client| client.send_media(peer, media, timeout))
     }
     fn send_mention(&mut self, peer: &str, text: &str, mentions: &[Mention], reply: Option<(&str, &str)>,
         timer: Option<Disappearing>, timeout: Duration) -> SendReport {
@@ -849,7 +975,8 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
     if stopping(shared) || !shared.sending_allowed() { return finish(E2eeSend::not_sent(NOT_CONNECTED)); }
     // Content disappears as the chat is set now. Read here, before anything leaves: without an
     // answer nothing is sent, never a message without the timer its chat may have.
-    let stated = if matches!(action, SendAction::Text | SendAction::Reply(_) | SendAction::Mention { .. } | SendAction::File(_)) {
+    let stated = if matches!(action, SendAction::Text | SendAction::Reply(_) | SendAction::Mention { .. } | SendAction::File(_)
+        | SendAction::Uploaded(_)) {
         match send_setting(store, account, thread_id, &chat) {
             Ok(stated) => stated,
             Err(_) => return finish(E2eeSend::not_sent(INBOX_UNAVAILABLE)),
@@ -862,8 +989,11 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         SendAction::Unsend(target) => return finish(execute_unsend(sender, store, shared, account, chat.address(), thread_id, target)),
         SendAction::File(file) => match sender.send_file(chat.address(), file, text, timer, SEND_TIMEOUT) {
             Some((report, media)) => (report, Some(media)),
-            None => return finish(E2eeSend::not_sent(("upload_failed",106))),
+            None => return finish(E2eeSend::not_sent(UPLOAD_FAILED)),
         },
+        SendAction::Uploaded(media) => {
+            (sender.send_uploaded(chat.address(), media, timer, SEND_TIMEOUT), Some((**media).clone()))
+        }
         SendAction::Reply(target) => match reply_author(store, account, &chat, thread_id, target) {
             Ok(author) => (sender.send_reply(chat.address(), text, target, &author, timer, SEND_TIMEOUT), None),
             Err(reason) => return finish(E2eeSend::not_sent(reason)),
@@ -1622,7 +1752,7 @@ fn wait_for_tap(shared: &Shared) -> bool {
             Some(Command::Register) => return true,
             Some(Command::SignOut { reply, .. }) => { let _ = reply.send(SignOutOutcome::NotApplicable); }
             Some(Command::SendText(job)) => shared.refuse_send(job.request, NOT_CONNECTED),
-            Some(Command::Download { .. } | Command::Activity(_)) => {}
+            Some(Command::Download { .. } | Command::MediaConnection { .. } | Command::Activity(_)) => {}
             None => std::thread::sleep(IDLE),
         }
     }
@@ -1841,6 +1971,12 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                 (None,None)
             }
             Some(Command::SendText(job)) => (None, Some(job)),
+            Some(Command::MediaConnection { reply, expires }) => {
+                if expires > std::time::Instant::now() && shared.sending_allowed() {
+                    let _ = reply.send(client.media_connection(SEND_TIMEOUT));
+                }
+                (None,None)
+            }
             other => (other, None),
         };
         if let Some(Command::SignOut { timeout, reply }) = command {
@@ -2121,6 +2257,22 @@ mod tests {
         assert!(resolve_media(&shared, &store, "200", "3EB0SYNTHETIC").is_none());
         assert!(shared.card_picture("200", "3EB0SYNTHETIC", |_| None, || Some(Zeroizing::new(vec![5]))).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_was_unsent_or_replaced_during_a_transfer_is_not_given() {
+        let dir = scratch("transfer-kept");
+        let keys = EncryptedFileStore::new(&dir, &ACCOUNT.to_string(), &[7; 32]).unwrap();
+        let shared = Shared::new(false);
+        *lock(&shared.e2ee.store) = Some(keys.clone());
+        keys.media("m").write(b"descriptor").unwrap();
+        assert_eq!(shared.while_kept("m", b"descriptor", || Some(1)), Some(1));
+        assert_eq!(shared.while_kept("m", b"descriptor", || { keys.media("m").erase().unwrap(); Some(1) }), None);
+        keys.media("m").write(b"descriptor").unwrap();
+        assert_eq!(shared.while_kept("m", b"descriptor", || { keys.media("m").write(b"another").unwrap(); Some(1) }), None);
+        keys.media("m").write(b"descriptor").unwrap();
+        assert_eq!(shared.while_kept("m", b"descriptor", || { shared.e2ee.stop.store(true, Ordering::Release); shared.stop.store(true, Ordering::Release); Some(1) }), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2734,6 +2886,11 @@ mod tests {
                 ..MediaStub::default()
             };
             Some((self.send_text(peer, caption, timer, timeout), media))
+        }
+        fn send_uploaded(&mut self, peer: &str, media: &MediaStub, timer: Option<Disappearing>, timeout: Duration)
+            -> SendReport {
+            let caption = media.caption.as_ref().map_or("", |c| c.text.as_str()).to_owned();
+            self.send_text(peer, &caption, timer, timeout)
         }
         fn send_text(&mut self, peer: &str, text: &str, timer: Option<Disappearing>, _timeout: Duration) -> SendReport {
             self.timers.push(timer);
@@ -3966,5 +4123,128 @@ mod tests {
         let json = status.to_value();
         assert_eq!(json["sends"].as_array().unwrap().len(), MAX_TRACKED_SENDS);
         assert_eq!(json["sends"][0], serde_json::json!({ "request": 10, "state": "confirmed", "reason": null, "code": null }));
+    }
+
+    // --- large files ------------------------------------------------------------------------
+
+    use std::sync::Arc;
+
+    fn large(kind: MediaKind, length: u64) -> LargeFile {
+        let mut meta = upload(kind);
+        meta.bytes = Zeroizing::new(Vec::new());
+        LargeFile { meta, source: Box::new(std::io::empty()), length, directory: std::env::temp_dir() }
+    }
+
+    fn sending_shared() -> Arc<Shared> {
+        let shared = Arc::new(Shared::new(true));
+        lock(&shared.status).e2ee.phase = E2eePhase::Online;
+        shared
+    }
+
+    /// An upload that runs until the test says how it ended.
+    fn held_upload(shared: &Arc<Shared>, caption: &str) -> (Option<u64>, mpsc::Sender<Option<MediaStub>>) {
+        let (end, wait) = mpsc::channel();
+        let request = shared.queue_large_with(THREAD, caption, large(MediaKind::Video, 9_000_000),
+            move |_, _, _| wait.recv().ok().flatten());
+        (request, end)
+    }
+
+    fn uploaded() -> MediaStub {
+        MediaStub { kind: Some(MediaKind::Video), transport_payload: b"synthetic".to_vec(), ..MediaStub::default() }
+    }
+
+    /// The worker holds the session until it is done with it.
+    fn finish_upload(shared: &Arc<Shared>, end: &mpsc::Sender<Option<MediaStub>>, result: Option<MediaStub>) {
+        let _ = end.send(result);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while Arc::strong_count(shared) > 1 {
+            assert!(std::time::Instant::now() < deadline, "the upload did not end");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn queued_sends(shared: &Shared) -> usize {
+        lock(&shared.e2ee.commands).iter().filter(|c| matches!(c, Command::SendText(_))).count()
+    }
+
+    #[test]
+    fn a_large_file_is_uploaded_once_and_then_sent_once() {
+        let dir = scratch("large-send");
+        let mut store = inbox_for_sends(&dir);
+        let shared = sending_shared();
+        let (request, end) = held_upload(&shared, "synthetic words");
+        let request = request.unwrap();
+        assert_eq!(state_of(&shared, request), E2eeSend::Sending);
+        assert_eq!(shared.upload_progress(request), Some((0, 0)));
+        // One at a time, and texts still go while it runs.
+        assert_eq!(held_upload(&shared, "").0, None);
+        assert_eq!(queued_sends(&shared), 0, "no message before the upload ended");
+
+        finish_upload(&shared, &end, Some(uploaded()));
+        assert_eq!(state_of(&shared, request), E2eeSend::Queued);
+        assert_eq!(shared.upload_progress(request), None);
+        assert!(!shared.cancel_upload(request), "past giving up");
+        let Some(Command::SendText(job)) = lock(&shared.e2ee.commands).pop_front() else { panic!("not queued") };
+        assert!(queued_sends(&shared) == 0 && job.request == request);
+
+        let mut sender = Scripted::new(confirmed_now());
+        let mut sequence = 100;
+        let state = execute_send(&mut sender, &mut store, &shared, &ACCOUNT.to_string(), &mut sequence, &job);
+        assert_eq!(state, E2eeSend::Confirmed);
+        assert_eq!(sender.calls, [(PEER.to_owned(), "synthetic words".len())]);
+        assert_eq!(store.message(SENT).unwrap().unwrap().body, "synthetic words");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_stops_an_upload_means_it_is_never_sent() {
+        type Stop = fn(&Arc<Shared>, u64);
+        let cases: [(Stop, (&str, u32)); 6] = [
+            (|shared, request| assert!(shared.cancel_upload(request)), CANCELLED),
+            (|shared, _| shared.retire_encrypted_commands(), NOT_CONNECTED),
+            (|shared, _| shared.set_sending_allowed(false), NOT_CONNECTED),
+            (|shared, _| shared.stop.store(true, Ordering::Release), NOT_CONNECTED),
+            (|shared, _| lock(&shared.status).e2ee.phase = E2eePhase::Connecting, NOT_CONNECTED),
+            (|shared, _| shared.e2ee.finished.store(true, Ordering::Release), NOT_CONNECTED),
+        ];
+        for (case, (stop, why)) in cases.into_iter().enumerate() {
+            let shared = sending_shared();
+            let (request, end) = held_upload(&shared, "");
+            let request = request.unwrap();
+            stop(&shared, request);
+            // The upload finishing afterwards, even well, changes nothing; nor does a reconnect.
+            if case == 1 { lock(&shared.status).e2ee.phase = E2eePhase::Online; }
+            finish_upload(&shared, &end, Some(uploaded()));
+            assert_eq!(state_of(&shared, request), E2eeSend::not_sent(why), "case {case}");
+            assert_eq!(queued_sends(&shared), 0, "case {case}");
+            assert_eq!(shared.upload_progress(request), None, "case {case}");
+        }
+        // The upload itself failing.
+        let shared = sending_shared();
+        let (request, end) = held_upload(&shared, "");
+        finish_upload(&shared, &end, None);
+        assert_eq!(state_of(&shared, request.unwrap()), E2eeSend::not_sent(UPLOAD_FAILED));
+        assert_eq!(queued_sends(&shared), 0);
+    }
+
+    #[test]
+    fn a_large_send_needs_the_same_permission_and_a_usable_size() {
+        let refused = |shared: &Arc<Shared>, thread: &str, caption: &str, file: LargeFile| {
+            let queued = shared.queue_large_with(thread, caption, file, |_, _, _| panic!("uploaded"));
+            assert_eq!(queued, None);
+            assert!(lock(&shared.uploads).is_empty() && lock(&shared.status).e2ee.sends.is_empty());
+        };
+        let off = Arc::new(Shared::new(false));
+        lock(&off.status).e2ee.phase = E2eePhase::Online;
+        refused(&off, THREAD, "", large(MediaKind::Video, 9));
+        refused(&Arc::new(Shared::new(true)), THREAD, "", large(MediaKind::Video, 9));
+        let shared = sending_shared();
+        refused(&shared, "", "", large(MediaKind::Video, 9));
+        refused(&shared, THREAD, "", large(MediaKind::Video, 0));
+        refused(&shared, THREAD, "", large(MediaKind::Video, media::MAX_LARGE_SEND + 1));
+        refused(&shared, THREAD, "  ", large(MediaKind::Video, 9));
+        refused(&shared, THREAD, "words", large(MediaKind::Document, 9));
+        // Nobody to ask where to upload to.
+        assert!(Shared::new(true).media_connection().is_none());
     }
 }

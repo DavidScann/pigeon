@@ -637,6 +637,9 @@ public final class WebSessionStatusActivity extends Activity {
         BubbleActivity.forget();
         MessengerSyncState.signingOut = true;
         NativeChatDrafts.signingOut();
+        // Large attachments on their way or held go first, whoever is showing them.
+        MediaTransfer.cancelAll();
+        MediaData.revokeAll();
         // Log out in Settings has the inbox open underneath. No draft can be written back now.
         detachInbox();
         pendingThread = null;
@@ -682,6 +685,7 @@ public final class WebSessionStatusActivity extends Activity {
                     if (stickers != null) app.getSharedPreferences(stickers, MODE_PRIVATE).edit().clear().apply();
                     ChatMedia.clearAvatars(app, owner);
                     SharedFileProvider.clear(app);
+                    MediaFiles.in(app.getNoBackupFilesDir()).sweep();
                     new ChatAlerts(app, owner).clear();
                     app.getSharedPreferences(EmojiPicker.storeName(owner), MODE_PRIVATE).edit().clear().apply();
                     LockGate.forget(app);

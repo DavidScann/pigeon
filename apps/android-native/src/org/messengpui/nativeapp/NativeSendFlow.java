@@ -62,6 +62,8 @@ final class NativeSendFlow {
     static final class File {
         final String name, mime, caption;
         final byte[] bytes, thumbnail;
+        /** Set for one sent from disk, with {@code bytes} empty. Its maker lets go of it. */
+        final MediaData large;
         final boolean sticker;
         /** A converted GIF: {@code mime} must be video/mp4, and the receiver plays it as a looping GIF. */
         final boolean gif;
@@ -76,11 +78,16 @@ final class NativeSendFlow {
         }
         File(String name, String mime, byte[] bytes, boolean sticker, boolean gif, boolean voiceNote,
                 int width, int height, byte[] thumbnail) {
-            this(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, "");
+            this(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, "", null);
+        }
+        /** One sent from disk. */
+        File(String name, String mime, MediaData large, int width, int height, byte[] thumbnail) {
+            this(name, mime, new byte[0], false, false, false, width, height, thumbnail, "", large);
         }
         private File(String name, String mime, byte[] bytes, boolean sticker, boolean gif, boolean voiceNote,
-                int width, int height, byte[] thumbnail, String caption) {
+                int width, int height, byte[] thumbnail, String caption, MediaData large) {
             this.name = name; this.mime = mime; this.bytes = bytes; this.sticker = sticker;
+            this.large = large;
             this.caption = caption;
             this.gif = gif; this.voiceNote = voiceNote;
             this.width = width; this.height = height; this.thumbnail = thumbnail;
@@ -95,7 +102,7 @@ final class NativeSendFlow {
         File withCaption(String words) {
             if (words == null || words.isEmpty()) return this;
             if (sticker || voiceNote || !supportsCaption(mime)) return null;
-            return new File(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, words);
+            return new File(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, words, large);
         }
     }
 
@@ -472,12 +479,20 @@ final class NativeSendFlow {
 
     boolean submitFile(String target, File file) {
         if (!canSend() || !threadId.equals(target) || !sender.allowed()
-                || file == null || file.bytes == null || file.bytes.length == 0 || file.bytes.length > 8 * 1024 * 1024
+                || file == null || !sized(file)
                 || file.sticker && !"image/webp".equals(file.mime)
                 || file.gif && (kind != Kind.ENCRYPTED || file.sticker || !"video/mp4".equals(file.mime))
                 || file.voiceNote && (file.sticker || file.gif || !("audio/ogg; codecs=opus".equals(file.mime) || "audio/mp4".equals(file.mime)))
                 || kind == Kind.ENCRYPTED && "image/gif".equals(file.mime)) return false;
         return accepted(sender.sendFile(target, kind, file), null, null, thing(file), file.caption);
+    }
+
+    /** Within what fits in memory, or for one sent from disk within its route's limit. */
+    private boolean sized(File file) {
+        if (file.large == null)
+            return file.bytes != null && file.bytes.length > 0 && file.bytes.length <= AttachmentInput.LIMIT;
+        return file.large.length() > 0 && file.large.length() <= LargeAttachment.limit(kind == Kind.ENCRYPTED)
+                && !file.sticker && !file.gif && !file.voiceNote && LargeAttachment.takes(file.mime);
     }
 
     private static Thing thing(File file) {

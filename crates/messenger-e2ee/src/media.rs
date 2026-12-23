@@ -11,14 +11,19 @@ use messenger_signal::kdf::{hkdf_sha256, hmac_sha256};
 use rand::{RngCore, rngs::OsRng};
 use reqwest::{
     Url,
-    blocking::{Client, Response},
+    blocking::{Body, Client, Response},
     redirect::Policy,
 };
 use sha2::{Digest, Sha256};
-use std::{io::Read, time::{Duration, Instant}};
+use std::{io::{Read, Seek}, path::Path, sync::Arc, time::{Duration, Instant}};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+mod transfer;
+pub use transfer::{Received, Counted, MAX_LARGE_BYTES, MAX_LARGE_SEND, Progress, Refusal, Staged, Target};
+
+/// What is held whole in memory: previews, tiles and whatever loads by itself. Larger files go
+/// through [`Target`], up to [`MAX_LARGE_BYTES`].
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_DESCRIPTOR: usize = 256 * 1024;
 
@@ -201,7 +206,7 @@ pub fn file_length(payload: &[u8]) -> Option<u64> {
             length = Some(f.uint64().ok()?);
         }
     }
-    length.filter(|n| (1..=MAX_BYTES as u64).contains(n))
+    length.filter(|n| (1..=MAX_LARGE_BYTES as u64).contains(n))
 }
 
 /// Bars kept of a voice note's shape. Senders are seen to state a few dozen.
@@ -423,6 +428,18 @@ pub fn plain_attachment(raw: &str) -> Option<Vec<u8>> {
     bounded(network()?.get(avatar_url(raw)?).send().ok()?, MAX_BYTES)
 }
 
+/// A plain attachment of any size up to [`MAX_LARGE_BYTES`], for one the person asked for.
+pub fn plain_fetch(raw: &str, target: &Target<'_>) -> Result<Received, Refusal> {
+    let response = network()
+        .and_then(|client| client.get(avatar_url(raw)?).send().ok())
+        .ok_or(Refusal::Failed)?;
+    if response.status().as_u16() != 200 {
+        return Err(Refusal::Failed);
+    }
+    let stated = response.content_length();
+    transfer::plain(response, stated, target)
+}
+
 pub(crate) fn cdn(host: &str) -> bool {
     host.len() <= 253
         && host
@@ -436,8 +453,7 @@ pub(crate) fn cdn(host: &str) -> bool {
 }
 
 impl DownloadHost {
-    pub fn download(&self, kind: MediaKind, payload: &[u8]) -> Option<Vec<u8>> {
-        let d = descriptor(payload)?;
+    fn request(&self, kind: MediaKind, d: &Descriptor<'_>) -> Option<Response> {
         let host = &self.0;
         let sep = if d.path.contains('?') { '&' } else { '?' };
         let media_type = if kind == MediaKind::Sticker {
@@ -454,13 +470,28 @@ impl DownloadHost {
         if url.host_str() != Some(host.as_str()) {
             return None;
         }
-        let response = network()?
+        network()?
             .get(url)
             .header("Origin", "https://www.facebook.com")
             .header("Referer", "https://www.facebook.com/")
             .send()
-            .ok()?;
-        open(kind, &d, bounded(response, MAX_BYTES + 26)?)
+            .ok()
+    }
+
+    pub fn download(&self, kind: MediaKind, payload: &[u8]) -> Option<Vec<u8>> {
+        let d = descriptor(payload)?;
+        open(kind, &d, bounded(self.request(kind, &d)?, MAX_BYTES + 26)?)
+    }
+
+    /// Like [`download`](Self::download), up to [`MAX_LARGE_BYTES`], through a private file when large.
+    pub fn fetch(&self, kind: MediaKind, payload: &[u8], target: &Target<'_>) -> Result<Received, Refusal> {
+        let d = descriptor(payload).ok_or(Refusal::Failed)?;
+        let response = self.request(kind, &d).ok_or(Refusal::Failed)?;
+        if response.status().as_u16() != 200 {
+            return Err(Refusal::Failed);
+        }
+        let stated = response.content_length();
+        transfer::sealed(response, stated, kind, &d, target)
     }
 }
 
@@ -474,7 +505,70 @@ impl Connection {
     }
 
     pub fn upload(&self, file: &Upload) -> Option<MediaStub> {
-        if file.bytes.is_empty() || file.bytes.len() > MAX_BYTES || self.auth.is_empty() {
+        if file.bytes.is_empty() || file.bytes.len() > MAX_BYTES {
+            return None;
+        }
+        let mut key = Zeroizing::new([0; 32]);
+        OsRng.fill_bytes(&mut key[..]);
+        let data = seal(file.kind, &key[..], &file.bytes)?;
+        let hash = Sha256::digest(&data);
+        let (path, object_id) = self.post(file.kind, &hash, data.into(), None)?;
+        Some(file.stub(
+            &Sha256::digest(&*file.bytes),
+            file.bytes.len() as u64,
+            &key[..],
+            &hash,
+            &path,
+            object_id.as_deref(),
+        ))
+    }
+
+    /// Like [`upload`](Self::upload) for `length` bytes of `source`, up to [`MAX_LARGE_SEND`], without
+    /// holding them: `meta.bytes` is not used. The cipher text waits in an unnamed file in `directory`,
+    /// and `progress` counts it as it leaves.
+    pub fn upload_from(
+        &self,
+        meta: &Upload,
+        source: impl Read,
+        length: u64,
+        directory: &Path,
+        progress: &Arc<Progress>,
+    ) -> Option<MediaStub> {
+        if !(1..=MAX_LARGE_SEND).contains(&length) || self.auth.is_empty() {
+            return None;
+        }
+        let mut key = Zeroizing::new([0; 32]);
+        OsRng.fill_bytes(&mut key[..]);
+        std::fs::create_dir_all(directory).ok()?;
+        let (mut cipher, name) = transfer::create_private(directory).ok()?;
+        // Never needed by name: it goes with this request, or with the process.
+        drop(name);
+        let sealed = transfer::seal_to(meta.kind, &key[..], source, length, &mut cipher, progress)?;
+        cipher.rewind().ok()?;
+        progress.begin(sealed.length);
+        let body = Body::sized(Counted::new(cipher, Arc::clone(progress)), sealed.length);
+        // A slow line must be able to finish: at least 50 kB a second.
+        let wait = Duration::from_secs(60 + sealed.length / 50_000);
+        let (path, object_id) = self.post(meta.kind, &sealed.hash, body, Some(wait))?;
+        Some(meta.stub(
+            &sealed.plain_hash,
+            length,
+            &key[..],
+            &sealed.hash,
+            &path,
+            object_id.as_deref(),
+        ))
+    }
+
+    /// One upload of cipher text to the media host. Gives where it was put.
+    fn post(
+        &self,
+        media: MediaKind,
+        hash: &[u8],
+        body: Body,
+        wait: Option<Duration>,
+    ) -> Option<(String, Option<String>)> {
+        if self.auth.is_empty() {
             return None;
         }
         let host = self
@@ -485,12 +579,8 @@ impl Connection {
         if !cdn(host) {
             return None;
         }
-        let mut key = Zeroizing::new([0; 32]);
-        OsRng.fill_bytes(&mut key[..]);
-        let data = seal(file.kind, &key[..], &file.bytes)?;
-        let hash = Sha256::digest(&data);
         let token = URL_SAFE.encode(hash);
-        let kind = match file.kind {
+        let kind = match media {
             MediaKind::Audio => "ptt",
             MediaKind::Sticker => "image",
             other => label(other),
@@ -499,32 +589,38 @@ impl Connection {
         url.query_pairs_mut()
             .append_pair("auth", &self.auth)
             .append_pair("token", &token);
-        let response = network()?
+        let mut request = network()?
             .post(url)
             .header("Origin", "https://www.facebook.com")
             .header("Referer", "https://www.facebook.com/")
-            .body(data)
-            .send()
-            .ok()?;
+            .body(body);
+        if let Some(wait) = wait {
+            request = request.timeout(wait);
+        }
+        let response = request.send().ok()?;
         let reply: serde_json::Value = serde_json::from_slice(&bounded(response, 65536)?).ok()?;
         let path = reply.get("direct_path")?.as_str()?;
         if !valid_path(path) {
             return None;
         }
-        Some(file.stub(
-            &key[..],
-            &hash,
-            path,
-            reply.get("object_id").and_then(|id| id.as_str()),
-        ))
+        let object_id = reply.get("object_id").and_then(|id| id.as_str());
+        Some((path.to_owned(), object_id.map(str::to_owned)))
     }
 }
 
 impl Upload {
-    fn stub(&self, key: &[u8], enc_hash: &[u8], path: &str, object_id: Option<&str>) -> MediaStub {
+    fn stub(
+        &self,
+        plain_hash: &[u8],
+        length: u64,
+        key: &[u8],
+        enc_hash: &[u8],
+        path: &str,
+        object_id: Option<&str>,
+    ) -> MediaStub {
         let mut inner = Writer::new();
         inner
-            .bytes(1, &Sha256::digest(&*self.bytes))
+            .bytes(1, plain_hash)
             .bytes(2, key)
             .bytes(3, enc_hash)
             .string(4, path)
@@ -547,7 +643,7 @@ impl Upload {
             .uint64(4, (h * 400 / scale).max(1));
         let mut info = Writer::new();
         if self.mime != "video/mp4" {
-            info.uint64(1, self.bytes.len() as u64);
+            info.uint64(1, length);
         }
         info.string(2, &self.mime).message(3, &thumb);
         if let Some(id) = object_id.filter(|id| id.len() <= 512) {
@@ -641,7 +737,7 @@ mod tests {
             };
             let key = [42; 32];
             let data = seal(kind, &key, &file.bytes).unwrap();
-            let stub = file.stub(&key, &Sha256::digest(&data), "/v1/file?sig=fake", None);
+            let stub = stub_of(&file, &key, &Sha256::digest(&data), "/v1/file?sig=fake", None);
             let app = encode_media_application(&stub, &[1; 32], None).unwrap();
             let msg = decode_message(&encode_transport(&app, 5, None).unwrap()).unwrap();
             let Content::Media(decoded) = msg.content else {
@@ -660,6 +756,30 @@ mod tests {
             };
             assert!(open(kind, &bad, altered).is_none());
         }
+    }
+
+    /// Hashes of what `seal` made before large files were added, for a fixed key: small files still
+    /// encrypt to the same bytes.
+    #[test]
+    fn sealed_bytes_have_not_changed() {
+        for (kind, size, sealed, hash) in [
+            (MediaKind::Image, 99usize, 122, "b67598f95d00122f5f3fec60fd0a1de9b2873ae4d9c611a5690d3e234f97a747"),
+            (MediaKind::Video, 65_536, 65_562, "cfb6f0903a25fc14f8a4c6f959b5675e179a82a96464b1b676f600c9b128ab96"),
+            (MediaKind::Document, 1_000_003, 1_000_026, "55aa59f354bdf10dade240afa0f381832b12e4a03809d846976c57734e092ab9"),
+            (MediaKind::Audio, 16, 42, "648d1c60ec6578126bee3700f75e43235516c34ff51ae0179164fe134e82a81b"),
+        ] {
+            let plain: Vec<u8> = (0..size).map(|i| (i * 31 % 251) as u8).collect();
+            let data = seal(kind, &[42; 32], &plain).unwrap();
+            assert_eq!(data.len(), sealed);
+            let digest: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(digest, hash, "{size}");
+        }
+    }
+
+    /// The stub of an upload whose bytes are in memory.
+    fn stub_of(file: &Upload, key: &[u8], hash: &[u8], path: &str, object: Option<&str>) -> MediaStub {
+        let plain = Sha256::digest(&*file.bytes);
+        file.stub(&plain, file.bytes.len() as u64, key, hash, path, object)
     }
 
     fn varint(data: &[u8], number: u32) -> Option<u64> {
@@ -688,7 +808,7 @@ mod tests {
 
     #[test]
     fn gif_stub_flag_mime_and_dimensions() {
-        let stub = |u: &Upload| u.stub(&[1; 32], &[2; 32], "/v1/f", None);
+        let stub = |u: &Upload| stub_of(u, &[1; 32], &[2; 32], "/v1/f", None);
         let on = stub(&gif_upload("video/mp4", true, 480, 270));
         let off = stub(&gif_upload("video/mp4", false, 480, 270));
         assert!(gif_playback(&on.transport_payload));
@@ -771,7 +891,7 @@ mod tests {
             gif: false,
             voice_note: true,
         };
-        let stub = file.stub(&[42; 32], &[8; 32], "/v1/audio", None);
+        let stub = stub_of(&file, &[42; 32], &[8; 32], "/v1/audio", None);
         assert_eq!(stub.voice_note, Some(true));
         let application = encode_media_application(&stub, &[1; 32], None).unwrap();
         let decoded = decode_message(&encode_transport(&application, 5, None).unwrap()).unwrap();
@@ -797,13 +917,13 @@ mod tests {
             gif: false,
             voice_note: false,
         };
-        let stub = file.stub(&[1; 32], &[2; 32], "/v1/file", None);
+        let stub = stub_of(&file, &[1; 32], &[2; 32], "/v1/file", None);
         let (bytes, w, h) = thumbnail(&stub.transport_payload).unwrap();
         assert_eq!((bytes.as_slice(), w, h), (&jpeg[..], 40, 30));
         assert_eq!(file_length(&stub.transport_payload), Some(9));
         assert_eq!(file_length(b"junk"), None);
         let none = Upload { thumbnail: Zeroizing::new(Vec::new()), ..file };
-        assert!(thumbnail(&none.stub(&[1; 32], &[2; 32], "/v1/file", None).transport_payload).is_none());
+        assert!(thumbnail(&stub_of(&none, &[1; 32], &[2; 32], "/v1/file", None).transport_payload).is_none());
     }
 
     #[test]

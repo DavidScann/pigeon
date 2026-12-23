@@ -9,8 +9,9 @@ use messenger_protocol::{
     connector::{ChatOutcome, ReactionOutcome},
     lightspeed::{DeletedMessage, ReactionAction, ThreadType},
     mention,
-    web_session::upload::{PlainUploads, valid_file},
+    web_session::upload::{PlainUploads, valid_file, valid_large_file},
 };
+use messenger_e2ee::media::{Counted, Progress};
 
 const MAX_WAIT: Duration = Duration::from_secs(45);
 /// How long the deletion row may trail an answer that does not say either way.
@@ -22,6 +23,15 @@ pub(super) struct File {
     pub caption: String,
     pub voice_note: bool,
     pub bytes: Zeroizing<Vec<u8>>,
+    /// Set for one sent from disk; `bytes` is then empty.
+    pub large: Option<Large>,
+}
+
+/// A file read as it is sent.
+pub(super) struct Large {
+    pub source: Box<dyn std::io::Read + Send>,
+    pub length: u64,
+    pub progress: Arc<Progress>,
 }
 
 enum Action {
@@ -240,7 +250,11 @@ impl Shared {
     }
 
     pub(super) fn queue_plain_file(&self, thread: &str, file: File) -> Option<u64> {
-        if !valid_file(&file.name, &file.mime, file.voice_note, file.bytes.len())
+        let usable = match &file.large {
+            Some(large) => valid_large_file(&file.name, &file.mime, file.voice_note, large.length),
+            None => valid_file(&file.name, &file.mime, file.voice_note, file.bytes.len()),
+        };
+        if !usable
             || (!file.caption.is_empty() && (file.caption.len() > MAX_TEXT_BYTES
                 || file.caption.trim().is_empty() || file.voice_note))
         {
@@ -291,6 +305,11 @@ impl Shared {
         };
         let request = self.next_request.fetch_add(1, Ordering::Relaxed);
         status.track_send(request, state);
+        if let Action::Upload(File { large: Some(large), .. }) = &action {
+            large.progress.begin(large.length);
+            let active = transfers::Active { progress: large.progress.clone(), encrypted: false };
+            lock(&self.uploads).insert(request, active);
+        }
         queue.push_back(Outgoing {
             request,
             thread_key,
@@ -300,12 +319,18 @@ impl Shared {
     }
 
     fn plain_state(&self, request: u64, state: SendState) {
-        lock(&self.status).track_send(request, state);
+        let mut status = lock(&self.status);
+        // An upload refused before it started is settled too, or no large file could follow it.
+        if !state.pending() {
+            lock(&self.uploads).remove(&request);
+        }
+        status.track_send(request, state);
     }
 
     pub(super) fn finish_plain(&self) {
         lock(&self.outgoing).clear();
         let mut status = lock(&self.status);
+        self.stop_uploads(&mut status, Some(false), ("session_ended", 0));
         for state in status.sends.values_mut() {
             if state.pending() {
                 *state = SendState::Failed("session_ended");
@@ -384,6 +409,8 @@ struct Transfer {
     thread_key: i64,
     caption: String,
     result: Receiver<Option<i64>>,
+    /// Set for a file sent from disk, which can be cancelled.
+    progress: Option<Arc<Progress>>,
 }
 
 pub(super) type Upload = dyn Fn(i64, File) -> Option<i64> + Send + Sync;
@@ -402,16 +429,26 @@ impl Outbox {
     pub(super) fn new(uploads: Option<PlainUploads>, http: ReqwestHttp) -> Self {
         let upload = uploads.map(|uploads| {
             Arc::new(move |key, file: File| {
-                uploads
-                    .upload(
+                match file.large {
+                    Some(large) => uploads.upload_from(
+                        &http,
+                        key,
+                        &file.name,
+                        &file.mime,
+                        file.voice_note,
+                        Counted::new(large.source, large.progress),
+                        large.length,
+                    ),
+                    None => uploads.upload(
                         &http,
                         key,
                         &file.name,
                         &file.mime,
                         file.voice_note,
                         file.bytes,
-                    )
-                    .ok()
+                    ),
+                }
+                .ok()
             }) as Arc<Upload>
         });
         Self {
@@ -462,6 +499,10 @@ impl Outbox {
                 && Gateway::allowed(gateway, key)
                 && open_plain_thread(store, account, &key.to_string())
         };
+        // A cancelled one is settled already. Its worker ends by itself.
+        if self.transfer.as_ref().is_some_and(|t| t.progress.as_ref().is_some_and(|p| p.cancelled())) {
+            self.transfer = None;
+        }
         if let Some(transfer) = self.transfer.take() {
             let Transfer {
                 request,
@@ -470,6 +511,8 @@ impl Outbox {
             } = transfer;
             match transfer.result.try_recv() {
                 Err(TryRecvError::Empty) => self.transfer = Some(transfer),
+                // Whoever takes the entry settles it: a cancel that came first wins.
+                _ if transfer.progress.is_some() && lock(&shared.uploads).remove(&request).is_none() => {}
                 Ok(Some(id)) if id > 0 && allowed(gateway, thread_key) => {
                     self.track_message(shared, request, gateway.attachment(thread_key, id, &transfer.caption), now);
                 }
@@ -607,6 +650,10 @@ impl Outbox {
                     self.track_message(shared, request, gateway.sticker(thread_key, sticker), now);
                 }
                 Action::Upload(mut file) => {
+                    let progress = file.large.as_ref().map(|large| large.progress.clone());
+                    if progress.as_ref().is_some_and(|p| p.cancelled()) {
+                        continue;
+                    }
                     let Some(upload) = self.upload.clone().filter(|_| self.transfer.is_none())
                     else {
                         shared.plain_state(request, SendState::Failed("upload_failed"));
@@ -631,6 +678,7 @@ impl Outbox {
                             thread_key,
                             caption,
                             result,
+                            progress,
                         });
                     }
                 }
@@ -977,6 +1025,7 @@ mod tests {
             caption: String::new(),
             voice_note: false,
             bytes: Zeroizing::new(vec![1, 2]),
+            large: None,
         }
     }
 
@@ -1626,6 +1675,87 @@ mod tests {
             Outbox::default().dispatch(&mut gateway, store, OWNER, shared, now);
             assert_eq!(gateway.messages, [(11, None)]);
             assert_eq!(state(shared, text), SendState::Sent);
+        });
+    }
+
+    fn large_sample(length: u64) -> File {
+        let large = Large { source: Box::new(std::io::empty()), length, progress: Arc::default() };
+        File { mime: "video/mp4".into(), name: "private.mp4".into(), bytes: Zeroizing::new(Vec::new()),
+            large: Some(large), ..sample() }
+    }
+
+    #[test]
+    fn a_large_plain_file_is_sent_once_or_not_at_all() {
+        use messenger_protocol::web_session::upload::MAX_UPLOAD_FILE;
+        fixture(|store, shared| {
+            assert!(shared.queue_plain_file("11", large_sample(MAX_UPLOAD_FILE + 1)).is_none());
+            for mode in ["complete", "moved", "cancel before", "cancel during", "cancel taken", "off", "ended", "failed"] {
+                let mut gateway = Mock::default();
+                let (started, rx) = mpsc::channel();
+                let (resume, wait) = mpsc::sync_channel(1);
+                let wait = Mutex::new(wait);
+                let mut outbox = Outbox {
+                    upload: Some(Arc::new(move |_, file| {
+                        started.send(file.large.map(|large| large.length)).unwrap();
+                        lock(&wait).recv_timeout(Duration::from_secs(3)).ok()?;
+                        if mode == "failed" { None } else { Some(912) }
+                    })),
+                    ..Outbox::default()
+                };
+                let now = Instant::now();
+                shared.set_sending_allowed(true);
+                let request = shared.queue_plain_file("11", large_sample(MAX_UPLOAD_FILE)).expect(mode);
+                assert_eq!(shared.upload_progress(request), Some((0, MAX_UPLOAD_FILE)));
+                assert!(shared.queue_plain_file("12", large_sample(9)).is_none(), "one at a time");
+                if mode == "moved" {
+                    gateway.cutover = true;
+                    outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+                    assert_eq!(state(shared, request), SendState::Failed("thread_changed"));
+                    assert!(lock(&shared.uploads).is_empty(), "the next large file is not held up");
+                    continue;
+                }
+                if mode == "cancel before" {
+                    assert!(shared.cancel_upload(request));
+                    outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+                    assert!(rx.try_recv().is_err() && outbox.transfer.is_none(), "never read");
+                    assert_eq!(state(shared, request), SendState::Failed("cancelled"));
+                    continue;
+                }
+                outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+                assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Some(MAX_UPLOAD_FILE));
+                match mode {
+                    "cancel during" => assert!(shared.cancel_upload(request)),
+                    // A cancel has taken the entry and has not yet raised its flag.
+                    "cancel taken" => assert!(lock(&shared.uploads).remove(&request).is_some()),
+                    "off" => shared.set_sending_allowed(false),
+                    "ended" => shared.finish_plain(),
+                    _ => {}
+                }
+                resume.send(()).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                loop {
+                    std::thread::sleep(Duration::from_millis(5));
+                    outbox.dispatch(&mut gateway, store, OWNER, shared, now);
+                    if outbox.transfer.is_none() || Instant::now() > deadline { break; }
+                }
+                assert!(outbox.transfer.is_none(), "{mode}");
+                assert_eq!(gateway.attachments.len(), usize::from(mode == "complete"), "{mode}");
+                assert_eq!(shared.upload_progress(request), None, "{mode}");
+                let failed = match mode {
+                    "cancel during" => Some("cancelled"),
+                    "off" => Some("not_connected"),
+                    "ended" => Some("session_ended"),
+                    "failed" => Some("upload_failed"),
+                    _ => None,
+                };
+                if let Some(why) = failed {
+                    assert_eq!(state(shared, request), SendState::Failed(why), "{mode}");
+                }
+                // Whatever is left of this one must not count against the next.
+                outbox = Outbox::default();
+                drop(outbox);
+                shared.finish_plain();
+            }
         });
     }
 

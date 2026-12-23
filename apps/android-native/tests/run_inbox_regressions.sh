@@ -27,6 +27,8 @@ mkdir -p "$inbox_tmp/cards"
 javac --release 8 -Xlint:-options -encoding UTF-8 -classpath "$inbox_json:$inbox_android" -d "$inbox_classes" \
     "$inbox_source/StickerRecents.java" "$inbox_source/NativeInbox.java" "$inbox_source/LinkCard.java" "$inbox_source/NativeInboxRows.java" "$inbox_source/NativeInboxController.java" \
     "$inbox_source/ServerSearch.java" "$inbox_source/NativeSearch.java" "$inbox_test/NativeSearchTest.java" \
+    "$inbox_source/AttachmentInput.java" "$inbox_source/MediaData.java" "$inbox_source/MediaFiles.java" "$inbox_source/MediaCleaner.java" \
+    "$inbox_source/LargeAttachment.java" "$inbox_source/MediaTransfer.java" "$inbox_source/NativeMedia.java" \
     "$inbox_source/NativeSendFlow.java" "$inbox_source/Mentions.java" "$inbox_source/NativeE2eeText.java" "$inbox_source/NativeWebSession.java" \
     "$inbox_source/NativeNotify.java" "$inbox_source/NativeCalls.java" \
     "$inbox_source/MessengerSyncState.java" "$inbox_source/NativeSendStatus.java" "$inbox_test/NativeSendStatusTest.java" \

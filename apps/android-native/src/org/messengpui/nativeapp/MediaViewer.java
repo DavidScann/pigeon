@@ -27,7 +27,6 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
-import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -42,7 +41,7 @@ import java.util.function.BooleanSupplier;
  * content are never logged.
  */
 final class MediaViewer {
-    /** What the screen borrows from the chat. {@code parts}, {@code load}, {@code loop} and {@code picture} run on a worker. */
+    /** What the screen borrows from the chat. {@code parts}, {@code open}, {@code loop} and {@code picture} run on a worker. */
     interface Host {
         /** The running session, or 0. */
         long handle();
@@ -50,15 +49,16 @@ final class MediaViewer {
         <V extends ImageView & ChatMedia.Tile> boolean tile(V view, NativeInbox.Message row, long stamp);
         void drop(ImageView view);
         NativeWebSession.Part[] parts(long session, NativeInbox.Message row);
-        byte[] load(long session, NativeInbox.Message row, long token);
+        /** The verified file, of any size, which the caller lets go of. Null when {@code transfer} says why. */
+        MediaData open(long session, NativeInbox.Message row, long token, MediaTransfer transfer);
         boolean loop(long session, NativeInbox.Message row);
-        Drawable picture(byte[] data, int edge);
+        Drawable picture(MediaData data, int edge);
         boolean canForward(NativeInbox.Message row);
-        /** The next four leave {@code data} to the viewer, and copy what they keep. */
-        void forward(NativeWebSession.Part part, String body, byte[] data, boolean loop);
-        void share(byte[] data, AttachmentExport copy);
-        void gallery(byte[] data, AttachmentExport copy);
-        void export(byte[] data, AttachmentExport copy);
+        /** The next four leave {@code data} to the viewer, and take a share of what they keep. */
+        void forward(NativeWebSession.Part part, String body, MediaData data, boolean loop);
+        void share(MediaData data, AttachmentExport copy);
+        void gallery(MediaData data, AttachmentExport copy);
+        void export(MediaData data, AttachmentExport copy);
         void showInChat(NativeInbox.Message row);
         /** Reply and React for this message, or null where it cannot be answered. */
         ViewerAnswer answer(NativeInbox.Message row);
@@ -66,7 +66,7 @@ final class MediaViewer {
         boolean reply(ViewerAnswer answer);
     }
 
-    private static final String UNAVAILABLE = "Attachment unavailable, expired or over 8 MiB";
+    private static final String UNAVAILABLE = MediaProgress.refusal(MediaTransfer.FAILED);
     private static final String OFFLINE = "Reconnect to open this attachment";
     private static final long CHECK_MS = 200, RETRY_MS = 1_000;
     private static final int BAR = 0x99000000;
@@ -78,7 +78,7 @@ final class MediaViewer {
         NativeWebSession.Part part;
         long session;
         /** Null when nothing was fetched: offline, or several entries to choose from first. */
-        byte[] data;
+        MediaData data;
         Drawable image;
         boolean loop;
         /** Takes it off the screen. Main thread; null while it was never put there. */
@@ -90,7 +90,7 @@ final class MediaViewer {
         @Override public void release() {
             if (detach != null) detach.run();
             detach = null;
-            if (data != null) Arrays.fill(data, (byte) 0);
+            if (data != null) data.release();
             data = null;
             image = null;
         }
@@ -117,6 +117,11 @@ final class MediaViewer {
     private final ColorDrawable black = new ColorDrawable(Color.BLACK);
     private final Runnable changed = () -> main.post(this::later);
     private final Runnable check = this::verify;
+    private final Runnable progress = this::progress;
+    /** The download of the entry on screen, so that leaving it stops it. */
+    private MediaTransfer transfer;
+    /** The person asked for this entry, by tapping it or "Load". One swiped to was not asked for. */
+    private boolean requested = true;
     private NativeInbox.Changes changes;
     private ChatManageFlow.Chat chat;
     private Dialog dialog;
@@ -124,7 +129,7 @@ final class MediaViewer {
     private Thumbnail poster, olderThumbnail, newerThumbnail;
     private LinearLayout top, bottom, controls, waiting, choices;
     private HorizontalScrollView reactions;
-    private TextView who, when, message, retry, share, gallery, forward, reply, react;
+    private TextView who, when, message, retry, stop, share, gallery, forward, reply, react;
     private ProgressBar spinner;
     private ChatPlayer player;
     private boolean done, bars = true;
@@ -200,7 +205,10 @@ final class MediaViewer {
                 clear(newerThumbnail);
             }
             public void turn(int step) {
-                if (!done && album.step(step)) showCurrent(step);
+                if (!done && album.step(step)) {
+                    requested = false;
+                    showCurrent(step);
+                }
             }
             public void dismissed() { close(); }
             public void backdrop(float alpha) {
@@ -226,9 +234,16 @@ final class MediaViewer {
         message.setGravity(Gravity.CENTER);
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         waiting.addView(message);
-        retry = button(context, "Retry", 16, () -> showCurrent(ViewerMath.STAY, kept));
+        retry = button(context, "Retry", 16, () -> {
+            requested = true;
+            showCurrent(ViewerMath.STAY, kept);
+        });
         retry.setBackgroundColor(BAR);
         waiting.addView(retry, new LinearLayout.LayoutParams(dp(120), dp(48)));
+        stop = button(context, "Cancel", 16, this::stopLoading);
+        stop.setBackgroundColor(BAR);
+        stop.setVisibility(View.GONE);
+        waiting.addView(stop, new LinearLayout.LayoutParams(dp(120), dp(48)));
         root.addView(waiting, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
 
         top = new LinearLayout(context);
@@ -332,6 +347,7 @@ final class MediaViewer {
             return;
         }
         leaving = previous.leaving;
+        requested = previous.asked;
         if (!previous.bars) toggleBars();
         showCurrent(ViewerMath.STAY, previous);
         // What was unsent, or arrived, while the screen was being made.
@@ -368,6 +384,7 @@ final class MediaViewer {
         }
         next.bars = bars;
         next.leaving = leaving;
+        next.asked = requested;
         close();
         return next;
     }
@@ -391,6 +408,8 @@ final class MediaViewer {
     private void finished() {
         if (done) return;
         done = true;
+        if (transfer != null) transfer.cancel();
+        main.removeCallbacks(progress);
         load.close();
         if (sharpener != null) sharpener.close();
         if (kept != null) kept.release();
@@ -436,7 +455,8 @@ final class MediaViewer {
             sharpener = new ViewerSharpener(activity, stage.picture);
         }
         Shown shown = load.held();
-        sharpener.settled(shown == null ? null : shown.data);
+        // A large picture stays at the size it was decoded to.
+        sharpener.settled(shown == null || shown.data == null ? null : shown.data.bytes());
     }
 
     // ---- the entry on screen ---------------------------------------------------------------------
@@ -466,14 +486,19 @@ final class MediaViewer {
         actions(null);
         int edge = ViewerMath.decodeEdge(activity.getResources().getDisplayMetrics().widthPixels,
                 activity.getResources().getDisplayMetrics().heightPixels);
+        if (transfer != null) transfer.cancel();
+        MediaTransfer mine = transfer = new MediaTransfer(!requested && DataSaver.metered(activity));
         // Releases the held file before the next one is fetched.
-        load.show(wanted -> fetch(item, edge, from, wanted), shown -> ready(shown, arrived));
+        load.show(wanted -> fetch(item, edge, from, mine, wanted), shown -> ready(shown, mine, arrived));
+        main.removeCallbacks(progress);
+        main.postDelayed(progress, CHECK_MS);
         thumbnail(poster, item);
         readMore();
     }
 
     /** Worker only. Null means unavailable. */
-    private Shown fetch(MediaAlbum.Item item, int edge, ViewerKept from, BooleanSupplier wanted) {
+    private Shown fetch(MediaAlbum.Item item, int edge, ViewerKept from, MediaTransfer transfer,
+            BooleanSupplier wanted) {
         Shown shown = new Shown();
         long session = shown.session = host.handle();
         if (from != null && from.item == item) {
@@ -482,7 +507,7 @@ final class MediaViewer {
             shown.paused = from.paused;
         }
         if (session == 0) return shown;
-        byte[] carried = from == null ? null : from.take(item, session);
+        MediaData carried = from == null ? null : from.take(item, session);
         if (carried != null) {
             shown.data = carried;
             shown.part = from.part();
@@ -500,7 +525,7 @@ final class MediaViewer {
         }
         shown.part = part;
         if (!wanted.getAsBoolean() || host.handle() != session) return null;
-        shown.data = host.load(session, item.row, part.token);
+        shown.data = host.open(session, item.row, part.token, transfer);
         if (shown.data == null) return null;
         return prepare(shown, item, edge, null);
     }
@@ -520,11 +545,12 @@ final class MediaViewer {
         return shown;
     }
 
-    private void ready(Shown shown, int arrived) {
+    private void ready(Shown shown, MediaTransfer mine, int arrived) {
         if (done) return;
+        main.removeCallbacks(progress);
         MediaAlbum.Item item = album.current();
         if (shown == null || item == null) {
-            status(UNAVAILABLE);
+            failed(mine.failure());
             return;
         }
         if (shown.session == 0) {
@@ -543,6 +569,36 @@ final class MediaViewer {
             return;
         }
         attach(shown);
+    }
+
+    private void failed(int why) {
+        if (why == MediaTransfer.HELD) {
+            status("This large file isn’t loaded by itself on a metered network");
+            retry.setText("Load");
+        } else {
+            status(MediaProgress.refusal(why));
+        }
+    }
+
+    /** Says how far a large download is, and offers to stop it. */
+    private void progress() {
+        if (done || transfer == null || waiting.getVisibility() != View.VISIBLE
+                || spinner.getVisibility() != View.VISIBLE) return;
+        String line = MediaProgress.line(transfer.progress());
+        if (line != null) {
+            message.setVisibility(View.VISIBLE);
+            message.setText(line);
+            stop.setVisibility(View.VISIBLE);
+        }
+        main.postDelayed(progress, CHECK_MS);
+    }
+
+    private void stopLoading() {
+        if (done || transfer == null) return;
+        transfer.cancel();
+        main.removeCallbacks(progress);
+        load.release();
+        failed(MediaTransfer.CANCELLED);
     }
 
     private void attach(Shown shown) {
@@ -608,12 +664,14 @@ final class MediaViewer {
         spinner.setVisibility(failure == null ? View.VISIBLE : View.GONE);
         message.setVisibility(failure == null ? View.GONE : View.VISIBLE);
         message.setText(failure == null ? "" : failure);
+        retry.setText("Retry");
         retry.setVisibility(failure == null ? View.GONE : View.VISIBLE);
+        stop.setVisibility(View.GONE);
     }
 
     private static AttachmentExport copy(Shown shown) {
-        return AttachmentExport.suggest(shown.part.kind, AttachmentExport.filename(shown.part, null), shown.data,
-                shown.loop);
+        return AttachmentExport.suggest(shown.part.kind, AttachmentExport.filename(shown.part, null),
+                shown.data.head(), shown.loop);
     }
 
     private void actions(Shown shown) {
@@ -838,10 +896,15 @@ final class MediaViewer {
                         Set<String> present = new HashSet<>();
                         for (NativeInbox.Message row : page.rows) present.add(row.id);
                         MediaAlbum.Outcome outcome = album.keep(asked, present);
+                        // What is on screen was removed: what was made of it goes, copies on their way too.
+                        Shown held = load.held();
+                        if ((outcome == MediaAlbum.Outcome.EMPTY || outcome == MediaAlbum.Outcome.MOVED)
+                                && held != null && held.data != null) held.data.revoke();
                         if (outcome == MediaAlbum.Outcome.EMPTY) {
                             Toast.makeText(activity, "This attachment was removed", Toast.LENGTH_SHORT).show();
                             close();
                         } else if (outcome == MediaAlbum.Outcome.MOVED) {
+                            requested = false;
                             showCurrent(ViewerMath.STAY);
                         }
                     });

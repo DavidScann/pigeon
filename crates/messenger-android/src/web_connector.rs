@@ -9,6 +9,7 @@
 pub(crate) mod activity;
 mod plain;
 mod attachments;
+pub(crate) mod transfers;
 mod appearance;
 mod routes;
 pub(crate) mod removals;
@@ -428,6 +429,7 @@ pub(crate) struct Shared {
     /// Saved send preference. Plain sends check it again just before dispatch.
     allow_send: AtomicBool,
     pub(crate) next_request: AtomicU64,
+    pub(crate) uploads: transfers::Uploads,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
@@ -436,7 +438,7 @@ impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
             stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), message_search: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(),
-            e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1) }
+            e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default() }
     }
 
     pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }
@@ -483,7 +485,11 @@ impl Shared {
 
     pub(crate) fn set_sending_allowed(&self, allowed: bool) {
         self.allow_send.store(allowed, Ordering::Release);
-        if !allowed { lock(&self.activity).cancel_share(true); self.clear_encrypted_activity(); }
+        if !allowed {
+            lock(&self.activity).cancel_share(true);
+            self.clear_encrypted_activity();
+            self.stop_uploads(&mut lock(&self.status), None, crate::e2ee_connector::NOT_CONNECTED);
+        }
     }
 
     fn set_phase(&self, phase: Phase) { lock(&self.status).phase = phase; }
@@ -986,7 +992,10 @@ pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool, e2ee_key: O
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     {
         let mut all = sessions();
-        for (_, old) in all.drain() { old.stop.store(true, Ordering::Release); }
+        for (_, old) in all.drain() {
+            old.stop.store(true, Ordering::Release);
+            old.stop_uploads(&mut lock(&old.status), None, crate::e2ee_connector::NOT_CONNECTED);
+        }
         all.insert(handle, Arc::clone(&shared));
     }
     let worker = Arc::clone(&shared);
@@ -1001,7 +1010,10 @@ pub(crate) fn start(record: &[u8], inbox: PathBuf, allow_send: bool, e2ee_key: O
 pub(crate) fn session(handle: u64) -> Option<Arc<Shared>> { sessions().get(&handle).cloned() }
 
 pub(crate) fn stop(handle: u64) {
-    if let Some(shared) = sessions().remove(&handle) { shared.stop.store(true, Ordering::Release); }
+    if let Some(shared) = sessions().remove(&handle) {
+        shared.stop.store(true, Ordering::Release);
+        shared.stop_uploads(&mut lock(&shared.status), None, crate::e2ee_connector::NOT_CONNECTED);
+    }
 }
 
 /// Which send path a thread can use: nothing (read-only), a plain LightSpeed text, or the encrypted client.
@@ -1248,7 +1260,7 @@ mod jni_boundary {
             if route == super::SEND_PLAIN {
                 if gif!=JNI_FALSE || (sticker!=JNI_FALSE && mime!="image/webp") { return None; }
                 let file = super::plain::File {name, mime, caption, voice_note:voice_note!=JNI_FALSE,
-                    bytes: Zeroizing::new(env.convert_byte_array(&bytes).ok()?)};
+                    bytes: Zeroizing::new(env.convert_byte_array(&bytes).ok()?), large: None};
                 return shared.queue_plain_file(&thread,file).map(|v| v as jlong);
             }
             if route != super::SEND_ENCRYPTED { return None; }

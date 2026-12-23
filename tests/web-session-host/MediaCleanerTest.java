@@ -71,7 +71,26 @@ public final class MediaCleanerTest {
 
     private static boolean has(byte[] all, String text) { return find(all, text.getBytes(StandardCharsets.ISO_8859_1)) >= 0; }
 
+    /** The way for a file too large to copy changes a movie to the same bytes, or not at all. */
+    private static void inPlace(byte[] file, String what) {
+        java.nio.ByteBuffer mapped = java.nio.ByteBuffer.allocateDirect(file.length);
+        mapped.put(file).flip();
+        MediaCleaner.Cleaned copied = MediaCleaner.parse(file);
+        Boolean whole = MediaCleaner.cleanMovie(mapped);
+        byte[] after = new byte[file.length];
+        mapped.get(after);
+        if (file.length < 12 || !"ftyp".equals(new String(file, 4, 4, StandardCharsets.ISO_8859_1))) {
+            check(whole == null && Arrays.equals(after, file), what + ": only a movie is changed in place");
+        } else if (copied == null) {
+            check(whole == null && Arrays.equals(after, file), what + ": refused in place, and left alone");
+        } else {
+            check(whole != null && whole == copied.whole && Arrays.equals(after, copied.bytes),
+                    what + ": the same in place");
+        }
+    }
+
     private static MediaCleaner.Cleaned cleaned(byte[] file, String what) {
+        inPlace(file, what);
         byte[] copy = file.clone();
         MediaCleaner.Cleaned made = MediaCleaner.parse(file);
         check(made != null, what + " is cleaned");
@@ -84,6 +103,7 @@ public final class MediaCleanerTest {
     }
 
     private static void refused(byte[] file, String what) {
+        inPlace(file, what);
         check(MediaCleaner.parse(file) == null, what + " is not cleaned");
     }
 

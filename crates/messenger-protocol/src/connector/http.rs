@@ -113,13 +113,14 @@ impl Http for ReqwestHttp {
     }
 
     fn post_upload(&self, request: UploadRequest) -> Result<HttpResponse, HttpError> {
-        read_response(
-            self.client
-                .post(request.url.as_str())
-                .headers(request.headers)
-                .body(request.body),
-            MAX_RESPONSE_BYTES,
-        )
+        let mut post = self.client
+            .post(request.url.as_str())
+            .headers(request.headers)
+            .body(request.body);
+        if let Some(timeout) = request.timeout {
+            post = post.timeout(timeout);
+        }
+        read_response(post, MAX_RESPONSE_BYTES)
     }
 }
 

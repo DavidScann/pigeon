@@ -32,12 +32,31 @@ final class ShareOut {
 
     private Live live;
 
+    /** Puts the whole file into the copy. */
+    private interface Body {
+        void writeTo(OutputStream out) throws IOException;
+    }
+
     /** Replaces whatever was shared before. {@code data} stays the caller's. */
     synchronized Live publish(File directory, byte[] data, String name, String mime, long now) throws IOException {
+        long length = data == null || data.length > AttachmentInput.LIMIT ? 0 : data.length;
+        return publish(directory, length, out -> out.write(data), name, mime, now);
+    }
+
+    /** The same for an attachment of any size, copied in pieces. */
+    synchronized Live publish(File directory, MediaData data, String name, String mime, long now)
+            throws IOException {
+        long length = data == null || data.length() > MediaFiles.LARGEST ? 0 : data.length();
+        return publish(directory, length, data == null ? null : data::writeTo, name, mime, now);
+    }
+
+    private Live publish(File directory, long length, Body body, String name, String mime, long now)
+            throws IOException {
         erase(directory);
-        if (data == null || data.length == 0 || data.length > AttachmentInput.LIMIT)
-            throw new IOException("Invalid shared file");
+        if (length == 0) throw new IOException("Invalid shared file");
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("No room for a shared file");
+        if (length > AttachmentInput.LIMIT && directory.getUsableSpace() - MediaFiles.RESERVE < length)
+            throw new IOException("No room for a shared file");
         byte[] random = new byte[16];
         new SecureRandom().nextBytes(random);
         StringBuilder token = new StringBuilder(32);
@@ -47,7 +66,7 @@ final class ShareOut {
         File file = new File(directory, token.toString());
         boolean written = false;
         try {
-            try (OutputStream out = new FileOutputStream(file)) { out.write(data); }
+            try (OutputStream out = new FileOutputStream(file)) { body.writeTo(out); }
             written = true;
         } finally {
             if (!written) file.delete();

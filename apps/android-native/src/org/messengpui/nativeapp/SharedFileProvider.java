@@ -28,7 +28,7 @@ public final class SharedFileProvider extends ContentProvider {
     private static File directory(Context context) { return new File(context.getCacheDir(), ShareOut.DIRECTORY); }
 
     /** Writes {@code data} and returns its address. Worker only. */
-    static Uri publish(Context context, byte[] data, String name, String mime) throws IOException {
+    static Uri publish(Context context, MediaData data, String name, String mime) throws IOException {
         Context app = context.getApplicationContext();
         synchronized (STORE) {
             if (MessengerSyncState.signingOut) throw new IOException("Signing out");
@@ -66,7 +66,11 @@ public final class SharedFileProvider extends ContentProvider {
     @Override public boolean onCreate() {
         // A killed process can leave its file behind, and no address for it survives.
         Context context = getContext();
-        if (context != null) STORE.erase(directory(context));
+        if (context != null) {
+            STORE.erase(directory(context));
+            // Nor does anything survive that was reading a large attachment.
+            MediaFiles.in(context.getNoBackupFilesDir()).sweep();
+        }
         return true;
     }
 

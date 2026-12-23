@@ -505,6 +505,51 @@ public final class ChatFixtureActivity extends Activity {
             return preview(s, row, token);
         }
         public boolean loop(long s, NativeInbox.Message row) { return sounds(row) && row.kind == NativeInbox.KIND_VIDEO; }
+        /** The video of "Photo runs" is the file "large.mp4", when one was put into the app's external folder. */
+        @Override public MediaData open(long s, NativeInbox.Message row, long token, MediaTransfer transfer) {
+            java.io.File large = new java.io.File(getExternalFilesDir(null), "large.mp4");
+            if (!runs(row) || row.kind != NativeInbox.KIND_VIDEO || !large.isFile())
+                return MediaData.of(load(s, row, token));
+            return transfer.fetch(new SlowCopy(large), MediaFiles.in(getNoBackupFilesDir()), s, row.threadId, row.id, token);
+        }
+    }
+
+    /** Stands in for the native transfer: copies a local file in pieces, slowly enough to watch and stop. */
+    private static final class SlowCopy implements MediaTransfer.Calls {
+        private final java.io.File from;
+        private volatile long done;
+        private volatile boolean stopped;
+        private int why;
+        SlowCopy(java.io.File from) { this.from = from; }
+        @Override public long begin() { return 1; }
+        @Override public long[] progress(long transfer) { return new long[] {done, from.length()}; }
+        @Override public void cancel(long transfer) { stopped = true; }
+        @Override public int end(long transfer) { return why; }
+        @Override public Object open(long session, String thread, String message, long token, String directory,
+                long room, long transfer) {
+            why = from.length() > room ? MediaTransfer.NO_ROOM : 0;
+            if (why != 0) return null;
+            java.io.File copy = new java.io.File(directory, "sample");
+            byte[] piece = new byte[256 * 1024];
+            try (InputStream in = new java.io.FileInputStream(from);
+                    java.io.OutputStream out = new java.io.FileOutputStream(copy)) {
+                for (int read = in.read(piece); read >= 0; read = in.read(piece)) {
+                    if (stopped) {
+                        why = MediaTransfer.CANCELLED;
+                        copy.delete();
+                        return null;
+                    }
+                    out.write(piece, 0, read);
+                    done += read;
+                    Thread.sleep(20);
+                }
+                return copy.getPath();
+            } catch (Exception failed) {
+                why = MediaTransfer.FAILED;
+                copy.delete();
+                return null;
+            }
+        }
     }
 
     /** A rising and falling tone as a WAV file: 8 kHz, one channel, 16 bits. */

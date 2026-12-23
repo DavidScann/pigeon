@@ -352,19 +352,20 @@ public final class MediaViewerTest {
 
         ViewerKept kept = new ViewerKept("t", album);
         check(kept.item == album.current() && kept.position == -1 && kept.bars, "the entry on screen");
-        byte[] file = {1, 2, 3};
+        byte[] bytes = {1, 2, 3};
+        MediaData file = MediaData.of(bytes);
         kept.carry(part(0, 1), 4, file, true);
         check(kept.take(album.peek(ViewerMath.OLDER), 4) == null, "not for another entry");
         check(kept.take(album.current(), 5) == null, "nor another session");
         check(kept.take(album.current(), 4) == file && kept.loop(), "handed over");
         check(kept.take(album.current(), 4) == null, "once");
         kept.release();
-        check(file[0] == 1, "what was taken is its taker's to wipe");
+        check(bytes[0] == 1, "what was taken is its taker's to let go");
 
         kept = new ViewerKept("t", album);
         kept.carry(part(0, 1), 4, file, false);
         kept.release();
-        check(file[0] == 0 && file[2] == 0 && kept.take(album.current(), 4) == null, "unused, it is wiped");
+        check(bytes[0] == 0 && bytes[2] == 0 && kept.take(album.current(), 4) == null, "unused, it is wiped");
     }
 
     // ---- the one full file -----------------------------------------------------------------------

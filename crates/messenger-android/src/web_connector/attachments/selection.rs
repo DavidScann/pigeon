@@ -77,6 +77,18 @@ impl Shared {
         token: Option<i64>,
         fetch: impl FnOnce(&str) -> Option<Vec<u8>>,
     ) -> Option<Zeroizing<Vec<u8>>> {
+        self.plain_checked(thread, id, primary, token, |url| fetch(url).map(Zeroizing::new))
+    }
+
+    /// [`plain_bytes`](Self::plain_bytes) for whatever form the fetch gives the part in.
+    pub(in crate::web_connector) fn plain_checked<T>(
+        &self,
+        thread: &str,
+        id: &str,
+        primary: MessageKind,
+        token: Option<i64>,
+        fetch: impl FnOnce(&str) -> Option<T>,
+    ) -> Option<T> {
         let resolve = || {
             let pictures = lock(&self.pictures);
             let links = &pictures.attachments;
@@ -93,7 +105,7 @@ impl Shared {
             )
         };
         let choice = resolve()?;
-        let data = Zeroizing::new(fetch(&choice.url)?);
+        let data = fetch(&choice.url)?;
         // A concurrent replacement can keep the exact same type and position.
         // Never deliver a stale part, or silently switch to the new one.
         (resolve()?.token == choice.token && !self.stop.load(Ordering::Acquire)).then_some(data)
