@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.provider.ContactsContract;
 import android.text.Layout;
 import android.text.Spannable;
 import android.text.SpannableString;
@@ -121,6 +122,33 @@ final class ChatLinks {
         try { context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(geoUri))); }
         catch (ActivityNotFoundException | SecurityException unavailable) {
             Toast.makeText(context, "No app can show this place", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** Offers the dialler or an email app for one line of a contact card. Nothing is called or sent by itself. */
+    static void reach(Context context, ReadableContent.Detail detail) {
+        Intent open = detail.email
+                ? new Intent(Intent.ACTION_SENDTO, Uri.fromParts("mailto", detail.target(), null))
+                : new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", detail.target(), null));
+        start(context, open, detail.email ? "No app can send email" : "No app can call this number");
+    }
+
+    /**
+     * Opens Android's own new-contact screen filled in. Nothing is written to the phone's contacts until
+     * the person saves there, and no permission is asked.
+     */
+    static void addContact(Context context, ReadableContent.Contact contact) {
+        Intent add = new Intent(ContactsContract.Intents.Insert.ACTION)
+                .setType(ContactsContract.RawContacts.CONTENT_TYPE);
+        for (java.util.Map.Entry<String, String> extra : contact.extras().entrySet())
+            add.putExtra(extra.getKey(), extra.getValue());
+        start(context, add, "No app can add contacts");
+    }
+
+    private static void start(Context context, Intent intent, String missing) {
+        try { context.startActivity(intent); }
+        catch (ActivityNotFoundException | SecurityException unavailable) {
+            Toast.makeText(context, missing, Toast.LENGTH_SHORT).show();
         }
     }
 

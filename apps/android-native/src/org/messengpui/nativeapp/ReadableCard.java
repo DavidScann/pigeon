@@ -9,8 +9,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * A shared place or a received poll under a message. Plain text only: no links are made of it, no map is
- * drawn and nothing is fetched. A place leaves the app only when "Open in maps" is tapped. A poll has no
+ * A shared place, a contact card or a received poll under a message. Plain text only: no links are made of it, no map is
+ * drawn and nothing is fetched. A place or a contact leaves the app only when a button is tapped. A poll has no
  * vote buttons, since its votes cannot be read here.
  */
 final class ReadableCard extends LinearLayout {
@@ -58,19 +58,39 @@ final class ReadableCard extends LinearLayout {
         title(place.title(), palette, said + (place.live ? "Live location. " : "Location. "));
         if (!place.detail().isEmpty()) line(place.detail(), 14, palette.ink);
         if (place.live) line(place.liveLine(received), 13, palette.secondary);
-        open = new TextView(getContext()) {
+        open = button(ReadableContent.OPEN_MAPS, palette, tapped);
+    }
+
+    private TextView button(String value, Palette palette, Runnable tapped) {
+        TextView button = new TextView(getContext()) {
             @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
         };
-        open.setText(ReadableContent.OPEN_MAPS);
-        open.setTextSize(15);
-        open.setTextColor(palette.linkStrong);
-        open.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        open.setGravity(Gravity.CENTER_VERTICAL);
-        open.setMinHeight(dp(48));
-        open.setFocusable(true);
-        open.setOnClickListener(tapped == null ? null : view -> tapped.run());
-        open.setVisibility(tapped == null ? View.GONE : View.VISIBLE);
-        addView(open, new LayoutParams(-2, -2));
+        button.setText(value);
+        button.setTextSize(15);
+        button.setTextColor(palette.linkStrong);
+        button.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        button.setGravity(Gravity.CENTER_VERTICAL);
+        button.setMaxWidth(dp(WIDTH_DP));
+        button.setMinHeight(dp(48));
+        button.setFocusable(true);
+        button.setOnClickListener(tapped == null ? null : view -> tapped.run());
+        button.setVisibility(tapped == null ? View.GONE : View.VISIBLE);
+        addView(button, new LayoutParams(-2, -2));
+        return button;
+    }
+
+    /** {@code tapped} takes the number of the detail, or -1 for "Add to contacts"; it may be null. */
+    void contact(ReadableContent.Contact contact, Palette palette, int background, String said,
+            java.util.function.IntConsumer tapped) {
+        removeAllViews();
+        open = null;
+        box.setColor(background);
+        title(contact.title(), palette, said + "Contact. ");
+        for (int i = 0; i < contact.details.size(); i++) {
+            int at = i;
+            button(contact.details.get(i).label(), palette, tapped == null ? null : () -> tapped.accept(at));
+        }
+        button(ReadableContent.ADD_CONTACT, palette, tapped == null ? null : () -> tapped.accept(-1));
     }
 
     void poll(ReadableContent.Poll poll, Palette palette, int background, String said) {

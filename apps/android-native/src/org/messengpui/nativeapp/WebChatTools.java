@@ -288,6 +288,11 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void openMap(String geoUri) { ChatLinks.openMap(activity, geoUri); }
 
+    @Override public void contact(ReadableContent.Contact contact, int which) {
+        if (which < 0) ChatLinks.addContact(activity, contact);
+        else if (which < contact.details.size()) ChatLinks.reach(activity, contact.details.get(which));
+    }
+
     @Override public void copy(String text) {
         android.content.ClipboardManager board =
                 (android.content.ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);

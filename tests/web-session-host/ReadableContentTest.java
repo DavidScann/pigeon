@@ -37,6 +37,26 @@ public final class ReadableContentTest {
         check(ReadableContent.Place.parse(new String[] {"0", "0", "", ""}) == null, "short");
         check(ReadableContent.Place.parse(new String[] {"0", "0", null, "", "0"}) == null, "holed");
 
+        ReadableContent.Contact who = ReadableContent.Contact.parse(new String[] {
+                " Sample Person ", "p", "+1 (555) 010-0199", "e", "a@example.org", "p", "5550100"});
+        check("Sample Person".equals(who.title()) && who.details.size() == 3, "a contact");
+        check("Call +1 (555) 010-0199".equals(who.details.get(0).label())
+                && "+15550100199".equals(who.details.get(0).target()), who.details.get(0).target());
+        check("a@example.org".equals(who.details.get(1).target()), "the address as it is");
+        check("{name=Sample Person, phone=+1 (555) 010-0199, email=a@example.org, secondary_phone=5550100}"
+                .equals(who.extras().toString()), who.extras().toString());
+        ReadableContent.Contact unnamed = ReadableContent.Contact.parse(new String[] {"", "p", "55501", "p", "55502",
+                "p", "55503", "p", "55504"});
+        check("Contact".equals(unnamed.title()) && unnamed.extras().size() == 3, "three numbers fill three slots");
+        for (String[] bad : new String[][] {null, {"x"}, {"x", "p"}, {"x", "q", "5550100"}, {"x", "p", "*21#5550100"},
+                {"x", "p", "555,0100"}, {"x", "p", "123"}, {"x", "e", "a@example.org?subject=x"}, {"x", "e", "a b@c.de"},
+                {"x", "e", "a@b.de,c@d.de"}, {null, "p", "5550100"},
+                {"x", "p", "55501", "p", "55502", "p", "55503", "p", "55504", "p", "55505", "p", "55506", "p", "55507",
+                        "p", "55508", "p", "55509"}}) {
+            check(ReadableContent.Contact.parse(bad) == null, "refused: " + java.util.Arrays.toString(bad));
+        }
+        check("Shared contact details.".equals(NativeInbox.Message.shownLine(NativeInbox.KIND_CONTACT)), "its line");
+
         ReadableContent.Poll poll = ReadableContent.Poll.parse(new String[] {"Which day?", "Friday", "Sunday"});
         check("Which day?".equals(poll.question) && poll.options.size() == 2 && "Sunday".equals(poll.options.get(1)),
                 "a poll");

@@ -1020,8 +1020,10 @@ final class NativeInboxAdapter extends BaseAdapter {
             ReadableContent.Place shared = located && !message.unsent ? ReadableContent.Place.parse(message.place) : null;
             ReadableContent.Poll asked = message.kind == NativeInbox.KIND_POLL && !message.unsent
                     ? ReadableContent.Poll.parse(message.pollText) : null;
+            ReadableContent.Contact person = message.kind == NativeInbox.KIND_CONTACT && !message.unsent
+                    ? ReadableContent.Contact.parse(message.contact) : null;
             // A card says what came; the bubble then holds only words the sender typed with it.
-            boolean carded = shared != null || asked != null;
+            boolean carded = shared != null || asked != null || person != null;
             String shown = previewed || voiced || carded ? caption
                     : message.unsent ? message.unsentNotice(own) : message.display();
             if (attachment && !voiced && (!previewed || count > 1)) shown += (shown.isEmpty() ? "" : "\n") + action;
@@ -1144,7 +1146,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             });
             reaction.setClickable(emoji != 0);
             bindCard(message, own, selected, showName ? "" : author + ". ", told);
-            bindReadable(message, shared, asked, selected, showName ? "" : author + ". ");
+            bindReadable(message, shared, asked, person, selected, showName ? "" : author + ". ");
         }
 
         /** "Edited" opens the earlier texts where this phone has any. A recycled label is reset either way. */
@@ -1161,15 +1163,16 @@ final class NativeInboxAdapter extends BaseAdapter {
         }
 
         private void bindReadable(NativeInbox.Message message, ReadableContent.Place shared,
-                ReadableContent.Poll asked, boolean selected, String said) {
+                ReadableContent.Poll asked, ReadableContent.Contact person, boolean selected, String said) {
+            boolean on = shared != null || asked != null || person != null;
             if (readable == null) {
-                if (shared == null && asked == null) return;
+                if (!on) return;
                 readable = new ReadableCard(context, density);
                 LinearLayout.LayoutParams below = new LinearLayout.LayoutParams(-2, -2);
                 below.topMargin = dp(2);
                 container.addView(readable, container.indexOfChild(body) + 1, below);
             }
-            readable.setVisibility(shared == null && asked == null ? View.GONE : View.VISIBLE);
+            readable.setVisibility(on ? View.VISIBLE : View.GONE);
             long bound = generation;
             int ground = selected ? palette.selectionBubble : palette.incoming;
             if (shared != null) {
@@ -1180,10 +1183,13 @@ final class NativeInboxAdapter extends BaseAdapter {
                         });
             } else if (asked != null) {
                 readable.poll(asked, palette, ground, said);
+            } else if (person != null) {
+                readable.contact(person, palette, ground, said, features == null ? null : which -> {
+                    if (bound == generation && container.bound == message) features.contact(person, which);
+                });
             } else {
                 readable.removeAllViews();
             }
-            boolean on = shared != null || asked != null;
             readable.setOnClickListener(!on || fromOwner == null ? null : view -> {
                 if (bound == generation) toggleDetail(message.id);
             });

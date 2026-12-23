@@ -133,6 +133,8 @@ final class NativeInboxView {
         default void open(String url) {}
         /** Hands a shared place's coordinates to another app's map. */
         default void openMap(String geoUri) {}
+        /** A button of a contact card: the number or address at {@code which}, or -1 to add the contact. */
+        default void contact(ReadableContent.Contact contact, int which) {}
         /** Lists the texts an edited message had before. */
         default void earlierTexts(NativeInbox.Message row) {}
         void openMedia(NativeInbox.Message row);

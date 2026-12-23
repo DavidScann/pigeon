@@ -230,6 +230,8 @@ final class NativeInbox {
         boolean pinned;
         /** A shared place and a received poll's words, as {@link ReadableContent} reads them; else null. */
         String[] place, pollText;
+        /** A received contact card, as {@link ReadableContent.Contact} reads it; else null. */
+        String[] contact;
         /** How many earlier texts of this edited message are saved. Set once by the reader. */
         int earlier;
         /** On a chat list row: what the newest message says is saved here. Set once by the reader. */
@@ -376,6 +378,7 @@ final class NativeInbox {
                 case KIND_LOCATION: return "Shared a location.";
                 case KIND_LIVE_LOCATION: return "Shared a live location.";
                 case KIND_POLL: return "Created a poll.";
+                case KIND_CONTACT: return "Shared contact details.";
                 default: return null;
             }
         }
@@ -428,7 +431,7 @@ final class NativeInbox {
         String display() {
             if (unsent) return UNSENT_TEXT;
             String label = placeholder(kind);
-            if ((shownHere || place != null || pollText != null) && shownLine(kind) != null) label = shownLine(kind);
+            if ((shownHere || place != null || pollText != null || contact != null) && shownLine(kind) != null) label = shownLine(kind);
             if (label == null) return body.isEmpty() && card != null ? card.label() : body;
             return body.isEmpty() ? label : label + "\n" + body;
         }
@@ -446,6 +449,7 @@ final class NativeInbox {
             copy.pinned = pinned;
             copy.place = place;
             copy.pollText = pollText;
+            copy.contact = contact;
             copy.earlier = earlier;
             copy.shownHere = shownHere;
             copy.delivered = delivered;
