@@ -361,6 +361,26 @@ public final class ChatFixtureActivity extends Activity {
             return "other".equals(row.threadId) && "p1".equals(row.id);
         }
         public long stamp(long s, NativeInbox.Message row) { return album(row) ? (1L << 6) | 2L : 0; }
+        private boolean sounds(NativeInbox.Message row) { return "sounds".equals(row.threadId); }
+        /** The files of the chat "Sounds and motion": tones made here, and two of the bundled moving GIFs. */
+        private byte[] soundsFile(NativeInbox.Message row) {
+            if (row.kind == NativeInbox.KIND_VOICE) return tone("s2".equals(row.id) ? 12 : 4);
+            try (InputStream in = getAssets().open(row.kind == NativeInbox.KIND_IMAGE ? "test-192.gif" : "test-128.gif")) {
+                byte[] gif = AttachmentInput.read(in, -1);
+                if (row.kind != NativeInbox.KIND_VIDEO) return gif;
+                GifTranscoder.Result video = GifTranscoder.transcode(getApplicationContext(), gif);
+                video.preview.recycle();
+                return video.mp4;
+            } catch (Exception failed) { return null; }
+        }
+        /** The first voice message states its length and bars, the second neither, as a plain chat's. */
+        @Override public byte[] voice(long s, NativeInbox.Message row) {
+            if (!"s2".equals(row.id) || !sounds(row)) return null;
+            byte[] shape = new byte[4 + 48];
+            shape[3] = 12;
+            for (int i = 4; i < shape.length; i++) shape[i] = (byte)(15 + (i * 37) % 80);
+            return shape;
+        }
         private boolean shared(NativeInbox.Message row) { return "shared-media".equals(row.threadId) || sharp(row); }
         private boolean sharp(NativeInbox.Message row) { return row.threadId.startsWith("sharp"); }
         /** Synthetic bytes for the shared media chat: a bundled picture, a converted GIF as video, or text. */
@@ -390,7 +410,7 @@ public final class ChatFixtureActivity extends Activity {
             return shared(row) && row.kind == NativeInbox.KIND_DOCUMENT ? 15 : 0;
         }
         public NativeWebSession.Part[] parts(long s, NativeInbox.Message row) {
-            if (shared(row)) return new NativeWebSession.Part[]{new NativeWebSession.Part(0, row.kind, null)};
+            if (shared(row) || sounds(row)) return new NativeWebSession.Part[]{new NativeWebSession.Part(0, row.kind, null)};
             if (row.kind==NativeInbox.KIND_STICKER) return new NativeWebSession.Part[]{
                     new NativeWebSession.Part(0,NativeInbox.KIND_STICKER,null)};
             if (!album(row)) return null;
@@ -400,7 +420,7 @@ public final class ChatFixtureActivity extends Activity {
             };
         }
         public byte[] preview(long s, NativeInbox.Message row, long token) {
-            if (shared(row)) {
+            if (shared(row) || sounds(row)) {
                 try (InputStream in = getAssets().open("avatar-" + (15 + row.id.length() % 2) + ".png")) {
                     return AttachmentInput.read(in, -1);
                 } catch (Exception failed) { return null; }
@@ -412,6 +432,7 @@ public final class ChatFixtureActivity extends Activity {
             } catch (Exception failed) { return null; }
         }
         public byte[] load(long s, NativeInbox.Message row, long token) {
+            if (sounds(row)) return soundsFile(row);
             if (shared(row)) {
                 android.util.Log.i("OfflineChatCheck", "Fixture full file opened " + row.kind);
                 return sharedFile(row);
@@ -422,7 +443,33 @@ public final class ChatFixtureActivity extends Activity {
             if (token == 2) return "Synthetic map".getBytes(java.nio.charset.StandardCharsets.UTF_8);
             return preview(s, row, token);
         }
-        public boolean loop(long s, NativeInbox.Message row) { return false; }
+        public boolean loop(long s, NativeInbox.Message row) { return sounds(row) && row.kind == NativeInbox.KIND_VIDEO; }
+    }
+
+    /** A rising and falling tone as a WAV file: 8 kHz, one channel, 16 bits. */
+    private static byte[] tone(int seconds) {
+        int rate = 8000, samples = rate * seconds;
+        java.nio.ByteBuffer wav = java.nio.ByteBuffer.allocate(44 + samples * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        wav.put("RIFF".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(36 + samples * 2)
+                .put("WAVEfmt ".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(16)
+                .putShort((short)1).putShort((short)1).putInt(rate).putInt(rate * 2).putShort((short)2).putShort((short)16)
+                .put("data".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(samples * 2);
+        for (int i = 0; i < samples; i++) {
+            double loud = 0.2 * Math.abs(Math.sin(Math.PI * i / rate));
+            double pitch = 330 + 110 * (i / rate % 3);
+            wav.putShort((short)(loud * Short.MAX_VALUE * Math.sin(2 * Math.PI * pitch * i / rate)));
+        }
+        return wav.array();
+    }
+
+    /** Whether the made-up person in "Look check" types now: six seconds on, six off. */
+    private static boolean someoneTypes() { return android.os.SystemClock.elapsedRealtime() / 6000 % 2 == 0; }
+
+    /** A number is not handed to the dialler: nothing leaves this package. */
+    @Override public void startActivity(Intent intent) {
+        if (Intent.ACTION_DIAL.equals(intent.getAction())) {
+            android.widget.Toast.makeText(this, "Sample: the dialler would open", android.widget.Toast.LENGTH_SHORT).show();
+        } else super.startActivity(intent);
     }
 
     /**
@@ -597,11 +644,11 @@ public final class ChatFixtureActivity extends Activity {
                 case "voiceDiscard":
                     microphone.end("voiceRelease".equals(method.getName()));
                     return null;
-                // Someone types in the "look" group for as long as the fixture runs.
+                // Someone types in the "look" group now and then, so that the bubble comes and goes.
                 case "typingThreads":
-                    return new String[] {"look"};
+                    return someoneTypes() ? new String[] {"look"} : new String[0];
                 case "typing":
-                    return "look".equals(args[0]) ? new String[] {"Robin"} : null;
+                    return someoneTypes() && "look".equals(args[0]) ? new String[] {"Robin"} : null;
                 case "searchServer":
                     due[1] = asked[0].equals(args[1]) ? 1 : 0;
                     asked[0] = (String) args[1];
@@ -649,7 +696,7 @@ public final class ChatFixtureActivity extends Activity {
             @Override public boolean allowed() { return true; }
             @Override public void checkThread(String thread, Consumer<NativeSendFlow.Kind> done) {
                 done.accept("state-thread".equals(thread) || "group".equals(thread) || "look".equals(thread) || "vanishing".equals(thread)
-                        || "shared-media".equals(thread) || thread.startsWith("sharp") || "702".equals(thread) ? NativeSendFlow.Kind.ENCRYPTED
+                        || "shared-media".equals(thread) || "sounds".equals(thread) || thread.startsWith("sharp") || "702".equals(thread) ? NativeSendFlow.Kind.ENCRYPTED
                         : "asks".equals(thread) ? NativeSendFlow.Kind.REQUEST : "junk".equals(thread) ? NativeSendFlow.Kind.SPAM
                         : NativeSendFlow.Kind.PLAIN);
             }

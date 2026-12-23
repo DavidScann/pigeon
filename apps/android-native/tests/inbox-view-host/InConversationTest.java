@@ -33,6 +33,7 @@ public final class InConversationTest {
         typingIsABubbleAtTheEnd();
         typingDoesNotMoveAReaderFurtherUp();
         theDotsRunOnlyWhileDrawn();
+        theListSaysWhenPicturesMayMove();
         System.out.println("PASS " + assertions + " in conversation assertions.");
     }
 
@@ -126,7 +127,7 @@ public final class InConversationTest {
         final List<String> did = new ArrayList<>();
         final NativeInboxViewTest.Inbox h;
         String[] typing;
-        int mediaParts;
+        int mediaParts, placed, rested;
 
         Chat(boolean plays, NativeInbox.Message... newestFirst) {
             NativeInboxViewTest.senderForNext = session;
@@ -142,7 +143,12 @@ public final class InConversationTest {
                 public void voiceBubble(VoiceBubble view, NativeInbox.Message row, String said, String told) {
                     phone.rows.bind(view, row, said, told);
                 }
-                public void leftChat() { phone.rows.stop(); }
+                public void leftChat() {
+                    phone.rows.stop();
+                    did.add("left");
+                }
+                public void placed() { placed++; }
+                public void rest() { rested++; }
                 public void historyChanged() { phone.rows.changed(); }
                 public String[] typing(String thread) { return typing; }
                 public boolean supportsRemoval() { return true; }
@@ -187,6 +193,24 @@ public final class InConversationTest {
         LinearLayout row(String id) { return row(id, null); }
 
         @Override public void close() { h.close(); }
+    }
+
+    /** Moving pictures start from the list's placing and stop when it is covered or left. */
+    private static void theListSaysWhenPicturesMayMove() {
+        try (Chat chat = new Chat(text("t1", 1000))) {
+            check(chat.placed > 0 && chat.rested == 0, "a shown chat is placed");
+            int placed = chat.placed;
+            chat.h.rows.onWindowFocusChanged(false);
+            chat.settle();
+            check(chat.rested == 1 && chat.placed == placed, "a covered one rests and is not placed");
+            chat.h.rows.onWindowFocusChanged(true);
+            chat.settle();
+            check(chat.placed > placed, "and is placed again");
+            chat.did.clear();
+            chat.h.back.performClick();
+            chat.settle();
+            check(chat.did.contains("left"), "leaving the chat is told");
+        }
     }
 
     private static <T> T child(View root, Class<T> type) {
