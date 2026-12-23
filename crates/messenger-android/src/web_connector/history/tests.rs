@@ -339,3 +339,31 @@ fn a_refused_folder_can_be_asked_again() {
     f.drain();
     assert_eq!(f.gateway.threads.len(), 2);
 }
+
+#[test]
+fn mailbox_snapshot_closes_a_gap_only_for_an_advanced_plain_chat() {
+    let mut f = Fixture::new();
+    let mut sequence = 0;
+    for thread in ["42", "43"] {
+        let message = InboxMessage {
+            thread_id: thread.into(), id: format!("mid.{thread}"), sender_id: "8".into(),
+            body: "test".into(), timestamp_ms: 500,
+        };
+        persist(&mut f.db, "7", &[], &[message], &mut sequence).unwrap();
+    }
+    let start = Record::SyncStart(messenger_protocol::lightspeed::SyncTransactionStart {
+        database_id: 1, epoch_id: None, current_cursor: None, next_cursor: None,
+        current_sequence_id: None, sync_status: None, send_sync_params: false,
+        min_time_to_sync_ms: None, can_ignore_timestamp: false, sync_channel: Some(1),
+    });
+    let Record::MessageRange(mut encrypted) = page(600, 600, true) else { unreachable!() };
+    encrypted.thread_key = 43;
+    let records = [start, page(600, 600, true), Record::MessageRange(encrypted)];
+    assert_eq!(new_heads(&f.db, "7", &records), ["42"]);
+    assert!(new_heads(&f.db, "7", &records[1..]).is_empty());
+    assert!(new_heads(&f.db, "7", &[records[0].clone(), page(500, 500, true)]).is_empty());
+    f.receive(&records);
+    f.ask(0);
+    f.drain();
+    assert_eq!(f.gateway.messages, [(42, 600, "mid.600".to_owned())]);
+}

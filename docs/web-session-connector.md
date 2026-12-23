@@ -93,15 +93,24 @@ signed in on Meta's page and solved a reCAPTCHA themselves. No message was sent.
 - **Sync start.** Databases 1 and 95 resume from a cursor; database 2 starts
   from sync parameters. The cursors come from the first sync block that the
   messages page prefetches (`executeFirstBlockForSyncTransaction` in the
-  page's LightSpeed payloads). With no cursor the gateway ends the stream with
-  a plain end-of-data frame. The connector now seeds cursors from the page and
-  delivers the page's other records (the first inbox page) on its first poll.
+  page's LightSpeed payloads). The gateway ends a cursor-mode request with
+  no cursor. If the page omits a cursor, the connector starts that database
+  with its channel's sync parameters so the mailbox can still receive pushes.
+  It delivers the page's other records (the first inbox page) on its first poll.
 - **Records.** One response can carry the same message more than once, so
   batches keep only the latest copy of each message ID.
 - **Result.** 22 conversations synced (7 plain, 15 end-to-end encrypted), and
   plain-text messages were saved. A text sent from another device to a plain
-  group chat arrived live within seconds. Live pushes carry messages, not
-  thread rows, so the inbox orders threads by their newest saved message.
+  group chat arrived live within seconds. The inbox orders threads by their
+  newest saved message.
+- **Sequence-only delivery.** Some mailbox pushes contain only a new sequence
+  number inside a sync transaction. The client coalesces these notices, reads a
+  fresh mailbox snapshot on the same stream and resumes from the returned
+  cursor. A reply to that resume can echo the notice. Request IDs and a
+  one-use cursor check keep it from triggering another read. No chat needs
+  to be open. When a snapshot starts after a plain chat's saved head, Android
+  requests the adjoining history page to recover messages within the burst.
+  Encrypted message bodies still arrive over the separate encrypted connection.
 - **Scope of this observation.** That run covered plain text and thread metadata.
   Later builds resolve names from contacts and participants and handle supported
   attachments, catalog stickers, reactions and message changes offline. The

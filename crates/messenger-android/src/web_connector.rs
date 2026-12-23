@@ -917,6 +917,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
             match event {
                 ConnectorEvent::Records { mut records, .. } => {
                     removals::retain_final(&mut records);
+                    let gaps = history::new_heads(&store, &account, &records);
                     let (threads, messages) = map_records(&records);
                     outbox.name_sends(&shared, &records);
                     let save = media_pages.apply_page(&shared, &mut store, &account, &records,
@@ -965,6 +966,9 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                             outbox.observe_removals(&shared,&store,&records);
                             shared.plain_activity(&mut store,&account,&records);
                             shared.observe_history(&mut store,&account,&records);
+                            for thread in gaps {
+                                shared.ask_older(&thread, 0, Instant::now());
+                            }
                             shared.observe_message_search(&mut store,&account,&records);
                             shared.observe_shared_media(&mut store,&account,&records);
                             for thread in &threads { seen_threads.insert(thread.thread_id.clone(), thread.encrypted); }

@@ -182,6 +182,24 @@ impl List {
     }
 }
 
+/// A mailbox snapshot can contain only the last row of a burst. If its
+/// range starts after our saved head, fetch the adjoining page through the
+/// normal history queue. Repeated snapshots and older pages do no work.
+pub(super) fn new_heads(store: &InboxStore, account: &str, records: &[Record]) -> Vec<String> {
+    if !records.iter().any(|r| matches!(r, Record::SyncStart(start) if start.database_id == 1)) {
+        return Vec::new();
+    }
+    records.iter().filter_map(|record| {
+        let Record::MessageRange(range) = record else { return None };
+        if !range.has_more_before || range.has_more_after || range.thread_key <= 0 { return None; }
+        let min = u64::try_from(range.min_timestamp_ms?).ok()?;
+        let thread = range.thread_key.to_string();
+        if !plain::plain_thread(store, account, &thread) { return None; }
+        let page = store.history_page(account, &thread, None, 1).ok()?;
+        (page.messages.first()?.timestamp_ms < min).then_some(thread)
+    }).take(MAX_CHATS).collect()
+}
+
 impl Shared {
     fn history_changed(&self) {
         lock(&self.status).history += 1;
