@@ -615,6 +615,29 @@ mod android {
         })).ok().flatten().unwrap_or(ptr::null_mut())
     }
 
+    /// One person as saved here: name, "1" when blocked, then the ID and title of each shared group.
+    /// Null when the inbox cannot be read. Reads only what is saved on this device.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativePeople_personNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>, id: JString<'_>,
+    ) -> jni::sys::jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let id = identifier(&mut env, &id).ok()?;
+            let person = READER.with_borrow_mut(|reader| reader.person(Path::new(&path), &account, &id).ok())?;
+            let values: Vec<&str> = [person.name.as_str(), if person.blocked { "1" } else { "0" }].into_iter()
+                .chain(person.groups.iter().flat_map(|(thread, title)| [thread.as_str(), title.as_str()]))
+                .collect();
+            let array = env.new_object_array(values.len() as i32, "java/lang/String", JObject::null()).ok()?;
+            for (at, value) in values.into_iter().enumerate() {
+                let text = env.auto_local(env.new_string(value).ok()?);
+                env.set_object_array_element(&array, at as i32, &text).ok()?;
+            }
+            Some(array.into_raw())
+        })).ok().flatten().unwrap_or(ptr::null_mut())
+    }
+
     /// The account holder's own saved name, or null. Reads only what is saved on this device.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativePeople_ownNameNative(

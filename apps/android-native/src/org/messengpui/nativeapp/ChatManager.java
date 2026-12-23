@@ -77,6 +77,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     /** Nicknames are offered only in a chat without encryption. */
     private boolean memberNicknames;
     private Consumer<String> openGroup;
+    /** Opens a member's page: ID, then what the group calls them. */
+    private BiConsumer<String, String> openPerson;
     private Runnable changed;
     private long requestedOn;
     private boolean requestedRemoval;
@@ -164,6 +166,10 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         question = next;
         next.show();
     }
+
+    void people(BiConsumer<String, String> open) { openPerson = open; }
+
+    void closeMembers() { dismiss(memberScreen); }
 
     /** {@code refresh} redraws the open chat, and leaves it once it has been deleted. */
     void choose(ChatManageFlow.Option option, String thread, ChatManageFlow.Chat chat, Runnable refresh) {
@@ -513,6 +519,16 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         View nickname = row.getChildAt(2);
         nickname.setVisibility(memberNicknames ? View.VISIBLE : View.GONE);
         nickname.setContentDescription("Nickname for " + shown(member));
+        // The picture and names open that person's page; the account's own have none.
+        boolean someone = openPerson != null && !member.id.equals(account) && PersonPage.account(member.id);
+        View.OnClickListener open = !someone ? null : v -> {
+            if (usable()) openPerson.accept(member.id, member.shown());
+        };
+        names.setOnClickListener(open);
+        names.setClickable(someone);
+        names.setContentDescription(someone ? "Profile of " + shown(member) : null);
+        circle.setOnClickListener(open);
+        circle.setClickable(someone);
         String chat = memberThread;
         nickname.setOnClickListener(v -> { if (usable()) nickname(chat, member); });
         View remove = row.getChildAt(3);

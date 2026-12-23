@@ -47,7 +47,7 @@ pub use removals::PlainRemoval;
 
 #[path = "inbox_people.rs"]
 mod people;
-pub use people::{MAX_SUGGESTED, SuggestedPerson};
+pub use people::{MAX_SHARED_GROUPS, MAX_SUGGESTED, Person, SuggestedPerson};
 
 #[path = "inbox_stickers.rs"]
 mod stickers;

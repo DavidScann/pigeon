@@ -198,3 +198,25 @@ fn the_account_s_own_name_is_read_only_when_it_is_a_name() {
     names(&mut store, &[(ME, "My Own Name")]);
     assert_eq!(own().as_deref(), Some("My Own Name"));
 }
+
+#[test]
+fn a_persons_shared_groups_are_the_ones_both_are_in() {
+    let db = Database::new();
+    let mut store = db.open();
+    names(&mut store, &[("7", "Sample Seven"), ("8", "Sample Eight")]);
+    chat(&mut store, "plain", 2, 10, &[ME, "7", "8"]);
+    chat(&mut store, "sealed", 16, 30, &[ME, "7"]);
+    chat(&mut store, "one", 1, 40, &[ME, "7"]);
+    chat(&mut store, "theirs", 2, 50, &["7", "8"]);
+    chat(&mut store, "without", 2, 60, &[ME, "8"]);
+    chat(&mut store, "asked", 2, 70, &[ME, "7"]);
+    store.set_thread_folders(ME, &[("asked".into(), ThreadFolder::Requests)]).unwrap();
+    let mut reader = InboxReader::default();
+    let found = reader.person(&db.path(), ME, "7").unwrap();
+    assert_eq!((found.name.as_str(), found.blocked), ("Sample Seven", false));
+    let threads: Vec<_> = found.groups.iter().map(|(thread, _)| thread.as_str()).collect();
+    assert_eq!(threads, ["sealed", "plain"]);
+    assert!(found.groups.iter().all(|(_, title)| !title.is_empty()));
+    assert!(reader.person(&db.path(), ME, ME).unwrap().groups.is_empty());
+    assert!(reader.person(&db.path(), "999", "7").is_err(), "another account reads nothing");
+}

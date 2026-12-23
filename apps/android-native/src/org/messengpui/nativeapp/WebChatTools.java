@@ -115,6 +115,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private SharedMediaScreen sharedMedia;
     private ChatDetailsScreen details;
+    private final PersonScreen person;
     /** The chat whose details are open or being read, or null. */
     private String detailsThread;
     private MediaViewer viewer;
@@ -170,6 +171,8 @@ final class WebChatTools implements NativeInboxView.Features {
         MessageExpiry.onRemoved(voiceRemoved);
         drafts = new NativeChatDrafts(activity, account);
         manager = new ChatManager(activity, account, palette, media::avatar, media::savedAvatar);
+        person = new PersonScreen(activity, palette, new PersonHost());
+        manager.people(this::openPerson);
         polls = new PollActions(activity, account, palette);
     }
 
@@ -205,6 +208,7 @@ final class WebChatTools implements NativeInboxView.Features {
         // Before the screen's parts go: what has arrived is counted, and the person is told what did not go.
         if (batch != null) batch.stop();
         if (batchReport != null) batchReport.dismiss();
+        person.dismiss();
         if (dialog != null) dialog.dismiss();
         closeSheet();
         closeReactions();
@@ -723,6 +727,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     /** For a jump made from outside, such as a notification, which must not leave another chat's details on top. */
     void closeDetails() {
+        person.dismiss();
         if (pinned != null) pinned.dismiss();
         if (details != null) details.dismiss();
         detailsThread = null;
@@ -857,6 +862,45 @@ final class WebChatTools implements NativeInboxView.Features {
         });
     }
 
+    /** Reads what is saved about a person, then shows their page over whatever asked for it. */
+    private void openPerson(String id, String saved) {
+        String path = inboxPath();
+        try {
+            NativeInbox.execute(() -> {
+                PersonPage read = PersonPage.parse(NativePeople.personNative(path, account, id));
+                String chat = NativePeople.findChatNative(path, account, id);
+                activity.runOnUiThread(() -> {
+                    if (disposed || MessengerSyncState.signingOut || activity.isFinishing() || activity.isDestroyed())
+                        return;
+                    if (read == null) {
+                        note("Could not open this profile");
+                        return;
+                    }
+                    person.show(id, read, chat, saved);
+                });
+            });
+        } catch (RejectedExecutionException busy) { note("Could not open this profile"); }
+    }
+
+    /** Leaves the screens above the chat list, then opens a chat. */
+    private void jumpTo(String thread) {
+        manager.closeMembers();
+        closeDetails();
+        if (openChat != null) openChat.accept(thread);
+    }
+
+    private final class PersonHost implements PersonScreen.Host {
+        public void picture(TextView view, String id) { media.savedAvatar(view, id); }
+        public void openChat(String thread) { if (!disposed) jumpTo(thread); }
+        public void call(String thread, boolean video) { if (!disposed) WebChatTools.this.call(thread, video); }
+        public void newGroup(String id, String name) {
+            if (disposed) return;
+            manager.closeMembers();
+            closeDetails();
+            manager.newGroup(opened -> { if (!disposed && openChat != null) openChat.accept(opened); }, id, name);
+        }
+    }
+
     /** A tap on a row or button. One with two versions asks which first, saying whom each affects. */
     private void choose(ChatDetails.Item item, String thread, ChatManageFlow.Chat chat, Runnable changed,
             Runnable search) {
@@ -877,6 +921,7 @@ final class WebChatTools implements NativeInboxView.Features {
             case PINNED: pinnedMessages(thread); break;
             case POLL: polls.create(thread); break;
             case MESSENGER: openMessenger(); break;
+            case PERSON: openPerson(chat.peer, chat.shownName()); break;
             case DEVICE_COLOR: chooseColor(thread, changed); break;
             case DEVICE_EMOJI: chooseQuickEmoji(thread, changed); break;
             case DEVICE_MUTE:
