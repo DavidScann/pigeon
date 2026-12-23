@@ -6,7 +6,7 @@
 //! or formats one outside a result value.
 
 use super::{
-    InboxReader, InboxStore, StorageError, ThreadFolder, admins, blocks, directory, error, folders,
+    InboxReader, InboxStore, StorageError, ThreadFolder, admins, blocks, chat_facts, directory, error, folders,
     nicknames, read_progress, read_thread, state, threads_schema, valid_id,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
@@ -52,6 +52,12 @@ pub struct ChatInfo {
     pub peer: Option<String>,
     /// The account blocked [`Self::peer`].
     pub blocked: bool,
+    /// The group's invite link while it is on, or empty.
+    pub invite: String,
+    /// Whether an admin must approve new members, when a row has said.
+    pub approval: Option<bool>,
+    /// A disappearing timer is set. Never a reason to delete anything.
+    pub disappearing: bool,
 }
 
 impl fmt::Debug for ChatInfo {
@@ -137,7 +143,11 @@ fn info_in_transaction(
         member.admin = admins::is_admin(tx, thread, &member.contact_id)?;
     }
     let other = blocks::other_person(tx, account, thread, meta.kind, meta.encrypted)?;
+    let facts = chat_facts::read(tx, thread)?;
     Ok(Some(ChatInfo {
+        invite: facts.invite,
+        approval: facts.approval,
+        disappearing: facts.disappearing,
         folder: folders::read(tx, thread)?,
         blocked: other.as_ref().is_some_and(|(_, blocked)| *blocked),
         peer: other.map(|(contact, _)| contact),

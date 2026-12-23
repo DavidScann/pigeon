@@ -17,7 +17,7 @@ final class ChatDetails {
     enum Id {
         AUDIO_CALL, VIDEO_CALL, MUTE, SEARCH, THEME, QUICK_REACTION, NICKNAMES, MEMBERS, NAME, PHOTO, POLL,
         MEDIA, PINNED, ACCEPT, MESSENGER, BLOCK, ARCHIVE, DELETE, LEAVE, DETAILS, MARK, GROUP, READ_RECEIPTS, MENTIONS,
-        PERSON
+        PERSON, INVITE_COPY, INVITE_SHARE, INVITE_QR, APPROVAL
     }
 
     /**
@@ -27,8 +27,13 @@ final class ChatDetails {
     enum Action {
         AUDIO_CALL, VIDEO_CALL, SEARCH, MEDIA, PINNED, POLL, MESSENGER, DETAILS,
         DEVICE_MUTE, DEVICE_COLOR, DEVICE_EMOJI, MARK_READ, MARK_UNREAD, NEW_GROUP, MANAGE, DEVICE_RECEIPTS, DEVICE_MENTIONS,
-        PERSON
+        PERSON, COPY_LINK, SHARE_LINK, QR_CODE
     }
+
+    static final String COPY_INVITE = "Copy invite link", SHARE_INVITE = "Share link", QR = "QR code",
+            COPIED = "Invite link copied", APPROVAL = "Admin approval";
+    static final String APPROVAL_ON = "New people need to be approved by group admins listed under Members.";
+    static final String DISAPPEARING_ON = "Disappearing messages are on for this chat.";
 
     static final String PROFILE = "Profile";
     static final String CUSTOMIZATION = "Customization", CHAT_INFO = "Chat info", SUPPORT = "Privacy & support";
@@ -108,6 +113,10 @@ final class ChatDetails {
             return new Item(id, label, note, false, action, null, Collections.<Item>emptyList(), checked, enabled);
         }
 
+        private static Item manageToggle(Id id, String label, ChatManageFlow.Option option, boolean checked) {
+            return new Item(id, label, "", false, Action.MANAGE, option, Collections.<Item>emptyList(), checked, true);
+        }
+
         private static Item of(Id id, String label, Action action) {
             return new Item(id, label, "", false, action, null, Collections.<Item>emptyList());
         }
@@ -140,10 +149,14 @@ final class ChatDetails {
     final String line;
     /** Says what is muted and where, or empty. */
     final String muted;
+    /** What Messenger says about this chat that a person should know, one sentence each. */
+    final List<String> notices;
     final List<Item> buttons;
     final List<Section> sections;
 
-    private ChatDetails(String line, String muted, List<Item> buttons, List<Section> sections) {
+    private ChatDetails(String line, String muted, List<String> notices, List<Item> buttons,
+            List<Section> sections) {
+        this.notices = notices;
         this.line = line;
         this.muted = muted;
         this.buttons = buttons;
@@ -199,6 +212,17 @@ final class ChatDetails {
         if (options.contains(ChatManageFlow.Option.PHOTO))
             info.add(Item.manage(Id.PHOTO, "Change group photo", ChatManageFlow.Option.PHOTO, false));
         if (chat != null && chat.inGroup() && !chat.held()) info.add(Item.of(Id.POLL, "Create poll", Action.POLL));
+        if (options.contains(ChatManageFlow.Option.APPROVAL))
+            info.add(Item.manageToggle(Id.APPROVAL, APPROVAL, ChatManageFlow.Option.APPROVAL,
+                    Boolean.TRUE.equals(chat.approval)));
+        // Only Messenger's own link, and only while it says the link is on. Nothing makes or resets one.
+        if (chat != null && chat.inGroup() && !chat.held() && !chat.invite.isEmpty()) {
+            Item copy = new Item(Id.INVITE_COPY, COPY_INVITE, chat.invite, false, Action.COPY_LINK, null,
+                    Collections.<Item>emptyList());
+            info.add(copy);
+            info.add(Item.of(Id.INVITE_SHARE, SHARE_INVITE, Action.SHARE_LINK));
+            info.add(Item.of(Id.INVITE_QR, QR, Action.QR_CODE));
+        }
         info.add(Item.of(Id.MEDIA, "View media, files & links", Action.MEDIA));
         if (chat != null && chat.plain() && !chat.held())
             info.add(Item.of(Id.PINNED, "Pinned messages", Action.PINNED));
@@ -223,7 +247,7 @@ final class ChatDetails {
         sections.add(new Section(CHAT_INFO, Collections.unmodifiableList(info)));
         sections.add(new Section(SUPPORT, Collections.unmodifiableList(support)));
         return new ChatDetails(line(chat), mutedLine(deviceMuted, chat != null && chat.mutedAt(now)),
-                Collections.unmodifiableList(buttons), Collections.unmodifiableList(sections));
+                notices(chat), Collections.unmodifiableList(buttons), Collections.unmodifiableList(sections));
     }
 
     /**
@@ -331,6 +355,14 @@ final class ChatDetails {
         if (device && account) return "Muted on this device and on your account";
         if (device) return "Muted on this device";
         return account ? "Muted on your account (all devices)" : "";
+    }
+
+    private static List<String> notices(ChatManageFlow.Chat chat) {
+        List<String> out = new ArrayList<>();
+        if (chat == null || !chat.plain() || chat.held()) return out;
+        if (chat.inGroup() && Boolean.TRUE.equals(chat.approval)) out.add(APPROVAL_ON);
+        if (chat.disappearing) out.add(DISAPPEARING_ON);
+        return out;
     }
 
     static String line(ChatManageFlow.Chat chat) {

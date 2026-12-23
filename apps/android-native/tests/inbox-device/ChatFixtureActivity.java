@@ -682,6 +682,10 @@ public final class ChatFixtureActivity extends Activity {
         @Override public boolean online(NativeSendFlow.Kind kind) { return true; }
         @Override public void checkThread(String thread, Consumer<NativeSendFlow.Kind> done) { routes.checkThread(thread, done); }
         @Override public long send(String thread, NativeSendFlow.Kind kind, String text) { return accept(thread); }
+        @Override public long large(String thread, NativeSendFlow.Kind kind, String emoji, int size) {
+            android.util.Log.i("OfflineChatCheck", "Pretend held reaction, size " + size);
+            return accept(thread);
+        }
         @Override public long sendFile(String thread, NativeSendFlow.Kind kind, NativeSendFlow.File file) {
             android.util.Log.i("OfflineChatCheck", "Pretend file " + kind + " " + file.mime + " " + file.bytes.length);
             return accept(thread);
@@ -753,7 +757,8 @@ public final class ChatFixtureActivity extends Activity {
             int action = command.action;
             if (action != ChatManageFlow.ARCHIVE && action != ChatManageFlow.UNARCHIVE
                     && action != ChatManageFlow.MARK_UNREAD && action != ChatManageFlow.MAKE_ADMIN
-                    && action != ChatManageFlow.REMOVE_ADMIN) {
+                    && action != ChatManageFlow.REMOVE_ADMIN && action != ChatManageFlow.APPROVAL_ON
+                    && action != ChatManageFlow.APPROVAL_OFF) {
                 real.request(command, done);
                 return;
             }
@@ -867,6 +872,10 @@ public final class ChatFixtureActivity extends Activity {
             }
             @Override public long reply(String thread, NativeSendFlow.Kind kind, String target, String text) {
                 return "long".equals(thread) ? LongSends.take(target, text) : 0;
+            }
+            @Override public long large(String thread, NativeSendFlow.Kind kind, String emoji, int size) {
+                android.util.Log.i("OfflineChatCheck", "Pretend held reaction, size " + size);
+                return LongSends.take(null, emoji);
             }
             @Override public long sendFile(String thread, NativeSendFlow.Kind kind, NativeSendFlow.File file) {
                 return "long".equals(thread)

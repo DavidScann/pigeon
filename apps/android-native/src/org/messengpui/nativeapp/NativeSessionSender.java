@@ -91,6 +91,17 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         return request;
     }
 
+    @Override public long large(String thread, Kind kind, String emoji, int size) {
+        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
+        if (kind != Kind.PLAIN || !allowed(snapshot) || !snapshot.canSend(kind)) return 0;
+        long key;
+        try { key = Long.parseLong(thread); } catch (NumberFormatException e) { return 0; }
+        if (key <= 0) return 0;
+        long request = NativeWebSession.sendLargeEmojiNative(snapshot.handle, key, emoji, size);
+        if (request != 0) tracked.sentOn = snapshot.handle;
+        return request;
+    }
+
     static Kind kind(int route) {
         switch (route) {
             case NativeWebSession.SEND_PLAIN: return Kind.PLAIN;

@@ -899,6 +899,11 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                                 lock(&shared.status).note_error("storage: group admins unavailable");
                                 0
                             });
+                            // The invite link, approval and timer only decorate the details.
+                            let described = manage::apply_facts(&mut store,&account,&records).unwrap_or_else(|_| {
+                                lock(&shared.status).note_error("storage: chat details unavailable");
+                                0
+                            });
                             shared.observe_manage(&store,&account,&records);
                             shared.note_membership(&records);
                             shared.observe_polls(&store,&account,&records);
@@ -918,7 +923,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                             status.threads = seen_threads.len() as u64;
                             status.encrypted_threads = seen_threads.values().filter(|encrypted| **encrypted).count() as u64;
                             status.messages += inserted as u64;
-                            status.changes += (changes + pinned + ranked) as u64;
+                            status.changes += (changes + pinned + ranked + described) as u64;
                         }
                         Err((step, code)) => {
                             connector.disconnect();
@@ -1342,6 +1347,20 @@ mod jni_boundary {
         })).unwrap_or(0)
     }
 
+    /// Sends the quick emoji `size` (1 to 3) times larger into a plain chat. A request ID, or 0.
+    /// Never retried; its outcome is that of a text send.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendLargeEmojiNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_key: jlong, emoji: JString<'_>, size: jint,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let Some(shared) = super::session(handle as u64) else { return 0 };
+            let Ok(emoji) = crate::inbox_jni::read_text(&mut env,&emoji,64) else { return 0 };
+            let Ok(size) = u8::try_from(size) else { return 0 };
+            shared.queue_large(thread_key, &emoji, size).map_or(0, |request| request as jlong)
+        })).unwrap_or(0)
+    }
+
     /// Sends one text into an encrypted one-to-one thread (`thread_id` is the inbox thread id, as
     /// text). Returns a request ID, or 0 when refused: sending was not allowed when the session
     /// started, the encrypted client is not online, or the thread id or text is unusable. The
@@ -1707,7 +1726,7 @@ mod tests {
             name: Some(name.into()), picture_url: None, snippet: Some("synthetic snippet".into()),
             last_activity_ms: Some(1_700_000_000_000), last_read_watermark_ms: None, folder: Some("inbox".into()),
             unread_count: Some(2), outgoing_bubble_color: None, theme_id: None, custom_emoji: None,
-            mute_expire_time_ms: None })
+            mute_expire_time_ms: None, needs_approval: None, disappearing: None })
     }
 
     pub(super) fn message(id: &str, thread: i64, text: Option<&str>) -> Message {

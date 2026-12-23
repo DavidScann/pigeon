@@ -62,7 +62,7 @@ public final class MentionsTest {
     }
 
     private static void members() {
-        String[] values = {"0", "2", "1", "1", "Group", "0", "0", "", "0", "0",
+        String[] values = {"0", "2", "1", "1", "Group", "0", "0", "", "0", "0", "", "", "0",
                 "900", "Me Myself", "", "0", "8", "Sam Sample", "Sammy", "0", "9", "", "", "0"};
         List<Member> plain = MentionMembers.of(ChatManageFlow.Chat.parse(values), "900");
         check(plain.size() == 2 && plain.get(0).name.equals("Sammy") && plain.get(0).alias.equals("Sam Sample"),

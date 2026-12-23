@@ -165,7 +165,7 @@ final class ChatDetailsScreen {
                 : chat != null && !chat.shownName().isEmpty() ? chat.shownName() : "Chat";
         int accent = palette.legible(host.accent());
         StringBuilder shown = new StringBuilder(title).append('\n').append(details.line).append('\n')
-                .append(details.muted).append('\n').append(accent);
+                .append(details.muted).append('\n').append(accent).append(details.notices);
         for (ChatDetails.Item item : details.buttons) shown.append('\n').append(item.label);
         for (ChatDetails.Section section : details.sections)
             for (ChatDetails.Item item : section.rows)
@@ -188,6 +188,11 @@ final class ChatDetailsScreen {
         ScreenParts.centered(content, heading, 12);
         if (!details.line.isEmpty()) ScreenParts.centered(content, text(details.line, 14, palette.muted), 4);
         if (!details.muted.isEmpty()) ScreenParts.centered(content, text(details.muted, 14, palette.muted), 4);
+        for (String notice : details.notices) {
+            TextView said = text(notice, 14, palette.muted);
+            said.setPadding(dp(16), 0, dp(16), 0);
+            ScreenParts.centered(content, said, 8);
+        }
 
         LinearLayout buttons = new LinearLayout(context);
         buttons.setBaselineAligned(false);

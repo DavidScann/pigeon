@@ -62,8 +62,9 @@ fn only_java_command_5_is_a_delete_and_19_is_an_archive() {
             Some(Action::Archive) => assert_eq!(code, 19),
             Some(Action::Unarchive) => assert_eq!(code, 20),
             Some(Action::MarkUnread) => assert_eq!(code, 21),
+            Some(Action::Approval { on }) => assert_eq!(code, if on { 24 } else { 25 }),
             Some(_) => assert!(matches!(code, 4 | 8..=10)),
-            None => assert!(!matches!(code, 4 | 5 | 8..=10 | 19..=21)),
+            None => assert!(!matches!(code, 4 | 5 | 8..=10 | 19..=21 | 24 | 25)),
         }
     }
 }
@@ -293,4 +294,86 @@ fn role_rows_are_saved_in_order() {
     apply_admins(&mut f.store, OWN, &[deleted(GROUP)]).unwrap();
     assert!(!f.store.chat_info(OWN, "42").unwrap().unwrap().admin);
     assert_eq!(apply_admins(&mut f.store, OWN, &[inboxed(GROUP)]), Ok(0));
+}
+
+fn approval(on: bool) -> Record {
+    Record::Unhandled {
+        name: "updateThreadApprovalMode".into(),
+        args: vec![Value::I64(GROUP), Value::Bool(on)],
+    }
+}
+
+impl Fixture {
+    /// An admin of the group, whose approval setting the rows have said.
+    fn approving(on: bool) -> Self {
+        let mut f = Fixture::new();
+        f.rank(GROUP, 7, true);
+        apply_facts(&mut f.store, OWN, &[approval(on)]).unwrap();
+        f
+    }
+
+    fn approval_saved(&self) -> Option<bool> {
+        self.store.chat_info(OWN, "42").unwrap().unwrap().approval
+    }
+}
+
+#[test]
+fn only_an_admin_switches_approval_and_only_away_from_the_saved_setting() {
+    let set = |on| Action::Approval { on };
+    let mut f = Fixture::new();
+    f.rank(GROUP, 7, true);
+    assert_eq!(f.queue(GROUP, set(true)), None, "the setting was never heard");
+    let mut f = Fixture::approving(false);
+    f.rank(GROUP, 7, false);
+    assert_eq!(f.queue(GROUP, set(true)), None, "not an admin");
+    let mut f = Fixture::approving(false);
+    assert_eq!(f.queue(GROUP, set(false)), None, "already off");
+    assert_eq!(f.queue(DIRECT, set(true)), None);
+    assert_eq!(f.queue(SECRET, set(true)), None);
+    let request = f.sent(GROUP, set(true));
+    for seconds in [1, 2] {
+        f.dispatch(seconds);
+    }
+    assert_eq!(f.gateway.sent, ["approval 42 true"]);
+    f.observe(&[approval(false)]);
+    assert_eq!(f.state(request), "sent");
+    f.observe(&[approval(true)]);
+    assert_eq!(f.state(request), "done");
+
+    // Changed by someone else before it left: nothing is sent.
+    let mut f = Fixture::approving(true);
+    let request = f.queue(GROUP, set(false)).unwrap();
+    apply_facts(&mut f.store, OWN, &[approval(false)]).unwrap();
+    f.dispatch(0);
+    assert_eq!(f.state(request), "failed");
+    assert!(f.gateway.sent.is_empty());
+}
+
+#[test]
+fn a_confirmed_approval_is_saved_and_a_refused_or_lost_one_is_not() {
+    for (outcome, state, saved) in [
+        (ChatOutcome::Confirmed, "done", true),
+        (ChatOutcome::Rejected, "failed", false),
+        (ChatOutcome::Unanswered, "unknown", false),
+    ] {
+        let mut f = Fixture::approving(false);
+        let request = f.sent(GROUP, Action::Approval { on: true });
+        f.settle(outcome);
+        assert_eq!(f.state(request), state);
+        assert_eq!(f.approval_saved(), Some(saved), "{state}");
+    }
+}
+
+#[test]
+fn chat_detail_rows_are_saved_and_go_with_the_chat() {
+    let mut f = Fixture::new();
+    let link = "https://example.org/j/x";
+    let invite = Record::Unhandled {
+        name: "updateThreadInviteLinksInfo".into(),
+        args: vec![Value::I64(GROUP), Value::I64(1), Value::String(link.into())],
+    };
+    assert!(apply_facts(&mut f.store, OWN, &[invite]).unwrap() > 0);
+    assert_eq!(f.store.chat_info(OWN, "42").unwrap().unwrap().invite, link);
+    apply_facts(&mut f.store, OWN, &[deleted(GROUP)]).unwrap();
+    assert_eq!(f.store.chat_info(OWN, "42").unwrap().unwrap().invite, "");
 }

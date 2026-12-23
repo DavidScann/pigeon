@@ -45,6 +45,12 @@ public final class NativeSendFlowTest {
             sent.add(thread + "|" + text);
             return next++;
         }
+        @Override public long large(String thread, Kind kind, String emoji, int size) {
+            if (refuse) return 0;
+            sentKind = kind;
+            sent.add(thread + "|large|" + size + "|" + emoji);
+            return next++;
+        }
         final List<NativeSendFlow.File> files = new ArrayList<>();
         @Override public long sticker(String thread,String source,String id,long expected) {
             sent.add(thread + "|catalog|" + source + "|" + id + "|" + expected);
@@ -357,10 +363,42 @@ public final class NativeSendFlowTest {
         data.release();
     }
 
+    /** A held quick reaction: plain chats only, the open chat only, three sizes, one request. */
+    private static void heldQuickReaction() {
+        for (Kind kind : Kind.values()) {
+            Fake fake = new Fake();
+            fake.kind = kind;
+            NativeSendFlow flow = new NativeSendFlow(fake, null);
+            flow.open("100");
+            fake.answerCheck();
+            boolean took = flow.submitLarge("100", "\uD83D\uDC4D", 2);
+            check(took == (kind == Kind.PLAIN) && fake.sent.size() == (took ? 1 : 0), "only a plain chat " + kind);
+            if (took) {
+                check(fake.sent.get(0).equals("100|large|2|\uD83D\uDC4D"), "the size and the symbol");
+                check(!flow.submitLarge("100", "\uD83D\uDC4D", 2) && fake.sent.size() == 1, "one at a time");
+            }
+        }
+        Fake fake = new Fake();
+        fake.kind = Kind.PLAIN;
+        NativeSendFlow flow = new NativeSendFlow(fake, null);
+        flow.open("100");
+        fake.answerCheck();
+        for (int size : new int[] {0, -1, 4})
+            check(!flow.submitLarge("100", "\uD83D\uDC4D", size), "not a size " + size);
+        check(!flow.submitLarge("200", "\uD83D\uDC4D", 1) && !flow.submitLarge("100", "", 1)
+                && !flow.submitLarge("100", null, 1), "another chat or no symbol");
+        fake.allowed = false;
+        check(!flow.submitLarge("100", "\uD83D\uDC4D", 1) && fake.sent.isEmpty(), "sending off");
+        fake.allowed = true;
+        fake.refuse = true;
+        check(!flow.submitLarge("100", "\uD83D\uDC4D", 1) && flow.line().startsWith("Not sent."), "refused");
+    }
+
     public static void main(String[] args) {
         largeFiles();
         int[] redraws = { 0 };
         waitingRows();
+        heldQuickReaction();
 
         // Off, or a read-only chat: no bar and nothing is asked twice.
         Fake off = new Fake();

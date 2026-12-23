@@ -1,6 +1,6 @@
 //! Synthetic, offline fixture for the Java/JNI test of edited, unsent, attachment and reacted messages.
 
-use messenger_core::sqlite::inbox::{AdminUpdate, ChatTimer, ContactName, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PinUpdate, PlainCard, PollChange, PollUpdate, Readable, Receipt, ReplyLink, StoredContact, StoredPlace, StoredPoll, ThreadFolder, ThreadMeta};
+use messenger_core::sqlite::inbox::{AdminUpdate, ChatTimer, ContactName, FactUpdate, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PinUpdate, PlainCard, PollChange, PollUpdate, Readable, Receipt, ReplyLink, StoredContact, StoredPlace, StoredPoll, ThreadFolder, ThreadMeta};
 use std::error::Error;
 
 const ACCOUNT: &str = "7";
@@ -357,6 +357,11 @@ fn add_events(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     // The account and one other run the group, so that admin changes are offered on its member screen.
     let admin = |id: &str| AdminUpdate::Set { thread_id: CHAT.into(), contact_id: id.into(), admin: true };
     store.apply_admins(ACCOUNT, &[admin(ACCOUNT), admin("8")])?;
+    store.apply_chat_facts(ACCOUNT, &[
+        FactUpdate::Invite { thread_id: CHAT.into(), link: Some("https://example.org/j/Synthetic123/".into()) },
+        FactUpdate::Approval { thread_id: CHAT.into(), on: true },
+        FactUpdate::Disappearing { thread_id: CHAT.into(), on: true },
+    ])?;
     store.store_mentions(ACCOUNT, &[MessageMentions { thread_id: CHAT.into(), message_id: "e3".into(),
         spans: vec![MentionSpan { offset: 0, length: 8, target: "9".into() }] }])?;
     store.store_events(ACCOUNT, &[

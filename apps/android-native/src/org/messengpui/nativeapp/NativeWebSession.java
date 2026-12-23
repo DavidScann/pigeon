@@ -101,6 +101,9 @@ final class NativeWebSession {
     /** Queues one text for a thread; 0 means refused (read-only session, invalid input or full queue). */
     static native long sendTextNative(long handle, long threadKey, String text);
 
+    /** {@link #sendTextNative} for a held quick reaction of size 1 to 3; 0 means refused. */
+    static native long sendLargeEmojiNative(long handle, long threadKey, String emoji, int size);
+
     /**
      * Queues one text for an encrypted chat and returns its request number; 0 means refused and
      * nothing was queued (sending is off, the session is not connected, the thread is not an encrypted chat

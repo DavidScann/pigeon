@@ -175,6 +175,12 @@ impl Place {
             typed: None,
         })
     }
+
+    /// A place from a `messenger://location_share` address, or `None` for any other address.
+    pub fn from_link(url: &str, name: &str, address: &str, live: bool) -> Option<Self> {
+        let (latitude, longitude) = linked(url)?;
+        Self::new(latitude, longitude, name, address, live)
+    }
 }
 
 /// `ConsumerApplication.LocationMessage { location = 1, address = 2 }`, or with `live` set

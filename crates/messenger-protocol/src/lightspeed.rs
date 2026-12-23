@@ -41,6 +41,7 @@
 
 mod admins;
 mod decode;
+mod facts;
 mod people;
 mod polls;
 mod records;
@@ -61,6 +62,7 @@ pub use records::{
     ThreadsRange, ThreadsRangeQuery, UnsentMessage, UserBlockStatus, XmaCard, procedure, records,
 };
 pub use admins::{AdminChange, admin_changes, admin_status};
+pub use facts::{ChatFact, chat_facts, invite_link};
 pub use polls::{PollChange, PollRow};
 pub use people::{MAX_PEOPLE, Person, is_search_row, people};
 pub use search::{

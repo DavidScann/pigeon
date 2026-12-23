@@ -28,6 +28,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/StreetAddresses.java" "$web_repo/tests/web-session-host/StreetAddressesTest.java" \
     "$web_src/PersonPage.java" "$web_repo/tests/web-session-host/PersonPageTest.java" \
     "$web_src/ChatDetails.java" "$web_src/ChatDetailsScreen.java" "$web_repo/tests/web-session-host/ChatDetailsTest.java" \
+    "$web_src/QrCode.java" "$web_src/InviteLink.java" "$web_repo/tests/web-session-host/QrCodeTest.java" \
     "$web_src/ScreenParts.java" "$web_src/SettingsRows.java" "$web_src/SettingsList.java" "$web_src/SettingsScreen.java" \
     "$web_src/DarkMode.java" "$web_src/LogOutQuestion.java" "$web_src/ShareActivity.java" \
     "$web_repo/tests/web-session-host/SettingsTest.java" \
@@ -44,6 +45,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/MediaCleaner.java" "$web_repo/tests/web-session-host/MediaCleanerTest.java" \
     "$web_src/FileBatch.java" "$web_repo/tests/web-session-host/FileBatchTest.java" "$web_src/BatchConfirm.java" \
     "$web_src/HoldToRecord.java" "$web_repo/tests/web-session-host/HoldToRecordTest.java" \
+    "$web_src/HoldToSize.java" "$web_repo/tests/web-session-host/HoldToSizeTest.java" \
     "$web_src/VoiceRecorder.java" "$web_src/CameraCapture.java" "$web_src/CaptureProvider.java" \
     "$web_src/SharedMedia.java" "$web_src/SharedMediaScreen.java" "$web_src/PinnedMessagesScreen.java" "$web_src/PinnedList.java" "$web_src/ReactionSheet.java" "$web_src/ShareOut.java" "$web_src/SharedFileProvider.java" \
     "$web_src/ViewerActions.java" "$web_repo/tests/web-session-host/SharedMediaTest.java" \
@@ -103,6 +105,7 @@ java -ea -Xmx48m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.Medi
 java -ea -Xmx16m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.LargeAttachmentTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallPlannerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ExpiryRulesTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.QrCodeTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ComposerRulesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallHandoffTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeSendFlowTest
@@ -117,6 +120,7 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.EmojiTextTes
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MediaCleanerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.FileBatchTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.HoldToRecordTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.HoldToSizeTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VoiceRecorderTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CameraCaptureTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.SharedMediaTest

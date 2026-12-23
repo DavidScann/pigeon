@@ -11,7 +11,7 @@
 
 use super::core::{Connector, ConnectorError, PendingKind};
 use crate::gateway::{
-    admin::SetAdmin,
+    admin::{SetAdmin, SetApproval},
     archive::{ArchiveThread, UnarchiveThread},
     unread::MarkThreadUnread,
 };
@@ -64,5 +64,12 @@ impl Connector {
             admin,
         };
         self.open_task(&task, PendingKind::Manage { thread_key })
+    }
+
+    /// Whether an admin must approve new members. Has a server effect. The caller checks that
+    /// the account is an admin.
+    pub fn set_thread_approval(&mut self, thread_key: i64, on: bool) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        self.open_task(&SetApproval { thread_key, on }, PendingKind::Manage { thread_key })
     }
 }

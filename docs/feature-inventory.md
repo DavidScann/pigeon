@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows: 100 yes, 32 partly, 46 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
+**178 rows: 100 yes, 35 partly, 43 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
 
 How to read it:
 
@@ -94,7 +94,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Voice message transcription | **no** | ref “Transcribe” | outside |
 | Files received | **yes**: up to 100 MB; over 8 MB from a private file | `MediaTransfer.java` | live |
 | View-once photos and videos | **partly**: encrypted ones leave a line; the media cannot be opened | `inbox_state.rs` | facts, live |
-| Received location and live location | **partly**: a card with “Open in maps” in encrypted chats; no map picture, and a live one is not followed | `ReadableCard.java`, `inbox_readable.rs` | live, facts |
+| Received location and live location | **partly**: a card with “Open in maps”, in plain chats only when the address is in the one known form; no map picture, and a live one is not followed | `ReadableCard.java`, `inbox_readable.rs`, `incoming.rs` | live, facts |
 | Received contact card | **partly**: one of the two forms in encrypted chats, with call, email and Add to contacts; the other keeps a line | `ReadableContent.java`, `readable.rs` | live, facts |
 | Several photos sent together in one bubble | **yes**: photos and videos of one sender within two minutes | `PhotoRuns.java`, `PhotoGridRow.java` | — |
 | Disappearing messages honoured | **partly**: encrypted chats; only timers learned from received messages | `NativeInboxView.java:2320` | live |
@@ -109,7 +109,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Send text | **yes**: behind “Allow sending (beta)” | `NativeSendBar.java:225` | live, owner |
 | Drafts kept per chat | **yes** | `NativeSendBar.java:784` | — |
 | Quick reaction button on an empty box | **yes** | `NativeSendBar.java:648` | live |
-| Hold the quick reaction to send it larger † | **no** | `NativeSendBar.java:648` | facts |
+| Hold the quick reaction to send it larger † | **partly**: sent in plain chats; a received one is not drawn larger | `HoldToSize.java`, `gateway/task.rs` | live, facts |
 | @mentions in groups, with “everyone” | **yes** | `Mentions.java:17` | live |
 | Emoji picker with search, recents, skin tones | **yes** | `ComposerPanel.java:209` | — |
 | Recent and favorite stickers | **yes** | `StickerTray.java:106` | live |
@@ -200,8 +200,8 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Group photo | **yes** | `ChatDetails.java:133` | live |
 | Leave group | **yes** | `ChatDetails.java:191` | live |
 | Make or remove admins | **partly**: plain groups; roles show once the server resends them | `ChatManager.java`, `gateway/admin.rs` | live, facts |
-| Approve people who ask to join | **no** | ref “Admin approval” | facts |
-| Invite link and QR code for a group | **no** | ref “Copy group link” | facts |
+| Approve people who ask to join | **partly**: an admin sees and switches the setting; no list of requests | `ChatDetails.java`, `gateway/admin.rs` | live, facts |
+| Invite link and QR code for a group | **partly**: shown, copied, shared and drawn as a code; not created, reset or joined | `InviteLink.java`, `QrCode.java` | live, facts |
 | Send messages in encrypted groups | **yes**: tried only on synthetic data | `NativeSendBar.java:33` | live |
 | Mute @mention and reply notifications separately † | **yes**: a muted group can still tell of them; not of @everyone | `NotificationPlanner.java`, `inbox_notify.rs` | live |
 | Communities and channels | **no** | ref “Suggested channel” | facts, owner |

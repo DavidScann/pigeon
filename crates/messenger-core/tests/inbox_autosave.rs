@@ -1,6 +1,7 @@
 #![cfg(feature = "sqlite")]
 //! Which received photos may be saved without a tap. All data is synthetic.
 
+use messenger_core::sqlite::inbox::FactUpdate;
 use messenger_core::sqlite::inbox::{
     ChatTimer, InboxChange, InboxMessage, InboxReader, InboxStore, MessageKind, MessageTimer, ThreadFolder, ThreadMeta,
 };
@@ -79,6 +80,12 @@ fn a_disappearing_photo_or_chat_is_never_savable() {
     assert!(ask(&path, "b", "plain", 0));
     store.set_chat_timer(ME, "b", ChatTimer { lifetime_secs: 60, after_read: false, set_ms: 2_000 }, None).unwrap();
     assert!(!ask(&path, "b", "plain", 0), "the chat has disappearing messages on");
+    // A plain chat says so only in its row, with a time whose unit is unknown.
+    put(&mut store, "kept", "c", THEM, 1_000, MessageKind::Image);
+    assert!(ask(&path, "c", "kept", 0));
+    store.apply_chat_facts(ME, &[FactUpdate::Disappearing { thread_id: "c".into(), on: true }]).unwrap();
+    assert!(!ask(&path, "c", "kept", 0), "disappearing messages are on for the plain chat");
+    assert!(store.message("kept").unwrap().is_some(), "nothing is removed because of it");
 }
 
 #[test]

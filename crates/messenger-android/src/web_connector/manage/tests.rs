@@ -68,6 +68,9 @@ impl ManageGateway for Fake {
     fn set_admin(&mut self, key: i64, contact: i64, admin: bool) -> Option<i64> {
         self.task(format!("admin {key} {contact} {admin}"))
     }
+    fn set_approval(&mut self, key: i64, on: bool) -> Option<i64> {
+        self.task(format!("approval {key} {on}"))
+    }
     fn mute(&mut self, key: i64, expire: i64) -> Option<i64> {
         self.task(format!("mute {key} {expire}"))
     }

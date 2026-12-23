@@ -172,6 +172,30 @@ impl MessageSource {
     }
 }
 
+/// Whether a message of ours whose text holds a web link asks the server to build its card
+/// (`text_has_links`). Turn off to send every message as before. Unverified live.
+pub const SEND_LINK_PREVIEWS: bool = true;
+/// The largest of the three sizes a held quick reaction is sent with.
+pub const MAX_HOT_EMOJI_SIZE: u8 = 3;
+const MAX_HOT_EMOJI_BYTES: usize = 64;
+
+/// A word that is a web address: `http://`, `https://` or `www.` with a host that has a dot.
+fn holds_link(text: &str) -> bool {
+    text.split_whitespace().any(|word| {
+        let word = word.trim_start_matches(['(', '<', '[', '"', '\'']);
+        let lower = word.to_ascii_lowercase();
+        let (address, dots) = if lower.starts_with("http://") || lower.starts_with("https://") {
+            (word.to_owned(), 1)
+        } else if lower.starts_with("www.") {
+            (format!("https://{word}"), 2)
+        } else {
+            return false;
+        };
+        crate::link_card::address(&address)
+            .is_some_and(|found| found.host.split('.').filter(|part| !part.is_empty()).count() > dots)
+    })
+}
+
 /// Send text or uploaded media (label 46).
 #[derive(Clone, PartialEq, Eq)]
 pub struct SendTextMessage {
@@ -188,25 +212,36 @@ pub struct SendTextMessage {
     attachments: Vec<i64>,
     sticker: Option<i64>,
     reply_to: Option<String>,
+    /// 1 to [`MAX_HOT_EMOJI_SIZE`] for a quick reaction held to send it larger.
+    hot_emoji_size: Option<u8>,
     /// "@Name" spans of `text`. Empty for every message without a mention.
     mentions: Vec<Mention>,
 }
 
 impl SendTextMessage {
     pub fn new(thread_key: i64, otid: i64, text: impl Into<String>) -> Self {
+        let text = text.into();
+        let text_has_links = SEND_LINK_PREVIEWS && holds_link(&text);
         Self {
             thread_key,
             otid,
-            text: text.into(),
+            text,
             source: MessageSource::InboxInThread,
             sync_group: 1,
             skip_url_preview_gen: false,
-            text_has_links: false,
+            text_has_links,
+            hot_emoji_size: None,
             attachments: Vec::new(),
             sticker: None,
             reply_to: None,
             mentions: Vec::new(),
         }
+    }
+
+    /// The text is one emoji, sent `size` times larger. Nothing else may go with it.
+    pub fn large(mut self, size: u8) -> Self {
+        self.hot_emoji_size = Some(size);
+        self
     }
 
     /// Spans that must fit the text exactly (see [`crate::mention::fits`]).
@@ -271,6 +306,17 @@ impl Task for SendTextMessage {
         if self.text.len() > MAX_TEXT_BYTES {
             return Err(RequestError::TextTooLarge);
         }
+        if self.hot_emoji_size.is_some_and(|size| {
+            !(1..=MAX_HOT_EMOJI_SIZE).contains(&size)
+                || self.text.is_empty()
+                || self.text.len() > MAX_HOT_EMOJI_BYTES
+                || !self.attachments.is_empty()
+                || self.sticker.is_some()
+                || self.reply_to.is_some()
+                || !self.mentions.is_empty()
+        }) {
+            return Err(RequestError::InvalidField("hot_emoji_size"));
+        }
         if self.attachments.len() > MAX_ATTACHMENTS || self.attachments.iter().any(|id| *id <= 0) {
             return Err(RequestError::InvalidField("attachment_fbids"));
         }
@@ -315,6 +361,9 @@ impl Task for SendTextMessage {
         }
         if !self.text.is_empty() {
             obj = obj.string("text", &self.text);
+        }
+        if let Some(size) = self.hot_emoji_size {
+            obj = obj.int("hot_emoji_size", i64::from(size));
         }
         if let Some(sticker) = self.sticker {
             obj = obj.int("sticker_id", sticker);
@@ -643,6 +692,59 @@ fn check_token(value: Option<&str>, field: &'static str) -> Result<(), RequestEr
 
 #[cfg(test)]
 mod tests {
+    const LINK_THREAD: i64 = 800_000_000_000_001;
+
+    fn bytes(task: &SendTextMessage) -> String {
+        task.payload().unwrap()
+    }
+
+    fn expected(text: &str, extra: &str, links: u8) -> String {
+        format!(
+            r#"{{"thread_id":800000000000001,"otid":"5","source":65537,"send_type":1,"sync_group":1,"text":"{text}"{extra},"initiating_source":1,"skip_url_preview_gen":0,"text_has_links":{links},"multitab_env":0}}"#
+        )
+    }
+
+    #[test]
+    fn only_a_message_with_a_web_link_says_so() {
+        // Without one the bytes are those sent before links were looked for.
+        for text in [
+            "hello", "http", "see example.org", "www.x", "https://", "ftp://example.org/a",
+            "http://localhost", "mail a@www.example.org", "https://user@example.org/", "javascript:alert(1)",
+        ] {
+            assert_eq!(bytes(&SendTextMessage::new(LINK_THREAD, 5, text)), expected(text, "", 0), "{text}");
+        }
+        for text in [
+            "https://example.org", "look: http://example.org/a?b=1.", "(https://example.org)",
+            "HTTPS://Example.ORG/x", "www.example.org",
+        ] {
+            assert_eq!(bytes(&SendTextMessage::new(LINK_THREAD, 5, text)), expected(text, "", 1), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_held_quick_reaction_adds_only_its_size() {
+        let task = SendTextMessage::new(LINK_THREAD, 5, "A");
+        assert_eq!(bytes(&task), expected("A", "", 0));
+        for size in 1..=3 {
+            assert_eq!(
+                bytes(&task.clone().large(size)),
+                expected("A", &format!(r#","hot_emoji_size":{size}"#), 0)
+            );
+        }
+        let long = "A".repeat(MAX_HOT_EMOJI_BYTES + 1);
+        for bad in [
+            task.clone().large(0),
+            task.clone().large(4),
+            SendTextMessage::new(LINK_THREAD, 5, "").large(1),
+            SendTextMessage::new(LINK_THREAD, 5, long).large(1),
+            task.clone().replying_to("mid.1").large(1),
+            task.clone().with_attachments(vec![3]).large(1),
+            task.clone().with_sticker(3).large(1),
+        ] {
+            assert!(bad.payload().is_err());
+        }
+    }
+
     use super::*;
     use crate::gateway::{
         ids::{TaskIdAllocator, TimeIdGenerator},
