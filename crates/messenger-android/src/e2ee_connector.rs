@@ -1456,6 +1456,15 @@ impl Incoming {
     fn is_empty(&self) -> bool { self.messages.is_empty() && self.changes.is_empty() && self.chat_timers.is_empty() }
 }
 
+/// Drops the offers of restricted people's calls, so they neither ring nor leave a missed-call
+/// note. The signal does not say whether a call is a group's, so theirs there is quiet as well.
+fn quiet_restricted_calls(store: &InboxStore, account: &str, events: &mut Vec<ClientEvent>) {
+    events.retain(|event| {
+        !matches!(event, ClientEvent::Call { offer: true, caller, .. }
+            if *caller != 0 && store.is_restricted(account, &caller.to_string()).unwrap_or(false))
+    });
+}
+
 /// Folds one client event into the status and collects what to save. Open and close are the
 /// caller's business.
 pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, out: &mut Incoming) {
@@ -1999,7 +2008,12 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
         {
             // A device that could not read a message gets it again only while sending is on.
             client.set_resending(shared.sending_allowed());
-            let events = client.pump(POLL);
+            let mut events = client.pump(POLL);
+            // Asked before the status is locked: it may open the inbox.
+            if events.iter().any(|event| matches!(event, ClientEvent::Call { offer: true, .. })) {
+                if sink.store.is_none() { sink.store = open_inbox(shared, inbox, account); }
+                if let Some(store) = sink.store.as_ref() { quiet_restricted_calls(store, account, &mut events); }
+            }
             let mut status = lock(&shared.status);
             for event in events {
                 match event {
@@ -2952,6 +2966,34 @@ mod tests {
         let ended = status.to_value();
         assert!(ended.get("call_until_ms").is_none() && ended.get("call_thread").is_none());
         assert_eq!((ended["last_call_token"].as_str(),ended["last_call_answered"].as_bool()),(Some("a"),Some(true)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_restricted_persons_call_neither_rings_nor_counts_as_missed() {
+        let dir = scratch("restricted-call");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let caller: u64 = PEER.parse().unwrap();
+        let call = |token,offer,caller| ClientEvent::Call {token,offer,video:false,timestamp:200,caller,answered:false};
+        let hear = |store:&InboxStore, events:Vec<ClientEvent>| {
+            let mut events = events;
+            quiet_restricted_calls(store,&account,&mut events);
+            let mut status = E2eeStatus::new();
+            status.phase = E2eePhase::Online;
+            let mut incoming = Incoming::default();
+            for event in events { absorb(&mut status,event,200_000,&mut incoming); }
+            status.to_value()
+        };
+        assert!(store.set_restricted(&account,PEER,true).unwrap());
+        for events in [vec![call(9,true,caller)], vec![call(9,true,caller), call(9,false,caller)]] {
+            let value = hear(&store,events);
+            assert!(value.get("call_until_ms").is_none() && value.get("last_call_token").is_none());
+        }
+        // Anyone else rings as before.
+        assert_eq!(hear(&store,vec![call(10,true,42)])["call_token"],"a");
+        assert!(store.set_restricted(&account,PEER,false).unwrap());
+        assert_eq!(hear(&store,vec![call(9,true,caller)])["call_token"],"9");
         let _ = std::fs::remove_dir_all(dir);
     }
 
