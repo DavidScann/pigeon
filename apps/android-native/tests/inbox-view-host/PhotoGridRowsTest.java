@@ -588,6 +588,8 @@ public final class PhotoGridRowsTest {
                         check(size >= rowSample(width, height, edge), "never more than a row decodes: " + width
                                 + "x" + height + " for " + tile);
                         check(Integer.bitCount(size) == 1, "a halving");
+                        check(Math.min(width, height) / (size * 2) < tile, "no more than the tile needs: " + width
+                                + "x" + height + " for " + tile + " " + size);
                         // Sharp where the row's own limit allows it.
                         check(size == rowSample(width, height, edge) || Math.min(width, height) / size >= tile,
                                 "enough pixels for the tile: " + width + "x" + height + " for " + tile + " " + size);
