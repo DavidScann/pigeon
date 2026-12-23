@@ -174,6 +174,23 @@ mod android {
             if detail.is_some_and(|d| d.pinned) {
                 env.set_field(&item, "pinned", "Z", JValue::Bool(true.into()))?;
             }
+            if detail.is_some_and(|d| d.delivered) {
+                env.set_field(&item, "delivered", "Z", JValue::Bool(true.into()))?;
+            }
+            // Only the message that carries readers' pictures: ID and name pairs.
+            if let Some(detail) = detail.filter(|d| !d.readers.is_empty()) {
+                let array = env.new_object_array(detail.readers.len() as i32 * 2, "java/lang/String", JObject::null())?;
+                let array = env.auto_local(array);
+                for (at, reader) in detail.readers.iter().enumerate() {
+                    for (offset, value) in [&reader.contact_id, reader.name.as_deref().unwrap_or("")].into_iter().enumerate() {
+                        let text = env.new_string(value)?;
+                        let text = env.auto_local(text);
+                        env.set_object_array_element(&array, (at * 2 + offset) as i32, &text)?;
+                    }
+                }
+                env.set_field(&item, "readers", "[Ljava/lang/String;", JValue::Object(&array))?;
+                env.set_field(&item, "moreReaders", "I", JValue::Int(detail.more_readers as jint))?;
+            }
             // Likewise only a message with a card. The picture's address stays in native code.
             if let Some(card) = detail.and_then(|d| d.card.as_ref()) {
                 let title = env.auto_local(env.new_string(&card.title)?);

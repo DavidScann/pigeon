@@ -2084,6 +2084,9 @@ public final class NativeInboxViewTest {
             check(session.sent.size() == 1 && session.sent.get(0).equals(SECOND.threadId + "|hello"), "one request for that thread");
             check(input.getText().length() == 0 && !send.isEnabled() && line.getText().toString().equals("Sending…"),
                     "box emptied, button locked, sending shown");
+            int waiting = h.adapter.getCount() - 1;
+            check(h.adapter.getItemViewType(waiting) == 4 && "hello".equals(h.adapter.getItem(waiting)),
+                    "the text waits as the last message");
             input.setText("typed while waiting");
             check(!send.performClick() && session.sent.size() == 1, "the locked button does nothing");
             h.view.refreshSend();
@@ -2091,6 +2094,8 @@ public final class NativeInboxViewTest {
             session.outcomes.put(1L, new NativeSendFlow.Outcome("unconfirmed", "timed_out", 0));
             h.view.refreshSend();
             check(line.getText().toString().equals("Not confirmed — check your phone") && send.isEnabled(), "unknown outcome shown");
+            check(h.adapter.getCount() == waiting && h.adapter.sending() == null,
+                    "an unconfirmed send leaves no message and no check behind");
             for (int i = 0; i < 4; i++) h.view.refreshSend();
             check(session.sent.size() == 1, "the unconfirmed text is never sent again by the view");
             // The like is one ordinary text request, once, through the same path.
@@ -2099,9 +2104,11 @@ public final class NativeInboxViewTest {
             check(send.performClick() && session.sent.size() == 2 && session.sent.get(1).equals(SECOND.threadId + "|" + NativeSendBar.LIKE),
                     "the like goes as one text");
             check(!send.performClick() && session.sent.size() == 2, "and the locked button does not repeat it");
+            check(NativeSendBar.LIKE.equals(h.adapter.sending()), "the like waits too");
             // Back out of the chat: the bar goes away.
             h.view.back();
             h.drain();
+            check(h.adapter.sending() == null, "the chat list shows no message on its way");
             check(bar.getVisibility() == View.GONE && !h.banner.getText().toString().equals(NativeSendBar.ENCRYPTED_NOTICE), "left the chat");
         }
         // Holding a message in an allowed encrypted chat offers reactions to send, and nothing local.
@@ -2862,7 +2869,10 @@ public final class NativeInboxViewTest {
             check(looked.size()==1 && looked.getFirst().equals(reads.getFirst()), "seen once starts with the visible head");
             LinearLayout row=h.row(0,null);
             TextView status=seenLine(row);
-            check(status.getVisibility()==View.VISIBLE && "Seen".contentEquals(status.getText()),"seen under own message");
+            check(status.getVisibility()==View.GONE,"seen is not written out before a tap");
+            ((TextView) row.getChildAt(4)).performClick();
+            h.row(0,row);
+            check(status.getVisibility()==View.VISIBLE && "Seen".contentEquals(status.getText()),"a tap says seen");
             h.row(1,row);
             check(status.getVisibility()==View.GONE && status.getText().length()==0,"seen cleared on recycled row");
             java.util.function.Function<Boolean,NativeInbox.Message> group = unsent -> new NativeInbox.Message("own",SECOND.threadId,
@@ -2873,6 +2883,12 @@ public final class NativeInboxViewTest {
             decorated.mentions = new int[]{0,2};
             decorated.poll = new String[]{"1","q"};
             decorated.card = new LinkCard("t", "", "https://example.org/", "example.org", false, 1, false);
+            decorated.delivered = true;
+            decorated.readers = new String[]{"1","Ada"};
+            decorated.moreReaders = 2;
+            NativeInbox.Message copied = decorated.with(null,null);
+            check(copied.delivered && copied.readers == decorated.readers && copied.moreReaders == 2,
+                    "delivery state survives local projections");
             check(decorated.with(null,null).mentions != null && decorated.with(null,null).poll != null
                     && decorated.with(null,null).card != null,
                     "mentions, a poll and a card survive local projections");
@@ -3941,7 +3957,7 @@ public final class NativeInboxViewTest {
             LinearLayout bubble = h.row(0, null);
             TextView text = (TextView) bubble.getChildAt(4);
             check(bubble.getGravity() == android.view.Gravity.END && text.getCurrentTextColor() == android.graphics.Color.WHITE
-                    && "You. Hi".contentEquals(text.getContentDescription()), "outgoing message aligned and labelled");
+                    && "You. Hi. Sent".contentEquals(text.getContentDescription()), "outgoing message aligned and labelled");
             check(h.row(1, bubble) == bubble && bubble.getGravity() == android.view.Gravity.START
                     && text.getCurrentTextColor() != android.graphics.Color.WHITE
                     && text.getContentDescription() == null, "incoming message resets recycled outgoing style");

@@ -90,6 +90,15 @@ final class NativeE2eeText {
         }
     }
 
+    /**
+     * How far one of our saved messages got, in the reference app's words.
+     *
+     * @param seenBy the line naming who read it in a group, or null
+     */
+    static String reached(String seenBy, boolean seen, boolean delivered) {
+        return seenBy != null ? seenBy : seen ? "Seen" : delivered ? "Delivered" : "Sent";
+    }
+
     /** Plain words for a reason the session reports for a send that never left this phone. */
     static String notSentReason(String reason) {
         switch (reason == null ? "" : reason) {

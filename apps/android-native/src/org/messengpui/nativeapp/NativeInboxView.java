@@ -474,7 +474,10 @@ final class NativeInboxView {
         NativeSendFlow.Sender sender = controller.sender();
         if (features != null && sender != null) adapter.showDrafts(features.drafts(), sender::allowed);
         int beforeBar = root.getChildCount();
-        sendBar = sender == null ? null : new NativeSendBar(context, root, density, sender, this::showBanner, features);
+        sendBar = sender == null ? null : new NativeSendBar(context, root, density, sender, () -> {
+            showBanner();
+            showSending();
+        }, features);
         composerView = sendBar == null ? null : root.getChildAt(beforeBar);
         if (sendBar != null) {
             sendBar.onHeldChange(this::chatChanged);
@@ -894,6 +897,7 @@ final class NativeInboxView {
         if (attach) composer = new Composer(selected);
         List<Pending> pending = selected == null ? Collections.emptyList() : selected.pending();
         adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply);
+        adapter.sending(sendingText());
         if (changed || firstPage || reset) {
             if (history && state.selectedMessageId == null) restoreHistory(controller.historyPosition(state));
             else rows.restorePosition(adapter.receivedPosition(pane.firstVisible), pane.topOffsetPx);
@@ -2309,6 +2313,22 @@ final class NativeInboxView {
         if (timer != null) text += text.isEmpty() ? timer : "\n" + timer;
         if (!text.contentEquals(banner.getText())) banner.setText(text);
         banner.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    /** The text to draw as a message on its way: only at the newest end of the chat it is sent into. */
+    private String sendingText() {
+        return sendBar != null && displayed.screen == Screen.HISTORY && displayed.selectedMessageId == null
+                && Objects.equals(sendThread, displayed.selectedThreadId) ? sendBar.sendingText() : null;
+    }
+
+    /** A send started or ended. A reader at the newest end stays there. */
+    private void showSending() {
+        if (disposed || adapter == null || displayed == null) return;
+        String text = sendingText();
+        if (Objects.equals(text, adapter.sending())) return;
+        boolean follow = displayed.screen == Screen.HISTORY && rows.atEnd();
+        adapter.sending(text);
+        if (follow) rows.followEnd();
     }
 
     /**
