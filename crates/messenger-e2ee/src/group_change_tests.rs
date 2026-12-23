@@ -2,6 +2,7 @@
 //! with every synthetic member reading as its own client would.
 
 use crate::{
+    events::ClientEvent,
     group::{GroupChange, GroupChanged},
     group_send_tests::{OTHER, THREAD, addressed, everyone, group, group_server, open_as},
     jid::Jid,
@@ -347,4 +348,61 @@ fn a_device_passed_over_for_a_message_is_not_given_it_later() {
     let with = send(&mut h, "second");
     assert!(asks_again(&mut h, &gone(), &with));
     assert!(!asks_again(&mut h, &gone(), &without));
+}
+
+/// A notice with an actor and a time, as a line needs them.
+fn stated(id: &str, children: Vec<Node>) -> Node {
+    Node::new("notification")
+        .with_attr("type", "w:gp2")
+        .with_attr("id", id)
+        .with_attr("from", Jid::new(THREAD, "g.us"))
+        .with_attr("participant", Jid::messenger(PEER, 0))
+        .with_attr("t", "1700000000")
+        .with_children(children)
+}
+
+fn acknowledged(h: &mut Harness, node: &Node) -> Node {
+    let acks = h.server().received_tagged("ack").len();
+    h.server().push_node(node);
+    h.pump_until(50, |h| h.server().received_tagged("ack").len() > acks);
+    let server = h.server();
+    let all = server.received_tagged("ack");
+    assert_eq!(all.len(), acks + 1);
+    all[acks].clone()
+}
+
+/// The notice `group_notice` is read for a line only when it can be read, and is answered,
+/// costs the key and forgets the members the same way either way.
+#[test]
+fn a_notice_is_answered_and_costs_the_key_whether_or_not_it_can_be_read() {
+    let good = || Node::new("add")
+        .with_children(vec![Node::new("participant").with_attr("jid", Jid::new(OTHER, "msgr"))]);
+    let junk = || Node::new("add")
+        .with_children(vec![Node::new("participant").with_attr("jid", "not an address")]);
+    let cases = [
+        ("g1", vec![good()], true),
+        ("g2", vec![junk()], false),
+        ("g3", vec![Node::new("unheard_of").with_bytes(vec![0xff, 0x00])], false),
+        ("g4", Vec::new(), false),
+    ];
+    for (id, children, readable) in cases {
+        let mut h = online();
+        send(&mut h, "together");
+        let (old_key, reads) = (key_id(&h), member_queries(&h));
+        let ack = acknowledged(&mut h, &stated(id, children));
+        assert_eq!(ack.attr_string("id").as_deref(), Some(id));
+        assert_eq!(ack.attr_string("class").as_deref(), Some("notification"));
+        assert_eq!(ack.attr_string("to"), Some(group()));
+        assert_eq!(ack.attr_string("type").as_deref(), Some("w:gp2"));
+        assert!(ack.attr("participant").is_some());
+        let lines: Vec<_> = h.events.iter().filter_map(|event| match event {
+            ClientEvent::Group(notice) => Some(notice),
+            _ => None,
+        }).collect();
+        assert_eq!(lines.len(), usize::from(readable), "{id}");
+        assert!(lines.iter().all(|notice| notice.group == THREAD && notice.actor == PEER && notice.id == id));
+        send(&mut h, "after");
+        assert_eq!(member_queries(&h), reads + 1, "{id}");
+        assert_ne!(key_id(&h), old_key, "{id}");
+    }
 }

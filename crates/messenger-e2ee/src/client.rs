@@ -684,6 +684,10 @@ impl<T: Transport> Client<T> {
                 if node.tag == "notification" && !self.forget_recipients(&node) {
                     return;
                 }
+                // Only read for a line: whatever it says, what follows is the same.
+                if let Some(notice) = crate::group_notice::decode(&node) {
+                    self.emit(ClientEvent::Group(Box::new(notice)));
+                }
                 if node.tag == "receipt"
                     && node.attr_string("type").as_deref() == Some("retry")
                     && !self.on_retry_request(&node)

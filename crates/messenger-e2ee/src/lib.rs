@@ -34,6 +34,7 @@ pub mod events;
 pub mod failure;
 pub mod frame;
 pub mod group;
+pub mod group_notice;
 pub mod handshake;
 pub mod http;
 pub mod jid;
