@@ -24,8 +24,9 @@ const MAX_WAIT: Duration = Duration::from_secs(30);
 /// Local caps on one visit, not protocol limits.
 const MAX_REQUESTS: usize = 20;
 const MAX_ITEMS: usize = 1_000;
-/// Strings for each entry of a result, after [`HEADER`].
+/// Strings before the entries of a result, and for each entry.
 const HEADER: usize = 4;
+const FIELDS: usize = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -57,9 +58,8 @@ struct Item {
     kind: MessageKind,
     /// A file's name.
     name: String,
-    /// A link's address and title.
+    /// A link's address.
     url: String,
-    title: String,
     saved: bool,
 }
 
@@ -136,13 +136,12 @@ const LISTS: [GalleryTab; 3] = [GalleryTab::Media, GalleryTab::Files, GalleryTab
 /// The lists a message of an answer belongs on.
 fn entries(found: &attachments::Listed) -> impl Iterator<Item = (usize, Item)> + '_ {
     let at = found.at.unwrap_or(0);
-    let entry = move |kind, name: String, url: String, title: String| Item {
+    let entry = move |kind, name: String, url: String| Item {
         id: found.id.clone(),
         at,
         kind,
         name,
         url,
-        title,
         saved: false,
     };
     let file = found.parts.first().and_then(|first| {
@@ -153,12 +152,13 @@ fn entries(found: &attachments::Listed) -> impl Iterator<Item = (usize, Item)> +
             _ => return None,
         };
         let name = first.filename.clone().unwrap_or_default();
-        Some((list, entry(kind, name, String::new(), String::new())))
+        Some((list, entry(kind, name, String::new())))
     });
-    let link = found.card.as_ref().filter(|card| !card.url.is_empty()).map(|card| {
-        let entry = entry(MessageKind::Text, String::new(), card.url.clone(), card.title.clone());
-        (2, entry)
-    });
+    let link = found
+        .card
+        .as_ref()
+        .filter(|card| !card.url.is_empty())
+        .map(|card| (2, entry(MessageKind::Text, String::new(), card.url.clone())));
     file.into_iter().chain(link)
 }
 
@@ -249,9 +249,9 @@ impl Shared {
 
     /// The state of a list's paging, `1` when another page may be asked for, how
     /// many pages were answered and what the last one held (no content). Then
-    /// seven strings for each entry the server added to the list: message ID,
-    /// time (0 when unknown), kind, `1` when the message is saved, file name,
-    /// address and title.
+    /// six strings for each entry the server added to the list: message ID,
+    /// time (0 when unknown), kind, `1` when the message is saved, file name
+    /// and address.
     #[cfg_attr(
         not(any(target_os = "android", feature = "host-jni", test)),
         allow(dead_code)
@@ -267,7 +267,7 @@ impl Shared {
             return vec![State::Failed.name().into(), "0".into(), "0".into(), String::new()];
         };
         let flag = |on: bool| if on { "1" } else { "0" }.to_owned();
-        let mut out = Vec::with_capacity(HEADER + items.len() * 7);
+        let mut out = Vec::with_capacity(HEADER + items.len() * FIELDS);
         out.push(tab.state.name().to_owned());
         out.push(flag(tab.more && sent < MAX_REQUESTS && tab.state != State::Unsupported));
         out.push(tab.answers.to_string());
@@ -279,7 +279,6 @@ impl Shared {
             out.push(flag(item.saved));
             out.push(item.name.clone());
             out.push(item.url.clone());
-            out.push(item.title.clone());
         }
         out
     }

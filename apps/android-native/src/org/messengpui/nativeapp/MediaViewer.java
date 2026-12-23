@@ -64,6 +64,8 @@ final class MediaViewer {
         ViewerAnswer answer(NativeInbox.Message row);
         /** Shows the composer with the quote. The viewer is closed by now. */
         boolean reply(ViewerAnswer answer);
+        /** Whether the list that named the messages not saved here is still open, so they can be checked. */
+        default boolean listing() { return true; }
     }
 
     private static final String UNAVAILABLE = MediaProgress.refusal(MediaTransfer.FAILED);
@@ -773,9 +775,11 @@ final class MediaViewer {
             host.export(item.row, shown.part, shown.data, copy(shown));
             return true;
         });
-        menu.getMenu().add("Show in chat").setOnMenuItemClickListener(i -> {
+        MediaAlbum.Item open = album.current();
+        // Only a saved message can be shown in the chat.
+        if (open != null && !open.row.unsaved) menu.getMenu().add("Show in chat").setOnMenuItemClickListener(i -> {
             MediaAlbum.Item item = album.current();
-            if (done || item == null) return true;
+            if (done || item == null || item.row.unsaved) return true;
             close();
             host.showInChat(item.row);
             return true;
@@ -794,13 +798,15 @@ final class MediaViewer {
     }
 
     private void heading(MediaAlbum.Item item) {
-        String sender = name(item.row);
+        // The server's list of a chat's media does not say who sent each.
+        String sender = item.row.unsaved && item.row.senderId.isEmpty() ? "" : name(item.row);
         String date = item.row.timestampMs <= 0 ? "" : DateUtils.formatDateTime(activity, item.row.timestampMs,
                 DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_SHOW_TIME | DateUtils.FORMAT_ABBREV_MONTH);
         who.setText(sender);
         when.setText(date);
         int kind = item.part == null ? item.row.kind : item.part.kind;
-        stage.setContentDescription((kind == NativeInbox.KIND_VIDEO ? "Video from " : "Photo from ") + sender
+        stage.setContentDescription((kind == NativeInbox.KIND_VIDEO ? "Video" : "Photo")
+                + (sender.isEmpty() ? "" : " from " + sender)
                 + (date.isEmpty() ? "" : ", " + date) + ". Activate to show or hide the controls");
     }
 
@@ -883,6 +889,7 @@ final class MediaViewer {
         if (done) return;
         offer();
         List<MediaAlbum.Check> checks = album.checks();
+        verifyElsewhere();
         // First, so that an entry that is gone can step on to one that just arrived.
         readNewer();
         for (MediaAlbum.Check asked : checks) {
@@ -901,21 +908,48 @@ final class MediaViewer {
                         }
                         Set<String> present = new HashSet<>();
                         for (NativeInbox.Message row : page.rows) present.add(row.id);
-                        MediaAlbum.Outcome outcome = album.keep(asked, present);
-                        // What is on screen was removed: what was made of it goes, copies on their way too.
-                        Shown held = load.held();
-                        if ((outcome == MediaAlbum.Outcome.EMPTY || outcome == MediaAlbum.Outcome.MOVED)
-                                && held != null && held.data != null) held.data.revoke();
-                        if (outcome == MediaAlbum.Outcome.EMPTY) {
-                            Toast.makeText(activity, "This attachment was removed", Toast.LENGTH_SHORT).show();
-                            close();
-                        } else if (outcome == MediaAlbum.Outcome.MOVED) {
-                            requested = false;
-                            showCurrent(ViewerMath.STAY);
-                        }
+                        apply(asked, present);
                     });
                 });
             } catch (RejectedExecutionException closing) { return; }
+        }
+    }
+
+    /** As {@link #verify}, for the messages that are not saved: the session says whether they are still there. */
+    private void verifyElsewhere() {
+        List<NativeInbox.Message> rows = album.elsewhere();
+        long session = host.handle();
+        if (rows == null || session == 0 || !host.listing()) return;
+        try {
+            reads.execute(() -> {
+                String[] ids = new String[rows.size()];
+                Set<String> present = new HashSet<>();
+                try {
+                    for (int i = 0; i < ids.length; i++) {
+                        ids[i] = rows.get(i).id;
+                        if (host.parts(session, rows.get(i)) != null) present.add(ids[i]);
+                    }
+                } catch (RuntimeException | LinkageError | OutOfMemoryError failed) { return; }
+                main.post(() -> {
+                    if (!done && session == host.handle() && host.listing())
+                        apply(new MediaAlbum.Check(SharedMedia.MEDIA, ids), present);
+                });
+            });
+        } catch (RejectedExecutionException closing) { /* The viewer is going. */ }
+    }
+
+    private void apply(MediaAlbum.Check asked, Set<String> present) {
+        MediaAlbum.Outcome outcome = album.keep(asked, present);
+        // What is on screen was removed: what was made of it goes, copies on their way too.
+        Shown held = load.held();
+        if ((outcome == MediaAlbum.Outcome.EMPTY || outcome == MediaAlbum.Outcome.MOVED)
+                && held != null && held.data != null) held.data.revoke();
+        if (outcome == MediaAlbum.Outcome.EMPTY) {
+            Toast.makeText(activity, "This attachment was removed", Toast.LENGTH_SHORT).show();
+            close();
+        } else if (outcome == MediaAlbum.Outcome.MOVED) {
+            requested = false;
+            showCurrent(ViewerMath.STAY);
         }
     }
 

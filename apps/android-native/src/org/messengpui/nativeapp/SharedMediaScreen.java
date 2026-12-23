@@ -7,6 +7,7 @@ import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
+import android.util.Log;
 import android.text.format.DateUtils;
 import android.text.format.Formatter;
 import android.view.Gravity;
@@ -30,8 +31,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
- * One chat's media, files and links, newest first. It lists what is saved on this device; a full file is
- * fetched only when it is opened. Reads run on one worker. Names and addresses are never logged.
+ * One chat's media, files and links, newest first. It lists what is saved on this device and then, for a chat
+ * without end-to-end encryption, what {@link ServerMedia} brings, which is never saved. A full file is fetched
+ * only when it is opened. Reads run on one worker. Names and addresses are never logged.
  */
 final class SharedMediaScreen {
     /** What the screen borrows from the chat. {@code parts} and {@code size} run on the worker. */
@@ -43,13 +45,15 @@ final class SharedMediaScreen {
         void drop(ImageView view);
         NativeWebSession.Part[] parts(long session, NativeInbox.Message row);
         long size(long session, NativeInbox.Message row);
-        void open(NativeInbox.Message row);
+        /** {@code around} is null, or the listed rows the viewer should step through. */
+        void open(NativeInbox.Message row, List<NativeInbox.Message> around);
         void showInChat(NativeInbox.Message row);
     }
 
     private static final String[] TITLES = {"Media", "Files", "Links"};
     private static final String[] EMPTY = {"No photos or videos saved on this device",
             "No files saved on this device", "No links saved on this device"};
+    private static final String[] NONE = {"No photos or videos", "No files", "No links"};
     private static final long REBIND_MS = 250, CHECK_MS = 200, RETRY_MS = 1_000;
 
     private final Activity activity;
@@ -64,13 +68,19 @@ final class SharedMediaScreen {
     private final Map<ImageView, Boolean> tiles = new WeakHashMap<>();
     private final Runnable changed = () -> main.post(this::later);
     private final Runnable check = this::verify, rebind = this::refresh;
+    private final Runnable ask = this::askServer, poll = this::pollServer;
+    private final ServerMedia server;
+    /** The open list: its saved entries with the server's among them. */
+    private List<SharedMedia.Entry> shown = new ArrayList<>();
+    private TextView footer;
     private NativeInbox.Changes changes;
     private Dialog dialog;
     private GridView grid;
     private TextView status;
     private BaseAdapter adapter;
     private int tab;
-    private boolean done;
+    /** Closed. Read by the viewer's worker too. */
+    volatile boolean done;
 
     SharedMediaScreen(Activity activity, String account, String thread, Palette palette, Host host, Runnable closed) {
         this.activity = activity;
@@ -80,6 +90,17 @@ final class SharedMediaScreen {
         this.host = host;
         this.closed = closed;
         this.path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
+        this.server = new ServerMedia(thread, new ServerMedia.Port() {
+            public long handle() { return host.handle(); }
+            public long open(long handle, String chat) { return NativeSharedMedia.openNative(handle, chat); }
+            public boolean more(long handle, long visit, int list) {
+                return NativeSharedMedia.moreNative(handle, visit, list);
+            }
+            public String[] result(long handle, long visit, int list) {
+                return NativeSharedMedia.resultNative(handle, visit, list);
+            }
+            public void close(long handle, long visit) { NativeSharedMedia.closeNative(handle, visit); }
+        });
     }
 
     private int dp(int n) { return Math.round(activity.getResources().getDisplayMetrics().density * n); }
@@ -145,15 +166,36 @@ final class SharedMediaScreen {
         grid = new GridView(activity);
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         grid.setOnScrollListener(new AbsListView.OnScrollListener() {
-            @Override public void onScrollStateChanged(AbsListView view, int state) {}
+            @Override public void onScrollStateChanged(AbsListView view, int state) {
+                if (state != SCROLL_STATE_TOUCH_SCROLL) return;
+                server.scrolled(tab);
+                main.post(ask);
+            }
             @Override public void onScroll(AbsListView view, int first, int visible, int total) {
-                if (visible > 0 && tabs[tab].wantsPage(first + visible - 1)) load(tab);
+                if (visible <= 0) return;
+                if (tabs[tab].wantsPage(first + visible - 1)) load(tab);
+                // Not from inside the list's own layout.
+                else main.post(ask);
             }
         });
         grid.setRecyclerListener(view -> { if (view instanceof Cell) host.drop((Cell) view); });
         grid.setOnItemClickListener((parent, view, position, id) -> open(position));
         grid.setOnItemLongClickListener((parent, view, position, id) -> offer(position));
         column.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        footer = button("", 15, palette.link);
+        footer.setMinimumHeight(dp(48));
+        footer.setPadding(dp(16), dp(8), dp(16), dp(8));
+        footer.setVisibility(View.GONE);
+        footer.setOnClickListener(v -> {
+            if (done || server.loading(tab)) return;
+            server.tapped(tab);
+            if (server.want(tab, tabs[tab].complete(), true)) {
+                render();
+                pollServer();
+            }
+        });
+        column.addView(footer, new LinearLayout.LayoutParams(-1, -2));
 
         dialog.setContentView(column);
         dialog.setOnDismissListener(d -> finished());
@@ -173,6 +215,9 @@ final class SharedMediaScreen {
         if (changes != null) changes.remove(changed);
         main.removeCallbacks(check);
         main.removeCallbacks(rebind);
+        main.removeCallbacks(ask);
+        main.removeCallbacks(poll);
+        server.close();
         worker.shutdownNow();
         for (ImageView tile : new ArrayList<>(tiles.keySet())) host.drop(tile);
         tiles.clear();
@@ -193,6 +238,8 @@ final class SharedMediaScreen {
         grid.setNumColumns(media ? Math.max(3, width / dp(128)) : 1);
         grid.setHorizontalSpacing(media ? dp(2) : 0);
         grid.setVerticalSpacing(media ? dp(2) : 0);
+        server.opened(which);
+        shown = ServerMedia.merge(tabs[which].entries, server.entries(which));
         adapter = media ? new Tiles() : new Lines();
         grid.setAdapter(adapter);
         render();
@@ -201,19 +248,58 @@ final class SharedMediaScreen {
 
     private void render() {
         SharedMedia.Tab state = tabs[tab];
-        String message = !state.entries.isEmpty() ? null
+        shown = ServerMedia.merge(state.entries, server.entries(tab));
+        String message = !shown.isEmpty() ? null
                 : state.failed ? "Couldn’t read the saved messages. Tap to try again."
-                : state.complete() ? EMPTY[tab] : "Looking through saved messages…";
+                : !state.complete() ? "Looking through saved messages…"
+                : server.ended(tab) ? NONE[tab] : EMPTY[tab];
         status.setVisibility(message == null ? View.GONE : View.VISIBLE);
         status.setText(message == null ? "" : message);
+        String below = !state.complete() ? null
+                : server.loading(tab) ? "Loading…"
+                : server.failed(tab) ? "Couldn’t load more. Tap to try again."
+                : server.offersMore(tab) ? "Load more" : null;
+        footer.setVisibility(below == null ? View.GONE : View.VISIBLE);
+        footer.setText(below == null ? "" : below);
         adapter.notifyDataSetChanged();
+    }
+
+    /** Asks the server only where the open list is at its end; {@link ServerMedia} keeps the rest of the rule. */
+    private void askServer() {
+        if (done) return;
+        SharedMedia.Tab state = tabs[tab];
+        boolean nearEnd = grid.getLastVisiblePosition() >= shown.size() - SharedMedia.AHEAD - 1;
+        if (server.want(tab, state.complete() && !state.loading, nearEnd)) {
+            render();
+            pollServer();
+        }
+    }
+
+    private void pollServer() {
+        main.removeCallbacks(poll);
+        if (done) return;
+        if (server.poll()) {
+            String report = server.takeReport();
+            // Procedure names and counts only, so that a live check can see what an answer held.
+            if (report != null) Log.i("MessengerMedia", "shared media " + report);
+            render();
+            more();
+        }
+        for (int i = 0; i < tabs.length; i++) {
+            if (server.loading(i)) {
+                main.postDelayed(poll, ServerMedia.POLL_MS);
+                break;
+            }
+        }
     }
 
     private void refresh() { if (!done) adapter.notifyDataSetChanged(); }
 
     private void more() {
         grid.post(() -> {
-            if (!done && tabs[tab].wantsPage(grid.getLastVisiblePosition())) load(tab);
+            if (done) return;
+            if (tabs[tab].wantsPage(grid.getLastVisiblePosition())) load(tab);
+            else askServer();
         });
     }
 
@@ -235,7 +321,10 @@ final class SharedMediaScreen {
                 main.post(() -> {
                     if (done) return;
                     if (found == null || list == null) state.failed();
-                    else state.loaded(list, found.next);
+                    else {
+                        if (found.encrypted) server.off();
+                        state.loaded(list, found.next);
+                    }
                     // A change during the read may have withdrawn one of the rows it returned.
                     if (changes.revision() != revision) later();
                     if (which == tab) {
@@ -282,6 +371,10 @@ final class SharedMediaScreen {
     /** Re-reads what is listed, so an unsent or removed message leaves the screen. */
     private void verify() {
         if (done) return;
+        if (server.refresh()) {
+            render();
+            more();
+        }
         for (int i = 0; i < tabs.length; i++) {
             final int which = i;
             List<String[]> groups = tabs[which].checks();
@@ -314,20 +407,29 @@ final class SharedMediaScreen {
     }
 
     private SharedMedia.Entry entry(int position) {
-        List<SharedMedia.Entry> list = tabs[tab].entries;
-        return position >= 0 && position < list.size() ? list.get(position) : null;
+        return position >= 0 && position < shown.size() ? shown.get(position) : null;
     }
 
     private void open(int position) {
         SharedMedia.Entry chosen = entry(position);
         if (chosen == null) return;
-        if (chosen.url != null) ChatLinks.open(activity, chosen.url);
-        else host.open(chosen.row);
+        if (chosen.url != null) {
+            ChatLinks.open(activity, chosen.url);
+            return;
+        }
+        // With entries that are not saved, the saved gallery alone would miss neighbours.
+        List<NativeInbox.Message> around = null;
+        if (tab == SharedMedia.MEDIA && !server.entries(tab).isEmpty()) {
+            around = new ArrayList<>(shown.size());
+            for (SharedMedia.Entry listed : shown) around.add(listed.row);
+        }
+        host.open(chosen.row, around);
     }
 
     private boolean offer(int position) {
         SharedMedia.Entry chosen = entry(position);
-        if (chosen == null) return false;
+        // Only a saved message can be shown in the chat.
+        if (chosen == null || chosen.row.unsaved) return false;
         new ChatQuestion(activity).setItems(new String[] {"Show in chat"}, (d, which) -> {
             if (done) return;
             dismiss();
@@ -337,7 +439,8 @@ final class SharedMediaScreen {
     }
 
     private String date(long time) {
-        return DateUtils.formatDateTime(activity, time, DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_ABBREV_MONTH);
+        // A server entry may not say when it was sent.
+        return time <= 0 ? "" : DateUtils.formatDateTime(activity, time, DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_ABBREV_MONTH);
     }
 
     /** A square thumbnail. */
@@ -351,15 +454,15 @@ final class SharedMediaScreen {
     }
 
     private final class Tiles extends BaseAdapter {
-        @Override public int getCount() { return tabs[SharedMedia.MEDIA].entries.size(); }
-        @Override public Object getItem(int position) { return tabs[SharedMedia.MEDIA].entries.get(position); }
+        @Override public int getCount() { return shown.size(); }
+        @Override public Object getItem(int position) { return shown.get(position); }
         @Override public long getItemId(int position) { return position; }
 
         @Override public View getView(int position, View old, ViewGroup parent) {
             Cell cell = old instanceof Cell ? (Cell) old : new Cell(activity);
             cell.setBackgroundColor(palette.surface);
             tiles.put(cell, Boolean.TRUE);
-            NativeInbox.Message row = tabs[SharedMedia.MEDIA].entries.get(position).row;
+            NativeInbox.Message row = shown.get(position).row;
             cell.setContentDescription((row.kind == NativeInbox.KIND_VIDEO ? "Video, " : "Photo, ")
                     + date(row.timestampMs));
             if (!host.tile(cell, row, host.stamp(row))) {
@@ -371,8 +474,8 @@ final class SharedMediaScreen {
     }
 
     private final class Lines extends BaseAdapter {
-        @Override public int getCount() { return tabs[tab].entries.size(); }
-        @Override public Object getItem(int position) { return tabs[tab].entries.get(position); }
+        @Override public int getCount() { return shown.size(); }
+        @Override public Object getItem(int position) { return shown.get(position); }
         @Override public long getItemId(int position) { return position; }
 
         @Override public View getView(int position, View old, ViewGroup parent) {
@@ -388,7 +491,7 @@ final class SharedMediaScreen {
                 line.addView(title);
                 line.addView(text("", 13, palette.muted));
             }
-            SharedMedia.Entry entry = tabs[tab].entries.get(position);
+            SharedMedia.Entry entry = shown.get(position);
             TextView title = (TextView) line.getChildAt(0);
             title.setText(entry.url != null ? entry.url : entry.name);
             title.setTextColor(entry.url != null ? palette.link : palette.ink);

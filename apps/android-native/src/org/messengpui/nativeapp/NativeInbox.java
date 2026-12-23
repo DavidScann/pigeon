@@ -224,6 +224,8 @@ final class NativeInbox {
         static final int SAVED_ROW = 0, MATCH_SAVED = 1, MATCH_ELSEWHERE = 2;
         /** One of those. A server match's body is a snippet, not the message. Set once by {@link ServerSearch}. */
         int serverMatch;
+        /** Listed by the server for a chat's media and not saved here. Set once by {@link ServerMedia}. */
+        boolean unsaved;
         /** The chat's title on a match from the search of all chats, or null. Set once by the reader. */
         String chat;
         /** Pinned in a chat without end-to-end encryption. Set once by the reader. */
@@ -445,6 +447,7 @@ final class NativeInbox {
             copy.poll = poll;
             copy.card = card;
             copy.serverMatch = serverMatch;
+            copy.unsaved = unsaved;
             copy.chat = chat;
             copy.pinned = pinned;
             copy.place = place;

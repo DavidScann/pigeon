@@ -106,17 +106,17 @@ impl Fixture {
     /// State, more, then the message IDs of one list.
     fn list(&self, visit: u64, list: usize) -> (String, String, Vec<String>) {
         let values = self.shared.shared_media_result(visit, list);
-        assert_eq!((values.len() - HEADER) % 7, 0);
+        assert_eq!((values.len() - HEADER) % FIELDS, 0);
         (
             values[0].clone(),
             values[1].clone(),
-            values[HEADER..].chunks(7).map(|item| item[0].clone()).collect(),
+            values[HEADER..].chunks(FIELDS).map(|item| item[0].clone()).collect(),
         )
     }
 
     fn entry(&self, visit: u64, list: usize, id: &str) -> Vec<String> {
         self.shared.shared_media_result(visit, list)[HEADER..]
-            .chunks(7)
+            .chunks(FIELDS)
             .find(|item| item[0] == id)
             .unwrap()
             .to_vec()
@@ -196,15 +196,12 @@ fn what_arrives_fills_the_lists_and_is_never_stored() {
     assert_eq!(f.list(visit, 2).2, words(&["mid.link"]));
     assert_eq!(
         f.entry(visit, 0, "mid.new"),
-        words(&["mid.new", "80", "1", "0", "mid.new.bin", "", ""])
+        words(&["mid.new", "80", "1", "0", "mid.new.bin", ""])
     );
     assert_eq!(f.entry(visit, 0, "mid.saved")[3], "1", "saved, so it can be shown in the chat");
     assert_eq!(f.entry(visit, 0, "mid.clip")[2], "2");
     assert_eq!(f.entry(visit, 1, "mid.doc")[2..5], words(&["5", "0", "mid.doc.bin"]));
-    assert_eq!(
-        f.entry(visit, 2, "mid.link")[5..],
-        words(&["https://example.org/page", "Synthetic title"])
-    );
+    assert_eq!(f.entry(visit, 2, "mid.link")[5..], words(&["https://example.org/page"]));
     let report = f.shared.shared_media_result(visit, 0)[3].clone();
     assert!(report.contains("procedures=insertBlobAttachment rows=6 "), "{report}");
     for content in ["example", "mid.", "Synthetic", "42"] {
