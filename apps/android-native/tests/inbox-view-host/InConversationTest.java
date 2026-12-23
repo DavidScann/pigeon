@@ -277,8 +277,10 @@ public final class InConversationTest {
             check(chat.phone.loaded.equals(Arrays.asList("v1")) && chat.phone.sound().playing, "read once and played");
             check("Pause voice message".equals(described(bubble.play)), described(bubble.play));
             check(bubble.speed.getVisibility() == View.VISIBLE && "1×".contentEquals(bubble.speed.getText()), "speed");
+            CharSequence shown = bubble.speed.getText();
             chat.phone.sound().position = 4000;
             chat.phone.tick.run();
+            check(bubble.speed.getText() == shown, "a step does not set the speed again, which would lay the list out");
             check("0:04".contentEquals(bubble.time.getText()) && bubble.bar.getProgress() == 500, "it moves");
             check(described(bubble).contains("0:08"), "TalkBack is not told every step");
             bubble.speed.performClick();

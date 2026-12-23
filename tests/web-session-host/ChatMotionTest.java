@@ -224,6 +224,11 @@ public final class ChatMotionTest {
         check(!a.running, "turning animations off stops it");
         phone.allowed = true;
         motion.place();
+        phone.allowed = false;
+        phone.settle();
+        check(phone.work.isEmpty(), "turned off while waiting to settle, nothing is read");
+        phone.allowed = true;
+        motion.place();
         phone.settle();
         phone.allowed = false;
         int starts = a.starts;

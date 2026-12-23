@@ -72,7 +72,8 @@ final class VoiceBubble extends LinearLayout implements VoicePlayer.Bubble {
         time.setTextSize(12);
         time.setPaddingRelative(dp(8), 0, 0, dp(4));
         time.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LayoutParams under = new LayoutParams(-2, -2);
+        // The column's width, so that a new time does not lay the list out again.
+        LayoutParams under = new LayoutParams(-1, -2);
         under.topMargin = -dp(8);
         middle.addView(time, under);
         addView(middle, new LayoutParams(0, -2, 1));
@@ -173,8 +174,11 @@ final class VoiceBubble extends LinearLayout implements VoicePlayer.Bubble {
         // Kept in the layout, so that nothing moves when it appears.
         speed.setVisibility(current ? View.VISIBLE : View.INVISIBLE);
         String factor = rate == (int)rate ? Integer.toString((int)rate) : Float.toString(rate);
-        speed.setText(factor + "×");
-        speed.setContentDescription("Playback speed " + factor);
+        // Only on a change: setting a text lays the list out again, and this runs ten times a second.
+        if (!(factor + "×").contentEquals(speed.getText())) {
+            speed.setText(factor + "×");
+            speed.setContentDescription("Playback speed " + factor);
+        }
         String said = before + (noun.equals("audio") ? "Audio" : "Voice message")
                 + (length > 0 ? ", " + VoicePlayer.clock(length) : "")
                 + (phase == VoicePlayer.FAILED ? ". Can't play" : "") + after;
