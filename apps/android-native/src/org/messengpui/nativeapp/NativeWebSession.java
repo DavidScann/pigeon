@@ -41,6 +41,8 @@ final class NativeWebSession {
 
     /** In memory only. Low six bits give the count, high bits identify the first preview. */
     static native long mediaStampNative(long handle, String thread, String messageId);
+    /** A received voice note's stated length and bars, or null: four bytes of seconds, then the bars. */
+    static native byte[] voiceNative(long handle, String thread, String messageId);
     /** Resolve and open on a worker. A replacement or withdrawal invalidates the token. */
     static native byte[] plainPreviewNative(long handle, String thread, String messageId, long token);
     /** Worker only. A card's preview picture, from Meta's CDN or encrypted media, never from the linked site. */

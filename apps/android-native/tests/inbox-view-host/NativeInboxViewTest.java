@@ -2948,14 +2948,16 @@ public final class NativeInboxViewTest {
                     1,null,null,null,false,-1,null,false,NativeInbox.KIND_TEXT,false,false,null,null,true);
             h.complete(SECOND.threadId,null,page(HISTORY,SECOND,seen));
             sender.checks.remove(0).accept(Kind.READ_ONLY);
-            check(h.banner.getText().toString().startsWith("Typing…"), "typing visible even on a read-only chat");
+            check("Typing…".contentEquals(h.row(h.adapter.getCount() - 1, null).getContentDescription()),
+                    "typing visible even on a read-only chat, as a bubble at its end");
+            check(!h.banner.getText().toString().contains("Typing"), "and not in the header too");
             check(h.banner.getText().toString().contains("Messages muted"), "on-device mute on the chat banner");
             muted[0]=false;
             h.view.refreshSend();
             check(!h.banner.getText().toString().contains("muted"),"unmute or expiry restores the banner");
             active[0]=false;
             h.view.refreshSend();
-            check(!h.banner.getText().toString().contains("Typing"), "pause restores the normal header");
+            check(h.adapter.getItemViewType(h.adapter.getCount() - 1) != 5, "the bubble goes when they pause");
             h.rows.onWindowFocusChanged(false);
             h.rows.runPosted();
             check(reads.isEmpty(), "opening in the background cannot mark a chat read");

@@ -26,6 +26,13 @@ public class View {
     }
     protected void onAttachedToWindow() {}
     protected void onDetachedFromWindow() {}
+    protected void onWindowVisibilityChanged(int visibility) {}
+    public void windowVisibilityForTest(int visibility) { onWindowVisibilityChanged(visibility); }
+    public boolean drawForTest() {
+        android.graphics.Canvas canvas = new android.graphics.Canvas();
+        onDraw(canvas);
+        return !canvas.drawn.toString().isEmpty();
+    }
     public int getLeft() { return left; }
     public int getRight() { return right; }
     public int getWidth() { return right - left; }

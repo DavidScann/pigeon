@@ -1,6 +1,8 @@
 package org.messengpui.nativeapp;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
@@ -14,6 +16,9 @@ import android.graphics.Rect;
 import android.graphics.Shader;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -150,7 +155,15 @@ final class ChatMedia {
     private static final class Sized {
         final Bitmap bitmap;
         final int width, height;
-        Sized(Bitmap bitmap) { this.bitmap = bitmap; width = bitmap.getWidth(); height = bitmap.getHeight(); }
+        /** The file it came from can move. */
+        final boolean moves;
+        Sized(Bitmap bitmap) { this(bitmap, false); }
+        Sized(Bitmap bitmap, boolean moves) {
+            this.bitmap = bitmap;
+            this.moves = moves;
+            width = bitmap.getWidth();
+            height = bitmap.getHeight();
+        }
     }
 
     private final Activity activity;
@@ -196,8 +209,34 @@ final class ChatMedia {
     private final Set<String> visible = ConcurrentHashMap.newKeySet();
     private volatile boolean disposed;
 
+    private final Handler main = new Handler(Looper.getMainLooper());
+    /** Files of pictures that move, within {@link ChatMotion#KEPT_BYTES}. */
+    private final ChatMotion.Files moving = new ChatMotion.Files(ChatMotion.KEPT_BYTES);
+    /** Phones short of memory keep stills, as does Android before 9, whose only GIF decoder draws in software. */
+    private final boolean canMove;
+    private final ChatMotion<ImageView> motion = new ChatMotion<>(new ChatMotion.Host<ImageView>() {
+        private final Rect seen = new Rect();
+        private final int[] place = new int[2];
+        @Override public boolean allowed() { return canMove && !disposed && ValueAnimator.areAnimatorsEnabled(); }
+        @Override public int shows(ImageView view) {
+            if (!view.isShown() || !view.hasWindowFocus() || !view.getLocalVisibleRect(seen)
+                    || seen.height() * 2 <= view.getHeight()) return -1;
+            view.getLocationInWindow(place);
+            return Math.max(0, place[1] + view.getHeight());
+        }
+        @Override public boolean work(Runnable task) {
+            try { loader.execute(task); }
+            catch (RejectedExecutionException full) { return false; }
+            return true;
+        }
+        @Override public void post(Runnable task) { activity.runOnUiThread(task); }
+        @Override public void later(Runnable task, long delay) { main.postDelayed(task, delay); }
+        @Override public void cancel(Runnable task) { main.removeCallbacks(task); }
+    });
+
     /** A message disappeared, so no decoded picture of it may stay. The caches do not know which was its. */
     private final Runnable forgetPictures = () -> {
+        forgetMotion();
         thumbnails.evictAll();
         previews.evictAll();
     };
@@ -207,6 +246,8 @@ final class ChatMedia {
         this.activity = activity;
         palette = Palette.forUiMode(activity.getResources().getConfiguration().uiMode);
         local.allowCoreThreadTimeOut(true);
+        ActivityManager memory = (ActivityManager)activity.getSystemService(Context.ACTIVITY_SERVICE);
+        canMove = Build.VERSION.SDK_INT >= 28 && memory != null && !memory.isLowRamDevice();
         disk = new AvatarDisk(activity.getCacheDir(), account);
         loader.allowCoreThreadTimeOut(true);
         MessageExpiry.onRemoved(forgetPictures);
@@ -217,6 +258,7 @@ final class ChatMedia {
     void dispose() {
         disposed = true;
         MessageExpiry.offRemoved(forgetPictures);
+        forgetMotion();
         local.shutdownNow();
         loader.shutdownNow();
         failedAt.clear();
@@ -317,8 +359,53 @@ final class ChatMedia {
         }
     }
 
+    // ---- moving pictures ----------------------------------------------------------------------
+
+    /** The list moved or was laid out. */
+    void place() { motion.place(); }
+
+    /** The screen is away or covered. */
+    void rest() { motion.rest(); }
+
+    /** The chat was left, or a message of it removed. */
+    void forgetMotion() {
+        motion.clear();
+        moving.clear();
+    }
+
+    /**
+     * Says that this view's message may move: a GIF or animated sticker whose full picture is here, or an
+     * encrypted video, which only its saved message says is a GIF. Such a GIF video is the one file read
+     * before a press, and only up to {@link ChatMotion#MAX_FILE}.
+     */
+    private void offer(ImageView view, NativeInbox.Message row, String key, long handle, long token, Sized full) {
+        boolean video = row.kind == NativeInbox.KIND_VIDEO && token == 0;
+        if (!canMove || handle == 0 || !video && (full == null || !full.moves)) {
+            motion.drop(view);
+            return;
+        }
+        motion.offer(view, key, () -> {
+            if (disposed || handle != source.session()) return null;
+            if (video && (!source.loop(handle, row) || source.size(handle, row) > ChatMotion.MAX_FILE)) return null;
+            int era = moving.era();
+            byte[] file = moving.get(key);
+            if (file == null) {
+                file = source.load(handle, row, token);
+                if (file == null) return null;
+                if (file.length > ChatMotion.MAX_FILE) {
+                    Arrays.fill(file, (byte)0);
+                    return null;
+                }
+                moving.put(key, file, era);
+            }
+            // The video's player wipes its copy. An animated picture reads its own for as long as it lives.
+            return video ? ChatClips.video(view, file) : ChatClips.picture(view, file);
+        });
+    }
+
     /** Forgets a view that shows something else now, so queued work for it is skipped. */
     void drop(ImageView view) {
+        motion.drop(view);
         String old = shown.remove(view);
         if (old != null && !shown.containsValue(old)) visible.remove(old);
     }
@@ -334,6 +421,7 @@ final class ChatMedia {
         long handle = source.session();
         long token = stamp >>> 6;
         String key = row.threadId + "\n" + row.id + (token == 0 ? "" : "\n" + handle + "/" + token);
+        motion.keep(view, key);
         Sized full = previews.get(key);
         Sized cached = full == null ? thumbnails.get(key) : full;
         long now = System.currentTimeMillis();
@@ -344,9 +432,13 @@ final class ChatMedia {
         view.setTag(key);
         shown.put(view, key);
         visible.add(key);
-        style(view, row.kind, cached, maxWidthPx);
-        if (cached == null) view.setImageDrawable(new PictureMark(palette.muted));
-        else view.setImageBitmap(cached.bitmap);
+        // A row bound again while it moves keeps moving: its still and play mark stay away.
+        if (!motion.moving(view, key)) {
+            style(view, row.kind, cached, maxWidthPx);
+            if (cached == null) view.setImageDrawable(new PictureMark(palette.muted));
+            else view.setImageBitmap(cached.bitmap);
+        }
+        offer(view, row, key, handle, token, full);
         if (full == null && handle != 0 && retryAllowed(failedAt.get(key), now)
                 && (cached == null || token == 0 && loadsFull(row.kind)) && loadingPreviews.add(key)) {
             if (cached != null) requestFull(handle, row, key, token);
@@ -419,6 +511,7 @@ final class ChatMedia {
     }
 
     private void release(ImageView view) {
+        motion.drop(view);
         view.setTag(null);
         view.setImageBitmap(null);
         view.setForeground(null);
@@ -455,14 +548,24 @@ final class ChatMedia {
     }
 
     private void deliverPreview(NativeInbox.Message row, String key, Bitmap bitmap, boolean full) {
-        Sized sized = new Sized(bitmap);
+        deliverPreview(row, key, bitmap, full, false);
+    }
+
+    private void deliverPreview(NativeInbox.Message row, String key, Bitmap bitmap, boolean full, boolean moves) {
+        Sized sized = new Sized(bitmap, moves);
         if (full) previews.put(key, sized);
         else thumbnails.put(key, sized);
         for (Map.Entry<ImageView, String> entry : shown.entrySet()) {
             ImageView view = entry.getKey();
             if (view != null && key.equals(entry.getValue()) && key.equals(view.getTag())) {
-                view.setImageBitmap(bitmap);
-                if (!(view instanceof Tile)) style(view, row.kind, sized, dp(PHOTO_WIDTH_DP));
+                if (!motion.moving(view, key)) {
+                    view.setImageBitmap(bitmap);
+                    if (!(view instanceof Tile)) style(view, row.kind, sized, dp(PHOTO_WIDTH_DP));
+                }
+                if (moves && !(view instanceof Tile)) {
+                    offer(view, row, key, source.session(), tokenOf(key), sized);
+                    motion.place();
+                }
             }
         }
     }
@@ -516,21 +619,34 @@ final class ChatMedia {
         view.setForeground(kind == NativeInbox.KIND_VIDEO ? new PlayMark() : null);
     }
 
+    /** The media token a preview key was made with: 0 for an encrypted attachment. */
+    private static long tokenOf(String key) {
+        int slash = key.lastIndexOf('/');
+        return slash < 0 ? 0 : Long.parseLong(key.substring(slash + 1));
+    }
+
     private void requestFull(long handle, NativeInbox.Message row, String key, long token) {
         try {
             loader.execute(() -> {
                 Bitmap decoded = null;
                 byte[] data = null;
+                boolean moves = false;
+                int era = moving.era();
                 try {
                     if (current(handle, key)) {
                         data = source.load(handle, row, token);
                         if (data != null) decoded = WebChatTools.sample(data, PREVIEW_EDGE);
+                        moves = canMove && decoded != null && data.length <= ChatMotion.MAX_FILE
+                                && ChatMotion.animated(data);
+                        // Kept now, so that it need not be asked for again to move.
+                        if (moves) moving.put(key, data, era);
                     }
                 } catch (RuntimeException | UnsatisfiedLinkError | OutOfMemoryError ignored) {
                 } finally { if (data != null) Arrays.fill(data, (byte)0); }
                 Bitmap result = decoded;
+                boolean animated = moves;
                 activity.runOnUiThread(() -> {
-                    if (result != null && current(handle, key)) deliverPreview(row, key, result, true);
+                    if (result != null && current(handle, key)) deliverPreview(row, key, result, true, animated);
                     finishLoad(handle, row, key, result != null);
                 });
             });

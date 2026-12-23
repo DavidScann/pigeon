@@ -22,6 +22,20 @@ public final class ChatLinksTest {
                 "tel:123", "ftp://example.com", "fb-messenger://threads", "httpsx://a"}) {
             check(!ChatLinks.allowed(url), "never opens " + url);
         }
+        for (String text : new String[]{"5550100", "call 555-0100 now", "+1 (202) 555-0100", "tel 020.7946.0000"}) {
+            check(ChatLinks.phoneable(text), "can hold a number: " + text);
+        }
+        for (String text : new String[]{"", "555-010", "12:30 to 14:45", "room 12, floor 3456", "1 of 2, 3 of 4",
+                "x".repeat(ChatLinks.PHONE_TEXT) + " 5550100"}) {
+            check(!ChatLinks.phoneable(text), "holds no number: " + text.length());
+        }
+        for (String url : new String[]{"tel:5550100", "tel:+12025550100"}) {
+            check(ChatLinks.dialable(url), "dials " + url);
+        }
+        for (String url : new String[]{null, "", "tel:", "tel:+", "tel:*%2300", "tel:*100#", "tel:555;ext=1",
+                "tel:555-0100", "sms:5550100", "https://5550100", "TEL:5550100"}) {
+            check(!ChatLinks.dialable(url), "never dials " + url);
+        }
         System.out.println("ChatLinksTest: " + assertions + " assertions passed");
     }
 }

@@ -15,4 +15,14 @@ public class Drawable {
     public void setColorFilter(android.graphics.ColorFilter filter) {}
     public int getOpacity() { return 0; }
     public void invalidateSelf() {}
+    public int getIntrinsicWidth() { return -1; }
+    public int getIntrinsicHeight() { return -1; }
+    private int level;
+    public final boolean setLevel(int value) {
+        if (value == level) return false;
+        level = value;
+        return onLevelChange(value);
+    }
+    public final int getLevel() { return level; }
+    protected boolean onLevelChange(int value) { return false; }
 }

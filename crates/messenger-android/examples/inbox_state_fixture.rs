@@ -83,6 +83,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         add_conversation_look(&mut store)?;
         add_people(&mut store)?;
         add_unshown(&mut store)?;
+        add_sounds(&mut store)?;
     }
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
         thread_id: "group".into(), name: Some("Group".into()), kind: 16, encrypted: true,
@@ -97,7 +98,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 /// An unread encrypted chat of messages known only by their type, for the lines they leave and for the
-/// unread list. The activity has someone typing in "look", and the group of event lines is marked unread.
+/// unread list. The activity has someone typing now and then in "look", and the group of event lines is marked unread.
 fn add_unshown(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     const CHAT: &str = "32";
     const START: u64 = 1_766_400_000_000;
@@ -199,6 +200,33 @@ fn add_conversation_look(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
         store.apply_reaction(ACCOUNT, "k15", who, emoji, START + 900_000 + at as u64)?;
     }
     store.apply_reaction(ACCOUNT, "k6", "21", "❤️", START + 901_000)?;
+    Ok(())
+}
+
+/// A chat of things that happen in place: two voice messages, a GIF sent as a picture, one sent as a video
+/// and phone numbers from the range kept for fiction. The activity makes up their files.
+fn add_sounds(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
+    const CHAT: &str = "sounds";
+    const START: u64 = 1_766_450_000_000;
+    let row = |id: &str, sender: &str, body: &str, minute: u64| InboxMessage {
+        id: id.into(), thread_id: CHAT.into(), sender_id: sender.into(), body: body.into(), timestamp_ms: START + minute * 60_000,
+    };
+    store.apply_batch(&InboxBatch {
+        account: ACCOUNT.into(),
+        expected_checkpoint: store.checkpoint()?,
+        next_checkpoint: "sounds-1".into(),
+        messages: vec![row("s1", "8", "synthetic call 555-0100 or +1 202 555 0143", 0)],
+    })?;
+    store.insert_attachment(ACCOUNT, &row("s2", "8", "", 1), MessageKind::Voice)?;
+    store.insert_attachment(ACCOUNT, &row("s3", ACCOUNT, "", 2), MessageKind::Voice)?;
+    store.insert_attachment(ACCOUNT, &row("s4", "8", "", 3), MessageKind::Image)?;
+    store.insert_attachment(ACCOUNT, &row("s5", "8", "", 4), MessageKind::Video)?;
+    store.upsert_threads(ACCOUNT, &[ThreadMeta {
+        thread_id: CHAT.into(), name: Some("Sounds and motion".into()), kind: 15, encrypted: true,
+        last_activity_ms: START + 4 * 60_000, unread_count: Some(0), has_messages: false,
+    }])?;
+    let join = |id: &str| ParticipantChange::Add { thread_id: CHAT.into(), contact_id: id.into() };
+    store.apply_participants(ACCOUNT, &[join(ACCOUNT), join("8")])?;
     Ok(())
 }
 

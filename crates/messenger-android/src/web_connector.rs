@@ -1117,6 +1117,28 @@ mod jni_boundary {
         })).ok().flatten().unwrap_or(false) as jboolean
     }
 
+    /// The length and shape of a received encrypted voice note or audio file, or null. No network request.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_voiceNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>,
+    ) -> jni::sys::jbyteArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            use messenger_core::sqlite::inbox::MessageKind;
+            let shared = super::session(handle as u64)?;
+            let thread = crate::inbox_jni::identifier(&mut env, &thread).ok()?;
+            let id = crate::inbox_jni::identifier(&mut env, &id).ok()?;
+            if !matches!(shared.attachment_kind(&thread, &id)?, (MessageKind::Voice | MessageKind::Audio, true)) {
+                return None;
+            }
+            let bytes = shared.voice_shape(&id)?;
+            super::session(handle as u64)?;
+            Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(std::ptr::null_mut())
+    }
+
     /// The embedded preview of a received encrypted attachment. No network request.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_thumbnailNative(
