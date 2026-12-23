@@ -170,6 +170,18 @@ final class NativeInboxView {
          */
         default long askOlder(String thread, long shownMs) { return NativeHistory.UNAVAILABLE; }
         default long olderState(String thread) { return NativeHistory.UNAVAILABLE; }
+        /** Whether there is a connection a pull on the chat list could ask. */
+        default boolean connected() { return false; }
+        /** The chats last opened from a search, newest first. */
+        default List<String> recentSearches() { return Collections.emptyList(); }
+        default void rememberSearch(String thread) {}
+        /** A null {@code thread} forgets them all. */
+        default void forgetSearch(String thread) {}
+        /** One action of a chat row's menu, with the menu's own questions. */
+        default void listAction(String thread, SwipeRow.Act act, boolean unread, Runnable refresh,
+                Runnable search) {}
+        /** How a screen these features put up opens a chat. */
+        default void opens(java.util.function.Consumer<String> open) {}
         /** Whether an unencrypted chat can also be searched on the server. */
         default boolean searchesServer() { return false; }
         /** Starts a server search of one chat, or returns 0 when the session cannot. See {@link NativeSearch}. */
@@ -281,6 +293,12 @@ final class NativeInboxView {
     /** Whether this list has asked, and whether an answer still has to be read from the device. */
     private boolean olderAsked, growing;
 
+    /** The signed-in chat list's pull sign and recent searches; null in the local inbox. */
+    private PullRefresh pull;
+    private RecentPanel recents;
+    /** Whether the person is in the search box: it was tapped, and still has the focus. */
+    private boolean searchInUse;
+
     /** The one chat of a bubble, or null. */
     private String only;
 
@@ -309,6 +327,7 @@ final class NativeInboxView {
         if (features != null) {
             features.jumps(this::showInChat);
             features.unreacts(this::takeBack);
+            features.opens(thread -> { if (!disposed && only == null) controller.openThread(thread); });
         }
         this.palette = features == null ? Palette.LIGHT : features.palette();
         this.context = context;
@@ -445,6 +464,7 @@ final class NativeInboxView {
                 searchAfterPause(text);
             }
             else if (displayed.screen == Screen.THREADS) controller.setQuery(text);
+            showRecents();
         }, null));
         search.setOnEditorActionListener((view, action, event) -> {
             if (action != EditorInfo.IME_ACTION_SEARCH
@@ -498,6 +518,7 @@ final class NativeInboxView {
                 return;
             }
             saveViewport();
+            rememberIfSearched(message.threadId);
             if (displayed.screen == Screen.SEARCH) controller.openResult(message);
             else controller.openThread(message.threadId);
         }, item -> {
@@ -505,6 +526,16 @@ final class NativeInboxView {
         }, this::showOptions, this::openReply);
         if (readOnly) adapter.showWebThreads(controller::fromOwner, controller::isOwner);
         adapter.features = features;
+        if (readOnly && features != null) {
+            adapter.listActions((row, act) -> {
+                if (!current() || displayed.screen != Screen.THREADS) return;
+                hideKeyboard();
+                String thread = row.threadId;
+                features.listAction(thread, act, row.unread > 0 || row.marked, chatRefresh(thread),
+                        () -> searchIn(thread));
+            });
+            adapter.doubleTaps(message -> reactionGeneration(message) >= 0, this::heart);
+        }
         adapter.palette = palette;
         adapter.accent = palette.outgoing;
         rows.setAdapter(adapter);
@@ -519,6 +550,7 @@ final class NativeInboxView {
             corner.setMarginEnd(dp(8));
             area.addView(down, corner);
             root.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
+            if (features != null) addListGestures(area);
         } else root.addView(rows, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout footer = new LinearLayout(context);
         footer.setGravity(Gravity.CENTER_VERTICAL);
@@ -925,6 +957,10 @@ final class NativeInboxView {
                     : folder ? state.list.title : "Local inbox threads");
             more.setText(searching ? "More results" : "Load older");
         }
+        if (routeChanged && pull != null) {
+            pull.done();
+            if (!onChatList()) searchInUse = false;
+        }
         if (changed && !history && !search.getText().toString().equals(query(state))) {
             updatingSearch = true;
             try {
@@ -934,6 +970,7 @@ final class NativeInboxView {
                 updatingSearch = false;
             }
         }
+        showRecents();
         boolean offer = readOnly && state.screen == Screen.THREADS && state.list == ThreadList.CHATS
                 && NativeInboxController.hasQueryText(state.query);
         showAction(searchMessages, offer);
@@ -1122,6 +1159,7 @@ final class NativeInboxView {
     /** A request for older rows ended. {@code again} forgets earlier answers: the session is a new one. */
     void refreshOlder(boolean again) {
         if (disposed || !readOnly || displayed == null) return;
+        if (pull != null && pull.waiting()) pullAnswered();
         if (again) olderAsked = false;
         else if (olderAsked && serverHasOlder()) {
             boolean waiting = (older & 7) == NativeHistory.LOADING;
@@ -1154,6 +1192,126 @@ final class NativeInboxView {
         if (!action.contentEquals(retry.getText())) retry.setText(action);
         showAction(retry, !state.loading && !invalid
                 && (failed || refused || unanswered || state.updatesAvailable && !(readOnly && follows())));
+    }
+
+    private void addListGestures(FrameLayout area) {
+        pull = new PullRefresh(context, density, palette, this::pullable, this::pulled);
+        FrameLayout.LayoutParams top = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        top.topMargin = dp(4);
+        area.addView(pull, top);
+        rows.pull = pull;
+        recents = new RecentPanel(context, density, palette, new RecentPanel.Host() {
+            @Override public void open(String thread) { openRecent(thread); }
+            @Override public void remove(String thread) { forget(thread); }
+            @Override public void clear() { forget(null); }
+            @Override public void describe(String thread, TextView picture,
+                    java.util.function.Consumer<String> name) {
+                features.avatar(picture, thread);
+                for (NativeInbox.Message row : controller.state().threads.rows) {
+                    if (row.threadId.equals(thread)) {
+                        name.accept(NativeWebInbox.title(row));
+                        return;
+                    }
+                }
+                features.chatHeading(thread, name);
+            }
+        });
+        recents.setBackgroundColor(palette.background);
+        area.addView(recents, new FrameLayout.LayoutParams(-1, -1));
+        search.setOnFocusChangeListener((view, focused) -> {
+            if (!focused) searchInUse = false;
+            showRecents();
+        });
+        // The box can be given the focus without being asked for, so focus alone does not count.
+        search.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_UP) useSearch();
+            return false;
+        });
+        search.setOnClickListener(view -> useSearch());
+    }
+
+    private void useSearch() {
+        searchInUse = true;
+        showRecents();
+    }
+
+    private boolean onChatList() {
+        return displayed != null && displayed.screen == Screen.THREADS && displayed.list == ThreadList.CHATS;
+    }
+
+    /** The recent searches stand where the list is, while the search box is in use and empty. */
+    private void showRecents() {
+        if (recents == null || disposed) return;
+        List<String> threads = new java.util.ArrayList<>();
+        if (searchInUse && onChatList() && search.getText().toString().isEmpty()) {
+            for (String thread : features.recentSearches()) if (!features.removed(thread)) threads.add(thread);
+        }
+        if (threads.isEmpty()) recents.hide();
+        else recents.show(threads);
+        // The list keeps its place underneath, unseen and unread by TalkBack.
+        rows.setVisibility(threads.isEmpty() ? View.VISIBLE : View.INVISIBLE);
+    }
+
+    /** A chat opened from a filtered list or from the search of all chats. */
+    private void rememberIfSearched(String thread) {
+        if (features == null || !readOnly) return;
+        boolean searched = displayed.screen == Screen.SEARCH ? displayed.searchThreadId == null
+                : onChatList() && NativeInboxController.hasQueryText(query(displayed));
+        if (searched) features.rememberSearch(thread);
+    }
+
+    private void openRecent(String thread) {
+        if (!current() || !onChatList()) return;
+        features.rememberSearch(thread);
+        searchInUse = false;
+        hideKeyboard();
+        showRecents();
+        saveViewport();
+        controller.openThread(thread);
+    }
+
+    private void forget(String thread) {
+        features.forgetSearch(thread);
+        showRecents();
+    }
+
+    private boolean pullable() {
+        return current() && onChatList() && !NativeInboxController.hasQueryText(query(displayed)) && atNewest();
+    }
+
+    /**
+     * Reads the saved list again and asks the connection for older chats, the one request the list already
+     * makes. The newest chats are pushed by the connection; there is no request for them.
+     */
+    private void pulled() {
+        if (!current() || !onChatList()) return;
+        if (!features.connected()) {
+            pull.noConnection();
+            return;
+        }
+        pull.await();
+        if (!displayed.loading) controller.refreshUpdates(displayed, null);
+        if ((features.askOlder(null, 0) & 7) != NativeHistory.LOADING) pull.done();
+    }
+
+    private void pullAnswered() {
+        long state = features.olderState(null) & 7;
+        if (state == NativeHistory.LOADING) return;
+        pull.done();
+        // The older chats it saved are read along with the rows on screen.
+        if (state == NativeHistory.LOADED) growing = true;
+    }
+
+    /** A second tap on a message's text: the heart, or back again. The checks are those of the reactions bar. */
+    private void heart(NativeInbox.Message shown) {
+        if (!current()) return;
+        String heart = MessageActions.QUICK.get(0);
+        for (NativeInbox.Message now : displayed.history.rows) {
+            if (!now.id.equals(shown.id)) continue;
+            if (reactionGeneration(now) < 0) return;
+            sendBar.react(now.threadId, now.id, MessageActions.sameReaction(now.myReaction, heart) ? "" : heart);
+            return;
+        }
     }
 
     private boolean olderRefused() {
@@ -2039,6 +2197,7 @@ final class NativeInboxView {
         private int pendingMatch = -1;
         private Runnable onVisible;
         private Runnable onEdge, onPlace, onTouch, onCover;
+        private PullRefresh pull;
         private boolean posted;
         private final Runnable check = () -> {
             posted = false;
@@ -2153,7 +2312,15 @@ final class NativeInboxView {
                 cancelPosition();
                 if (onTouch != null) onTouch.run();
             }
-            return super.dispatchTouchEvent(event);
+            PullRefresh.Touch pulling = pull == null ? PullRefresh.Touch.PASS : pull.touch(event);
+            if (pulling == PullRefresh.Touch.PASS) return super.dispatchTouchEvent(event);
+            if (pulling == PullRefresh.Touch.CLAIMED) {
+                // The row under the finger lets go, so that a pull never opens or holds it.
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
+            }
+            return true;
         }
 
         boolean atEnd() {
@@ -2319,7 +2486,14 @@ final class NativeInboxView {
 
     void back() {
         if (disposed) return;
+        // Before the keyboard goes: losing the focus would close the panel and the same press would leave.
+        boolean browsing = recents != null && recents.getVisibility() == View.VISIBLE;
         hideKeyboard();
+        if (browsing) {
+            searchInUse = false;
+            showRecents();
+            return;
+        }
         if (dismissOptions()) return;
         if (sendBar != null && (sendBar.closePanel() || sendBar.cancelMode())) return;
         if (composer != null && composer.current()) {
@@ -2519,6 +2693,7 @@ final class NativeInboxView {
         search.removeCallbacks(searchPause);
         status.removeCallbacks(searchPoll);
         header.removeCallbacks(dayTurn);
+        if (pull != null) pull.done();
         dismissOptions();
         disposed = true;
         detachComposer();

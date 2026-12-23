@@ -24,6 +24,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.time.ZoneId;
 import java.util.Locale;
+import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.function.BooleanSupplier;
 import java.util.List;
@@ -121,6 +122,8 @@ final class NativeInboxAdapter extends BaseAdapter {
         waiting = rows;
         if (drafts != null && (this.screen == Screen.THREADS || screen == Screen.THREADS)) drafts.invalidatePreviews();
         this.quoted = quoted;
+        // New rows keep a waiting tap; leaving the screen does not.
+        if (this.screen != screen) taps.cancel();
         this.screen = screen;
         this.anchor = anchor;
         messages = next;
@@ -157,6 +160,22 @@ final class NativeInboxAdapter extends BaseAdapter {
 
     /** Runs a change to the height of a row, so that the list can keep a reader at its end there. */
     void onResize(Consumer<Runnable> around) { resizing = around; }
+
+    private final DoubleTap taps = new DoubleTap();
+    /** Null unless a second tap on a message's text can react to it. */
+    private Predicate<NativeInbox.Message> reactable;
+    private Consumer<NativeInbox.Message> heart;
+
+    void doubleTaps(Predicate<NativeInbox.Message> reactable, Consumer<NativeInbox.Message> heart) {
+        this.reactable = reactable;
+        this.heart = heart;
+    }
+
+    /** The one tap that may wait for a second: the one that only shows when the message was sent. */
+    private void tapped(View on, NativeInbox.Message message) {
+        boolean waits = reactable != null && reactable.test(message);
+        taps.tap(on, message.id, () -> toggleDetail(message.id), waits ? () -> heart.accept(message) : null);
+    }
 
     private void toggleDetail(String id) {
         resizing.accept(() -> {
@@ -245,6 +264,10 @@ final class NativeInboxAdapter extends BaseAdapter {
         this.replyGeneration = generation;
         this.reply = reply;
     }
+
+    private BiConsumer<NativeInbox.Message, SwipeRow.Act> listAction;
+
+    void listActions(BiConsumer<NativeInbox.Message, SwipeRow.Act> listAction) { this.listAction = listAction; }
 
     void showDrafts(ChatDrafts drafts, BooleanSupplier allowed) {
         this.drafts = drafts;
@@ -912,12 +935,11 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (features != null && features.openLink(body, downX, downY)) return;
                 if (available) features.openMedia(message);
                 else if (fromOwner == null) actions.accept(message);
-                else {
-                    toggleDetail(message.id);
-                }
+                else tapped(body, message);
             });
             body.setOnLongClickListener(!attachment && fromOwner == null ? null : view -> {
                 if (bound != generation || body.hasSelection()) return false;
+                taps.cancel();
                 actions.accept(message);
                 return true;
             });
@@ -1375,7 +1397,7 @@ final class NativeInboxAdapter extends BaseAdapter {
     /** The signed-in inbox has separate recycled rows from the local demo and search results. */
     private final class WebRow {
         long binding;
-        final LinearLayout container = new LinearLayout(context);
+        final SwipeRow container = new SwipeRow(context, density);
         final TextView avatar = new TextView(context);
         final GradientDrawable circle = new GradientDrawable();
         final TextView identity = new TextView(context);
@@ -1482,6 +1504,27 @@ final class NativeInboxAdapter extends BaseAdapter {
                 return true;
             });
             container.setLongClickable(features != null);
+            bindSwipe(row, fresh, bound);
+        }
+
+        /** A swipe opens the long press menu. TalkBack names the menu's actions on the row itself. */
+        private void bindSwipe(NativeInbox.Message row, boolean fresh, long bound) {
+            if (features == null) {
+                container.bind(null, null, new SwipeRow.Act[0], new String[0]);
+                return;
+            }
+            // An encrypted chat cannot be deleted.
+            SwipeRow.Act[] acts = row.encrypted ? new SwipeRow.Act[] {SwipeRow.Act.MUTE, SwipeRow.Act.MARK}
+                    : new SwipeRow.Act[] {SwipeRow.Act.MUTE, SwipeRow.Act.MARK, SwipeRow.Act.DELETE};
+            String[] labels = new String[acts.length];
+            labels[0] = features.muted(row.threadId) ? "Unmute" : "Mute";
+            labels[1] = fresh ? ChatDetails.MARK_READ : "Mark as unread";
+            if (labels.length > 2) labels[2] = ChatDetails.label(ChatManageFlow.Option.DELETE);
+            container.bind(() -> {
+                if (bound == generation) actions.accept(row);
+            }, act -> {
+                if (bound == generation && listAction != null) listAction.accept(row, act);
+            }, acts, labels);
         }
     }
 
