@@ -22,6 +22,11 @@ pub(super) fn available(connection: &Connection) -> Result<bool, StorageError> {
     state::exact(connection, "inbox_pinned_chats", DDL)
 }
 
+/// Whether anything is pinned. With nothing pinned, the list is queried as it always was.
+pub(super) fn any(connection: &Connection) -> Result<bool, StorageError> {
+    Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM inbox_pinned_chats)", [], |r| r.get(0))?)
+}
+
 /// Every pinned chat, read once for a whole page of the list. Only the owner adds them.
 pub(super) fn all(connection: &Connection) -> Result<HashSet<String>, StorageError> {
     if !available(connection)? {
@@ -267,6 +272,22 @@ mod tests {
         }
         assert!(reader.search_chats(&dir.db(), "7", "1", Some(&among), 1).is_err());
         assert!(store.thread_metas("7", Some(&among), 1).is_err());
+    }
+
+    #[test]
+    fn a_page_taken_among_the_pins_reads_on_when_the_last_pin_has_gone() {
+        let dir = Dir::new("pin-gone");
+        let mut store = store(&dir);
+        for id in [102, 105] {
+            store.set_chat_pin("7", &id.to_string(), Some(id)).unwrap();
+        }
+        let mut reader = InboxReader::default();
+        let among = reader.thread_summaries_page(&dir.db(), "7", None, 1).unwrap().next_cursor.unwrap();
+        for id in ["102", "105"] {
+            store.set_chat_pin("7", id, None).unwrap();
+        }
+        let next = reader.thread_summaries_page(&dir.db(), "7", Some(&among), 2).unwrap();
+        assert_eq!(next.rows.iter().map(|row| row.thread.thread_id.as_str()).collect::<Vec<_>>(), ["129", "128"]);
     }
 
     #[test]

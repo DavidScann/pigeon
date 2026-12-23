@@ -648,7 +648,7 @@ impl InboxStore {
         if list == ThreadList::Unread && !has_threads { return Ok(None); }
         // Only the whole main list puts pins first: filters, other lists and search keep theirs.
         let lifted = pins_first && with_messages && has_threads && list == ThreadList::Chats && filter.is_none()
-            && pinned_chats::available(tx)?;
+            && pinned_chats::available(tx)? && (among_pins || pinned_chats::any(tx)?);
         if among_pins && !lifted { return Err(invalid()); }
         if has_threads || with_messages {
             let searching = filter.is_some();
