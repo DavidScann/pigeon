@@ -171,7 +171,7 @@ public final class VideoRulesTest {
         check(plain != null && plain.contains("about 7 minutes"), "too long says how long would do: " + plain);
         check(refused(facts(600, 1920, 1080), ENCRYPTED, true) == null, "which is more where more is taken");
         check(VideoRules.minutes(ENCRYPTED) == 28, "for an encrypted chat: " + VideoRules.minutes(ENCRYPTED));
-        check(refused(facts((long) (VideoRules.minutes(PLAIN) * 60), 1920, 1080), PLAIN, true) == null,
+        check(refused(facts(VideoRules.minutes(PLAIN) * 60, 1920, 1080), PLAIN, true) == null,
                 "the length said is one that works");
         check(refused(facts(31 * 60, 320, 240), ENCRYPTED, true) != null, "never over half an hour");
         VideoRules.Facts huge = facts(60, 1920, 1080);
