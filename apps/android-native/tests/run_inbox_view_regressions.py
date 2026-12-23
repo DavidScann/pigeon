@@ -26,7 +26,7 @@ def main():
     host = tests / "inbox-view-host"
     source = tests.parent / "src/org/messengpui/nativeapp"
     production = [source / (name + ".java") for name in (
-        "StickerRecents", "NativeInbox", "LinkCard", "LinkCardView", "NativeWebInbox", "NativeInboxRows", "NativeInboxController", "NativeInputCallbacks",
+        "StickerRecents", "NativeInbox", "LinkCard", "LinkCardView", "ReadableContent", "ReadableCard", "NativeWebInbox", "NativeInboxRows", "NativeInboxController", "NativeInputCallbacks",
         "NativeInboxView", "NativeInboxAdapter", "NativeInboxCompose", "NativeInboxEditor", "NativeInboxActivity",
         "LatestButton", "StateMark", "NativeSendBar", "NativeSendFlow", "Mentions", "MentionStyle", "NativeE2eeText", "Palette", "EmojiText", "ChatDrafts", "NativeHistory", "ServerSearch", "RowTime", "InitialDrawable",
         "PollCard", "Polls", "PollFlow", "ChatManageFlow", "NewMessageFlow",
@@ -64,7 +64,7 @@ def main():
         run(*javac, classes, *doubles, *production, host / "NativeInboxViewTest.java", host / "ConversationLookTest.java",
             host / "MessageOverlayViewTest.java", host / "ComposerTest.java", host / "SettingsViewTest.java",
             host / "PinsAndReactionsViewTest.java", host / "JumpInChatTest.java", host / "InConversationTest.java",
-            host / "GesturesTest.java")
+            host / "GesturesTest.java", host / "ReadableRowsViewTest.java")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
             "org.messengpui.nativeapp.NativeInboxViewTest")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
@@ -81,6 +81,8 @@ def main():
             "org.messengpui.nativeapp.InConversationTest")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
             "org.messengpui.nativeapp.GesturesTest")
+        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
+            "org.messengpui.nativeapp.ReadableRowsViewTest")
     print("PASS Android API 35 compile and host inbox interactions. Device layout remains untested.")
 
 

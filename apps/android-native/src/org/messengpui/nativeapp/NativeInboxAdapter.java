@@ -974,7 +974,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean listed = wasEdited && message.earlier > 0 && features != null;
             long bound = generation;
             edited.setOnClickListener(!listed ? null : view -> {
-                if (bound == generation) features.earlierTexts(message);
+                if (bound == generation && container.bound == message) features.earlierTexts(message);
             });
             edited.setClickable(listed);
             edited.setFocusable(listed);
@@ -998,7 +998,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                 String point = shared.geoUri();
                 readable.place(shared, time.format(new Date(message.timestampMs)), palette, ground, said,
                         features == null ? null : () -> {
-                            if (bound == generation) features.openMap(point);
+                            if (bound == generation && container.bound == message) features.openMap(point);
                         });
             } else if (asked != null) {
                 readable.poll(asked, palette, ground, said);
