@@ -690,6 +690,26 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_group_names_its_typer_and_a_plain_one_to_one_does_not() {
+        use messenger_core::sqlite::inbox::{ContactName, ThreadMeta};
+        use messenger_protocol::lightspeed::TypingIndicator;
+        let dir = std::env::temp_dir().join(format!("messengpui-typers-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut store = InboxStore::open(&dir.join("inbox.sqlite"), "7").unwrap();
+        let chat = |id: &str, kind| ThreadMeta { thread_id: id.into(), name: None, kind, encrypted: false,
+            last_activity_ms: 1, unread_count: None, has_messages: false };
+        store.upsert_threads("7", &[chat("11", 1), chat("12", 2)]).unwrap();
+        store.upsert_contacts("7", &[ContactName { contact_id: "8".into(), name: Some("synthetic name".into()) }]).unwrap();
+        let shared = Shared::new(true);
+        let typing = |thread_key, sender_id| Record::Typing(TypingIndicator { thread_key, sender_id, typing: true });
+        shared.plain_activity(&mut store, "7", &[typing(11, 8), typing(12, 8), typing(12, 7)]);
+        assert_eq!(shared.typing_now("11"), Some(Vec::new()));
+        assert_eq!(shared.typing_now("12"), Some(vec!["synthetic name".to_owned()]));
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn typing_is_bounded_per_peer_expires_and_stays_out_of_status() {
         let mut state = Activity::default();
         let now = Instant::now();
