@@ -11,6 +11,7 @@ import java.util.function.Consumer;
  * <p>One press queues one batch, and chats are served in the order they were pressed. A request
  * that may have left is never repeated. Several files go one after another, each as its own message, and a chat
  * gets the next one only after the last was confirmed. Pressing again after a proven miss goes on from that file.
+ * A file a chat cannot take, such as one too large for its route, is left out there and the others still go.
  */
 final class ForwardFlow {
     enum State { READY, WAITING, SENDING, SENT, FAILED, REFUSED, UNKNOWN }
@@ -21,13 +22,19 @@ final class ForwardFlow {
      */
     interface Files {
         void prepare(int index, NativeSendFlow.Kind kind, Consumer<NativeSendFlow.File> done);
+        /** Why a chat of this kind can never take this file, or null. */
+        default String cannot(int index, NativeSendFlow.Kind kind) { return null; }
     }
 
     private static final class Row {
         State state = State.READY;
         String line = "";
-        /** How many files this chat has. */
-        int sent;
+        /** How many files this chat has, and which one is next. */
+        int sent, next;
+        /** Why a file was left out of this chat, or null. */
+        String left;
+        /** Whether the line says how far an upload is. */
+        boolean progressing;
         long connection, revision;
         String caption = "";
     }
@@ -79,6 +86,12 @@ final class ForwardFlow {
         return row == null ? "" : row.line;
     }
 
+    /** Whether the line of a chat says how far an upload to it is. */
+    boolean progressing(String thread) {
+        Row row = rows.get(thread);
+        return row != null && row.progressing;
+    }
+
     /** Whether something is still on its way to a chat. */
     boolean busy() { return active != null; }
 
@@ -107,7 +120,7 @@ final class ForwardFlow {
     /** Sends the active chat the first thing it does not have yet. */
     private void step() {
         String thread = active;
-        int index = rows.get(thread).sent;
+        int index = rows.get(thread).next;
         set(thread, State.WAITING, count == 1 ? "Preparing…" : "Sending " + (index + 1) + " of " + count + "…");
         if (!current(thread)) return;
         boolean[] answered = {false};
@@ -122,6 +135,12 @@ final class ForwardFlow {
             } else if (text != null) {
                 submitted(sender.send(thread, kind, text));
             } else {
+                String cannot = files.cannot(index, kind);
+                if (cannot != null) {
+                    rows.get(thread).left = cannot;
+                    advance(thread);
+                    return;
+                }
                 boolean[] made = {false};
                 files.prepare(index, kind, file -> {
                     if (closed || made[0]) return;
@@ -160,8 +179,24 @@ final class ForwardFlow {
             return;
         }
         request = id;
-        set(active, State.SENDING, count == 1 ? NativeE2eeText.sendState("queued", null, 0)
-                : "Sending " + (rows.get(active).sent + 1) + " of " + count + "…");
+        set(active, State.SENDING, sendingLine(rows.get(active)));
+    }
+
+    private String sendingLine(Row row) {
+        return count == 1 ? NativeE2eeText.sendState("queued", null, 0)
+                : "Sending " + (row.next + 1) + " of " + count + "\u2026";
+    }
+
+    /** Goes to the next file of the active chat, or ends it when there is none. */
+    private void advance(String thread) {
+        Row row = rows.get(thread);
+        if (++row.next < count) {
+            step();
+            return;
+        }
+        if (row.left == null) finish(State.SENT, NativeE2eeText.sendState("confirmed", null, 0));
+        // Something was left out for good, so there is nothing to press again.
+        else finish(State.REFUSED, row.left);
     }
 
     /** Looks for news about the request in flight. */
@@ -171,23 +206,37 @@ final class ForwardFlow {
         boolean known = outcome != null && NativeE2eeText.sendIsFinal(outcome.state);
         if (!known) {
             if (!sender.live()) finish(State.UNKNOWN, NativeE2eeText.sendState("unconfirmed", null, 0));
+            else uploading();
             return;
         }
-        if ("confirmed".equals(outcome.state) && ++rows.get(active).sent < count) {
+        if ("confirmed".equals(outcome.state)) {
             request = 0;
-            step();
+            rows.get(active).sent++;
+            rows.get(active).progressing = false;
+            advance(active);
             return;
         }
         String line = NativeE2eeText.sendState(outcome.state, outcome.reason, outcome.code);
-        finish("confirmed".equals(outcome.state) ? State.SENT
-                : NativeE2eeText.sendNotSent(outcome.state) ? State.FAILED
+        finish(NativeE2eeText.sendNotSent(outcome.state) ? State.FAILED
                 : "rejected".equals(outcome.state) ? State.REFUSED : State.UNKNOWN, line);
+    }
+
+    /** Says how far a large upload is, when the session knows. */
+    private void uploading() {
+        String far = MediaProgress.line(sender.progress(request));
+        if (far == null) return;
+        Row row = rows.get(active);
+        String line = (count == 1 ? "Sending\u2026 " : sendingLine(row) + " ") + far;
+        if (line.equals(row.line)) return;
+        row.progressing = true;
+        set(active, State.SENDING, line);
     }
 
     private void finish(State state, String line) {
         String thread = active;
         int sent = rows.get(thread).sent;
         rows.get(thread).caption = "";
+        rows.get(thread).progressing = false;
         active = null;
         request = 0;
         set(thread, state, state == State.SENT || sent == 0 ? line : sent + " of " + count + " sent. " + line);
@@ -210,7 +259,7 @@ final class ForwardFlow {
     int close() {
         if (closed) return 0;
         closed = true;
-        int dropped = waiting.size() + (active != null && (request == 0 || rows.get(active).sent + 1 < count) ? 1 : 0);
+        int dropped = waiting.size() + (active != null && (request == 0 || rows.get(active).next + 1 < count) ? 1 : 0);
         waiting.clear();
         return dropped;
     }

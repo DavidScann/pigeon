@@ -293,7 +293,8 @@ final class ForwardSheet {
         ((TextView) words.getChildAt(0)).setText(name);
         TextView under = (TextView) words.getChildAt(1);
         // The button already says these two, except which of several files is on its way.
-        boolean plainly = state == ForwardFlow.State.SENT || state == ForwardFlow.State.SENDING && count == 1;
+        boolean plainly = state == ForwardFlow.State.SENT
+                || state == ForwardFlow.State.SENDING && count == 1 && !flow.progressing(thread);
         String detail = !line.isEmpty() && !plainly ? line : chat.encrypted ? "" : "Not end-to-end encrypted";
         boolean chosen = first != null && first.threadId.equals(thread);
         if (chosen) detail = detail.isEmpty() ? "Chosen in Share" : "Chosen in Share · " + detail;

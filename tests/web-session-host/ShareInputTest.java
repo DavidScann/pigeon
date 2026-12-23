@@ -42,6 +42,18 @@ public final class ShareInputTest {
         check(ShareInput.kind("image/png") == NativeInbox.KIND_IMAGE && ShareInput.kind("video/mp4") == NativeInbox.KIND_VIDEO
                 && ShareInput.kind("audio/mp4") == NativeInbox.KIND_AUDIO
                 && ShareInput.kind("text/plain") == NativeInbox.KIND_DOCUMENT, "kinds");
+        check(ShareInput.label(3, 3, 0).equals("3 files") && ShareInput.label(1, 1, 1).equals("1 file \u00b7 1 picture made smaller"),
+                ShareInput.label(1, 1, 1));
+        check(ShareInput.label(2, 4, 0).equals("2 files selected. Skipped 2 (unreadable, over 100 MB, or no room).")
+                && ShareInput.label(2, 3, 2).endsWith("no room). 2 pictures made smaller"), ShareInput.label(2, 3, 2));
+        check(ShareInput.routeNote(LargeAttachment.PLAIN) == null
+                && ShareInput.routeNote(LargeAttachment.PLAIN + 1).equals("Files over 25 MB go to end-to-end encrypted chats only."),
+                "said only when some chats cannot take a file");
+        long large = LargeAttachment.ENCRYPTED;
+        check(MediaFiles.keeps(0, 0, large) && MediaFiles.keeps(large, large, large),
+                "two of the largest, and room to seal one");
+        check(!MediaFiles.keeps(2 * large, large, large) && MediaFiles.keeps(2 * large, large, 1_000_000),
+                "a third of them would not leave that room");
         System.out.println("ShareInputTest: " + assertions + " assertions passed");
     }
 }

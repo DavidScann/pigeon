@@ -45,11 +45,21 @@ final class ShareInput {
         return written == null ? null : written.substring(written.lastIndexOf('@') + 1);
     }
 
-    /** What the list says it will send, and how much of the share is missing from that. */
-    static String label(int opened, int shared) {
+    /** What the list says it will send, how much of the share is missing from that, and what was made smaller. */
+    static String label(int opened, int shared, int smaller) {
         String files = opened == 1 ? "1 file" : opened + " files";
         int missing = shared - opened;
-        return missing == 0 ? files : files + " selected. Skipped " + missing + " (unreadable or over 8 MB).";
+        String line = missing == 0 ? files : files + " selected. Skipped " + missing + " (unreadable, over "
+                + LargeAttachment.ENCRYPTED / 1_000_000 + " MB, or no room).";
+        if (smaller == 0) return line;
+        return line + (missing == 0 ? " \u00b7 " : " ") + (smaller == 1 ? "1 picture" : smaller + " pictures")
+                + " made smaller";
+    }
+
+    /** What is said above the chats when a file is too large for some of them, or null. */
+    static String routeNote(long largest) {
+        return largest <= LargeAttachment.PLAIN ? null : "Files over " + LargeAttachment.PLAIN / 1_000_000
+                + " MB go to end-to-end encrypted chats only.";
     }
 
     /** The stored kind a file of this type is sent as. */
