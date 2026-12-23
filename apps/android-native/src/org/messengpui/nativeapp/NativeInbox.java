@@ -489,11 +489,11 @@ final class NativeInbox {
     }
 
     /**
-     * Like {@link #readThreadMetas} for one folder list: 1 message requests, 2 spam, 3 archived.
+     * Like {@link #readThreadMetas} for one other list: 1 message requests, 2 spam, 3 archived, 4 unread.
      * The Chats list holds none of them.
      */
     static Future<Page> readThreadList(String path, String account, int list, String cursor, int limit) {
-        if (!validCommon(path, account, cursor, limit) || list < 1 || list > 3) {
+        if (!validCommon(path, account, cursor, limit) || list < 1 || list > 4) {
             return completed(Page.failure(Error.INVALID_REQUEST));
         }
         return submit(() -> readThreadListNative(path, account, list, cursor, limit));
