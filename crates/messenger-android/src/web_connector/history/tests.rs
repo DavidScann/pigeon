@@ -359,11 +359,99 @@ fn mailbox_snapshot_closes_a_gap_only_for_an_advanced_plain_chat() {
     let Record::MessageRange(mut encrypted) = page(600, 600, true) else { unreachable!() };
     encrypted.thread_key = 43;
     let records = [start, page(600, 600, true), Record::MessageRange(encrypted)];
-    assert_eq!(new_heads(&f.db, "7", &records), ["42"]);
-    assert!(new_heads(&f.db, "7", &records[1..]).is_empty());
-    assert!(new_heads(&f.db, "7", &[records[0].clone(), page(500, 500, true)]).is_empty());
+    let gaps = new_heads(&f.db, "7", &records, false);
+    assert_eq!(gaps, [(42, 500)]);
+    assert!(new_heads(&f.db, "7", &records[1..], false).is_empty());
+    assert_eq!(new_heads(&f.db, "7", &records[1..], true), gaps, "prefetched rows omit SyncStart");
+    assert!(new_heads(&f.db, "7", &[records[0].clone(), page(500, 500, true)], false).is_empty());
+    assert!(new_heads(&f.db, "wrong", &records, true).is_empty());
     f.receive(&records);
-    f.ask(0);
+    f.shared.catch_up(&gaps, f.now);
     f.drain();
     assert_eq!(f.gateway.messages, [(42, 600, "mid.600".to_owned())]);
+    f.receive(&records);
+    assert_eq!(f.state(), Older::Loading, "the same mailbox head is not a failed page");
+    f.receive(&[page(500, 590, true)]);
+    f.drain();
+    assert_eq!(f.gateway.messages.len(), 1);
+    assert_eq!(f.state(), Older::Loaded);
+}
+
+#[test]
+fn startup_gaps_wait_for_sync_then_follow_pages_to_the_stored_head() {
+    let mut f = Fixture::new();
+    f.shared.set_phase(Phase::Syncing);
+    f.receive(&[page(100, 200, true), page(800, 900, true)]);
+    f.shared.catch_up(&[(42, 200)], f.now);
+    f.drain();
+    assert_eq!(f.state(), Older::Loading);
+    assert!(f.gateway.messages.is_empty());
+    assert_eq!(f.ask(0), Older::Unavailable, "ordinary reads still need a live connection");
+    f.shared.set_phase(Phase::Live);
+    f.drain();
+    assert_eq!(f.gateway.messages[0].1, 800);
+    for (min, max) in [(600, 795), (400, 590), (200, 399)] {
+        f.receive(&[page(min, max, true)]);
+        f.drain();
+    }
+    assert_eq!(f.state(), Older::Loaded);
+    assert_eq!(f.floor(), 100, "the last answer joined the earlier saved span");
+    assert_eq!(f.gateway.messages.iter().map(|q| q.1).collect::<Vec<_>>(), [800, 600, 400]);
+    f.ask(0);
+    f.drain();
+    assert_eq!(f.gateway.messages[3].1, 100, "scrolling can still continue");
+}
+
+#[test]
+fn a_new_head_while_reading_an_older_range_is_served_next() {
+    let mut f = Fixture::new();
+    f.receive(&[page(100, 300, true)]);
+    f.ask(0);
+    f.drain();
+    f.receive(&[page(500, 600, true)]);
+    f.shared.catch_up(&[(42, 300)], f.now);
+    f.receive(&[page(800, 900, true)]);
+    f.shared.catch_up(&[(42, 600)], f.now);
+    f.drain();
+    assert_eq!(f.gateway.messages.len(), 1, "only one read at a time");
+    f.receive(&[page(50, 99, false)]);
+    f.drain();
+    assert_eq!(f.gateway.messages[1].1, 800);
+    f.receive(&[page(580, 790, true)]);
+    f.drain();
+    assert_eq!(f.gateway.messages[2].1, 500);
+    f.receive(&[page(290, 480, true)]);
+    f.drain();
+    assert_eq!((f.state(), f.gateway.messages.len()), (Older::Complete, 3));
+}
+
+#[test]
+fn a_background_read_is_bounded_and_never_retries_a_refusal_or_stalled_page() {
+    for failure in ["bound", "refusal", "stall", "timeout", "ended"] {
+        let mut f = Fixture::new();
+        f.receive(&[page(900, 950, true)]);
+        f.shared.catch_up(&[(42, 10)], f.now);
+        f.drain();
+        match failure {
+            "bound" => {
+                for n in 0..MAX_CATCH_UP_PAGES {
+                    let min = 900 - i64::from(n) - 1;
+                    f.shared.catch_up(&[(42, 12)], f.now);
+                    f.receive(&[page(min, min, true)]);
+                    f.drain();
+                }
+                assert_eq!(f.gateway.messages.len(), MAX_CATCH_UP_PAGES as usize);
+                assert_eq!(f.state(), Older::Loaded);
+                continue;
+            }
+            "refusal" => f.shared.history_answered(1, false),
+            "stall" => f.receive(&[page(900, 900, true)]),
+            "timeout" => f.now += MAX_WAIT,
+            _ => f.shared.finish_history(),
+        }
+        f.drain();
+        f.now += MAX_WAIT;
+        f.drain();
+        assert_eq!((f.state(), f.gateway.messages.len()), (Older::Failed, 1), "{failure}");
+    }
 }

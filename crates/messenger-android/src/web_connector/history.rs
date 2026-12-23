@@ -3,7 +3,8 @@
 //! **Unverified on a live account.** Java names what it shows; only the socket
 //! thread sends. Every request is read only. One request for a chat is open at
 //! a time, and it ends when its range arrives, when the server refuses it or
-//! after a time limit. Nothing is asked for again without a new call from Java.
+//! after a time limit. A new mailbox head can also queue a bounded catch-up
+//! to the last known message, including while the initial sync is running.
 //!
 //! Ranges of a chat are stored ([`messenger_core::sqlite::inbox::HistorySpan`]).
 //! The ranges of the chat list last for one session, because every session
@@ -17,6 +18,8 @@ const MAX_WAIT: Duration = Duration::from_secs(30);
 /// How soon a failed request can be made again.
 const COOL_DOWN: Duration = Duration::from_secs(5);
 const MAX_CHATS: usize = 32;
+/// Limit background backfill after a long absence. Scrolling can continue it.
+const MAX_CATCH_UP_PAGES: u8 = 8;
 /// Folders of the chat list whose ranges are followed.
 const MAX_FOLDERS: usize = 16;
 
@@ -77,6 +80,12 @@ struct Chat {
     thread: i64,
     shown_ms: i64,
     stage: Stage,
+    gap: Option<Gap>,
+}
+
+struct Gap {
+    through_ms: i64,
+    pages_left: u8,
 }
 
 /// How far one folder of the chat list is loaded.
@@ -185,18 +194,22 @@ impl List {
 /// A mailbox snapshot can contain only the last row of a burst. If its
 /// range starts after our saved head, fetch the adjoining page through the
 /// normal history queue. Repeated snapshots and older pages do no work.
-pub(super) fn new_heads(store: &InboxStore, account: &str, records: &[Record]) -> Vec<String> {
-    if !records.iter().any(|r| matches!(r, Record::SyncStart(start) if start.database_id == 1)) {
+pub(super) fn new_heads(store: &InboxStore, account: &str, records: &[Record], initial: bool) -> Vec<(i64, i64)> {
+    if !initial && !records.iter().any(|r| matches!(r, Record::SyncStart(start) if start.database_id == 1)) {
         return Vec::new();
     }
     records.iter().filter_map(|record| {
         let Record::MessageRange(range) = record else { return None };
         if !range.has_more_before || range.has_more_after || range.thread_key <= 0 { return None; }
-        let min = u64::try_from(range.min_timestamp_ms?).ok()?;
+        let min = range.min_timestamp_ms?;
+        if min <= 0 || range.min_message_id.as_ref().is_none_or(|id| id.is_empty() || id.len() > 512) {
+            return None;
+        }
         let thread = range.thread_key.to_string();
         if !plain::plain_thread(store, account, &thread) { return None; }
         let page = store.history_page(account, &thread, None, 1).ok()?;
-        (page.messages.first()?.timestamp_ms < min).then_some(thread)
+        let previous = i64::try_from(page.messages.first()?.timestamp_ms).ok()?;
+        (previous > 0 && previous < min).then_some((range.thread_key, previous))
     }).take(MAX_CHATS).collect()
 }
 
@@ -211,11 +224,36 @@ impl Shared {
         let Some(thread) = plain::key(thread).filter(|_| self.live()) else {
             return Progress(Older::Unavailable, 0);
         };
+        self.queue_history(thread, shown_ms.max(0), None, now)
+    }
+
+    /// The newest page often arrives before all three subscriptions have
+    /// finished syncing. Keep its gap until the connection can issue reads.
+    pub(super) fn catch_up(&self, gaps: &[(i64, i64)], now: Instant) {
+        for &(thread, through_ms) in gaps {
+            let gap = Gap { through_ms, pages_left: MAX_CATCH_UP_PAGES };
+            // older_history returns Stored once the joined span reaches the old head.
+            self.queue_history(thread, through_ms.saturating_add(1), Some(gap), now);
+        }
+    }
+
+    fn queue_history(&self, thread: i64, shown_ms: i64, gap: Option<Gap>, now: Instant) -> Progress {
         let mut history = lock(&self.history);
         let chats = &mut history.chats;
         if let Some(index) = chats.iter().position(|c| c.thread == thread) {
-            if !chats[index].stage.accepts(now) {
-                return chats[index].stage.progress();
+            let chat = &mut chats[index];
+            if !chat.stage.accepts(now) {
+                if let Some(new) = gap && !matches!(chat.stage, Stage::Done(..)) {
+                    // An overlapping snapshot cannot displace the earlier goal,
+                    // start a second request or refill the automatic page budget.
+                    if let Some(old) = &mut chat.gap {
+                        old.through_ms = old.through_ms.min(new.through_ms);
+                    } else {
+                        chat.gap = Some(new);
+                    }
+                    chat.shown_ms = chat.shown_ms.min(shown_ms);
+                }
+                return chat.stage.progress();
             }
             chats.remove(index);
         } else if chats.len() >= MAX_CHATS {
@@ -230,8 +268,9 @@ impl Shared {
         }
         chats.push_back(Chat {
             thread,
-            shown_ms: shown_ms.max(0),
+            shown_ms,
             stage: Stage::Queued,
+            gap,
         });
         Progress(Older::Loading, 0)
     }
@@ -282,11 +321,14 @@ impl Shared {
         account: &str,
         now: Instant,
     ) {
+        if lock(&self.status).phase == Phase::Syncing {
+            return;
+        }
         let mut changed = false;
         let mut queued = Vec::new();
         for chat in &mut lock(&self.history).chats {
             match &chat.stage {
-                Stage::Queued => queued.push((chat.thread, chat.shown_ms)),
+                Stage::Queued => queued.push((chat.thread, chat.shown_ms, chat.gap.is_some())),
                 Stage::Waiting { until, .. } if now >= *until => {
                     chat.stage = Stage::Done(Older::Failed, now, chat.stage.progress().1);
                     changed = true;
@@ -294,7 +336,7 @@ impl Shared {
                 _ => {}
             }
         }
-        for (thread, shown_ms) in queued {
+        for (thread, shown_ms, catching_up) in queued {
             // Java reads the state through this lock, so it is not held here.
             let from = {
                 let _writer = inbox_write_lock();
@@ -314,7 +356,9 @@ impl Shared {
                     }
                 }
                 Ok(OlderHistory::Before { timestamp_ms, .. }) => done(Older::Failed, timestamp_ms),
-                Ok(OlderHistory::Stored { floor_ms }) => done(Older::Stored, floor_ms),
+                Ok(OlderHistory::Stored { floor_ms }) => {
+                    done(if catching_up { Older::Loaded } else { Older::Stored }, floor_ms)
+                }
                 Ok(OlderHistory::Complete) => done(Older::Complete, 0),
                 Ok(OlderHistory::Unavailable) => done(Older::Unavailable, 0),
                 Err(error) => {
@@ -405,6 +449,17 @@ impl Shared {
                             }
                             _ => None,
                         });
+                        // A repeated one-row mailbox snapshot can cross an outstanding request
+                        // for older history. It says nothing about whether that request advanced.
+                        if range.has_more_before && !range.has_more_after
+                            && waiting.as_ref().is_some_and(|(ms, id)| {
+                                range.min_timestamp_ms == Some(*ms)
+                                    && range.min_message_id.as_ref() == Some(id)
+                            })
+                            && records.iter().any(|r| matches!(r, Record::SyncStart(s) if s.database_id == 1))
+                        {
+                            continue;
+                        }
                         let (span, older) = read_range(range, waiting);
                         spans.extend(span);
                         finished.extend(older.map(|older| {
@@ -461,7 +516,18 @@ impl Shared {
                     } else {
                         (older, floor)
                     };
-                    chat.stage = Stage::Done(older, now, floor);
+                    // Re-evaluate the newest *joined* span after each advancing page. A new
+                    // head may have arrived while we were waiting for an older range.
+                    if matches!(older, Older::Loaded | Older::Complete)
+                        && let Some(gap) = &mut chat.gap
+                        && gap.pages_left > 1
+                    {
+                        gap.pages_left -= 1;
+                        chat.shown_ms = gap.through_ms.saturating_add(1);
+                        chat.stage = Stage::Queued;
+                    } else {
+                        chat.stage = Stage::Done(older, now, floor);
+                    }
                 }
             }
         }

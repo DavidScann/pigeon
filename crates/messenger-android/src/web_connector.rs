@@ -912,12 +912,14 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
             // Last, so that everything being sent has left first.
             shared.drain_presence(&mut connector,&store,&account,Instant::now());
         }
+        // The first poll also returns the prefetched inbox without its SyncStart markers.
+        let initial = !sequence_started;
         sequence_started = true;
         for event in connector.poll(Instant::now(), POLL_BUDGET) {
             match event {
                 ConnectorEvent::Records { mut records, .. } => {
                     removals::retain_final(&mut records);
-                    let gaps = history::new_heads(&store, &account, &records);
+                    let gaps = history::new_heads(&store, &account, &records, initial);
                     let (threads, messages) = map_records(&records);
                     outbox.name_sends(&shared, &records);
                     let save = media_pages.apply_page(&shared, &mut store, &account, &records,
@@ -966,9 +968,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                             outbox.observe_removals(&shared,&store,&records);
                             shared.plain_activity(&mut store,&account,&records);
                             shared.observe_history(&mut store,&account,&records);
-                            for thread in gaps {
-                                shared.ask_older(&thread, 0, Instant::now());
-                            }
+                            shared.catch_up(&gaps, Instant::now());
                             shared.observe_message_search(&mut store,&account,&records);
                             shared.observe_shared_media(&mut store,&account,&records);
                             for thread in &threads { seen_threads.insert(thread.thread_id.clone(), thread.encrypted); }

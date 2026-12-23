@@ -109,7 +109,12 @@ signed in on Meta's page and solved a reCAPTCHA themselves. No message was sent.
   cursor. A reply to that resume can echo the notice. Request IDs and a
   one-use cursor check keep it from triggering another read. No chat needs
   to be open. When a snapshot starts after a plain chat's saved head, Android
-  requests the adjoining history page to recover messages within the burst.
+  follows older pages back to the previous head. Prefetched rows can arrive
+  before the subscriptions are ready, so the request waits for live sync.
+  Overlapping snapshots share one request per chat. A refusal, a stalled
+  range, a timeout or eight automatic pages stops the backfill. Scrolling
+  can continue it. The queue holds up to 32 chats. Multi-page catch-up and
+  overlap were checked with synthetic ranges.
   Encrypted message bodies still arrive over the separate encrypted connection.
 - **Scope of this observation.** That run covered plain text and thread metadata.
   Later builds resolve names from contacts and participants and handle supported
