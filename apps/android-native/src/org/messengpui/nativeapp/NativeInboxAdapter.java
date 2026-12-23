@@ -1,6 +1,7 @@
 package org.messengpui.nativeapp;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -89,6 +90,34 @@ final class NativeInboxAdapter extends BaseAdapter {
     /** Set by the view before the first row is built. */
     Palette palette = Palette.LIGHT;
     int accent = Palette.LIGHT.outgoing;
+    /** The open chat's theme, or null for the usual look; set through {@link #look}. */
+    private ThemeLook look;
+    /** Every bubble of one side shows the same sheet. */
+    private final ThemedBubble.Shade ownShade = new ThemedBubble.Shade(), otherShade = new ThemedBubble.Shade();
+    /** Whether something lies behind the rows, which then leave their ground clear. */
+    boolean backdrop;
+
+    void look(ThemeLook next) {
+        look = next;
+        if (next == null) return;
+        int height = context.getResources().getDisplayMetrics().heightPixels;
+        ownShade.set(next.own.colors, height);
+        if (next.other != null) otherShade.set(next.other.colors, height);
+    }
+
+    /** Draws again the bubbles that moved since they were drawn, so their colors stay with the screen. */
+    void follow(ViewGroup list) {
+        for (int i = 0; i < list.getChildCount(); i++) {
+            Object row = list.getChildAt(i).getTag();
+            if (row instanceof HistoryRow) ((HistoryRow) row).bubble.follow();
+            else if (row instanceof WaitingRow) ((WaitingRow) row).bubble.follow();
+        }
+    }
+
+    /** What a row lays behind itself for this ground of its own. */
+    private int cleared(int ground) { return backdrop && ground == palette.background ? 0 : ground; }
+
+    private int inkOnAccent() { return look == null ? palette.inkOn(accent) : look.accentInk; }
     private long generation;
     /** The message the reader was just taken to, lit at this strength from 1 down to 0. */
     private String highlighted;
@@ -275,6 +304,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         @Override public NativeInboxView.Features features() { return features; }
         @Override public Palette palette() { return palette; }
         @Override public int accent() { return accent; }
+        @Override public int ground() { return cleared(palette.background); }
         @Override public long generation() { return generation; }
         @Override public void open(NativeInbox.Message message) { features.openMedia(message); }
         @Override public void actions(NativeInbox.Message message) {
@@ -782,7 +812,9 @@ final class NativeInboxAdapter extends BaseAdapter {
                 return super.onTouchEvent(event);
             }
         };
-        final GradientDrawable bubble = new GradientDrawable();
+        final ThemedBubble bubble = new ThemedBubble();
+        /** The body's own link color, kept while a theme has it. */
+        private ColorStateList links;
         /** Inline picture of an attachment. Hidden for text and for kinds without a preview. */
         final PreviewImage preview = new PreviewImage(context);
         final TextView edited = new TextView(context);
@@ -811,7 +843,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             int ground = matched ? palette.selection
                     : message != null && message.id.equals(highlighted)
                     ? palette.between(palette.background, palette.selection, glow) : palette.background;
-            container.setBackgroundColor(ground);
+            container.setBackgroundColor(cleared(ground));
             // An unsent message keeps its outline.
             if (message != null && !message.unsent) {
                 bubble.setStroke(ringed ? dp(2) : 0, ground);
@@ -1037,6 +1069,17 @@ final class NativeInboxAdapter extends BaseAdapter {
             // An unsent message is an outline. A reply is ringed in the row's color, to stand off what it quotes.
             bubble.setColor(big ? 0 : blue ? accent : selected ? palette.selectionBubble
                     : message.unsent ? 0 : palette.incoming);
+            // Only a theme has fills of its own, and only for a bubble that would have had a usual one.
+            ThemeLook.Fill fill = look == null || big || message.unsent || selected ? null
+                    : blue ? look.own : own ? null : look.other;
+            bubble.shade(fill == null ? null : blue ? ownShade : otherShade);
+            if (fill != null) {
+                if (links == null) links = body.getLinkTextColors();
+                body.setLinkTextColor(fill.ink);
+            } else if (links != null) {
+                body.setLinkTextColor(links);
+                links = null;
+            }
             matched = selected;
             ringed = reference != null && !big;
             if (message.unsent) bubble.setStroke(dp(1), palette.divider);
@@ -1050,7 +1093,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             body.setText(text);
             if (features != null && !message.unsent) features.addresses(body);
             // An unsent message is a notice, not text: quieter than the rest.
-            body.setTextColor(blue ? palette.inkOn(accent) : message.unsent ? palette.muted : palette.ink);
+            body.setTextColor(fill != null ? fill.ink
+                    : blue ? inkOnAccent() : message.unsent ? palette.muted : palette.ink);
             // How far our message got, in words: the line a tap shows, and the last thing TalkBack says.
             String reached = !own || message.unsent ? null
                     : NativeE2eeText.reached(message.seenBy, message.seen, message.delivered);
@@ -1221,7 +1265,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             }
             voice.setVisibility(View.VISIBLE);
             voice.style(blue ? accent : selected ? palette.selectionBubble : palette.incoming,
-                    blue ? palette.inkOn(accent) : palette.ink);
+                    blue ? inkOnAccent() : palette.ink);
             paint();
             features.voiceBubble(voice, message, said, told);
             long bound = generation;
@@ -1445,7 +1489,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         final TextView identity = new TextView(context);
         final TextView quote = new TextView(context);
         final TextView body = new TextView(context);
-        final GradientDrawable bubble = new GradientDrawable();
+        final ThemedBubble bubble = new ThemedBubble();
         final StateMark mark = new StateMark(context);
 
         WaitingRow() {
@@ -1516,8 +1560,9 @@ final class NativeInboxAdapter extends BaseAdapter {
             String said = said(row);
             boolean big = row.thing == null && EmojiText.isBig(said);
             bubble.setColor(big ? 0 : accent);
+            bubble.shade(big || look == null ? null : ownShade);
             body.setTextSize(big ? 16 * EmojiText.BIG_SCALE : 16);
-            body.setTextColor(palette.inkOn(accent));
+            body.setTextColor(look == null || big ? inkOnAccent() : look.own.ink);
             body.setText(said);
             body.setContentDescription("You. " + said + (row.confirmed() ? ". Sent" : ". Sending"));
             mark.show(row.confirmed() ? StateMark.SENT : StateMark.SENDING, accent, palette.background);

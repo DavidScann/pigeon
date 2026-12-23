@@ -22,6 +22,10 @@ public class TextView extends View {
     public void setText(CharSequence value) { text = value == null ? "" : value; }
     public CharSequence getText() { return text; }
     public void setTextColor(int value) { color = value; }
+    private android.content.res.ColorStateList linkColors = android.content.res.ColorStateList.valueOf(0xff0000ee);
+    public android.content.res.ColorStateList getLinkTextColors() { return linkColors; }
+    public void setLinkTextColor(int value) { linkColors = android.content.res.ColorStateList.valueOf(value); }
+    public void setLinkTextColor(android.content.res.ColorStateList value) { linkColors = value; }
     public int getCurrentTextColor() { return color; }
     public void setTextSize(float value) { textSize = value; }
     public void setTextSize(int unit, float value) { textSize = value; }

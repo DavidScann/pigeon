@@ -32,6 +32,8 @@ final class PhotoGridRow {
         NativeInboxView.Features features();
         Palette palette();
         int accent();
+        /** What the row lays behind itself. */
+        default int ground() { return palette().background; }
         /** Counts the rows submitted: a press on a row bound before the last one does nothing. */
         long generation();
         void open(NativeInbox.Message message);
@@ -431,7 +433,7 @@ final class PhotoGridRow {
         own = info.own;
         roundTop = line.top;
         roundBottom = line.bottom;
-        container.setBackgroundColor(host.palette().background);
+        container.setBackgroundColor(host.ground());
         container.setGravity(own ? Gravity.END : Gravity.START);
         boolean start = info.start && line.top;
         container.setPaddingRelative(info.side, dp(start ? 5 : 0), info.end, dp(2));
