@@ -314,7 +314,51 @@ public final class NativeSendFlowTest {
         check(kept.size() == 16 && kept.get(0).words.equals("m5"), "the oldest go first");
     }
 
+    /** A file held on disk of a stated length, sparse, so that none of it is written. */
+    private static MediaData onDisk(long length) {
+        try {
+            java.io.File file = java.io.File.createTempFile("send-flow", "");
+            try (java.io.RandomAccessFile open = new java.io.RandomAccessFile(file, "rw")) { open.setLength(length); }
+            return MediaData.take(file);
+        } catch (java.io.IOException failed) { throw new AssertionError(failed); }
+    }
+
+    private static boolean submits(Kind kind, String mime, long length) {
+        Fake fake = new Fake();
+        fake.kind = kind;
+        NativeSendFlow flow = ready(fake, new int[1]);
+        MediaData data = onDisk(length);
+        boolean sent = flow.submitFile("100", new NativeSendFlow.File("name", mime, data, 0, 0, new byte[0]));
+        check(fake.files.size() == (sent ? 1 : 0), "a refused file reaches no session");
+        data.release();
+        return sent;
+    }
+
+    /** Files sent from disk: each route's own limit, and only the kinds that can be. */
+    private static void largeFiles() {
+        check(submits(Kind.ENCRYPTED, "video/mp4", LargeAttachment.ENCRYPTED), "encrypted takes 100 MB");
+        check(!submits(Kind.ENCRYPTED, "video/mp4", LargeAttachment.ENCRYPTED + 1), "and no byte more");
+        check(submits(Kind.PLAIN, "application/pdf", LargeAttachment.PLAIN), "plain takes 25 MB");
+        check(!submits(Kind.PLAIN, "application/pdf", LargeAttachment.PLAIN + 1), "and no byte more there");
+        check(submits(Kind.ENCRYPTED, "application/pdf", LargeAttachment.PLAIN + 1), "the limit is the route's");
+        check(!submits(Kind.ENCRYPTED, "image/jpeg", AttachmentInput.LIMIT + 1L), "a picture stays in memory");
+        MediaData data = onDisk(AttachmentInput.LIMIT + 1L);
+        NativeSendFlow.File file = new NativeSendFlow.File("name", "video/mp4", data, 3, 4, new byte[0]);
+        NativeSendFlow.File captioned = file.withCaption("words");
+        check(captioned.large == data && captioned.width == 3 && captioned.height == 4 && captioned.bytes.length == 0,
+                "a caption keeps what is sent");
+        Fake fake = new Fake();
+        NativeSendFlow flow = ready(fake, new int[1]);
+        check(flow.submitFile("100", captioned) && !flow.submitFile("100", captioned) && fake.sent.size() == 1,
+                "one file, one request");
+        fake.outcomes.put(1L, out("unconfirmed", "timed_out", 0));
+        flow.refresh();
+        check(flow.unknown() && flow.takeRestore() == null && fake.sent.size() == 1, "nothing is sent again");
+        data.release();
+    }
+
     public static void main(String[] args) {
+        largeFiles();
         int[] redraws = { 0 };
         waitingRows();
 

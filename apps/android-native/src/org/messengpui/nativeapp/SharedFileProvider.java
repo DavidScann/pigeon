@@ -69,7 +69,7 @@ public final class SharedFileProvider extends ContentProvider {
         if (context != null) {
             STORE.erase(directory(context));
             // Nor does anything survive that was reading a large attachment.
-            MediaFiles.of(context).sweep();
+            MediaFiles.in(context.getNoBackupFilesDir()).sweep();
         }
         return true;
     }

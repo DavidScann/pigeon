@@ -1,6 +1,5 @@
 package org.messengpui.nativeapp;
 
-import android.content.Context;
 import java.io.File;
 
 /**
@@ -24,9 +23,8 @@ final class MediaFiles {
 
     MediaFiles(File directory) { this.directory = directory; }
 
-    static MediaFiles of(Context context) {
-        return new MediaFiles(new File(context.getNoBackupFilesDir(), DIRECTORY));
-    }
+    /** {@code noBackup} is the app's no-backup directory. */
+    static MediaFiles in(File noBackup) { return new MediaFiles(new File(noBackup, DIRECTORY)); }
 
     /**
      * How long a file may be now. {@code usable} is the free space, {@code taken} what is held or promised.

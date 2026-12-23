@@ -1,6 +1,7 @@
 package org.messengpui.nativeapp;
 
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -67,14 +68,19 @@ final class MediaData {
      * Takes up the file a transfer made. Its name is gone when this returns, whatever happens. One that fits
      * the memory limit is read into memory.
      */
-    static MediaData adopt(File file) throws IOException {
+    static MediaData adopt(File file) throws IOException { return adopt(file, AttachmentInput.LIMIT); }
+
+    /** As {@link #adopt}, staying a file whatever its size, for one that is handed on by its descriptor. */
+    static MediaData take(File file) throws IOException { return adopt(file, 0); }
+
+    private static MediaData adopt(File file, long inMemory) throws IOException {
         RandomAccessFile open = null;
         boolean kept = false;
         try {
             open = new RandomAccessFile(file, "r");
             long length = open.length();
             if (length <= 0) throw new IOException("Empty");
-            if (length <= AttachmentInput.LIMIT) {
+            if (length <= inMemory) {
                 byte[] bytes = new byte[(int) length];
                 open.readFully(bytes);
                 return of(bytes);
@@ -157,6 +163,14 @@ final class MediaData {
             }
         } finally {
             Arrays.fill(piece, (byte) 0);
+        }
+    }
+
+    /** The open file, or a failure for one held in memory or gone. */
+    FileDescriptor descriptor() throws IOException {
+        synchronized (content) {
+            if (released || content.file == null) throw new IOException("Attachment no longer held");
+            return content.file.getFD();
         }
     }
 

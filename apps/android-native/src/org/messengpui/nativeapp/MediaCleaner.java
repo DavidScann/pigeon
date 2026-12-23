@@ -1,5 +1,6 @@
 package org.messengpui.nativeapp;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -381,7 +382,7 @@ final class MediaCleaner {
     }
 
     /** The boxes between two offsets, or null. A size of zero, "to the end", is allowed at the top only. */
-    private static List<Box> boxes(byte[] d, int at, int end, boolean top) {
+    private static List<Box> boxes(ByteBuffer d, int at, int end, boolean top) {
         List<Box> found = new ArrayList<>();
         while (at < end) {
             if (end - at < 8) return null;
@@ -397,7 +398,7 @@ final class MediaCleaner {
                 size = end - at;
             }
             if (size < head || size > end - at || found.size() == MAX_PARTS) return null;
-            found.add(new Box(at, (int) size, head, new String(d, at + 4, 4, StandardCharsets.ISO_8859_1)));
+            found.add(new Box(at, (int) size, head, ascii(d, at + 4)));
             at += (int) size;
         }
         return found;
@@ -412,12 +413,36 @@ final class MediaCleaner {
             (byte) 0x93, (byte) 0x88, 0x14, 0x58, 0x7a, 0x02, 0x52, 0x1f, (byte) 0xdd};
 
     private static final class Movie {
-        final byte[] d;
+        final ByteBuffer d;
         final List<Box> blank = new ArrayList<>();
         final List<Box> media = new ArrayList<>();
         boolean whole = true, tracks;
 
-        Movie(byte[] d) { this.d = d; }
+        Movie(ByteBuffer d) { this.d = d; }
+
+        /**
+         * Blanks what {@code this} marked, in {@code out}, which holds the same file. A box keeps its place and
+         * size under the name of free space, and its body is zeroed. True when any byte changed.
+         */
+        boolean blank(ByteBuffer out) {
+            boolean changed = false;
+            byte[] free = {'f', 'r', 'e', 'e'};
+            for (Box box : blank) {
+                if (!box.name.equals("skip")) {
+                    for (int i = 0; i < 4; i++) {
+                        changed |= out.get(box.at + 4 + i) != free[i];
+                        out.put(box.at + 4 + i, free[i]);
+                    }
+                }
+                for (int at = box.body(); at < box.end(); at++) {
+                    if (out.get(at) != 0) {
+                        changed = true;
+                        out.put(at, (byte) 0);
+                    }
+                }
+            }
+            return changed;
+        }
 
         /**
          * The boxes inside {@code parent} that are known to be needed to play. Every other one, with the location,
@@ -438,7 +463,7 @@ final class MediaCleaner {
 
         private boolean spherical(Box box) {
             if (!box.name.equals("uuid") || box.size - box.head < 16) return false;
-            for (int i = 0; i < 16; i++) if (d[box.body() + i] != SPHERICAL[i]) return false;
+            for (int i = 0; i < 16; i++) if (d.get(box.body() + i) != SPHERICAL[i]) return false;
             return true;
         }
 
@@ -463,7 +488,7 @@ final class MediaCleaner {
                 for (Box part : parts) {
                     if (part.name.equals("hdlr")) {
                         if (part.size - part.head < 12) return false;
-                        String handler = new String(d, part.body() + 8, 4, StandardCharsets.ISO_8859_1);
+                        String handler = ascii(d, part.body() + 8);
                         media = true;
                         if (handler.equals("vide") || handler.equals("soun")) tracks = true;
                         // A track of samples that are neither: a place can be written into those, over time.
@@ -524,14 +549,39 @@ final class MediaCleaner {
     }
 
     private static Cleaned movie(byte[] d) {
-        List<Box> top = boxes(d, 0, d.length, true);
+        Movie movie = plan(ByteBuffer.wrap(d));
+        if (movie == null) return null;
+        byte[] made = d.clone();
+        if (movie.blank(ByteBuffer.wrap(made))) return new Cleaned(made, movie.whole);
+        Arrays.fill(made, (byte) 0);
+        return new Cleaned(d, movie.whole);
+    }
+
+    /**
+     * {@link #clean} of an MP4 or QuickTime file too large to copy, changed where it is, such as a mapped file.
+     * Null when it is no such file or cannot be parsed for certain, and then nothing was changed; else whether
+     * nothing is left to warn about.
+     */
+    static Boolean cleanMovie(ByteBuffer file) {
+        try {
+            if (file.limit() < 12 || !is(file, 4, "ftyp")) return null;
+            Movie movie = plan(file);
+            if (movie == null) return null;
+            movie.blank(file);
+            return movie.whole;
+        } catch (RuntimeException unexpected) { return null; }
+    }
+
+    /** What has to be blanked, or null. Changes nothing. */
+    private static Movie plan(ByteBuffer d) {
+        List<Box> top = boxes(d, 0, d.limit(), true);
         if (top == null || top.isEmpty()) return null;
         Box brands = top.get(0);
         if (!brands.name.equals("ftyp") || brands.size - brands.head < 8 || (brands.size - brands.head) % 4 != 0)
             return null;
         for (int at = brands.body(); at < brands.end(); at += 4) {
             if (at == brands.body() + 4) continue; // The version of the major brand, not a brand.
-            String brand = new String(d, at, 4, StandardCharsets.ISO_8859_1);
+            String brand = ascii(d, at);
             if (PICTURE_BRANDS.contains(" " + brand + " ")) return null;
             if (at == brands.body() && !MOVIE_BRANDS.contains(" " + brand + " ") && !brand.startsWith("3g")) return null;
         }
@@ -548,17 +598,7 @@ final class MediaCleaner {
         }
         if (moov == null || movie.media.isEmpty() || !movie.movie(moov)) return null;
         for (Box box : top) if (box.name.equals("moof") && !movie.fragment(box)) return null;
-        byte[] made = d.clone();
-        for (Box box : movie.blank) {
-            // The box keeps its place and size under the name of free space, and its body is zeroed.
-            if (!box.name.equals("skip")) {
-                made[box.at + 4] = 'f'; made[box.at + 5] = 'r'; made[box.at + 6] = 'e'; made[box.at + 7] = 'e';
-            }
-            Arrays.fill(made, box.body(), box.end(), (byte) 0);
-        }
-        if (!Arrays.equals(made, d)) return new Cleaned(made, movie.whole);
-        Arrays.fill(made, (byte) 0);
-        return new Cleaned(d, movie.whole);
+        return movie;
     }
 
     // ---- bytes ----------------------------------------------------------------------------------
@@ -567,6 +607,25 @@ final class MediaCleaner {
         if (d.length - at < word.length()) return false;
         for (int i = 0; i < word.length(); i++) if (d[at + i] != (byte) word.charAt(i)) return false;
         return true;
+    }
+
+    private static boolean is(ByteBuffer d, int at, String word) {
+        if (d.limit() - at < word.length()) return false;
+        for (int i = 0; i < word.length(); i++) if (d.get(at + i) != (byte) word.charAt(i)) return false;
+        return true;
+    }
+
+    private static long number(ByteBuffer d, int at, int count, boolean little) {
+        long value = 0;
+        for (int i = 0; i < count; i++) value = value << 8 | d.get(at + (little ? count - 1 - i : i)) & 255;
+        return value;
+    }
+
+    /** Four bytes as the name they are. */
+    private static String ascii(ByteBuffer d, int at) {
+        char[] name = new char[4];
+        for (int i = 0; i < 4; i++) name[i] = (char) (d.get(at + i) & 255);
+        return new String(name);
     }
 
     private static int u16(byte[] d, int at) { return (d[at] & 255) << 8 | d[at + 1] & 255; }
