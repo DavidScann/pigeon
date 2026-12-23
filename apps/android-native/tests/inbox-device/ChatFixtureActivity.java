@@ -673,6 +673,53 @@ public final class ChatFixtureActivity extends Activity {
         }
     }
 
+    /**
+     * Archive, unarchive, mark unread and admin changes, answered here a second later: nothing is sent and
+     * the saved file is not changed. They follow the sample's "Allow sending" switch, off at first. In the
+     * chat "long" no answer comes, "chat-1" is said to have been removed, "chat-2" is refused, and any
+     * other is done. Every other change finds no session, as before.
+     */
+    private final class PretendAccount implements ChatManageFlow.Port {
+        private static final long FIRST = 1_000_000;
+        private final ChatManageFlow.Port real;
+        private final java.util.List<String> threads = new java.util.ArrayList<>();
+        private final java.util.List<Long> due = new java.util.ArrayList<>();
+
+        PretendAccount(ChatManageFlow.Port real) { this.real = real; }
+
+        @Override public boolean online() { return true; }
+        @Override public boolean sendingAllowed() { return sending; }
+
+        @Override public void request(ChatManageFlow.Command command, java.util.function.LongConsumer done) {
+            int action = command.action;
+            if (action != ChatManageFlow.ARCHIVE && action != ChatManageFlow.UNARCHIVE
+                    && action != ChatManageFlow.MARK_UNREAD && action != ChatManageFlow.MAKE_ADMIN
+                    && action != ChatManageFlow.REMOVE_ADMIN) {
+                real.request(command, done);
+                return;
+            }
+            android.util.Log.i("OfflineChatCheck", "Pretend account change " + action);
+            threads.add(command.thread);
+            due.add(android.os.SystemClock.elapsedRealtime() + 1200);
+            done.accept(FIRST + threads.size() - 1);
+        }
+
+        @Override public String state(long request) {
+            if (request < FIRST) return real.state(request);
+            int at = (int) (request - FIRST);
+            if (android.os.SystemClock.elapsedRealtime() < due.get(at)) return "sent";
+            String thread = threads.get(at);
+            return "long".equals(thread) ? "unknown" : "chat-1".equals(thread) ? "gone"
+                    : "chat-2".equals(thread) ? "failed" : "done";
+        }
+
+        @Override public void removeLocal(String thread, String id, Consumer<Boolean> done) {
+            real.removeLocal(thread, id, done);
+        }
+        @Override public String created(long request) { return real.created(request); }
+        @Override public void saved(String thread, Consumer<Boolean> done) { real.saved(thread, done); }
+    }
+
     /** The real screen parts with a pretend server search. "lost" fails until it is asked a second time. */
     private NativeInboxView.Features searching(WebChatTools features) {
         PretendRecording microphone = new PretendRecording();
@@ -779,6 +826,7 @@ public final class ChatFixtureActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setFitsSystemWindows(true);
         features = new WebChatTools(this, "7", new SampleFiles(), () -> new Pretend(stub));
+        features.sampleAnswers(PretendAccount::new);
         root.setBackgroundColor(features.palette().background);
         features.settings = this::openSettings;
         setContentView(root);

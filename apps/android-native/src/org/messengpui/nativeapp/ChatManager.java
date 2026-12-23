@@ -49,6 +49,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
+import java.util.function.UnaryOperator;
 import java.util.function.IntConsumer;
 
 /**
@@ -66,7 +67,9 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private final BiConsumer<TextView, String> savedAvatar;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final ChatManageFlow flow;
+    private ChatManageFlow flow;
+    /** What carries a command out: this class, except in the sample app. */
+    private ChatManageFlow.Port port = this;
     /** Chats whose deletion this screen has seen confirmed. */
     private final Set<String> deleted = new HashSet<>();
     private final List<ChatManageFlow.Member> members = new ArrayList<>();
@@ -93,11 +96,22 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         this.palette = palette;
         this.avatar = avatar;
         this.path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
-        this.flow = new ChatManageFlow(this, new NewMessageFlow.Timer() {
+        this.flow = flow(this);
+    }
+
+    private ChatManageFlow flow(ChatManageFlow.Port through) {
+        return new ChatManageFlow(through, new NewMessageFlow.Timer() {
             public long now() { return SystemClock.elapsedRealtime(); }
             public void post(Runnable task, long delayMs) { main.postDelayed(task, delayMs); }
             public void cancel(Runnable task) { main.removeCallbacks(task); }
         }, this);
+    }
+
+    /** For the sample app, which has no session: made-up answers around the real port. */
+    void answers(UnaryOperator<ChatManageFlow.Port> around) {
+        flow.close();
+        port = around.apply(this);
+        flow = flow(port);
     }
 
     void dispose() {
@@ -698,6 +712,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     }
 
     @Override public boolean sendingAllowed() {
+        if (port != this) return port.sendingAllowed();
         return NativeSendSetting.allowed(NativeSendSetting.of(activity.getSharedPreferences(
                 MessengerSyncService.PREFERENCES, Context.MODE_PRIVATE)), account);
     }

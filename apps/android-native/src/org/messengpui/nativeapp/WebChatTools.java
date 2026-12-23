@@ -795,6 +795,9 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (RejectedExecutionException busy) { note("Could not change read receipts"); }
     }
 
+    /** For the sample app only. See {@link ChatManager#answers}. */
+    void sampleAnswers(java.util.function.UnaryOperator<ChatManageFlow.Port> around) { manager.answers(around); }
+
     /** This device's mark first; a new mark is then asked for on the account where that can be done. */
     private void markUnread(String thread, boolean unread, ChatManageFlow.Chat chat) {
         String path = inboxPath();
