@@ -4276,7 +4276,7 @@ public final class NativeInboxViewTest {
         app.open(Kind.PLAIN);
         drafts.disk.drain();
         app.input.setText("typed in the app");
-        app.bar.keep();
+        app.bar.flushDraft();
         drafts.disk.drain();
         check("typed in the app".equals(drafts.saved()), "leaving a screen writes its draft at once");
 
@@ -4302,11 +4302,11 @@ public final class NativeInboxViewTest {
 
         // Send waits for the saved draft to be erased; losing the window then must not write it back.
         app.input.setText("saved once");
-        app.bar.keep();
+        app.bar.flushDraft();
         drafts.disk.drain();
         app.input.setText("saved once, then more");
         app.send.performClick();
-        app.bar.keep();
+        app.bar.flushDraft();
         drafts.disk.drain();
         check(app.sender.sent.size() == 1 && drafts.saved().isEmpty(), "nothing already sent is left as a draft");
         app.bar.dispose();
@@ -4325,6 +4325,57 @@ public final class NativeInboxViewTest {
         bubble.bar.dispose();
         drafts.disk.drain();
         check("typed in the app".equals(drafts.saved()), "and closing that screen loses nothing");
+    }
+
+    /** Losing the window writes what is in the send box; saving the screen's state alone does not. */
+    private static void leavingAScreenWritesTheSendBox() {
+        ScriptedSender session = new ScriptedSender();
+        OwnedDrafts drafts = new OwnedDrafts();
+        senderForNext = session;
+        featuresForNext = themed(Palette.LIGHT, 0, drafts);
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            featuresForNext = null;
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.row(0, null).performClick();
+            h.drain();
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
+            session.checks.remove(0).accept(Kind.PLAIN);
+            drafts.disk.drain();
+            EditText box = sendBox(h.rootView);
+            box.setText("half a sentence");
+            h.view.saveState();
+            drafts.disk.drain();
+            check(drafts.saved().isEmpty(), "the screen state does not hold the send box");
+            h.view.keepDraft();
+            drafts.disk.drain();
+            check("half a sentence".equals(drafts.saved()), "leaving the window writes it at once");
+
+            ChatEditor bubble = new ChatEditor(drafts);
+            bubble.bar.open(SECOND.threadId);
+            bubble.sender.checks.remove(0).accept(Kind.PLAIN);
+            drafts.disk.drain();
+            bubble.input.setText("finished in the bubble");
+            bubble.bar.flushDraft();
+            drafts.disk.drain();
+            h.view.reclaimDraft();
+            drafts.disk.drain();
+            check("finished in the bubble".contentEquals(box.getText()), "coming back reads what was written since");
+            check(session.sent.isEmpty() && bubble.sender.sent.isEmpty(), "none of this sends");
+        }
+    }
+
+    /** The text box of the send bar, told apart from the search box by its hint. */
+    private static EditText sendBox(View view) {
+        if (view instanceof EditText && ((EditText) view).getHint() != null
+                && "Message\u2026".contentEquals(((EditText) view).getHint())) return (EditText) view;
+        if (!(view instanceof ViewGroup)) return null;
+        ViewGroup group = (ViewGroup) view;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            EditText found = sendBox(group.getChildAt(i));
+            if (found != null) return found;
+        }
+        return null;
     }
 
     private static final class ChatEditor {
@@ -4849,6 +4900,7 @@ public final class NativeInboxViewTest {
         chatHeaderShowsInitialAndStatus();
         draftsStayInTheirChat();
         twoScreensOneDraft();
+        leavingAScreenWritesTheSendBox();
         signedInDraftPersistence();
         signedInQuickEmoji();
         signedInReconnection();

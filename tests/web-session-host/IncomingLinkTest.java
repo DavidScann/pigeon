@@ -65,6 +65,10 @@ public final class IncomingLinkTest {
         refused("https://m.me/\u0661\u0662");
         refused("https://messenger.com/1234567");
         refused("https://messenger.com/e2ee/t/1234567");
+        // A name that only ends like an allowed host.
+        refused("https://notfacebook.com/messages/t/1234567");
+        refused("https://evil.m.me/1234567");
+        refused("https://notmessenger.com/t/1234567");
         refused("https://facebook.com/1234567");
         refused("https://facebook.com/messages/1234567");
         refused("https://facebook.com/messages/t/../1234567");

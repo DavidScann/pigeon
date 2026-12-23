@@ -271,7 +271,7 @@ final class NativeInboxView {
     /** This screen lost the window: what was typed is written for whichever screen opens the chat next. */
     void keepDraft() {
         flushDraft();
-        if (!disposed && sendBar != null) sendBar.keep();
+        if (!disposed && sendBar != null) sendBar.flushDraft();
     }
 
     /** This screen is in use again: a draft another screen took over is read afresh. */

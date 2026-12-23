@@ -949,7 +949,8 @@ final class NativeSendBar {
         if (!clearing) input.postDelayed(saveLater, 600);
     }
 
-    private void flushDraft() {
+    /** Writes an unsaved draft now. Writes nothing while a send waits for the saved one to be erased. */
+    void flushDraft() {
         input.removeCallbacks(saveLater);
         if (!dirty || !ready()) return;
         Draft value = draft();
@@ -1003,12 +1004,6 @@ final class NativeSendBar {
         quote = null;
         updateMode();
         replaceInput("");
-    }
-
-    /** This screen lost the window: write the draft now, so another screen on this chat reads it. */
-    void keep() {
-        // While a send waits for the saved draft to be erased, nothing may write it back.
-        if (!clearing) flushDraft();
     }
 
     /** Another screen took this chat's draft. Read it afresh, and own it from here on. */
