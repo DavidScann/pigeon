@@ -1290,7 +1290,8 @@ final class NativeInboxView {
             return;
         }
         pull.await();
-        if (!displayed.loading) controller.refreshUpdates(displayed, null);
+        controller.refreshInPlace(displayed,
+                Math.max(displayed.active().rows.size(), NativeInboxController.DEFAULT_PAGE_SIZE));
         if ((features.askOlder(null, 0) & 7) != NativeHistory.LOADING) pull.done();
     }
 

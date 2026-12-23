@@ -326,7 +326,10 @@ public final class GesturesTest {
             check(s.sign().getVisibility() == View.GONE, "idle and hidden");
             pull(s, 160);
             check(s.phone.did.isEmpty() && s.sign().getVisibility() == View.GONE, "a short pull does nothing");
+            int reads = s.h.reads;
             pull(s, 260);
+            s.h.complete(null, null, NativeInboxViewTest.page(null, CHAT));
+            check(s.h.reads == reads + 1, "the saved list is read again");
             check(s.phone.did.equals(Arrays.asList("ask null 0")), "one request: " + s.phone.did);
             check(PullRefresh.WAITING.contentEquals(s.sign().getText()) && s.sign().getVisibility() == View.VISIBLE,
                     "the sign stays while it is waited for");
