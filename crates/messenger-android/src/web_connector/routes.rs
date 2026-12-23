@@ -128,6 +128,7 @@ mod tests {
             contacts: vec![],
             folders: vec![],
             blocks: vec![],
+            usernames: vec![],
             participants: vec![
                 ParticipantChange::Clear {
                     thread_id: "10".into(),

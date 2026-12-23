@@ -112,8 +112,8 @@ fn filled(store: &mut InboxStore, thread: &str) -> [&'static str; 3] {
     attach(store, "where", thread, MessageKind::Location);
     attach(store, "vote", thread, MessageKind::Poll);
     save(store, message("said", thread, "first"));
-    assert!(store.store_readable(ME, thread, "where", Readable::Place(&place())).unwrap());
-    assert!(store.store_readable(ME, thread, "vote", Readable::Poll(&poll())).unwrap());
+    assert!(store.store_readable(ME, thread, "where", PEER, Readable::Place(&place())).unwrap());
+    assert!(store.store_readable(ME, thread, "vote", PEER, Readable::Poll(&poll())).unwrap());
     edit(store, "said", "second", 100);
     edit(store, "said", "third", 200);
     ["where", "vote", "said"]
@@ -165,7 +165,7 @@ fn the_chat_list_line_says_whether_the_content_is_shown() {
         chat.latest.as_ref().unwrap().shown
     };
     assert!(!shown());
-    assert!(store.store_readable(ME, SEALED, "vote", Readable::Poll(&poll())).unwrap());
+    assert!(store.store_readable(ME, SEALED, "vote", PEER, Readable::Poll(&poll())).unwrap());
     assert!(shown());
 }
 
@@ -175,16 +175,23 @@ fn only_a_live_message_of_that_chat_takes_content_and_the_first_save_wins() {
     let mut store = dir.store();
     attach(&mut store, "where", SEALED, MessageKind::Location);
     let put = |store: &mut InboxStore, thread, id| {
-        store.store_readable(ME, thread, id, Readable::Place(&place())).unwrap()
+        store.store_readable(ME, thread, id, PEER, Readable::Place(&place())).unwrap()
     };
     assert!(!put(&mut store, PLAIN, "where"));
     assert!(!put(&mut store, SEALED, "not-saved"));
+    // Not another sender's message, nor a message of another kind: a live location, a poll or text.
+    assert!(!store.store_readable(ME, SEALED, "where", ME, Readable::Place(&place())).unwrap());
+    let live = StoredPlace { live: true, ..place() };
+    assert!(!store.store_readable(ME, SEALED, "where", PEER, Readable::Place(&live)).unwrap());
+    assert!(!store.store_readable(ME, SEALED, "where", PEER, Readable::Poll(&poll())).unwrap());
+    save(&mut store, message("words", SEALED, "sample"));
+    assert!(!put(&mut store, SEALED, "words"));
     for bad in [
         StoredPlace { latitude_e7: 900_000_001, ..place() },
         StoredPlace { longitude_e7: i32::MIN, ..place() },
         StoredPlace { name: "a".repeat(MAX_LINE_BYTES + 1), ..place() },
     ] {
-        assert!(!store.store_readable(ME, SEALED, "where", Readable::Place(&bad)).unwrap());
+        assert!(!store.store_readable(ME, SEALED, "where", PEER, Readable::Place(&bad)).unwrap());
     }
     for bad in [
         StoredPoll { question: String::new(), ..poll() },
@@ -192,13 +199,13 @@ fn only_a_live_message_of_that_chat_takes_content_and_the_first_save_wins() {
         StoredPoll { options: vec!["x".into(); MAX_OPTIONS + 1], ..poll() },
         StoredPoll { options: vec![String::new()], ..poll() },
     ] {
-        assert!(!store.store_readable(ME, SEALED, "where", Readable::Poll(&bad)).unwrap());
+        assert!(!store.store_readable(ME, SEALED, "where", PEER, Readable::Poll(&bad)).unwrap());
     }
-    assert!(store.store_readable("8", SEALED, "where", Readable::Place(&place())).is_err());
+    assert!(store.store_readable("8", SEALED, "where", PEER, Readable::Place(&place())).is_err());
     assert_eq!(dir.all_rows(), [0, 0, 0]);
     assert!(put(&mut store, SEALED, "where"));
     let moved = StoredPlace { latitude_e7: 1, ..place() };
-    assert!(!store.store_readable(ME, SEALED, "where", Readable::Place(&moved)).unwrap());
+    assert!(!store.store_readable(ME, SEALED, "where", PEER, Readable::Place(&moved)).unwrap());
     assert_eq!(store.message_detail("where").unwrap().place, Some(place()));
 }
 
@@ -259,7 +266,7 @@ fn unsending_removes_all_of_it() {
     assert!(dir.earlier(SEALED, "said").is_empty());
     assert_eq!(store.message_detail("where").unwrap().place, None);
     // Nothing comes back, neither by a late save nor by a late edit.
-    assert!(!store.store_readable(ME, SEALED, "where", Readable::Place(&place())).unwrap());
+    assert!(!store.store_readable(ME, SEALED, "where", PEER, Readable::Place(&place())).unwrap());
     edit(&mut store, "said", "fourth", 300);
     assert_eq!(dir.all_rows(), [0, 0, 0]);
 }

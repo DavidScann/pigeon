@@ -86,6 +86,15 @@ pub enum Readable<'a> {
 }
 
 impl Readable<'_> {
+    /// The kind of message that carries this.
+    fn kind(&self) -> super::MessageKind {
+        match self {
+            Self::Place(p) if p.live => super::MessageKind::LiveLocation,
+            Self::Place(_) => super::MessageKind::Location,
+            Self::Poll(_) => super::MessageKind::Poll,
+        }
+    }
+
     fn usable(&self) -> bool {
         let line = |text: &str| text.len() <= MAX_LINE_BYTES;
         match self {
@@ -264,15 +273,18 @@ fn poll(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Option<StoredPol
 }
 
 impl InboxStore {
-    /// Save what a message already stored in this chat says. The first save wins, as the message
-    /// it came with never changes. Returns whether it was saved now.
-    pub fn store_readable(&mut self, account: &str, thread_id: &str, message_id: &str, content: Readable<'_>)
-        -> Result<bool, StorageError> {
+    /// Save what a message already stored in this chat says. The message must be this sender's,
+    /// of the kind the content belongs to and not unsent: an ID is the sender's to choose, so it
+    /// alone must not put content on another message. The first save wins, as the message it came
+    /// with never changes. Returns whether it was saved now.
+    pub fn store_readable(&mut self, account: &str, thread_id: &str, message_id: &str, sender_id: &str,
+        content: Readable<'_>) -> Result<bool, StorageError> {
         if account != self.account {
             return Err(error("owner_mismatch", "Inbox belongs to another account"));
         }
         valid_id(thread_id)?;
         valid_id(message_id)?;
+        valid_id(sender_id)?;
         if !content.usable() {
             return Ok(false);
         }
@@ -283,8 +295,8 @@ impl InboxStore {
         }
         let live: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM inbox_messages m LEFT JOIN inbox_message_state s ON s.message_id=m.id
-             WHERE m.id=?1 AND m.thread_id=?2 AND coalesce(s.unsent,0)=0)",
-            [message_id, thread_id],
+             WHERE m.id=?1 AND m.thread_id=?2 AND m.sender_id=?3 AND s.kind=?4 AND s.unsent=0)",
+            params![message_id, thread_id, sender_id, content.kind().code()],
             |r| r.get(0),
         )?;
         if !live {
