@@ -50,6 +50,12 @@ public final class VideoMakerTest {
         /** What the finished file is found to be, when it is not as the source. */
         double madeSeconds = -1, madeAudioSeconds = -1;
         boolean madeSilent, madeNoPicture, madeUnclean, madeEmpty;
+        /** A source that does not say how long each of its tracks is. */
+        boolean noTrackTimes;
+        /** How often the sound encoder is asked before it puts out its first. */
+        int soundLate;
+        /** The most any writer was handed. */
+        long mostWritten;
         /** Unblocks a hanging call. */
         final Object hang = new Object();
         boolean released;
@@ -104,6 +110,7 @@ public final class VideoMakerTest {
             facts.bytes = bytes;
             facts.durationUs = facts.videoUs = (long) (seconds * 1e6);
             facts.audioUs = audio == null ? 0 : facts.durationUs;
+            if (noTrackTimes) facts.videoUs = facts.audioUs = 0;
             facts.video = video;
             facts.audio = audio;
             facts.width = width;
@@ -169,6 +176,7 @@ public final class VideoMakerTest {
             boolean saidFormat, closed;
             /** Outputs needed before the format is said, as encoders do. */
             int before = 0;
+            int late;
 
             Machine(String name) {
                 this.name = name;
@@ -206,6 +214,10 @@ public final class VideoMakerTest {
             @Override public int output(Packet packet) throws IOException {
                 call(onOutput);
                 if (closed || given >= 0) throw new IllegalStateException();
+                if (late > 0) {
+                    late--;
+                    return NOTHING;
+                }
                 if (silent(onOutput) || queued == 0 || queued <= before && !ends[(head + queued - 1) % DEPTH])
                     return NOTHING;
                 before = 0;
@@ -339,7 +351,9 @@ public final class VideoMakerTest {
 
         @Override public Codec audioEncoder(int rate, int channels, int bps) throws IOException {
             call("audioEncoder");
-            return opened(new Encoder("audioEncoder", 0));
+            Encoder made = new Encoder("audioEncoder", 0);
+            made.late = soundLate;
+            return opened(made);
         }
 
         final class Writer implements Muxer {
@@ -382,6 +396,7 @@ public final class VideoMakerTest {
                 last[track] = Math.max(last[track], packet.timeUs);
                 count[track]++;
                 total += packet.size;
+                mostWritten = Math.max(mostWritten, total);
             }
 
             @Override public void finish() throws IOException {
@@ -619,6 +634,13 @@ public final class VideoMakerTest {
         check(Math.abs(codecs.writer.ended[1] - 10_000_000) < 1, "to its end");
         made.data.release();
         clean(codecs, "sound encoded");
+        codecs = new Fake();
+        codecs.audio = "audio/opus";
+        codecs.soundLate = 40;
+        make(codecs, PLAIN).data.release();
+        check(codecs.writer.tracks.equals(Arrays.asList("videoEncoder out", "audioEncoder out")),
+                "the writer waits for the sound: " + codecs.writer.tracks);
+        clean(codecs, "sound late");
     }
 
     private static void overTheLimit() throws Exception {
@@ -635,6 +657,7 @@ public final class VideoMakerTest {
         codecs.seconds = 60;
         codecs.overshoot = 3;
         check(VideoRules.TOO_BIG.equals(refused(codecs, PLAIN)), "one that always runs over is refused");
+        check(codecs.mostWritten <= PLAIN, "and is stopped before it writes more than that: " + codecs.mostWritten);
         clean(codecs, "too big");
     }
 
@@ -655,6 +678,13 @@ public final class VideoMakerTest {
             String why = refused(codecs, PLAIN);
             check(VideoRules.FAILED.equals(why), one[0] + " is never offered: " + why);
             clean(codecs, (String) one[0]);
+        }
+        for (double seconds : new double[] {9.4, 10.6}) {
+            Fake codecs = new Fake();
+            codecs.noTrackTimes = true;
+            codecs.madeSeconds = seconds;
+            check(VideoRules.FAILED.equals(refused(codecs, PLAIN)), "a wrong length in all: " + seconds);
+            clean(codecs, "wrong length");
         }
         Fake near = new Fake();
         near.madeSeconds = 10.4;
