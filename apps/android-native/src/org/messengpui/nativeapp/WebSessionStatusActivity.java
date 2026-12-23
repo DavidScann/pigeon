@@ -88,6 +88,8 @@ public final class WebSessionStatusActivity extends Activity {
     private NativeInboxController.SavedState retainedInbox;
     /** The media viewer as it was before a turn, until the inbox is back to show it. */
     private ViewerKept retainedViewer;
+    /** A photo that was in the editor when the screen was taken down to be made again. */
+    private PhotoDraft retainedPhoto;
     /** The chat whose details screen was open before a rotation. */
     private String retainedDetails;
     private final InboxFollow follow = new InboxFollow();
@@ -101,10 +103,12 @@ public final class WebSessionStatusActivity extends Activity {
         final NativeInboxController.SavedState inbox;
         final NativeSendFlow.Tracking sends;
         final ViewerKept viewer;
+        final PhotoDraft photo;
         final String details;
         final boolean open;
         Retained(String account, NativeInboxController.SavedState inbox, NativeSendFlow.Tracking sends,
-                ViewerKept viewer, String details, boolean open) {
+                ViewerKept viewer, PhotoDraft photo, String details, boolean open) {
+            this.photo = photo;
             this.open = open;
             this.account = account;
             this.inbox = inbox;
@@ -137,10 +141,13 @@ public final class WebSessionStatusActivity extends Activity {
             retainedInbox = previous.inbox;
             sends = previous.sends;
             retainedViewer = previous.viewer;
+            retainedPhoto = previous.photo;
             retainedDetails = previous.details;
             reopenInbox = previous.open;
-        } else if (retained instanceof Retained && ((Retained) retained).viewer != null) {
-            ((Retained) retained).viewer.release();
+        } else if (retained instanceof Retained) {
+            Retained left = (Retained) retained;
+            if (left.viewer != null) left.viewer.release();
+            if (left.photo != null) left.photo.release();
         }
         palette = Palette.forUiMode(getResources().getConfiguration().uiMode);
         float density = getResources().getDisplayMetrics().density;
@@ -227,9 +234,11 @@ public final class WebSessionStatusActivity extends Activity {
     @Override public Object onRetainNonConfigurationInstance() {
         if (signedOut || MessengerSyncState.signingOut || accountId == null) return null;
         ViewerKept open = chatTools == null ? null : chatTools.keepViewer();
+        PhotoDraft editing = chatTools == null ? null : chatTools.keepPhoto();
         String details = chatTools == null ? retainedDetails : chatTools.detailsThread();
         return new Retained(accountId, inboxView == null ? retainedInbox : inboxView.saveState(), sends,
-                open == null ? retainedViewer : open, details, inboxView != null || reopenInbox);
+                open == null ? retainedViewer : open, editing == null ? retainedPhoto : editing, details,
+                inboxView != null || reopenInbox);
     }
 
     /** A tap on a message notification while this screen is already open. */
@@ -315,6 +324,7 @@ public final class WebSessionStatusActivity extends Activity {
             pendingThread = null;
             retainedInbox = null;
             dropRetainedViewer();
+            dropRetainedPhoto();
             retainedDetails = null;
             sends = new NativeSendFlow.Tracking();
             accountId = null;
@@ -360,7 +370,8 @@ public final class WebSessionStatusActivity extends Activity {
                 }
                 openPendingThread();
                 // An open viewer or inbox comes back at once, also while the session is still catching up.
-                if (retainedViewer != null || retainedDetails != null || reopenInbox) showInbox();
+                if (retainedViewer != null || retainedPhoto != null || retainedDetails != null || reopenInbox)
+                    showInbox();
                 break;
         }
         if (snapshot.phase != MessengerSyncState.Phase.RUNNING) dropRetainedViewer();
@@ -370,6 +381,11 @@ public final class WebSessionStatusActivity extends Activity {
     private void dropRetainedViewer() {
         if (retainedViewer != null) retainedViewer.release();
         retainedViewer = null;
+    }
+
+    private void dropRetainedPhoto() {
+        if (retainedPhoto != null) retainedPhoto.release();
+        retainedPhoto = null;
     }
 
     /** Saves the choice for this account and applies it to the running session at once. */
@@ -557,6 +573,7 @@ public final class WebSessionStatusActivity extends Activity {
         closeSettings();
         if (logOutQuestion != null) logOutQuestion.dismiss();
         dropRetainedViewer();
+        dropRetainedPhoto();
         if (inboxView == null) return;
         // Also writes a draft that has not been saved yet.
         retainedInbox = inboxView.saveState();
@@ -601,6 +618,7 @@ public final class WebSessionStatusActivity extends Activity {
         signOutRemoval = "";
         retainedInbox = null;
         dropRetainedViewer();
+        dropRetainedPhoto();
         retainedDetails = null;
         sends = new NativeSendFlow.Tracking();
         BubbleActivity.forget();
@@ -736,6 +754,12 @@ public final class WebSessionStatusActivity extends Activity {
         retainedDetails = null;
         // Before the viewer, which was on top of it.
         if (details != null && resumed) inboxView.openDetails(details);
+        PhotoDraft photo = retainedPhoto;
+        retainedPhoto = null;
+        if (photo != null) {
+            if (resumed) chatTools.restorePhoto(photo);
+            else photo.release();
+        }
         ViewerKept viewer = retainedViewer;
         retainedViewer = null;
         if (viewer == null) return;
@@ -756,6 +780,7 @@ public final class WebSessionStatusActivity extends Activity {
             detachInbox();
             retainedInbox = null;
             dropRetainedViewer();
+            dropRetainedPhoto();
             showInbox();
             return;
         }
@@ -856,7 +881,10 @@ public final class WebSessionStatusActivity extends Activity {
         if (logOutQuestion != null) logOutQuestion.dismiss();
         // Taken down with the window; the saved state already says whether it comes back.
         closeSettings();
-        if (!isChangingConfigurations()) dropRetainedViewer();
+        if (!isChangingConfigurations()) {
+            dropRetainedViewer();
+            dropRetainedPhoto();
+        }
         if (inboxView != null) { inboxView.dispose(); inboxView = null; inboxController = null; }
         MessengerSyncState.leave(seen);
         worker.shutdown();

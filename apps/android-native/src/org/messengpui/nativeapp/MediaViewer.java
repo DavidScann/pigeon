@@ -19,6 +19,7 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
@@ -59,6 +60,10 @@ final class MediaViewer {
         void gallery(byte[] data, AttachmentExport copy);
         void export(byte[] data, AttachmentExport copy);
         void showInChat(NativeInbox.Message row);
+        /** Reply and React for this message, or null where it cannot be answered. */
+        ViewerAnswer answer(NativeInbox.Message row);
+        /** Shows the composer with the quote. The viewer is closed by now. */
+        boolean reply(ViewerAnswer answer);
     }
 
     private static final String UNAVAILABLE = "Attachment unavailable, expired or over 8 MiB";
@@ -117,8 +122,9 @@ final class MediaViewer {
     private Dialog dialog;
     private MediaStage stage;
     private Thumbnail poster, olderThumbnail, newerThumbnail;
-    private LinearLayout top, bottom, controls, waiting;
-    private TextView who, when, message, retry, share, gallery, forward;
+    private LinearLayout top, bottom, controls, waiting, choices;
+    private HorizontalScrollView reactions;
+    private TextView who, when, message, retry, share, gallery, forward, reply, react;
     private ProgressBar spinner;
     private ChatPlayer player;
     private boolean done, bars = true;
@@ -256,6 +262,18 @@ final class MediaViewer {
         controls = new LinearLayout(context);
         controls.setOrientation(LinearLayout.VERTICAL);
         bottom.addView(controls);
+        choices = new LinearLayout(context);
+        reactions = new HorizontalScrollView(context);
+        reactions.setFillViewport(true);
+        reactions.addView(choices);
+        reactions.setVisibility(View.GONE);
+        bottom.addView(reactions);
+        LinearLayout answering = new LinearLayout(context);
+        reply = button(context, "Reply", 15, this::replyTo);
+        react = button(context, "React", 15, this::toggleReactions);
+        for (TextView answer : new TextView[] {reply, react})
+            answering.addView(answer, new LinearLayout.LayoutParams(0, -2, 1));
+        bottom.addView(answering);
         LinearLayout actions = new LinearLayout(context);
         share = button(context, "Share", 15, () -> {
             Shown shown = load.held();
@@ -401,6 +419,8 @@ final class MediaViewer {
     private void toggleBars() {
         if (done) return;
         bars = !bars;
+        closeReactions();
+        if (bars) offer();
         int shown = bars ? View.VISIBLE : View.INVISIBLE;
         top.setVisibility(shown);
         bottom.setVisibility(shown);
@@ -603,6 +623,80 @@ final class MediaViewer {
         gallery.setVisibility(loaded && ViewerActions.galleryAllowed(Build.VERSION.SDK_INT, shown.part.kind,
                 copy(shown).mime) ? View.VISIBLE : View.GONE);
         forward.setVisibility(loaded && host.canForward(item.row) ? View.VISIBLE : View.GONE);
+        closeReactions();
+        offer();
+    }
+
+    private ViewerAnswer answer() {
+        MediaAlbum.Item item = album.current();
+        return done || item == null ? null : host.answer(item.row);
+    }
+
+    /** Reply and React, only where the chat would take them for this entry now. */
+    private void offer() {
+        ViewerAnswer answer = answer();
+        reply.setVisibility(answer != null && answer.replies() ? View.VISIBLE : View.GONE);
+        react.setVisibility(answer != null ? View.VISIBLE : View.GONE);
+        if (answer == null) closeReactions();
+    }
+
+    private void replyTo() {
+        ViewerAnswer answer = answer();
+        if (answer == null) {
+            refused();
+            return;
+        }
+        close();
+        if (!host.reply(answer)) refused();
+    }
+
+    private void closeReactions() {
+        if (reactions.getVisibility() != View.VISIBLE) return;
+        reactions.setVisibility(View.GONE);
+        choices.removeAllViews();
+    }
+
+    private void toggleReactions() {
+        if (reactions.getVisibility() == View.VISIBLE) {
+            closeReactions();
+            return;
+        }
+        ViewerAnswer answer = answer();
+        if (answer == null) {
+            refused();
+            offer();
+            return;
+        }
+        Context context = dialog.getContext();
+        for (String emoji : MessageActions.reactionChoices(answer.mine())) {
+            boolean chosen = MessageActions.sameReaction(emoji, answer.mine());
+            TextView choice = button(context, emoji, 24, () -> send(answer, emoji));
+            choice.setContentDescription((chosen ? "Remove reaction " : "React ") + emoji);
+            if (chosen) choice.setBackgroundColor(0x40ffffff);
+            choice.setSelected(chosen);
+            choices.addView(choice, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        TextView more = button(context, "＋", 24, () -> {
+            MediaAlbum.Item opened = album.current();
+            closeReactions();
+            answer.another(emoji -> {
+                // The entry can have changed while the picker was open.
+                if (!done && album.current() == opened) send(answer, emoji);
+            });
+        });
+        more.setContentDescription("More reactions");
+        choices.addView(more, new LinearLayout.LayoutParams(0, -2, 1));
+        reactions.setVisibility(View.VISIBLE);
+    }
+
+    private void send(ViewerAnswer answer, String emoji) {
+        closeReactions();
+        if (!answer.react(emoji)) refused();
+        offer();
+    }
+
+    private void refused() {
+        Toast.makeText(activity, "This message can’t be answered right now", Toast.LENGTH_SHORT).show();
     }
 
     private void overflow(View anchor) {
@@ -723,6 +817,7 @@ final class MediaViewer {
     /** Re-reads what is listed, so an unsent or removed message is skipped, or closes the viewer. */
     private void verify() {
         if (done) return;
+        offer();
         List<MediaAlbum.Check> checks = album.checks();
         // First, so that an entry that is gone can step on to one that just arrived.
         readNewer();

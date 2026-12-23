@@ -23,6 +23,8 @@ public final class ChatFixtureActivity extends Activity {
     private boolean resumed;
     /** The media viewer as it was before a turn. */
     private ViewerKept kept;
+    /** A photo that was in the editor before a turn. */
+    private PhotoDraft keptPhoto;
     /** The open chat and its details screen before a rotation. */
     private NativeInboxController.SavedState keptInbox;
     private String keptDetails;
@@ -32,6 +34,7 @@ public final class ChatFixtureActivity extends Activity {
 
     private static final class Turned {
         final ViewerKept viewer;
+        PhotoDraft photo;
         final NativeInboxController.SavedState inbox;
         final String details;
         final boolean settings, sending, sharing, previews;
@@ -78,6 +81,8 @@ public final class ChatFixtureActivity extends Activity {
 
     private void hideChats() {
         if (settings != null) settings.dismiss();
+        if (keptPhoto != null) keptPhoto.release();
+        keptPhoto = null;
         if (view == null) return;
         keptInbox = view.saveState();
         keptDetails = features.detailsThread();
@@ -128,6 +133,7 @@ public final class ChatFixtureActivity extends Activity {
         Turned turned = (Turned) getLastNonConfigurationInstance();
         if (turned != null) {
             kept = turned.viewer;
+            keptPhoto = turned.photo;
             keptInbox = turned.inbox;
             keptDetails = turned.details;
             keptSettings = turned.settings;
@@ -783,6 +789,12 @@ public final class ChatFixtureActivity extends Activity {
         String details = keptDetails;
         keptDetails = null;
         if (details != null && restored) view.openDetails(details);
+        PhotoDraft photo = keptPhoto;
+        keptPhoto = null;
+        if (photo != null) {
+            if (restored) features.restorePhoto(photo);
+            else photo.release();
+        }
         ViewerKept viewer = kept;
         kept = null;
         if (viewer != null) {
@@ -881,9 +893,12 @@ public final class ChatFixtureActivity extends Activity {
     /** As the signed-in screen does. */
     @Override public Object onRetainNonConfigurationInstance() {
         ViewerKept open = features == null ? null : features.keepViewer();
-        return new Turned(open == null ? kept : open, view == null ? keptInbox : view.saveState(),
+        PhotoDraft editing = features == null ? null : features.keepPhoto();
+        Turned turned = new Turned(open == null ? kept : open, view == null ? keptInbox : view.saveState(),
                 features == null ? keptDetails : features.detailsThread(), settings != null || keptSettings,
                 sending, sharing, previews);
+        turned.photo = editing == null ? keptPhoto : editing;
+        return turned;
     }
     @SuppressWarnings("deprecation")
     @Override public void startActivityForResult(Intent intent, int request, Bundle options) {

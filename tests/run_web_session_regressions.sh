@@ -77,6 +77,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/VoiceRecorderTest.java" "$web_repo/tests/web-session-host/CameraCaptureTest.java" \
     "$web_src/VoicePlayer.java" "$web_repo/tests/web-session-host/VoicePlayerTest.java" \
     "$web_src/ChatMotion.java" "$web_repo/tests/web-session-host/ChatMotionTest.java" \
+    "$web_src/PhotoEdit.java" "$web_src/PhotoDraft.java" "$web_repo/tests/web-session-host/PhotoEditTest.java" \
     "$web_src/MessageActions.java" "$web_src/MessageOverlayPlacement.java" \
     "$web_repo/tests/web-session-host/MessageActionsTest.java" \
     "$web_src/IncomingLink.java" "$web_src/LinkActivity.java" "$web_repo/tests/web-session-host/IncomingLinkTest.java" \
@@ -134,3 +135,4 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.IncomingLink
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AppLockTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VoicePlayerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatMotionTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PhotoEditTest

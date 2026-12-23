@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**177 rows: 81 yes, 34 partly, 62 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
+**177 rows: 91 yes, 30 partly, 56 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
 
 How to read it:
 
@@ -13,7 +13,7 @@ Encrypted and unencrypted chats differ often; “plain” below means unencrypte
 
 ## Ten most used gaps that can be built offline
 
-Written before N31, N32 and N34, which built 1 and 3 to 10. The order is a judgment about everyday use, not a measurement. Sizes: S is under a day of agent work on known code, M touches several layers.
+Written before N31 to N34, which built all ten. The order is a judgment about everyday use, not a measurement. Sizes: S is under a day of agent work on known code, M touches several layers.
 
 | # | Gap | Size | What is known |
 | --- | --- | --- | --- |
@@ -38,7 +38,7 @@ Written before N31, N32 and N34, which built 1 and 3 to 10. The order is a judgm
 | Draft shown in the row | **yes** | `NativeInboxAdapter.java:1298` | — |
 | Load older chats | **partly**: saved chats page; more from the server is asked for only in limited rounds | `NativeInboxView.java:465`, `history.rs:19` | live |
 | Long press a chat: mute, delete, leave, block, info | **partly**: no archive, pin, mark unread or report | `ChatDetails.java:160`, `WebChatTools.java:658` | offline, facts |
-| Swipe a chat for actions | **no** | ref “Swipe left on a chat in your inbox to delete it any time.” | offline |
+| Swipe a chat for actions | **yes**: a swipe opens the row's own menu | `SwipeRow.java` | — |
 | Mark a chat read or unread | **yes**: unread is kept on this device only | `ChatDetails.java:35` | live |
 | Unread filter | **yes** | `NativeInboxView.java:417` | — |
 | Archive a chat | **no** | ref “Archive” | facts |
@@ -50,7 +50,7 @@ Written before N31, N32 and N34, which built 1 and 3 to 10. The order is a judgm
 | Notes row above chats | **no** | ref “Notes” | facts |
 | Stories row or Stories tab | **no** | ref “Add to story” | facts |
 | Bottom tabs and side menu | **no**: one list with compose and Settings | `NativeInboxView.java:347` | owner |
-| Pull down to refresh | **partly**: live sync plus a Retry button; no gesture † | `NativeInboxView.java:423` | offline |
+| Pull down to refresh | **yes**: reads the saved list again and retries a lost connection at once | `PullRefresh.java`, `MessengerSyncService.java` (`hurry`) | live |
 | Connection state shown | **yes** | `SettingsRows.java:21` | — |
 
 ## Search and new message
@@ -62,7 +62,7 @@ Written before N31, N32 and N34, which built 1 and 3 to 10. The order is a judgm
 | Server search of all chats' messages | **no**: saved messages only | `NativeInboxView.java:877` | facts |
 | Server search for people | **yes** | `NewMessage.java:162` | live |
 | Search for Pages, businesses and groups | **no**: people only | `NewMessage.java:161` | facts |
-| Recent searches | **no** | ref “Recent searches” | offline |
+| Recent searches | **yes**: on this phone, can be cleared | `RecentSearches.java`, `RecentPanel.java` | — |
 | Suggested people before typing | **yes**: from saved chats | `NewMessage.java:52` | — |
 | Start a one-to-one chat | **yes** | `NewMessage.java:341` | live |
 | Create a group | **yes**: plain groups | `ChatManager.java:548` | live |
@@ -79,18 +79,18 @@ Written before N31, N32 and N34, which built 1 and 3 to 10. The order is a judgm
 | Tap a quote to jump to the original | **yes** | `NativeInboxAdapter.java:293` | — |
 | Sending, sent, delivered and seen marks | **yes**: delivery never observed live | `StateMark.java:14` | live |
 | Who has seen a group message | **yes** | ref “Seen by %s”, `NativeInbox.java:175` | live |
-| Incoming typing indicator | **partly**: a header line, with names in a group; no bubble | `NativeInboxView.java:2318` | offline |
+| Incoming typing indicator | **yes**: a bubble with moving dots, names in a group | `TypingDots.java` | live |
 | Big emoji | **yes** | `EmojiText.java:16` | — |
 | Tappable web links | **yes** | `ChatLinks.java:45` | — |
-| Tappable phone numbers, emails and street addresses | **partly**: emails open; phone numbers and addresses are not marked | `ChatLinks.java:71` | offline |
+| Tappable phone numbers, emails and street addresses | **partly**: emails open and phone numbers offer the dialler; street addresses are not marked | `ChatLinks.java` | offline |
 | Select part of a message's text | **yes** | `NativeInboxAdapter.java:590` | — |
 | Link preview cards received | **yes** | `LinkCardView.java:16` | live |
 | Link preview on links we send | **no** | `LinkCard.java:10` | facts |
 | Shared posts and reels as cards | **partly**: card opens a browser; no in-app playback | `LinkCard.java:10` | live |
 | Group event lines (renamed, added, theme) | **partly**: plain chats only | `NativeInboxAdapter.java:953` | live, offline |
 | Photo, video and sticker previews inline | **yes** | `ChatMedia.java:47` | live |
-| GIFs animate inline | **partly**: animate in the viewer and tray; chat rows show a still | `ChatMedia.java:47` | offline |
-| Voice messages | **partly**: play in a dialog; no in-bubble player, waveform or speed | `ChatPlayer.java:20`, ref “Playback speed” | offline |
+| GIFs animate inline | **yes**: only while on screen | `ChatMotion.java`, `ChatClips.java` | live |
+| Voice messages | **yes**: in the bubble, with place, drag and speed; the bars are not the sound's own shape | `VoiceBubble.java`, `VoicePlayer.java` | live |
 | Voice message transcription | **no** | ref “Transcribe” | outside |
 | Files received | **yes**: up to 8 MiB | `AttachmentInput.java:9` | live |
 | View-once photos and videos | **partly**: encrypted ones leave a line; the media cannot be opened | `inbox_state.rs` | facts, live |
@@ -124,7 +124,7 @@ Written before N31, N32 and N34, which built 1 and 3 to 10. The order is a judgm
 | Large files (Meta says up to 100 MB) | **partly**: 8 MiB | `AttachmentInput.java:9` | offline, live |
 | Take a photo or record video | **yes**: through the camera app | `AttachChoices.java:51` | live |
 | In-app camera with effects and drawing | **no** | ref “Face and hand effects” | outside |
-| Edit a photo before sending (crop, draw, text) † | **no** | `ForwardSheet.java:104` | offline |
+| Edit a photo before sending (crop, draw, text) † | **yes**: crop, turn, draw, text and undo, for one still photo | `PhotoEditor.java`, `PhotoEdit.java` | live |
 | Record a voice message | **yes**: tap, or hold and review before sending | `HoldToRecord.java` | live |
 | Caption on an attachment | **yes** | `ForwardSheet.java:104` | live |
 | Share current or live location | **no** | ref “Share location” | facts |
@@ -144,7 +144,7 @@ Written before N31, N32 and N34, which built 1 and 3 to 10. The order is a judgm
 | --- | --- | --- | --- |
 | Long press: overlay with quick reactions and actions | **yes** | `MessageOverlay.java:68` | — |
 | React with any emoji and take it back | **yes** | `MessageOverlay.java:205` | live |
-| Double tap to react † | **no** | `NativeInboxAdapter.java:841` | offline |
+| Double tap to react † | **yes** | `DoubleTap.java` | live |
 | See who reacted | **yes**: from saved data | `ReactionSheet.java:73` | — |
 | Reply with a quote | **yes** | `MessageActions.java:16` | live |
 | Copy text | **yes** | `MessageActions.java:16` | — |
@@ -166,7 +166,7 @@ Written before N31, N32 and N34, which built 1 and 3 to 10. The order is a judgm
 | Video play, pause and seek | **yes** | `ChatPlayer.java:94` | — |
 | Save to gallery, save a copy | **yes**: gallery save from Android 10 | `MediaViewer.java:266` | — |
 | Share and forward from the viewer | **yes** | `MediaViewer.java:270` | — |
-| Reply or react from the viewer † | **no** | `MediaViewer.java:617` | offline |
+| Reply or react from the viewer † | **yes** | `MediaViewer.java`, `ViewerAnswer.java` | live |
 | Auto-save received photos | **no** | ref “Auto-save photos” | owner |
 | Shared albums in groups | **no** | ref “View album” | facts |
 
@@ -184,7 +184,7 @@ Written before N31, N32 and N34, which built 1 and 3 to 10. The order is a judgm
 | Nicknames | **partly**: plain chats | `ChatDetails.java:125` | live, facts |
 | Media, files and links | **partly**: saved on this device only | `SharedMediaScreen.java:121` | facts |
 | Pinned messages row | **partly**: plain chats | `ChatDetails.java:137` | live |
-| Create a group with this person † | **no**: only from New message | `NewMessage.java:182` | offline |
+| Create a group with this person † | **yes**: from the chat's details | `ChatDetails.java` | live |
 | Read receipts for this chat only | **no**: one switch for the account | `SettingsRows.java:106` | offline |
 | Verify end-to-end encryption keys | **no** | ref “Verify end-to-end encryption” | facts |
 | Delete chat | **partly**: plain chats | `ChatManageFlow.java:292` | live, facts |

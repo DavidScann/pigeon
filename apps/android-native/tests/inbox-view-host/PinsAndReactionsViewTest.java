@@ -29,6 +29,8 @@ public final class PinsAndReactionsViewTest {
         pagesAndLateAnswers();
         pinningFromTheChat();
         theRemoverChecksAgain();
+        answersFromTheViewer();
+        replyingFromTheViewer();
         System.out.println("PASS " + assertions + " pin and reaction view assertions.");
     }
 
@@ -266,6 +268,8 @@ public final class PinsAndReactionsViewTest {
         final NativeInboxViewTest.ScriptedSender session = new NativeInboxViewTest.ScriptedSender();
         final List<String> did = new ArrayList<>();
         Function<NativeInbox.Message, BooleanSupplier> remover;
+        Function<NativeInbox.Message, ViewerAnswer> answers;
+        String picked;
         final NativeInboxViewTest.Inbox h;
 
         Chat(NativeInbox.Message... newestFirst) {
@@ -281,6 +285,8 @@ public final class PinsAndReactionsViewTest {
                 public void removalKind(String thread, java.util.function.IntConsumer ready) { ready.accept(1); }
                 public void pinMessage(NativeInbox.Message row, boolean pin) { did.add(row.id + " " + pin); }
                 public void unreacts(Function<NativeInbox.Message, BooleanSupplier> value) { remover = value; }
+                public void answers(Function<NativeInbox.Message, ViewerAnswer> value) { answers = value; }
+                public void pickEmoji(java.util.function.Consumer<String> done) { done.accept(picked); }
             };
             try {
                 h = new NativeInboxViewTest.Inbox();
@@ -311,6 +317,20 @@ public final class PinsAndReactionsViewTest {
             h.tap("More");
         }
 
+        /** The composer's box, wherever the signed-in layout puts it. */
+        android.widget.EditText box() {
+            List<TextView> found = new ArrayList<>();
+            texts(h.rootView.getChildAt(7), found);
+            for (TextView text : found)
+                if (text instanceof android.widget.EditText) return (android.widget.EditText) text;
+            throw new AssertionError("no composer");
+        }
+
+        void sendTyped(String words) {
+            box().setText(words);
+            described(h.rootView.getChildAt(7), "Send").performClick();
+        }
+
         @Override public void close() { h.close(); }
     }
 
@@ -328,6 +348,82 @@ public final class PinsAndReactionsViewTest {
             chat.h.tap("Pin");
             check("[kept false, other true]".equals(chat.did.toString()) && chat.session.sent.isEmpty(),
                     "asked once each: " + chat.did);
+        }
+    }
+
+    private static void answersFromTheViewer() {
+        NativeInbox.Message plain = row("m", "words", 2, null), loved = row("n", "more", 1, "\u2764");
+        try (Chat chat = new Chat(plain, loved)) {
+            ViewerAnswer answer = chat.answers.apply(plain);
+            check(answer != null && answer.replies() && answer.mine() == null, "offered where the chat can be written to");
+            check(answer.react("\uD83D\uDC4D") && chat.session.sent.size() == 1
+                    && chat.session.sent.get(0).endsWith("|react|m|\uD83D\uDC4D"), "the chat's path: " + chat.session.sent);
+            check(!answer.react("\uD83D\uDC4D") && !answer.react("\uD83D\uDE06") && chat.session.sent.size() == 1,
+                    "one request while it is unanswered");
+            check(chat.answers.apply(plain) == null, "and no second offer meanwhile");
+        }
+        try (Chat chat = new Chat(plain, loved)) {
+            ViewerAnswer answer = chat.answers.apply(loved);
+            check("\u2764".equals(answer.mine()) && answer.react("\u2764\uFE0F")
+                    && chat.session.sent.get(0).endsWith("|react|n|"), "the reaction already there takes it off");
+        }
+        try (Chat chat = new Chat(plain)) {
+            // Older than the loaded pages: the viewer pages back further than the chat has.
+            check(chat.answers.apply(row("old", "earlier", 0, null)).react("x") && chat.session.sent.get(0)
+                    .endsWith("|react|old|x"), "an older one can be reacted to");
+        }
+        try (Chat chat = new Chat(plain)) {
+            NativeInbox.Message gone = row("g", "", 1, null);
+            check(chat.answers.apply(new NativeInbox.Message("g", gone.threadId, "peer", "", 1, null,
+                    NativeInbox.Activity.EMPTY, null, false, -1, null, false, NativeInbox.KIND_TEXT, false, true,
+                    null)) == null, "nothing for an unsent one");
+            NativeInbox.Message elsewhere = new NativeInbox.Message("m", "another-chat", "peer", "words", 1);
+            check(chat.answers.apply(elsewhere) == null, "nor for one from another chat");
+        }
+        try (Chat chat = new Chat(plain)) {
+            ViewerAnswer answer = chat.answers.apply(plain);
+            chat.picked = "two words";
+            List<String> chosen = new ArrayList<>();
+            answer.another(chosen::add);
+            chat.picked = null;
+            answer.another(chosen::add);
+            chat.picked = "\uD83C\uDF89";
+            answer.another(chosen::add);
+            check("[\uD83C\uDF89]".equals(chosen.toString()) && chat.session.sent.isEmpty(),
+                    "one emoji from the picker, and nothing sent by picking: " + chosen);
+            chat.h.controller.refreshHistory();
+            chat.h.drain();
+            chat.read(row("m", "words", 2, "\uD83D\uDE06"));
+            check(!answer.react("\uD83D\uDC4D") && chat.session.sent.isEmpty(),
+                    "one's reaction changed since the bar was opened");
+            check("\uD83D\uDE06".equals(chat.answers.apply(plain).mine()), "the loaded copy is the one asked");
+        }
+        try (Chat chat = new Chat(plain)) {
+            ViewerAnswer answer = chat.answers.apply(plain);
+            chat.session.off = true;
+            chat.h.view.refreshSend();
+            check(!answer.react("x") && !answer.reply() && chat.session.sent.isEmpty()
+                    && chat.answers.apply(plain) == null, "sending was switched off meanwhile");
+        }
+    }
+
+    private static void replyingFromTheViewer() {
+        NativeInbox.Message theirs = row("m", "words", 2, null);
+        NativeInbox.Message own = new NativeInbox.Message("own", theirs.threadId, "local-owner", "my words", 1);
+        try (Chat chat = new Chat(theirs, own)) {
+            check(chat.answers.apply(theirs).reply() && chat.session.sent.isEmpty(), "quoting sends nothing");
+            chat.sendTyped("yes");
+            check(chat.session.sent.size() == 1 && chat.session.sent.get(0).endsWith("|reply|PLAIN|m|yes"),
+                    "the next message quotes it: " + chat.session.sent);
+        }
+        try (Chat chat = new Chat(theirs, own)) {
+            ViewerAnswer before = chat.answers.apply(theirs);
+            ((TextView) chat.h.row(0, null).getChildAt(4)).performLongClick();
+            chat.h.tap("Edit");
+            ViewerAnswer editing = chat.answers.apply(theirs);
+            check(editing != null && !editing.replies() && !editing.reply() && !before.reply(),
+                    "no reply over an edit in progress, as from the held message");
+            check("my words".contentEquals(chat.box().getText()), "and the edit is untouched");
         }
     }
 
