@@ -2504,7 +2504,9 @@ final class WebChatTools implements NativeInboxView.Features {
             // The viewer may have come from a chat's details, which would cover the composer.
             if (sharedMedia != null) sharedMedia.dismiss();
             closeDetails();
-            return !disposed && answer.reply();
+            if (disposed || !answer.reply()) return false;
+            if (composerBar != null) composerBar.keyboardOnReturn();
+            return true;
         }
     }
 

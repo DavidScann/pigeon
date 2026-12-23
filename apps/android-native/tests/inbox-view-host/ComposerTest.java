@@ -26,6 +26,7 @@ public final class ComposerTest {
         emojiPage();
         stickerPage();
         namingWhoIsAnswered();
+        keyboardAfterTheViewer();
         leaving();
         foldingButtons();
         holdingTheMicrophone();
@@ -341,6 +342,28 @@ public final class ComposerTest {
         c.bar.cancelMode();
         c.bar.nameReply();
         check(shown(c.root, "Replying") == null, "and nothing once it is dropped");
+    }
+
+    /** The viewer still has the focus when its Reply is pressed, and a keyboard asked for then never comes. */
+    private static void keyboardAfterTheViewer() {
+        Composer c = new Composer();
+        android.view.ViewTreeObserver window = c.root.getViewTreeObserver();
+        window.focusForTest(false);
+        c.bar.startReply(new NativeInbox.Message("m1", "100", "1", "hello", 1L));
+        c.input.clearFocus();
+        c.bar.keyboardOnReturn();
+        window.focusForTest(false);
+        check(window.focusListenersForTest() == 1 && !c.input.hasFocus(), "it waits for the chat's window");
+        window.focusForTest(true);
+        View.runPostedForTest();
+        check(window.focusListenersForTest() == 0 && c.input.hasFocus(), "and asks once when it is back");
+        window.focusForTest(false);
+        c.bar.keyboardOnReturn();
+        c.bar.cancelMode();
+        c.input.clearFocus();
+        window.focusForTest(true);
+        View.runPostedForTest();
+        check(window.focusListenersForTest() == 0 && !c.input.hasFocus(), "not for a reply that was dropped");
     }
 
     private static void leaving() {

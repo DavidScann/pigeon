@@ -475,7 +475,10 @@ final class PhotoEditor {
                 if (!closed && draft.typing != null) draft.typing = text.toString();
             }
         });
-        AlertDialog words = new ChatQuestion(activity).setTitle("Text on photo").setView(input)
+        FrameLayout around = new FrameLayout(activity);
+        around.setPadding(dp(20), 0, dp(20), 0);
+        around.addView(input);
+        AlertDialog words = new ChatQuestion(activity).setTitle("Text on photo").setView(around)
                 .setNegativeButton("Cancel", (d, which) -> {
                     draft.typing = null;
                     if (draft.placing == null) draft.tool = PhotoDraft.NONE;

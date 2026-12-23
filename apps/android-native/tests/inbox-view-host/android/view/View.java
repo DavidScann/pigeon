@@ -139,6 +139,7 @@ public class View {
         out[0] = x;
         out[1] = y;
     }
+    public boolean hasWindowFocus() { return !getViewTreeObserver().coveredForTest; }
     public android.view.ViewTreeObserver getViewTreeObserver() {
         Object view = this;
         while (view instanceof View && ((View) view).parent != null) view = ((View) view).parent;

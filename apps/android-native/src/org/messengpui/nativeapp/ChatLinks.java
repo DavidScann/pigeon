@@ -52,6 +52,19 @@ final class ChatLinks {
         return false;
     }
 
+    /** Whether the digits stand by themselves, and are no part of a file name, a code or an address. */
+    static boolean alone(String text, int start, int end) {
+        if (start > 0) {
+            char before = text.charAt(start - 1);
+            if (Character.isLetterOrDigit(before) || "_-./@#=".indexOf(before) >= 0) return false;
+        }
+        if (end >= text.length()) return true;
+        char after = text.charAt(end);
+        if (Character.isLetterOrDigit(after) || "_@=".indexOf(after) >= 0) return false;
+        // A stop ends a sentence, unless more follows at once.
+        return "-./".indexOf(after) < 0 || end + 1 == text.length() || !Character.isLetterOrDigit(text.charAt(end + 1));
+    }
+
     /** A plain number and nothing else: no codes with {@code *} or {@code #}, no extensions or parameters. */
     static boolean dialable(String url) {
         if (url == null || !url.startsWith("tel:")) return false;
@@ -115,7 +128,8 @@ final class ChatLinks {
         for (URLSpan found : marked.getSpans(0, marked.length(), URLSpan.class)) {
             int start = marked.getSpanStart(found), end = marked.getSpanEnd(found);
             marked.removeSpan(found);
-            if (allowed(found.getURL()) || dialable(found.getURL())) marked.setSpan(new Link(found.getURL()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (allowed(found.getURL()) || dialable(found.getURL()) && alone(text, start, end))
+                marked.setSpan(new Link(found.getURL()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         return marked;
     }

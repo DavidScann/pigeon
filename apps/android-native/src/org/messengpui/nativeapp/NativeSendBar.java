@@ -757,6 +757,21 @@ final class NativeSendBar {
         }
     }
 
+    /** Raises the keyboard once a window over the chat, such as the viewer, has gone. */
+    void keyboardOnReturn() {
+        if (input.hasWindowFocus()) {
+            showKeyboard();
+            return;
+        }
+        android.view.ViewTreeObserver.OnWindowFocusChangeListener[] once = {null};
+        once[0] = focused -> {
+            if (!focused) return;
+            input.getViewTreeObserver().removeOnWindowFocusChangeListener(once[0]);
+            input.post(() -> { if (quote != null) showKeyboard(); });
+        };
+        input.getViewTreeObserver().addOnWindowFocusChangeListener(once[0]);
+    }
+
     void hideKeyboard() {
         if (!input.hasFocus()) return;
         InputMethodManager keyboard = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
