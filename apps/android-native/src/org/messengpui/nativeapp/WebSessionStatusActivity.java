@@ -36,7 +36,8 @@ import org.json.JSONObject;
  * counts and states. Threads and plain-text messages go into a per-account inbox database. The per-account
  * "Allow sending (beta)" in Settings enables outgoing messages, reactions and plain read marks.
  * See {@link NativeSendBar}. A tap on a message notification opens
- * this screen on that conversation.
+ * this screen on that conversation. With app lock on ({@link LockGate}), nothing of a chat is built until
+ * the phone's check passed.
  */
 public final class WebSessionStatusActivity extends Activity {
     /** Extra naming the conversation a message notification opens. */
@@ -92,6 +93,8 @@ public final class WebSessionStatusActivity extends Activity {
     private long lastAppearance, lastInboxHandle, lastDirectory, lastHistory;
     private boolean lastOnline;
     private NativeSendFlow.Tracking sends = new NativeSendFlow.Tracking();
+    private final LockGate gate = new LockGate(this, this::hideChats, this::showChats,
+            () -> moveTaskToBack(true));
 
     private static final class Retained {
         final String account;
@@ -196,8 +199,9 @@ public final class WebSessionStatusActivity extends Activity {
         // A redraw after Log out, as from Dark mode, must not sign in again.
         signedOut = state != null && state.getBoolean(STATE_SIGNED_OUT)
                 && (MessengerSyncState.signingOut || signOutCleared != null);
-        pendingThread = state == null ? getIntent().getStringExtra(EXTRA_THREAD) : null;
-        pendingAccount = state == null ? getIntent().getStringExtra(EXTRA_ACCOUNT) : null;
+        // A chat asked for and not opened yet, as behind the lock, outlives a redraw.
+        pendingThread = state == null ? getIntent().getStringExtra(EXTRA_THREAD) : state.getString(EXTRA_THREAD);
+        pendingAccount = state == null ? getIntent().getStringExtra(EXTRA_ACCOUNT) : state.getString(EXTRA_ACCOUNT);
         openChatsWhenLive = state == null ? getIntent().getBooleanExtra(EXTRA_CHATS, false)
                 : state.getBoolean(EXTRA_CHATS, false);
         if (signedOut) {
@@ -211,7 +215,9 @@ public final class WebSessionStatusActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        state.putBoolean(EXTRA_CHATS, !signedOut && (openChatsWhenLive || inboxView != null));
+        state.putBoolean(EXTRA_CHATS, !signedOut && (openChatsWhenLive || reopenInbox || inboxView != null));
+        state.putString(EXTRA_THREAD, pendingThread);
+        state.putString(EXTRA_ACCOUNT, pendingAccount);
         state.putBoolean(STATE_SETTINGS, settings != null);
         state.putBoolean(STATE_BACK_TO_SETTINGS, backToSettings);
         state.putBoolean(STATE_SIGNED_OUT, signedOut);
@@ -424,6 +430,10 @@ public final class WebSessionStatusActivity extends Activity {
             facts.sharing = NativeSendSetting.sharesActivity(NativeSendSetting.of(
                     getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId);
         }
+        facts.account = account;
+        facts.appLock = LockGate.on(this);
+        facts.screenLock = LockGate.screenLock(this);
+        facts.lockAfter = AppLock.label(LockGate.after(this));
         facts.notifications = MessageNotifier.allowed(this);
         facts.loggedOut = loggedOut;
         facts.dark = DarkMode.choice(DarkMode.of(this));
@@ -463,7 +473,15 @@ public final class WebSessionStatusActivity extends Activity {
             }
         }
 
+        @Override public void lockAfter(long delay) {
+            if (!signedOut) LockGate.saveDelay(WebSessionStatusActivity.this, delay);
+        }
+
         @Override public void set(SettingsRows.Id id, boolean on) {
+            if (id == SettingsRows.Id.APP_LOCK) {
+                setAppLock(on);
+                return;
+            }
             if (!switchesShown || signedOut || accountId == null || MessengerSyncState.signingOut) return;
             if (id == SettingsRows.Id.SENDING) setSending(on);
             else if (id == SettingsRows.Id.ACTIVITY) setShareActivity(on);
@@ -513,12 +531,64 @@ public final class WebSessionStatusActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (gate.result(request, result)) return;
+        if (request == LockGate.CONFIRM_REQUEST) {
+            Runnable passed = confirmed;
+            confirmed = null;
+            if (result == RESULT_OK && passed != null) passed.run();
+            return;
+        }
         if (chatTools != null && chatTools.result(request, result, data)) return;
         if (request != SIGN_IN_REQUEST) return;
         if (result == RESULT_OK) { status.setText("Logged in. Starting…"); startService(); }
         else if (result == WebSessionLoginActivity.RESULT_STORAGE_FAILED)
             status.setText("The session could not be saved on this device. If another account is saved, log out first.");
         else finish();
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void startActivityForResult(Intent intent, int request, Bundle options) {
+        super.startActivityForResult(intent, request, options);
+        gate.errand();
+    }
+
+    /** The lock came on: nothing of a chat stays built. Where the person was comes back afterwards. */
+    private void hideChats() {
+        closeSettings();
+        if (logOutQuestion != null) logOutQuestion.dismiss();
+        dropRetainedViewer();
+        if (inboxView == null) return;
+        // Also writes a draft that has not been saved yet.
+        retainedInbox = inboxView.saveState();
+        retainedDetails = chatTools.detailsThread();
+        reopenInbox = true;
+        detachInbox();
+    }
+
+    private void showChats() {
+        if (!signedOut) apply(MessengerSyncState.get());
+    }
+
+    /** What a passed check does, below Android 11 where the answer comes back as a result. */
+    private Runnable confirmed;
+
+    /** Turns app lock on or off. Either way the phone's check comes first. */
+    private void setAppLock(boolean on) {
+        if (accountId == null || signedOut || !LockGate.screenLock(this)) return;
+        Runnable change = () -> {
+            if (accountId == null || signedOut || isDestroyed()) return;
+            LockGate.save(this, on);
+            AppLock.PROCESS.unlocked();
+            gate.secure();
+            if (on) {
+                // Names and text in notifications and shortcuts would show past the lock.
+                new ChatAlerts(this, accountId).previews(false);
+                MessageNotifier.hidePreviews(this);
+            }
+            if (settings != null) settings.refresh();
+        };
+        confirmed = change;
+        LockGate.confirm(this, on ? "Turn on app lock" : "Turn off app lock", change);
     }
 
     private void signOut() {
@@ -581,6 +651,7 @@ public final class WebSessionStatusActivity extends Activity {
                     SharedFileProvider.clear(app);
                     new ChatAlerts(app, owner).clear();
                     app.getSharedPreferences(EmojiPicker.storeName(owner), MODE_PRIVATE).edit().clear().apply();
+                    LockGate.forget(app);
                     SharedPreferences.Editor forget = app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE).edit()
                             .remove(MessengerSyncService.cursorKey(owner)).remove(SyncRestart.KEY);
                     // The choice to send belongs to the account that is leaving; the next one starts with sending off.
@@ -624,6 +695,10 @@ public final class WebSessionStatusActivity extends Activity {
         if (inboxView != null || snapshot.phase != MessengerSyncState.Phase.RUNNING || accountId == null
                 || !accountId.equals(snapshot.account)
                 || signedOut || isDestroyed()) return;
+        if (gate.locked()) {
+            reopenInbox = true;
+            return;
+        }
         openChatsWhenLive = false;
         reopenInbox = false;
         backToSettings = false;
@@ -672,7 +747,8 @@ public final class WebSessionStatusActivity extends Activity {
 
     /** Opens the conversation a notification asked for, once the session is up, and clears its notification. */
     private void openPendingThread() {
-        if (pendingThread == null || signedOut) return;
+        // Behind the lock the chat and its notification both wait.
+        if (pendingThread == null || signedOut || gate.locked()) return;
         showInbox();
         if (inboxController == null) return;
         String thread = pendingThread;
@@ -755,9 +831,20 @@ public final class WebSessionStatusActivity extends Activity {
         lastOnline = online;
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        gate.start();
+    }
+
+    @Override protected void onStop() {
+        gate.stop();
+        super.onStop();
+    }
+
     @Override protected void onResume() {
         super.onResume();
         MessengerSyncState.watched = true;
+        gate.resume();
         // A pause can span several syncs. Re-read once when the screen returns.
         MessageExpiry.resumed();
         if (inboxView != null && inboxPath != null) NativeInbox.Changes.publish(inboxPath, accountId);
@@ -783,6 +870,7 @@ public final class WebSessionStatusActivity extends Activity {
     @Override protected void onDestroy() {
         main.removeCallbacks(poll);
         main.removeCallbacks(signOutWatch);
+        gate.destroy();
         if (logOutQuestion != null) logOutQuestion.dismiss();
         // Taken down with the window; the saved state already says whether it comes back.
         closeSettings();

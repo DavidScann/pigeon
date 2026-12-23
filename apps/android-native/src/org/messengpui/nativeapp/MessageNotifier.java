@@ -549,6 +549,8 @@ final class MessageNotifier {
 
     @SuppressWarnings("deprecation")
     private static Notification.Action replyAction(Context context, String account, String thread, String token) {
+        // A typed reply cannot ask for app lock, so with the lock on, Reply opens the chat behind it.
+        if (LockGate.on(context)) return openToReply(context, thread);
         Intent reply = actionIntent(context, MessageActionReceiver.REPLY, "reply/" + token, account, thread)
                 .putExtra(MessageActionReceiver.TOKEN, token);
         // The system writes the typed text into the intent, so from Android 12 it has to be mutable.
@@ -560,6 +562,20 @@ final class MessageNotifier {
                 .addRemoteInput(new RemoteInput.Builder(MessageActionReceiver.TEXT).setLabel("Reply").build())
                 .setAllowGeneratedReplies(false);
         if (Build.VERSION.SDK_INT >= 28) action.setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY);
+        if (Build.VERSION.SDK_INT >= 31) action.setAuthenticationRequired(true);
+        return action.build();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Notification.Action openToReply(Context context, String thread) {
+        Intent open = new Intent(context, WebSessionStatusActivity.class)
+                .setData(Uri.fromParts("messengpui", "thread/" + thread, null))
+                .putExtra(WebSessionStatusActivity.EXTRA_THREAD, thread)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        Notification.Action.Builder action = new Notification.Action.Builder(
+                Icon.createWithResource(context, android.R.drawable.ic_menu_send), "Reply",
+                PendingIntent.getActivity(context, 2, open,
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         if (Build.VERSION.SDK_INT >= 31) action.setAuthenticationRequired(true);
         return action.build();
     }

@@ -194,6 +194,7 @@ final class NotificationReplies {
             @Override public boolean protectedNow() {
                 return ReplyOutbox.protectedReply(Build.VERSION.SDK_INT, locked(app));
             }
+            @Override public boolean appLock() { return LockGate.on(app); }
             @Override public boolean leftGroup(String account, String thread) {
                 return NotificationReplies.leftGroup(inboxPath(app, account), account, thread);
             }

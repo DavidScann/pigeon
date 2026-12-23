@@ -31,6 +31,8 @@ final class ReplyOutbox {
         boolean previews(String account);
         /** See {@link #protectedReply}. */
         boolean protectedNow();
+        /** App lock is on: a reply typed in a notification cannot pass it, so none is sent. */
+        default boolean appLock() { return false; }
         boolean leftGroup(String account, String thread);
         /** Changes the chat's saved draft from exactly one text to another, and nothing else.
          * False when it held something else, is open on screen, or could not be saved. */
@@ -117,7 +119,7 @@ final class ReplyOutbox {
         for (Pending other : pending.values())
             if (other.account.equals(account) && other.thread.equals(thread)) return null;
         try {
-            if (!port.protectedNow() || !port.previews(account)) return null;
+            if (port.appLock() || !port.protectedNow() || !port.previews(account)) return null;
             NativeSendFlow.Sender sender = port.sender(account);
             if (sender == null || !sender.allowed() || port.leftGroup(account, thread)) return null;
             NativeSendFlow flow = new NativeSendFlow(sender, null);

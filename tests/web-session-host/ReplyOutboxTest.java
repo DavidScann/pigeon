@@ -65,7 +65,7 @@ public final class ReplyOutboxTest {
     private static final class Phone implements ReplyOutbox.Port {
         final Disk disk;
         Session session;
-        boolean previews = true, unlocked = true, left;
+        boolean previews = true, unlocked = true, left, appLock;
         long clock;
         final List<String> shown = new ArrayList<>();
         final Set<String> running = new HashSet<>();
@@ -81,6 +81,7 @@ public final class ReplyOutboxTest {
         @Override public NativeSendFlow.Sender sender(String account) { return session; }
         @Override public boolean previews(String account) { return previews; }
         @Override public boolean protectedNow() { return unlocked; }
+        @Override public boolean appLock() { return appLock; }
         @Override public boolean leftGroup(String account, String thread) { return left; }
         @Override public boolean draft(String account, String thread, String from, String to) {
             if (!from.equals(draft)) return false;
@@ -195,6 +196,7 @@ public final class ReplyOutboxTest {
         check(refused("x", p -> p.session.allowed = false), "Allow sending off");
         check(refused("x", p -> p.previews = false), "previews hidden");
         check(refused("x", p -> p.unlocked = false), "locked without authentication");
+        check(refused("x", p -> p.appLock = true), "app lock is on: a typed reply cannot pass it");
         check(refused("x", p -> p.left = true), "a group that was left");
         check(refused("x", p -> p.session.online = false), "not connected");
         check(refused("x", p -> p.disk.full = true), "the claim cannot be saved, so nothing is sent");

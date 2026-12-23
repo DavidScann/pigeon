@@ -300,15 +300,21 @@ public final class MessengerSyncService extends Service {
         if (step.cancel) MessageNotifier.cancelCall(this);
         if (step.missed != null && !MessengerSyncState.signingOut) {
             String[] named = lookup(step.missed.thread);
-            if (!stopped && !MessengerSyncState.signingOut) MessageNotifier.missed(this, step.missed, named[1]);
+            if (!stopped && !MessengerSyncState.signingOut)
+                MessageNotifier.missed(this, step.missed, shownCaller(named[1]));
         }
         if (step.ring != null) {
             String[] named = lookup(step.ring.thread);
             synchronized (calls) {
                 if (!stopped && !MessengerSyncState.signingOut && calls.ringing(step.ring.token))
-                    MessageNotifier.ring(this, step.ring, named[1], named[0]);
+                    MessageNotifier.ring(this, step.ring, shownCaller(named[1]), named[0]);
             }
         }
+    }
+
+    /** With app lock on, hidden previews take the caller's name out of call notifications too. */
+    private String shownCaller(String title) {
+        return LockGate.on(this) && !new ChatAlerts(this, account).previews() ? null : title;
     }
 
     /** {peer, title} of the conversation, or nulls. Read from the saved inbox, used at once, never kept. */

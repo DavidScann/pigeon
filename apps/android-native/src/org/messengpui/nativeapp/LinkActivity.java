@@ -17,7 +17,8 @@ import java.util.concurrent.Executors;
  * The target for m.me, messenger.com, facebook.com/messages and fb-messenger links. Any app can start it, so it
  * reads only the address, as {@link IncomingLink} allows, and never an extra. A number of a chat saved for the
  * signed-in account opens that chat. Anything else says so and can go on to a browser. Nothing is looked up
- * over the network, and nothing is sent or filled in.
+ * over the network, and nothing is sent or filled in. With app lock on, whether a chat is saved is not said
+ * before the phone's check passed.
  */
 public final class LinkActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -25,6 +26,9 @@ public final class LinkActivity extends Activity {
     private Palette palette;
     private TextView line, browser;
     private IncomingLink link;
+    /** The saved chats were asked, so a later unlock does not ask again. */
+    private boolean asked;
+    private final LockGate gate = new LockGate(this, () -> {}, this::resolve, this::finish);
 
     @Override protected void attachBaseContext(android.content.Context base) {
         super.attachBaseContext(base);
@@ -71,6 +75,8 @@ public final class LinkActivity extends Activity {
             return;
         }
         if (MessengerSyncState.signingOut) { finish(); return; }
+        if (asked || gate.locked()) return;
+        asked = true;
         if (link.thread == null) { missing(); return; }
         MessengerSyncState.Snapshot running = MessengerSyncState.get();
         String live = running.phase == MessengerSyncState.Phase.RUNNING ? running.account : null;
@@ -134,7 +140,34 @@ public final class LinkActivity extends Activity {
         }
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        gate.start();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        gate.resume();
+    }
+
+    @Override protected void onStop() {
+        gate.stop();
+        super.onStop();
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void startActivityForResult(Intent intent, int request, Bundle options) {
+        super.startActivityForResult(intent, request, options);
+        gate.errand();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        gate.result(request, result);
+    }
+
     @Override protected void onDestroy() {
+        gate.destroy();
         worker.shutdown();
         super.onDestroy();
     }

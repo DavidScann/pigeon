@@ -29,6 +29,8 @@ final class SettingsScreen implements SettingsList.Host {
         void press(SettingsRows.Id id);
         void set(SettingsRows.Id id, boolean on);
         void dark(DarkMode.Choice choice);
+        /** How long away before app lock asks again. */
+        void lockAfter(long delay);
     }
 
     private final Activity activity;
@@ -100,6 +102,7 @@ final class SettingsScreen implements SettingsList.Host {
     @Override public void press(SettingsRows.Id id) {
         if (done) return;
         if (id == SettingsRows.Id.DARK_MODE) chooseDarkMode();
+        else if (id == SettingsRows.Id.LOCK_AFTER) chooseLockDelay();
         else host.press(id);
     }
 
@@ -126,6 +129,19 @@ final class SettingsScreen implements SettingsList.Host {
         chooser.show();
     }
 
+    private void chooseLockDelay() {
+        String now = host.facts().lockAfter;
+        chooser = new AlertDialog.Builder(activity).setTitle("Lock after")
+                .setSingleChoiceItems(AppLock.LABELS, java.util.Arrays.asList(AppLock.LABELS).indexOf(now),
+                        (d, index) -> {
+                            d.dismiss();
+                            if (done) return;
+                            host.lockAfter(AppLock.DELAYS[index]);
+                            refresh();
+                        }).setNegativeButton("Cancel", null).create();
+        chooser.show();
+    }
+
     @Override public Drawable icon(SettingsRows.Row row) {
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
@@ -142,6 +158,7 @@ final class SettingsScreen implements SettingsList.Host {
             case DARK_MODE: return ChatHeaderIcon.Icon.MOON;
             case SOUNDS: return ChatHeaderIcon.Icon.BELL;
             case PREVIEWS: return ChatHeaderIcon.Icon.PREVIEW;
+            case APP_LOCK: case LOCK_AFTER: return ChatHeaderIcon.Icon.LOCK;
             case ACTIVITY: return ChatHeaderIcon.Icon.SEEN;
             case SENDING: return ChatHeaderIcon.Icon.SEND;
             case CONNECTION: return ChatHeaderIcon.Icon.SIGNAL;
