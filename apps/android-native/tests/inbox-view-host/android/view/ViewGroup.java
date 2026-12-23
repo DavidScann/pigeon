@@ -16,6 +16,7 @@ public class ViewGroup extends View implements ViewParent {
 
     private boolean clipToPadding = true;
     public void setClipToPadding(boolean value) { clipToPadding = value; }
+    public void setClipChildren(boolean value) {}
     public boolean getClipToPadding() { return clipToPadding; }
     public ViewGroup(Context context) { super(context); }
     public void addView(View view) { children.add(view); view.attachTo(this); }

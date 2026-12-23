@@ -273,6 +273,10 @@ final class NativeSendBar {
         send.setOnClickListener(view -> press());
         sizable(send);
         bar.addView(send, new LinearLayout.LayoutParams(-2, -2));
+        // A held quick reaction grows past its row.
+        bar.setClipChildren(false);
+        bar.setClipToPadding(false);
+        root.setClipChildren(false);
         root.addView(bar);
         ComposerPanel.Host host = features == null ? null : features.panelHost();
         panel = host == null ? null : new ComposerPanel(context, host, palette, density, panelKeys());
@@ -346,6 +350,9 @@ final class NativeSendBar {
             @Override public boolean show(int size) {
                 if (!sizes() || flow.generation() != sizedIn) return false;
                 button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                // Up and inward: the button sits in the corner of the screen.
+                button.setPivotX(button.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? 0 : button.getWidth());
+                button.setPivotY(button.getHeight());
                 button.setScaleX(1 + size * 0.3f);
                 button.setScaleY(1 + size * 0.3f);
                 return true;

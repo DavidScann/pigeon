@@ -180,6 +180,8 @@ public class View {
     }
 
     private Runnable later;
+    public void setPivotX(float x) {}
+    public void setPivotY(float y) {}
     public void setScaleX(float scale) {}
     public void setScaleY(float scale) {}
     public boolean postDelayed(Runnable task, long delay) {
