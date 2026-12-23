@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**177 rows: 79 yes, 32 partly, 66 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
+**177 rows: 81 yes, 34 partly, 62 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
 
 How to read it:
 
@@ -13,7 +13,7 @@ Encrypted and unencrypted chats differ often; “plain” below means unencrypte
 
 ## Ten most used gaps that can be built offline
 
-Written before N31 and N32, which built 1 and 3 to 8. The order is a judgment about everyday use, not a measurement. Sizes: S is under a day of agent work on known code, M touches several layers.
+Written before N31, N32 and N34, which built 1 and 3 to 10. The order is a judgment about everyday use, not a measurement. Sizes: S is under a day of agent work on known code, M touches several layers.
 
 | # | Gap | Size | What is known |
 | --- | --- | --- | --- |
@@ -119,7 +119,7 @@ Written before N31 and N32, which built 1 and 3 to 8. The order is a judgment ab
 | GIF, sticker or image from the keyboard or clipboard | **yes** | `PictureInput.java` | live |
 | Send a photo or video from the gallery | **partly**: 8 MiB each, video MP4 only | `AttachChoices.java:39` | offline, live |
 | Send several at once from the composer | **yes**: up to 10, each its own message | `FileBatch.java` | live |
-| Photo grid inside the attachment sheet † | **no**: opens the system picker | `AttachSheet.java:20` | offline |
+| Photo grid inside the attachment sheet † | **partly**: opens Android's photo picker, or the file picker on older phones | `WebChatTools.java` (`photoPicker`) | offline |
 | HD photo toggle | **partly**: the picked file is sent as it is; no choice of quality | `AttachmentInput.java:13`, ref “HD quality” | owner |
 | Large files (Meta says up to 100 MB) | **partly**: 8 MiB | `AttachmentInput.java:9` | offline, live |
 | Take a photo or record video | **yes**: through the camera app | `AttachChoices.java:51` | live |
@@ -224,7 +224,7 @@ Written before N31 and N32, which built 1 and 3 to 8. The order is a judgment ab
 | Reply from the notification | **yes** | `MessageNotifier.java:560` | live |
 | Mark as read from the notification | **yes** | `MessageNotifier.java:572` | live |
 | React with a like from the notification † | **no** | `MessageNotifier.java:572` | offline |
-| Bubbles / chat heads | **no** | ref “Turn on bubbles” | offline |
+| Bubbles / chat heads | **yes**: Android bubbles from version 11; no floating heads before that | `BubbleActivity.java` | live |
 | Mute a chat for a time | **yes**: this device or the account | `ChatAlerts.java:12`, `ChatManager.java:386` | live |
 | Hide names and text | **yes** | `SettingsRows.java:101` | — |
 | Sounds and vibration | **yes**: through Android's notification settings | `SettingsRows.java:98` | — |
@@ -243,7 +243,7 @@ Written before N31 and N32, which built 1 and 3 to 8. The order is a judgment ab
 | Report a person or chat, report a problem | **no** | ref “Report a problem” | facts |
 | Who can message you (delivery settings) † | **no** | ref “Choose who can share your contact info” | facts |
 | Secure storage and chat restore | **no**: offline decrypt core only, linked by nothing | ref “Turn on secure storage”, `code.rs:12` | owner |
-| App lock | **no** | ref “App lock” | offline |
+| App lock | **yes** | `AppLock.java`, `LockGate.java` | — |
 | Data saver | **no** | ref “Data saver” | offline |
 | Language choice | **partly**: English text only; logged-out language sheet | `MainActivity.java:87` | owner |
 | Name and profile picture shown in Settings | **yes** | `SettingsScreen.java:19` | — |
@@ -261,6 +261,6 @@ Written before N31 and N32, which built 1 and 3 to 8. The order is a judgment ab
 | Upload or sync phone contacts | **no** | ref “Upload contacts” | facts, owner |
 | Share into the app from other apps | **yes** | `ShareActivity.java:23` | live |
 | Chat shortcuts and direct share targets | **yes** | `ChatShortcuts.java:30` | — |
-| Open m.me and fb-messenger links | **no** | `AndroidManifest.xml:19` | offline |
+| Open m.me and fb-messenger links | **partly**: a saved chat by its number; a username goes to the browser | `IncomingLink.java`, `LinkActivity.java` | facts |
 | Reconnect after restart | **yes** | `AndroidManifest.xml:9` | — |
 | Marketplace and business chats, ads, shops | **no** | ref “Marketplace” | outside |
