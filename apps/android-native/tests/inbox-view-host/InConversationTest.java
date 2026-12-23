@@ -75,8 +75,8 @@ public final class InConversationTest {
         boolean playing, released;
         int position;
         float speed;
-        @Override public void load(byte[] read, Runnable onReady, Runnable onEnded, Runnable onFailed) {
-            bytes = read;
+        @Override public void load(MediaData read, Runnable onReady, Runnable onEnded, Runnable onFailed) {
+            bytes = read.bytes();
             ready = onReady;
             ended = onEnded;
             failed = onFailed;
@@ -103,9 +103,9 @@ public final class InConversationTest {
 
         @Override public long session() { return session; }
         @Override public Long token(long s, NativeInbox.Message row) { return gone.contains(row.id) ? null : 7L; }
-        @Override public byte[] load(long s, NativeInbox.Message row, long token) {
+        @Override public MediaData load(long s, NativeInbox.Message row, long token, MediaTransfer transfer) {
             loaded.add(row.id);
-            return new byte[] {1, 2, 3};
+            return MediaData.of(new byte[] {1, 2, 3});
         }
         @Override public byte[] shape(long s, NativeInbox.Message row) {
             shaped.add(row.id);

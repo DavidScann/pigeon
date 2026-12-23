@@ -21,8 +21,10 @@ public final class VoicePlayerTest {
         float speed;
         boolean playing, released, refuses;
 
-        @Override public void load(byte[] read, Runnable onReady, Runnable onEnded, Runnable onFailed) {
-            bytes = read;
+        MediaData file;
+        @Override public void load(MediaData read, Runnable onReady, Runnable onEnded, Runnable onFailed) {
+            file = read;
+            bytes = read.bytes();
             ready = onReady;
             ended = onEnded;
             failed = onFailed;
@@ -96,11 +98,13 @@ public final class VoicePlayerTest {
 
     /** What a press asked to read, answered by the test. */
     private static final class Files implements VoicePlayer.Fetch {
-        final List<Consumer<byte[]>> asked = new ArrayList<>();
-        @Override public void fetch(Consumer<byte[]> done) { asked.add(done); }
+        final List<Consumer<MediaData>> asked = new ArrayList<>();
+        int cancelled;
+        @Override public void fetch(Consumer<MediaData> done) { asked.add(done); }
+        @Override public void cancel() { cancelled++; }
         byte[] answer(int index) {
             byte[] bytes = {1, 2, 3};
-            asked.get(index).accept(bytes);
+            asked.get(index).accept(MediaData.of(bytes));
             return bytes;
         }
     }
@@ -122,7 +126,7 @@ public final class VoicePlayerTest {
         }
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         nothingHappensBeforeThePress();
         playsAndMoves();
         aSecondMessageStopsTheFirst();
@@ -134,6 +138,7 @@ public final class VoicePlayerTest {
         damagedAndUnavailable();
         seekWhileLoading();
         speedIsKept();
+        fromDisk();
         lengthsAndBars();
         System.out.println("VoicePlayerTest: " + checks + " checks passed");
     }
@@ -328,6 +333,54 @@ public final class VoicePlayerTest {
         check(c.out.sound().seeks == 1 && c.out.sound().position == 7500 && c.first.position == 7500,
                 "it starts at the last place chosen, of the true length");
         check(c.first.phase == VoicePlayer.PLAYING, "and plays");
+    }
+
+    /** A message over the memory limit plays from its file. */
+    private static void fromDisk() throws Exception {
+        java.io.File file = java.io.File.createTempFile("voice", "");
+        try (java.io.RandomAccessFile made = new java.io.RandomAccessFile(file, "rw")) {
+            made.setLength(AttachmentInput.LIMIT + 1L);
+        }
+        MediaData held = MediaData.take(file);
+        Case c = new Case();
+        c.player.press(c.first, "a", 0, c.files);
+        c.files.asked.get(0).accept(held);
+        check(c.out.sound().file == held && held.bytes() == null && c.files.cancelled == 0, "played from the file");
+        c.out.sound().ready.run();
+        check(c.first.phase == VoicePlayer.PLAYING && held.head(1).length == 1, "and held while it plays");
+        c.player.stop();
+        check(c.out.sound().released && held.head(1).length == 0 && MediaData.held() == 0, "then let go");
+
+        Case waiting = new Case();
+        waiting.player.press(waiting.first, "a", 0, waiting.files);
+        waiting.player.press(waiting.second, "b", 0, waiting.files);
+        check(waiting.files.cancelled == 1, "a download nobody waits for is stopped");
+        MediaData late = MediaData.of(new byte[] {4});
+        waiting.files.asked.get(0).accept(late);
+        check(late.head(1).length == 0 && waiting.out.sounds.isEmpty(), "and what still comes is let go");
+        waiting.player.press(waiting.second, "b", 0, waiting.files);
+        check(waiting.files.cancelled == 2, "a second press gives the load up");
+
+        com.sun.management.ThreadMXBean threads =
+                (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        long id = Thread.currentThread().getId();
+        for (int mb : new int[] {5, 25, 100}) {
+            java.io.File large = java.io.File.createTempFile("voice", "");
+            try (java.io.RandomAccessFile made = new java.io.RandomAccessFile(large, "rw")) {
+                made.setLength(mb * 1_000_000L);
+            }
+            long before = threads.getThreadAllocatedBytes(id);
+            // As a finished download is taken up: within the memory limit it is read, else it stays a file.
+            MediaData data = MediaData.adopt(large);
+            Case one = new Case();
+            one.player.press(one.first, "v", 0, one.files);
+            one.files.asked.get(0).accept(data);
+            one.out.sound().ready.run();
+            one.player.stop();
+            long used = threads.getThreadAllocatedBytes(id) - before;
+            System.out.println("PEAK java voice " + mb + " MB, take up and play: " + used + " bytes allocated");
+            check(mb * 1_000_000L <= AttachmentInput.LIMIT || used < 1 << 20, "not read into memory: " + used);
+        }
     }
 
     private static void speedIsKept() {

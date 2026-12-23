@@ -1,12 +1,11 @@
 package org.messengpui.nativeapp;
 
-import java.util.Arrays;
 import java.util.Locale;
 import java.util.function.Consumer;
 
 /**
- * The one owner of voice message playback. It holds at most one prepared sound and that file's bytes, which it
- * wipes when it lets go. A row only shows it: rows come and go while it plays. The player, the sound focus and
+ * The one owner of voice message playback. It holds at most one prepared sound and that file, in memory or, for
+ * a large one, on disk, which it lets go of when it is done with it. A row only shows it: rows come and go while it plays. The player, the sound focus and
  * the clock are handed in. Main thread only.
  */
 final class VoicePlayer {
@@ -26,7 +25,7 @@ final class VoicePlayer {
     /** One prepared sound. */
     interface Engine {
         /** Exactly one of {@code ready} and {@code failed} follows; {@code ended} and {@code failed} may later. */
-        void load(byte[] bytes, Runnable ready, Runnable ended, Runnable failed);
+        void load(MediaData file, Runnable ready, Runnable ended, Runnable failed);
         int duration();
         int position();
         boolean start(float speed);
@@ -47,14 +46,23 @@ final class VoicePlayer {
         default void learned(String key, int millis) {}
     }
 
-    /** Reads one message's file away from the main thread; {@code done} gets null when it cannot be had. */
-    interface Fetch { void fetch(Consumer<byte[]> done); }
+    /**
+     * Reads one message's file away from the main thread; {@code done} gets null when it cannot be had, else a
+     * file that is the player's to release.
+     */
+    interface Fetch {
+        void fetch(Consumer<MediaData> done);
+        /** Nothing will be done with what is being read. */
+        default void cancel() {}
+    }
 
     private final Host host;
     private String key;
     private Bubble bubble;
     private Engine engine;
-    private byte[] bytes;
+    private MediaData file;
+    /** What is reading a file that has not come yet. */
+    private Fetch reading;
     private int phase = IDLE, position, duration, known, generation;
     private boolean autoplay, finished;
     /** A place chosen while loading, as a part of the length, or -1. */
@@ -127,19 +135,21 @@ final class VoicePlayer {
         autoplay = true;
         int ticket = ++generation;
         tell();
+        reading = fetch;
         fetch.fetch(read -> loaded(ticket, read));
     }
 
-    private void loaded(int ticket, byte[] read) {
+    private void loaded(int ticket, MediaData read) {
         if (ticket != generation) {
-            if (read != null) Arrays.fill(read, (byte)0);
+            if (read != null) read.release();
             return;
         }
+        reading = null;
         if (read == null) {
             fail();
             return;
         }
-        bytes = read;
+        file = read;
         engine = host.engine();
         engine.load(read, () -> {
             if (ticket != generation) return;
@@ -221,7 +231,7 @@ final class VoicePlayer {
         tell();
     }
 
-    /** Ends it: the player is released, the file's bytes are wiped and a load on its way is dropped. */
+    /** Ends it: the player is released, the file is let go and a load on its way is dropped. */
     void stop() {
         if (key == null) return;
         ++generation;
@@ -259,10 +269,12 @@ final class VoicePlayer {
 
     private void letGo() {
         host.cancel(tick);
+        if (reading != null) reading.cancel();
+        reading = null;
         if (engine != null) engine.release();
         engine = null;
-        if (bytes != null) Arrays.fill(bytes, (byte)0);
-        bytes = null;
+        if (file != null) file.release();
+        file = null;
         host.giveSound();
     }
 

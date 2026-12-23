@@ -179,8 +179,9 @@ final class WebChatTools implements NativeInboxView.Features {
                 NativeWebSession.Part[] parts = source.parts(session, row);
                 return parts != null && parts.length == 1 ? parts[0].token : null;
             }
-            @Override public byte[] load(long session, NativeInbox.Message row, long token) {
-                return source.load(session, row, token);
+            @Override public MediaData load(long session, NativeInbox.Message row, long token,
+                    MediaTransfer transfer) {
+                return source.open(session, row, token, transfer);
             }
             @Override public byte[] shape(long session, NativeInbox.Message row) { return source.voice(session, row); }
         }, output, sounds, activity::runOnUiThread, () -> note("Reconnect to open this attachment"));
