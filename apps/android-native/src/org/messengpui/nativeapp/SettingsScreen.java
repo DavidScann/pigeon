@@ -160,11 +160,12 @@ final class SettingsScreen implements SettingsList.Host {
             case DARK_MODE: return ChatHeaderIcon.Icon.MOON;
             case SOUNDS: return ChatHeaderIcon.Icon.BELL;
             case PREVIEWS: return ChatHeaderIcon.Icon.PREVIEW;
+            case DATA_SAVER: return ChatHeaderIcon.Icon.DATA;
             case APP_LOCK: case LOCK_AFTER: return ChatHeaderIcon.Icon.LOCK;
             case ACTIVITY: return ChatHeaderIcon.Icon.SEEN;
             case SENDING: return ChatHeaderIcon.Icon.SEND;
             case CONNECTION: return ChatHeaderIcon.Icon.SIGNAL;
-            default: return ChatHeaderIcon.Icon.LOG_OUT;
+            case LOG_OUT: default: return ChatHeaderIcon.Icon.LOG_OUT;
         }
     }
 }

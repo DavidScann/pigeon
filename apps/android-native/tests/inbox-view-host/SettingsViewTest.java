@@ -231,6 +231,9 @@ public final class SettingsViewTest {
                 }
             }
         }
+        // A row without its own mark would show Log out's.
+        String screen = new String(Files.readAllBytes(source.resolve("SettingsScreen.java")), StandardCharsets.UTF_8);
+        for (SettingsRows.Id id : SettingsRows.Id.values()) check(screen.contains("case " + id + ":"), id + " has no icon");
         check(signOuts == 1, "one way to sign out, found " + signOuts);
         check(themed == 4, "the activities with palette colors, found " + themed);
     }
