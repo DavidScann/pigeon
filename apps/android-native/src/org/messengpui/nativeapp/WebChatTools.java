@@ -663,9 +663,11 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void opened(String thread) {
         String path = inboxPath();
-        NativeInbox.execute(() -> {
-            if (NativeWebSession.openedNative(path, account, thread)) NativeInbox.Changes.publish(path, account);
-        });
+        try {
+            NativeInbox.execute(() -> {
+                if (NativeWebSession.openedNative(path, account, thread)) NativeInbox.Changes.publish(path, account);
+            });
+        } catch (RejectedExecutionException busy) { /* The mark stays until the chat is opened again. */ }
     }
 
     private String inboxPath() {
@@ -674,11 +676,13 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private void markUnread(String thread, boolean unread) {
         String path = inboxPath();
-        NativeInbox.execute(() -> {
-            if (!NativeWebSession.markUnread(path, account, thread, unread)) {
-                activity.runOnUiThread(() -> { if (!disposed) note("Could not mark this chat"); });
-            }
-        });
+        try {
+            NativeInbox.execute(() -> {
+                if (!NativeWebSession.markUnread(path, account, thread, unread)) {
+                    activity.runOnUiThread(() -> { if (!disposed) note("Could not mark this chat"); });
+                }
+            });
+        } catch (RejectedExecutionException busy) { note("Could not mark this chat"); }
     }
 
     @Override public void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {
