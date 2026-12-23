@@ -92,6 +92,8 @@ final class NativeSendBar {
     /** The id of the message being edited, or null. While set, Send becomes "Save edit" and routes to submitEdit. */
     private String editTarget, previousDraft;
     private NativeInboxCompose.Reply quote, submittedQuote;
+    /** Whom a reply answers: "yourself", a name, or null when it is not known. */
+    private java.util.function.Function<NativeInboxCompose.Reply, String> author = reply -> reply.name;
     /** Told when a new message has been handed to the session. */
     private Runnable sent;
     private final LinearLayout contextRow;
@@ -625,9 +627,22 @@ final class NativeSendBar {
         return true;
     }
 
+    void namesAuthors(java.util.function.Function<NativeInboxCompose.Reply, String> author) { this.author = author; }
+
+    /** Writes the line over the box again, as once the open messages are read and can name someone. */
+    void nameReply() {
+        String line = editing() ? "Editing message" : quote == null ? "" : replying() + "\n" + quote.excerpt;
+        if (!line.contentEquals(contextText.getText())) contextText.setText(line);
+    }
+
+    private String replying() {
+        String name = author.apply(quote);
+        return name == null || name.trim().isEmpty() ? "Replying" : "Replying to " + name.trim();
+    }
+
     private void updateMode() {
         boolean active = editing() || quote != null;
-        contextText.setText(editing() ? "Editing message" : quote == null ? "" : "Replying to\n" + quote.excerpt);
+        nameReply();
         cancelContext.setContentDescription(editing() ? "Cancel edit message" : "Cancel reply");
         contextRow.setVisibility(active ? View.VISIBLE : View.GONE);
         sendLabel();

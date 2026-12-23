@@ -583,6 +583,7 @@ final class NativeInboxView {
         composerView = sendBar == null ? null : root.getChildAt(beforeBar);
         if (sendBar != null) {
             sendBar.onHeldChange(this::chatChanged);
+            sendBar.namesAuthors(this::repliedTo);
             if (readOnly) sendBar.onSent(this::toNewest);
         }
         if (readOnly && sendBar != null) adapter.swipeReplies(this::replyGeneration, message -> {
@@ -1012,6 +1013,7 @@ final class NativeInboxView {
         if (features != null && history && pane.rows != heard) {
             heard = pane.rows;
             features.historyChanged();
+            if (sendBar != null) sendBar.nameReply();
         }
         boolean waited = adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply,
                 waiting(state));
@@ -2647,6 +2649,16 @@ final class NativeInboxView {
         if (said != null && !said.equals(announced)) rows.announceForAccessibility(said);
         announced = said;
         return adapter.typist(typist);
+    }
+
+    /** Whom the composer's reply answers. A saved draft keeps no name, so the open messages are asked. */
+    private String repliedTo(NativeInboxCompose.Reply reply) {
+        if (controller.isOwner(reply.sender)) return "yourself";
+        if (reply.name != null || displayed == null) return reply.name;
+        for (NativeInbox.Message message : displayed.history.rows) {
+            if (message.senderId.equals(reply.sender) && message.senderName != null) return message.senderName;
+        }
+        return null;
     }
 
     /** The one person in these messages with this name, for their picture. Null when none or more than one. */

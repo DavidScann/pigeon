@@ -25,6 +25,7 @@ public final class ComposerTest {
         panelAndKeyboard();
         emojiPage();
         stickerPage();
+        namingWhoIsAnswered();
         leaving();
         foldingButtons();
         holdingTheMicrophone();
@@ -313,6 +314,33 @@ public final class ComposerTest {
         c.bar.startReply(new NativeInbox.Message("m1", "100", "1", "hello", 1L));
         c.bar.showStickers();
         check(!c.panelShows(), "and does nothing where a sticker could not be sent");
+    }
+
+    /** The words of the one view under {@code root} that start like this, or null. */
+    private static String shown(android.view.View root, String start) {
+        if (root instanceof TextView && ((TextView) root).getText().toString().startsWith(start))
+            return ((TextView) root).getText().toString();
+        if (root instanceof android.view.ViewGroup) for (int i = 0; i < ((android.view.ViewGroup) root).getChildCount(); i++) {
+            String found = shown(((android.view.ViewGroup) root).getChildAt(i), start);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private static void namingWhoIsAnswered() {
+        Composer c = new Composer();
+        String[] name = {null};
+        c.bar.namesAuthors(reply -> "1".equals(reply.sender) ? name[0] : "yourself");
+        c.bar.startReply(new NativeInbox.Message("m1", "100", "1", "hello", 1L));
+        check("Replying\nhello".equals(shown(c.root, "Replying")), "nobody is named while the name is not known");
+        name[0] = " Robin ";
+        c.bar.nameReply();
+        check("Replying to Robin\nhello".equals(shown(c.root, "Replying")), "named once it is");
+        c.bar.startReply(new NativeInbox.Message("m2", "100", "2", "mine", 2L));
+        check("Replying to yourself\nmine".equals(shown(c.root, "Replying")), "your own message");
+        c.bar.cancelMode();
+        c.bar.nameReply();
+        check(shown(c.root, "Replying") == null, "and nothing once it is dropped");
     }
 
     private static void leaving() {
