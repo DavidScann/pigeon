@@ -2288,6 +2288,25 @@ fn an_attachment_answer_gives_this_chats_rows_and_no_records_at_all() {
     );
     let shown = format!("{events:?}");
     assert!(!shown.contains("synthetic") && !shown.contains("fbcdn"), "{shown}");
+
+    // An answer in which every row can be read, so nothing but the routing keeps them out.
+    let mut h = harness();
+    let task_id = h
+        .connector
+        .fetch_thread_attachments(THREAD, MediaGroup::Media, None)
+        .unwrap();
+    let events = task_answer(
+        &mut h,
+        0,
+        1,
+        vec![
+            thread_call(THREAD, 1, "Synthetic"),
+            message_call(THREAD, "mid.synthetic.message", "synthetic text"),
+            blob_call(THREAD, "mid.synthetic.1", 1_700_000_000_000),
+        ],
+    );
+    assert!(media_page(&events, task_id).unwrap().is_some());
+    assert_eq!(events.len(), 1, "{events:?}");
 }
 
 #[test]
