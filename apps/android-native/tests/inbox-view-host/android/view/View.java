@@ -180,6 +180,8 @@ public class View {
     }
 
     private Runnable later;
+    public void setScaleX(float scale) {}
+    public void setScaleY(float scale) {}
     public boolean postDelayed(Runnable task, long delay) {
         if (delay <= 0) throw new AssertionError("missing delay");
         later = task;
