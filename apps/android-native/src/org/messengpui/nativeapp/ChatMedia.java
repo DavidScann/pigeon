@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
@@ -59,6 +60,8 @@ final class ChatMedia {
     /** Largest edge of a decoded preview, in pixels. */
     static final int PREVIEW_EDGE = 720;
     static final int THUMBNAIL_EDGE = 320;
+    private static final long CELL_AGAIN_MS = 400;
+    private static final int ROOM_FOR_ROWS = 6;
     static final int PHOTO_WIDTH_DP = 260, PHOTO_HEIGHT_DP = 320, STICKER_DP = 120, MIN_SIDE_DP = 56;
 
     private static final int PLAY_DISC = 0x99000000;
@@ -415,6 +418,7 @@ final class ChatMedia {
     /** Bind only a cache hit or a placeholder. An unavailable image uses the ordinary
      * attachment label and open action instead of an empty image-sized rectangle. */
     boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx, long stamp) {
+        if (view instanceof PhotoRuns.Cell) return cell(view, row, maxWidthPx, stamp);
         String old = shown.remove(view);
         if (old != null && !shown.containsValue(old)) visible.remove(old);
         if (disposed || row.unsent || !hasPreview(row.kind)) { release(view); return false; }
@@ -445,6 +449,139 @@ final class ChatMedia {
             else requestThumbnail(handle, row, key, token);
         }
         return true;
+    }
+
+    // ---- tiles of a grid ----------------------------------------------------------------------
+
+    /**
+     * One square tile: the embedded still, then the full picture where a row of its own would load it, each
+     * decoded for the tile's size and cut to its square. A tile never moves. A picture already held for a row
+     * of its own is shown as it is.
+     */
+    private boolean cell(ImageView view, NativeInbox.Message row, int edge, long stamp) {
+        drop(view);
+        if (disposed || row.unsent || !hasPreview(row.kind)) return false;
+        long handle = source.session();
+        long token = stamp >>> 6;
+        String key = row.threadId + "\n" + row.id + (token == 0 ? "" : "\n" + handle + "/" + token);
+        // What a tile asks for and keeps is its own: a row of its own wants a larger picture.
+        String job = key + "\ncell" + edge;
+        Sized cached = previews.get(key);
+        boolean whole = cached != null;
+        if (cached == null) cached = previews.get(job);
+        whole |= cached != null;
+        if (cached == null) cached = thumbnails.get(key);
+        if (cached == null) cached = thumbnails.get(job);
+        view.setTag(job);
+        shown.put(view, job);
+        visible.add(job);
+        view.setForeground(row.kind == NativeInbox.KIND_VIDEO ? new PlayMark() : null);
+        if (cached != null) view.setImageBitmap(cached.bitmap);
+        else view.setImageDrawable(new PictureMark(palette.muted));
+        // A plain attachment has only its preview, as in a row of its own.
+        boolean full = token == 0 && loadsFull(row.kind);
+        if (whole || cached != null && !full || handle == 0
+                || !retryAllowed(failedAt.get(job), System.currentTimeMillis()) || !loadingPreviews.add(job))
+            return true;
+        boolean still = cached == null;
+        if (!askCell(token == 0 && still ? local : loader, handle, row, key, job, token, edge, still)) {
+            // More tiles than the workers take at once. Asked again shortly, without counting it as a failure.
+            view.postDelayed(() -> {
+                if (!disposed && job.equals(shown.get(view)) && job.equals(view.getTag()))
+                    cell(view, row, edge, stamp);
+            }, CELL_AGAIN_MS);
+        }
+        return true;
+    }
+
+    /**
+     * Queues one decode of a tile. A screen holds more tiles than rows, so tiles leave room in the queue: a
+     * row of its own that is turned away counts that as a failure.
+     */
+    private boolean askCell(ThreadPoolExecutor workers, long handle, NativeInbox.Message row, String key, String job,
+            long token, int edge, boolean still) {
+        if (workers.getQueue().remainingCapacity() > ROOM_FOR_ROWS) {
+            try {
+                workers.execute(() -> fillCell(handle, row, key, job, token, edge, still));
+                return true;
+            } catch (RejectedExecutionException busy) {
+                // Falls through.
+            }
+        }
+        loadingPreviews.remove(job);
+        return false;
+    }
+
+    /** On a worker. {@code still} asks for the small version first. */
+    private void fillCell(long handle, NativeInbox.Message row, String key, String job, long token, int edge,
+            boolean still) {
+        Bitmap decoded = null;
+        byte[] data = null;
+        boolean asked = false, full = !still;
+        try {
+            if (current(handle, job)) {
+                asked = true;
+                if (still) {
+                    data = source.preview(handle, row, token);
+                    if (data != null) decoded = square(data, edge, token == 0 ? THUMBNAIL_EDGE : PREVIEW_EDGE);
+                }
+                // A plain photo whose preview cannot be had is loaded whole, as in a row of its own.
+                if (decoded == null && loadsFull(row.kind) && (!still || token != 0)) {
+                    if (data != null) Arrays.fill(data, (byte)0);
+                    full = true;
+                    data = source.load(handle, row, token);
+                    if (data != null) decoded = square(data, edge, PREVIEW_EDGE);
+                }
+            }
+        } catch (RuntimeException | UnsatisfiedLinkError | OutOfMemoryError ignored) {
+        } finally { if (data != null) Arrays.fill(data, (byte)0); }
+        Bitmap result = decoded;
+        boolean tried = asked, wasFull = full;
+        activity.runOnUiThread(() -> cellLoaded(handle, row, key, job, token, edge, result, tried, still, wasFull));
+    }
+
+    private void cellLoaded(long handle, NativeInbox.Message row, String key, String job, long token, int edge,
+            Bitmap result, boolean asked, boolean still, boolean full) {
+        loadingPreviews.remove(job);
+        if (!current(handle, job)) return;
+        java.util.List<ImageView> views = new java.util.ArrayList<>();
+        for (Map.Entry<ImageView, String> entry : shown.entrySet())
+            if (job.equals(entry.getValue()) && job.equals(entry.getKey().getTag())) views.add(entry.getKey());
+        if (result != null) {
+            // As in a row: only an embedded still is small enough for the thumbnail cache.
+            (full || token != 0 ? previews : thumbnails).put(job, new Sized(result));
+            for (ImageView view : views) view.setImageBitmap(result);
+        } else if (asked && (full || !loadsFull(row.kind))) {
+            failedAt.put(job, System.currentTimeMillis());
+            return;
+        }
+        // Now the full photo behind an embedded still, or a request skipped while scrolled away.
+        if (still && token == 0 && asked && loadsFull(row.kind) && loadingPreviews.add(job)) {
+            askCell(loader, handle, row, key, job, token, edge, false);
+        } else if (!asked && loadingPreviews.add(job)) {
+            askCell(loader, handle, row, key, job, token, edge, still);
+        }
+    }
+
+    /** The middle square of a picture, no larger than the tile nor than a row of its own would decode. */
+    private static Bitmap square(byte[] data, int edge, int rowEdge) {
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(data, 0, data.length, options);
+        if (options.outWidth <= 0 || options.outHeight <= 0 || options.outWidth > 32768 || options.outHeight > 32768)
+            return null;
+        // The longer side the shared decoder is allowed, so that it picks this very step and turns the picture.
+        int sample = PhotoRuns.sample(options.outWidth, options.outHeight, edge, rowEdge);
+        Bitmap decoded = WebChatTools.sample(data,
+                (Math.max(options.outWidth, options.outHeight) + sample - 1) / sample);
+        if (decoded == null) return null;
+        int side = Math.min(decoded.getWidth(), decoded.getHeight());
+        Bitmap cut = Bitmap.createBitmap(decoded, (decoded.getWidth() - side) / 2,
+                (decoded.getHeight() - side) / 2, side, side);
+        Bitmap scaled = side > edge ? Bitmap.createScaledBitmap(cut, edge, edge, true) : cut;
+        if (cut != decoded && cut != scaled) cut.recycle();
+        if (decoded != scaled) decoded.recycle();
+        return scaled;
     }
 
     /**

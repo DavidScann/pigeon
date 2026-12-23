@@ -128,6 +128,7 @@ public class View {
     public void requestLayout() { layoutRequests++; }
     public int layoutRequestsForTest() { return layoutRequests; }
     public void invalidate() {}
+    public void invalidateOutline() {}
     public void draw(android.graphics.Canvas canvas) { onDraw(canvas); }
     protected void onDraw(android.graphics.Canvas canvas) {}
     public void getLocationInWindow(int[] out) {
