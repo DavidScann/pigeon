@@ -19,6 +19,12 @@ pub const MAX_QUESTION_CHARS: usize = 300;
 pub const MAX_OPTION_CHARS: usize = 200;
 pub const MAX_PLACE_NAME_CHARS: usize = 200;
 pub const MAX_ADDRESS_CHARS: usize = 300;
+/// Most numbers and addresses of one contact card that are shown.
+pub const MAX_CONTACT_DETAILS: usize = 8;
+pub const MAX_CONTACT_NAME_CHARS: usize = 200;
+/// Longest phone number as written, and longest mail address.
+const MAX_PHONE_BYTES: usize = 40;
+const MAX_EMAIL_BYTES: usize = 254;
 /// The scheme and host of an Armadillo location button, with its query.
 const LOCATION_LINK: &str = "messenger://location_share?";
 const MAX_LINK_BYTES: usize = 512;
@@ -53,6 +59,102 @@ pub struct PollText {
 impl fmt::Debug for PollText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PollText").field("options", &self.options.len()).finish_non_exhaustive()
+    }
+}
+
+/// A way to reach the person on a contact card.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ContactDetail {
+    /// A phone number as written: digits, spaces and `-.()`, with at most one leading `+`.
+    Phone(String),
+    /// A plain ASCII mail address.
+    Email(String),
+}
+
+impl fmt::Debug for ContactDetail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Phone(_) => "Phone",
+            Self::Email(_) => "Email",
+        })
+    }
+}
+
+/// Somebody's contact details, as a message carries them.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Contact {
+    /// Empty when the card gives none.
+    pub name: String,
+    /// At least one, each once.
+    pub details: Vec<ContactDetail>,
+    /// What the sender typed with the card. It stays the message's own text.
+    pub typed: Option<String>,
+}
+
+impl fmt::Debug for Contact {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Contact").field("details", &self.details.len()).finish_non_exhaustive()
+    }
+}
+
+/// Whether the whole of `text` is a phone number that can be dialled: 5 to 15 digits (E.164
+/// allows 15), and nothing that a dialler reads as a command (`*`, `#`, `,`, `;`).
+pub fn phone(text: &str) -> bool {
+    let body = text.strip_prefix('+').unwrap_or(text);
+    let digits = body.bytes().filter(u8::is_ascii_digit).count();
+    text.len() <= MAX_PHONE_BYTES
+        && (5..=15).contains(&digits)
+        && body.bytes().all(|b| b.is_ascii_digit() || matches!(b, b' ' | b'-' | b'.' | b'(' | b')'))
+}
+
+/// Whether the whole of `text` is a plain mail address. Nothing that could add a recipient, a
+/// subject or a parameter to a `mailto:` address.
+pub fn email(text: &str) -> bool {
+    let plain = |s: &str, extra: &[u8]| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || extra.contains(&b));
+    let Some((local, domain)) = text.split_once('@') else { return false };
+    text.len() <= MAX_EMAIL_BYTES
+        && plain(local, b"._+-")
+        && domain.contains('.')
+        && domain.split('.').all(|label| plain(label, b"-"))
+}
+
+impl Contact {
+    /// Takes from `texts` every part that is wholly a number or an address, and from `links`
+    /// those of `tel:` and `mailto:` buttons. `None` without any: then nothing says this can be
+    /// read, and the message stays as it was.
+    pub fn new<'a>(name: &str, texts: impl IntoIterator<Item = &'a str>, links: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        let mut details: Vec<ContactDetail> = Vec::new();
+        let mut add = |value: &str, wanted: Option<bool>| {
+            let value = value.trim();
+            let detail = if wanted != Some(false) && email(value) {
+                ContactDetail::Email(value.to_owned())
+            } else if wanted != Some(true) && phone(value) {
+                ContactDetail::Phone(value.to_owned())
+            } else {
+                return;
+            };
+            // One number written two ways is one number.
+            let same = |other: &ContactDetail| match (other, &detail) {
+                (ContactDetail::Phone(a), ContactDetail::Phone(b)) => a.chars().filter(char::is_ascii_digit).eq(b.chars().filter(char::is_ascii_digit)),
+                (a, b) => a == b,
+            };
+            if details.len() < MAX_CONTACT_DETAILS && !details.iter().any(same) {
+                details.push(detail);
+            }
+        };
+        for text in texts {
+            for part in text.split(['\n', ',', ';', '·', '•']) {
+                add(part, None);
+            }
+        }
+        for link in links {
+            if let Some(number) = link.strip_prefix("tel:") {
+                add(number, Some(false));
+            } else if let Some(address) = link.strip_prefix("mailto:") {
+                add(address, Some(true));
+            }
+        }
+        (!details.is_empty()).then(|| Self { name: clean(name, MAX_CONTACT_NAME_CHARS), details, typed: None })
     }
 }
 
@@ -274,6 +376,28 @@ mod tests {
         let mut wrong = Writer::new();
         wrong.uint64(2, 4);
         assert_eq!(read(&wrong, poll), None);
+    }
+
+    #[test]
+    fn a_contact_keeps_only_whole_numbers_and_addresses() {
+        for good in ["+1 (555) 010-0199", "555.0100", "0901234567"] { assert!(phone(good), "{good}"); }
+        for bad in ["1234", "1234567890123456", "555-0100#", "*555-0100", "555,0100", "call 5550100", "55+50100", "++5550100",
+            "555\u{202e}0100", "555\n0100"] { assert!(!phone(bad), "{bad}"); }
+        for good in ["a@example.org", "first.last+tag@mail.example.co"] { assert!(email(good), "{good}"); }
+        for bad in ["a@example", "@example.org", "a@", "a b@example.org", "a@example.org?subject=x", "a@example.org,b@example.org",
+            "a%40b@example.org", "a@ex@ample.org", "a@example..org", "a\u{200b}@example.org"] { assert!(!email(bad), "{bad}"); }
+        let found = Contact::new("  Sample\nPerson \u{202e}", ["+1 555 010 0199, a@example.org", "Works at Sample", "15550100199"],
+            ["tel:+15550100199", "mailto:b@example.org", "https://example.org/5550100"]).unwrap();
+        assert_eq!(found.name, "Sample Person");
+        assert_eq!(found.details, [ContactDetail::Phone("+1 555 010 0199".into()), ContactDetail::Email("a@example.org".into()),
+            ContactDetail::Email("b@example.org".into())]);
+        assert!(!format!("{found:?}").contains("Sample") && !format!("{found:?}").contains("555"));
+        // A button's scheme says what it is, and a name alone is not a readable contact.
+        assert_eq!(Contact::new("Sample", ["no number here"], ["tel:a@example.org", "mailto:5550100"]), None);
+        let many: Vec<String> = (0..20).map(|n| format!("55501{n:03}")).collect();
+        let found = Contact::new("x", many.iter().map(String::as_str), []).unwrap();
+        assert_eq!(found.details.len(), MAX_CONTACT_DETAILS);
+        assert_eq!(Contact::new(&"é".repeat(5_000), ["55501000"], []).unwrap().name.chars().count(), MAX_CONTACT_NAME_CHARS + 1);
     }
 
     #[test]

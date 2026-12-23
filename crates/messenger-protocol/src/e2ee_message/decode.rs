@@ -106,9 +106,10 @@ fn application_content(mut app_reader: Reader<'_>) -> Result<(ApplicationMeta, C
             decode_consumer(&mut r).map_err(in_layer("ConsumerApplication"))?
         }
         ApplicationPayload::Armadillo(armadillo) => share::decode(&app_reader, armadillo)
-            .map(|share| match share.place() {
-                Some(place) => Content::Place(place),
-                None => Content::Share(share),
+            .map(|share| match (share.place(), share.contact()) {
+                (Some(place), _) => Content::Place(place),
+                (None, Some(contact)) => Content::Contact(contact),
+                (None, None) => Content::Share(share),
             })
             .or_else(|| share::camera_media(&app_reader, armadillo).map(Content::Unshown))
             .unwrap_or(Content::Unsupported("armadillo")),
@@ -332,6 +333,21 @@ mod tests {
             share.message(7, &action).string(9, "Post");
         });
         assert!(matches!(content(&body), Content::Share(_)));
+    }
+
+    #[test]
+    fn a_contact_share_that_states_a_way_to_reach_someone_is_a_contact() {
+        let contact = |target: i32, sub: &str| extended(target, |share| {
+            let mut action = Writer::new();
+            action.string(3, "mailto:sample@example.org");
+            share.message(7, &action).string(9, "Sample Person").string(10, sub).string(20, "here");
+        });
+        let Content::Contact(found) = content(&contact(2010, "+1 555 010 0199")) else { panic!() };
+        assert_eq!((found.name.as_str(), found.typed.as_deref(), found.details.len()), ("Sample Person", Some("here"), 2));
+        // Nothing to reach them by leaves the card it always was, as does any other share.
+        let none = extended(2010, |share| { share.string(9, "Sample Person").string(10, "Sample words"); });
+        assert!(matches!(content(&none), Content::Share(_)));
+        assert!(matches!(content(&contact(1000, "+1 555 010 0199")), Content::Share(_)));
     }
 
     #[test]
