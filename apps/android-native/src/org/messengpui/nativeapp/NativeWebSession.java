@@ -83,6 +83,12 @@ final class NativeWebSession {
     static native String statusNative(long handle);
 
     /**
+     * The inbox ID of the message one send is saved as, or null while it has none. It is known before
+     * the saved row can be read. Cheap, a lookup in memory.
+     */
+    static native String savedAsNative(long handle, long request);
+
+    /**
      * The color the chat's participants chose for outgoing bubbles, as an opaque ARGB int, or 0 when the
      * server sent none. Read only; a theme change is never sent. Cheap, a lookup in memory.
      */

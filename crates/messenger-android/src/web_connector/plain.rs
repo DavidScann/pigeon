@@ -647,6 +647,22 @@ impl Outbox {
         }
     }
 
+    /// Names the saved message of each send this page tells of, by the offline ID the send was made
+    /// with. Run before the page is saved.
+    pub(super) fn name_sends(&self, shared: &Shared, records: &[Record]) {
+        for record in records {
+            let (otid, message_id) = match record {
+                Record::Message(m) => (m.offline_threading_id.as_deref(), &m.message_id),
+                Record::SendConfirmed(c) => (Some(c.offline_threading_id.as_str()), &c.message_id),
+                _ => continue,
+            };
+            let sent = otid.and_then(|otid| otid.parse::<i64>().ok()).and_then(|otid| self.messages.get(&otid));
+            if let Some((request, _)) = sent {
+                lock(&shared.status).name_send(*request, message_id);
+            }
+        }
+    }
+
     pub(super) fn message_result(&mut self, shared: &Shared, otid: i64, state: SendState) {
         if let Some((request, _)) = self.messages.remove(&otid) {
             shared.plain_state(request, state);
@@ -1065,6 +1081,38 @@ mod tests {
     }
     fn state(shared: &Shared, request: u64) -> SendState {
         lock(&shared.status).sends[&request].clone()
+    }
+
+    #[test]
+    fn a_sends_saved_message_is_named_by_its_offline_id_and_by_nothing_else() {
+        use super::super::tests::message;
+        use messenger_protocol::lightspeed::SendConfirmation;
+        fixture(|store, shared| {
+            let mut gateway = Mock::default();
+            let mut outbox = Outbox::default();
+            // The mock answers with offline IDs 1, 2 and so on.
+            let first = shared.queue_text(11, "synthetic").unwrap();
+            let second = shared.queue_text(11, "synthetic").unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, Instant::now());
+            let row = |id: &str, otid: Option<&str>| {
+                let mut row = message(id, 11, Some("synthetic"));
+                row.offline_threading_id = otid.map(str::to_owned);
+                Record::Message(row)
+            };
+            // The same words with another offline ID, or with none, are not ours.
+            outbox.name_sends(shared, &[row("mid.other", Some("9")), row("mid.none", None)]);
+            assert_eq!((shared.saved_as(first), shared.saved_as(second)), (None, None));
+            outbox.name_sends(shared, &[row("mid.first", Some("1"))]);
+            assert_eq!(shared.saved_as(first).as_deref(), Some("mid.first"));
+            assert_eq!(shared.saved_as(second), None);
+            // A row can name itself before the server confirms the send, and a confirmation can
+            // name a row that is still to come.
+            assert_eq!(state(shared, first), SendState::Sent);
+            outbox.name_sends(shared, &[Record::SendConfirmed(SendConfirmation {
+                offline_threading_id: "2".into(), message_id: "mid.second".into() })]);
+            assert_eq!(shared.saved_as(second).as_deref(), Some("mid.second"));
+            assert!(!shared.status_json().contains("mid."));
+        });
     }
 
     #[test]

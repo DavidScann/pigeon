@@ -874,6 +874,7 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         for line in sender.last_send_detail() { status.e2ee.note_detail(line); }
     }
     if let SendOutcome::Confirmed(confirmation) = &report.outcome {
+        lock(&shared.status).name_send(request, &report.message_id);
         let timestamp_ms = confirmation.server_time.map_or_else(now_ms, |seconds| seconds.saturating_mul(1000));
         let message = InboxMessage { id: report.message_id.clone(), thread_id: thread_id.clone(), sender_id: account.to_owned(),
             body: text.clone(), timestamp_ms };
@@ -3131,8 +3132,51 @@ mod tests {
         assert_eq!((saved.thread_id.as_str(), saved.sender_id.as_str(), saved.body.as_str(), saved.timestamp_ms),
             (THREAD, account.as_str(), "synthetic hello", 1_700_000_050_000));
         assert_eq!(lock(&shared.status).e2ee.sent, 1);
+        assert_eq!(shared.saved_as(5).as_deref(), Some("7000000000000000042"));
+        assert_eq!(shared.saved_as(6), None);
         let json = shared.status_json();
-        assert!(!json.contains("synthetic") && !json.contains(PEER), "{json}");
+        assert!(!json.contains("synthetic") && !json.contains(PEER) && !json.contains("7000000000000000042"), "{json}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_saved_id_is_known_before_the_message_can_be_read() {
+        /// Says it is sending, then waits to be told to answer.
+        struct Held { inner: Scripted, entered: mpsc::Sender<()>, answer: mpsc::Receiver<()> }
+        impl TextSender for Held {
+            fn send_text(&mut self, peer: &str, text: &str, timer: Option<Disappearing>, timeout: Duration) -> SendReport {
+                self.entered.send(()).unwrap();
+                self.answer.recv().unwrap();
+                self.inner.send_text(peer, text, timer, timeout)
+            }
+            fn send_reply(&mut self, _: &str, _: &str, _: &str, _: &str, _: Option<Disappearing>, _: Duration)
+                -> SendReport { unreachable!() }
+        }
+        let dir = scratch("send-named");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let shared = std::sync::Arc::new(Shared::new(true));
+        let (entered, sending) = mpsc::channel();
+        let (go, answer) = mpsc::channel();
+        let mut sender = Held { inner: Scripted::new(SendOutcome::Confirmed(Confirmation { server_time: None,
+            server_id: None, devices_stale: false })), entered, answer };
+        let worker = std::sync::Arc::clone(&shared);
+        let running = std::thread::spawn(move || {
+            execute_send(&mut sender, &mut store, &worker, &account, &mut 0, &job(5, THREAD, "synthetic hello"))
+        });
+        sending.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(shared.saved_as(5), None);
+        // Nothing can be written while this is held, so no reader can have the row yet.
+        let writer = web_connector::inbox_write_lock();
+        go.send(()).unwrap();
+        let started = std::time::Instant::now();
+        while shared.saved_as(5).is_none() && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let known = shared.saved_as(5);
+        drop(writer);
+        assert_eq!(known.as_deref(), Some("7000000000000000042"));
+        assert_eq!(running.join().unwrap(), E2eeSend::Confirmed);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3154,6 +3198,7 @@ mod tests {
             let mut sender = Scripted::new(outcome);
             assert_eq!(execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job(request, THREAD, "synthetic text")), expected);
             assert_eq!(sender.calls.len(), 1, "one request, one call, never a retry");
+            assert_eq!(shared.saved_as(request), None, "nothing is saved, so nothing is named");
         }
         assert!(store.message("7000000000000000042").unwrap().is_none());
         assert_eq!(lock(&shared.status).e2ee.sent, 0);
