@@ -16,7 +16,7 @@ final class ChatDetails {
     /** Where a button or row sits. A choice shown after a tap keeps its row's ID. */
     enum Id {
         AUDIO_CALL, VIDEO_CALL, MUTE, SEARCH, THEME, QUICK_REACTION, NICKNAMES, MEMBERS, NAME, PHOTO, POLL,
-        MEDIA, PINNED, ACCEPT, MESSENGER, BLOCK, DELETE, LEAVE, DETAILS, MARK, GROUP, READ_RECEIPTS
+        MEDIA, PINNED, ACCEPT, MESSENGER, BLOCK, DELETE, LEAVE, DETAILS, MARK, GROUP, READ_RECEIPTS, MENTIONS
     }
 
     /**
@@ -25,7 +25,7 @@ final class ChatDetails {
      */
     enum Action {
         AUDIO_CALL, VIDEO_CALL, SEARCH, MEDIA, PINNED, POLL, MESSENGER, DETAILS,
-        DEVICE_MUTE, DEVICE_COLOR, DEVICE_EMOJI, MARK_READ, MARK_UNREAD, NEW_GROUP, MANAGE, DEVICE_RECEIPTS
+        DEVICE_MUTE, DEVICE_COLOR, DEVICE_EMOJI, MARK_READ, MARK_UNREAD, NEW_GROUP, MANAGE, DEVICE_RECEIPTS, DEVICE_MENTIONS
     }
 
     static final String CUSTOMIZATION = "Customization", CHAT_INFO = "Chat info", SUPPORT = "Privacy & support";
@@ -36,6 +36,7 @@ final class ChatDetails {
     static final String EITHER = "This device only, or everyone in the chat";
 
     static final String RECEIPTS = "Read receipts", OFF_IN_SETTINGS = "Off in Settings";
+    static final String MENTIONS = "Mentions and replies", MENTIONS_NOTE = "Notify while muted · " + THIS_DEVICE;
 
     /** The choices this device keeps about one chat that the chat itself does not say. */
     static final class Local {
@@ -43,11 +44,14 @@ final class ChatDetails {
         final Boolean receiptsOff;
         /** The account's switches, "Allow sending" and "Typing and read receipts". */
         final boolean sending, sharing;
+        /** Whether this chat, muted, still tells of mentions and replies. */
+        final boolean mentions;
 
-        Local(Boolean receiptsOff, boolean sending, boolean sharing) {
+        Local(Boolean receiptsOff, boolean sending, boolean sharing, boolean mentions) {
             this.receiptsOff = receiptsOff;
             this.sending = sending;
             this.sharing = sharing;
+            this.mentions = mentions;
         }
     }
 
@@ -190,6 +194,9 @@ final class ChatDetails {
             info.add(Item.of(Id.PINNED, "Pinned messages", Action.PINNED));
 
         List<Item> support = new ArrayList<>();
+        // Only a group has messages meant for one of several people.
+        if (local != null && chat != null && (chat.inGroup() || chat.sealedGroup()) && !chat.held())
+            support.add(Item.toggle(Id.MENTIONS, MENTIONS, MENTIONS_NOTE, Action.DEVICE_MENTIONS, local.mentions, true));
         Item receipts = receipts(chat, local);
         if (receipts != null) support.add(receipts);
         if (options.contains(ChatManageFlow.Option.ACCEPT))

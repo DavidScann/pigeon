@@ -289,7 +289,9 @@ final class MessageNotifier {
                 String thread = change.thread;
                 if (!current.contains(thread)) { RECENT.remove(thread); continue; }
                 if (!RECENT.apply(change)) continue;
-                boolean quiet = alerts.muted(thread) || silenced.contains(thread);
+                boolean muted = alerts.muted(thread) || silenced.contains(thread);
+                // A muted chat keeps showing only what mentions or answers the person, where asked for.
+                boolean quiet = muted && !(alerts.mentionsWhenMuted(thread) && RECENT.onlyForViewer(thread));
                 if (!RECENT.tracks(thread) || MessengerSyncState.open(thread) || quiet) {
                     RECENT.remove(thread);
                     // Cancelling would close a bubble the person is in, also one that was only read.
@@ -404,12 +406,16 @@ final class MessageNotifier {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null || conversation.isEmpty()) return;
         String thread = conversation.get(0).threadId;
-        if (alerts.accountMuted(thread)) return;
+        boolean onAccount = alerts.accountMuted(thread);
+        boolean muted = onAccount || alerts.muted(thread);
+        conversation = NotificationPlanner.audible(conversation, muted, alerts.mentionsWhenMuted(thread));
+        if (conversation.isEmpty()) return;
         // Only a chat that can be written to: never a request, spam, a blocked or a left one. Reads the inbox.
         boolean bubble = bubbles(context, account, alerts, thread);
         synchronized (RECENT) {
+            // Asked again under the lock: muted since, unless it was muted already and only mentions are here.
             if (MessengerSyncState.signingOut || !RECENT.belongsTo(account) || MessengerSyncState.open(thread)
-                    || alerts.muted(thread)) return;
+                    || alerts.muted(thread) && !(muted && alerts.mentionsWhenMuted(thread))) return;
             if (bubble) BUBBLES.add(thread);
             else BUBBLES.remove(thread);
             String oldest = RECENT.oldestToEvict(thread);
@@ -419,8 +425,9 @@ final class MessageNotifier {
             // A reply notice kept across a restart carries over, so a new message does not hide it.
             Bundle kept = tracked ? null : extras(manager, thread);
             boolean previews = alerts.previews();
+            // A muted chat keeps no line from before it was muted beside a mention.
             List<Notice> lines = RECENT.append(thread,previews ? conversation : ActiveNotices.privateLines(conversation),
-                    current!=null && current.contains(thread));
+                    current!=null && current.contains(thread) && (!muted || RECENT.onlyForViewer(thread)));
             if (lines.isEmpty()) return;
             if (kept != null && kept.getBoolean(REPLY_ALONE) && account.equals(kept.getString(REPLY_ACCOUNT)))
                 RECENT.reply(thread, ReplyOutbox.Result.values()[kept.getInt(REPLY_STATE)],

@@ -99,7 +99,7 @@ final class ActiveNotices {
                     // private when the setting is turned back on.
                     if (old.body == null) { next.add(old); continue; }
                     changed |= !Objects.equals(current.body,old.body) || !Objects.equals(current.title,old.title)
-                            || !Objects.equals(current.senderName,old.senderName);
+                            || !Objects.equals(current.senderName,old.senderName) || current.forViewer != old.forViewer;
                     next.add(current);
                 }
                 if (changed) updates.add(new Update(entry.getKey(),entry.getValue(),Collections.unmodifiableList(next)));
@@ -148,7 +148,7 @@ final class ActiveNotices {
     static List<Notice> privateLines(List<Notice> lines) {
         List<Notice> result = new ArrayList<>(lines.size());
         for (Notice n : lines)
-            result.add(new Notice(n.id,n.threadId,n.senderId,null,n.timestampMs,null,null,n.expiresMs));
+            result.add(new Notice(n.id,n.threadId,n.senderId,null,n.timestampMs,null,null,n.expiresMs,n.forViewer));
         return result;
     }
 
@@ -321,6 +321,15 @@ final class ActiveNotices {
     String newestReceived(String thread) {
         List<Notice> received = shown.get(thread);
         return received == null || received.isEmpty() ? null : received.get(received.size()-1).id;
+    }
+
+    /** Whether every received line shown is meant for the person, and nothing else was added by
+     * others: what a muted chat may keep showing. */
+    boolean onlyForViewer(String thread) {
+        List<Notice> received = shown.get(thread);
+        if (received == null || received.isEmpty() || reactions.containsKey(thread)) return false;
+        for (Notice n : received) if (!n.forViewer) return false;
+        return true;
     }
 
     /** Records whether this chat can be replied to. True when the Reply action appears or goes. */

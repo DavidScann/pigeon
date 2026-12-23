@@ -293,7 +293,7 @@ public final class ChatDetailsTest {
 
     private static ChatDetails.Item receipts(ChatManageFlow.Chat chat, Boolean off, boolean sending,
             boolean sharing) {
-        ChatDetails details = ChatDetails.of(chat, false, THUMB, NOW, new ChatDetails.Local(off, sending, sharing));
+        ChatDetails details = ChatDetails.of(chat, false, THUMB, NOW, new ChatDetails.Local(off, sending, sharing, false));
         for (ChatDetails.Section section : details.sections)
             for (ChatDetails.Item item : section.rows)
                 if (item.id == ChatDetails.Id.READ_RECEIPTS) return item;
@@ -304,6 +304,29 @@ public final class ChatDetailsTest {
         check(item != null && item.checked == checked && item.enabled == enabled
                 && item.action == ChatDetails.Action.DEVICE_RECEIPTS
                 && item.note.equals(enabled ? ChatDetails.THIS_DEVICE : ChatDetails.OFF_IN_SETTINGS), label);
+    }
+
+    private static ChatDetails.Item mentions(ChatManageFlow.Chat chat, boolean on) {
+        ChatDetails details = ChatDetails.of(chat, false, THUMB, NOW, new ChatDetails.Local(null, false, false, on));
+        for (ChatDetails.Section section : details.sections)
+            for (ChatDetails.Item item : section.rows)
+                if (item.id == ChatDetails.Id.MENTIONS) return item;
+        return null;
+    }
+
+    private static void mentionRows() {
+        for (ChatManageFlow.Chat group : new ChatManageFlow.Chat[] {group(),
+                chat("1", "16", "1", "1", "0", "", "0", "0")}) {
+            ChatDetails.Item off = mentions(group, false);
+            check(off != null && !off.checked && off.enabled && off.action == ChatDetails.Action.DEVICE_MENTIONS
+                    && off.note.equals(ChatDetails.MENTIONS_NOTE), "off until chosen, and no account switch holds it");
+            check(mentions(group, true).checked, "on once chosen");
+        }
+        check(mentions(direct(), false) == null && mentions(chat("1", "15", "1", "1", "0", "8", "0", "0"), false) == null,
+                "every message of a one-to-one is for the person");
+        check(mentions(chat("0", "2", "0", "1", "0", "", "0", "0"), false) == null, "a left group");
+        check(mentions(chat("0", "2", "1", "1", "2", "", "0", "0"), false) == null, "a held group never notifies");
+        check(mentions(null, false) == null, "an unreadable chat");
     }
 
     private static void readReceipts() {
@@ -332,6 +355,7 @@ public final class ChatDetailsTest {
     public static void main(String[] args) {
         eachKindInOrder();
         readReceipts();
+        mentionRows();
         everyChatKeepsItsOptions();
         twoVersionsSayWhomTheyAffect();
         muteSaysWhereItIsOn();

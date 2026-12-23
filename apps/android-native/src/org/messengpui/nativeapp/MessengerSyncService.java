@@ -475,7 +475,8 @@ public final class MessengerSyncService extends Service {
             found.add(new NotificationPlanner.Notice(row.getString("id"), row.getString("thread_id"),
                     row.getString("sender_id"), body, row.getLong("timestamp_ms"),
                     row.isNull("title") ? null : row.optString("title"),
-                    row.isNull("sender_name") ? null : row.optString("sender_name"), row.optLong("expires_ms")));
+                    row.isNull("sender_name") ? null : row.optString("sender_name"), row.optLong("expires_ms"),
+                    row.optBoolean("for_viewer")));
         }
         return found;
     }

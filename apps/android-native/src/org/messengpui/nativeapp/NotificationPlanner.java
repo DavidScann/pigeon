@@ -88,6 +88,9 @@ final class NotificationPlanner {
         /** When the sender's timer removes the message, 0 for never. */
         final long expiresMs;
 
+        /** A group message that mentions this account or answers one of its messages. */
+        final boolean forViewer;
+
         Notice(String id, String threadId, String senderId, String body, long timestampMs, String title,
                 String senderName) {
             this(id, threadId, senderId, body, timestampMs, title, senderName, 0);
@@ -95,7 +98,13 @@ final class NotificationPlanner {
 
         Notice(String id, String threadId, String senderId, String body, long timestampMs, String title,
                 String senderName, long expiresMs) {
+            this(id, threadId, senderId, body, timestampMs, title, senderName, expiresMs, false);
+        }
+
+        Notice(String id, String threadId, String senderId, String body, long timestampMs, String title,
+                String senderName, long expiresMs, boolean forViewer) {
             this.expiresMs = expiresMs;
+            this.forViewer = forViewer;
             this.id = id;
             this.threadId = threadId;
             this.senderId = senderId;
@@ -125,6 +134,17 @@ final class NotificationPlanner {
                 threads.computeIfAbsent(notice.threadId, ignored -> new ArrayList<>()).add(notice);
             return threads.values();
         }
+    }
+
+    /**
+     * What of a chat's new messages may be announced. A muted chat says nothing, except, where the
+     * person asked for it, the messages that mention them or answer them.
+     */
+    static List<Notice> audible(List<Notice> conversation, boolean muted, boolean mentionsWanted) {
+        if (!muted) return conversation;
+        List<Notice> found = new ArrayList<>();
+        if (mentionsWanted) for (Notice notice : conversation) if (notice.forViewer) found.add(notice);
+        return found;
     }
 
     private static final Comparator<Notice> OLDEST_FIRST = (a, b) -> a.position().compareTo(b.position());

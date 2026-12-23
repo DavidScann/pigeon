@@ -741,7 +741,7 @@ final class WebChatTools implements NativeInboxView.Features {
                         MessengerSyncService.PREFERENCES, Context.MODE_PRIVATE));
                 return ChatDetails.of(chat, alerts.muted(thread), quickEmoji(thread), System.currentTimeMillis(),
                         new ChatDetails.Local(receiptsOff, NativeSendSetting.allowed(switches, account),
-                                NativeSendSetting.sharesActivity(switches, account)));
+                                NativeSendSetting.sharesActivity(switches, account), alerts.mentionsWhenMuted(thread)));
             }
             public void avatar(TextView view) { media.avatar(view, thread); }
             public int pictureColor() { return NativeInboxAdapter.avatarColor(thread); }
@@ -875,6 +875,10 @@ final class WebChatTools implements NativeInboxView.Features {
                 break;
             case MARK_READ: markUnread(thread, false); break;
             case MARK_UNREAD: markUnread(thread, true); break;
+            case DEVICE_MENTIONS:
+                alerts.mentionsWhenMuted(thread, !Boolean.TRUE.equals(item.checked));
+                changed.run();
+                break;
             case DEVICE_RECEIPTS: setReceiptsOff(thread, Boolean.TRUE.equals(item.checked), changed); break;
             case NEW_GROUP:
                 if (details != null) details.dismiss();
