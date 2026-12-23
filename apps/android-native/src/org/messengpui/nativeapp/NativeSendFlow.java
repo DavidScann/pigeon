@@ -176,7 +176,8 @@ final class NativeSendFlow {
 
     /** One account's outstanding request. Retained in memory only, with no Activity,
      * callbacks, media, or quoted content. There is deliberately no dispatch method.
-     * A terminal result drops the text unless delivery was conclusively ruled out. */
+     * A terminal result drops the text unless delivery was conclusively ruled out;
+     * a confirmed message's words stay in its row until the saved one is shown or given up on. */
     static final class Tracking {
         long sentOn;
         private long request, route;
