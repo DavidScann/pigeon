@@ -24,6 +24,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/NativeChatManager.java" "$web_src/ChatManageFlow.java" "$web_src/ChatManager.java" "$web_src/GroupPhoto.java" \
     "$web_repo/tests/web-session-host/ChatManageFlowTest.java" \
     "$web_src/RecentSearches.java" "$web_repo/tests/web-session-host/RecentSearchesTest.java" \
+    "$web_src/PhotoSaver.java" "$web_repo/tests/web-session-host/PhotoSaverTest.java" \
     "$web_src/StreetAddresses.java" "$web_repo/tests/web-session-host/StreetAddressesTest.java" \
     "$web_src/PersonPage.java" "$web_repo/tests/web-session-host/PersonPageTest.java" \
     "$web_src/ChatDetails.java" "$web_src/ChatDetailsScreen.java" "$web_repo/tests/web-session-host/ChatDetailsTest.java" \
@@ -128,6 +129,7 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NewMessageFl
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatManageFlowTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatDetailsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PersonPageTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PhotoSaverTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.StreetAddressesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.RecentSearchesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.SettingsTest

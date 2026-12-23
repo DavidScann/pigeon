@@ -50,7 +50,7 @@ public final class SettingsTest {
     private static final String CHATS = "Chats: [Message requests] [Spam] [Archived chats]\n";
     private static final String PLAIN = "Preferences: [Dark mode = System] [Notifications & sounds = On]";
 
-    private static final String SAVER = " [Data saver off]";
+    private static final String SAVER = " [Data saver off] [Save photos off disabled]";
 
     private static SettingsRows.Row saver(SettingsRows.Facts facts) {
         for (SettingsRows.Section section : SettingsRows.of(facts))
@@ -78,14 +78,14 @@ public final class SettingsTest {
     private static void eachState() {
         SettingsRows.Facts live = facts(Connection.LIVE, true, true);
         live.sending = live.sharing = true;
-        expect(live, CHATS + PLAIN + " [Notification previews on] [Data saver off]\n"
+        expect(live, CHATS + PLAIN + " [Notification previews on] [Data saver off] [Save photos off disabled]\n"
                 + "Privacy & safety: [Typing and read receipts on] [Allow sending (beta) on]\n"
                 + "Account: [Connection = Connected] [Log out]", "live");
 
         live.sending = false;
         live.sharing = false;
         live.previews = false;
-        expect(live, CHATS + PLAIN + " [Notification previews off] [Data saver off]\n"
+        expect(live, CHATS + PLAIN + " [Notification previews off] [Data saver off] [Save photos off disabled]\n"
                 + "Privacy & safety: [Typing and read receipts off disabled] [Allow sending (beta) off]\n"
                 + "Account: [Connection = Connected] [Log out]", "sending off");
 
@@ -107,14 +107,29 @@ public final class SettingsTest {
 
         SettingsRows.Facts leaving = facts(Connection.SIGNING_OUT, true, true);
         leaving.dark = DarkMode.Choice.ON;
-        expect(leaving, "Preferences: [Dark mode = On disabled] [Notifications & sounds = On disabled] [Data saver off disabled]\n"
+        expect(leaving, "Preferences: [Dark mode = On disabled] [Notifications & sounds = On disabled] [Data saver off disabled] [Save photos off disabled]\n"
                 + "Account: [Connection = Logging out\u2026 disabled] [Log out disabled]", "while logging out");
 
         SettingsRows.Facts quiet = facts(Connection.LIVE, false, false);
         quiet.notifications = false;
         quiet.dark = DarkMode.Choice.OFF;
-        expect(quiet, "Preferences: [Dark mode = Off] [Notifications & sounds = Off in Android settings] [Data saver off]\n"
+        expect(quiet, "Preferences: [Dark mode = Off] [Notifications & sounds = Off in Android settings] [Data saver off] [Save photos off disabled]\n"
                 + "Account: [Connection = Connected] [Log out]", "notifications off in Android");
+    }
+
+    private static void savePhotos() {
+        SettingsRows.Facts facts = facts(Connection.LIVE, false, false);
+        facts.canSavePhotos = true;
+        expect(facts, PLAIN + " [Data saver off] [Save photos = Save photos you receive off]\nAccount: [Connection = Connected] [Log out]",
+                "off by default");
+        facts.savePhotos = true;
+        expect(facts, PLAIN + " [Data saver off] [Save photos = Save photos you receive on]\nAccount: [Connection = Connected] [Log out]", "on");
+        facts.canSavePhotos = false;
+        expect(facts, PLAIN + SAVER + "\nAccount: [Connection = Connected] [Log out]", "not before Android 10");
+        for (SettingsRows.Section section : SettingsRows.of(facts))
+            for (SettingsRows.Row row : section.rows)
+                if (row.id == SettingsRows.Id.SAVE_PHOTOS)
+                    check(SettingsRows.SAVE_PHOTOS_OLD.equals(row.note), "and the row says why");
     }
 
     private static void appLock() {
@@ -225,6 +240,7 @@ public final class SettingsTest {
         eachState();
         dataSaver();
         appLock();
+        savePhotos();
         theSendingNotesKeepTheirLimits();
         connectionInOneLine();
         namesNotNumbers();

@@ -26,6 +26,11 @@ final class NativeGallery {
     static native Page pageNative(String inbox, String account, String thread, int tab, String cursor, int limit);
     /** The rows among {@code ids} that are still listed, as they are now. Null when the inbox can't be read. */
     static native Page currentNative(String inbox, String account, String thread, int tab, String[] ids);
+    /**
+     * Whether this received photo may be saved to the gallery without a tap: not one's own, not from before
+     * {@code sinceMs}, not from a held chat and never one that disappears.
+     */
+    static native boolean savableNative(String inbox, String account, String thread, String messageId, long sinceMs);
     /** The stated size of a received encrypted attachment, or 0 when unknown. No network request. */
     static native long sizeNative(long handle, String thread, String messageId);
 }

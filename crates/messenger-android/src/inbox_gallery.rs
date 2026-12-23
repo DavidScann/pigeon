@@ -97,6 +97,34 @@ mod android {
         .unwrap_or(ptr::null_mut())
     }
 
+    /// Whether a received photo may be saved to the phone's gallery without a tap. False whenever
+    /// the inbox cannot say so for certain. Reads only what is saved on this device.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeGallery_savableNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        path: JString<'_>,
+        account: JString<'_>,
+        thread: JString<'_>,
+        id: JString<'_>,
+        since_ms: jni::sys::jlong,
+    ) -> jni::sys::jboolean {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let thread = identifier(&mut env, &thread).ok()?;
+            let id = identifier(&mut env, &id).ok()?;
+            let since = u64::try_from(since_ms).ok()?;
+            READER.with_borrow_mut(|reader| {
+                reader.photo_savable(Path::new(&path), &account, &thread, &id, since).ok()
+            })
+        }))
+        .ok()
+        .flatten()
+        .is_some_and(|yes| yes)
+        .into()
+    }
+
     /// A page of the rows among `ids` that still belong on the tab, or null when the inbox can't be read.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeGallery_currentNative(

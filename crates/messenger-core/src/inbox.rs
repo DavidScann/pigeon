@@ -129,6 +129,9 @@ mod polls;
 pub use polls::{MAX_POLL_OPTIONS, MAX_POLL_ROWS, MAX_POLL_TEXT_BYTES, Poll, PollChange, PollChoice, PollSelection, PollUpdate};
 #[path = "inbox_pins.rs"]
 mod pins;
+#[path = "inbox_autosave.rs"]
+mod autosave;
+
 #[path = "inbox_readable.rs"]
 mod readable;
 pub use readable::{EarlierText, MAX_CONTACT_DETAILS, MAX_EARLIER_PER_MESSAGE, Readable, StoredContact, StoredPlace,

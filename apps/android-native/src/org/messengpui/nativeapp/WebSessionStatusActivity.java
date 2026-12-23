@@ -453,6 +453,8 @@ public final class WebSessionStatusActivity extends Activity {
         facts.notifications = MessageNotifier.allowed(this);
         facts.loggedOut = loggedOut;
         facts.dark = DarkMode.choice(DarkMode.of(this));
+        facts.canSavePhotos = SavePhotos.supported();
+        facts.savePhotos = SavePhotos.on(this);
         facts.dataSaver = DataSaver.chosen(this);
         facts.androidSaver = DataSaver.androidSaver(this);
         return facts;
@@ -499,6 +501,10 @@ public final class WebSessionStatusActivity extends Activity {
             if (id == SettingsRows.Id.DATA_SAVER) {
                 // Takes effect within a moment: the network is asked about every few seconds.
                 DataSaver.choose(WebSessionStatusActivity.this, on);
+                return;
+            }
+            if (id == SettingsRows.Id.SAVE_PHOTOS) {
+                SavePhotos.choose(WebSessionStatusActivity.this, on);
                 return;
             }
             if (id == SettingsRows.Id.APP_LOCK) {
@@ -679,6 +685,7 @@ public final class WebSessionStatusActivity extends Activity {
                     new ChatAlerts(app, owner).clear();
                     app.getSharedPreferences(EmojiPicker.storeName(owner), MODE_PRIVATE).edit().clear().apply();
                     LockGate.forget(app);
+                    SavePhotos.forget(app);
                     SharedPreferences.Editor forget = app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE).edit()
                             .remove(MessengerSyncService.cursorKey(owner)).remove(SyncRestart.KEY);
                     // The choice to send belongs to the account that is leaving; the next one starts with sending off.

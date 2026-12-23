@@ -116,6 +116,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private SharedMediaScreen sharedMedia;
     private ChatDetailsScreen details;
     private final PersonScreen person;
+    private final PhotoSaver saver;
     private final StreetAddresses streets;
     /** The chat whose details are open or being read, or null. */
     private String detailsThread;
@@ -173,6 +174,7 @@ final class WebChatTools implements NativeInboxView.Features {
         drafts = new NativeChatDrafts(activity, account);
         manager = new ChatManager(activity, account, palette, media::avatar, media::savedAvatar);
         streets = StreetAddresses.create(activity, activity::runOnUiThread);
+        saver = SavePhotos.saver(activity, account, activity::runOnUiThread);
         person = new PersonScreen(activity, palette, new PersonHost());
         manager.people(this::openPerson);
         polls = new PollActions(activity, account, palette);
@@ -2421,7 +2423,10 @@ final class WebChatTools implements NativeInboxView.Features {
             return NativeWebSession.mediaPartsNative(s, row.threadId, row.id);
         }
         public byte[] load(long s, NativeInbox.Message row, long token) {
-            return NativeWebSession.mediaPartNative(s, row.threadId, row.id, token);
+            byte[] data = NativeWebSession.mediaPartNative(s, row.threadId, row.id, token);
+            // "Save photos": only what was loaded anyway, and only where that switch is on.
+            saver.offer(row, data);
+            return data;
         }
         public byte[] preview(long s, NativeInbox.Message row, long token) {
             return token == 0 ? NativeWebSession.thumbnailNative(s, row.threadId, row.id)
