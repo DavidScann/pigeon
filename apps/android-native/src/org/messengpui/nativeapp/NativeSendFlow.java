@@ -260,6 +260,9 @@ final class NativeSendFlow {
     /** Whether the bar is shown: an allowed, checked, sendable conversation is open. */
     boolean visible() { return threadId != null && kind.sends(); }
 
+    /** Whether {@code target} is the open conversation, connected or not and however often it was checked again. */
+    boolean shows(String target) { return target != null && target.equals(threadId); }
+
     /** Why the open conversation cannot be written in, when its folder is the reason. Null otherwise. */
     String held() { return threadId == null ? null : kind.held; }
 

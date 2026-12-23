@@ -148,6 +148,9 @@ public final class NativeSendFlowTest {
         check(rows.size() == 1 && rows.get(0).thing == NativeSendFlow.Thing.LOCATION && rows.get(0).words.isEmpty(),
                 "with a row that holds no coordinates");
         check(!flow.submitLocation("100", 1.5, 2) && fake.sent.size() == 1, "nothing while it is on its way");
+        check(flow.shows("100") && !flow.shows("101") && !flow.shows(null), "the chat on screen");
+        flow.close();
+        check(!flow.shows("100"), "and not once it is left");
 
         Fake open = new Fake();
         open.kind = Kind.PLAIN;

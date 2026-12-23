@@ -34,7 +34,6 @@ final class LocationPrompt implements LocationShare.Host {
     private final LocationShare share = new LocationShare(this);
     private NativeSendBar bar;
     private String thread;
-    private long opened;
     private AlertDialog box;
     private LocationListener listener;
     private Runnable tick;
@@ -47,11 +46,10 @@ final class LocationPrompt implements LocationShare.Host {
         this.note = note;
     }
 
-    void start(String thread, NativeSendBar bar, long opened) {
+    void start(String thread, NativeSendBar bar) {
         share.end();
         this.thread = thread;
         this.bar = bar;
-        this.opened = opened;
         share.start();
     }
 
@@ -71,7 +69,7 @@ final class LocationPrompt implements LocationShare.Host {
     void end() { share.end(); }
 
     @Override public boolean chatOpen() {
-        return bar != null && !activity.isFinishing() && !activity.isDestroyed() && bar.holds(thread, opened);
+        return bar != null && !activity.isFinishing() && !activity.isDestroyed() && bar.shows(thread);
     }
 
     private boolean granted(String permission) {
@@ -229,12 +227,13 @@ final class LocationPrompt implements LocationShare.Host {
 
     @Override public void close() {
         ++shown;
-        if (box != null && !activity.isDestroyed()) box.dismiss();
+        // Also from onDestroy, so that no window is left behind.
+        if (box != null) box.dismiss();
         box = null;
     }
 
     @Override public boolean send(LocationShare.Fix fix) {
-        boolean queued = bar != null && bar.sendLocation(thread, opened, fix.latitude, fix.longitude);
+        boolean queued = bar != null && bar.sendLocation(thread, fix.latitude, fix.longitude);
         if (!queued) note.accept("Location was not sent");
         return queued;
     }

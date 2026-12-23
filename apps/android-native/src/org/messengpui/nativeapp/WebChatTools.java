@@ -1857,7 +1857,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 manager.shareContact(thread);
                 return;
             case LOCATION:
-                location.start(thread, bar, opened);
+                location.start(thread, bar);
                 return;
             case CAMERA:
                 boolean photo = CameraCapture.available(activity, false), video = CameraCapture.available(activity, true);
