@@ -20,7 +20,7 @@ impl Shared {
             }]);
         }
         let pictures = lock(&self.pictures);
-        let items = pictures.attachments.parts(thread, id);
+        let items = pictures.attachments.shown(thread, id);
         if items.first()?.display_kind(kind) != kind {
             return None;
         }
@@ -38,7 +38,7 @@ impl Shared {
 
     /// Plain still images are separate, small, validated CDN resources. A
     /// missing preview must never turn into an automatic video download.
-    pub(super) fn plain_preview(
+    pub(in crate::web_connector) fn plain_preview(
         &self,
         thread: &str,
         id: &str,
@@ -56,7 +56,7 @@ impl Shared {
         }
         let url = {
             let pictures = lock(&self.pictures);
-            let first = pictures.attachments.get(thread, id)?;
+            let first = pictures.attachments.shown(thread, id).first()?;
             if token <= 0 || first.token != token || first.display_kind(kind) != kind {
                 return None;
             }
@@ -66,7 +66,7 @@ impl Shared {
         if self.attachment_kind(thread, id)? != (kind, false) {
             return None;
         }
-        (lock(&self.pictures).attachments.get(thread, id)?.token == token).then_some(bytes)
+        (lock(&self.pictures).attachments.shown(thread, id).first()?.token == token).then_some(bytes)
     }
 
     pub(in crate::web_connector) fn plain_bytes(
@@ -92,7 +92,7 @@ impl Shared {
         let resolve = || {
             let pictures = lock(&self.pictures);
             let links = &pictures.attachments;
-            let first = links.get(thread, id)?;
+            let first = links.shown(thread, id).first()?;
             if first.display_kind(primary) != primary {
                 return None;
             }
@@ -159,7 +159,7 @@ mod jni_boundary {
             let thread = crate::inbox_jni::identifier(&mut env, &thread).ok()?;
             let id = crate::inbox_jni::identifier(&mut env, &id).ok()?;
             let pictures = lock(&shared.pictures);
-            let parts = pictures.attachments.parts(&thread, &id);
+            let parts = pictures.attachments.shown(&thread, &id);
             Some((parts.first()?.token << 6) | parts.len() as i64)
         }))
         .ok()

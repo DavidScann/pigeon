@@ -4,7 +4,7 @@
 
 mod incoming;
 mod selection;
-pub(super) use incoming::Incoming;
+pub(super) use incoming::{Incoming, Listed, listed};
 
 use super::*;
 use crate::e2ee_store::EncryptedFileStore;
@@ -15,6 +15,8 @@ const MAX_LINKS: usize = 512;
 const MAX_INDEX_BYTES: usize = 6 * 1024 * 1024;
 
 const MAX_PARTS: usize = 32;
+/// Selection tokens of server-listed links start here, so they never repeat a saved one.
+const HELD_TOKENS: i64 = 1 << 40;
 type Key = (String, String);
 
 // A repeated key on disk is another attachment of the same message. Old
@@ -109,6 +111,10 @@ pub(super) struct Links {
     size: usize,
     next: i64,
     dirty: bool,
+    /// Links the server listed for the shared media screen. Memory only: never saved, and never
+    /// seen by the sync.
+    held: HashMap<Key, Vec<Link>>,
+    held_next: i64,
 }
 
 impl Links {
@@ -127,10 +133,40 @@ impl Links {
         self.parts(thread, id).first()
     }
 
+    /// What a tile or the viewer may use: the saved links, else the ones the server listed.
+    pub(super) fn shown(&self, thread: &str, id: &str) -> &[Link] {
+        let saved = self.parts(thread, id);
+        if !saved.is_empty() {
+            return saved;
+        }
+        self.held
+            .get(&(thread.to_owned(), id.to_owned()))
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub(super) fn selected(&self, thread: &str, id: &str, token: i64) -> Option<&Link> {
-        self.parts(thread, id)
+        self.shown(thread, id)
             .iter()
             .find(|p| p.token == token && token > 0)
+    }
+
+    /// Keep a server-listed link while the screen that asked for it is open.
+    pub(super) fn hold(&mut self, key: Key, link: Link) {
+        if plain::key(&key.0).is_none() || !valid_id(&key.1) || !link.valid() {
+            return;
+        }
+        let parts = self.held.entry(key).or_default();
+        merge(parts, link);
+        for part in parts {
+            if part.token == 0 {
+                self.held_next += 1;
+                part.token = HELD_TOKENS + self.held_next;
+            }
+        }
+    }
+
+    pub(super) fn release_held(&mut self) {
+        self.held.clear();
     }
 
     pub(super) fn remember(&mut self, key: Key, link: Link) {
@@ -175,6 +211,7 @@ impl Links {
 
     pub(super) fn forget(&mut self, thread: &str, id: Option<&str>) {
         let keep = |k: &Key| k.0 != thread || id.is_some_and(|id| id != k.1);
+        self.held.retain(|k, _| keep(k));
         let before = self.entries.len();
         self.entries.retain(|k, _| keep(k));
         if before != self.entries.len() {
@@ -262,10 +299,15 @@ impl Shared {
             return None;
         }
         let (path, owner) = self.inbox.get()?;
-        READER
+        let saved = READER
             .with_borrow_mut(|r| r.attachment_kind(path, owner, thread, id))
-            .ok()
-            .flatten()
+            .ok()?;
+        // Of a message that is not saved here, only a server-listed link says what it is.
+        saved.or_else(|| {
+            let pictures = lock(&self.pictures);
+            let first = pictures.attachments.shown(thread, id).first()?;
+            Some((MessageKind::from_code(first.kind?)?, false))
+        })
     }
 
     pub(super) fn sticker(&self, thread: &str, id: &str) -> Option<i64> {

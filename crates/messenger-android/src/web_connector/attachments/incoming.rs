@@ -175,6 +175,45 @@ impl Group {
     }
 }
 
+/// One message of an answer that lists a chat's attachments.
+pub(in crate::web_connector) struct Listed {
+    pub id: String,
+    pub at: Option<i64>,
+    /// Its photos, videos and files that have a usable link.
+    pub parts: Vec<Link>,
+    /// Its shared link or post.
+    pub card: Option<MessageCard>,
+}
+
+/// Read such an answer the way the sync reads these rows, by message and in server order.
+/// Nothing is stored and nothing waits for its message.
+pub(in crate::web_connector) fn listed(rows: &[AttachmentRef], buttons: &[AttachmentCta]) -> Vec<Listed> {
+    let mut groups: Vec<(&str, Option<i64>, Group)> = Vec::new();
+    let mut places: HashMap<&str, usize> = HashMap::new();
+    for row in rows.iter().filter(|row| valid_id(&row.message_id)) {
+        let at = *places.entry(&row.message_id).or_insert_with(|| {
+            groups.push((&row.message_id, None, Group::default()));
+            groups.len() - 1
+        });
+        groups[at].1 = groups[at].1.or(row.timestamp_ms);
+        groups[at].2.add(row);
+    }
+    for button in buttons {
+        if let Some(&at) = places.get(button.message_id.as_str()) {
+            groups[at].2.button(button);
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(id, at, group)| Listed {
+            id: id.to_owned(),
+            at,
+            card: cards::plain(&group.cards, &group.buttons),
+            parts: group.parts,
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub(in crate::web_connector) struct Incoming {
     pending: HashMap<Key, Group>,
