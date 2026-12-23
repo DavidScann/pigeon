@@ -644,10 +644,12 @@ mod tests {
             encrypted: false, last_activity_ms: at, unread_count: Some(unread), has_messages: false };
         let mut store = InboxStore::open(&path, "7").unwrap();
         store.upsert_threads("7", &[chat("11", 100, 0), chat("12", 200, 0), chat("13", 50, 3)]).unwrap();
+        // One counter for both, as in a session: two saves in one millisecond need different checkpoints.
+        let mut sequence = 0;
         for (id, thread) in [("a", "11"), ("b", "11")] {
             let message = InboxMessage { id: id.into(), thread_id: thread.into(), sender_id: "8".into(),
                 body: "synthetic".into(), timestamp_ms: 100 };
-            persist(&mut store, "7", &[], &[message], &mut 0).unwrap();
+            persist(&mut store, "7", &[], &[message], &mut sequence).unwrap();
         }
         drop(store);
         let listed = |list| {
