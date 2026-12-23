@@ -41,6 +41,8 @@ final class WebChatTools implements NativeInboxView.Features {
     private final Activity activity;
     private final String account;
     private final SharedPreferences themes, shortcuts;
+    /** The server's themes, on top of the colours kept in {@link #themes}. */
+    private final ThemeScreen looks;
     private final ChatAlerts alerts;
     private final Palette palette;
     private final ExecutorService files = Executors.newSingleThreadExecutor();
@@ -156,6 +158,7 @@ final class WebChatTools implements NativeInboxView.Features {
             public void write(String value) { if (stickerPrefs != null) stickerPrefs.edit().putString("favorites", value).apply(); }
         });
         media = new ChatMedia(activity, account, source);
+        looks = new ThemeScreen(activity, account, palette, themes, this::handle);
         sounds.allowCoreThreadTimeOut(true);
         VoiceOutput output = new VoiceOutput(activity);
         sounding = new VoiceRows(new VoiceRows.Files() {
@@ -177,6 +180,7 @@ final class WebChatTools implements NativeInboxView.Features {
         saver = SavePhotos.saver(activity, account, activity::runOnUiThread);
         person = new PersonScreen(activity, palette, new PersonHost());
         manager.people(this::openPerson);
+        manager.themes(looks);
         polls = new PollActions(activity, account, palette);
     }
 
@@ -225,6 +229,7 @@ final class WebChatTools implements NativeInboxView.Features {
         dropPhoto();
         composerBar = null;
         manager.dispose();
+        looks.dispose();
         polls.dispose();
         closeTray();
         discardVoiceNote();
@@ -270,14 +275,21 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public ChatDrafts drafts() { return drafts; }
 
+    @Override public ThemeLook look(String thread) { return looks.look(thread); }
+
+    @Override public Drawable backdrop(String thread) { return looks.backdrop(thread); }
+
     /**
      * The color for this chat's outgoing bubbles. Implementation choice, in this order: the color picked on
-     * this device, then the color the chat's participants chose (read only, from the server), then the
-     * palette default. The server color is never written back.
+     * this device, then the theme picked on this device or by the chat's participants, then the color the
+     * participants chose (read only, from the server), then the palette default. The server color is never
+     * written back.
      */
     @Override public int accent(String thread) {
         if (thread == null) return palette.outgoing;
         if (themes.contains(thread)) return themes.getInt(thread, palette.outgoing);
+        ThemeLook look = looks.look(thread);
+        if (look != null) return look.accent;
         long handle = handle();
         int server = handle == 0 ? 0 : serverColor(handle, thread);
         return server != 0 ? server : palette.outgoing;
@@ -1021,20 +1033,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     private void chooseColor(String thread, Runnable refresh) {
-        int own = themes.contains(thread) ? themes.getInt(thread, 0) : 0, selected = -1;
-        for (int i=0;i<COLORS.length;i++) if (own==COLORS[i]) selected=i;
-        show(new ChatQuestion(activity).setTitle("Chat color on this device only")
-                .setSingleChoiceItems(THEMES, selected, (d,i) -> {
-                    themes.edit().putInt(thread,COLORS[i]).apply();
-                    refresh.run();
-                    d.dismiss();
-                })
-                // Drops only this device's choice, so the chat shows the color its participants chose.
-                .setNeutralButton("Reset to chat theme", (d,i) -> {
-                    themes.edit().remove(thread).apply();
-                    refresh.run();
-                })
-                .setNegativeButton("Cancel", null).create());
+        show(looks.devicePicker(thread, THEMES, COLORS, refresh));
     }
 
     @Override public void styleComposer(TextView attach, TextView emojis, TextView mic, TextView send,

@@ -676,6 +676,7 @@ public final class WebSessionStatusActivity extends Activity {
                 // The device state and its key go with the session. The web cookies are cleared last.
                 if (owner != null) {
                     app.getSharedPreferences("chat-colors-" + owner, MODE_PRIVATE).edit().clear().apply();
+                    ThemeScreen.forget(app, owner);
                     app.getSharedPreferences("quick-emoji-" + owner, MODE_PRIVATE).edit().clear().apply();
                     app.getSharedPreferences(RecentSearches.preferencesName(owner), MODE_PRIVATE).edit().clear().apply();
                     String stickers = StickerRecents.preferencesName(owner);

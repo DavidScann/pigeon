@@ -13,6 +13,7 @@ import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -162,6 +163,109 @@ public final class ThemeViewTest {
         check(found[0] == 0xff000000 && found[1] == 0xffffffff, "a dark half and a light half are both seen");
     }
 
+    /** The phone's kept choices and the server's list, both made up. */
+    private static final class Kept implements ChatThemes.Store, ChatThemes.Source {
+        final Map<String, Long> choices = new HashMap<>();
+        String[] onPhone = new String[0], onServer;
+        final Map<String, Long> named = new HashMap<>();
+        int read, asked;
+
+        @Override public long get(String key) { return choices.containsKey(key) ? choices.get(key) : 0; }
+        @Override public void put(String key, long id) {
+            if (id > 0) choices.put(key, id);
+            else choices.remove(key);
+        }
+        @Override public String[] cached() { read++; return onPhone; }
+        @Override public String[] fetch() { asked++; return onServer; }
+        @Override public long named(String thread) { return named.containsKey(thread) ? named.get(thread) : 0; }
+    }
+
+    private static String listed(long id, String name, int color) {
+        String variant = colors(color, "", "", "", "");
+        return id + "\t" + name + "\t" + variant + "\t" + variant;
+    }
+
+    private static void theListIsKeptAndAFailedAnswerChangesNothing() {
+        Kept kept = new Kept();
+        kept.onPhone = new String[]{ listed(1, "one", RED) };
+        ChatThemes themes = new ChatThemes(kept, kept);
+        check(kept.read == 0, "nothing is read before it is needed");
+        check(themes.list().containsKey(1L) && themes.list().size() == 1 && kept.read == 1, "read once");
+        check(kept.asked == 0, "and nothing is asked by itself");
+        check(!themes.fetch() && themes.list().size() == 1, "no answer leaves the kept list");
+        kept.onServer = new String[0];
+        check(!themes.fetch() && themes.list().size() == 1, "nor does an empty one");
+        kept.onServer = new String[]{ listed(2, "two", BLUE), listed(3, "", RED) };
+        check(themes.fetch() && themes.list().keySet().toString().equals("[2, 3]"), "the new list takes its place");
+        check(themes.names().get(2L).equals("two") && themes.names().get(3L).equals("Theme 2"), "each has a name");
+    }
+
+    private static void aChatWearsThisPhonesChoiceThenEveryones() {
+        Kept kept = new Kept();
+        kept.onPhone = new String[]{ listed(1, "one", RED), listed(2, "two", BLUE) };
+        ChatThemes themes = new ChatThemes(kept, kept);
+        check(themes.look(GROUP, false, false) == null, "no choice, no theme");
+        kept.named.put(GROUP, 1L);
+        ThemeLook everyones = themes.look(GROUP, false, false);
+        check(everyones.accent == RED, "the theme the chat's row named");
+        check(themes.look(GROUP, false, false) == everyones, "the same object while nothing changes");
+        check(themes.look(GROUP, true, false) != everyones, "dark is another look");
+        check(themes.look(GROUP, false, true) == null, "a colour picked here goes before it");
+        check(themes.look(null, false, false) == null, "no chat, no theme");
+
+        themes.pick(GROUP, 2);
+        check(themes.look(GROUP, false, false).accent == BLUE, "a theme picked here goes before everyone's");
+        themes.pick(GROUP, 99);
+        check(themes.look(GROUP, false, false).accent == RED, "a choice the list no longer holds gives way");
+        themes.pick(GROUP, 0);
+
+        // Offline: no row says anything, and what was last said is still worn.
+        kept.named.clear();
+        check(themes.look(GROUP, false, false).accent == RED, "kept for offline");
+        kept.named.put(GROUP, -1L);
+        check(themes.look(GROUP, false, false) == null && themes.chosenForEveryone(GROUP) == 0,
+                "a row that names none ends it");
+        kept.named.clear();
+        check(themes.look(GROUP, false, false) == null, "for good");
+        kept.named.put(GROUP, 55L);
+        check(themes.look(GROUP, false, false) == null && kept.asked == 0, "an unknown theme asks nothing");
+    }
+
+    private static void backgroundPicturesAreKeptAFewAndSpareData() {
+        java.io.File directory;
+        try {
+            directory = java.nio.file.Files.createTempDirectory("theme-art").toFile();
+        } catch (java.io.IOException failed) { throw new AssertionError(failed); }
+        int[] downloads = { 0 };
+        java.util.function.Supplier<byte[]> download = () -> {
+            downloads[0]++;
+            return new byte[]{ 1, 2, 3 };
+        };
+        check(ThemeArt.bytes(directory, "a.img", true, download) == null && downloads[0] == 0,
+                "sparing the network downloads nothing");
+        check(ThemeArt.bytes(directory, "a.img", false, download).length == 3 && downloads[0] == 1, "downloaded");
+        check(ThemeArt.bytes(directory, "a.img", true, download).length == 3 && downloads[0] == 1,
+                "and drawn from the phone afterwards, sparing or not");
+        check(ThemeArt.bytes(directory, "b.img", false, () -> null) == null, "a failed download keeps nothing");
+        check(ThemeArt.bytes(directory, "c.img", false, () -> new byte[ThemeArt.LARGEST + 1]) == null,
+                "nor does an oversized one");
+        for (int i = 0; i < ThemeArt.KEPT + 3; i++) {
+            java.io.File[] held = directory.listFiles();
+            for (java.io.File file : held) file.setLastModified(file.lastModified() - 10_000);
+            ThemeArt.bytes(directory, "n" + i + ".img", false, download);
+            check(directory.listFiles().length <= ThemeArt.KEPT, "bounded");
+            check(new java.io.File(directory, "n" + i + ".img").isFile(), "the newest stays");
+        }
+        check(!new java.io.File(directory, "a.img").exists(), "the longest unused goes first");
+        check(ThemeArt.name("https://a.example/v/t/pic.png?sig=1").equals(
+                ThemeArt.name("https://b.example/v/t/pic.png?sig=2")), "named by path");
+        check(!ThemeArt.name("https://a.example/v/t/pic.png").equals(
+                ThemeArt.name("https://a.example/v/t/other.png")), "another picture, another name");
+        check(!ThemeArt.name("https://a.example/../x").contains("/"), "never a path of its own");
+        ThemeArt.clear(directory);
+        check(!directory.exists(), "erased at sign-out");
+    }
+
     private static NativeInbox.Message said(String id, String sender, long at, String body, boolean unsent) {
         return new NativeInbox.Message(id, GROUP, sender, body, at, null, null, null, false, -1,
                 sender.equals(OWNER) ? null : "Ada", false, NativeInbox.KIND_TEXT, false, unsent, null);
@@ -295,6 +399,9 @@ public final class ThemeViewTest {
         textReadsAtEveryPointOfEveryGradientUsed();
         anUnreadableGradientGivesWayToThePlainColor();
         aBackgroundIsVeiledUntilTheScreensTextReads();
+        theListIsKeptAndAFailedAnswerChangesNothing();
+        aChatWearsThisPhonesChoiceThenEveryones();
+        backgroundPicturesAreKeptAFewAndSpareData();
         aThemedChatsRowsWearIt();
         rowsLeaveTheirGroundClearOverABackdrop();
         scrollingBuildsNothingAndKeepsTheColorsWithTheScreen();
