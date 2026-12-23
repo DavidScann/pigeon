@@ -539,7 +539,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         };
         names.setOnClickListener(open);
         names.setClickable(someone);
-        names.setContentDescription(someone ? "Profile of " + shown(member) : null);
+        names.setContentDescription(!someone ? null : "Profile of " + shown(member)
+                + (under.isEmpty() ? "" : ". " + under));
         circle.setOnClickListener(open);
         circle.setClickable(someone);
         String chat = memberThread;

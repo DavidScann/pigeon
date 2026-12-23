@@ -913,6 +913,8 @@ public final class ChatFixtureActivity extends Activity {
             facts.sharing = sharing;
             facts.previews = previews;
             facts.dataSaver = DataSaver.chosen(ChatFixtureActivity.this);
+            facts.canSavePhotos = SavePhotos.supported();
+            facts.savePhotos = SavePhotos.on(ChatFixtureActivity.this);
             facts.androidSaver = DataSaver.androidSaver(ChatFixtureActivity.this);
             facts.account = true;
             facts.appLock = LockGate.on(ChatFixtureActivity.this);
@@ -941,6 +943,7 @@ public final class ChatFixtureActivity extends Activity {
             else if (id == SettingsRows.Id.ACTIVITY) sharing = on;
             else if (id == SettingsRows.Id.PREVIEWS) previews = on;
             else if (id == SettingsRows.Id.DATA_SAVER) DataSaver.choose(ChatFixtureActivity.this, on);
+            else if (id == SettingsRows.Id.SAVE_PHOTOS) SavePhotos.choose(ChatFixtureActivity.this, on);
             else if (id == SettingsRows.Id.APP_LOCK && LockGate.screenLock(ChatFixtureActivity.this))
                 LockGate.confirm(ChatFixtureActivity.this, on ? "Turn on app lock" : "Turn off app lock", () -> {
                     LockGate.save(ChatFixtureActivity.this, on);
