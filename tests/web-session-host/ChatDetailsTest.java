@@ -25,7 +25,7 @@ public final class ChatDetailsTest {
     private static ChatManageFlow.Chat chat(String encrypted, String kind, String member, String listed,
             String folder, String peer, String blocked, String muteUntil) {
         return ChatManageFlow.Chat.parse(new String[] {encrypted, kind, member, listed, "Synthetic", muteUntil,
-                folder, peer, blocked, "0", "", "", "0", "13 14 16 19 20", "7", "", "", "0", "8", "Sam Sample", "", "0"});
+                folder, peer, blocked, "0", "", "", "0", "13 14 16 19 20", "0", "7", "", "", "0", "8", "Sam Sample", "", "0"});
     }
 
     private static ChatManageFlow.Chat direct() { return chat("0", "1", "1", "1", "0", "8", "0", "0"); }
@@ -61,7 +61,7 @@ public final class ChatDetailsTest {
 
     private static void eachKindInOrder() {
         expect(direct(), BUTTONS + LOOK + " | Nicknames\nChat info: " + GROUPED + PINNED
-                + "\nPrivacy & support: " + CALLS + " | Archive | Block | Delete chat", "one to one");
+                + "\nPrivacy & support: " + CALLS + " | Archive | Restrict | Block | Delete chat", "one to one");
         expect(group(), BUTTONS + LOOK
                 + "\nChat info: Members | Edit group name | Change group photo | Create poll | " + PINNED
                 + "\nPrivacy & support: " + CALLS + " | Archive | Delete chat | Leave group", "group");
@@ -76,7 +76,7 @@ public final class ChatDetailsTest {
             if (kind.equals("15")) own = GROUPED;
             expect(chat("1", kind, "1", "1", "0", peer, "0", "0"), BUTTONS + LOOK
                     + (peer.isEmpty() ? "" : " | Nicknames") + "\nChat info: " + own + MEDIA
-                    + "\nPrivacy & support: " + CALLS + " | Archive" + (peer.isEmpty() ? " | Leave group" : " | Block"),
+                    + "\nPrivacy & support: " + CALLS + " | Archive" + (peer.isEmpty() ? " | Leave group" : " | Restrict | Block"),
                     "encrypted " + kind);
         }
         expect(chat("0", "1", "1", "1", "1", "8", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
@@ -213,6 +213,7 @@ public final class ChatDetailsTest {
             for (ChatDetails.Item item : leaves(menu)) if (item.option != null) listed1.add(item.option);
             wanted.retainAll(Arrays.asList(ChatManageFlow.Option.MUTE, ChatManageFlow.Option.ACCEPT,
                     ChatManageFlow.Option.BLOCK, ChatManageFlow.Option.UNBLOCK, ChatManageFlow.Option.DELETE,
+                    ChatManageFlow.Option.RESTRICT, ChatManageFlow.Option.UNRESTRICT,
                     ChatManageFlow.Option.LEAVE, ChatManageFlow.Option.ARCHIVE, ChatManageFlow.Option.UNARCHIVE));
             check(sorted(listed1).equals(sorted(wanted)), "the menu holds only list actions " + shape);
             // What a row's swipe actions reach: an archive act only ever an archive, never a delete.
@@ -232,7 +233,8 @@ public final class ChatDetailsTest {
             }
             // With sending on, the mark says it reaches the account only where it does.
             if (chat != null && !chat.held()) check(ChatDetails.menu(chat, false, false, NOW, true).get(1).label
-                    .equals(chat.plain() ? ChatDetails.MARK_UNREAD_ACCOUNT : ChatDetails.MARK_UNREAD),
+                    .equals(chat.known() && !chat.restricted
+                            ? ChatDetails.MARK_UNREAD_ACCOUNT : ChatDetails.MARK_UNREAD),
                     "how far the mark reaches " + shape);
             // One entry turns the unread mark on or off, in every chat that is not held or unreadable.
             List<ChatDetails.Item> unreadMenu = ChatDetails.menu(chat, false, true, NOW);
@@ -265,7 +267,7 @@ public final class ChatDetailsTest {
     private static ChatManageFlow.Chat facts(String kind, String member, String folder, String admin,
             String invite, String approval, String disappearing) {
         return ChatManageFlow.Chat.parse(new String[] {kind.equals("16") ? "1" : "0", kind, member, "1",
-                "Synthetic", "0", folder, "", "0", admin, invite, approval, disappearing, "13 14 16 19 20", "7", "", "", admin});
+                "Synthetic", "0", folder, "", "0", admin, invite, approval, disappearing, "13 14 16 19 20", "0", "7", "", "", admin});
     }
 
     private static void factsAreShownOnlyWhereTheyHold() {
@@ -421,7 +423,31 @@ public final class ChatDetailsTest {
                 && of(direct()).sections.get(2).rows.get(0).checked == null, "no row without the saved choices");
     }
 
+    /** A restricted one-to-one: the way back, no receipts, and a mark that stays here. */
+    private static void restrictedChats() {
+        for (String[] kind : new String[][] {{"0", "1"}, {"1", "15"}}) {
+            ChatManageFlow.Chat chat = ChatManageFlow.Chat.parse(new String[] {kind[0], kind[1], "1", "1",
+                    "Synthetic", "0", "0", "8", "0", "0", "", "", "0", "13 14 16 19 20", "1", "7", "", "", "0",
+                    "8", "Sam Sample", "", "0"});
+            List<String> support = labels(of(chat).sections.get(2).rows);
+            check(support.contains("Unrestrict") && !support.contains("Restrict")
+                    && support.indexOf("Unrestrict") + 1 == support.indexOf("Block"), "details " + support);
+            ChatDetails.Item off = receipts(chat, false, true, true);
+            check(off != null && !off.checked && !off.enabled && ChatDetails.OFF_RESTRICTED.equals(off.note),
+                    "no receipts while restricted, and it says why");
+            List<ChatDetails.Item> menu = ChatDetails.menu(chat, false, false, NOW, true);
+            check(labels(menu).contains("Unrestrict")
+                    && ChatDetails.MARK_UNREAD.equals(menu.get(1).label), "menu " + labels(menu));
+        }
+        List<ChatDetails.Item> menu = ChatDetails.menu(direct(), false, false, NOW, true);
+        check(labels(menu).indexOf("Restrict") + 1 == labels(menu).indexOf("Block"), "beside block " + labels(menu));
+        for (ChatDetails.Item item : menu) if ("Restrict".equals(item.label))
+            check(item.id == ChatDetails.Id.RESTRICT && item.option == ChatManageFlow.Option.RESTRICT
+                    && item.action == ChatDetails.Action.MANAGE && !item.danger, "the row");
+    }
+
     public static void main(String[] args) {
+        restrictedChats();
         eachKindInOrder();
         readReceipts();
         mentionRows();

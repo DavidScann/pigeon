@@ -15,10 +15,11 @@ import java.util.List;
  */
 final class SettingsRows {
     enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
-            CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, OWN_LINK }
+            CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, RESTRICTED, OWN_LINK }
 
     /** Also the titles of the screens these two rows open. */
-    static final String BLOCKED_ROW = "Blocked", OWN_LINK_ROW = "Your QR code";
+    static final String BLOCKED_ROW = "Blocked", RESTRICTED_ROW = "Restricted profiles",
+            OWN_LINK_ROW = "Your QR code";
 
     /** The connection in one line. */
     enum Connection {
@@ -130,7 +131,10 @@ final class SettingsRows {
         sections.add(new Section(PREFERENCES, preferences));
         List<Row> privacy = new ArrayList<>();
         // Both read what is saved, so they are offered where the chat lists are.
-        if (facts.account && facts.lists && open) privacy.add(row(Id.BLOCKED, BLOCKED_ROW, "", true));
+        if (facts.account && facts.lists && open) {
+            privacy.add(row(Id.BLOCKED, BLOCKED_ROW, "", true));
+            privacy.add(row(Id.RESTRICTED, RESTRICTED_ROW, "", true));
+        }
         if (facts.account && open) {
             // Without a screen lock there is nothing to check: it cannot be on, and the row says why.
             boolean usable = facts.screenLock;

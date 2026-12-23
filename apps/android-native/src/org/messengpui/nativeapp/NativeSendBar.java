@@ -61,6 +61,9 @@ final class NativeSendBar {
     /** Holds the choices under the held line for a request, spam or blocked chat, and names what they were built for. */
     private LinearLayout heldChoices;
     private String heldChoicesFor;
+    /** The line above the composer of a restricted person\u2019s chat, and the chat it was read for. */
+    private LinearLayout restricted;
+    private String restrictedFor;
     private Consumer<String> heldChanged;
     private TextView attach, emojis, mic, micCancel;
     /** The line shown while the microphone is held. */
@@ -971,6 +974,7 @@ final class NativeSendBar {
         String reason = flow.held();
         // The result of a send made before the chat moved stays readable.
         if (reason != null && !flow.line().isEmpty()) reason += "\n" + flow.line();
+        showRestrictedLine();
         if (held == null) {
             if (reason == null) {
                 showHeldChoices();
@@ -1016,6 +1020,27 @@ final class NativeSendBar {
         });
     }
 
+    /** Only where the composer is: a held chat says why it cannot be written in instead. */
+    private void showRestrictedLine() {
+        String wanted = features != null && !choosing && flow.visible() && flow.held() == null ? thread : null;
+        if (Objects.equals(wanted, restrictedFor)) return;
+        restrictedFor = wanted;
+        if (restricted != null) restricted.removeAllViews();
+        if (wanted == null) return;
+        if (restricted == null) {
+            restricted = new LinearLayout(context);
+            restricted.setOrientation(LinearLayout.VERTICAL);
+            parent.addView(restricted, parent.indexOfChild(root), new LinearLayout.LayoutParams(-1, -2));
+        }
+        // A fresh column each time, as for the held choices.
+        LinearLayout column = new LinearLayout(context);
+        column.setOrientation(LinearLayout.VERTICAL);
+        restricted.addView(column, new LinearLayout.LayoutParams(-1, -2));
+        features.restrictedLine(wanted, column, () -> {
+            if (heldChanged != null) heldChanged.accept(wanted);
+        });
+    }
+
     /** Told after a change made from the held choices was confirmed. */
     void onHeldChange(Consumer<String> listener) { heldChanged = listener; }
 
@@ -1023,6 +1048,8 @@ final class NativeSendBar {
     void refreshHeld() {
         if (heldChoices != null) heldChoices.removeAllViews();
         heldChoicesFor = null;
+        if (restricted != null) restricted.removeAllViews();
+        restrictedFor = null;
         showHeld();
     }
 

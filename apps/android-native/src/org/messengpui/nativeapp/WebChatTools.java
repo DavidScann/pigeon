@@ -316,6 +316,8 @@ final class WebChatTools implements NativeInboxView.Features {
 
     /** Settings' Blocked and Your QR code rows. */
     void showBlocked() { if (!disposed) manager.showBlocked(); }
+
+    void showRestricted(java.util.function.Consumer<String> open) { if (!disposed) manager.showRestricted(open); }
     void showOwnLink() { if (!disposed) manager.showOwnLink(); }
 
     /** The account's own picture, if this device holds it. Never asks the server. */
@@ -1092,6 +1094,10 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public void heldActions(String thread, LinearLayout column, Runnable refresh) {
         if (!disposed) manager.heldActions(thread, column, refresh);
+    }
+
+    @Override public void restrictedLine(String thread, LinearLayout column, Runnable refresh) {
+        if (!disposed) manager.restrictedLine(thread, column, refresh);
     }
 
     @Override public void jumps(java.util.function.Consumer<NativeInbox.Message> open) { showInChat = open; }

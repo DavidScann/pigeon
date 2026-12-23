@@ -34,6 +34,8 @@ final class ChatManageFlow {
     static final int APPROVAL_ON = 24, APPROVAL_OFF = 25;
     /** Also numbers in {@code web_connector/manage.rs}: a person's card, and an unblock that names no chat. */
     static final int SHARE_CONTACT = 26, UNBLOCK_PERSON = 27;
+    /** Also numbers in {@code web_connector/manage.rs}; the last names no chat. */
+    static final int RESTRICT = 28, UNRESTRICT = 29, UNRESTRICT_PERSON = 30;
     static final String CONTACT_SENT = "Contact sent";
     static final int MAX_NICKNAME = 50;
     static final long POLL_MS = 300, TIMEOUT_MS = 60_000, SAVED_TIMEOUT_MS = 15_000;
@@ -62,8 +64,8 @@ final class ChatManageFlow {
     static final String GONE = "Messenger said this chat was removed, not moved. It cannot be told whether it "
             + "was deleted on your account. Look for it in Meta’s Messenger. Nothing more is sent.";
     static final String ARCHIVED = "Chat archived", UNARCHIVED = "Chat unarchived", UNREAD_DONE = "Marked as unread";
-    static final String UNREAD_ENCRYPTED = "Marked unread on this device only. An encrypted chat cannot be marked "
-            + "on your account from here.";
+    static final String UNREAD_RESTRICTED = "Marked unread on this device only. Nothing is sent for a restricted "
+            + "person\u2019s chat.";
     static final String UNREAD_SENDING_OFF = "Marked unread on this device only. Turn on Allow sending to mark it "
             + "on your account.";
     static final String UNREAD_OFFLINE = "Marked unread on this device only. You are offline.";
@@ -71,6 +73,13 @@ final class ChatManageFlow {
             + "on your account.";
     static final String UNREAD_UNKNOWN = "Marked unread on this device. Messenger has not confirmed it on your "
             + "account.";
+    /** Messenger\u2019s own words for a restriction and its end. */
+    static final String RESTRICTED_DONE = "%s is restricted.", UNRESTRICTED_DONE = "%s is unrestricted.";
+    static final String RESTRICTED_LINE = "You restricted %s";
+    /** A restriction without a clear answer is treated as made for receipts and typing. */
+    static final String RESTRICT_UNKNOWN = "Messenger has not confirmed this. It may or may not have happened, and "
+            + "it will not be sent again. Until it is known, this app sends this person no read receipt or typing "
+            + "signal while it stays open.";
     static final String LIST_STALE = "This member list was out of date. Nothing was sent. Check it and try again.";
     static final String SETTING_STALE = "This setting was out of date. Nothing was sent. Check it and try again.";
 
@@ -101,7 +110,7 @@ final class ChatManageFlow {
         String shown() { return nickname.isEmpty() ? name : nickname; }
     }
 
-    /** One saved chat, as {@code NativeChatManager.infoNative} lays it out: fourteen values, then four a member. */
+    /** One saved chat, as {@code NativeChatManager.infoNative} lays it out: fifteen values, then four a member. */
     static final class Chat {
         final boolean encrypted, member, listed, blocked;
         /** The account is an admin of this group. */
@@ -125,6 +134,8 @@ final class ChatManageFlow {
          * ({@code SEALED_SETTINGS} in {@code web_connector/manage.rs}) decides.
          */
         private final String sealed;
+        /** The account restricted the other person of this one-to-one, and has not also blocked them. */
+        final boolean restricted;
 
         private Chat(String[] v, int kind, long muteUntil, List<Member> members) {
             this.encrypted = !"0".equals(v[0]);
@@ -140,15 +151,16 @@ final class ChatManageFlow {
             this.approval = "1".equals(v[11]) ? Boolean.TRUE : "0".equals(v[11]) ? Boolean.FALSE : null;
             this.disappearing = "1".equals(v[12]);
             this.sealed = " " + v[13] + " ";
+            this.restricted = "1".equals(v[14]);
             this.muteUntil = muteUntil;
             this.members = members;
         }
 
         static Chat parse(String[] v) {
-            if (v == null || v.length < 14 || (v.length - 14) % 4 != 0) return null;
+            if (v == null || v.length < 15 || (v.length - 15) % 4 != 0) return null;
             try {
                 List<Member> members = new ArrayList<>();
-                for (int i = 14; i < v.length; i += 4)
+                for (int i = 15; i < v.length; i += 4)
                     members.add(new Member(v[i], v[i + 1], v[i + 2], "1".equals(v[i + 3])));
                 return new Chat(v, Integer.parseInt(v[1]), Long.parseLong(v[5]),
                         Collections.unmodifiableList(members));
@@ -204,7 +216,7 @@ final class ChatManageFlow {
 
     enum Option {
         MEMBERS, RENAME, PHOTO, NICKNAMES, QUICK_EMOJI, THEME, MUTE, ARCHIVE, UNARCHIVE, LEAVE, DELETE, ACCEPT, BLOCK,
-        UNBLOCK, APPROVAL
+        UNBLOCK, APPROVAL, RESTRICT, UNRESTRICT
     }
 
     /** What to offer in place of the composer. A blocked person's chat elsewhere needs only the way back. */
@@ -212,6 +224,22 @@ final class ChatManageFlow {
         if (chat != null && chat.held()) return options(chat);
         return chat != null && chat.known() && chat.blocked && !chat.peer.isEmpty()
                 ? Collections.singletonList(Option.UNBLOCK) : Collections.<Option>emptyList();
+    }
+
+    /** The line a restricted person\u2019s chat carries above the composer, or null for any other chat. */
+    static String restrictedLine(Chat chat) {
+        return chat != null && chat.known() && chat.restricted && !chat.held()
+                ? String.format(RESTRICTED_LINE, chat.who()) : null;
+    }
+
+    /**
+     * Restrict or unrestrict, beside block, for the other person of a one-to-one. Where they are
+     * blocked as well the block is what shows. Nobody is newly restricted from a held chat.
+     */
+    private static Option restriction(Chat chat) {
+        if (chat.peer.isEmpty() || chat.blocked || chat.kind != 1 && chat.kind != 15) return null;
+        if (chat.restricted) return Option.UNRESTRICT;
+        return chat.held() ? null : Option.RESTRICT;
     }
 
     static List<Option> options(Chat chat) {
@@ -222,6 +250,7 @@ final class ChatManageFlow {
             if (chat.request()) out.add(Option.ACCEPT);
             // Deleting an encrypted chat is not supported.
             if (chat.plain()) out.add(Option.DELETE);
+            if (restriction(chat) != null) out.add(restriction(chat));
             if (block != null) out.add(block);
             return out;
         }
@@ -250,6 +279,7 @@ final class ChatManageFlow {
         if ("0".equals(chat.folder)) out.add(Option.ARCHIVE);
         else if ("3".equals(chat.folder)) out.add(Option.UNARCHIVE);
         if (chat.inGroup()) out.add(Option.LEAVE);
+        if (restriction(chat) != null) out.add(restriction(chat));
         if (block != null) out.add(block);
         out.add(Option.DELETE);
         return out;
@@ -272,6 +302,7 @@ final class ChatManageFlow {
         if ("0".equals(chat.folder) && chat.offers(ARCHIVE)) out.add(Option.ARCHIVE);
         else if ("3".equals(chat.folder) && chat.offers(UNARCHIVE)) out.add(Option.UNARCHIVE);
         if (chat.sealedGroup()) out.add(Option.LEAVE);
+        if (restriction(chat) != null) out.add(restriction(chat));
         if (block != null) out.add(block);
     }
 
@@ -283,9 +314,12 @@ final class ChatManageFlow {
         final long muteUntil;
         /** A group photo's JPEG, or null. */
         final byte[] photo;
+        /** Who a restriction or its end is about, for the line that says it was done; else empty. */
+        final String who;
 
         private Command(int action, String thread, String name, String[] ids, long muteUntil, byte[] photo,
-                String title, String message, String button) {
+                String title, String message, String button, String who) {
+            this.who = who;
             this.photo = photo;
             this.action = action;
             this.thread = thread;
@@ -298,11 +332,15 @@ final class ChatManageFlow {
         }
 
         private static Command of(int action, String thread, String name, String[] ids, long muteUntil) {
-            return new Command(action, thread, name, ids, muteUntil, null, null, null, null);
+            return new Command(action, thread, name, ids, muteUntil, null, null, null, null, "");
         }
 
         private Command asking(String title, String message, String button) {
-            return new Command(action, thread, name, ids, muteUntil, photo, title, message, button);
+            return new Command(action, thread, name, ids, muteUntil, photo, title, message, button, who);
+        }
+
+        private Command about(String who) {
+            return new Command(action, thread, name, ids, muteUntil, photo, title, message, button, who);
         }
 
         /**
@@ -317,6 +355,8 @@ final class ChatManageFlow {
                 case ACCEPT: return accept(thread);
                 case BLOCK: return block(thread, chat.who());
                 case UNBLOCK: return unblock(thread);
+                case RESTRICT: return restrict(thread, chat.who());
+                case UNRESTRICT: return unrestrict(thread, chat.who());
                 case DELETE: return delete(thread, chat.inGroup(), !chat.held());
                 default: return null;
             }
@@ -373,7 +413,7 @@ final class ChatManageFlow {
         static Command photo(String thread, byte[] jpeg) {
             return new Command(PHOTO, thread, "", new String[0], 0, jpeg, "Change the group photo?",
                     "Everyone in this group will see this picture. It is uploaded without end-to-end encryption.",
-                    "Change photo");
+                    "Change photo", "");
         }
 
         static Command pin(String thread, String id, boolean pin) {
@@ -444,6 +484,25 @@ final class ChatManageFlow {
 
         static Command unblock(String thread) {
             return of(UNBLOCK, thread, "", new String[0], 0);
+        }
+
+        static Command restrict(String thread, String who) {
+            return of(RESTRICT, thread, "", new String[0], 0).asking("Restrict " + who + "?",
+                    "Your chat with them will be removed from your inbox and you won\u2019t receive notifications "
+                            + "if they message you. We won\u2019t tell them you restricted them.", "Restrict").about(who);
+        }
+
+        static Command unrestrict(String thread, String who) {
+            return of(UNRESTRICT, thread, "", new String[0], 0).asking("Unrestrict " + who + "?",
+                    "Your chat with them will be moved back to your inbox and notifications will be unmuted.",
+                    "Unrestrict").about(who);
+        }
+
+        /** From the list of restricted people, where there may be no chat. */
+        static Command unrestrictPerson(String id, String who) {
+            return of(UNRESTRICT_PERSON, "", "", new String[]{ id }, 0).asking("Unrestrict " + who + "?",
+                    "Your chat with them will be moved back to your inbox and notifications will be unmuted.",
+                    "Unrestrict").about(who);
         }
 
         /** {@code who} and {@code where} name the person whose card goes and the chat it goes into. */
@@ -517,16 +576,25 @@ final class ChatManageFlow {
     static String text(Command command, Outcome outcome) {
         if (outcome == Outcome.UNKNOWN && command.action == ARCHIVE) return ARCHIVE_UNKNOWN;
         if (outcome == Outcome.UNKNOWN && command.action == UNARCHIVE) return UNARCHIVE_UNKNOWN;
+        if (outcome == Outcome.UNKNOWN && command.action == RESTRICT) return RESTRICT_UNKNOWN;
         return text(outcome);
+    }
+
+    /** What a confirmed restriction or its end says, or null for any other command. */
+    static String restrictionDone(Command command) {
+        if (command.action == RESTRICT) return String.format(RESTRICTED_DONE, command.who);
+        return command.action == UNRESTRICT || command.action == UNRESTRICT_PERSON
+                ? String.format(UNRESTRICTED_DONE, command.who) : null;
     }
 
     /**
      * The press that marked a chat unread on this device, taken to the account where that can be
-     * done: at most one request, and the device's mark stays whatever happens.
+     * done: at most one request, and the device's mark stays whatever happens. Nothing is asked for
+     * a restricted person's chat.
      */
     void markUnread(String thread, Chat chat) {
         if (closed || chat == null || chat.held() || !chat.known()) return;
-        String kept = !chat.plain() ? UNREAD_ENCRYPTED : !port.sendingAllowed() ? UNREAD_SENDING_OFF
+        String kept = chat.restricted ? UNREAD_RESTRICTED : !port.sendingAllowed() ? UNREAD_SENDING_OFF
                 : !port.online() ? UNREAD_OFFLINE : null;
         if (kept != null) screen.status(kept);
         else start(Command.markUnread(thread), null);

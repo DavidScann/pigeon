@@ -243,6 +243,8 @@ final class NativeInboxView {
         default void opened(String thread) {}
         /** Adds what a chat held in requests or spam allows. {@code refresh} runs after a confirmed change. */
         default void heldActions(String thread, LinearLayout column, Runnable refresh) {}
+        /** Fills the line above the composer of a restricted person\u2019s chat; leaves it empty for others. */
+        default void restrictedLine(String thread, LinearLayout column, Runnable refresh) {}
         /** Opens Meta's Messenger on this chat for a call. This app never places one. */
         default void call(String thread, boolean video) {}
         void dispose();

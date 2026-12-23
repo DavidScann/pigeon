@@ -19,20 +19,31 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
- * A full screen list of saved people: the ones the account blocked, each with Unblock, or the ones whose card
- * can be sent. It only draws; the caller reads the people and decides what a tap does. Names are never logged.
+ * A full screen list of saved people: the ones the account blocked or restricted, each with its way back, or
+ * the ones whose card can be sent. It only draws; the caller reads the people and decides what a tap does.
+ * Names are never logged.
  */
 final class PeopleScreen {
     static final String BLOCKED = SettingsRows.BLOCKED_ROW, UNBLOCK = "Unblock", EMPTY = "You haven't blocked anyone";
     /** Said above the list, since only people this app has seen can be on it. */
     static final String BLOCKED_NOTE = "Only people this app has seen are listed. Meta\u2019s Messenger may show more.";
     static final String CARD = "Share contact", NOBODY = "No people found", SEARCH = "Search";
+    static final String RESTRICTED = SettingsRows.RESTRICTED_ROW, UNRESTRICT = "Unrestrict",
+            NONE_RESTRICTED = "You haven't restricted anyone";
+    /** Messenger\u2019s own words, and that only restrictions made here are known. */
+    static final String RESTRICTED_NOTE = "Chats with people you restrict will appear here instead of your inbox, "
+            + "so you see less of them. Only people restricted in this app are listed.";
+
+    /** Which list this is: blocked and restricted rows have their button; a card row is itself the choice. */
+    enum Kind { BLOCKED, RESTRICTED, CARD }
 
     private final Activity activity;
     private final Palette palette;
     private final BiConsumer<TextView, String> picture;
     private final Consumer<SavedPeople.Person> chosen;
-    private final boolean unblock;
+    private final Kind kind;
+    /** On the restricted list, a tap on a person's name opens their chat. */
+    private final Consumer<SavedPeople.Person> opened;
     private Dialog dialog;
     private TextView empty;
     /** Everyone, and those the typed text finds. A list, so that only the rows on the screen are made. */
@@ -49,15 +60,21 @@ final class PeopleScreen {
     };
     private String typed = "";
 
-    /** With {@code unblock}, each row has its button; else a tap on a row chooses the person. */
-    PeopleScreen(Activity activity, Palette palette, BiConsumer<TextView, String> picture, boolean unblock,
-            Consumer<SavedPeople.Person> chosen) {
+    /**
+     * {@code chosen} is the button's press, or for {@link Kind#CARD} the row's. {@code opened} is the
+     * row's press on the restricted list, else null.
+     */
+    PeopleScreen(Activity activity, Palette palette, BiConsumer<TextView, String> picture, Kind kind,
+            Consumer<SavedPeople.Person> chosen, Consumer<SavedPeople.Person> opened) {
         this.activity = activity;
         this.palette = palette;
         this.picture = picture;
-        this.unblock = unblock;
+        this.kind = kind;
         this.chosen = chosen;
+        this.opened = opened;
     }
+
+    private String buttonLabel() { return kind == Kind.RESTRICTED ? UNRESTRICT : UNBLOCK; }
 
     private int dp(int n) { return ScreenParts.dp(activity, n); }
 
@@ -74,14 +91,16 @@ final class PeopleScreen {
         Context context = dialog.getContext();
         TextView back = ScreenParts.backButton(context, this::dismiss);
         back.setTextColor(palette.link);
-        TextView title = ScreenParts.text(context, unblock ? BLOCKED : CARD, 21, palette.ink);
+        TextView title = ScreenParts.text(context,
+                kind == Kind.BLOCKED ? BLOCKED : kind == Kind.RESTRICTED ? RESTRICTED : CARD, 21, palette.ink);
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         ScreenParts.heading(title);
         LinearLayout content = FullScreen.frame(context, dialog, palette, back, title);
         ChatHeaderIcon.apply(back, ChatHeaderIcon.Icon.BACK, dp(48));
         typed = "";
-        if (unblock) {
-            TextView note = ScreenParts.text(context, BLOCKED_NOTE, 14, palette.muted);
+        if (kind != Kind.CARD) {
+            TextView note = ScreenParts.text(context, kind == Kind.BLOCKED ? BLOCKED_NOTE : RESTRICTED_NOTE, 14,
+                    palette.muted);
             note.setPadding(dp(16), dp(8), dp(16), dp(8));
             content.addView(note, new LinearLayout.LayoutParams(-1, -2));
         } else {
@@ -103,7 +122,8 @@ final class PeopleScreen {
             field.setMarginEnd(dp(12));
             content.addView(search, field);
         }
-        empty = ScreenParts.text(context, unblock ? EMPTY : NOBODY, 16, palette.muted);
+        empty = ScreenParts.text(context,
+                kind == Kind.BLOCKED ? EMPTY : kind == Kind.RESTRICTED ? NONE_RESTRICTED : NOBODY, 16, palette.muted);
         empty.setPadding(dp(16), dp(16), dp(16), dp(16));
         content.addView(empty, new LinearLayout.LayoutParams(-1, -2));
         ListView list = new ListView(context);
@@ -135,6 +155,13 @@ final class PeopleScreen {
         if (person != null && !MessengerSyncState.signingOut) chosen.accept(person);
     }
 
+    private void open(SavedPeople.Person person) {
+        if (person != null && !person.thread.isEmpty() && opened != null && !MessengerSyncState.signingOut) {
+            dismiss();
+            opened.accept(person);
+        }
+    }
+
     /** One person. It is used again for others while the list scrolls, so a tap reads who it shows now. */
     private final class Row extends LinearLayout {
         private final TextView circle, name, button;
@@ -152,7 +179,15 @@ final class PeopleScreen {
             name = ScreenParts.text(context, "", 16, palette.ink);
             name.setPaddingRelative(dp(12), 0, dp(8), 0);
             addView(name, new LayoutParams(0, -2, 1));
-            if (!unblock) {
+            if (kind == Kind.RESTRICTED) {
+                // The row opens the chat, which is in no list; its button is its own press.
+                ScreenParts.touchable(name);
+                name.setFocusable(true);
+                name.setMinHeight(dp(48));
+                name.setGravity(Gravity.CENTER_VERTICAL);
+                name.setOnClickListener(view -> open(person));
+            }
+            if (kind == Kind.CARD) {
                 button = null;
                 setFocusable(true);
                 ScreenParts.touchable(this);
@@ -162,7 +197,7 @@ final class PeopleScreen {
             button = new TextView(context) {
                 @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
             };
-            button.setText(UNBLOCK);
+            button.setText(buttonLabel());
             button.setTextSize(15);
             button.setTextColor(palette.link);
             button.setGravity(Gravity.CENTER);
@@ -178,14 +213,14 @@ final class PeopleScreen {
             if (person == null || !person.id.equals(now.id) || !person.name.equals(now.name)) {
                 InitialDrawable.fill(circle, now.id, now.name);
                 name.setText(now.shown());
-                if (button != null) button.setContentDescription(UNBLOCK + " " + now.shown());
+                if (button != null) button.setContentDescription(buttonLabel() + " " + now.shown());
             }
             person = now;
             picture.accept(circle, now.id);
         }
 
         @Override public CharSequence getAccessibilityClassName() {
-            return unblock ? super.getAccessibilityClassName() : "android.widget.Button";
+            return kind == Kind.CARD ? "android.widget.Button" : super.getAccessibilityClassName();
         }
     }
 }
