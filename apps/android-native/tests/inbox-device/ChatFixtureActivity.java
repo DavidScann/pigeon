@@ -424,6 +424,17 @@ public final class ChatFixtureActivity extends Activity {
         }
         private boolean shared(NativeInbox.Message row) { return "shared-media".equals(row.threadId) || sharp(row); }
         private boolean sharp(NativeInbox.Message row) { return row.threadId.startsWith("sharp"); }
+        /** A picture or the video of the chat "Photo runs". */
+        private boolean runs(NativeInbox.Message row) {
+            return "photo-runs".equals(row.threadId)
+                    && (row.kind == NativeInbox.KIND_IMAGE || row.kind == NativeInbox.KIND_VIDEO);
+        }
+        /** The bundled picture with the number its ID ends in. */
+        private byte[] runPicture(NativeInbox.Message row) {
+            try (InputStream in = getAssets().open("run-" + row.id.substring(row.id.lastIndexOf('-') + 1))) {
+                return AttachmentInput.read(in, -1);
+            } catch (Exception failed) { return null; }
+        }
         /** Synthetic bytes for the shared media chat: a bundled picture, a converted GIF as video, or text. */
         private byte[] sharedFile(NativeInbox.Message row) {
             try {
@@ -433,7 +444,7 @@ public final class ChatFixtureActivity extends Activity {
                     }
                 }
                 if (row.kind == NativeInbox.KIND_VIDEO) {
-                    try (InputStream in = getAssets().open(sharp(row) ? "sharp-video" : "test-128.gif")) {
+                    try (InputStream in = getAssets().open(sharp(row) || runs(row) ? "sharp-video" : "test-128.gif")) {
                         GifTranscoder.Result video = GifTranscoder.transcode(getApplicationContext(),
                                 AttachmentInput.read(in, -1));
                         video.preview.recycle();
@@ -451,7 +462,8 @@ public final class ChatFixtureActivity extends Activity {
             return shared(row) && row.kind == NativeInbox.KIND_DOCUMENT ? 15 : 0;
         }
         public NativeWebSession.Part[] parts(long s, NativeInbox.Message row) {
-            if (shared(row) || sounds(row)) return new NativeWebSession.Part[]{new NativeWebSession.Part(0, row.kind, null)};
+            if (shared(row) || sounds(row) || runs(row))
+                return new NativeWebSession.Part[]{new NativeWebSession.Part(0, row.kind, null)};
             if (row.kind==NativeInbox.KIND_STICKER) return new NativeWebSession.Part[]{
                     new NativeWebSession.Part(0,NativeInbox.KIND_STICKER,null)};
             if (!album(row)) return null;
@@ -461,6 +473,7 @@ public final class ChatFixtureActivity extends Activity {
             };
         }
         public byte[] preview(long s, NativeInbox.Message row, long token) {
+            if (runs(row)) return runPicture(row);
             if (shared(row) || sounds(row)) {
                 try (InputStream in = getAssets().open("avatar-" + (15 + row.id.length() % 2) + ".png")) {
                     return AttachmentInput.read(in, -1);
@@ -474,6 +487,7 @@ public final class ChatFixtureActivity extends Activity {
         }
         public byte[] load(long s, NativeInbox.Message row, long token) {
             if (sounds(row)) return soundsFile(row);
+            if (runs(row)) return row.kind == NativeInbox.KIND_VIDEO ? sharedFile(row) : runPicture(row);
             if (shared(row)) {
                 android.util.Log.i("OfflineChatCheck", "Fixture full file opened " + row.kind);
                 return sharedFile(row);
@@ -744,7 +758,8 @@ public final class ChatFixtureActivity extends Activity {
             @Override public boolean allowed() { return true; }
             @Override public void checkThread(String thread, Consumer<NativeSendFlow.Kind> done) {
                 done.accept("state-thread".equals(thread) || "group".equals(thread) || "look".equals(thread) || "vanishing".equals(thread)
-                        || "shared-media".equals(thread) || "sounds".equals(thread) || thread.startsWith("sharp") || "702".equals(thread) ? NativeSendFlow.Kind.ENCRYPTED
+                        || "shared-media".equals(thread) || "sounds".equals(thread) || thread.startsWith("sharp")
+                        || "photo-runs".equals(thread) || "702".equals(thread) ? NativeSendFlow.Kind.ENCRYPTED
                         : "asks".equals(thread) ? NativeSendFlow.Kind.REQUEST : "junk".equals(thread) ? NativeSendFlow.Kind.SPAM
                         : NativeSendFlow.Kind.PLAIN);
             }

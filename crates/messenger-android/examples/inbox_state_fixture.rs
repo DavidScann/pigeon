@@ -84,6 +84,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         add_people(&mut store)?;
         add_unshown(&mut store)?;
         add_sounds(&mut store)?;
+        add_photo_runs(&mut store)?;
     }
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
         thread_id: "group".into(), name: Some("Group".into()), kind: 16, encrypted: true,
@@ -200,6 +201,41 @@ fn add_conversation_look(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
         store.apply_reaction(ACCOUNT, "k15", who, emoji, START + 900_000 + at as u64)?;
     }
     store.apply_reaction(ACCOUNT, "k6", "21", "❤️", START + 901_000)?;
+    Ok(())
+}
+
+/// Pictures sent together, for the grid they share: runs of two, three, five (the third a video) and twelve,
+/// with words between them. The activity makes up their files from the number at the end of each ID.
+fn add_photo_runs(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
+    const CHAT: &str = "photo-runs";
+    const START: u64 = 1_766_460_000_000;
+    let row = |id: String, sender: &str, body: &str, at: u64| InboxMessage {
+        id, thread_id: CHAT.into(), sender_id: sender.into(), body: body.into(), timestamp_ms: at,
+    };
+    let runs = [("8", 2u64), (ACCOUNT, 3), ("8", 5), (ACCOUNT, 12)];
+    let mut words = vec![row("runs-words-0".into(), "8", "synthetic pictures follow", START)];
+    for (run, (sender, count)) in runs.into_iter().enumerate() {
+        let at = START + (run as u64 * 10 + 5) * 60_000;
+        for n in 1..=count {
+            let kind = if count == 5 && n == 3 { MessageKind::Video } else { MessageKind::Image };
+            store.insert_attachment(ACCOUNT, &row(format!("runs-{count}-{n}"), sender, "", at + n * 1000), kind)?;
+        }
+        words.push(row(format!("runs-words-{}", run + 1), if sender == ACCOUNT { "8" } else { ACCOUNT },
+            "synthetic words between", at + 5 * 60_000));
+    }
+    store.apply_batch(&InboxBatch {
+        account: ACCOUNT.into(),
+        expected_checkpoint: store.checkpoint()?,
+        next_checkpoint: "photo-runs-1".into(),
+        messages: words,
+    })?;
+    store.apply_reaction(ACCOUNT, "runs-5-2", "8", "❤️", START + 40 * 60_000)?;
+    store.upsert_threads(ACCOUNT, &[ThreadMeta {
+        thread_id: CHAT.into(), name: Some("Photo runs".into()), kind: 15, encrypted: true,
+        last_activity_ms: START + 40 * 60_000, unread_count: Some(0), has_messages: false,
+    }])?;
+    let join = |id: &str| ParticipantChange::Add { thread_id: CHAT.into(), contact_id: id.into() };
+    store.apply_participants(ACCOUNT, &[join(ACCOUNT), join("8")])?;
     Ok(())
 }
 
