@@ -35,6 +35,7 @@ def main():
         "EmojiCatalog", "EmojiSearch",
         "VoiceBubble", "VoicePlayer", "VoiceRows", "TypingDots","ChatMotion",
         "ScreenParts", "PinnedList", "ReactionSheet", "SettingsRows", "SettingsList", "DarkMode", "LogOutQuestion", "MessengerSyncState",
+        "ChatDetails", "DoubleTap", "PullRefresh", "RecentPanel", "SwipeRow",
     )]
     sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
     android = Path(sdk or Path.home() / "Android/Sdk").resolve() / "platforms/android-35/android.jar"
@@ -62,7 +63,8 @@ def main():
             doubles.append(path)
         run(*javac, classes, *doubles, *production, host / "NativeInboxViewTest.java", host / "ConversationLookTest.java",
             host / "MessageOverlayViewTest.java", host / "ComposerTest.java", host / "SettingsViewTest.java",
-            host / "PinsAndReactionsViewTest.java", host / "JumpInChatTest.java", host / "InConversationTest.java")
+            host / "PinsAndReactionsViewTest.java", host / "JumpInChatTest.java", host / "InConversationTest.java",
+            host / "GesturesTest.java")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
             "org.messengpui.nativeapp.NativeInboxViewTest")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
@@ -77,6 +79,8 @@ def main():
             "org.messengpui.nativeapp.JumpInChatTest")
         run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
             "org.messengpui.nativeapp.InConversationTest")
+        run("java", "-cp", os.pathsep.join(map(str, (classes, android))),
+            "org.messengpui.nativeapp.GesturesTest")
     print("PASS Android API 35 compile and host inbox interactions. Device layout remains untested.")
 
 

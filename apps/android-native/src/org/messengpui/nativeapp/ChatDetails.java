@@ -16,7 +16,7 @@ final class ChatDetails {
     /** Where a button or row sits. A choice shown after a tap keeps its row's ID. */
     enum Id {
         AUDIO_CALL, VIDEO_CALL, MUTE, SEARCH, THEME, QUICK_REACTION, NICKNAMES, MEMBERS, NAME, PHOTO, POLL,
-        MEDIA, PINNED, ACCEPT, MESSENGER, BLOCK, DELETE, LEAVE, DETAILS, MARK
+        MEDIA, PINNED, ACCEPT, MESSENGER, BLOCK, DELETE, LEAVE, DETAILS, MARK, GROUP
     }
 
     /**
@@ -25,7 +25,7 @@ final class ChatDetails {
      */
     enum Action {
         AUDIO_CALL, VIDEO_CALL, SEARCH, MEDIA, PINNED, POLL, MESSENGER, DETAILS,
-        DEVICE_MUTE, DEVICE_COLOR, DEVICE_EMOJI, MARK_READ, MARK_UNREAD, MANAGE
+        DEVICE_MUTE, DEVICE_COLOR, DEVICE_EMOJI, MARK_READ, MARK_UNREAD, NEW_GROUP, MANAGE
     }
 
     static final String CUSTOMIZATION = "Customization", CHAT_INFO = "Chat info", SUPPORT = "Privacy & support";
@@ -129,6 +129,11 @@ final class ChatDetails {
             customization.add(Item.manage(Id.NICKNAMES, "Nicknames", ChatManageFlow.Option.NICKNAMES, false));
 
         List<Item> info = new ArrayList<>();
+        // A one-to-one, encrypted or not, with a person whose name is saved. Neither held nor blocked.
+        if (chat != null && chat.known() && (chat.kind == 1 || chat.kind == 15) && !chat.peer.isEmpty()
+                && !chat.held() && !chat.blocked && !chat.shownName().isEmpty()) {
+            info.add(Item.of(Id.GROUP, "Create group chat with " + chat.shownName(), Action.NEW_GROUP));
+        }
         if (options.contains(ChatManageFlow.Option.MEMBERS))
             info.add(Item.manage(Id.MEMBERS, "Members", ChatManageFlow.Option.MEMBERS, false));
         if (options.contains(ChatManageFlow.Option.RENAME))

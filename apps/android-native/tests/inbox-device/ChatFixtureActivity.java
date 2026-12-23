@@ -666,6 +666,9 @@ public final class ChatFixtureActivity extends Activity {
         PretendRecording microphone = new PretendRecording();
         long[] due = {0, 0, 0};
         String[] asked = {""};
+        // Every second pull on the chat list finds no connection, so that both signs can be seen.
+        int[] pulls = {0};
+        long[] older = {NativeHistory.UNAVAILABLE};
         return (NativeInboxView.Features) java.lang.reflect.Proxy.newProxyInstance(
                 ChatFixtureActivity.class.getClassLoader(), new Class<?>[] {NativeInboxView.Features.class}, (self, method, args) -> {
             switch (method.getName()) {
@@ -684,6 +687,21 @@ public final class ChatFixtureActivity extends Activity {
                     return someoneTypes() ? new String[] {"look"} : new String[0];
                 case "typing":
                     return someoneTypes() && "look".equals(args[0]) ? new String[] {"Robin"} : null;
+                case "connected":
+                    return pulls[0]++ % 2 == 0;
+                // Older chats "arrive" two seconds after they are asked for.
+                case "askOlder":
+                    if (args[0] != null) break;
+                    android.util.Log.i("OfflineChatCheck", "Older chats asked");
+                    older[0] = NativeHistory.LOADING;
+                    getWindow().getDecorView().postDelayed(() -> {
+                        older[0] = NativeHistory.COMPLETE;
+                        if (view != null) view.refreshOlder(false);
+                    }, 2000);
+                    return older[0];
+                case "olderState":
+                    if (args[0] != null) break;
+                    return older[0];
                 case "searchServer":
                     due[1] = asked[0].equals(args[1]) ? 1 : 0;
                     asked[0] = (String) args[1];
@@ -718,9 +736,10 @@ public final class ChatFixtureActivity extends Activity {
                     for (int i = 0; i < (due[2] < 2 ? 3 : 4); i++) out.addAll(java.util.Arrays.asList(hits[i]));
                     return out.toArray(new String[0]);
                 default:
-                    try { return method.invoke(features, args); }
-                    catch (java.lang.reflect.InvocationTargetException failed) { throw failed.getCause(); }
+                    break;
             }
+            try { return method.invoke(features, args); }
+            catch (java.lang.reflect.InvocationTargetException failed) { throw failed.getCause(); }
         });
     }
 
@@ -746,6 +765,10 @@ public final class ChatFixtureActivity extends Activity {
             @Override public long sendFile(String thread, NativeSendFlow.Kind kind, NativeSendFlow.File file) {
                 return "long".equals(thread)
                         ? LongSends.take(null, file.caption.isEmpty() ? file.name : file.caption) : 0;
+            }
+            @Override public long react(String thread, NativeSendFlow.Kind kind, String target, String emoji) {
+                android.util.Log.i("OfflineChatCheck", emoji.isEmpty() ? "Reaction removal asked" : "Reaction asked");
+                return 0;
             }
             @Override public String savedAs(long session, long request) { return LongSends.savedAs(request); }
             @Override public NativeSendFlow.Outcome outcome(long request) { return LongSends.outcome(request); }

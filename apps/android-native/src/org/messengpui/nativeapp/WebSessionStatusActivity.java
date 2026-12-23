@@ -646,6 +646,7 @@ public final class WebSessionStatusActivity extends Activity {
                 if (owner != null) {
                     app.getSharedPreferences("chat-colors-" + owner, MODE_PRIVATE).edit().clear().apply();
                     app.getSharedPreferences("quick-emoji-" + owner, MODE_PRIVATE).edit().clear().apply();
+                    app.getSharedPreferences(RecentSearches.preferencesName(owner), MODE_PRIVATE).edit().clear().apply();
                     String stickers = StickerRecents.preferencesName(owner);
                     if (stickers != null) app.getSharedPreferences(stickers, MODE_PRIVATE).edit().clear().apply();
                     ChatMedia.clearAvatars(app, owner);

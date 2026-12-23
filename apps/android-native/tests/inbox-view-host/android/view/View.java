@@ -14,6 +14,13 @@ public class View {
     public int getLayoutDirection() { return direction; }
     public void setTranslationX(float x) { translationX = x; }
     public float getTranslationX() { return translationX; }
+    private float translationY;
+    public void setTranslationY(float y) { translationY = y; }
+    public float getTranslationY() { return translationY; }
+    public interface OnFocusChangeListener { void onFocusChange(View view, boolean focused); }
+    private OnFocusChangeListener focusChange;
+    public void setOnFocusChangeListener(OnFocusChangeListener value) { focusChange = value; }
+    public void focusForTest(boolean focused) { if (focusChange != null) focusChange.onFocusChange(this, focused); }
     private int left, right = 240;
     private ViewParent parent;
     public ViewParent getParent() { return parent; }

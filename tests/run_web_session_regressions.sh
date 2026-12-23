@@ -23,6 +23,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/NewMessageFlowTest.java" \
     "$web_src/NativeChatManager.java" "$web_src/ChatManageFlow.java" "$web_src/ChatManager.java" "$web_src/GroupPhoto.java" \
     "$web_repo/tests/web-session-host/ChatManageFlowTest.java" \
+    "$web_src/RecentSearches.java" "$web_repo/tests/web-session-host/RecentSearchesTest.java" \
     "$web_src/ChatDetails.java" "$web_src/ChatDetailsScreen.java" "$web_repo/tests/web-session-host/ChatDetailsTest.java" \
     "$web_src/ScreenParts.java" "$web_src/SettingsRows.java" "$web_src/SettingsList.java" "$web_src/SettingsScreen.java" \
     "$web_src/DarkMode.java" "$web_src/LogOutQuestion.java" "$web_src/ShareActivity.java" \
@@ -118,6 +119,7 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatAlertsTe
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NewMessageFlowTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatManageFlowTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatDetailsTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.RecentSearchesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.SettingsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.RowTimeTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatLinksTest

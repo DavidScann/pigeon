@@ -80,9 +80,17 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         final int min;
         final Set<String> excluded;
         final BiConsumer<List<NewMessageFlow.Person>, Runnable> chosen;
+        /** Someone picked before the screen opens, or null. */
+        final NewMessageFlow.Person first;
 
         Pick(String title, String button, int min, Set<String> excluded,
                 BiConsumer<List<NewMessageFlow.Person>, Runnable> chosen) {
+            this(title, button, min, excluded, chosen, null);
+        }
+
+        Pick(String title, String button, int min, Set<String> excluded,
+                BiConsumer<List<NewMessageFlow.Person>, Runnable> chosen, NewMessageFlow.Person first) {
+            this.first = first;
             this.title = title;
             this.button = button;
             this.min = min;
@@ -245,6 +253,7 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         FullScreen.apply(window, palette);
+        if (pick != null && pick.first != null) flow.pick(pick.first);
         flow.start();
         dialog.show();
         window.setLayout(-1, -1);
@@ -346,6 +355,8 @@ final class NewMessage implements NewMessageFlow.Port, NewMessageFlow.Screen {
 
     @Override public void open(String thread) {
         if (!usable()) return;
+        // A chat found by typing a name counts as opened from a search. The typed text is not kept.
+        if (query.getText().toString().trim().length() > 0) RecentSearches.add(activity, account, thread);
         dialog.dismiss();
         open.accept(thread);
     }

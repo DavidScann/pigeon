@@ -539,7 +539,10 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                 }), savedAvatar);
     }
 
-    void newGroup(Consumer<String> open) {
+    void newGroup(Consumer<String> open) { newGroup(open, null, null); }
+
+    /** With {@code with} not null, that person is already picked. */
+    void newGroup(Consumer<String> open, String with, String name) {
         if (!usable()) return;
         openGroup = open;
         Set<String> excluded = new HashSet<>();
@@ -553,7 +556,9 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                         names.add(person.name);
                     }
                     flow.start(ChatManageFlow.Command.create(ids, names), close);
-                }), savedAvatar);
+                }, with == null || account.equals(with) ? null
+                        : new NewMessageFlow.Person(with, name, "", null, NativeInboxAdapter.PERSON + with)),
+                savedAvatar);
     }
 
     // ChatManageFlow.Screen

@@ -56,6 +56,8 @@ final class WebChatTools implements NativeInboxView.Features {
     private java.util.function.Function<NativeInbox.Message, java.util.function.BooleanSupplier> unreact;
     private PinnedMessagesScreen pinned;
     private android.app.Dialog composer;
+    /** Opens a chat on the screen underneath, such as a group just created. */
+    private java.util.function.Consumer<String> openChat;
     private final ChatManager manager;
     private final PollActions polls;
     private volatile long mediaGeneration;
@@ -549,6 +551,20 @@ final class WebChatTools implements NativeInboxView.Features {
         if (session != 0 && MessengerSyncState.seen(screen)) NativeWebSession.viewedNative(session, thread, messageId);
     }
 
+    @Override public boolean connected() {
+        return handle() != 0 && MessengerSyncState.get().canSend(NativeSendFlow.Kind.PLAIN);
+    }
+
+    @Override public List<String> recentSearches() { return RecentSearches.list(activity, account); }
+
+    @Override public void rememberSearch(String thread) {
+        if (!disposed && !MessengerSyncState.signingOut) RecentSearches.add(activity, account, thread);
+    }
+
+    @Override public void forgetSearch(String thread) { RecentSearches.remove(activity, account, thread); }
+
+    @Override public void opens(java.util.function.Consumer<String> open) { openChat = open; }
+
     @Override public long askOlder(String thread, long shownMs) {
         long session = handle();
         if (session == 0) return NativeHistory.UNAVAILABLE;
@@ -753,6 +769,24 @@ final class WebChatTools implements NativeInboxView.Features {
         });
     }
 
+    @Override public void listAction(String thread, SwipeRow.Act act, boolean unread, Runnable refresh,
+            Runnable search) {
+        if (thread == null || disposed) return;
+        ChatDetails.Id wanted = act == SwipeRow.Act.MUTE ? ChatDetails.Id.MUTE
+                : act == SwipeRow.Act.MARK ? ChatDetails.Id.MARK : ChatDetails.Id.DELETE;
+        manager.load(thread, chat -> {
+            if (disposed || MessengerSyncState.signingOut) return;
+            for (ChatDetails.Item item : ChatDetails.menu(chat, alerts.muted(thread), unread,
+                    System.currentTimeMillis())) {
+                if (item.id != wanted) continue;
+                choose(item, thread, chat, after(thread, refresh), search);
+                return;
+            }
+            // Not offered for this chat: the menu shows what is.
+            listMenu(thread, unread, refresh, search);
+        });
+    }
+
     /** A tap on a row or button. One with two versions asks which first, saying whom each affects. */
     private void choose(ChatDetails.Item item, String thread, ChatManageFlow.Chat chat, Runnable changed,
             Runnable search) {
@@ -784,6 +818,11 @@ final class WebChatTools implements NativeInboxView.Features {
                 break;
             case MARK_READ: markUnread(thread, false); break;
             case MARK_UNREAD: markUnread(thread, true); break;
+            case NEW_GROUP:
+                if (details != null) details.dismiss();
+                manager.newGroup(opened -> { if (!disposed && openChat != null) openChat.accept(opened); },
+                        chat.peer, chat.shownName());
+                break;
             case MANAGE: manager.choose(item.option, thread, chat, changed); break;
             default: break;
         }
