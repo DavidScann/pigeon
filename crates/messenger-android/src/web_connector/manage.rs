@@ -581,6 +581,7 @@ fn start_upload(
                         caption: String::new(),
                         voice_note: false,
                         bytes,
+                        large: None,
                     };
                     let _ = tx.send(upload(key, file));
                 }

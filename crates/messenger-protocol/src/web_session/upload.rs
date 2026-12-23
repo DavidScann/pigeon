@@ -7,6 +7,7 @@ use std::{
     fmt,
     io::{Cursor, Read},
     sync::atomic::{AtomicU32, Ordering},
+    time::Duration,
 };
 
 use rand::{Rng, distributions::Alphanumeric};
@@ -27,6 +28,9 @@ use super::{
 use crate::connector::{Http, HttpError};
 
 pub const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
+/// The largest file sent from disk in the same single request. The mautrix-meta bridge states
+/// 25 MB for unencrypted chats; that is its figure, not one Messenger's request names.
+pub const MAX_UPLOAD_FILE: u64 = 25 * 1000 * 1000;
 pub(crate) const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
 /// Upload errors deliberately omit all request and response data.
@@ -59,6 +63,8 @@ pub struct UploadRequest {
     pub(crate) url: Zeroizing<String>,
     pub(crate) headers: HeaderMap,
     pub(crate) body: Body,
+    /// Longer than the client's own, for a body that takes longer to send.
+    pub(crate) timeout: Option<Duration>,
 }
 
 impl fmt::Debug for UploadRequest {
@@ -100,7 +106,46 @@ impl PlainUploads {
         voice_note: bool,
         bytes: Zeroizing<Vec<u8>>,
     ) -> Result<i64, UploadError> {
-        if thread_key <= 0 || !valid_file(name, mime, voice_note, bytes.len()) {
+        if !valid_file(name, mime, voice_note, bytes.len()) {
+            return Err(UploadError::InvalidRequest);
+        }
+        let length = bytes.len() as u64;
+        self.post(http, thread_key, name, mime, voice_note, Cursor::new(bytes), length, None)
+    }
+
+    /// The same request for exactly `length` bytes read from `source` as they are sent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upload_from(
+        &self,
+        http: &impl Http,
+        thread_key: i64,
+        name: &str,
+        mime: &str,
+        voice_note: bool,
+        source: impl Read + Send + 'static,
+        length: u64,
+    ) -> Result<i64, UploadError> {
+        if !valid_large_file(name, mime, voice_note, length) {
+            return Err(UploadError::InvalidRequest);
+        }
+        // A slow line must be able to finish: at least 50 kB a second.
+        let timeout = Some(Duration::from_secs(30 + length / 50_000));
+        self.post(http, thread_key, name, mime, voice_note, source, length, timeout)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn post(
+        &self,
+        http: &impl Http,
+        thread_key: i64,
+        name: &str,
+        mime: &str,
+        voice_note: bool,
+        source: impl Read + Send + 'static,
+        length: u64,
+        timeout: Option<Duration>,
+    ) -> Result<i64, UploadError> {
+        if thread_key <= 0 {
             return Err(UploadError::InvalidRequest);
         }
         let mut url = Url::parse(self.host.origin()).map_err(|_| UploadError::InvalidRequest)?;
@@ -135,14 +180,15 @@ impl PlainUploads {
         }
         prefix.push_str(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"farr\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n"));
         let suffix = format!("\r\n--{boundary}--\r\n");
-        let len = prefix.len() + bytes.len() + suffix.len();
+        let len = prefix.len() as u64 + length + suffix.len() as u64;
         let reader = Cursor::new(prefix)
-            .chain(Cursor::new(bytes))
+            .chain(source.take(length))
             .chain(Cursor::new(suffix));
         let request = UploadRequest {
             url: url.clone(),
             headers,
-            body: Body::sized(reader, len as u64),
+            body: Body::sized(reader, len),
+            timeout,
         };
         let response = http.post_upload(request).map_err(UploadError::Http)?;
         let body = Zeroizing::new(response.body);
@@ -155,8 +201,16 @@ impl PlainUploads {
 
 /// Only a base filename and a concrete media type may enter a multipart header.
 pub fn valid_file(name: &str, mime: &str, voice_note: bool, size: usize) -> bool {
-    if !(1..=MAX_UPLOAD_BYTES).contains(&size)
-        || name.trim().is_empty()
+    (1..=MAX_UPLOAD_BYTES).contains(&size) && valid_name(name, mime, voice_note)
+}
+
+/// [`valid_file`] for one sent from disk.
+pub fn valid_large_file(name: &str, mime: &str, voice_note: bool, size: u64) -> bool {
+    (1..=MAX_UPLOAD_FILE).contains(&size) && valid_name(name, mime, voice_note)
+}
+
+fn valid_name(name: &str, mime: &str, voice_note: bool) -> bool {
+    if name.trim().is_empty()
         || name.len() > 512
         || name
             .chars()

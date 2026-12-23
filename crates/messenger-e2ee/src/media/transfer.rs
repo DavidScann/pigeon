@@ -15,6 +15,8 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 
+/// The largest attachment sent from a file: Meta's stated 100 MB, in decimal.
+pub const MAX_LARGE_SEND: u64 = 100 * 1000 * 1000;
 /// The largest attachment handled at all. Meta states 100 MB for its app; this figure is ours.
 pub const MAX_LARGE_BYTES: usize = 100 * 1024 * 1024;
 /// Read, hashed, decrypted and written at a time. A multiple of the cipher block.
@@ -98,6 +100,30 @@ impl Drop for Staged {
 pub enum Received {
     Memory(Zeroizing<Vec<u8>>),
     File(Staged),
+}
+
+/// An upload's body: counted into `progress` as it is read, and failing once that is cancelled, which
+/// ends the request.
+pub struct Counted<R> {
+    inner: R,
+    progress: std::sync::Arc<Progress>,
+}
+
+impl<R> Counted<R> {
+    pub fn new(inner: R, progress: std::sync::Arc<Progress>) -> Self {
+        Self { inner, progress }
+    }
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.progress.cancelled() {
+            return Err(io::Error::other("cancelled"));
+        }
+        let read = self.inner.read(buffer)?;
+        self.progress.moved(read);
+        Ok(read)
+    }
 }
 
 /// Where a large download may go.
@@ -214,6 +240,65 @@ pub(super) fn plain(body: impl Read, stated: Option<u64>, target: &Target<'_>) -
         return Err(Refusal::Failed);
     }
     Ok(Received::File(staged))
+}
+
+/// What [`seal_to`] wrote.
+pub(super) struct Sealed {
+    pub(super) plain_hash: Vec<u8>,
+    pub(super) hash: Vec<u8>,
+    pub(super) length: u64,
+}
+
+/// Encrypts exactly `length` bytes of `source` into `out`, piece by piece, to the same bytes as
+/// [`seal`] makes of them in memory. Stops when `progress` is cancelled.
+pub(super) fn seal_to(
+    kind: MediaKind,
+    key: &[u8],
+    mut source: impl Read,
+    length: u64,
+    mut out: impl Write,
+    progress: &Progress,
+) -> Option<Sealed> {
+    if length == 0 {
+        return None;
+    }
+    let k = keys(kind, key)?;
+    let mut encryptor = cbc::Encryptor::<Aes256>::new_from_slices(&k[16..48], &k[..16]).ok()?;
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&k[48..80]).ok()?;
+    mac.update(&k[..16]);
+    let (mut plain_hash, mut hash) = (Sha256::new(), Sha256::new());
+    let mut buffer = Zeroizing::new(vec![0u8; PIECE + 16]);
+    let (mut left, mut sealed) = (length, 0u64);
+    while left > 0 {
+        if progress.cancelled() {
+            return None;
+        }
+        let take = left.min(PIECE as u64) as usize;
+        source.read_exact(&mut buffer[..take]).ok()?;
+        plain_hash.update(&buffer[..take]);
+        left -= take as u64;
+        let mut size = take;
+        if left == 0 {
+            // PKCS7: the last piece is filled to the next whole block, always by at least one byte.
+            let pad = 16 - take % 16;
+            buffer[take..take + pad].fill(pad as u8);
+            size += pad;
+        }
+        let (blocks, _) = Array::slice_as_chunks_mut(&mut buffer[..size]);
+        encryptor.encrypt_blocks(blocks);
+        mac.update(&buffer[..size]);
+        hash.update(&buffer[..size]);
+        out.write_all(&buffer[..size]).ok()?;
+        sealed += size as u64;
+    }
+    let tag = mac.finalize().into_bytes();
+    hash.update(&tag[..TAG]);
+    out.write_all(&tag[..TAG]).ok()?;
+    Some(Sealed {
+        plain_hash: plain_hash.finalize().to_vec(),
+        hash: hash.finalize().to_vec(),
+        length: sealed + TAG as u64,
+    })
 }
 
 /// MAC input is everything but the last [`TAG`] bytes, which are only known at the end.

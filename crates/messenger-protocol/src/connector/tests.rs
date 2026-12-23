@@ -1283,6 +1283,24 @@ fn plain_upload_is_account_bound_one_shot_and_same_origin() {
     assert_eq!(send(THREAD), Err(UploadError::InvalidResponse));
     assert_eq!(send(THREAD), Err(UploadError::Http(HttpError::Timeout)));
     assert_eq!(http.0.get(), 4);
+
+    // From a reader: the same request and body, only as long as stated. A fresh uploader, since
+    // the mock counts its requests from one.
+    let fresh = PlainUploads::new(bootstrap.host, &cookies(), &bootstrap.page).unwrap();
+    let from_reader = UploadHttp(Cell::new(0));
+    let source = std::io::Cursor::new(b"a\0b and more".to_vec());
+    assert_eq!(
+        fresh.upload_from(&from_reader, THREAD, "sample.ogg", "audio/ogg; codecs=opus", true, source, 3),
+        Ok(56)
+    );
+    for length in [0, crate::web_session::upload::MAX_UPLOAD_FILE + 1] {
+        let source = std::io::empty();
+        assert_eq!(
+            fresh.upload_from(&from_reader, THREAD, "a.bin", "text/plain", false, source, length),
+            Err(UploadError::InvalidRequest)
+        );
+    }
+    assert_eq!(from_reader.0.get(), 1);
 }
 
 #[test]

@@ -294,3 +294,72 @@ fn the_small_path_is_the_old_decryption() {
     let sent = Sent::new(4096);
     assert_eq!(open(MediaKind::Video, &sent.descriptor(), sent.data.clone()).unwrap(), sent.plain);
 }
+
+/// `length` bytes of [`pattern`] without holding them.
+struct Patterned {
+    at: u64,
+    length: u64,
+}
+
+impl Read for Patterned {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = (buffer.len() as u64).min(self.length - self.at) as usize;
+        for (i, byte) in buffer[..count].iter_mut().enumerate() {
+            *byte = ((self.at + i as u64) * 31 % 251) as u8;
+        }
+        self.at += count as u64;
+        Ok(count)
+    }
+}
+
+#[test]
+fn a_file_seals_to_the_same_bytes_as_memory_does() {
+    for size in [1, 15, 16, 17, PIECE - 1, PIECE, PIECE + 1, 3 * PIECE, MAX_BYTES] {
+        let mut out = Vec::new();
+        let source = Patterned { at: 0, length: size as u64 };
+        let sealed = seal_to(MediaKind::Video, &KEY, source, size as u64, &mut out, &Progress::default()).unwrap();
+        let expected = Sent::new(size);
+        assert!(out == expected.data, "{size}");
+        assert_eq!(sealed.length, expected.data.len() as u64);
+        assert_eq!(sealed.hash, expected.encrypted_hash);
+        assert_eq!(sealed.plain_hash, expected.hash);
+    }
+}
+
+#[test]
+fn sealing_stops_on_cancel_and_refuses_a_short_source() {
+    let cancelled = Progress::default();
+    cancelled.cancel();
+    let source = Patterned { at: 0, length: 100 };
+    assert!(seal_to(MediaKind::Video, &KEY, source, 100, io::sink(), &cancelled).is_none());
+    let short = Patterned { at: 0, length: 99 };
+    assert!(seal_to(MediaKind::Video, &KEY, short, 100, io::sink(), &Progress::default()).is_none());
+    let empty = Patterned { at: 0, length: 0 };
+    assert!(seal_to(MediaKind::Video, &KEY, empty, 0, io::sink(), &Progress::default()).is_none());
+}
+
+#[test]
+fn an_upload_body_is_counted_and_fails_once_cancelled() {
+    let progress = std::sync::Arc::new(Progress::default());
+    progress.begin(10);
+    let mut body = Counted::new(&[7u8; 10][..], std::sync::Arc::clone(&progress));
+    let mut some = [0; 4];
+    assert_eq!(body.read(&mut some).unwrap(), 4);
+    assert_eq!(progress.read(), (4, 10));
+    progress.cancel();
+    assert!(body.read(&mut some).is_err());
+}
+
+#[test]
+fn sending_holds_the_same_memory_for_any_size() {
+    for mib in [5u64, 25, 100] {
+        let size = mib << 20;
+        let (sealed, peak) = crate::peak::measure(|| {
+            let source = Patterned { at: 0, length: size };
+            seal_to(MediaKind::Video, &KEY, source, size, io::sink(), &Progress::default()).unwrap().length
+        });
+        println!("PEAK send seal {mib} MiB: {peak} bytes");
+        assert!(sealed > size);
+        assert!(peak < 512 * 1024, "{mib} MiB: {peak}");
+    }
+}
