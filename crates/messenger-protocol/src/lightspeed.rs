@@ -46,6 +46,7 @@ mod people;
 mod polls;
 mod records;
 mod search;
+mod thread_media;
 mod value;
 
 pub use decode::{
@@ -68,6 +69,7 @@ pub use people::{MAX_PEOPLE, Person, is_search_row, people};
 pub use search::{
     MAX_MESSAGE_HITS, MessageHit, MessageSearchPage, is_message_search_row, message_search_page,
 };
+pub use thread_media::{MAX_MEDIA_ROWS, ThreadMediaPage, thread_media_page};
 pub use value::{Value, ValueKind};
 
 #[cfg(test)]

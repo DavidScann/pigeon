@@ -1,6 +1,6 @@
 package org.messengpui.nativeapp;
 
-/** Voting and creating polls on the running web session. See {@code PollActions}. */
+/** Voting, adding options and creating polls on the running web session. See {@code PollActions}. */
 final class NativePolls {
     static {
         System.loadLibrary("messenger_android");
@@ -16,6 +16,9 @@ final class NativePolls {
 
     /** Like {@code voteNative}, for a new poll. */
     static native long createNative(long handle, String thread, String question, String[] options);
+
+    /** Like {@code voteNative}, for one more option. The account's saved vote is sent with it. */
+    static native long addOptionNative(long handle, String thread, long poll, String option);
 
     /** "queued", "sent", "done", "failed", "unknown" or "absent". */
     static native String stateNative(long handle, long request);

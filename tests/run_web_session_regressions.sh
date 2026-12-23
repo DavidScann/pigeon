@@ -50,6 +50,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/VoiceRecorder.java" "$web_src/CameraCapture.java" "$web_src/CaptureProvider.java" \
     "$web_src/SharedMedia.java" "$web_src/SharedMediaScreen.java" "$web_src/PinnedMessagesScreen.java" "$web_src/PinnedList.java" "$web_src/ReactionSheet.java" "$web_src/ShareOut.java" "$web_src/SharedFileProvider.java" \
     "$web_src/ViewerActions.java" "$web_repo/tests/web-session-host/SharedMediaTest.java" \
+    "$web_src/ServerMedia.java" "$web_src/NativeSharedMedia.java" "$web_repo/tests/web-session-host/ServerMediaTest.java" \
     "$web_repo/tests/web-session-host/ShareOutTest.java" \
     "$web_src/ViewerMath.java" "$web_src/MediaAlbum.java" "$web_src/MediaLoad.java" "$web_src/MediaStage.java" \
     "$web_src/MediaViewer.java" "$web_src/ChatPlayer.java" "$web_src/LegacyGif.java" \
@@ -98,6 +99,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/MessageActions.java" "$web_src/MessageOverlayPlacement.java" \
     "$web_repo/tests/web-session-host/MessageActionsTest.java" \
     "$web_src/IncomingLink.java" "$web_src/LinkActivity.java" "$web_repo/tests/web-session-host/IncomingLinkTest.java" \
+    "$web_src/NativeJoin.java" "$web_src/JoinFlow.java" "$web_repo/tests/web-session-host/JoinFlowTest.java" \
     "$web_src/ReadableContent.java" "$web_repo/tests/web-session-host/ReadableContentTest.java" \
     "$web_src/AppLock.java" "$web_src/LockFlow.java" "$web_src/LockGate.java" "$web_repo/tests/web-session-host/AppLockTest.java" \
     "$web_src/GalleryAccess.java" "$web_src/GalleryModel.java" "$web_repo/tests/web-session-host/GalleryTest.java" \
@@ -140,6 +142,7 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.HoldToSizeTe
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VoiceRecorderTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CameraCaptureTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.SharedMediaTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ServerMediaTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ShareOutTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MediaViewerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ViewerRegionTest
@@ -170,6 +173,7 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MentionsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.LinkCardTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MessageActionsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.IncomingLinkTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.JoinFlowTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ReadableContentTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.AppLockTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VoicePlayerTest

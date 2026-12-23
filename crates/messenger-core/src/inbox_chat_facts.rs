@@ -6,8 +6,9 @@
 //! chat's photos out of the gallery, and **never removes a message**. The invite link lets anyone
 //! join, so nothing here logs or formats it.
 
-use super::{InboxStore, StorageError, error, read_progress, state, valid_id};
+use super::{InboxReader, InboxStore, StorageError, error, read_progress, state, valid_id};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use std::{collections::HashSet, path::Path};
 
 pub(super) const DDL: &str = "CREATE TABLE inbox_chat_facts(thread_id TEXT NOT NULL PRIMARY KEY,invite TEXT NOT NULL,approval INTEGER CHECK(approval IN (0,1)),disappearing INTEGER CHECK(disappearing IN (0,1))) STRICT";
 
@@ -123,6 +124,43 @@ impl InboxStore {
         tx.commit()?;
         Ok(changed)
     }
+}
+
+impl InboxStore {
+    /// Every chat with an invite link to show, and that link. For finding the chat a link leads
+    /// to. The links let anyone join, so a caller must not log them.
+    pub fn invite_chats(&self) -> Result<Vec<(String, String)>, StorageError> {
+        invites(&self.connection)
+    }
+
+    /// The chats whose participant list names the account.
+    pub fn listed_chats(&self, account: &str) -> Result<HashSet<String>, StorageError> {
+        if !state::exact(&self.connection, "inbox_participants", super::directory::PARTICIPANTS_TABLE)? {
+            return Ok(HashSet::new());
+        }
+        Ok(self
+            .connection
+            .prepare_cached("SELECT thread_id FROM inbox_participants WHERE contact_id=?1")?
+            .query_map([account], |r| r.get(0))?
+            .collect::<Result<HashSet<String>, _>>()?)
+    }
+}
+
+impl InboxReader {
+    /// [`InboxStore::invite_chats`] for a look made off the socket thread.
+    pub fn invite_chats(&mut self, path: &Path, account: &str) -> Result<Vec<(String, String)>, StorageError> {
+        self.read_checked(path, account, |tx| invites(tx))
+    }
+}
+
+fn invites(connection: &Connection) -> Result<Vec<(String, String)>, StorageError> {
+    if !available(connection)? {
+        return Ok(Vec::new());
+    }
+    Ok(connection
+        .prepare_cached("SELECT thread_id,invite FROM inbox_chat_facts WHERE invite<>''")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?)
 }
 
 #[cfg(test)]

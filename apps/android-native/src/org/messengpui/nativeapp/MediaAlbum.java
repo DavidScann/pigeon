@@ -76,6 +76,28 @@ final class MediaAlbum {
         listed.add(openedId);
     }
 
+    /**
+     * The photos and videos of a list that is complete as it stands, showing {@code parts[chosen]} of
+     * {@code opened}, one of {@code rows}. The saved gallery adds nothing older to it.
+     */
+    static MediaAlbum among(List<NativeInbox.Message> rows, NativeInbox.Message opened,
+            List<NativeWebSession.Part> parts, long session, int chosen) {
+        MediaAlbum album = new MediaAlbum(opened, parts, session, chosen);
+        int at = rows.indexOf(opened);
+        List<Item> newer = new ArrayList<>();
+        for (int i = 0; i < rows.size(); i++) {
+            NativeInbox.Message row = rows.get(i);
+            if (!shows(row.kind) || !album.listed.add(row.id)) continue;
+            if (i < at) newer.add(new Item(row));
+            else album.items.add(new Item(row));
+        }
+        album.items.addAll(0, newer);
+        album.index += newer.size();
+        album.located = true;
+        album.complete = true;
+        return album;
+    }
+
     static boolean shows(int kind) { return kind == NativeInbox.KIND_IMAGE || kind == NativeInbox.KIND_VIDEO; }
 
     /** The photos and videos among a message's attachments. */
@@ -245,9 +267,19 @@ final class MediaAlbum {
 
     /** A message that also holds a document can be listed under Files; a sticker is listed nowhere. */
     private static void group(NativeInbox.Message row, Set<String> media, Set<String> files) {
+        // A message that is not saved is in no saved list: see elsewhere().
+        if (row.unsaved) return;
         if (shows(row.kind)) media.add(row.id);
         else if (row.kind == NativeInbox.KIND_DOCUMENT || row.kind == NativeInbox.KIND_AUDIO
                 || row.kind == NativeInbox.KIND_VOICE) files.add(row.id);
+    }
+
+    /** The listed messages that are not saved here, or null. Whether they are still there, the session knows. */
+    List<NativeInbox.Message> elsewhere() {
+        List<NativeInbox.Message> rows = new ArrayList<>();
+        Set<String> ids = new HashSet<>();
+        for (Item item : items) if (item.row.unsaved && ids.add(item.row.id)) rows.add(item.row);
+        return rows.isEmpty() ? null : rows;
     }
 
     private static void add(List<Check> checks, int tab, Set<String> ids) {

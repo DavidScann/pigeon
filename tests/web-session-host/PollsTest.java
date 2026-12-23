@@ -64,7 +64,59 @@ public final class PollsTest {
         voting();
         refusals();
         creating();
+        adding();
         System.out.println("PASS polls: rows, selection, creation checks, one command at a time");
+    }
+
+    private static void adding() {
+        Polls.Poll poll = Polls.parse(ROW);
+        assert Polls.optionProblem(poll, " Soup ") == null;
+        assert Polls.optionProblem(poll, "  ") != null && Polls.optionProblem(poll, "a\nb") != null;
+        assert Polls.optionProblem(poll, " Ramen ") != null : "already listed";
+        StringBuilder long100 = new StringBuilder();
+        for (int i = 0; i < 100; i++) long100.append('x');
+        assert Polls.optionProblem(poll, long100.toString()) == null;
+        assert Polls.optionProblem(poll, long100 + "x") != null;
+        List<String> ten = new ArrayList<>(Arrays.asList("500", "Q?"));
+        for (int i = 1; i <= 10; i++) ten.addAll(Arrays.asList("" + i, "o" + i, "0", "0", "0"));
+        assert Polls.optionProblem(Polls.parse(ten.toArray(new String[0])), "Soup") != null : "full";
+
+        Fake fake = new Fake();
+        PollFlow flow = new PollFlow(fake, fake, fake);
+        int[] queued = {0};
+        flow.add("42", poll, "Ramen", () -> queued[0]++);
+        assert fake.sent.isEmpty() && queued[0] == 0 && !flow.sending(500);
+        fake.allowed = false;
+        flow.add("42", poll, "Soup", () -> queued[0]++);
+        assert fake.sent.isEmpty() && fake.last().equals(PollFlow.SENDING_OFF);
+        fake.allowed = true;
+
+        // A tick that was not sent stays, and the card cannot send twice.
+        flow.toggle(poll, 2);
+        flow.add("42", poll, " Soup ", () -> queued[0]++);
+        flow.add("42", poll, "Soup", () -> queued[0]++);
+        assert fake.sent.size() == 1 && queued[0] == 1 && fake.yes == null;
+        PollFlow.Command command = fake.sent.get(0);
+        assert command.isAdd() && !command.isVote() && command.added.equals("Soup") && command.poll == 500;
+        assert flow.sending(500) && !flow.canVote(poll);
+        fake.state = "done";
+        fake.tick(PollFlow.POLL_MS);
+        assert fake.last().equals(PollFlow.ADDED) && flow.note(500) == null;
+        assert flow.selection(poll).equals(set(1L, 2L)) && flow.canVote(poll);
+
+        for (String state : new String[]{"failed", "unknown", "absent", "sent"}) {
+            fake = new Fake();
+            flow = new PollFlow(fake, fake, fake);
+            flow.add("42", poll, "Soup", () -> {});
+            fake.state = state;
+            fake.tick(state.equals("sent") ? PollFlow.TIMEOUT_MS : PollFlow.POLL_MS);
+            String expected = state.equals("failed") ? PollFlow.FAILED : PollFlow.NOT_CONFIRMED;
+            assert fake.last().equals(expected) && expected.equals(flow.note(500)) : state;
+            assert fake.task == null && fake.sent.size() == 1 : "never sent again";
+        }
+        flow.close();
+        flow.add("42", poll, "Soup", () -> {});
+        assert fake.sent.size() == 1;
     }
 
     private static void rows() {

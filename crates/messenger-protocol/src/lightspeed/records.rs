@@ -442,6 +442,9 @@ pub struct AttachmentRef {
     pub mime: Option<String>,
     pub thread_key: Option<i64>,
     pub message_id: String,
+    /// The message's time, from the column before the message ID. `None` unless it looks like
+    /// a time in milliseconds. Only the list of a chat's attachments reads it.
+    pub timestamp_ms: Option<i64>,
     /// What an `insertXmaAttachment` row says to show. `None` for every other attachment.
     pub card: Option<Box<XmaCard>>,
 }
@@ -1514,6 +1517,8 @@ fn attachment(
         kind, url, mime, attachment_id, preview_url, index, filename,
         thread_key: a.opt_i64(thread_at)?,
         message_id: a.string(message_at)?,
+        timestamp_ms: a.opt_i64(message_at - 1).ok().flatten()
+            .filter(|ms| (1_000_000_000_000..crate::gateway::media::FIRST_PAGE_TIMESTAMP_MS).contains(ms)),
     }))
 }
 

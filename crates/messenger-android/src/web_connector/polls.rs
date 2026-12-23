@@ -4,18 +4,20 @@
 //! **Unverified on a live account.** Java queues one command here; only the socket thread sends
 //! it. Questions, options and IDs stay out of the status JSON, logs and `Debug`.
 //!
-//! - Both commands have a server effect. They need "Allow sending" when queued and again before
-//!   they leave, a plain group the account is in, and for a vote a saved poll with those options.
+//! - Each command has a server effect. It needs "Allow sending" when queued and again before it
+//!   leaves, a plain group the account is in, for a vote a saved poll with those options, and for
+//!   an added option a saved poll that has room for it and does not list it.
 //! - One command is in flight at a time. It leaves at most once and is never retried. It ends
 //!   `done`, `failed` or `unknown`; `unknown` means it may have happened.
 //! - Nothing is changed locally on the strength of a request. A vote is `done` only when vote
-//!   rows show the account's selection, a new poll only when rows announce one that matches.
+//!   rows show the account's selection, a new poll only when rows announce one that matches, an
+//!   added option only when option rows list it.
 
 use super::*;
-use messenger_core::sqlite::inbox::{ChatInfo, InboxReader, MAX_POLL_ROWS, PollChange, PollUpdate};
+use messenger_core::sqlite::inbox::{ChatInfo, InboxReader, MAX_POLL_ROWS, PollChange, PollSelection, PollUpdate};
 use messenger_protocol::{
     connector::ChatOutcome,
-    gateway::polls::{valid_poll, valid_selection},
+    gateway::polls::{MAX_POLL_CHOICES, valid_added, valid_poll, valid_selection},
     lightspeed::PollChange as Row,
 };
 
@@ -28,6 +30,8 @@ enum Action {
     /// The whole selection, sorted.
     Vote { poll: i64, selected: Vec<i64> },
     Create { question: Zeroizing<String>, options: Vec<String> },
+    /// One option more. The selection sent with it is the one saved when it leaves.
+    Add { poll: i64, option: Zeroizing<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +77,7 @@ pub(crate) struct Requests {
 trait PollGateway {
     fn create(&mut self, key: i64, question: &str, options: &[String]) -> Option<i64>;
     fn vote(&mut self, key: i64, poll: i64, selected: &[i64]) -> Option<i64>;
+    fn add(&mut self, key: i64, poll: i64, selected: &[i64], option: &str) -> Option<i64>;
 }
 
 impl PollGateway for Connector {
@@ -82,11 +87,19 @@ impl PollGateway for Connector {
     fn vote(&mut self, key: i64, poll: i64, selected: &[i64]) -> Option<i64> {
         self.vote_poll(key, poll, selected).ok()
     }
+    fn add(&mut self, key: i64, poll: i64, selected: &[i64], option: &str) -> Option<i64> {
+        self.add_poll_option(key, poll, selected, option).ok()
+    }
 }
 
 /// Only an unencrypted group the account is in, outside requests, spam and hidden chats.
 fn permitted(info: &ChatInfo) -> bool {
     !info.encrypted && info.kind == 2 && info.member && info.folder.reachable()
+}
+
+/// Whether a poll has room for this option and does not list it.
+fn takes(saved: &PollSelection, option: &str) -> bool {
+    saved.options.len() < MAX_POLL_CHOICES && !saved.texts.iter().any(|text| text.trim() == option)
 }
 
 /// One protocol row as the store keeps it.
@@ -162,7 +175,26 @@ impl Shared {
         self.queue_poll_command(key, Action::Create { question, options })
     }
 
-    /// The checks both commands share at queue time.
+    /// Queue one more option for a saved poll, trimmed here. `None` when nothing was queued.
+    /// Reads the inbox; off the main thread.
+    pub(crate) fn queue_poll_option(&self, thread: &str, poll: i64, option: &str) -> Option<u64> {
+        let option = [option.trim().to_owned()];
+        if poll <= 0 || !valid_added(&option) {
+            return None;
+        }
+        let (key, path, account) = self.poll_chat(thread)?;
+        let saved = {
+            let _writer = inbox_write_lock();
+            InboxReader::default().poll_selection(path, account, thread, poll).ok()??
+        };
+        let [option] = option;
+        if !takes(&saved, &option) {
+            return None;
+        }
+        self.queue_poll_command(key, Action::Add { poll, option: Zeroizing::new(option) })
+    }
+
+    /// The checks the commands share at queue time.
     fn poll_chat(&self, thread: &str) -> Option<(i64, &std::path::Path, &str)> {
         if !self.sending_allowed() || !self.live() {
             return None;
@@ -251,6 +283,10 @@ impl Shared {
                 }
                 _ => None,
             },
+            Action::Add { poll, option } => match store.poll_selection(account, &thread, *poll) {
+                Ok(Some(saved)) if takes(&saved, option) => gateway.add(key, *poll, &saved.mine, option),
+                _ => None,
+            },
             // Without the list of older polls a new one could not be told apart.
             Action::Create { question, options } => store.poll_ids(&thread).ok().and_then(|known| {
                 before = known;
@@ -288,6 +324,16 @@ impl Shared {
                 }) && store
                     .poll_selection(account, &thread, *poll)
                     .is_ok_and(|saved| saved.is_some_and(|saved| saved.mine == *selected))
+            }
+            Action::Add { poll, option } => {
+                records.iter().any(|record| {
+                    matches!(record, Record::Poll(row) if row.poll_id == *poll
+                        && !matches!(row.change, Row::Vote { .. }))
+                }) && store
+                    .poll_selection(account, &thread, *poll)
+                    .is_ok_and(|saved| {
+                        saved.is_some_and(|saved| saved.texts.iter().any(|text| text.trim() == **option))
+                    })
             }
             Action::Create { question, options } => {
                 records.iter().any(|record| matches!(record, Record::Poll(_)))
@@ -397,6 +443,27 @@ mod jni_boundary {
                 env.delete_local_ref(item).ok()?;
             }
             shared.queue_poll(&thread, &question, &texts)
+        }))
+        .ok()
+        .flatten()
+        .map_or(0, |id| id as jlong)
+    }
+
+    /// Like `voteNative`, for one more option.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativePolls_addOptionNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        thread: JString<'_>,
+        poll: jlong,
+        option: JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::super::session(handle as u64)?;
+            let thread = identifier(&mut env, &thread).ok()?;
+            let option = read_text(&mut env, &option, MAX_TEXT).ok()?;
+            shared.queue_poll_option(&thread, poll, &option)
         }))
         .ok()
         .flatten()

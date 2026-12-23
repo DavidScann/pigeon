@@ -47,6 +47,35 @@ public final class IncomingLinkTest {
         }
         check(IncomingLink.parse("https://m.me/123456789012345678901") == null, "too long for a number, no letter");
 
+        // A group's invite link: a hash, which is no chat and no username.
+        for (String[] form : new String[][] {{"https://m.me/j/AbCd_-12", "https://m.me/j/AbCd_-12"},
+                {"http://m.me/j/AbCd_-12/?ref=x#y", "https://m.me/j/AbCd_-12"},
+                {"https://messenger.com/j/AbCd_-12", "https://www.messenger.com/j/AbCd_-12"},
+                {"https://www.messenger.com/j/AbCd_-12/", "https://www.messenger.com/j/AbCd_-12"}}) {
+            IncomingLink found = IncomingLink.parse(form[0]);
+            check(found != null && "AbCd_-12".equals(found.join) && found.thread == null && found.username == null
+                    && form[1].equals(found.web), "an invite link: " + form[0]);
+        }
+        check(IncomingLink.parse("https://m.me/1234567").join == null, "a chat is not a link to join");
+        check("j".equals(IncomingLink.parse("https://m.me/j").username), "j alone is a username");
+        check(IncomingLink.parse("https://m.me/j/abcd").join != null, "the shortest hash");
+        refused("https://m.me/j/abc");
+        refused("https://m.me/j/");
+        refused("https://m.me/j//abcd");
+        refused("https://m.me/j/abcd/more");
+        refused("https://m.me/j/ab%63d");
+        refused("https://m.me/j/ab cd");
+        refused("https://m.me/j/ab.cd");
+        refused("https://m.me/j/abc\u00e9");
+        refused("https://m.me/J/AbCd1234");
+        refused("https://facebook.com/j/AbCd1234");
+        refused("fb-messenger://thread/j/AbCd1234");
+        refused("https://m.me.example.org/j/AbCd1234");
+        StringBuilder hash = new StringBuilder("https://m.me/j/");
+        for (int i = 0; i < 64; i++) hash.append('a');
+        check(IncomingLink.parse(hash.toString()).join.length() == 64, "the longest hash");
+        refused(hash + "a");
+
         refused(null);
         refused("");
         refused("m.me/1234567");

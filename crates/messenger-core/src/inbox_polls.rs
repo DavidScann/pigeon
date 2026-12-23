@@ -84,6 +84,8 @@ pub struct Poll {
 #[derive(Clone, PartialEq, Eq)]
 pub struct PollSelection {
     pub options: Vec<i64>,
+    /// The options' texts, in the same order.
+    pub texts: Vec<String>,
     /// Sorted.
     pub mine: Vec<i64>,
 }
@@ -524,6 +526,10 @@ fn selection(db: &Connection, account: &str, thread: &str, poll: i64) -> Result<
             "SELECT option_id FROM inbox_poll_options WHERE poll_id=?1 ORDER BY sort_key,option_id",
             &[&poll],
         )?,
+        texts: db
+            .prepare_cached("SELECT text FROM inbox_poll_options WHERE poll_id=?1 ORDER BY sort_key,option_id")?
+            .query_map([poll], |r| r.get(0))?
+            .collect::<Result<Vec<String>, _>>()?,
         mine: ids(
             "SELECT option_id FROM inbox_poll_votes WHERE poll_id=?1 AND voter_id=?2 AND present=1 ORDER BY option_id",
             &[&poll, &account],

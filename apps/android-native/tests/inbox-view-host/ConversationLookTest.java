@@ -347,7 +347,8 @@ public final class ConversationLookTest {
         try {
             PollFlow flow = new PollFlow(null, null, null);
             PollCard card = new PollCard(new Context(), Palette.LIGHT, GROUP,
-                    Polls.parse(new String[] {"7", "Lunch?", "1", "Soup", "0", "2", "0"}), flow, choice -> {});
+                    Polls.parse(new String[] {"7", "Lunch?", "1", "Soup", "0", "2", "0"}), flow, choice -> {},
+                    (thread, poll) -> {});
             TextView vote = (TextView) card.getChildAt(card.getChildCount() - 1);
             check("Vote".contentEquals(vote.getText()) && vote.getLayoutParams().height == -2
                     && vote.getMinHeight() == 48 && vote.getMinimumHeight() == 48, "a minimum, so large text is not cut");

@@ -147,6 +147,8 @@ final class WebChatTools implements NativeInboxView.Features {
     private boolean targetMedia;
 
     private SharedMediaScreen sharedMedia;
+    /** The list the media screen's chosen photo came from, until the viewer takes it. */
+    private java.util.List<NativeInbox.Message> viewerAround;
     private ChatDetailsScreen details;
     private final PersonScreen person;
     private final PhotoSaver saver;
@@ -1116,7 +1118,10 @@ final class WebChatTools implements NativeInboxView.Features {
                 return source.parts(session, row);
             }
             public long size(long session, NativeInbox.Message row) { return source.size(session, row); }
-            public void open(NativeInbox.Message row) { openMedia(row); }
+            public void open(NativeInbox.Message row, java.util.List<NativeInbox.Message> around) {
+                viewerAround = around;
+                openMedia(row);
+            }
             public void showInChat(NativeInbox.Message row) {
                 if (details != null) details.dismiss();
                 if (!disposed && showInChat != null) showInChat.accept(row);
@@ -3538,6 +3543,12 @@ final class WebChatTools implements NativeInboxView.Features {
             return data;
         }
         @Override public boolean listed(NativeInbox.Message row, int tab) {
+            // A message that is not saved is in no saved list: only the server's entry can go.
+            if (row.unsaved) {
+                long s = handle();
+                SharedMediaScreen screen = sharedMedia;
+                return screen == null || screen.done || s == 0 || parts(s, row) != null;
+            }
             NativeGallery.Page page = NativeGallery.currentNative(inboxPath(), account, row.threadId, tab,
                     new String[] {row.id});
             if (page == null) return true;
@@ -3786,14 +3797,16 @@ final class WebChatTools implements NativeInboxView.Features {
 
     /** Whether the message an attachment was taken from is still there. */
     private MessageGone.Look stillThere(NativeInbox.Message row, NativeWebSession.Part part) {
-        int tab = tab(part.kind);
+        int tab = row.unsaved ? -1 : tab(part.kind);
+        SharedMediaScreen screen = row.unsaved ? sharedMedia : null;
         if (tab >= 0 && source instanceof SessionMedia)
             return saved(inboxPath(), account, row.threadId, row.id, tab);
         MediaSource from = source;
         if (tab >= 0) return () -> from.listed(row, tab);
         // A sticker is in no list, so its attachment is asked for, which needs the session.
         long session = from.session();
-        return () -> session == 0 || from.session() != session || from.parts(session, row) != null;
+        return () -> session == 0 || from.session() != session || screen != null && screen.done
+                || from.parts(session, row) != null;
     }
 
     private static int tab(int kind) {
@@ -3875,8 +3888,12 @@ final class WebChatTools implements NativeInboxView.Features {
                 || activity.isFinishing() || activity.isDestroyed()) return;
         sounding.pause();
         List<NativeWebSession.Part> media = MediaAlbum.media(parts);
-        viewer = new MediaViewer(activity, account, row.threadId,
-                new MediaAlbum(row, media, session, media.indexOf(chosen)), new ViewerHost(), () -> viewer = null);
+        java.util.List<NativeInbox.Message> around = viewerAround;
+        viewerAround = null;
+        MediaAlbum album = around != null && around.contains(row)
+                ? MediaAlbum.among(around, row, media, session, media.indexOf(chosen))
+                : new MediaAlbum(row, media, session, media.indexOf(chosen));
+        viewer = new MediaViewer(activity, account, row.threadId, album, new ViewerHost(), () -> viewer = null);
         viewer.show();
     }
 
@@ -3902,6 +3919,7 @@ final class WebChatTools implements NativeInboxView.Features {
         }
         public void drop(ImageView view) { media.drop(view); }
         public NativeWebSession.Part[] parts(long session, NativeInbox.Message row) { return source.parts(session, row); }
+        public boolean listing() { return sharedMedia != null; }
         public MediaData open(long session, NativeInbox.Message row, long token, MediaTransfer transfer) {
             return source.open(session, row, token, transfer);
         }

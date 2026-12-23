@@ -50,7 +50,9 @@ final class PhotoSaver {
     /** Whether this row's picture is worth a closer look: a received image, with the switch on. */
     static boolean wanted(long since, String account, NativeInbox.Message row) {
         return since >= 0 && row != null && row.kind == NativeInbox.KIND_IMAGE && !row.unsent
-                && !account.equals(row.senderId);
+                && !account.equals(row.senderId)
+                // A server list names no sender, so it may be your own.
+                && !row.unsaved;
     }
 
     static boolean still(String mime) {

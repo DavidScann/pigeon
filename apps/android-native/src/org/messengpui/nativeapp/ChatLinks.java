@@ -99,9 +99,19 @@ final class ChatLinks {
         return found;
     }
 
-    /** Hands an allowed address to another app. */
+    /**
+     * Hands an allowed address to another app. A group's invite link stays here, where {@link LinkActivity} asks
+     * before anything is joined.
+     */
     static void open(Context context, String url) {
         if (!allowed(url)) return;
+        IncomingLink link = IncomingLink.parse(url);
+        if (link != null && link.join != null) {
+            Intent ask = new Intent(context, LinkActivity.class).setAction(Intent.ACTION_VIEW).setData(Uri.parse(url));
+            if (!(context instanceof android.app.Activity)) ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(ask);
+            return;
+        }
         Uri uri = Uri.parse(url);
         Intent open = "mailto".equals(uri.getScheme()) ? new Intent(Intent.ACTION_SENDTO, uri)
                 : new Intent(Intent.ACTION_VIEW, uri.normalizeScheme()).addCategory(Intent.CATEGORY_BROWSABLE);

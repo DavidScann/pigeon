@@ -164,6 +164,13 @@ pub enum ConnectorEvent {
         task_id: i64,
         page: Option<crate::lightspeed::MessageSearchPage>,
     },
+    /// The answer to [`Connector::fetch_thread_attachments`]. `None` means the request failed,
+    /// went unanswered or could not be read. These rows are for one screen: nothing of the
+    /// answer arrives as [`ConnectorEvent::Records`].
+    MediaFound {
+        task_id: i64,
+        page: Option<crate::lightspeed::ThreadMediaPage>,
+    },
     /// The task from one of the older-history requests finished. The rows
     /// themselves arrive as [`ConnectorEvent::Records`], before this event or
     /// on a later sync push.
@@ -224,6 +231,7 @@ impl fmt::Debug for ConnectorEvent {
             Self::MessagesFound { page, .. } => {
                 f.debug_struct("MessagesFound").field("page", page).finish()
             }
+            Self::MediaFound { page, .. } => f.debug_struct("MediaFound").field("page", page).finish(),
             Self::HistoryAnswered { accepted, .. } => {
                 f.debug_tuple("HistoryAnswered").field(accepted).finish()
             }
@@ -262,6 +270,12 @@ pub(super) enum PendingKind {
         user_id: i64,
     },
     History,
+    /// One page of a chat's attachments. Its answer is read apart from the inbox.
+    /// Joining a group by its link.
+    Join,
+    Media {
+        thread_key: i64,
+    },
     /// `thread_key` is the temporary key for a new group.
     Manage {
         thread_key: i64,
@@ -949,7 +963,18 @@ impl Connector {
                         accepted: false,
                     }),
                     Some(Pending {
-                        kind: PendingKind::Manage { .. } | PendingKind::Block { .. } | PendingKind::Restrict,
+                        kind: PendingKind::Media { .. },
+                        task_id,
+                        ..
+                    }) => out.push(ConnectorEvent::MediaFound {
+                        task_id,
+                        page: None,
+                    }),
+                    Some(Pending {
+                        kind: PendingKind::Manage { .. }
+                            | PendingKind::Block { .. }
+                            | PendingKind::Restrict
+                            | PendingKind::Join,
                         task_id,
                         ..
                     }) => out.push(ConnectorEvent::ManageResult {
@@ -989,6 +1014,17 @@ impl Connector {
         now: Instant,
         out: &mut Vec<ConnectorEvent>,
     ) {
+        // The answer to an attachments request never reaches the record pipeline, so it can
+        // make no message and move no unread count, history range or notification.
+        if let Some(Pending {
+            kind: PendingKind::Media { thread_key },
+            task_id,
+            request_id,
+        }) = pending
+        {
+            out.push(super::media::found(*task_id, *request_id, *thread_key, bytes));
+            return;
+        }
         let decoded = (|| {
             let envelope =
                 parse_publish_response(bytes).map_err(|e| error_event("response envelope", &e))?;
@@ -1003,6 +1039,7 @@ impl Connector {
                             | PendingKind::Manage { .. }
                             | PendingKind::Block { .. }
                             | PendingKind::Restrict
+                            | PendingKind::Join
                     ))
                 && !envelope.answers(p.request_id)
             {
@@ -1062,6 +1099,7 @@ impl Connector {
                 Some(super::people::answered(p.task_id, user_id, answered))
             }
             PendingKind::History => Some(super::history::answered(p.task_id, answered)),
+            PendingKind::Join => Some(super::join::answered(p.task_id, answered)),
             PendingKind::Manage { thread_key } => {
                 Some(super::manage::answered(p.task_id, thread_key, answered))
             }

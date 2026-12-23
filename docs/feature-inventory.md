@@ -131,7 +131,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Share current or live location | **no** | ref “Share location” | facts |
 | Share a contact | **yes**: into plain chats | `PeopleScreen.java`, `gateway/share_contact.rs` | facts |
 | Create a poll | **partly**: plain groups | `ChatDetails.java:134` | live, facts |
-| Vote in a poll, see voters | **partly**: plain groups; cannot add an option; encrypted polls show their question and options only | `PollCard.java:104`, `ReadableCard.java` | live, facts |
+| Vote in a poll, see voters | **partly**: plain groups, with adding an option; encrypted polls show their question and options only | `PollCard.java`, `ReadableCard.java` | live, facts |
 | Create an event or reminder | **no** | ref “Create event” | facts |
 | Schedule a message | **no** | ref “Schedule message” | facts |
 | Send silently † | **no** | ref “Silent” | facts |
@@ -183,7 +183,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Chat color on this device only | **yes** | `WebChatTools.java:766` | — |
 | Change quick reaction | **yes** | `ChatDetails.java:123` | live |
 | Nicknames | **yes** | `ChatDetails.java:125` | live, facts |
-| Media, files and links | **partly**: saved on this device only | `SharedMediaScreen.java:121` | facts |
+| Media, files and links | **partly**: saved ones, and in plain chats older ones asked of the server while you scroll; not seen working live | `SharedMediaScreen.java`, `web_connector/shared_media.rs` | live |
 | Pinned messages row | **partly**: plain chats | `ChatDetails.java:137` | live |
 | Create a group with this person † | **yes**: from the chat's details | `ChatDetails.java` | live |
 | Read receipts for this chat only | **yes**: on this device | `inbox_receipts_off.rs`, `activity.rs` | live |
@@ -201,7 +201,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Leave group | **yes** | `ChatDetails.java:191` | live |
 | Make or remove admins | **partly**: plain groups; roles show once the server resends them | `ChatManager.java`, `gateway/admin.rs` | live, facts |
 | Approve people who ask to join | **partly**: an admin sees and switches the setting; no list of requests | `ChatDetails.java`, `gateway/admin.rs` | live, facts |
-| Invite link and QR code for a group | **partly**: shown, copied, shared and drawn as a code; not created, reset or joined | `InviteLink.java`, `QrCode.java` | live, facts |
+| Invite link and QR code for a group | **partly**: shown, copied, shared and drawn as a code; a link joins its group after a question; not created or reset | `InviteLink.java`, `JoinFlow.java`, `QrCode.java` | live, facts |
 | Send messages in encrypted groups | **yes**: tried only on synthetic data | `NativeSendBar.java:33` | live |
 | Mute @mention and reply notifications separately † | **yes**: a muted group can still tell of them; not of @everyone | `NotificationPlanner.java`, `inbox_notify.rs` | live |
 | Communities and channels | **no** | ref “Suggested channel” | facts, owner |
