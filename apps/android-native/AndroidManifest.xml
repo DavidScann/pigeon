@@ -62,6 +62,7 @@
                 <data android:host="messenger.com" />
                 <data android:host="www.messenger.com" />
                 <data android:pathPrefix="/t/" />
+                <data android:pathPrefix="/j/" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

@@ -18,15 +18,24 @@ import java.util.concurrent.Executors;
  * reads only the address, as {@link IncomingLink} allows, and never an extra. A number of a chat saved for the
  * signed-in account opens that chat, and so does an {@code m.me} username that exactly one saved contact with a
  * chat has. Anything else says so and can go on to a browser. Nothing is looked up over the network, and
- * nothing is sent or filled in. With app lock on, whether a chat is saved is not said before the phone's check
- * passed.
+ * opening a link sends and fills in nothing. With app lock on, whether a chat is saved is not said before the
+ * phone's check passed.
+ *
+ * <p>A group's invite link opens the saved group that has that link. Otherwise {@link JoinFlow} asks, and only
+ * its button joins.
  */
 public final class LinkActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Palette palette;
-    private TextView line, browser;
+    private static final String SENT = "joinSent", SESSION = "joinSession", REQUEST = "joinRequest";
+
+    private TextView line, browser, join;
     private IncomingLink link;
+    private JoinFlow joining;
+    /** A request this screen's earlier self sent, to be followed and not sent again. */
+    private boolean sent;
+    private long sentSession, sentRequest;
     /** The saved chats were asked, so a later unlock does not ask again. */
     private boolean asked;
     private final LockGate gate = new LockGate(this, () -> {}, this::resolve, this::finish);
@@ -49,11 +58,21 @@ public final class LinkActivity extends Activity {
         line.setGravity(Gravity.CENTER);
         line.setPadding(pad, pad, pad, pad);
         root.addView(line);
+        join = button(JoinFlow.BUTTON, () -> {
+            if (joining != null && !gate.locked() && !MessengerSyncState.signingOut) joining.tap();
+        });
+        join.setVisibility(android.view.View.GONE);
+        root.addView(join);
         browser = button("Open in browser", this::openBrowser);
         browser.setVisibility(android.view.View.GONE);
         root.addView(browser);
         root.addView(button("Close", this::finish));
         setContentView(root);
+        sent = state != null && state.getBoolean(SENT);
+        if (sent) {
+            sentSession = state.getLong(SESSION);
+            sentRequest = state.getLong(REQUEST);
+        }
         Intent intent = getIntent();
         link = Intent.ACTION_VIEW.equals(intent.getAction()) ? IncomingLink.parse(intent.getDataString()) : null;
         resolve();
@@ -78,7 +97,7 @@ public final class LinkActivity extends Activity {
         if (MessengerSyncState.signingOut) { finish(); return; }
         if (asked || gate.locked()) return;
         asked = true;
-        if (link.thread == null && link.username == null) { missing(); return; }
+        if (link.thread == null && link.username == null && link.join == null) { missing(); return; }
         MessengerSyncState.Snapshot running = MessengerSyncState.get();
         String live = running.phase == MessengerSyncState.Phase.RUNNING ? running.account : null;
         // An exported activity must respect Disconnect, even when a session is still saved.
@@ -87,20 +106,88 @@ public final class LinkActivity extends Activity {
             return;
         }
         final android.content.Context app = getApplicationContext();
-        final String number = link.thread, username = link.username;
+        final String number = link.thread, username = link.username, hash = link.join;
         worker.execute(() -> {
             String account = live != null ? live : savedAccount(app);
-            String thread = account == null ? null : chat(new File(app.getNoBackupFilesDir(),
-                    "web-inbox-" + account + ".sqlite").getAbsolutePath(), account, number, username);
+            String inbox = account == null ? null : new File(app.getNoBackupFilesDir(),
+                    "web-inbox-" + account + ".sqlite").getAbsolutePath();
+            String thread = account == null ? null
+                    : hash != null ? groupOf(inbox, account, hash) : chat(inbox, account, number, username);
             main.post(() -> {
                 if (isFinishing() || isDestroyed() || MessengerSyncState.signingOut) return;
                 if (account == null) line.setText("Open Messenger and sign in, then open the link again.");
                 // The app may have locked while the saved chats were read.
                 else if (gate.locked()) asked = false;
-                else if (thread != null) open(account, thread);
+                // A request that already left is followed, even if its group is saved by now.
+                else if (thread != null && !sent) open(account, thread);
+                else if (hash != null) askToJoin(account, hash);
                 else missing();
             });
         });
+    }
+
+    /** The saved group of an invite link, or null. */
+    private static String groupOf(String inbox, String account, String hash) {
+        try {
+            return NativeJoin.savedNative(inbox, account, hash);
+        } catch (RuntimeException | LinkageError unreadable) {
+            return null;
+        }
+    }
+
+    private void askToJoin(String account, String hash) {
+        joining = new JoinFlow(hash, new JoinFlow.Port() {
+            @Override public long handle() {
+                MessengerSyncState.Snapshot now = MessengerSyncState.get();
+                return !MessengerSyncState.signingOut && account.equals(now.account) ? now.handle : 0;
+            }
+
+            @Override public boolean online() {
+                return MessengerSyncState.get().canSend(NativeSendFlow.Kind.PLAIN);
+            }
+
+            @Override public boolean sendingAllowed() {
+                return NativeSendSetting.allowed(NativeSendSetting.of(getSharedPreferences(
+                        MessengerSyncService.PREFERENCES, MODE_PRIVATE)), account);
+            }
+
+            @Override public long join(long handle, String of) {
+                try { return NativeJoin.joinNative(handle, of); }
+                catch (RuntimeException | LinkageError unavailable) { return 0; }
+            }
+
+            @Override public String state(long handle, long request) {
+                try { return NativeJoin.stateNative(handle, request); }
+                catch (RuntimeException | LinkageError unavailable) { return "absent"; }
+            }
+        }, new NewMessageFlow.Timer() {
+            @Override public long now() { return android.os.SystemClock.elapsedRealtime(); }
+            @Override public void post(Runnable task, long delayMs) { main.postDelayed(task, delayMs); }
+            @Override public void cancel(Runnable task) { main.removeCallbacks(task); }
+        }, new JoinFlow.Screen() {
+            @Override public void show(String text, boolean canJoin, boolean inBrowser) {
+                line.setText(text);
+                join.setVisibility(canJoin ? android.view.View.VISIBLE : android.view.View.GONE);
+                browser.setVisibility(inBrowser ? android.view.View.VISIBLE : android.view.View.GONE);
+            }
+
+            @Override public void open(String thread) {
+                if (!isFinishing() && !isDestroyed() && !gate.locked()) LinkActivity.this.open(account, thread);
+                else finish();
+            }
+        });
+        if (sent) joining.restore(sentSession, sentRequest);
+        else joining.ask();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        boolean left = joining != null ? joining.sent() : sent;
+        out.putBoolean(SENT, left);
+        if (left) {
+            out.putLong(SESSION, joining != null ? joining.session() : sentSession);
+            out.putLong(REQUEST, joining != null ? joining.request() : sentRequest);
+        }
     }
 
     private static String savedAccount(android.content.Context app) {
@@ -177,6 +264,7 @@ public final class LinkActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (joining != null) joining.close();
         gate.destroy();
         worker.shutdown();
         super.onDestroy();
