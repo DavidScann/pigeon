@@ -124,6 +124,14 @@ impl<'a> Field<'a> {
         }
     }
 
+    /// `double`: eight bytes, little endian.
+    pub fn double(&self) -> Result<f64, WireError> {
+        match self.value {
+            Value::Fixed64(bits) => Ok(f64::from_bits(bits)),
+            _ => Err(self.mismatch()),
+        }
+    }
+
     /// `uint32`: the low 32 bits of the varint, as protobuf decoders do.
     pub fn uint32(&self) -> Result<u32, WireError> {
         self.uint64().map(|v| v as u32)

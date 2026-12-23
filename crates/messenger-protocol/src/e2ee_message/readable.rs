@@ -1,0 +1,295 @@
+//! What a shared location or a poll says, kept only when every part passes its bound.
+//!
+//! Field numbers mirror `WAConsumerApplication.proto` (whatsmeow) and the Armadillo location
+//! share as public definitions describe it; neither is confirmed against a live account. A
+//! value that is missing, out of range or too long leaves the message as a line that only says
+//! what came. All limits are implementation choices.
+//!
+//! `Debug` hides every string and both coordinates.
+
+use core::fmt;
+
+use super::wire::{Reader, WireError};
+use crate::link_card::clean;
+
+/// Most options of a poll that are shown. A poll with more is left as a line: part of a
+/// question's choices would mislead.
+pub const MAX_POLL_OPTIONS: usize = 32;
+pub const MAX_QUESTION_CHARS: usize = 300;
+pub const MAX_OPTION_CHARS: usize = 200;
+pub const MAX_PLACE_NAME_CHARS: usize = 200;
+pub const MAX_ADDRESS_CHARS: usize = 300;
+/// The scheme and host of an Armadillo location button, with its query.
+const LOCATION_LINK: &str = "messenger://location_share?";
+const MAX_LINK_BYTES: usize = 512;
+
+/// Somewhere someone sent. The coordinates are in ten-millionths of a degree and in range.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Place {
+    pub latitude_e7: i32,
+    pub longitude_e7: i32,
+    /// What the sender's app called it, or empty.
+    pub name: String,
+    pub address: String,
+    /// A live location. It was true when sent and is never updated here.
+    pub live: bool,
+    /// What the sender typed with a shared place. It stays the message's own text.
+    pub typed: Option<String>,
+}
+
+impl fmt::Debug for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Place").field("live", &self.live).finish_non_exhaustive()
+    }
+}
+
+/// A poll's question and choices. Votes are sealed to the poll and are not read.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PollText {
+    pub question: String,
+    pub options: Vec<String>,
+}
+
+impl fmt::Debug for PollText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PollText").field("options", &self.options.len()).finish_non_exhaustive()
+    }
+}
+
+/// Degrees as ten-millionths, or `None` when not finite or outside `limit` either way.
+pub fn degrees_e7(value: f64, limit: f64) -> Option<i32> {
+    // Within ±180 the scaled value always fits an i32.
+    (value.is_finite() && value.abs() <= limit).then(|| (value * 1e7).round() as i32)
+}
+
+impl Place {
+    pub fn new(latitude: f64, longitude: f64, name: &str, address: &str, live: bool) -> Option<Self> {
+        Some(Self {
+            latitude_e7: degrees_e7(latitude, 90.0)?,
+            longitude_e7: degrees_e7(longitude, 180.0)?,
+            name: clean(name, MAX_PLACE_NAME_CHARS),
+            address: clean(address, MAX_ADDRESS_CHARS),
+            live,
+            typed: None,
+        })
+    }
+}
+
+/// `ConsumerApplication.LocationMessage { location = 1, address = 2 }`, or with `live` set
+/// `LiveLocationMessage { location = 1 }`, whose other fields are not read. `None` unless
+/// there is a location with both coordinates in range.
+pub(super) fn location(r: &mut Reader<'_>, live: bool) -> Option<Place> {
+    read_location(r, live).ok().flatten()
+}
+
+fn read_location(r: &mut Reader<'_>, live: bool) -> Result<Option<Place>, WireError> {
+    let (mut point, mut address) = (None, "");
+    while let Some(f) = r.next_field()? {
+        match f.number {
+            1 => {
+                // `Location { degreesLatitude = 1, degreesLongitude = 2, name = 3 }`.
+                let mut location = f.nested(r)?;
+                let (mut latitude, mut longitude, mut name) = (None, None, "");
+                while let Some(l) = location.next_field()? {
+                    match l.number {
+                        1 => latitude = Some(l.double()?),
+                        2 => longitude = Some(l.double()?),
+                        3 => name = l.string()?,
+                        _ => {}
+                    }
+                }
+                point = latitude.zip(longitude).map(|(a, b)| (a, b, name));
+            }
+            2 if !live => address = f.string()?,
+            _ => {}
+        }
+    }
+    Ok(point.and_then(|(latitude, longitude, name)| Place::new(latitude, longitude, name, address, live)))
+}
+
+/// `ConsumerApplication.PollCreationMessage { encKey = 1, name = 2, options = 3 { optionName = 1 },
+/// selectableOptionsCount = 4 }`. The key is not read. `None` for a poll without a question,
+/// without options, with too many, or with an empty one.
+pub(super) fn poll(r: &mut Reader<'_>) -> Option<PollText> {
+    read_poll(r).ok().flatten()
+}
+
+fn read_poll(r: &mut Reader<'_>) -> Result<Option<PollText>, WireError> {
+    let (mut question, mut options) = (String::new(), Vec::new());
+    while let Some(f) = r.next_field()? {
+        match f.number {
+            2 => question = clean(f.string()?, MAX_QUESTION_CHARS),
+            3 => {
+                if options.len() == MAX_POLL_OPTIONS {
+                    return Ok(None);
+                }
+                let mut option = f.nested(r)?;
+                let mut name = String::new();
+                while let Some(o) = option.next_field()? {
+                    if o.number == 1 {
+                        name = clean(o.string()?, MAX_OPTION_CHARS);
+                    }
+                }
+                if name.is_empty() {
+                    return Ok(None);
+                }
+                options.push(name);
+            }
+            _ => {}
+        }
+    }
+    Ok((!question.is_empty() && !options.is_empty()).then_some(PollText { question, options }))
+}
+
+/// A decimal number of degrees as an address writes it: a sign, digits and at most one point.
+/// Nothing else, so no `NaN`, `inf`, exponent or space gets through.
+fn decimal(text: &str) -> Option<f64> {
+    let body = text.strip_prefix('-').unwrap_or(text);
+    let (whole, part) = body.split_once('.').map_or((body, None), |(a, b)| (a, Some(b)));
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if text.len() > 32 || !digits(whole) || part.is_some_and(|p| !digits(p)) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// The coordinates of a `messenger://location_share?lat=…&long=…` button, each given once.
+pub(super) fn linked(url: &str) -> Option<(f64, f64)> {
+    if url.len() > MAX_LINK_BYTES {
+        return None;
+    }
+    let (mut latitude, mut longitude) = (None, None);
+    for pair in url.strip_prefix(LOCATION_LINK)?.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let slot = match key {
+            "lat" => &mut latitude,
+            "long" => &mut longitude,
+            _ => continue,
+        };
+        if slot.replace(decimal(value)?).is_some() {
+            return None;
+        }
+    }
+    latitude.zip(longitude)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::e2ee_message::wire::{Limits, Writer};
+
+    fn read<T>(body: &Writer, with: impl FnOnce(&mut Reader<'_>) -> T) -> T {
+        with(&mut Reader::new(body.as_slice(), Limits::default()).unwrap())
+    }
+
+    fn point(latitude: f64, longitude: f64, name: &str) -> Writer {
+        let mut w = Writer::new();
+        w.fixed64(1, latitude.to_bits()).fixed64(2, longitude.to_bits()).string(3, name);
+        w
+    }
+
+    fn message(location: &Writer, address: &str) -> Writer {
+        let mut w = Writer::new();
+        w.message(1, location).string(2, address);
+        w
+    }
+
+    #[test]
+    fn a_place_keeps_its_point_name_and_address() {
+        let body = message(&point(10.7769, -106.7009, "  Synthetic\ncafé \u{202e}"), "1 Example Street");
+        let place = read(&body, |r| location(r, false)).unwrap();
+        assert_eq!((place.latitude_e7, place.longitude_e7), (107_769_000, -1_067_009_000));
+        assert_eq!((place.name.as_str(), place.address.as_str(), place.live), ("Synthetic café", "1 Example Street", false));
+        assert!(!format!("{place:?}").contains("Synthetic") && !format!("{place:?}").contains("1077"));
+        // A live one has no address field: field 2 is its accuracy there.
+        let mut live = Writer::new();
+        live.message(1, &point(1.0, 2.0, "")).uint64(2, 30);
+        let place = read(&live, |r| location(r, true)).unwrap();
+        assert_eq!((place.live, place.address.as_str()), (true, ""));
+    }
+
+    #[test]
+    fn coordinates_out_of_range_or_missing_are_refused() {
+        for (latitude, longitude) in [(90.000_001, 0.0), (-90.1, 0.0), (0.0, 180.5), (0.0, -181.0),
+            (f64::NAN, 0.0), (0.0, f64::INFINITY), (f64::NEG_INFINITY, 0.0), (1e300, 1.0)]
+        {
+            assert_eq!(read(&message(&point(latitude, longitude, ""), ""), |r| location(r, false)), None,
+                "{latitude} {longitude}");
+        }
+        for (latitude, longitude) in [(90.0, 180.0), (-90.0, -180.0), (0.0, 0.0)] {
+            assert!(read(&message(&point(latitude, longitude, ""), ""), |r| location(r, false)).is_some());
+        }
+        // One coordinate alone, no location, and the wrong wire type.
+        let mut one = Writer::new();
+        one.fixed64(1, 1.0f64.to_bits());
+        assert_eq!(read(&message(&one, "somewhere"), |r| location(r, false)), None);
+        let mut none = Writer::new();
+        none.string(2, "somewhere");
+        assert_eq!(read(&none, |r| location(r, false)), None);
+        let mut wrong = Writer::new();
+        wrong.uint64(1, 10).uint64(2, 20);
+        assert_eq!(read(&message(&wrong, ""), |r| location(r, false)), None);
+    }
+
+    #[test]
+    fn long_text_is_cut_at_a_bound() {
+        let long = "é".repeat(5_000);
+        let place = read(&message(&point(0.0, 0.0, &long), &long), |r| location(r, false)).unwrap();
+        assert_eq!(place.name.chars().count(), MAX_PLACE_NAME_CHARS + 1);
+        assert_eq!(place.address.chars().count(), MAX_ADDRESS_CHARS + 1);
+    }
+
+    fn poll_body(question: &str, options: &[&str]) -> Writer {
+        let mut w = Writer::new();
+        w.bytes(1, b"synthetic-key").string(2, question);
+        for name in options {
+            let mut option = Writer::new();
+            option.string(1, name);
+            w.message(3, &option);
+        }
+        w.uint64(4, 1);
+        w
+    }
+
+    #[test]
+    fn a_poll_keeps_its_question_and_options_and_nothing_of_its_key() {
+        let found = read(&poll_body("Which day?", &["Monday", "Tuesday"]), poll).unwrap();
+        assert_eq!((found.question.as_str(), found.options.len()), ("Which day?", 2));
+        assert_eq!(found.options, ["Monday", "Tuesday"]);
+        let shown = format!("{found:?}");
+        assert!(!shown.contains("Monday") && !shown.contains("day?") && !shown.contains("synthetic"));
+    }
+
+    #[test]
+    fn a_broken_or_oversized_poll_is_refused() {
+        let many: Vec<String> = (0..MAX_POLL_OPTIONS + 1).map(|n| format!("choice {n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(read(&poll_body("q", &many[..MAX_POLL_OPTIONS]), poll).is_some());
+        assert_eq!(read(&poll_body("q", &many), poll), None);
+        for body in [poll_body("", &["a"]), poll_body("  \u{0}", &["a"]), poll_body("q", &[]),
+            poll_body("q", &["a", "  "])]
+        {
+            assert_eq!(read(&body, poll), None);
+        }
+        let mut wrong = Writer::new();
+        wrong.uint64(2, 4);
+        assert_eq!(read(&wrong, poll), None);
+    }
+
+    #[test]
+    fn only_a_location_button_with_plain_numbers_is_a_point() {
+        assert_eq!(linked("messenger://location_share?lat=10.5&long=-106.25&z=1"), Some((10.5, -106.25)));
+        assert_eq!(linked("messenger://location_share?long=2&lat=1"), Some((1.0, 2.0)));
+        for url in ["https://example.org/?lat=1&long=2", "messenger://other?lat=1&long=2",
+            "messenger://location_share?lat=1", "messenger://location_share?lat=NaN&long=2",
+            "messenger://location_share?lat=inf&long=2", "messenger://location_share?lat=1e1&long=2",
+            "messenger://location_share?lat=+1&long=2", "messenger://location_share?lat=1.&long=2",
+            "messenger://location_share?lat=1&long=2&lat=3", "messenger://location_share?lat=%31&long=2",
+            "messenger://location_share?lat= 1&long=2"]
+        {
+            assert_eq!(linked(url), None, "{url}");
+        }
+        let long = format!("messenger://location_share?lat=1&long=2&x={}", "a".repeat(MAX_LINK_BYTES));
+        assert_eq!(linked(&long), None);
+    }
+}

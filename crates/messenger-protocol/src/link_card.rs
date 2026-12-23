@@ -122,7 +122,7 @@ pub fn address(raw: &str) -> Option<Address> {
 }
 
 /// Card text: no control or bidirectional override characters, single spaces, a bounded length.
-fn clean(raw: &str, limit: usize) -> String {
+pub(crate) fn clean(raw: &str, limit: usize) -> String {
     let mut out = String::new();
     let mut length = 0;
     let mut space = false;
