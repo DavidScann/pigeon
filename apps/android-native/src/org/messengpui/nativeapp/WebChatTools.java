@@ -63,6 +63,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private String historyText;
     /** The attachment sheet, while it is up. */
     private Dialog sheet;
+    private RecentMedia recent;
     /** The list of who reacted, while it is up, and the way its own row removes a reaction. */
     private Dialog reactions;
     private java.util.function.Function<NativeInbox.Message, java.util.function.BooleanSupplier> unreact;
@@ -1601,17 +1602,29 @@ final class WebChatTools implements NativeInboxView.Features {
         if (disposed || activity.isFinishing() || activity.isDestroyed()) return;
         Palette colors = palette();
         float density = activity.getResources().getDisplayMetrics().density;
-        sheet = AttachSheet.show(activity, colors, density, AttachSheet.content(activity, colors, density,
+        android.widget.LinearLayout content = AttachSheet.content(activity, colors, density,
                 AttachChoices.heading(bar.encrypted()), choices,
                 kind -> ChatHeaderIcon.drawable(attachIcon(kind), colors.link),
                 kind -> {
                     closeSheet();
                     if (bar.acceptsFile(thread, opened)) attach(thread, bar, opened, kind);
-                }));
+                });
+        // Recent photos go above the rows of the first sheet, not above the two camera choices.
+        for (AttachChoices.Choice choice : choices)
+            if (choice.kind == AttachChoices.Kind.PHOTOS) recent = RecentMedia.add(activity, colors, content, chosen -> {
+                closeSheet();
+                // The same question and send path as files from the picker.
+                if (bar.acceptsFile(thread, opened))
+                    offer(photos(chosen), bar, thread, opened, bar.encrypted(), false);
+            });
+        sheet = AttachSheet.show(activity, colors, density, content);
+        if (recent != null) recent.shownIn(sheet);
         FullScreen.underNavigation(sheet.getWindow(), colors);
     }
 
     private void closeSheet() {
+        if (recent != null) recent.close();
+        recent = null;
         if (sheet != null) sheet.dismiss();
         sheet = null;
     }
@@ -1762,6 +1775,11 @@ final class WebChatTools implements NativeInboxView.Features {
 
     /** The cancel control was tapped: drop the recording without sending. */
     @Override public void voiceDiscard() { discardVoiceNote(); }
+
+    /** The activity forwards the answer to the gallery question of the attach sheet. */
+    void galleryPermissionResult(int[] results) {
+        if (recent != null) recent.answered(results);
+    }
 
     /** The activity forwards the microphone permission result; it only ever starts the pending recording. */
     void voicePermissionResult(int[] results) {
