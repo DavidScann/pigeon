@@ -13,6 +13,9 @@ use crate::{
     lightspeed::{self, Record},
 };
 
+#[cfg(feature = "shape-recorder")]
+use crate::lightspeed::shape;
+
 /// The sync database of plain chats.
 const PLAIN: i64 = 1;
 
@@ -42,8 +45,22 @@ impl Connector {
 /// cannot be read or says the task failed.
 pub(super) fn found(task_id: i64, request_id: u16, thread_key: i64, bytes: &[u8]) -> ConnectorEvent {
     let page = (|| {
-        let envelope = parse_publish_response(bytes).ok().filter(|e| e.answers(request_id))?;
-        let steps = lightspeed::decode_payload(envelope.payload()?, envelope.dependencies()).ok()?;
+        let envelope = parse_publish_response(bytes).map_err(|e| {
+            #[cfg(feature = "shape-recorder")]
+            shape::table().unreadable(shape::Source::OlderMedia, shape::Stage::Envelope,
+                super::envelope_error_name(&e), bytes.len());
+            e
+        });
+        let envelope = envelope.ok().filter(|e| e.answers(request_id))?;
+        let steps = lightspeed::decode_payload(envelope.payload()?, envelope.dependencies()).map_err(|e| {
+            #[cfg(feature = "shape-recorder")]
+            shape::table().unreadable(shape::Source::OlderMedia, shape::Stage::Payload,
+                shape::decode_error_name(&e), bytes.len());
+            e
+        });
+        let steps = steps.ok()?;
+        #[cfg(feature = "shape-recorder")]
+        shape::table().calls(shape::Source::OlderMedia, &steps.calls);
         // Only the task's own signals are read from the other rows.
         let signals: Vec<Record> = steps
             .calls

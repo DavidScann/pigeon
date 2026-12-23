@@ -25,6 +25,20 @@ mod presence;
 mod search;
 mod transport;
 
+/// The variant of an envelope error, for the shape recorder.
+#[cfg(feature = "shape-recorder")]
+fn envelope_error_name(error: &crate::gateway::response::ResponseError) -> &'static str {
+    use crate::gateway::response::ResponseError as E;
+    match error {
+        E::TooLarge => "TooLarge",
+        E::InvalidJson => "InvalidJson",
+        E::NotAnObject => "NotAnObject",
+        E::DuplicateField(_) => "DuplicateField",
+        E::InvalidField(_) => "InvalidField",
+        E::TooManyDependencies => "TooManyDependencies",
+    }
+}
+
 #[cfg(test)]
 mod tests;
 

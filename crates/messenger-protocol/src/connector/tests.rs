@@ -2462,3 +2462,23 @@ fn an_attachment_answer_that_is_not_this_request_or_says_no_has_no_page() {
     let events = h.poll(6);
     assert_eq!(media_page(&events, task_id), Some(None));
 }
+
+/// The recorder sees each answer with the request it answered, and the events stay the same.
+#[cfg(feature = "shape-recorder")]
+#[test]
+fn the_shape_of_each_answer_is_counted_under_its_request() {
+    use crate::lightspeed::shape;
+    let mut h = harness();
+    h.connector.request_presence(&[100_000_000_000_002]).unwrap();
+    h.connector.request_presence(&[100_000_000_000_002]).unwrap();
+    answer(&h.wire, StreamId(0), Some(1), vec![call("shapeProbePresence", vec![int(7)])]);
+    h.poll(1);
+    let stream = StreamId(1);
+    h.wire.push(&[establish_ok(stream), Frame::Ack { stream, ack_id: 0 }, data(stream, 0, false, b"not an answer")]);
+    let events = h.poll(2);
+    assert!(events.iter().any(|e| matches!(e, ConnectorEvent::Error { .. })), "{events:?}");
+    let written = shape::table().render();
+    assert!(written.contains("entry\tpresence\tshapeProbePresence\t1\tunknown\t1\n"), "{written}");
+    assert!(written.contains("unreadable\tpresence\tenvelope\tInvalidJson\t<=128\t"), "{written}");
+    assert!(!written.contains("not an answer"));
+}

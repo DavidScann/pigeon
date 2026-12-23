@@ -1,7 +1,8 @@
 import struct
 import unittest
+from pathlib import Path
 
-from verify import exported_components, load_alignments
+from verify import exported_components, load_alignments, RECORDER_HEADING, refuse_recorder
 
 
 class NativeSegments(unittest.TestCase):
@@ -63,6 +64,19 @@ class Manifest(unittest.TestCase):
         ])
         # Whichever of the two attributes is listed first.
         self.assertEqual(exported_components(tree), {".Open", ".Shared"})
+
+
+class Recorder(unittest.TestCase):
+    def test_a_recorder_build_is_refused(self):
+        refuse_recorder({}, b"\x7fELF an ordinary library")
+        for metadata, library in [({"shape_recorder": True}, b""), ({"shape_recorder": False}, b""),
+                                  ({}, b"...messengpui shape table v1...")]:
+            with self.assertRaises(ValueError):
+                refuse_recorder(metadata, library)
+
+    def test_the_heading_is_the_one_the_library_writes(self):
+        source = Path(__file__).resolve().parents[2] / "crates/messenger-protocol/src/lightspeed/shape.rs"
+        self.assertIn(f'const HEADING: &str = "{RECORDER_HEADING.decode()}";', source.read_text())
 
 
 if __name__ == "__main__":

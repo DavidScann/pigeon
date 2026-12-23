@@ -9,6 +9,9 @@ use std::{
 
 use zeroize::Zeroizing;
 
+#[cfg(feature = "shape-recorder")]
+use crate::lightspeed::shape;
+
 use super::{
     http::{Bootstrap, HttpError},
     transport::{Transport, TransportError},
@@ -301,6 +304,8 @@ struct Pending {
     task_id: i64,
     request_id: u16,
     kind: PendingKind,
+    #[cfg(feature = "shape-recorder")]
+    source: shape::Source,
 }
 
 impl Pending {
@@ -406,10 +411,22 @@ impl PageSync {
                 })
                 .unwrap_or_default();
             let decoded = lightspeed::decode_payload(payload.payload_json(), &declared)
-                .map_err(|error| error_event("page payload", &error))
+                .map_err(|error| {
+                    #[cfg(feature = "shape-recorder")]
+                    shape::table().unreadable(shape::Source::Other, shape::Stage::Page,
+                        shape::decode_error_name(&error), payload.payload_json().len());
+                    error_event("page payload", &error)
+                })
                 .and_then(|decoded| {
+                    #[cfg(feature = "shape-recorder")]
+                    shape::table().calls(shape::Source::Other, &decoded.calls);
                     lightspeed::records(&decoded)
-                        .map_err(|error| error_event("page record", &error))
+                        .map_err(|error| {
+                            #[cfg(feature = "shape-recorder")]
+                            shape::table().unreadable(shape::Source::Other, shape::Stage::Record,
+                                "RecordError", payload.payload_json().len());
+                            error_event("page record", &error)
+                        })
                 });
             match decoded {
                 Ok(records) => {
@@ -859,6 +876,8 @@ impl Connector {
         let mut batch = TaskBatch::new();
         let task_id = self.tasks.next_id();
         batch.push(task, task_id)?;
+        #[cfg(feature = "shape-recorder")]
+        let source = shape::Source::of_task(task.label());
         let payload = batch.encode(epoch, version, None)?;
         let request_id = self.requests.next_id();
         let envelope = encode_request(
@@ -878,6 +897,8 @@ impl Connector {
                 task_id,
                 request_id,
                 kind,
+                #[cfg(feature = "shape-recorder")]
+                source,
             },
         );
         flush(live);
@@ -1035,14 +1056,21 @@ impl Connector {
             kind: PendingKind::Media { thread_key },
             task_id,
             request_id,
+            ..
         }) = pending
         {
             out.push(super::media::found(*task_id, *request_id, *thread_key, bytes));
             return;
         }
+        #[cfg(feature = "shape-recorder")]
+        let source = pending.map_or(shape::Source::Other, |p| p.source);
         let decoded = (|| {
-            let envelope =
-                parse_publish_response(bytes).map_err(|e| error_event("response envelope", &e))?;
+            let envelope = parse_publish_response(bytes).map_err(|e| {
+                #[cfg(feature = "shape-recorder")]
+                shape::table().unreadable(source, shape::Stage::Envelope,
+                    super::envelope_error_name(&e), bytes.len());
+                error_event("response envelope", &e)
+            })?;
             if let Some(p) = pending
                 && (envelope.request_id().is_some()
                     || matches!(
@@ -1066,11 +1094,19 @@ impl Connector {
             let Some(payload) = envelope.payload() else {
                 return Ok(None);
             };
-            let steps = lightspeed::decode_payload(payload, envelope.dependencies())
-                .map_err(|e| error_event("lightspeed payload", &e))?;
-            lightspeed::records(&steps)
-                .map(Some)
-                .map_err(|e| error_event("lightspeed record", &e))
+            let steps = lightspeed::decode_payload(payload, envelope.dependencies()).map_err(|e| {
+                #[cfg(feature = "shape-recorder")]
+                shape::table().unreadable(source, shape::Stage::Payload,
+                    shape::decode_error_name(&e), bytes.len());
+                error_event("lightspeed payload", &e)
+            })?;
+            #[cfg(feature = "shape-recorder")]
+            shape::table().calls(source, &steps.calls);
+            lightspeed::records(&steps).map(Some).map_err(|e| {
+                #[cfg(feature = "shape-recorder")]
+                shape::table().unreadable(source, shape::Stage::Record, "RecordError", bytes.len());
+                error_event("lightspeed record", &e)
+            })
         })();
         // A different stream, a missing request ID or an undecodable answer cannot
         // acknowledge an optimistic reaction. Never treat removal from a queue as success.

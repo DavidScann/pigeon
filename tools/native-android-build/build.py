@@ -61,6 +61,8 @@ def main():
     parser.add_argument("--platform", default="android-35")
     parser.add_argument("--abi", choices=["all", *ABIS], default="all")
     parser.add_argument("--native-only", action="store_true")
+    parser.add_argument("--shape-recorder", action="store_true",
+                        help="Count the shape of server answers, for one approved read-only check; verify.py refuses the build")
     parser.add_argument("--skip-native", action="store_true", help="Reuse already built .so files for UI iteration")
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts/native-android")
     args = parser.parse_args()
@@ -82,7 +84,8 @@ def main():
             env[f"CC_{target.replace('-', '_')}"] = str(compiler)
             env[f"AR_{target.replace('-', '_')}"] = str(tool(compiler_dir / "llvm-ar"))
             env["RUSTFLAGS"] = "-C link-arg=-Wl,-z,max-page-size=16384"
-            run("cargo", "build", "--profile", PROFILE, "--locked", "--offline", "-p", "messenger-android", "--target", target, "--target-dir", output / "cargo", env=env)
+            features = ["--features", "shape-recorder"] if args.shape_recorder else []
+            run("cargo", "build", "--profile", PROFILE, "--locked", "--offline", "-p", "messenger-android", *features, "--target", target, "--target-dir", output / "cargo", env=env)
             library.parent.mkdir(parents=True, exist_ok=True)
             # The unstripped library stays in the cargo folder, to read a crash trace with.
             built = output / "cargo" / target / PROFILE / "libmessenger_android.so"
@@ -151,6 +154,8 @@ def main():
         "derived_assets": derived_assets,
         "architecture": "Android Views and Rust through JNI, with account-scoped inbox sync and opt-in sending",
     }
+    if args.shape_recorder:
+        metadata["shape_recorder"] = True
     (output / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
     print(json.dumps({"manifest": str(output / "manifest.json"), "source_sha256": source_sha, "libraries": native, "apk": metadata["apk"]}, indent=2))
 

@@ -26,6 +26,16 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+# The first line of the recorder's table (crates/messenger-protocol/src/lightspeed/shape.rs). A
+# library that holds it can write what the server's answers look like, and is never shipped.
+RECORDER_HEADING = b"messengpui shape table v1"
+
+
+def refuse_recorder(metadata, library):
+    require("shape_recorder" not in metadata, "A shape-recorder build is not for shipping")
+    require(RECORDER_HEADING not in library, "The library holds the shape recorder")
+
+
 def load_alignments(library, abi):
     """Validate little-endian ELF headers and every loadable segment, directly in the signed APK."""
     expected, wide = {"arm64-v8a": (183, True), "x86_64": (62, True), "armeabi-v7a": (40, False)}[abi]
@@ -116,6 +126,7 @@ def verify(directory, abi, head, sources, digest):
         library = archive.read(name)
         require(sha(library) == metadata["libraries"][abi]["sha256"] and len(library) == metadata["libraries"][abi]["bytes"],
                 "Native library differs from recorded build")
+        refuse_recorder(metadata, library)
         segments = load_alignments(library, abi)
         dex = archive.read("classes.dex")
         require(b"ChatFixtureActivity" not in dex and b"InboxSeed" not in dex, "Test activity in production")

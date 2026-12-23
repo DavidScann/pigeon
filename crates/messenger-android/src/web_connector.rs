@@ -25,6 +25,8 @@ mod manage;
 mod polls;
 mod pinned_chats;
 mod presence;
+#[cfg(feature = "shape-recorder")]
+mod shape_file;
 use plain::Outgoing;
 
 use crate::e2ee_connector::{self, E2eeControl, E2eePhase, E2eeStart, E2eeStatus};
@@ -824,6 +826,9 @@ fn connector_code(error: &ConnectorError) -> (&'static str, bool) {
 
 fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u8>>, WebSessionCookies)>, shared: Arc<Shared>) {
     let account = cookies.c_user().to_owned();
+    // Declared first, so that its last write comes after the connection has closed.
+    #[cfg(feature = "shape-recorder")]
+    let _shape = shape_file::start(&inbox);
     let fail = |code, permanent| lock(&shared.status).fail(code, permanent);
     shared.set_phase(Phase::Bootstrapping);
     let Ok(http) = ReqwestHttp::new() else { return fail("http", false) };
