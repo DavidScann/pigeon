@@ -661,8 +661,12 @@ impl InboxStore {
         if among_pins && !lifted { return Err(invalid()); }
         if has_threads || with_messages {
             let searching = filter.is_some();
+            let markers = (derive_titles && has_threads && filed).then(directory::resolved_markers);
             let within = |thread: &str| {
-                let condition = list.condition(thread, searching, filed);
+                let mut condition = list.condition(thread, searching, filed);
+                if let Some(keys) = &markers {
+                    condition.push_str(&format!(" AND {thread} NOT IN ({keys})"));
+                }
                 if restricting { format!("{condition} AND NOT {}", restrictions::shown(thread)) } else { condition }
             };
             let sql = if list == ThreadList::Unread {

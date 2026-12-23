@@ -13,6 +13,31 @@ use std::collections::HashMap;
 pub(super) const CONTACTS_TABLE: &str = "CREATE TABLE inbox_contacts(contact_id TEXT PRIMARY KEY,name TEXT CHECK(name IS NULL OR length(name)>0)) STRICT";
 pub(super) const PARTICIPANTS_TABLE: &str = "CREATE TABLE inbox_participants(thread_id TEXT NOT NULL,contact_id TEXT NOT NULL,PRIMARY KEY(thread_id,contact_id)) STRICT";
 
+// A bare moveThreadToE2EECutoverFolder marker blocks plain sends on the old
+// key. Keep it in the database even when the encrypted chat owns the history.
+const CUTOVER: &str = "known.kind=0 AND known.encrypted=1 AND known.last_activity_ms=0
+    AND known.name IS NULL AND known.unread_count IS NULL
+    AND NOT EXISTS(SELECT 1 FROM inbox_participants old WHERE old.thread_id=known.thread_id)
+    AND NOT EXISTS(SELECT 1 FROM inbox_folders f WHERE f.thread_id=known.thread_id)";
+
+// Both adoption and listing require one and only one two-person destination.
+// The peer ID is the old key. Never infer identity from a title.
+const PRIVATE_PAIRS: &str = "FROM inbox_threads t
+    JOIN inbox_participants other ON other.thread_id=t.thread_id
+    JOIN inbox_meta owner ON owner.singleton=1 AND other.contact_id<>owner.account
+    LEFT JOIN inbox_threads known ON known.thread_id=other.contact_id
+    WHERE t.encrypted=1 AND t.kind=15
+      AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=t.thread_id AND me.contact_id=owner.account)
+      AND (SELECT count(*) FROM inbox_participants q WHERE q.thread_id=t.thread_id)=2";
+
+/// Exclude only empty, resolved markers before applying list limits. Unresolved
+/// markers still expose any history waiting for the full participant list.
+pub(super) fn resolved_markers() -> String {
+    format!("SELECT other.contact_id {PRIVATE_PAIRS} AND {CUTOVER}
+        AND NOT EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=known.thread_id)
+        GROUP BY other.contact_id HAVING count(*)=1")
+}
+
 /// Most rows accepted by one call.
 pub const MAX_DIRECTORY_UPDATES: usize = 1_000;
 /// Most contacts and participant rows kept. A change past a cap is dropped,
@@ -236,13 +261,12 @@ impl InboxStore {
         Ok(changed)
     }
 
-    /// Move messages stored under a key that has no thread row into the one
+    /// Move messages stored under a missing key or a bare cutover marker into the one
     /// encrypted one-to-one thread whose participants are exactly `account` and
     /// that key. The encrypted socket files a chat under its peer's account ID,
     /// which is not the thread key the web sync uses for the same chat.
     ///
-    /// A key with no match, or with several, is left alone, and so is every
-    /// message whose thread has a row. At most [`MAX_ADOPTED_KEYS`] eligible
+    /// A key with no match, several matches or its own conversation stays put. At most [`MAX_ADOPTED_KEYS`] eligible
     /// keys move per call. Unresolvable keys cannot starve the rest. Returns the number of
     /// messages moved. Nothing is derived from messages beyond their thread
     /// (previews, activity and search read them on demand), and moving keeps
@@ -257,17 +281,18 @@ impl InboxStore {
         // the entire message history whenever an encrypted event arrives. Apply
         // the limit only after all matches for a key have been considered.
         let matches: Vec<(String, String)> = {
-            let mut statement = tx.prepare(
-                "SELECT other.contact_id, min(t.thread_id) FROM inbox_threads t
-                 JOIN inbox_participants other ON other.thread_id=t.thread_id AND other.contact_id<>?1
-                 WHERE t.encrypted=1 AND t.kind=15
-                   AND NOT EXISTS(SELECT 1 FROM inbox_threads known WHERE known.thread_id=other.contact_id)
+            // Only the encrypted socket files direct messages under the peer
+            // key. Leave historical web rows and unexpected senders alone.
+            let marker = if folders::available(&tx)? { CUTOVER } else { "0" };
+            let mut statement = tx.prepare(&format!(
+                "SELECT other.contact_id, min(t.thread_id) {PRIVATE_PAIRS}
+                   AND (known.thread_id IS NULL OR ({marker}
+                        AND NOT EXISTS(SELECT 1 FROM inbox_messages old WHERE old.thread_id=known.thread_id
+                            AND (old.id GLOB 'mid.*' OR old.sender_id NOT IN (owner.account,other.contact_id)))))
                    AND (EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=other.contact_id)
                         OR EXISTS(SELECT 1 FROM inbox_chat_timers c WHERE c.thread_id=other.contact_id))
-                   AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=t.thread_id AND me.contact_id=?1)
-                   AND (SELECT count(*) FROM inbox_participants q WHERE q.thread_id=t.thread_id)=2
-                 GROUP BY other.contact_id HAVING count(*)=1 LIMIT ?2")?;
-            let rows = statement.query_map(params![account, MAX_ADOPTED_KEYS as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                 GROUP BY other.contact_id HAVING count(*)=1 LIMIT ?1"))?;
+            let rows = statement.query_map([MAX_ADOPTED_KEYS as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<Result<_, _>>()?
         };
         let mut moved = 0;

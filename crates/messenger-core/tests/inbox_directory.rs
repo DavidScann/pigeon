@@ -569,3 +569,51 @@ fn a_call_target_is_the_other_person_of_a_one_to_one_thread_plain_or_encrypted()
     assert_eq!(store.thread_with_peer(ME, "stranger").unwrap(), None);
     assert!(store.thread_with_peer("account-b", "peer").is_err());
 }
+
+#[test]
+fn cutover_marker_keeps_its_send_guard_but_the_private_chat_owns_the_history() {
+    let db = Database::new();
+    let mut store = db.open();
+    let marker = thread("peer", None, 0, true, 0);
+    store.upsert_threads(ME, &[marker.clone()]).unwrap();
+    store.upsert_contacts(ME, &[contact("peer", Some("Alex")), contact("other", Some("Alex"))]).unwrap();
+    say(&db, "incoming", "peer", 20);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
+    assert_eq!(titles(&db).len(), 1);
+    chat(&mut store, "private", true, &[ME, "peer"]);
+    chat(&mut store, "different", true, &[ME, "other"]);
+    say(&db, "previous", "private", 10);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 1);
+    assert_eq!(ids(&store, "private"), ["incoming", "previous"]);
+    assert_eq!(store.thread_meta("peer").unwrap(), Some(marker));
+    let mut reader = InboxReader::default();
+    let first = reader.thread_summaries_page(&db.path(), ME, None, 1).unwrap();
+    assert_eq!(first.rows[0].thread.thread_id, "private");
+    let second = reader.thread_summaries_page(&db.path(), ME, first.next_cursor.as_deref(), 1).unwrap();
+    assert_eq!(second.rows[0].thread.thread_id, "different");
+    assert!(second.next_cursor.is_none());
+    assert_eq!(reader.search_chats(&db.path(), ME, "Alex", None, 10).unwrap().rows.len(), 2);
+    say(&db, "later", "peer", 30);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 1);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
+    assert_eq!(ids(&store, "private"), ["later", "incoming", "previous"]);
+}
+
+#[test]
+fn ambiguous_or_independent_histories_under_a_cutover_key_stay_visible() {
+    for case in ["multiple", "member", "plain", "sender", "named", "active"] {
+        let db = Database::new();
+        let mut store = db.open();
+        chat(&mut store, "private", true, &[ME, "peer"]);
+        let marker = thread("peer", (case == "named").then_some("Alex"), 0, true, u64::from(case == "active"));
+        store.upsert_threads(ME, &[marker]).unwrap();
+        if case == "multiple" { chat(&mut store, "second", true, &[ME, "peer"]); }
+        if case == "member" { store.apply_participants(ME, &[add("peer", "other")]).unwrap(); }
+        say(&db, if case == "plain" { "mid.old" } else { "encrypted" }, "peer", 10);
+        if case == "sender" {
+            Connection::open(db.path()).unwrap().execute("UPDATE inbox_messages SET sender_id='third'", []).unwrap();
+        }
+        assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0, "{case}");
+        assert!(titles(&db).iter().any(|(key, _)| key == "peer"), "{case}");
+    }
+}
