@@ -134,6 +134,7 @@ public final class LargePictureTest {
         unreadable();
         limit();
         cancelled();
+        picked();
         memory();
         System.out.println("LargePictureTest: " + assertions + " assertions passed");
     }
@@ -249,6 +250,88 @@ public final class LargePictureTest {
         try { LargePicture.make(jpegOf(1), codec, watch::cancelled); }
         catch (LargeAttachment.Cancelled given) { stopped = true; }
         check(stopped && codec.writes == 0 && codec.released == 1, "given up between the steps");
+    }
+
+    /** {@code length} bytes that begin with {@code head}, none of the rest held. */
+    private static java.io.InputStream stream(byte[] head, long length) {
+        return new java.io.InputStream() {
+            long at;
+            @Override public int read() {
+                byte[] one = new byte[1];
+                return read(one, 0, 1) == 1 ? one[0] & 255 : -1;
+            }
+            @Override public int read(byte[] into, int offset, int count) {
+                if (at >= length) return -1;
+                int made = (int) Math.min(count, length - at);
+                for (int i = 0; i < made; i++, at++) into[offset + i] = at < head.length ? head[(int) at] : 0;
+                return made;
+            }
+        };
+    }
+
+    private static LargePick pick(MediaFiles files, byte[] head, String mime, long length, long limit, Fake codec,
+            LargeAttachment.Watch watch) throws IOException {
+        return LargePick.read(stream(head, length), length, "IMG_1.PNG", mime, files, limit, true, codec, watch);
+    }
+
+    private static boolean nothingLeft(MediaFiles files) {
+        String[] names = files.directory.list();
+        return MediaData.held() == 0 && (names == null || names.length == 0);
+    }
+
+    private static void picked() throws Exception {
+        File root = java.nio.file.Files.createTempDirectory("large-pick").toFile();
+        MediaFiles files = new MediaFiles(new File(root, MediaFiles.DIRECTORY));
+        byte[] photo = join(new byte[] {(byte) 0xff, (byte) 0xd8},
+                segment(0xe1, join(text("Exif\0\0"), tiff(6))), segment(0xda, new byte[4]));
+        long length = 12_000_000;
+        Fake codec = new Fake();
+        LargeAttachment.Watch watch = new LargeAttachment.Watch();
+        LargePick made = pick(files, photo, "image/jpeg", length, LargeAttachment.PLAIN, codec, watch);
+        check(made.picture != null && made.held == null && made.clean && made.original == length
+                && made.width == 2048 && made.height == 1536, "made smaller, in memory");
+        check(made.name.equals("IMG_1.jpg") && made.mime.equals("image/jpeg"), "named for what it is now");
+        check(made.smaller("12 MB").equals("Made smaller to 2048 \u00d7 1536 from 12 MB."), made.smaller("12 MB"));
+        check(codec.decoded.equals(Arrays.asList("4/6")) && nothingLeft(files), "the copy is gone");
+        check(watch.progress()[0] == length && watch.progress()[1] == length, "the copy says how far it is");
+
+        for (Object[] bad : new Object[][] {{text("GIF89a"), LargePicture.Moving.class},
+                {text("not a picture"), LargePicture.Unreadable.class}}) {
+            Class<?> failed = null;
+            try { pick(files, (byte[]) bad[0], "image/png", length, LargeAttachment.PLAIN, new Fake(), null); }
+            catch (IOException refused) { failed = refused.getClass(); }
+            check(failed == bad[1] && nothingLeft(files), "refused, never sent as it is, and nothing left");
+        }
+
+        boolean over = false;
+        try { pick(files, photo, "image/jpeg", LargeAttachment.PLAIN + 1, LargeAttachment.PLAIN, new Fake(), null); }
+        catch (LargeAttachment.TooLarge refused) { over = true; }
+        check(over && nothingLeft(files), "a picture over the chat's limit is refused unread");
+
+        LargeAttachment.Watch given = new LargeAttachment.Watch();
+        given.cancel();
+        boolean stopped = false;
+        try { pick(files, photo, "image/jpeg", length, LargeAttachment.PLAIN, new Fake(), given); }
+        catch (LargeAttachment.Cancelled cancelled) { stopped = true; }
+        check(stopped && nothingLeft(files), "a copy that is given up leaves nothing");
+
+        LargePick video = pick(files, text("plain bytes"), "video/mp4", length, LargeAttachment.PLAIN, new Fake(), null);
+        check(video.held != null && video.picture == null && video.held.length() == length && !video.clean
+                && video.name.equals("IMG_1.PNG") && video.smaller("x") == null, "anything else stays a file");
+        video.held.release();
+        check(nothingLeft(files), "until it is let go");
+
+        long limit = LargeAttachment.PLAIN;
+        check(LargePick.refusal(new LargeAttachment.Cancelled(), limit) == null, "giving up needs no words");
+        check(LargePick.refusal(new LargeAttachment.TooLarge(), limit).contains("25 MB")
+                && LargePick.refusal(new LargeAttachment.TooLarge(), LargeAttachment.ENCRYPTED).contains("100 MB"),
+                "the limit that applies");
+        check(LargePick.refusal(new LargePicture.Moving(), limit).contains("Animated")
+                && LargePick.refusal(new LargePicture.Unreadable(), limit).contains("wasn\u2019t sent")
+                && LargePick.refusal(new LargeAttachment.NoRoom(), limit).contains("space")
+                && LargePick.refusal(new IOException(), limit) != null, "each says why");
+        files.directory.delete();
+        root.delete();
     }
 
     /** What the steps around the decoder allocate does not grow with the file. */

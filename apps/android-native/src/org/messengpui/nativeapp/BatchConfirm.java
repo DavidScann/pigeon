@@ -25,10 +25,19 @@ final class BatchConfirm {
         final boolean clean;
         /** A small picture, or null. */
         final Bitmap preview;
+        /** For a file too large for memory, what is copied when its turn comes; else null. */
+        final Object later;
+        /** Said after the size, or null. */
+        final String note;
 
         Item(int position, String name, String mime, long size, boolean clean, Bitmap preview) {
+            this(position, name, mime, size, clean, preview, null, null);
+        }
+
+        Item(int position, String name, String mime, long size, boolean clean, Bitmap preview, Object later,
+                String note) {
             this.position = position; this.name = name; this.mime = mime; this.size = size;
-            this.clean = clean; this.preview = preview;
+            this.clean = clean; this.preview = preview; this.later = later; this.note = note;
         }
     }
 
@@ -37,8 +46,11 @@ final class BatchConfirm {
     /** Null when none of the files takes a caption. */
     private final EditText caption;
 
-    /** {@code changed} is told how many are left after one was taken out. */
-    BatchConfirm(Activity activity, Palette palette, List<Item> items, boolean encrypted, int skipped,
+    /**
+     * {@code skipped} files were left out for being unreadable, animated or over {@code limit} bytes.
+     * {@code changed} is told how many are left after one was taken out.
+     */
+    BatchConfirm(Activity activity, Palette palette, List<Item> items, boolean encrypted, int skipped, long limit,
             IntConsumer changed) {
         kept = new ArrayList<>(items);
         float density = activity.getResources().getDisplayMetrics().density;
@@ -67,6 +79,7 @@ final class BatchConfirm {
             boolean converted = encrypted && "image/gif".equals(item.mime);
             TextView size = new TextView(activity);
             size.setText(android.text.format.Formatter.formatFileSize(activity, item.size)
+                    + (item.note == null ? "" : " \u00b7 " + item.note)
                     + (converted ? " \u00b7 Sent as a short video" : ""));
             size.setTextSize(13);
             words.addView(size);
@@ -94,7 +107,8 @@ final class BatchConfirm {
         }
         if (skipped > 0) {
             TextView left = new TextView(activity);
-            left.setText("Skipped " + skipped + " (unreadable or over 8 MB).");
+            left.setText("Skipped " + skipped + " (unreadable, animated over 8 MB, or over "
+                    + limit / 1_000_000 + " MB).");
             left.setTextSize(13);
             left.setPadding(0, gap, 0, 0);
             column.addView(left);

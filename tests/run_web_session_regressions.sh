@@ -68,7 +68,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/MediaData.java" "$web_src/MediaFiles.java" "$web_src/MediaTransfer.java" "$web_src/MediaProgress.java" \
     "$web_src/NativeMedia.java" "$web_repo/tests/web-session-host/MediaTransferTest.java" \
     "$web_src/LargeAttachment.java" "$web_repo/tests/web-session-host/LargeAttachmentTest.java" \
-    "$web_src/LargePicture.java" "$web_src/PictureCodec.java" "$web_repo/tests/web-session-host/LargePictureTest.java" \
+    "$web_src/LargePicture.java" "$web_src/PictureCodec.java" "$web_src/LargePick.java" "$web_repo/tests/web-session-host/LargePictureTest.java" \
     "$web_repo/tests/web-session-host/CallPlannerTest.java" \
     "$web_repo/tests/web-session-host/CallHandoffTest.java" \
     "$web_repo/tests/web-session-host/NativeChatDraftsTest.java" \

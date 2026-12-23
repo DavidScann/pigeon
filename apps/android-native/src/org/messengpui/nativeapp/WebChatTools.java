@@ -44,6 +44,10 @@ final class WebChatTools implements NativeInboxView.Features {
     private final ChatAlerts alerts;
     private final Palette palette;
     private final ExecutorService files = Executors.newSingleThreadExecutor();
+    /** Copies of large picked files, so that small ones never wait behind one. */
+    private final ExecutorService copies = Executors.newSingleThreadExecutor();
+    /** The copies that run or wait, each with the box that says how far it is. Main thread only. */
+    private final java.util.Map<LargeAttachment.Watch, AlertDialog> preparing = new java.util.HashMap<>();
     private final ChatMedia media;
     private final NativeChatDrafts drafts;
     private volatile boolean disposed;
@@ -118,6 +122,10 @@ final class WebChatTools implements NativeInboxView.Features {
     private FileBatch batch;
     private Runnable batchTick;
     private AlertDialog batchReport;
+    /** For a batch with large files: its box, the copy that is running and the session the upload is on. */
+    private AlertDialog batchDialog;
+    private LargeAttachment.Watch batchWatch;
+    private long batchSession;
 
     private SharedMediaScreen sharedMedia;
     private ChatDetailsScreen details;
@@ -239,8 +247,14 @@ final class WebChatTools implements NativeInboxView.Features {
         sounds.shutdown();
         media.dispose();
         drafts.dispose();
+        for (java.util.Map.Entry<LargeAttachment.Watch, AlertDialog> one : new ArrayList<>(preparing.entrySet())) {
+            one.getKey().cancel();
+            if (one.getValue() != null) one.getValue().dismiss();
+        }
+        preparing.clear();
         // Let queued cleanup blocks run. They discard private files even on a closed screen.
         files.shutdown();
+        copies.shutdown();
         if (opening != null) opening.cancel();
         if (uploadDialog != null) uploadDialog.dismiss();
         bulk.shutdown();
@@ -1776,13 +1790,12 @@ final class WebChatTools implements NativeInboxView.Features {
         boolean encrypted = bar.encrypted();
         try {
             files.execute(() -> {
-                try {
-                    if (pictures.size() == 1)
-                        prepare(() -> picture(pictures.get(0)), bar, thread, opened, encrypted, false);
-                    else collect(pictures, this::picture, bar, thread, opened, encrypted);
-                } finally {
-                    release.run();
+                if (pictures.size() == 1) {
+                    one(pictures.get(0), () -> picture(pictures.get(0)), bar, thread, opened, encrypted, false,
+                            release);
+                    return;
                 }
+                collect(pictures, this::picture, bar, thread, opened, encrypted, release);
             });
         } catch (RejectedExecutionException closing) { return false; }
         return true;
@@ -1816,12 +1829,10 @@ final class WebChatTools implements NativeInboxView.Features {
                 if (capture != null) CaptureProvider.discard(activity, capture);
                 return true;
             }
-            // prepare() copies the file into memory, or a private file, and shows the confirm; the cache file is then
+            // The file is read into memory, or a private file, and the confirm is shown; the cache file is then
             // deleted, so a capture never lingers on disk and is never sent twice from storage.
-            files.execute(() -> {
-                try { prepare(() -> openForSend(capture, encrypted, false), bar, thread, opened, encrypted, false); }
-                finally { CaptureProvider.discard(activity, capture); }
-            });
+            files.execute(() -> one(capture, () -> open(capture, null), bar, thread, opened, encrypted, false,
+                    () -> CaptureProvider.discard(activity, capture)));
             return true;
         }
         if (request == ChatManager.PICK_PHOTO) {
@@ -1892,33 +1903,109 @@ final class WebChatTools implements NativeInboxView.Features {
         files.execute(() -> {
             // A sticker is one file, whatever a picker returns.
             if (chosen.size() == 1 || sticker)
-                prepare(() -> openForSend(chosen.get(0), encrypted, sticker), bar, thread, opened, encrypted, sticker);
-            else collect(chosen, uri -> open(uri, null), bar, thread, opened, encrypted);
+                one(chosen.get(0), () -> open(chosen.get(0), null), bar, thread, opened, encrypted, sticker, () -> {});
+            else collect(chosen, uri -> open(uri, null), bar, thread, opened, encrypted, () -> {});
         });
     }
 
-    /** Copies each file to disk while the permission to read it lasts, one in memory at a time, and then asks. */
+    /** A file of a batch that is copied only when its turn comes, so that one large file is on disk at a time. */
+    private static final class Later {
+        final Uri uri;
+        final Described file;
+        Later(Uri uri, Described file) { this.uri = uri; this.file = file; }
+    }
+
+    /**
+     * Files worker. Copies each small file to disk while the permission to read it lasts, one in memory at a time,
+     * and then asks. A large picture is made smaller here too; any other large file is only looked at.
+     *
+     * @param after runs once nothing more is read for the question
+     */
     private void collect(List<Uri> chosen, Reader reader, NativeSendBar bar, String thread, long opened,
-            boolean encrypted) {
+            boolean encrypted, Runnable after) {
+        boolean handedOn = false;
+        try {
+            List<Later> found = new ArrayList<>(chosen.size());
+            boolean shrinks = false;
+            for (Uri uri : chosen) {
+                Later one = null;
+                try { one = new Later(uri, describe(uri, null)); }
+                catch (RuntimeException unreadable) { /* Left out, and the confirm says so. */ }
+                found.add(one);
+                shrinks |= one != null && LargePicture.takes(one.file.mime, one.file.size);
+            }
+            if (!shrinks) {
+                gather(found, reader, bar, thread, opened, encrypted, null);
+                return;
+            }
+            handedOn = true;
+            activity.runOnUiThread(() -> {
+                if (disposed || activity.isFinishing() || activity.isDestroyed()) {
+                    after.run();
+                    return;
+                }
+                LargeAttachment.Watch watch = preparingBox();
+                try {
+                    copies.execute(() -> {
+                        try { gather(found, reader, bar, thread, opened, encrypted, watch); }
+                        finally { after.run(); }
+                    });
+                } catch (RejectedExecutionException closing) {
+                    prepared(watch);
+                    after.run();
+                }
+            });
+        } finally {
+            if (!handedOn) after.run();
+        }
+    }
+
+    private void gather(List<Later> found, Reader reader, NativeSendBar bar, String thread, long opened,
+            boolean encrypted, LargeAttachment.Watch watch) {
         List<BatchConfirm.Item> items = new ArrayList<>();
         ShareSpool spool = null;
+        long limit = LargeAttachment.limit(encrypted);
         try {
             spool = new ShareSpool(new File(activity.getCacheDir(), "shared"));
-            for (Uri uri : chosen) {
-                if (disposed) break;
+            for (Later one : found) {
+                if (disposed || watch != null && watch.cancelled()) break;
+                if (one == null) continue;
+                Described file = one.file;
+                boolean large = file.size > AttachmentInput.LIMIT;
+                if (large && file.size > limit) continue;
+                if (large && !LargePicture.takes(file.mime, file.size)) {
+                    // Cleaned when it is copied, which is after the question, so it is warned about here.
+                    items.add(new BatchConfirm.Item(-1, file.title, file.mime, file.size, false, null, one, null));
+                    continue;
+                }
                 byte[] raw = null;
                 try {
-                    Opened read = reader.read(uri);
-                    raw = read.raw;
+                    String title = file.title, mime = file.mime, note = null;
+                    boolean clean = true;
+                    if (large) {
+                        LargePick pick = readLarge(one.uri, file, limit, false, watch);
+                        raw = pick.picture;
+                        title = pick.name;
+                        mime = pick.mime;
+                        note = "Made smaller from "
+                                + android.text.format.Formatter.formatFileSize(activity, pick.original);
+                    } else {
+                        Opened read = reader.read(one.uri);
+                        raw = read.raw;
+                        title = read.title;
+                        mime = read.mime;
+                        clean = read.clean;
+                    }
                     // Also tells now, and not in the middle of sending, that a picture or video cannot be read.
-                    Bitmap preview = encode(raw, read.title, read.mime, false, false, false).preview;
+                    Bitmap preview = encode(raw, title, mime, false, false, false).preview;
                     if (preview != null) {
                         int edge = Math.max(preview.getWidth(), preview.getHeight());
                         if (edge > 96) preview = Bitmap.createScaledBitmap(preview,
                                 Math.max(1, preview.getWidth() * 96 / edge), Math.max(1, preview.getHeight() * 96 / edge), true);
                     }
                     spool.add(raw);
-                    items.add(new BatchConfirm.Item(items.size(), read.title, read.mime, raw.length, read.clean, preview));
+                    items.add(new BatchConfirm.Item(spool.count() - 1, title, mime, raw.length, clean, preview, null,
+                            note));
                 } catch (Exception | OutOfMemoryError unreadable) {
                     // Left out, and the confirm says so.
                 } finally {
@@ -1928,20 +2015,27 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (IOException full) { /* Told below. */ }
         ShareSpool kept = spool;
         activity.runOnUiThread(() -> {
+            if (watch != null) prepared(watch);
+            Runnable drop = () -> { if (kept != null) later(kept::close); };
             boolean usable = !disposed && !activity.isFinishing() && !activity.isDestroyed() && bar.holds(thread, opened);
-            if (usable && !items.isEmpty()) {
-                confirmBatch(kept, items, chosen.size() - items.size(), bar, thread, opened, encrypted);
-                return;
+            if (watch != null && watch.cancelled()) drop.run();
+            else if (usable && !items.isEmpty()) {
+                Runnable ask = () -> confirmBatch(kept, items, found.size() - items.size(), bar, thread, opened,
+                        encrypted);
+                if (watch == null) ask.run();
+                else whenFree(bar, thread, opened, ask, drop);
+            } else {
+                drop.run();
+                if (usable) note("None of these files could be opened. Each can be up to " + sendLimit(encrypted) + ".");
             }
-            if (kept != null) later(kept::close);
-            if (usable) note("None of these files could be opened. Each can be up to 8 MB.");
         });
     }
 
     private void confirmBatch(ShareSpool spool, List<BatchConfirm.Item> items, int skipped, NativeSendBar bar,
             String thread, long opened, boolean encrypted) {
         AlertDialog[] shown = new AlertDialog[1];
-        BatchConfirm content = new BatchConfirm(activity, palette, items, encrypted, skipped, left -> {
+        BatchConfirm content = new BatchConfirm(activity, palette, items, encrypted, skipped,
+                LargeAttachment.limit(encrypted), left -> {
             if (left == 0) shown[0].dismiss();
             else shown[0].setTitle(BatchConfirm.title(left, encrypted));
         });
@@ -1971,30 +2065,70 @@ final class WebChatTools implements NativeInboxView.Features {
     private void sendBatch(ShareSpool spool, List<BatchConfirm.Item> items, String words, int captioned,
             NativeSendBar bar, String thread, long opened, boolean encrypted) {
         List<String> names = new ArrayList<>(items.size());
-        for (BatchConfirm.Item item : items) names.add(item.name);
+        boolean large = false;
+        for (BatchConfirm.Item item : items) {
+            names.add(item.name);
+            large |= item.later != null;
+        }
         batch = new FileBatch(new FileBatch.Chat() {
             public boolean open() { return !disposed && bar.holds(thread, opened); }
             public boolean ready() { return bar.acceptsFile(thread, opened); }
-            public long send(NativeSendFlow.File file) { return bar.sendNumbered(thread, opened, file); }
+            public long send(NativeSendFlow.File file) {
+                batchSession = handle();
+                return bar.sendNumbered(thread, opened, file);
+            }
             public NativeSendFlow.Outcome outcome(long request) { return bar.outcome(request); }
             public boolean live() { return bar.live(); }
-        }, (index, done) -> {
-            BatchConfirm.Item item = items.get(index);
-            try {
-                files.execute(() -> {
-                    byte[] raw = null;
-                    NativeSendFlow.File made = null;
+        }, new FileBatch.Files() {
+            private String why;
+
+            @Override public String why(int index) { return why; }
+
+            @Override public void prepare(int index, Consumer<NativeSendFlow.File> done) {
+                BatchConfirm.Item item = items.get(index);
+                why = null;
+                if (item.later != null) {
+                    Later one = (Later) item.later;
+                    LargeAttachment.Watch watch = batchWatch = new LargeAttachment.Watch();
                     try {
-                        raw = spool.read(item.position);
-                        made = encode(raw, item.name, item.mime, encrypted, false, false).file;
-                    } catch (Exception | LinkageError | OutOfMemoryError failed) { /* Reported as no file. */ }
-                    if (raw != null && (made == null || made.bytes != raw)) Arrays.fill(raw, (byte)0);
-                    NativeSendFlow.File ready = made;
-                    activity.runOnUiThread(() -> done.accept(ready));
-                });
-            } catch (RejectedExecutionException closing) { done.accept(null); }
+                        copies.execute(() -> {
+                            NativeSendFlow.File made = null;
+                            String refusal = null;
+                            try {
+                                made = diskForm(readLarge(one.uri, one.file, LargeAttachment.limit(encrypted),
+                                        encrypted, watch), encrypted);
+                            } catch (Exception | LinkageError | OutOfMemoryError failed) {
+                                refusal = LargePick.refusal(failed, LargeAttachment.limit(encrypted));
+                                if (refusal == null) refusal = "Cancelled";
+                            }
+                            NativeSendFlow.File ready = made;
+                            String told = refusal;
+                            activity.runOnUiThread(() -> {
+                                if (batchWatch == watch) batchWatch = null;
+                                why = told == null ? null : told + ".";
+                                done.accept(ready);
+                            });
+                        });
+                    } catch (RejectedExecutionException closing) { done.accept(null); }
+                    return;
+                }
+                try {
+                    files.execute(() -> {
+                        byte[] raw = null;
+                        NativeSendFlow.File made = null;
+                        try {
+                            raw = spool.read(item.position);
+                            made = encode(raw, item.name, item.mime, encrypted, false, false).file;
+                        } catch (Exception | LinkageError | OutOfMemoryError failed) { /* Reported as no file. */ }
+                        if (raw != null && (made == null || made.bytes != raw)) Arrays.fill(raw, (byte)0);
+                        NativeSendFlow.File ready = made;
+                        activity.runOnUiThread(() -> done.accept(ready));
+                    });
+                } catch (RejectedExecutionException closing) { done.accept(null); }
+            }
         }, items.size(), words, captioned, () -> batchEnded(spool, names));
         note("Sending " + items.size() + " files one at a time. Stay in this chat.");
+        if (large) batchBox(items);
         batchTick = new Runnable() {
             @Override public void run() {
                 FileBatch sending = batch;
@@ -2003,15 +2137,78 @@ final class WebChatTools implements NativeInboxView.Features {
                 bar.refresh();
                 sending.step();
                 if (batch == sending) voiceTick.postDelayed(this, 300);
+                if (batch == sending) batchProgress(items);
             }
         };
         batchTick.run();
+    }
+
+    /** For a batch with large files: which one has its turn, and the ways to give one or all up. */
+    private void batchBox(List<BatchConfirm.Item> items) {
+        AlertDialog box = new ChatQuestion(activity).setTitle("Sending files").setMessage("Preparing\u2026")
+                .setNegativeButton("Stop all", null).setNeutralButton("Cancel this file", null)
+                .setPositiveButton("Hide", null).create();
+        box.setOnShowListener(d -> {
+            box.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
+                if (batch != null) batch.halt();
+                cancelCurrent();
+                box.dismiss();
+            });
+            box.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> cancelCurrent());
+        });
+        box.setOnDismissListener(d -> { if (batchDialog == box) batchDialog = null; });
+        batchDialog = box;
+        box.show();
+    }
+
+    private void cancelCurrent() {
+        if (batchWatch != null) batchWatch.cancel();
+        if (batch != null && batch.request() != 0) NativeMedia.cancelUpload(batchSession, batch.request());
+    }
+
+    private void batchProgress(List<BatchConfirm.Item> items) {
+        AlertDialog box = batchDialog;
+        if (box == null || batch == null || batch.index() >= items.size()) return;
+        boolean large = items.get(batch.index()).later != null;
+        String line = "File " + (batch.index() + 1) + " of " + items.size() + ": ";
+        LargeAttachment.Watch watch = batchWatch;
+        if (watch != null) {
+            String copied = MediaProgress.line(watch.progress());
+            line += "preparing\u2026" + (copied == null ? "" : " " + copied);
+        } else {
+            long[] sent = batch.request() == 0 ? null : NativeMedia.uploadProgress(batchSession, batch.request());
+            String uploaded = MediaProgress.line(sent);
+            line += "sending\u2026" + (uploaded == null ? "" : " " + uploaded);
+        }
+        box.setMessage(line);
+        Button cancel = box.getButton(AlertDialog.BUTTON_NEUTRAL);
+        // One that goes from memory cannot be taken back.
+        if (cancel != null) cancel.setEnabled(large);
+    }
+
+    /** The form of a large file that is sent from disk. Takes over what {@code pick} holds. Worker only. */
+    private NativeSendFlow.File diskForm(LargePick pick, boolean encrypted) throws IOException {
+        boolean made = false;
+        try {
+            Movie movie = "video/mp4".equals(pick.mime) ? movie(ChatPlayer.source(pick.held)) : null;
+            byte[] thumbnail = encrypted && movie != null && movie.preview != null
+                    ? GifTranscoder.jpeg(movie.preview) : new byte[0];
+            NativeSendFlow.File file = new NativeSendFlow.File(pick.name, pick.mime, pick.held,
+                    movie == null ? 0 : movie.width, movie == null ? 0 : movie.height, thumbnail);
+            made = true;
+            return file;
+        } finally {
+            if (!made) pick.held.release();
+        }
     }
 
     private void batchEnded(ShareSpool spool, List<String> names) {
         FileBatch ended = batch;
         batch = null;
         voiceTick.removeCallbacks(batchTick);
+        if (batchWatch != null) batchWatch.cancel();
+        batchWatch = null;
+        if (batchDialog != null) batchDialog.dismiss();
         later(spool::close);
         String report = ended.report(names);
         if (report == null) return;
@@ -2032,15 +2229,8 @@ final class WebChatTools implements NativeInboxView.Features {
         final byte[] raw;
         /** Whether {@link MediaCleaner} left nothing to warn about. */
         final boolean clean;
-        /** Set for a file sent from disk, with {@code raw} empty. */
-        final MediaData large;
         Opened(String title, String mime, byte[] raw, boolean clean) {
             this.title = title; this.mime = mime; this.raw = raw; this.clean = clean;
-            large = null;
-        }
-        Opened(String title, String mime, MediaData large, boolean clean) {
-            this.title = title; this.mime = mime; this.large = large; this.clean = clean;
-            raw = new byte[0];
         }
     }
 
@@ -2092,42 +2282,157 @@ final class WebChatTools implements NativeInboxView.Features {
         return new Described(title, mime, expected);
     }
 
-    /** As {@link #open}, and a file too large for memory is copied to a private file where its type allows. */
-    private Opened openForSend(Uri uri, boolean encrypted, boolean sticker) throws IOException {
-        Described file = describe(uri, null);
-        if (sticker || file.size <= AttachmentInput.LIMIT || !LargeAttachment.takes(file.mime)) return open(uri, null);
-        activity.runOnUiThread(() -> note("Preparing file…"));
-        try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
-            if (in == null) throw new IOException();
-            LargeAttachment made = LargeAttachment.copy(in, file.size, MediaFiles.in(activity.getNoBackupFilesDir()), encrypted);
-            return new Opened(file.title, file.mime, made.data, made.clean);
+    private static String sendLimit(boolean encrypted) {
+        return (LargeAttachment.limit(encrypted) / 1_000_000) + " MB";
+    }
+
+    /**
+     * Files worker. Reads one picked file and asks. One too large for memory is copied on a worker of its own.
+     *
+     * @param small reads one that fits in memory
+     * @param after runs once the file has been read, or will not be
+     */
+    private void one(Uri uri, Source small, NativeSendBar bar, String thread, long opened, boolean encrypted,
+            boolean sticker, Runnable after) {
+        boolean handedOn = false;
+        try {
+            Described file = describe(uri, null);
+            // A sticker is never made smaller or sent from disk.
+            if (sticker || file.size <= AttachmentInput.LIMIT) {
+                prepare(small, bar, thread, opened, encrypted, sticker);
+                return;
+            }
+            handedOn = true;
+            activity.runOnUiThread(() -> copyLarge(uri, file, bar, thread, opened, encrypted, after));
+        } finally {
+            if (!handedOn) after.run();
         }
     }
 
-    private static String sendLimit(boolean encrypted) {
-        return (LargeAttachment.limit(encrypted) / 1_000_000) + " MB";
+    /** Main thread. Shows how far the copy is, with a way to give it up, and asks when it is made. */
+    private void copyLarge(Uri uri, Described file, NativeSendBar bar, String thread, long opened, boolean encrypted,
+            Runnable after) {
+        if (disposed || activity.isFinishing() || activity.isDestroyed()) {
+            after.run();
+            return;
+        }
+        LargeAttachment.Watch watch = preparingBox();
+        long limit = LargeAttachment.limit(encrypted);
+        try {
+            copies.execute(() -> {
+                LargePick pick = null;
+                Encoded made = null;
+                Movie movie = null;
+                Throwable failure = null;
+                try {
+                    pick = readLarge(uri, file, limit, encrypted, watch);
+                    if (pick.picture != null)
+                        made = encode(pick.picture, pick.name, pick.mime, encrypted, false, false);
+                    else if ("video/mp4".equals(pick.mime)) movie = movie(ChatPlayer.source(pick.held));
+                } catch (Exception | LinkageError | OutOfMemoryError failed) {
+                    failure = failed;
+                } finally {
+                    after.run();
+                }
+                LargePick ready = pick;
+                Encoded encoded = made;
+                Movie shown = movie;
+                byte[] thumbnail = failure == null && encrypted && shown != null && shown.preview != null
+                        ? GifTranscoder.jpeg(shown.preview) : new byte[0];
+                String refusal = failure == null ? null : LargePick.refusal(failure, limit);
+                boolean failed = failure != null;
+                activity.runOnUiThread(() -> {
+                    prepared(watch);
+                    Runnable drop = () -> {
+                        if (ready == null) return;
+                        if (ready.held != null) ready.held.release();
+                        if (ready.picture != null) Arrays.fill(ready.picture, (byte) 0);
+                        Arrays.fill(thumbnail, (byte) 0);
+                        if (encoded != null) Arrays.fill(encoded.file.thumbnail, (byte) 0);
+                    };
+                    if (failed || watch.cancelled()) {
+                        drop.run();
+                        if (refusal != null && !watch.cancelled()) note(refusal);
+                        return;
+                    }
+                    whenFree(bar, thread, opened, () -> {
+                        if (ready.held == null) {
+                            confirm(new Opened(ready.name, ready.mime, ready.picture, true), encoded, bar, thread,
+                                    opened, encrypted, false, null, ready.smaller(
+                                            android.text.format.Formatter.formatFileSize(activity, ready.original)));
+                        } else {
+                            NativeSendFlow.File large = new NativeSendFlow.File(ready.name, ready.mime, ready.held,
+                                    shown == null ? 0 : shown.width, shown == null ? 0 : shown.height, thumbnail);
+                            confirmLarge(large, shown == null ? null : shown.preview, ready.clean, bar, thread,
+                                    opened, encrypted);
+                        }
+                    }, drop);
+                });
+            });
+        } catch (RejectedExecutionException closing) {
+            prepared(watch);
+            after.run();
+        }
+    }
+
+    /** Worker only. One large picked file, copied and, for a picture, made smaller. */
+    private LargePick readLarge(Uri uri, Described file, long limit, boolean sealed, LargeAttachment.Watch watch)
+            throws IOException {
+        try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException();
+            return LargePick.read(in, file.size, file.title, file.mime, MediaFiles.in(activity.getNoBackupFilesDir()),
+                    limit, sealed, PictureCodec.ANDROID, watch);
+        }
+    }
+
+    /** The box for one copy. Hiding it leaves the copy running; Cancel and Back give it up. */
+    private LargeAttachment.Watch preparingBox() {
+        LargeAttachment.Watch watch = new LargeAttachment.Watch();
+        AlertDialog box = new ChatQuestion(activity).setTitle("Preparing file").setMessage("Preparing\u2026")
+                .setNegativeButton("Cancel", (d, which) -> watch.cancel()).setPositiveButton("Hide", null).create();
+        box.setOnCancelListener(d -> watch.cancel());
+        preparing.put(watch, box);
+        box.show();
+        voiceTick.post(new Runnable() {
+            @Override public void run() {
+                if (disposed || !box.isShowing()) return;
+                String line = MediaProgress.line(watch.progress());
+                if (line != null) box.setMessage("Preparing\u2026 " + line);
+                voiceTick.postDelayed(this, 200);
+            }
+        });
+        return watch;
+    }
+
+    private void prepared(LargeAttachment.Watch watch) {
+        AlertDialog box = preparing.remove(watch);
+        if (box != null && box.isShowing() && !activity.isDestroyed()) box.dismiss();
+    }
+
+    /**
+     * Asks once nothing else is on screen or on its way, so that a question that is being read is not replaced.
+     * {@code drop} runs instead when the chat was left or can no longer take a file.
+     */
+    private void whenFree(NativeSendBar bar, String thread, long generation, Runnable ask, Runnable drop) {
+        boolean gone = disposed || activity.isFinishing() || activity.isDestroyed()
+                || bar.generation() != generation;
+        boolean wait = !gone && (dialog != null && dialog.isShowing() || batch != null
+                || bar.awaiting(thread, generation));
+        if (wait) voiceTick.postDelayed(() -> whenFree(bar, thread, generation, ask, drop), 300);
+        else if (!gone && bar.acceptsFile(thread, generation)) ask.run();
+        else {
+            drop.run();
+            if (!disposed) note("Nothing was sent. This chat can\u2019t take the file now.");
+        }
     }
 
     private void prepare(Source source, NativeSendBar bar, String thread, long generation, boolean encrypted,
             boolean sticker) {
         byte[] pending = null;
         byte[] pendingThumbnail = null;
-        MediaData held = null;
         try {
             if (disposed) return;
             final Opened opened = source.read();
-            if (opened.large != null) {
-                held = opened.large;
-                Movie movie = "video/mp4".equals(opened.mime) ? movie(ChatPlayer.source(held)) : null;
-                Bitmap preview = movie == null ? null : movie.preview;
-                byte[] thumbnail = encrypted && preview != null ? GifTranscoder.jpeg(preview) : new byte[0];
-                NativeSendFlow.File file = new NativeSendFlow.File(opened.title, opened.mime, held,
-                        movie == null ? 0 : movie.width, movie == null ? 0 : movie.height, thumbnail);
-                activity.runOnUiThread(() -> confirmLarge(file, preview, opened.clean, bar, thread, generation,
-                        encrypted));
-                held = null; // The confirmation now holds it.
-                return;
-            }
             final byte[] raw = opened.raw;
             pending = raw;
             if (sticker && !"image/webp".equals(opened.mime)) throw new IOException();
@@ -2146,15 +2451,10 @@ final class WebChatTools implements NativeInboxView.Features {
             activity.runOnUiThread(() -> note(reason == null ? "Could not convert this GIF" : reason));
         } catch (OutOfMemoryError exhausted) {
             activity.runOnUiThread(() -> note("Not enough memory to open this file"));
-        } catch (LargeAttachment.TooLarge refused) {
-            activity.runOnUiThread(() -> note("Files up to " + sendLimit(encrypted) + " can be sent here"));
-        } catch (LargeAttachment.NoRoom refused) {
-            activity.runOnUiThread(() -> note("Not enough free space to send this file"));
         } catch (Exception failed) {
-            activity.runOnUiThread(() -> note("Choose a readable file. Pictures can be up to 8 MB, other files up to "
-                    + sendLimit(encrypted)));
+            activity.runOnUiThread(() -> note(sticker ? "Choose a readable WebP image up to 8 MB"
+                    : "Choose a readable file up to " + sendLimit(encrypted)));
         } finally {
-            if (held != null) held.release();
             if (pending != null) Arrays.fill(pending,(byte)0);
             if (pendingThumbnail != null) Arrays.fill(pendingThumbnail,(byte)0);
         }
