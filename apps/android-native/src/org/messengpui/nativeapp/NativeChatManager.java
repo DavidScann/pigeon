@@ -41,6 +41,12 @@ final class NativeChatManager {
     /** ID and name pairs of the people the saved rows say the account blocked, or null when unreadable. */
     static native String[] blockedNative(String inboxPath, String account);
 
+    /**
+     * ID, name and one-to-one chat (the last two may be empty) of each person restricted and not
+     * also blocked, or null when unreadable.
+     */
+    static native String[] restrictedNative(String inboxPath, String account);
+
     /** ID and name pairs of the named people saved here, by name, or null when unreadable. */
     static native String[] savedPeopleNative(String inboxPath, String account);
 

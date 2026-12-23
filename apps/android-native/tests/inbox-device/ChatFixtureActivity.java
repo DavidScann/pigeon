@@ -1030,6 +1030,8 @@ public final class ChatFixtureActivity extends Activity {
                 view.showList(list);
             } else if (id == SettingsRows.Id.BLOCKED) {
                 features.showBlocked();
+            } else if (id == SettingsRows.Id.RESTRICTED) {
+                features.showRestricted(thread -> { settings.dismiss(); view.openAtNewest(thread); });
             } else if (id == SettingsRows.Id.OWN_LINK) {
                 features.showOwnLink();
             } else if (id == SettingsRows.Id.LOG_OUT) {

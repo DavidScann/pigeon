@@ -1,6 +1,6 @@
 //! Tasks that manage a chat: rename, nicknames, quick emoji, group photo, theme, members,
 //! delete, mute and new groups for unencrypted chats, removing one message for the account, accepting a message
-//! request, and blocking a person.
+//! request, and blocking or restricting a person.
 //!
 //! **Unverified on a live account.** Labels, queue names and payload keys are
 //! wire facts read from public protocol sources. None has crossed the wire
@@ -22,6 +22,7 @@
 //! | `155` | `155` | remove one message for this account only |
 //! | `751` | `set_pinned_message_search` | pin or unpin a message for everyone |
 //! | `334` | `native_sync_block` | block or unblock a person |
+//! | `367` | `messenger_restrict` | restrict or unrestrict a person |
 
 use super::{
     json::{JsonObject, push_string},
@@ -42,12 +43,14 @@ pub const LABEL_MUTE_THREAD: &str = "144";
 pub const LABEL_DELETE_THREAD: &str = "146";
 pub const LABEL_ACCEPT_REQUEST: &str = "66";
 pub const LABEL_BLOCK_USER: &str = "334";
+pub const LABEL_RESTRICT_USER: &str = "367";
 pub const LABEL_REMOVE_MESSAGE: &str = "155";
 pub const LABEL_PIN_MESSAGE: &str = "751";
 const PIN_QUEUE: &str = "set_pinned_message_search";
 const ACCEPT_QUEUE: &str = "message_request";
 const NICKNAME_QUEUE: &str = "thread_participant_nickname";
 const BLOCK_QUEUE: &str = "native_sync_block";
+const RESTRICT_QUEUE: &str = "messenger_restrict";
 const QUICK_EMOJI_QUEUE: &str = "thread_quick_reaction";
 const THREAD_IMAGE_QUEUE: &str = "thread_image";
 const THREAD_THEME_QUEUE: &str = "thread_theme";
@@ -239,7 +242,18 @@ pub struct SetUserBlock<'a> {
     pub request_id: &'a str,
 }
 
+/// Restrict or unrestrict a person on the account (label 367). No `sync_group`. The values are
+/// read from the reference app's own request and have never crossed the wire from this project:
+/// **0 restricts and 1 unrestricts**, the other way round from blocking.
+pub struct SetUserRestriction<'a> {
+    pub contact_id: i64,
+    pub restrict: bool,
+    /// A fresh random UUID for this request.
+    pub request_id: &'a str,
+}
+
 redacted!(
+    SetUserRestriction<'_> => "SetUserRestriction",
     AcceptMessageRequest => "AcceptMessageRequest",
     SetUserBlock<'_> => "SetUserBlock",
     RenameThread<'_> => "RenameThread",
@@ -542,6 +556,30 @@ impl Task for SetUserBlock<'_> {
     }
 }
 
+impl Task for SetUserRestriction<'_> {
+    fn label(&self) -> &'static str {
+        LABEL_RESTRICT_USER
+    }
+
+    fn queue_name(&self) -> String {
+        RESTRICT_QUEUE.to_owned()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        if self.contact_id <= 0 {
+            return Err(RequestError::InvalidField("restrictee_id"));
+        }
+        if self.request_id.is_empty() {
+            return Err(RequestError::InvalidField("request_id"));
+        }
+        Ok(JsonObject::new()
+            .int("restrictee_id", self.contact_id)
+            .string("request_id", self.request_id)
+            .int("messenger_restrict_action", i64::from(!self.restrict))
+            .finish())
+    }
+}
+
 impl Task for CreateGroup<'_> {
     fn label(&self) -> &'static str {
         LABEL_CREATE_GROUP
@@ -806,6 +844,28 @@ mod tests {
         }
         let shown = format!("{:?}", task(THREAD, "mid.$secret"));
         assert!(!shown.contains("8000000") && !shown.contains("secret"), "{shown}");
+    }
+
+    #[test]
+    fn gateway_restrict_exact_json() {
+        let task = |contact_id, restrict| SetUserRestriction { contact_id, restrict, request_id: "r-1" };
+        assert_eq!(
+            parts(&task(A, true)),
+            (
+                "367",
+                "messenger_restrict".into(),
+                r#"{"restrictee_id":900000000000007,"request_id":"r-1","messenger_restrict_action":0}"#.into()
+            )
+        );
+        assert_eq!(
+            task(A, false).payload().unwrap(),
+            r#"{"restrictee_id":900000000000007,"request_id":"r-1","messenger_restrict_action":1}"#
+        );
+        for contact in [0, -1] {
+            assert!(task(contact, true).payload().is_err());
+        }
+        assert!(SetUserRestriction { contact_id: A, restrict: true, request_id: "" }.payload().is_err());
+        assert!(!format!("{:?}", task(A, true)).contains("9000000"));
     }
 
     #[test]

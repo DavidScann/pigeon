@@ -17,7 +17,7 @@ final class ChatDetails {
     enum Id {
         AUDIO_CALL, VIDEO_CALL, MUTE, SEARCH, THEME, QUICK_REACTION, NICKNAMES, MEMBERS, NAME, PHOTO, POLL,
         MEDIA, PINNED, ACCEPT, MESSENGER, BLOCK, ARCHIVE, DELETE, LEAVE, DETAILS, MARK, GROUP, READ_RECEIPTS, MENTIONS,
-        PERSON, INVITE_COPY, INVITE_SHARE, INVITE_QR, APPROVAL
+        PERSON, INVITE_COPY, INVITE_SHARE, INVITE_QR, APPROVAL, RESTRICT
     }
 
     /**
@@ -41,11 +41,12 @@ final class ChatDetails {
     static final String SEARCH_SPOKEN = "Search in conversation";
     static final String THIS_DEVICE = "This device only";
     static final String MARK_READ = "Mark as read", MARK_UNREAD = "Mark as unread on this device only";
-    /** The same press where it can also reach the account: a plain chat with sending on. */
+    /** The same press where it can also reach the account: with sending on, and nobody restricted. */
     static final String MARK_UNREAD_ACCOUNT = "Mark as unread";
     static final String EITHER = "This device only, or everyone in the chat";
 
     static final String RECEIPTS = "Read receipts", OFF_IN_SETTINGS = "Off in Settings";
+    static final String OFF_RESTRICTED = "Off while restricted";
     static final String MENTIONS = "Mentions and replies", MENTIONS_NOTE = "Notify while muted · " + THIS_DEVICE;
 
     /** The choices this device keeps about one chat that the chat itself does not say. */
@@ -237,7 +238,8 @@ final class ChatDetails {
             support.add(manage(ChatManageFlow.Option.ACCEPT));
         support.add(Item.of(Id.MESSENGER, "Open Meta\u2019s Messenger for calls", Action.MESSENGER));
         for (ChatManageFlow.Option option : new ChatManageFlow.Option[] {ChatManageFlow.Option.ARCHIVE,
-                ChatManageFlow.Option.UNARCHIVE, ChatManageFlow.Option.BLOCK, ChatManageFlow.Option.UNBLOCK,
+                ChatManageFlow.Option.UNARCHIVE, ChatManageFlow.Option.RESTRICT, ChatManageFlow.Option.UNRESTRICT,
+                ChatManageFlow.Option.BLOCK, ChatManageFlow.Option.UNBLOCK,
                 ChatManageFlow.Option.DELETE, ChatManageFlow.Option.LEAVE}) {
             if (options.contains(option)) support.add(manage(option));
         }
@@ -268,11 +270,12 @@ final class ChatDetails {
         // A request or spam chat is not reported seen, and is not in the list this filters.
         if (chat != null && !chat.held()) {
             items.add(unread ? Item.of(Id.MARK, MARK_READ, Action.MARK_READ)
-                    : Item.of(Id.MARK, sending && chat.plain() ? MARK_UNREAD_ACCOUNT : MARK_UNREAD,
+                    : Item.of(Id.MARK, sending && chat.known() && !chat.restricted ? MARK_UNREAD_ACCOUNT : MARK_UNREAD,
                             Action.MARK_UNREAD));
         }
         for (ChatManageFlow.Option option : new ChatManageFlow.Option[] {ChatManageFlow.Option.ARCHIVE,
                 ChatManageFlow.Option.UNARCHIVE, ChatManageFlow.Option.ACCEPT,
+                ChatManageFlow.Option.RESTRICT, ChatManageFlow.Option.UNRESTRICT,
                 ChatManageFlow.Option.BLOCK, ChatManageFlow.Option.UNBLOCK, ChatManageFlow.Option.DELETE,
                 ChatManageFlow.Option.LEAVE}) {
             if (options.contains(option)) items.add(manage(option));
@@ -289,6 +292,9 @@ final class ChatDetails {
         if (local == null || local.receiptsOff == null || chat == null || !chat.known() || chat.held()
                 || chat.blocked) return null;
         if (chat.kind != 1 && chat.kind != 15 && !chat.inGroup() && !chat.sealedGroup()) return null;
+        // A restricted person is sent none, whatever either switch says.
+        if (chat.restricted) return Item.toggle(Id.READ_RECEIPTS, RECEIPTS, OFF_RESTRICTED,
+                Action.DEVICE_RECEIPTS, false, false);
         boolean account = accountReceipts(chat.encrypted, local.sending, local.sharing);
         return Item.toggle(Id.READ_RECEIPTS, RECEIPTS, account ? THIS_DEVICE : OFF_IN_SETTINGS,
                 Action.DEVICE_RECEIPTS, account && !local.receiptsOff, account);
@@ -304,12 +310,14 @@ final class ChatDetails {
         return null;
     }
 
-    /** Accept, block, unblock, archive, delete and leave, under the same labels wherever they appear. */
+    /** Accept, restrict, unrestrict, block, unblock, archive, delete and leave, under the same labels wherever they appear. */
     private static Item manage(ChatManageFlow.Option option) {
         switch (option) {
             case ACCEPT: return Item.manage(Id.ACCEPT, label(option), option, false);
             case BLOCK: return Item.manage(Id.BLOCK, label(option), option, true);
             case UNBLOCK: return Item.manage(Id.BLOCK, label(option), option, false);
+            case RESTRICT:
+            case UNRESTRICT: return Item.manage(Id.RESTRICT, label(option), option, false);
             case ARCHIVE: return Item.manage(Id.ARCHIVE, label(option), option, false);
             case UNARCHIVE: return Item.manage(Id.ARCHIVE, label(option), option, false);
             case LEAVE: return Item.manage(Id.LEAVE, label(option), option, true);
@@ -323,6 +331,8 @@ final class ChatDetails {
             case ACCEPT: return "Accept request";
             case BLOCK: return "Block";
             case UNBLOCK: return "Unblock";
+            case RESTRICT: return "Restrict";
+            case UNRESTRICT: return "Unrestrict";
             case ARCHIVE: return "Archive";
             case UNARCHIVE: return "Unarchive";
             case LEAVE: return "Leave group";

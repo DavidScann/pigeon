@@ -122,6 +122,12 @@ pub(super) fn read(connection: &Connection, thread: &str) -> Result<ThreadFolder
         .map_or(Ok(ThreadFolder::Inbox), ThreadFolder::from_code)
 }
 
+/// Take a chat out of the hidden folder. Any other folder stays as it is.
+pub(super) fn unhide(tx: &Transaction<'_>, thread: &str) -> Result<(), StorageError> {
+    tx.prepare_cached("DELETE FROM inbox_folders WHERE thread_id=?1 AND folder=4")?.execute([thread])?;
+    Ok(())
+}
+
 impl InboxStore {
     /// Apply folder changes in order, so the last one for a thread wins. A
     /// thread need not be known yet, and an unusable thread ID is ignored.

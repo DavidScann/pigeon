@@ -126,7 +126,8 @@ public final class SettingsTest {
                     facts.account = account;
                     String shown = layout(facts);
                     boolean offered = account && lists && connection == Connection.LIVE;
-                    check(shown.contains("[Blocked]") == offered && shown.contains("[Your QR code]") == offered,
+                    check(shown.contains("[Blocked]") == offered && shown.contains("[Your QR code]") == offered
+                                    && shown.contains("[Restricted profiles]") == offered,
                             "people rows " + account + lists + connection + ":\n" + shown);
                 }
     }

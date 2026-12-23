@@ -1,6 +1,6 @@
 //! Chat management on an open connection: rename, members, quick emoji, group
 //! photo, theme, delete, mute, new groups, pinned messages, accepting a message request and
-//! blocking a person.
+//! blocking or restricting a person.
 //!
 //! **Unverified on a live account.** Each request is one task on its own
 //! one-off stream, sent at most once and never retried. The queues and labels
@@ -16,7 +16,7 @@ use crate::{
         manage::{
             AcceptMessageRequest, AddParticipants, CreateGroup, DeleteThread, MuteThread, PinMessage,
             RemoveMessage, RemoveParticipant, RenameThread, SetNickname, SetQuickEmoji,
-            SetThreadImage, SetThreadTheme, SetUserBlock,
+            SetThreadImage, SetThreadTheme, SetUserBlock, SetUserRestriction,
         },
     },
     lightspeed::{Record, TaskSignal, Value},
@@ -216,6 +216,17 @@ impl Connector {
         self.open_task(&task, PendingKind::Block { contact_id, block })
     }
 
+    /// Restrict or unrestrict a person on the account. Has a server effect.
+    pub fn set_user_restriction(&mut self, contact_id: i64, restrict: bool) -> Result<i64, ConnectorError> {
+        let request_id = new_uuid_v4(&mut rand::thread_rng());
+        let task = SetUserRestriction {
+            contact_id,
+            restrict,
+            request_id: &request_id,
+        };
+        self.open_task(&task, PendingKind::Restrict)
+    }
+
     /// Create a group with these people. Returns the task ID and the temporary
     /// thread key the server is asked to replace.
     pub fn create_group(&mut self, participants: &[i64]) -> Result<(i64, i64), ConnectorError> {
@@ -285,6 +296,19 @@ pub(super) fn block_answered(
         outcome,
         created: None,
     }
+}
+
+/// What a restrict or unrestrict request came to. **The one place to change** once a live check
+/// shows what Messenger answers: no row that says a restriction is known for this connection, so
+/// the task the server says it completed is taken as success.
+pub(super) fn restrict_answered(task_id: i64, records: Option<&[Record]>) -> ConnectorEvent {
+    let outcome = match records {
+        None => ChatOutcome::Unanswered,
+        Some(records) if failed(task_id, records) => ChatOutcome::Rejected,
+        Some(records) if completed(task_id, records) => ChatOutcome::Confirmed,
+        Some(_) => ChatOutcome::Answered,
+    };
+    ConnectorEvent::ManageResult { task_id, outcome, created: None }
 }
 
 /// A completed task or nothing: the removal row is matched by the caller.

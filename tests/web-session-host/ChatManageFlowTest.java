@@ -86,14 +86,14 @@ public final class ChatManageFlowTest {
     }
 
     private static String[] chat(String encrypted, String kind, String member, String listed) {
-        return new String[]{ encrypted, kind, member, listed, "Synthetic", "0", "0", "", "0", "0", "", "", "0", "13 14 16 19 20",
+        return new String[]{ encrypted, kind, member, listed, "Synthetic", "0", "0", "", "0", "0", "", "", "0", "13 14 16 19 20", "0",
                 "7", "", "", "0", "8", "Sam Sample", "", "0" };
     }
 
     /** A one-to-one with person 8, in the given folder. */
     private static ChatManageFlow.Chat direct(String encrypted, String kind, String folder, String blocked) {
         return ChatManageFlow.Chat.parse(new String[]{ encrypted, kind, "1", "1", "Synthetic", "0", folder, "8",
-                blocked, "0", "", "", "0", "13 14 16 19 20", "7", "", "", "0", "8", "Sam Sample", "", "0" });
+                blocked, "0", "", "", "0", "13 14 16 19 20", "0", "7", "", "", "0", "8", "Sam Sample", "", "0" });
     }
 
     private static List<ChatManageFlow.Option> options(String encrypted, String kind, String member, String listed) {
@@ -123,7 +123,7 @@ public final class ChatManageFlowTest {
                 "a left encrypted group can only be put away");
         for (String folder : new String[]{ "1", "2", "4" }) {
             List<ChatManageFlow.Option> held = ChatManageFlow.options(ChatManageFlow.Chat.parse(new String[]{
-                    "1", "16", "1", "1", "Synthetic", "0", folder, "", "0", "0" , "", "", "0", "13 14 16 19 20"}));
+                    "1", "16", "1", "1", "Synthetic", "0", folder, "", "0", "0" , "", "", "0", "13 14 16 19 20", "0"}));
             check(held.equals("4".equals(folder) ? Arrays.<ChatManageFlow.Option>asList()
                     : Arrays.asList(ChatManageFlow.Option.ACCEPT)), "a held encrypted group");
         }
@@ -143,16 +143,16 @@ public final class ChatManageFlowTest {
         check(parsed.members.size() == 2 && "Sam Sample".equals(parsed.members.get(1).name), "members");
         check(!parsed.mutedAt(1), "not muted");
         check(ChatManageFlow.Chat.parse(null) == null && ChatManageFlow.Chat.parse(new String[]{ "0" }) == null
-                && ChatManageFlow.Chat.parse(new String[]{ "0", "x", "1", "1", "", "0", "0", "", "0", "0" , "", "", "0", "13 14 16 19 20"}) == null
+                && ChatManageFlow.Chat.parse(new String[]{ "0", "x", "1", "1", "", "0", "0", "", "0", "0" , "", "", "0", "13 14 16 19 20", "0"}) == null
                 // Members come in fours: a row in the old layout is not half read.
-                && ChatManageFlow.Chat.parse(new String[]{ "0", "2", "1", "1", "", "0", "0", "", "0", "0", "", "", "0", "13 14 16 19 20",
+                && ChatManageFlow.Chat.parse(new String[]{ "0", "2", "1", "1", "", "0", "0", "", "0", "0", "", "", "0", "13 14 16 19 20", "0",
                         "8", "Sam", "" }) == null
                 && ChatManageFlow.Chat.parse(new String[]{ "0", "1", "1", "1", "", "0" }) == null, "malformed");
     }
 
     private static void heldChatsOfferOnlyAcceptDeleteAndBlock() {
         ChatManageFlow.Option accept = ChatManageFlow.Option.ACCEPT, delete = ChatManageFlow.Option.DELETE,
-                block = ChatManageFlow.Option.BLOCK, unblock = ChatManageFlow.Option.UNBLOCK,
+                block = ChatManageFlow.Option.BLOCK, restrict = ChatManageFlow.Option.RESTRICT, unblock = ChatManageFlow.Option.UNBLOCK,
                 mute = ChatManageFlow.Option.MUTE,
                 nicknames = ChatManageFlow.Option.NICKNAMES,
                 emoji = ChatManageFlow.Option.QUICK_EMOJI,
@@ -165,7 +165,7 @@ public final class ChatManageFlowTest {
             check(ChatManageFlow.options(direct("1", "15", folder, "0"))
                     .equals(Arrays.asList(accept, block)), "an encrypted request cannot be deleted here");
             ChatManageFlow.Chat group = ChatManageFlow.Chat.parse(new String[]{ "0", "2", "1", "1", "Synthetic",
-                    "0", folder, "", "0", "0" , "", "", "0", "13 14 16 19 20"});
+                    "0", folder, "", "0", "0" , "", "", "0", "13 14 16 19 20", "0"});
             check(ChatManageFlow.options(group).equals(Arrays.asList(accept, delete)), "a group request");
         }
         check(ChatManageFlow.options(direct("0", "1", "4", "0")).equals(Arrays.asList(delete, block)),
@@ -174,11 +174,11 @@ public final class ChatManageFlowTest {
             ChatManageFlow.Option away = "0".equals(folder) ? ChatManageFlow.Option.ARCHIVE
                     : ChatManageFlow.Option.UNARCHIVE;
             check(ChatManageFlow.options(direct("0", "1", folder, "0"))
-                    .equals(Arrays.asList(nicknames, emoji, theme, mute, away, block, delete)), "chats and archived");
+                    .equals(Arrays.asList(nicknames, emoji, theme, mute, away, restrict, block, delete)), "chats and archived");
             check(ChatManageFlow.options(direct("0", "1", folder, "1"))
                     .equals(Arrays.asList(nicknames, mute, away, unblock, delete)), "blocked in chats");
             check(ChatManageFlow.options(direct("1", "15", folder, "0"))
-                    .equals(Arrays.asList(nicknames, emoji, theme, away, block)), "encrypted one-to-one");
+                    .equals(Arrays.asList(nicknames, emoji, theme, away, restrict, block)), "encrypted one-to-one");
             check(ChatManageFlow.options(direct("1", "15", folder, "1"))
                     .equals(Arrays.asList(nicknames, away, unblock)), "blocked encrypted one-to-one");
         }
@@ -189,7 +189,7 @@ public final class ChatManageFlowTest {
                 && ChatManageFlow.heldOptions(null).isEmpty(), "in place of the composer");
         check("Sam Sample".equals(direct("0", "1", "1", "0").who()), "the other person is named");
         ChatManageFlow.Chat unnamed = ChatManageFlow.Chat.parse(new String[]{ "0", "1", "1", "0", "", "0", "1",
-                "8", "0", "0" , "", "", "0", "13 14 16 19 20"});
+                "8", "0", "0" , "", "", "0", "13 14 16 19 20", "0"});
         check("this person".equals(unnamed.who()), "nobody is named without a name");
     }
 
@@ -370,7 +370,8 @@ public final class ChatManageFlowTest {
     private static void sealedSettings() {
         List<ChatManageFlow.Option> all = ChatManageFlow.options(direct("1", "15", "0", "0"));
         check(all.equals(Arrays.asList(ChatManageFlow.Option.NICKNAMES, ChatManageFlow.Option.QUICK_EMOJI,
-                ChatManageFlow.Option.THEME, ChatManageFlow.Option.ARCHIVE, ChatManageFlow.Option.BLOCK)),
+                ChatManageFlow.Option.THEME, ChatManageFlow.Option.ARCHIVE, ChatManageFlow.Option.RESTRICT,
+                ChatManageFlow.Option.BLOCK)),
                 "an encrypted one-to-one: " + all);
         String[][] without = { {"14 16 19 20", "NICKNAMES"}, {"13 16 19 20", "QUICK_EMOJI"},
                 {"13 14 19 20", "THEME"}, {"13 14 16 20", "ARCHIVE"} };
@@ -383,14 +384,82 @@ public final class ChatManageFlowTest {
         check(ChatManageFlow.options(sealedDirect("3", "13 14 16 19 20")).contains(ChatManageFlow.Option.UNARCHIVE)
                 && !ChatManageFlow.options(sealedDirect("3", "13 14 16 19"))
                         .contains(ChatManageFlow.Option.UNARCHIVE), "unarchive is turned off by its own number");
-        check(ChatManageFlow.options(sealedDirect("0", "")).equals(Arrays.asList(ChatManageFlow.Option.BLOCK)),
+        check(ChatManageFlow.options(sealedDirect("0", "")).equals(Arrays.asList(ChatManageFlow.Option.RESTRICT,
+                ChatManageFlow.Option.BLOCK)),
                 "nothing listed, nothing offered");
         check(!sealedDirect("0", "113 141").offers(ChatManageFlow.NICKNAME), "a number is matched whole");
     }
 
     private static ChatManageFlow.Chat sealedDirect(String folder, String offered) {
         return ChatManageFlow.Chat.parse(new String[]{ "1", "15", "1", "1", "Synthetic", "0", folder, "8",
-                "0", "0", "", "", "0", offered, "7", "", "", "0", "8", "Sam Sample", "", "0" });
+                "0", "0", "", "", "0", offered, "0", "7", "", "", "0", "8", "Sam Sample", "", "0" });
+    }
+
+    /** A one-to-one with person 8, restricted or not. */
+    private static ChatManageFlow.Chat restricted(String encrypted, String kind, String folder, String blocked,
+            String restricted) {
+        return ChatManageFlow.Chat.parse(new String[]{ encrypted, kind, "1", "1", "Synthetic", "0", folder, "8",
+                blocked, "0", "", "", "0", "13 14 16 19 20", restricted, "7", "", "", "0", "8", "Sam Sample", "", "0" });
+    }
+
+    private static void restrictions() {
+        check(ChatManageFlow.RESTRICT == 28 && ChatManageFlow.UNRESTRICT == 29
+                && ChatManageFlow.UNRESTRICT_PERSON == 30, "the native numbers");
+        ChatManageFlow.Option restrict = ChatManageFlow.Option.RESTRICT, unrestrict = ChatManageFlow.Option.UNRESTRICT;
+        for (String[] kind : new String[][]{ {"0", "1"}, {"1", "15"} }) {
+            for (String folder : new String[]{ "0", "3" }) {
+                List<ChatManageFlow.Option> open = ChatManageFlow.options(restricted(kind[0], kind[1], folder, "0", "0"));
+                List<ChatManageFlow.Option> done = ChatManageFlow.options(restricted(kind[0], kind[1], folder, "0", "1"));
+                check(open.contains(restrict) && !open.contains(unrestrict)
+                        && open.indexOf(restrict) + 1 == open.indexOf(ChatManageFlow.Option.BLOCK), "beside block");
+                check(done.contains(unrestrict) && !done.contains(restrict), "and its way back");
+            }
+            for (String folder : new String[]{ "1", "2", "4" }) {
+                check(!ChatManageFlow.options(restricted(kind[0], kind[1], folder, "0", "0")).contains(restrict),
+                        "nobody is newly restricted from a held chat");
+                check(ChatManageFlow.options(restricted(kind[0], kind[1], folder, "0", "1")).contains(unrestrict),
+                        "but can be unrestricted");
+            }
+            List<ChatManageFlow.Option> blocked = ChatManageFlow.options(restricted(kind[0], kind[1], "0", "1", "0"));
+            check(!blocked.contains(restrict) && !blocked.contains(unrestrict), "a block wins");
+        }
+        for (ChatManageFlow.Chat chat : shapes())
+            check(chat.kind == 1 || chat.kind == 15
+                    || !ChatManageFlow.options(chat).contains(restrict), "one-to-one only");
+
+        ChatManageFlow.Chat open = restricted("0", "1", "0", "0", "0"), done = restricted("0", "1", "0", "0", "1");
+        check(ChatManageFlow.restrictedLine(open) == null && ChatManageFlow.restrictedLine(null) == null
+                && "You restricted Sam Sample".equals(ChatManageFlow.restrictedLine(done))
+                && ChatManageFlow.restrictedLine(restricted("0", "1", "1", "0", "1")) == null, "the line in the chat");
+
+        for (ChatManageFlow.Command command : Arrays.asList(
+                ChatManageFlow.Command.chosen(restrict, "42", open),
+                ChatManageFlow.Command.chosen(unrestrict, "42", done),
+                ChatManageFlow.Command.unrestrictPerson("8", "Sam Sample"))) {
+            check(command.title.contains("Sam Sample") && command.title.endsWith("?"), "the question names them");
+            Harness h = new Harness();
+            h.start(command);
+            check(h.questions == 1 && h.sent.isEmpty(), "asked before anything leaves");
+            h.no.run();
+            check(h.sent.isEmpty(), "Cancel sends nothing");
+            h.start(command);
+            h.yes.run();
+            h.yes.run();
+            check(h.sent.size() == 1 && h.sent.get(0).action == command.action, "one tap, one request");
+            h.pending.accept(1);
+            h.advance(70_000);
+            check(h.sent.size() == 1, "not repeated without an answer");
+        }
+        ChatManageFlow.Command asked = ChatManageFlow.Command.chosen(restrict, "42", open);
+        check(asked.action == ChatManageFlow.RESTRICT && asked.ids.length == 0
+                && asked.message.contains("won\u2019t tell them"), "says they are not told");
+        check("Sam Sample is restricted.".equals(ChatManageFlow.restrictionDone(asked))
+                && "Sam Sample is unrestricted.".equals(ChatManageFlow.restrictionDone(
+                        ChatManageFlow.Command.unrestrictPerson("8", "Sam Sample")))
+                && ChatManageFlow.restrictionDone(ChatManageFlow.Command.block("42", "Sam")) == null, "said when done");
+        check(ChatManageFlow.RESTRICT_UNKNOWN.equals(ChatManageFlow.text(asked, ChatManageFlow.Outcome.UNKNOWN))
+                && ChatManageFlow.FAILED.equals(ChatManageFlow.text(asked, ChatManageFlow.Outcome.FAILED)),
+                "no clear answer");
     }
 
     private static void contactCardsAndUnblocking() {
@@ -469,7 +538,7 @@ public final class ChatManageFlowTest {
 
     private static void nicknames() {
         ChatManageFlow.Chat chat = ChatManageFlow.Chat.parse(new String[]{ "0", "1", "1", "1", "", "0", "0", "8",
-                "0", "0", "", "", "0", "13 14 16 19 20", "7", "Me", "", "0", "8", "Sam Sample", "Sammy", "0" });
+                "0", "0", "", "", "0", "13 14 16 19 20", "0", "7", "Me", "", "0", "8", "Sam Sample", "Sammy", "0" });
         check("Sammy".equals(chat.who()) && "Sam Sample".equals(chat.member("8").name)
                 && "Sammy".equals(chat.member("8").shown()) && "Me".equals(chat.member("7").shown()),
                 "a nickname names the person and keeps the real name");
@@ -572,7 +641,7 @@ public final class ChatManageFlowTest {
     /** A plain group as saved: account 7 and person 8, in the given folder. */
     private static ChatManageFlow.Chat group(String folder, String member, String ownAdmin, String theirAdmin) {
         return ChatManageFlow.Chat.parse(new String[]{ "0", "2", member, "1", "Synthetic", "0", folder, "", "0",
-                ownAdmin, "", "", "0", "13 14 16 19 20", "7", "Me", "", ownAdmin, "8", "Sam Sample", "", theirAdmin });
+                ownAdmin, "", "", "0", "13 14 16 19 20", "0", "7", "Me", "", ownAdmin, "8", "Sam Sample", "", theirAdmin });
     }
 
     /** Every saved shape of a chat, as the session hands it over. */
@@ -585,7 +654,7 @@ public final class ChatManageFlowTest {
         for (String folder : new String[]{ "0", "1", "2", "3", "4" })
         for (String blocked : new String[]{ "0", "1" })
             all.add(ChatManageFlow.Chat.parse(new String[]{ encrypted, kind, member, listed, "Synthetic", "0",
-                    folder, "8", blocked, "1", "", "", "0", "13 14 16 19 20", "7", "", "", "1", "8", "Sam Sample", "", "0" }));
+                    folder, "8", blocked, "1", "", "", "0", "13 14 16 19 20", "0", "7", "", "", "1", "8", "Sam Sample", "", "0" }));
         return all;
     }
 
@@ -676,21 +745,28 @@ public final class ChatManageFlowTest {
         check(offline.sent.isEmpty() && ChatManageFlow.UNREAD_OFFLINE.equals(offline.last()), "offline");
         Harness sealed = new Harness();
         sealed.flow.markUnread("42", direct("1", "15", "0", "0"));
-        check(sealed.sent.isEmpty() && ChatManageFlow.UNREAD_ENCRYPTED.equals(sealed.last()), "encrypted");
+        check(sealed.sent.size() == 1 && sealed.sent.get(0).action == ChatManageFlow.MARK_UNREAD,
+                "an encrypted chat is marked on the account too");
+        for (String encrypted : new String[]{ "0", "1" }) {
+            Harness kept = new Harness();
+            kept.flow.markUnread("42", restricted(encrypted, encrypted.equals("0") ? "1" : "15", "0", "0", "1"));
+            check(kept.sent.isEmpty() && ChatManageFlow.UNREAD_RESTRICTED.equals(kept.last()),
+                    "nothing is sent for a restricted person's chat");
+        }
         for (String said : new String[]{ ChatManageFlow.UNREAD_SENDING_OFF, ChatManageFlow.UNREAD_OFFLINE,
-                ChatManageFlow.UNREAD_ENCRYPTED, ChatManageFlow.UNREAD_REFUSED })
+                ChatManageFlow.UNREAD_RESTRICTED, ChatManageFlow.UNREAD_REFUSED })
             check(said.contains("on this device only"), "says the mark is here only");
         Harness held = new Harness();
         held.flow.markUnread("42", direct("0", "1", "1", "0"));
         held.flow.markUnread("42", null);
         held.flow.markUnread("42", ChatManageFlow.Chat.parse(new String[]{ "0", "0", "0", "0", "", "0", "", "",
-                "0", "0" , "", "", "0", "13 14 16 19 20"}));
+                "0", "0" , "", "", "0", "13 14 16 19 20", "0"}));
         check(held.sent.isEmpty() && held.statuses.isEmpty(), "a request or an unsaved chat sends nothing");
     }
 
     private static ChatManageFlow.Chat approving(String approval, String admin) {
         return ChatManageFlow.Chat.parse(new String[]{ "0", "2", "1", "1", "Synthetic", "0", "0", "", "0",
-                admin, "", approval, "0", "13 14 16 19 20", "7", "Me", "", admin });
+                admin, "", approval, "0", "13 14 16 19 20", "0", "7", "Me", "", admin });
     }
 
     private static void approvalIsAskedFirstAndNeverSentTwice() {
@@ -775,6 +851,7 @@ public final class ChatManageFlowTest {
         nicknames();
         sealedSettings();
         contactCardsAndUnblocking();
+        restrictions();
         messageRemoval();
         whatIsOffered();
         heldChatsOfferOnlyAcceptDeleteAndBlock();

@@ -489,6 +489,7 @@ public final class WebSessionStatusActivity extends Activity {
                 case ARCHIVED: openList(NativeInboxController.ThreadList.ARCHIVED); break;
                 case SOUNDS: openNotificationSettings(); break;
                 case BLOCKED: if (chatTools != null) chatTools.showBlocked(); break;
+                case RESTRICTED: if (chatTools != null) chatTools.showRestricted(thread -> openFromSettings(thread)); break;
                 case OWN_LINK: if (chatTools != null) chatTools.showOwnLink(); break;
                 case CONNECTION: showConnection(); break;
                 case LOG_OUT: askLogOut(); break;
@@ -524,6 +525,13 @@ public final class WebSessionStatusActivity extends Activity {
         }
 
         @Override public void dark(DarkMode.Choice choice) { DarkMode.apply(WebSessionStatusActivity.this, choice); }
+    }
+
+    /** A chat picked on a screen over Settings, opened as a notification's is. */
+    private void openFromSettings(String thread) {
+        pendingThread = thread;
+        pendingAccount = accountId;
+        openPendingThread();
     }
 
     private void openList(NativeInboxController.ThreadList list) {

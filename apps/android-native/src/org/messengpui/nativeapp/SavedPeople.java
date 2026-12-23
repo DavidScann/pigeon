@@ -11,10 +11,17 @@ final class SavedPeople {
     static final class Person {
         /** The name is empty when none is saved. */
         final String id, name;
+        /** Their one-to-one chat, where the list opens it; else empty. */
+        final String thread;
 
         Person(String id, String name) {
+            this(id, name, "");
+        }
+
+        Person(String id, String name, String thread) {
             this.id = id;
             this.name = name;
+            this.thread = thread;
         }
 
         String shown() { return name.isEmpty() ? "Name not saved yet" : name; }
@@ -25,6 +32,14 @@ final class SavedPeople {
         List<Person> people = new ArrayList<>();
         if (read == null || read.length % 2 != 0) return people;
         for (int i = 0; i < read.length; i += 2) people.add(new Person(read[i], read[i + 1]));
+        return people;
+    }
+
+    /** ID, name and chat (or empty) for each; anything else is nobody. */
+    static List<Person> withChats(String[] read) {
+        List<Person> people = new ArrayList<>();
+        if (read == null || read.length % 3 != 0) return people;
+        for (int i = 0; i < read.length; i += 3) people.add(new Person(read[i], read[i + 1], read[i + 2]));
         return people;
     }
 

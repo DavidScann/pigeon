@@ -107,11 +107,12 @@ impl InboxReader {
             let folder = if folders::available(tx)? {
                 super::notify::outside_inbox()
             } else { String::new() };
+            let restricted = super::notify::quiet_restricted(tx)?;
             let from = format!(
                 "FROM inbox_reaction_news n JOIN inbox_messages m ON m.id=n.message_id
                  JOIN inbox_reactions r ON r.message_id=n.message_id AND r.sender_id=n.sender_id
                  LEFT JOIN inbox_message_state s ON s.message_id=m.id
-                 WHERE m.sender_id=?1 AND r.sender_id<>?1 AND r.emoji<>'' AND coalesce(s.unsent,0)=0 {folder}");
+                 WHERE m.sender_id=?1 AND r.sender_id<>?1 AND r.emoji<>'' AND coalesce(s.unsent,0)=0 {folder} {restricted}");
             let mut fresh = Vec::new();
             if let Some(after) = after {
                 let mut query = tx.prepare(&format!(

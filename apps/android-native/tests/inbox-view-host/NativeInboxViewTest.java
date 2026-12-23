@@ -4731,6 +4731,7 @@ public final class NativeInboxViewTest {
         int[] state = {0xff773366,0};
         String[] shown = {null};
         ScriptedSender session = new ScriptedSender();
+        java.util.List<String> restrictedAsked = new java.util.ArrayList<>();
         senderForNext = session;
         featuresForNext = new NativeInboxView.Features() {
             public void avatar(TextView view, String id) {}
@@ -4741,6 +4742,9 @@ public final class NativeInboxViewTest {
             public int accent(String thread) { return state[0]; }
             public void details(String thread, Runnable refresh, Runnable search) {}
             public void dispose() {}
+            @Override public void restrictedLine(String thread, LinearLayout column, Runnable refresh) {
+                restrictedAsked.add(thread);
+            }
         };
         try (Inbox h = new Inbox()) {
             h.complete(null, null, page(null, SECOND, FIRST));
@@ -4748,6 +4752,8 @@ public final class NativeInboxViewTest {
             h.drain();
             h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
             session.checks.remove(0).accept(Kind.ENCRYPTED);
+            check(restrictedAsked.equals(java.util.Collections.singletonList(SECOND.threadId)),
+                    "the open chat's restricted line is asked for once, where it can be written in");
             LinearLayout root = (LinearLayout) h.rootView.getChildAt(7);
             EditText input = (EditText)((LinearLayout) root.getChildAt(1)).getChildAt(2);
             input.setText("local typing");

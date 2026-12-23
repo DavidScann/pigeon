@@ -38,15 +38,24 @@ impl Connector {
     }
 
     /// Mark a chat unread on the account, given its last activity. Has a server effect.
+    /// `encrypted` says whether the saved chat is encrypted, as for [`Self::archive_thread`].
+    /// It tells the other people nothing.
     pub fn mark_thread_unread(
         &mut self,
         thread_key: i64,
         last_activity_ms: i64,
+        encrypted: bool,
     ) -> Result<i64, ConnectorError> {
-        self.check_plain(thread_key)?;
+        self.check_chat(thread_key, encrypted)?;
+        let otid = if encrypted {
+            Some(self.time_ids.next_now().map_err(|_| ConnectorError::Clock)?)
+        } else {
+            None
+        };
         let task = MarkThreadUnread {
             thread_key,
             last_activity_ms,
+            encrypted: otid,
         };
         self.open_task(&task, PendingKind::Manage { thread_key })
     }

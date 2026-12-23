@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows: 110 yes, 30 partly, 38 no.** State was read from our code on 2026-12-24; nothing was run on a device or an account.
+**178 rows: 111 yes, 30 partly, 37 no.** State was read from our code on 2026-12-24; nothing was run on a device or an account.
 
 How to read it:
 
@@ -39,7 +39,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Load older chats | **partly**: saved chats page; more from the server is asked for only in limited rounds | `NativeInboxView.java:465`, `history.rs:19` | live |
 | Long press a chat: mute, delete, leave, block, info | **partly**: no pin to top or report | `ChatDetails.java`, `WebChatTools.java` | facts, live |
 | Swipe a chat for actions | **yes**: a swipe opens the row's own menu | `SwipeRow.java` | — |
-| Mark a chat read or unread | **yes**: unread also reaches the account in plain chats; encrypted ones stay marked on this device | `ChatDetails.java`, `gateway/unread.rs` | live |
+| Mark a chat read or unread | **yes**: unread also reaches the account, except for a restricted person's chat | `ChatDetails.java`, `gateway/unread.rs` | live |
 | Unread filter | **yes** | `NativeInboxView.java:417` | — |
 | Archive a chat | **yes**: plain and encrypted, with unarchive | `ChatManageFlow.java`, `gateway/archive.rs` | live, facts |
 | Archived chats list | **yes** | `SettingsRows.java:92` | live |
@@ -240,7 +240,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Turn read receipts and typing off | **yes** | `SettingsRows.java:106` | live |
 | Block and unblock | **yes**: from a chat | `ChatDetails.java:189` | live |
 | List of blocked people | **partly**: only people this app has seen; the list is not asked of Messenger | `PeopleScreen.java` | facts |
-| Restrict or ignore a person | **no** | ref “Restrict” | facts |
+| Restrict or ignore a person | **yes**: restrict and unrestrict from details, the long press menu and Settings; restrictions made elsewhere are not seen | `inbox_restrictions.rs`, `ChatManageFlow.java` | live |
 | Report a person or chat, report a problem | **no** | ref “Report a problem” | facts |
 | Who can message you (delivery settings) † | **no** | ref “Choose who can share your contact info” | facts |
 | Secure storage and chat restore | **no**: offline decrypt core only, linked by nothing | ref “Turn on secure storage”, `code.rs:12` | owner |

@@ -88,7 +88,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private long requestedOn;
     private boolean requestedRemoval;
     private boolean disposed;
-    private PeopleScreen blockedScreen, cardScreen;
+    private PeopleScreen blockedScreen, restrictedScreen, cardScreen;
     private Dialog linkScreen;
     /** The group whose photo is being picked. */
     private String photoThread;
@@ -127,6 +127,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         dismiss(picker);
         dismiss(linkScreen);
         if (blockedScreen != null) blockedScreen.dismiss();
+        if (restrictedScreen != null) restrictedScreen.dismiss();
         if (cardScreen != null) cardScreen.dismiss();
         worker.shutdownNow();
     }
@@ -193,10 +194,10 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         if (!usable()) return;
         blockedPeople(people -> {
             if (blockedScreen != null) blockedScreen.dismiss();
-            blockedScreen = new PeopleScreen(activity, palette, avatar, true, person -> {
+            blockedScreen = new PeopleScreen(activity, palette, avatar, PeopleScreen.Kind.BLOCKED, person -> {
                 if (usable()) flow.start(ChatManageFlow.Command.unblockPerson(person.id,
                         person.name.isEmpty() ? "this person" : person.name), null);
-            });
+            }, null);
             blockedScreen.show(people);
         });
     }
@@ -205,6 +206,48 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         background(() -> NativeChatManager.blockedNative(path, account), null, read -> {
             if (read == null) status("Blocked people cannot be read right now.");
             else done.accept(SavedPeople.parse(read));
+        });
+    }
+
+    /**
+     * The people the account restricted, each with Unrestrict; a tap on a name opens their chat
+     * through {@code open}.
+     */
+    void showRestricted(Consumer<String> open) {
+        if (!usable()) return;
+        restrictedPeople(people -> {
+            if (restrictedScreen != null) restrictedScreen.dismiss();
+            restrictedScreen = new PeopleScreen(activity, palette, avatar, PeopleScreen.Kind.RESTRICTED, person -> {
+                if (usable()) flow.start(ChatManageFlow.Command.unrestrictPerson(person.id,
+                        person.name.isEmpty() ? "this person" : person.name), null);
+            }, person -> {
+                if (usable()) open.accept(person.thread);
+            });
+            restrictedScreen.show(people);
+        });
+    }
+
+    private void restrictedPeople(Consumer<List<SavedPeople.Person>> done) {
+        background(() -> NativeChatManager.restrictedNative(path, account), null, read -> {
+            if (read == null) status("Restricted people cannot be read right now.");
+            else done.accept(SavedPeople.withChats(read));
+        });
+    }
+
+    /** Fills {@code column}, above the composer of a restricted person\u2019s chat, with the way back. */
+    void restrictedLine(String thread, LinearLayout column, Runnable refresh) {
+        load(thread, chat -> {
+            String said = ChatManageFlow.restrictedLine(chat);
+            if (said == null) return;
+            LinearLayout row = new LinearLayout(activity);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(16), 0, dp(8), 0);
+            row.addView(text(said, 14, palette.muted), new LinearLayout.LayoutParams(0, -2, 1));
+            String label = ChatDetails.label(ChatManageFlow.Option.UNRESTRICT);
+            row.addView(action(label, label + " " + chat.who(), palette.link,
+                    () -> choose(ChatManageFlow.Option.UNRESTRICT, thread, chat, refresh)),
+                    new LinearLayout.LayoutParams(-2, -2));
+            column.addView(row, new LinearLayout.LayoutParams(-1, -2));
         });
     }
 
@@ -248,7 +291,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                 return;
             }
             if (cardScreen != null) cardScreen.dismiss();
-            cardScreen = new PeopleScreen(activity, palette, avatar, false, person -> {
+            cardScreen = new PeopleScreen(activity, palette, avatar, PeopleScreen.Kind.CARD, person -> {
                 cardScreen.dismiss();
                 // Read again: the chat may have changed while the list was up.
                 load(thread, chat -> {
@@ -259,7 +302,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                     flow.start(ChatManageFlow.Command.shareContact(thread, person.id, person.shown(),
                             chat.shownName().isEmpty() ? "this chat" : chat.shownName()), null);
                 });
-            });
+            }, null);
             cardScreen.show(SavedPeople.parse(read));
         });
     }
@@ -812,7 +855,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             return;
         }
         if (done) {
-            status(command.action == ChatManageFlow.SHARE_CONTACT ? ChatManageFlow.CONTACT_SENT
+            String restriction = ChatManageFlow.restrictionDone(command);
+            status(restriction != null ? restriction : command.action == ChatManageFlow.SHARE_CONTACT ? ChatManageFlow.CONTACT_SENT
                     : command.action == ChatManageFlow.ARCHIVE ? ChatManageFlow.ARCHIVED
                     : command.action == ChatManageFlow.UNARCHIVE ? ChatManageFlow.UNARCHIVED : ChatManageFlow.DONE);
         } else {
@@ -839,8 +883,14 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             MessageNotifier.cancelThread(activity, command.thread);
         }
         if (done && (command.action == ChatManageFlow.DELETE || command.action == ChatManageFlow.LEAVE
-                || command.action == ChatManageFlow.ARCHIVE || command.action == ChatManageFlow.BLOCK))
+                || command.action == ChatManageFlow.ARCHIVE || command.action == ChatManageFlow.BLOCK
+                || command.action == ChatManageFlow.RESTRICT))
             ChatShortcuts.drop(activity, account, command.thread);
+        // Its notices go at once; a later refresh would take them down too.
+        if (done && command.action == ChatManageFlow.RESTRICT)
+            MessageNotifier.cancelThread(activity, command.thread);
+        if (command.action == ChatManageFlow.UNRESTRICT_PERSON && restrictedScreen != null
+                && restrictedScreen.showing()) restrictedPeople(restrictedScreen::update);
         if (command.action == ChatManageFlow.UNBLOCK_PERSON && blockedScreen != null && blockedScreen.showing())
             blockedPeople(blockedScreen::update);
         reloadMembers(command.thread);

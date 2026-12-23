@@ -84,6 +84,16 @@ pub(super) fn outside_inbox() -> String {
         ThreadFolder::Archived.code().unwrap_or_default())
 }
 
+/// The clause that leaves out restricted people's one-to-one chats, for a query naming its
+/// message `m`. Empty for a store from before restrictions.
+pub(super) fn quiet_restricted(tx: &Transaction<'_>) -> Result<String, StorageError> {
+    Ok(if super::restrictions::available(tx)? {
+        format!("AND NOT {}", super::restrictions::shown("m.thread_id"))
+    } else {
+        String::new()
+    })
+}
+
 /// Whether a group message is meant for this account in particular: it mentions this account or
 /// answers one of its messages. Read from what the message carried, never from its text. A reply
 /// to a message that is not saved here is not known to be to this account.
@@ -139,12 +149,13 @@ fn notice_query(tx: &Transaction<'_>, predicate: &str, content: Content) -> Resu
     } else { "" };
     // Requests, spam and hidden chats never notify. Archived ones still do.
     let folder = if folders::available(tx)? { outside_inbox() } else { String::new() };
+    let restricted = quiet_restricted(tx)?;
     let (body,kind) = if matches!(content,Content::Hidden) {("NULL","0")} else {("m.body",kind)};
     let expires = if super::expiry::available(tx)? {
         "(SELECT e.deadline_ms FROM inbox_expiry e WHERE e.message_id=m.id AND e.deadline_ms>=0)"
     } else { "NULL" };
     Ok(format!("SELECT m.id,m.thread_id,m.sender_id,{body},m.timestamp_ms,{kind},{expires}
-                FROM inbox_messages m {state} WHERE {predicate} {visible} {unread} {folder}"))
+                FROM inbox_messages m {state} WHERE {predicate} {visible} {unread} {folder} {restricted}"))
 }
 
 /// Six lines in each of at most 44 posted conversations. The query for
