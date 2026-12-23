@@ -34,7 +34,7 @@ final class ViewerActions {
     }
 
     /** Puts the whole file into an entry. */
-    private interface Body {
+    interface Body {
         void writeTo(OutputStream out) throws IOException;
     }
 
@@ -61,6 +61,12 @@ final class ViewerActions {
     /** Worker only. */
     @TargetApi(29)
     static boolean saveToGallery(ContentResolver resolver, MediaData data, String name, String mime) {
+        return saveToGallery(resolver, data::writeTo, name, mime);
+    }
+
+    /** As above, of whatever {@code body} writes. */
+    @TargetApi(29)
+    static boolean saveToGallery(ContentResolver resolver, Body body, String name, String mime) {
         final boolean video = mime.startsWith("video/");
         return fill(new Entry() {
             private Uri uri;
@@ -90,7 +96,7 @@ final class ViewerActions {
                 try { resolver.delete(uri, null, null); }
                 catch (RuntimeException ignored) { /* A pending entry stays hidden and Android expires it. */ }
             }
-        }, data::writeTo);
+        }, body);
     }
 
     /** The share sheet for one file already published by {@link SharedFileProvider}. Only the chosen app reads it. */

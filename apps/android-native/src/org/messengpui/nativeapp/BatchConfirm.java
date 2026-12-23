@@ -78,8 +78,9 @@ final class BatchConfirm {
             words.addView(name);
             boolean converted = encrypted && "image/gif".equals(item.mime);
             TextView size = new TextView(activity);
-            size.setText(android.text.format.Formatter.formatFileSize(activity, item.size)
-                    + (item.note == null ? "" : " \u00b7 " + item.note)
+            // A video that is still to be converted has no size yet, and its note says what it was.
+            size.setText((item.size < 0 ? item.note : android.text.format.Formatter.formatFileSize(activity, item.size)
+                    + (item.note == null ? "" : " \u00b7 " + item.note))
                     + (converted ? " \u00b7 Sent as a short video" : ""));
             size.setTextSize(13);
             words.addView(size);

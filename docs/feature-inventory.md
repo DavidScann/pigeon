@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows: 109 yes, 31 partly, 38 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
+**178 rows: 110 yes, 30 partly, 38 no.** State was read from our code on 2026-12-24; nothing was run on a device or an account.
 
 How to read it:
 
@@ -118,7 +118,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | GIF search | **no** | ref “Search GIPHY and Klipy” | facts, owner |
 | Send a GIF file | **yes**: MP4 in encrypted chats | `GifTranscoder.java:27` | live |
 | GIF, sticker or image from the keyboard or clipboard | **yes** | `PictureInput.java` | live |
-| Send a photo or video from the gallery | **partly**: up to 10 at once; photos over 8 MB are made smaller, videos up to 100 MB (25 MB in plain chats), MP4 only | `AttachChoices.java:39` | offline, live |
+| Send a photo or video from the gallery | **yes**: up to 10 at once; photos over 8 MB, and videos over the chat's limit or in another format, are made smaller on the phone | `AttachChoices.java:39`, `VideoMaker.java` | live |
 | Send several at once from the composer | **yes**: up to 10, each its own message | `FileBatch.java` | live |
 | Photo grid inside the attachment sheet † | **yes** | `RecentMedia.java` | live |
 | HD photo toggle | **partly**: the picked file is sent as it is; no choice of quality | `AttachmentInput.java:13`, ref “HD quality” | owner |

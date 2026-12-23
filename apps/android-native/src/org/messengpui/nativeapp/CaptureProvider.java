@@ -50,6 +50,12 @@ public final class CaptureProvider extends ContentProvider {
     /** The content URI the camera app writes to. */
     static Uri uri(boolean video) { return Uri.parse("content://" + AUTHORITY + "/" + pathFor(video)); }
 
+    /** Whether this is a capture of ours, rather than something another app offers. */
+    static boolean owns(Uri uri) {
+        return uri != null && capturePath(uri.getScheme(), uri.getEncodedAuthority(), uri.getEncodedPath(),
+                uri.getEncodedQuery(), uri.getEncodedFragment()) != null;
+    }
+
     /** The one cache file behind {@code uri}, or null for any other path. */
     static File file(Context context, Uri uri) {
         if (context == null || uri == null) return null;
