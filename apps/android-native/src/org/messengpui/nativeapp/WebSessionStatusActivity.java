@@ -603,6 +603,7 @@ public final class WebSessionStatusActivity extends Activity {
         dropRetainedViewer();
         retainedDetails = null;
         sends = new NativeSendFlow.Tracking();
+        BubbleActivity.forget();
         MessengerSyncState.signingOut = true;
         NativeChatDrafts.signingOut();
         // Log out in Settings has the inbox open underneath. No draft can be written back now.

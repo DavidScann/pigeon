@@ -9,6 +9,8 @@ import android.os.Looper;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.File;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -20,6 +22,11 @@ import java.util.concurrent.Executors;
  */
 public final class BubbleActivity extends Activity {
     private static final long POLL_MS = 1000;
+    /**
+     * Android destroys a collapsed bubble's screen, so what each chat's bubble sent is followed here: a send that
+     * fails afterwards returns its text the next time. Memory only. Main thread.
+     */
+    private static final Map<String, NativeSendFlow.Tracking> SENDS = new HashMap<>();
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -33,10 +40,12 @@ public final class BubbleActivity extends Activity {
     private WebChatTools tools;
     private NativeInboxController controller;
     private NativeInboxController.SavedState retained;
-    private final NativeSendFlow.Tracking sends = new NativeSendFlow.Tracking();
     /** The chat of this bubble, checked against the signed-in account; null until it has been. */
     private String account, thread, path;
     private boolean checking, over;
+
+    /** Sign-out: no typed text of the account stays. */
+    static void forget() { SENDS.clear(); }
 
     @Override protected void attachBaseContext(android.content.Context base) {
         super.attachBaseContext(base);
@@ -133,6 +142,8 @@ public final class BubbleActivity extends Activity {
                 getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE));
         final String owner = account;
         final File inbox = new File(path);
+        NativeSendFlow.Tracking sends = SENDS.computeIfAbsent(owner + ':' + thread,
+                chat -> new NativeSendFlow.Tracking());
         NativeSendFlow.Sender sender = new NativeSessionSender(settings, owner, inbox, worker,
                 task -> main.post(task), sends);
         controller = NativeInboxController.forReader(path, owner, new NativeWebInbox.Reader(sender), null);
