@@ -252,7 +252,10 @@ public final class WebSessionStatusActivity extends Activity {
         else if (openChatsWhenLive) {
             pendingThread = null;
             if (inboxView == null) apply(MessengerSyncState.get());
-            else openChatsWhenLive = false;
+            else {
+                openChatsWhenLive = false;
+                inboxView.showChats();
+            }
         }
     }
 
@@ -485,9 +488,6 @@ public final class WebSessionStatusActivity extends Activity {
 
         @Override public void press(SettingsRows.Id id) {
             switch (id) {
-                case REQUESTS: openList(NativeInboxController.ThreadList.REQUESTS); break;
-                case SPAM: openList(NativeInboxController.ThreadList.SPAM); break;
-                case ARCHIVED: openList(NativeInboxController.ThreadList.ARCHIVED); break;
                 case SOUNDS: openNotificationSettings(); break;
                 case BLOCKED: if (chatTools != null) chatTools.showBlocked(); break;
                 case RESTRICTED: if (chatTools != null) chatTools.showRestricted(thread -> openFromSettings(thread)); break;
@@ -537,12 +537,6 @@ public final class WebSessionStatusActivity extends Activity {
         pendingThread = thread;
         pendingAccount = accountId;
         openPendingThread();
-    }
-
-    private void openList(NativeInboxController.ThreadList list) {
-        closeSettings();
-        showInbox();
-        if (inboxView != null) inboxView.showList(list);
     }
 
     /** The page under the inbox: state, diagnostics and the ways to repair the connection. */

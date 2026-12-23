@@ -32,6 +32,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/ScreenParts.java" "$web_src/SettingsRows.java" "$web_src/SettingsList.java" "$web_src/SettingsScreen.java" \
     "$web_src/DarkMode.java" "$web_src/LogOutQuestion.java" "$web_src/ShareActivity.java" \
     "$web_repo/tests/web-session-host/SettingsTest.java" \
+    "$web_src/TabRules.java" "$web_repo/tests/web-session-host/TabRulesTest.java" \
     "$web_src/Presence.java" "$web_repo/tests/web-session-host/PresenceTest.java" \
     "$web_repo/tests/web-session-host/PeopleTest.java" \
     "$web_src/RowTime.java" "$web_repo/tests/web-session-host/RowTimeTest.java" \
@@ -165,6 +166,7 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PhotoSaverTe
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.StreetAddressesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.RecentSearchesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.SettingsTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.TabRulesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PresenceTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PeopleTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.RowTimeTest

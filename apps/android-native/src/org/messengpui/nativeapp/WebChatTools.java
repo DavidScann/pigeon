@@ -334,7 +334,51 @@ final class WebChatTools implements NativeInboxView.Features {
     void showOwnLink() { if (!disposed) manager.showOwnLink(); }
 
     /** The account's own picture, if this device holds it. Never asks the server. */
-    void ownAvatar(TextView view) { media.savedAvatar(view, NativeInboxAdapter.PERSON + account); }
+    @Override public void ownAvatar(TextView view) { media.savedAvatar(view, NativeInboxAdapter.PERSON + account); }
+
+    @Override public String ownAccount() { return account; }
+
+    @Override public void ownName(java.util.function.Consumer<String> done) {
+        if (disposed) return;
+        String inbox = inboxFile();
+        files.execute(() -> {
+            String saved = null;
+            try { saved = NativePeople.ownNameNative(inbox, account); }
+            catch (RuntimeException | LinkageError unreadable) { /* No name is shown. */ }
+            String name = SettingsRows.accountName(saved, account);
+            activity.runOnUiThread(() -> { if (!disposed) done.accept(name); });
+        });
+    }
+
+    @Override public void requestsWaiting(java.util.function.IntConsumer done) {
+        if (disposed) return;
+        java.util.concurrent.Future<NativeInbox.Page> read = NativeInbox.readThreadList(inboxFile(), account,
+                NativeInboxController.ThreadList.REQUESTS.code, null, 10);
+        files.execute(() -> {
+            try {
+                NativeInbox.Page page = read.get();
+                // A read that failed leaves the number as it was.
+                if (page == null || !page.isSuccess()) return;
+                int waiting = page.messages.size();
+                activity.runOnUiThread(() -> { if (!disposed) done.accept(waiting); });
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            } catch (java.util.concurrent.ExecutionException unread) { /* As above. */ }
+        });
+    }
+
+    private String inboxFile() {
+        return new java.io.File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getAbsolutePath();
+    }
+
+    @Override public android.graphics.drawable.Drawable tabIcon(TabRules.Tab tab, int color) {
+        return ChatHeaderIcon.drawable(tab == TabRules.Tab.CHATS ? ChatHeaderIcon.Icon.CHATS
+                : ChatHeaderIcon.Icon.MENU, color);
+    }
+
+    @Override public android.graphics.drawable.Drawable menuIcon(SettingsRows.Row row) {
+        return SettingsScreen.icon(palette, row);
+    }
 
     @Override public boolean removed(String thread) { return manager.deleted(thread); }
 
@@ -1561,9 +1605,8 @@ final class WebChatTools implements NativeInboxView.Features {
         }
     }
 
-    @Override public void styleListHeader(TextView compose, TextView settings) {
+    @Override public void styleListHeader(TextView compose) {
         if (compose != null) ChatHeaderIcon.apply(compose, ChatHeaderIcon.Icon.COMPOSE, dp(48));
-        if (settings != null) ChatHeaderIcon.apply(settings, ChatHeaderIcon.Icon.SETTINGS, dp(48));
     }
 
     @Override public void styleHeader(TextView back, TextView find, TextView call, TextView video, TextView menu) {

@@ -16,7 +16,7 @@ import java.util.List;
 final class SettingsRows {
     enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
             CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, RESTRICTED, OWN_LINK,
-            SEE_ACTIVE }
+            SEE_ACTIVE, SETTINGS }
 
     /** Also the titles of the screens these two rows open. */
     static final String BLOCKED_ROW = "Blocked", RESTRICTED_ROW = "Restricted profiles",
@@ -32,7 +32,7 @@ final class SettingsRows {
         Connection(String line) { this.line = line; }
     }
 
-    static final String CHATS = "Chats", PREFERENCES = "Preferences", PRIVACY = "Privacy & safety",
+    static final String PREFERENCES = "Preferences", PRIVACY = "Privacy & safety",
             ACCOUNT = "Account";
     static final String ACTIVE_STATUS = "Active status", SEE_ACTIVE_ROW = "See when others are active";
     static final String SEE_ACTIVE_NOTE = "This app does not show when you are active. Messenger may hide "
@@ -114,13 +114,6 @@ final class SettingsRows {
     static List<Section> of(Facts facts) {
         boolean open = facts.connection != Connection.SIGNING_OUT;
         List<Section> sections = new ArrayList<>();
-        if (facts.lists && open) {
-            List<Row> chats = new ArrayList<>();
-            chats.add(row(Id.REQUESTS, "Message requests", "", true));
-            chats.add(row(Id.SPAM, "Spam", "", true));
-            chats.add(row(Id.ARCHIVED, "Archived chats", "", true));
-            sections.add(new Section(CHATS, chats));
-        }
         boolean switches = facts.switches && open;
         List<Row> preferences = new ArrayList<>();
         preferences.add(row(Id.DARK_MODE, "Dark mode", facts.dark.label, open));
@@ -165,6 +158,16 @@ final class SettingsRows {
             account.add(new Row(Id.LOG_OUT, "Log out", "", false, false, open, true));
         sections.add(new Section(ACCOUNT, account));
         return Collections.unmodifiableList(sections);
+    }
+
+    /** The rows of the Menu page, under the account: the lists Chats leaves out, and Settings. */
+    static List<Section> menu() {
+        List<Row> rows = new ArrayList<>();
+        rows.add(row(Id.REQUESTS, "Message requests", "", true));
+        rows.add(row(Id.ARCHIVED, "Archive", "", true));
+        rows.add(row(Id.SPAM, "Spam", "", true));
+        rows.add(row(Id.SETTINGS, "Settings", "", true));
+        return Collections.singletonList(new Section("", rows));
     }
 
     private static Row row(Id id, String title, String note, boolean enabled) {

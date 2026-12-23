@@ -795,6 +795,10 @@ public final class ChatFixtureActivity extends Activity {
         return (NativeInboxView.Features) java.lang.reflect.Proxy.newProxyInstance(
                 ChatFixtureActivity.class.getClassLoader(), new Class<?>[] {NativeInboxView.Features.class}, (self, method, args) -> {
             switch (method.getName()) {
+                // The sample's database holds no name of its own for the account.
+                case "ownName":
+                    ((Consumer<String>) args[0]).accept("Sample Person");
+                    return null;
                 case "voice":
                     if (microphone.bar != null) microphone.end(true);
                     else microphone.start((NativeSendBar) args[1]);
@@ -1030,13 +1034,7 @@ public final class ChatFixtureActivity extends Activity {
         @Override public void name(Consumer<String> done) { done.accept("Sample Person"); }
         @Override public void avatar(TextView picture) { features.ownAvatar(picture); }
         @Override public void press(SettingsRows.Id id) {
-            NativeInboxController.ThreadList list = id == SettingsRows.Id.REQUESTS ? NativeInboxController.ThreadList.REQUESTS
-                    : id == SettingsRows.Id.SPAM ? NativeInboxController.ThreadList.SPAM
-                    : id == SettingsRows.Id.ARCHIVED ? NativeInboxController.ThreadList.ARCHIVED : null;
-            if (list != null) {
-                settings.dismiss();
-                view.showList(list);
-            } else if (id == SettingsRows.Id.BLOCKED) {
+            if (id == SettingsRows.Id.BLOCKED) {
                 features.showBlocked();
             } else if (id == SettingsRows.Id.RESTRICTED) {
                 features.showRestricted(thread -> { settings.dismiss(); view.openAtNewest(thread); });
