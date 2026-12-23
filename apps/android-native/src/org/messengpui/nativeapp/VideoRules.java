@@ -281,8 +281,9 @@ final class VideoRules {
     }
 
     /** The same before it is made, from the first way that will be tried. */
-    static String expected(Facts facts, Attempt first, long from) {
-        if (first.repack) return "Will be made into an MP4 from " + megabytes(from) + ".";
+    static String expected(Facts facts, Attempt first, long from, long limit) {
+        // One that fits is converted for its format alone.
+        if (first.repack || from <= limit) return "Will be made into an MP4 from " + megabytes(from) + ".";
         int[] size = shown(first.width, first.height, facts.rotation);
         return "Will be made smaller to " + size[0] + " \u00d7 " + size[1] + " from " + megabytes(from) + ".";
     }

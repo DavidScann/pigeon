@@ -237,8 +237,10 @@ public final class VideoRulesTest {
         VideoRules.Facts facts = facts(60, 1920, 1080);
         facts.rotation = 90;
         String upright = VideoRules.expected(facts, new VideoRules.Attempt(false, 1280, 720, 1, 30, 0, false),
-                312_000_000);
+                312_000_000, 100_000_000);
         check(upright.contains("720 \u00d7 1280"), "as it is shown: " + upright);
+        check("Will be made into an MP4 from 2 MB.".equals(VideoRules.expected(facts,
+                new VideoRules.Attempt(false, 1280, 720, 1, 30, 0, false), 2_000_000, 25_000_000)), "fits, wrong format");
         check("Made into an MP4 from 20 MB.".equals(VideoRules.said(true, 0, 0, 20_000_000)), "moved");
     }
 }

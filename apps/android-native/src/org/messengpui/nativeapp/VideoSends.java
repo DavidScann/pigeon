@@ -156,7 +156,7 @@ final class VideoSends {
         try (VideoInput input = flow.open(uri, stated, quiet)) {
             VideoRules.Facts facts = flow.facts(input, quiet);
             String said = VideoRules.expected(facts, VideoRules.plan(facts, LargeAttachment.limit(encrypted),
-                    VideoFlow.toneMaps()).get(0), input.length());
+                    VideoFlow.toneMaps()).get(0), input.length(), LargeAttachment.limit(encrypted));
             preview[0] = new AndroidVideo(input).preview();
             return said;
         }

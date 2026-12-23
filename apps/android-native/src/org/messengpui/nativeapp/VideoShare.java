@@ -65,7 +65,7 @@ final class VideoShare {
         if (asItIs(encrypted) || facts == null) return null;
         try {
             return VideoRules.expected(facts, VideoRules.plan(facts, LargeAttachment.limit(encrypted), toneMaps)
-                    .get(0), original);
+                    .get(0), original, LargeAttachment.limit(encrypted));
         } catch (VideoRules.Refused no) { return null; }
     }
 
