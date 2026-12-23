@@ -155,10 +155,14 @@ fn a_closed_recording_writes_its_table() {
     let mut recording = start(&folder.join("inbox.sqlite3"));
     shape::table().calls(Source::Other, &[call("shapeProbeClosing", vec![])]);
     let writer = recording.writer.take().unwrap();
-    let before = Instant::now();
     drop(recording);
+    // Not a bare join: a writer that never ends must fail the test, not hang it.
+    let deadline = Instant::now() + EVERY - Duration::from_secs(1);
+    while !writer.is_finished() {
+        assert!(Instant::now() < deadline, "closing does not wait for the next turn");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     writer.join().unwrap();
-    assert!(before.elapsed() < EVERY, "closing does not wait for the next turn");
     assert!(fs::read_to_string(folder.join("shape.tsv")).unwrap().contains("shapeProbeClosing"));
     fs::remove_dir_all(folder).unwrap();
 }
