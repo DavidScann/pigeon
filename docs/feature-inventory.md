@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**177 rows: 95 yes, 31 partly, 51 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
+**178 rows: 100 yes, 32 partly, 46 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
 
 How to read it:
 
@@ -37,11 +37,11 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Muted marker on a row | **yes** | `NativeInboxAdapter.java:1280` | — |
 | Draft shown in the row | **yes** | `NativeInboxAdapter.java:1298` | — |
 | Load older chats | **partly**: saved chats page; more from the server is asked for only in limited rounds | `NativeInboxView.java:465`, `history.rs:19` | live |
-| Long press a chat: mute, delete, leave, block, info | **partly**: no archive, pin, mark unread or report | `ChatDetails.java:160`, `WebChatTools.java:658` | offline, facts |
+| Long press a chat: mute, delete, leave, block, info | **partly**: no pin to top or report; archive in plain chats only | `ChatDetails.java`, `WebChatTools.java` | facts, live |
 | Swipe a chat for actions | **yes**: a swipe opens the row's own menu | `SwipeRow.java` | — |
-| Mark a chat read or unread | **yes**: unread is kept on this device only | `ChatDetails.java:35` | live |
+| Mark a chat read or unread | **yes**: unread also reaches the account in plain chats; encrypted ones stay marked on this device | `ChatDetails.java`, `gateway/unread.rs` | live |
 | Unread filter | **yes** | `NativeInboxView.java:417` | — |
-| Archive a chat | **no** | ref “Archive” | facts |
+| Archive a chat | **partly**: plain chats, with unarchive | `ChatManageFlow.java`, `gateway/archive.rs` | live, facts |
 | Archived chats list | **yes** | `SettingsRows.java:92` | live |
 | Pin a chat to the top | **no** | ref “Pin” | facts |
 | Message requests and Spam lists | **yes** | `SettingsRows.java:90`, `SettingsRows.java:91` | live |
@@ -82,7 +82,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Incoming typing indicator | **yes**: a bubble with moving dots, names in a group | `TypingDots.java` | live |
 | Big emoji | **yes** | `EmojiText.java:16` | — |
 | Tappable web links | **yes** | `ChatLinks.java:45` | — |
-| Tappable phone numbers, emails and street addresses | **partly**: emails open and phone numbers offer the dialler; street addresses are not marked | `ChatLinks.java` | offline |
+| Tappable phone numbers, emails and street addresses | **yes**: addresses where Android's own classifier is sure (Android 9 and later) | `ChatLinks.java`, `StreetAddresses.java` | — |
 | Select part of a message's text | **yes** | `NativeInboxAdapter.java:590` | — |
 | Link preview cards received | **yes** | `LinkCardView.java:16` | live |
 | Link preview on links we send | **no** | `LinkCard.java:10` | facts |
@@ -94,8 +94,9 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Voice message transcription | **no** | ref “Transcribe” | outside |
 | Files received | **yes**: up to 8 MiB | `AttachmentInput.java:9` | live |
 | View-once photos and videos | **partly**: encrypted ones leave a line; the media cannot be opened | `inbox_state.rs` | facts, live |
-| Received location and live location | **partly**: a line in encrypted chats, no map or place | `inbox_state.rs` | facts, live |
-| Received contact card | **partly**: a line in encrypted chats | `inbox_state.rs` | facts, live |
+| Received location and live location | **partly**: a card with “Open in maps” in encrypted chats; no map picture, and a live one is not followed | `ReadableCard.java`, `inbox_readable.rs` | live, facts |
+| Received contact card | **partly**: one of the two forms in encrypted chats, with call, email and Add to contacts; the other keeps a line | `ReadableContent.java`, `readable.rs` | live, facts |
+| Several photos sent together in one bubble | **yes**: photos and videos of one sender within two minutes | `PhotoRuns.java`, `PhotoGridRow.java` | — |
 | Disappearing messages honoured | **partly**: encrypted chats; only timers learned from received messages | `NativeInboxView.java:2320` | live |
 | Turn disappearing messages on or off † | **no** | ref “View Once Off” | facts |
 | Vanish mode † | **no** | ref “Vanish Mode” | facts |
@@ -130,7 +131,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Share current or live location | **no** | ref “Share location” | facts |
 | Share a contact | **no** | ref “Share contact” | facts |
 | Create a poll | **partly**: plain groups | `ChatDetails.java:134` | live, facts |
-| Vote in a poll, see voters | **partly**: plain groups; cannot add an option; encrypted polls dropped | `PollCard.java:104` | live, facts |
+| Vote in a poll, see voters | **partly**: plain groups; cannot add an option; encrypted polls show their question and options only | `PollCard.java:104`, `ReadableCard.java` | live, facts |
 | Create an event or reminder | **no** | ref “Create event” | facts |
 | Schedule a message | **no** | ref “Schedule message” | facts |
 | Send silently † | **no** | ref “Silent” | facts |
@@ -150,7 +151,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Copy text | **yes** | `MessageActions.java:16` | — |
 | Forward to several chats | **yes**: one Send per chat | `ForwardSheet.java:50` | live |
 | Edit your message | **yes** | `MessageActions.java:16` | live |
-| See earlier versions of an edited message † | **no**: only “Edited” | `NativeInboxAdapter.java:793` | facts |
+| See earlier versions of an edited message † | **yes**: the texts this phone had before each edit, at most ten | `inbox_readable.rs`, `WebChatTools.java` | live |
 | Unsend for everyone | **yes** | `MessageOverlay.java:68` | live |
 | Remove for you | **yes**: encrypted chats remove on this device only | `MessageActions.java:18` | live |
 | Pin a message and list pins | **partly**: plain chats | `MessageActions.java:17`, `PinnedMessagesScreen.java:22` | live, facts |
@@ -167,7 +168,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Save to gallery, save a copy | **yes**: gallery save from Android 10 | `MediaViewer.java:266` | — |
 | Share and forward from the viewer | **yes** | `MediaViewer.java:270` | — |
 | Reply or react from the viewer † | **yes** | `MediaViewer.java`, `ViewerAnswer.java` | live |
-| Auto-save received photos | **no** | ref “Auto-save photos” | owner |
+| Auto-save received photos | **yes**: off by default; Android 10 and later; never a disappearing photo | `PhotoSaver.java`, `inbox_autosave.rs` | live |
 | Shared albums in groups | **no** | ref “View album” | facts |
 
 ## Chat details
@@ -175,7 +176,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Feature | State here | Proof | Needs |
 | --- | --- | --- | --- |
 | Details screen with call, mute and search buttons | **yes** | `ChatDetailsScreen.java:25` | — |
-| View a person's profile | **no** | ref “See profile” | offline |
+| View a person's profile | **yes**: a page from what is saved here; the public profile opens in the browser | `PersonPage.java`, `PersonScreen.java` | — |
 | Search in the conversation | **partly**: saved messages; server search in plain chats only | `NativeInboxView.java:310`, `ServerSearch.java:14` | live, facts |
 | Change theme for everyone | **partly**: plain chats, only themes already seen, color only | `ChatManager.java:326` | live, facts |
 | Theme backgrounds and gradients | **no** | `ChatManager.java:321` | facts |
@@ -198,7 +199,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Group name | **yes** | `ChatDetails.java:131` | live |
 | Group photo | **yes** | `ChatDetails.java:133` | live |
 | Leave group | **yes** | `ChatDetails.java:191` | live |
-| Make or remove admins | **no** | ref “Add chat admin?” | facts |
+| Make or remove admins | **partly**: plain groups; roles show once the server resends them | `ChatManager.java`, `gateway/admin.rs` | live, facts |
 | Approve people who ask to join | **no** | ref “Admin approval” | facts |
 | Invite link and QR code for a group | **no** | ref “Copy group link” | facts |
 | Send messages in encrypted groups | **yes**: tried only on synthetic data | `NativeSendBar.java:33` | live |
@@ -261,6 +262,6 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Upload or sync phone contacts | **no** | ref “Upload contacts” | facts, owner |
 | Share into the app from other apps | **yes** | `ShareActivity.java:23` | live |
 | Chat shortcuts and direct share targets | **yes** | `ChatShortcuts.java:30` | — |
-| Open m.me and fb-messenger links | **partly**: a saved chat by its number; a username goes to the browser | `IncomingLink.java`, `LinkActivity.java` | facts |
+| Open m.me and fb-messenger links | **partly**: a saved chat by its number, or by a username one saved contact has; else the browser | `IncomingLink.java`, `LinkActivity.java` | live |
 | Reconnect after restart | **yes** | `AndroidManifest.xml:9` | — |
 | Marketplace and business chats, ads, shops | **no** | ref “Marketplace” | outside |

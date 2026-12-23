@@ -34,6 +34,7 @@ public final class InConversationTest {
         typingDoesNotMoveAReaderFurtherUp();
         theDotsRunOnlyWhileDrawn();
         theListSaysWhenPicturesMayMove();
+        aRestoredReplyNamesItsAuthor();
         System.out.println("PASS " + assertions + " in conversation assertions.");
     }
 
@@ -41,6 +42,22 @@ public final class InConversationTest {
             boolean unsent) {
         return new NativeInbox.Message(id, THREAD, sender, body, at, null, null, null, false, -1, name, false,
                 kind, false, unsent, null);
+    }
+
+    /** A draft from an earlier run has only the ID of the message it answers. */
+    private static void aRestoredReplyNamesItsAuthor() {
+        java.util.List<NativeInbox.Message> rows = java.util.Arrays.asList(
+                said("mine", "local-owner", null, 9_000, NativeInbox.KIND_TEXT, "mine", false), text("theirs", 8_000));
+        try (PhotoGridTest.Chat chat = new PhotoGridTest.Chat(PhotoGridTest.page(null, rows))) {
+            check("Robin".equals(chat.h.view.repliedTo(new NativeInboxCompose.Reply("theirs", "", "words"))),
+                    "their message, by its ID");
+            check("yourself".equals(chat.h.view.repliedTo(new NativeInboxCompose.Reply("mine", "", "mine"))),
+                    "one's own, by its ID");
+            check(chat.h.view.repliedTo(new NativeInboxCompose.Reply("gone", "", "words")) == null,
+                    "nobody is guessed for a message that is not here");
+            check("Robin".equals(chat.h.view.repliedTo(new NativeInboxCompose.Reply("gone", "peer", "words"))),
+                    "a known sender is still found by their other messages");
+        }
     }
 
     private static NativeInbox.Message voice(String id, long at) {

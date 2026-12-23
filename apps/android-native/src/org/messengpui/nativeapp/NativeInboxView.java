@@ -2790,11 +2790,15 @@ final class NativeInboxView {
     }
 
     /** Whom the composer's reply answers. A saved draft keeps no name, so the open messages are asked. */
-    private String repliedTo(NativeInboxCompose.Reply reply) {
+    String repliedTo(NativeInboxCompose.Reply reply) {
         if (controller.isOwner(reply.sender)) return "yourself";
         if (reply.name != null || displayed == null) return reply.name;
         for (NativeInbox.Message message : displayed.history.rows) {
-            if (message.senderId.equals(reply.sender) && message.senderName != null) return message.senderName;
+            // A draft from an earlier run knows the message, not who wrote it.
+            boolean written = reply.sender.isEmpty() ? message.id.equals(reply.id)
+                    : message.senderId.equals(reply.sender);
+            if (written && controller.isOwner(message.senderId)) return "yourself";
+            if (written && message.senderName != null) return message.senderName;
         }
         return null;
     }
