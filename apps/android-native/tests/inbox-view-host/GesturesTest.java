@@ -177,6 +177,7 @@ public final class GesturesTest {
             tap(row);
             check(s.session.sent.equals(Arrays.asList(THREAD + "|react|m2|" + HEART)), "sent " + s.session.sent);
             tap(row);
+            check(!timed(s, "m2", row), "a third tap does not even show the time");
             tap(row);
             check(s.session.sent.size() == 1, "a third and fourth tap add nothing: " + s.session.sent);
             row.getChildAt(BODY).runDelayed();
@@ -274,6 +275,11 @@ public final class GesturesTest {
             LinearLayout row = s.h.row(0, null);
             swipe(row, 180, 90, 100);
             check(s.phone.did.isEmpty() && row.getChildAt(0).getTranslationX() == 0, "mostly vertical scrolls");
+            touch(row, MotionEvent.ACTION_DOWN, 180, 40, 0);
+            touch(row, MotionEvent.ACTION_MOVE, 170, 90, 30);
+            touch(row, MotionEvent.ACTION_MOVE, 70, 60, 60);
+            touch(row, MotionEvent.ACTION_UP, 70, 60, 90);
+            check(s.phone.did.isEmpty(), "a drag that set off downward stays a scroll");
             swipe(row, 230, 120, 0);
             check(s.phone.did.isEmpty(), "the end edge belongs to the system");
             swipe(row, 30, -80, 0);

@@ -22,6 +22,7 @@ public final class RecentSearchesTest {
         check(RecentSearches.parse(saved).size() == RecentSearches.MAX
                 && RecentSearches.parse(saved).get(0).equals("12") && !RecentSearches.parse(saved).contains("2"),
                 "the last ten");
+        check(saved.split("\n").length == RecentSearches.MAX, "and no more are stored");
         check(RecentSearches.removed("a\nb", "a").equals("b"), "one removed");
         check(RecentSearches.added("a", null).equals("a") && RecentSearches.added("a", "").equals("a")
                 && RecentSearches.added("a", "two\nlines").equals("a"), "only an ID is kept");
