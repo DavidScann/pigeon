@@ -14,6 +14,7 @@ mod json;
 pub mod machine;
 pub mod manage;
 pub mod people;
+pub mod pin_chat;
 pub mod polls;
 pub mod request;
 pub mod response;

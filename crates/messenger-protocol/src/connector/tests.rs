@@ -1513,6 +1513,41 @@ fn pin_and_unpin_are_one_task_each_answered_by_its_completion() {
 }
 
 #[test]
+fn a_chat_pin_is_one_task_sent_once_and_takes_an_encrypted_chat() {
+    let mut h = harness();
+    let pinned = h.connector.set_chat_pinned(THREAD, Some(1_700_000_000_000), false).unwrap();
+    let unpinned = h.connector.set_chat_pinned(THREAD + 1, None, true).unwrap();
+    let frames = h.wire.take_sent();
+    let sent: Vec<Value> =
+        frames.iter().filter(|f| matches!(f, Frame::Data(_))).map(request_json).collect();
+    assert_eq!(sent.len(), 2);
+    for (request, (thread, at)) in sent.iter().zip([(THREAD, Some(1_700_000_000_000i64)), (THREAD + 1, None)]) {
+        let batch: Value = serde_json::from_str(request["payload"].as_str().unwrap()).unwrap();
+        assert_eq!(batch["tasks"].as_array().unwrap().len(), 1);
+        let task = &batch["tasks"][0];
+        assert_eq!((task["label"].as_str(), task["queue_name"].as_str()), (Some("158"), Some("pin_thread")));
+        let payload: Value = serde_json::from_str(task["payload"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["thread_key"], thread);
+        assert_eq!(payload["pinned_timestamp"].as_i64(), at);
+        assert!(payload["offline_threading_id"].as_str().unwrap().parse::<i64>().unwrap() > 0);
+        assert_eq!(payload.as_object().unwrap().len(), 2 + usize::from(at.is_some()));
+    }
+    // A refusal is told; silence stays silence. Neither is sent again.
+    let completion = call("mailboxTaskCompletionApiOnTaskCompletion", vec![int(pinned), json!(false)]);
+    answer(&h.wire, StreamId(0), Some(1), vec![completion]);
+    let events = h.poll(1);
+    assert!(events.contains(&ConnectorEvent::ManageResult {
+        task_id: pinned, outcome: ChatOutcome::Rejected, created: None }));
+    h.wire.take_sent();
+    let events = h.poll(120);
+    assert!(events.contains(&ConnectorEvent::ManageResult {
+        task_id: unpinned, outcome: ChatOutcome::Unanswered, created: None }));
+    assert!(!h.wire.take_sent().iter().any(|f| matches!(f, Frame::Data(_))));
+    assert!(h.connector.set_chat_pinned(0, None, false).is_err());
+    assert!(h.connector.set_chat_pinned(-1, Some(1), true).is_err());
+}
+
+#[test]
 fn a_chat_that_cut_over_to_encryption_takes_no_removal_task() {
     let mut h = harness();
     let pending = h

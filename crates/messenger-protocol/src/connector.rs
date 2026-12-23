@@ -17,6 +17,7 @@ mod history;
 mod http;
 mod manage;
 mod people;
+mod pinned_chats;
 mod polls;
 mod search;
 mod transport;
