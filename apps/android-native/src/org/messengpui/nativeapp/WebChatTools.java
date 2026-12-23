@@ -1476,7 +1476,8 @@ final class WebChatTools implements NativeInboxView.Features {
         if (chosen.isEmpty()) return;
         if (chosen.size() > FileBatch.LIMIT) { note("Choose up to " + FileBatch.LIMIT + " files at a time."); return; }
         files.execute(() -> {
-            if (chosen.size() == 1)
+            // A sticker is one file, whatever a picker returns.
+            if (chosen.size() == 1 || sticker)
                 prepare(() -> open(chosen.get(0), null), bar, thread, opened, encrypted, sticker);
             else collect(chosen, uri -> open(uri, null), bar, thread, opened, encrypted);
         });

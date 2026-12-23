@@ -426,10 +426,11 @@ public final class ChatFixtureActivity extends Activity {
     }
 
     /**
-     * The chat "Long" takes texts and replies and pretends an answer two seconds later. Nothing leaves the
+     * The chat "Long" takes texts, replies and files and pretends an answer two seconds later. Nothing leaves the
      * device and no file is changed: a saved message is only added to the pages read here, until the
      * process ends. A text with "refuse" in it is refused, one with "unknown" stays unconfirmed, one with
-     * "lost" is confirmed and never saved, and any other is saved.
+     * "lost" is confirmed and never saved, and any other is saved. A file counts by its caption, else its name,
+     * and is saved as that text.
      */
     private static final class LongSends {
         static final NativeSendFlow.Tracking TRACKING = new NativeSendFlow.Tracking();
@@ -544,13 +545,58 @@ public final class ChatFixtureActivity extends Activity {
         @Override public boolean live() { return true; }
     }
 
+    /**
+     * A microphone that records nothing, since this package has no permission: the button, the time, the hold and
+     * what letting go does are the real ones.
+     */
+    private final class PretendRecording implements Runnable {
+        private final android.os.Handler clock = new android.os.Handler(android.os.Looper.getMainLooper());
+        private NativeSendBar bar;
+        private long since;
+
+        boolean start(NativeSendBar wanted) {
+            bar = wanted;
+            since = android.os.SystemClock.elapsedRealtime();
+            run();
+            return true;
+        }
+
+        @Override public void run() {
+            if (bar == null) return;
+            bar.voiceState(true, VoiceRecorder.elapsed(android.os.SystemClock.elapsedRealtime() - since));
+            clock.postDelayed(this, 250);
+        }
+
+        void end(boolean review) {
+            NativeSendBar was = bar;
+            bar = null;
+            clock.removeCallbacks(this);
+            if (was == null) return;
+            was.voiceState(false, null);
+            if (review) new android.app.AlertDialog.Builder(ChatFixtureActivity.this).setTitle("Send this voice note?")
+                    .setMessage("Sample: nothing was recorded and nothing is sent.")
+                    .setPositiveButton("Close", null).show();
+        }
+    }
+
     /** The real screen parts with a pretend server search. "lost" fails until it is asked a second time. */
-    private static NativeInboxView.Features searching(WebChatTools features) {
+    private NativeInboxView.Features searching(WebChatTools features) {
+        PretendRecording microphone = new PretendRecording();
         long[] due = {0, 0, 0};
         String[] asked = {""};
         return (NativeInboxView.Features) java.lang.reflect.Proxy.newProxyInstance(
                 ChatFixtureActivity.class.getClassLoader(), new Class<?>[] {NativeInboxView.Features.class}, (self, method, args) -> {
             switch (method.getName()) {
+                case "voice":
+                    if (microphone.bar != null) microphone.end(true);
+                    else microphone.start((NativeSendBar) args[1]);
+                    return null;
+                case "voiceHold":
+                    return microphone.start((NativeSendBar) args[1]);
+                case "voiceRelease":
+                case "voiceDiscard":
+                    microphone.end("voiceRelease".equals(method.getName()));
+                    return null;
                 case "searchServer":
                     due[1] = asked[0].equals(args[1]) ? 1 : 0;
                     asked[0] = (String) args[1];
@@ -608,6 +654,10 @@ public final class ChatFixtureActivity extends Activity {
             }
             @Override public long reply(String thread, NativeSendFlow.Kind kind, String target, String text) {
                 return "long".equals(thread) ? LongSends.take(target, text) : 0;
+            }
+            @Override public long sendFile(String thread, NativeSendFlow.Kind kind, NativeSendFlow.File file) {
+                return "long".equals(thread)
+                        ? LongSends.take(null, file.caption.isEmpty() ? file.name : file.caption) : 0;
             }
             @Override public String savedAs(long session, long request) { return LongSends.savedAs(request); }
             @Override public NativeSendFlow.Outcome outcome(long request) { return LongSends.outcome(request); }
@@ -705,6 +755,12 @@ public final class ChatFixtureActivity extends Activity {
             else if (id == SettingsRows.Id.PREVIEWS) previews = on;
         }
         @Override public void dark(DarkMode.Choice choice) { DarkMode.apply(ChatFixtureActivity.this, choice); }
+    }
+
+    /** For the attachment picker, which needs no permission. */
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (features != null) features.result(request, result, data);
     }
 
     @Override public void onBackPressed() { if (view != null) view.back(); else finish(); }

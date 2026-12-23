@@ -27,6 +27,12 @@ final class MediaCleaner {
         }
     }
 
+    /**
+     * The most ranges of a picture, or boxes side by side in a movie, that are followed. Real files have far
+     * fewer. A file made of millions of tiny parts is not cleaned, so that it cannot use up the memory.
+     */
+    static final int MAX_PARTS = 10_000;
+
     private MediaCleaner() {}
 
     /** The file without those entries, or null when it cannot be parsed for certain. {@code file} is not changed. */
@@ -68,8 +74,11 @@ final class MediaCleaner {
 
         void keep(int from, int length) {
             if (length == 0) return;
-            parts.add(new int[] {from, length});
             size += length;
+            // Neighbouring ranges are one, so only what is left out makes a new part.
+            int[] last = parts.isEmpty() ? null : parts.get(parts.size() - 1);
+            if (last != null && last[0] >= 0 && last[0] + last[1] == from) last[1] += length;
+            else parts.add(new int[] {from, length});
         }
 
         void add(byte[] bytes) {
@@ -79,7 +88,7 @@ final class MediaCleaner {
         }
 
         Cleaned done() {
-            if (size > AttachmentInput.LIMIT) return null;
+            if (size > AttachmentInput.LIMIT || parts.size() > MAX_PARTS) return null;
             byte[] made = new byte[size];
             int at = 0;
             for (int[] part : parts) {
@@ -370,7 +379,7 @@ final class MediaCleaner {
                 if (!top) return null;
                 size = end - at;
             }
-            if (size < head || size > end - at) return null;
+            if (size < head || size > end - at || found.size() == MAX_PARTS) return null;
             found.add(new Box(at, (int) size, head, new String(d, at + 4, 4, StandardCharsets.ISO_8859_1)));
             at += (int) size;
         }
@@ -473,8 +482,16 @@ final class MediaCleaner {
             return true;
         }
 
+        /** Whether an offset is inside a media box. They are listed in the order of the file. */
         private boolean sample(long at) {
-            for (Box box : media) if (at >= box.body() && at < box.end()) return true;
+            int low = 0, high = media.size() - 1;
+            while (low <= high) {
+                int middle = (low + high) >>> 1;
+                Box box = media.get(middle);
+                if (at < box.body()) high = middle - 1;
+                else if (at >= box.end()) low = middle + 1;
+                else return true;
+            }
             return false;
         }
 

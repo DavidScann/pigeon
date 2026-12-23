@@ -30,6 +30,7 @@ public final class MediaCleanerTest {
         movie();
         movieRefused();
         otherTypes();
+        manyParts();
         damaged();
         System.out.println("MediaCleanerTest: " + assertions + " assertions passed");
     }
@@ -480,6 +481,28 @@ public final class MediaCleanerTest {
                 && "image/webp".equals(MediaCleaner.imageType(webpFile(riff("VP8 ", "x"))))
                 && MediaCleaner.imageType(FTYP) == null && MediaCleaner.imageType(new byte[2]) == null,
                 "the picture types by their first bytes");
+    }
+
+    /** Files made of very many tiny parts are turned down instead of followed. */
+    private static void manyParts() {
+        ByteArrayOutputStream comments = new ByteArrayOutputStream(), boxes = new ByteArrayOutputStream();
+        byte[] comment = segment(0xfe, "x"), table = segment(0xdd, 0, 1), free = box("free");
+        for (int i = 0; i <= MediaCleaner.MAX_PARTS; i++) {
+            comments.write(comment, 0, comment.length);
+            comments.write(table, 0, table.length);
+            boxes.write(free, 0, free.length);
+        }
+        refused(jpeg(comments.toByteArray()), "ten thousand left-out segments between kept ones");
+        refused(join(movieFile(trak("vide", SAMPLE)), boxes.toByteArray()), "ten thousand boxes");
+        ByteArrayOutputStream pieces = new ByteArrayOutputStream();
+        for (int i = 0; i <= MediaCleaner.MAX_PARTS; i++) pieces.write(table, 0, table.length);
+        check(MediaCleaner.parse(jpeg(pieces.toByteArray())) != null, "kept neighbours are one part");
+        // Two media boxes: an offset may point into either.
+        byte[] two = join(FTYP, box("mdat", "samples!"), box("mdat", "more"),
+                box("moov", box("mvhd", new byte[20]), trak("vide", SAMPLE + 16), trak("soun", SAMPLE)));
+        check(MediaCleaner.parse(two) != null, "offsets in the first and the second media box");
+        refused(join(FTYP, box("mdat", "samples!"), box("mdat", "more"),
+                box("moov", box("mvhd", new byte[20]), trak("vide", SAMPLE + 8))), "an offset on a box header");
     }
 
     /** Every cut and a great many changed bytes: never an exception, never a result that does not parse. */
