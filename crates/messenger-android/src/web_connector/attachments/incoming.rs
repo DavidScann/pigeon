@@ -5,8 +5,9 @@
 use super::*;
 use crate::web_connector::cards;
 use messenger_core::sqlite::inbox::{
-    MAX_CARDS_PER_MESSAGE, MAX_CHANGES, MediaOutcome, MessageCard, PlainCard, PlainMedia,
+    MAX_CARDS_PER_MESSAGE, MAX_CHANGES, MediaOutcome, MessageCard, PlainCard, PlainMedia, Readable, StoredPlace,
 };
+use messenger_protocol::e2ee_message::Place;
 use messenger_protocol::lightspeed::{AttachmentCta, AttachmentKind, AttachmentRef, Message};
 
 const MAX_WAITING: usize = 128;
@@ -28,11 +29,44 @@ struct Group {
     media: bool,
 }
 
+/// The button type of a live location.
+const LIVE_LOCATION: &str = "xma_live_location_sharing";
+
+/// The place a card's button names, with the card's words for it. Only the address form known
+/// from encrypted chats is read, so any other stays the card it was. Unverified live.
+fn place(group: &Group) -> Option<StoredPlace> {
+    if group.media || !group.parts.is_empty() {
+        return None;
+    }
+    let live = group.buttons.iter().any(|b| b.kind.as_deref() == Some(LIVE_LOCATION));
+    group.cards.iter().find_map(|row| {
+        let card = &row.card;
+        let own = group.buttons.iter().filter(|b| {
+            b.attachment_id.is_none() || row.attachment_id.is_none() || b.attachment_id == row.attachment_id
+        });
+        let name = card.title.as_deref().or(card.header_title.as_deref()).unwrap_or_default();
+        let address = card.subtitle.as_deref().unwrap_or_default();
+        own.flat_map(|b| [b.native_url.as_deref(), b.action_url.as_deref()])
+            .chain([card.action_url.as_deref()])
+            .flatten()
+            .find_map(|url| Place::from_link(url, name, address, live))
+            .map(|found| StoredPlace {
+                latitude_e7: found.latitude_e7,
+                longitude_e7: found.longitude_e7,
+                name: found.name,
+                address: found.address,
+                live: found.live,
+            })
+    })
+}
+
 /// A card to save once its message's text is saved.
 struct Shown {
     key: Key,
     group: Group,
     card: MessageCard,
+    /// Saved as this place instead of as the card.
+    place: Option<StoredPlace>,
     /// The message has nothing but its card to store.
     only: bool,
 }
@@ -366,6 +400,12 @@ impl Incoming {
                 continue;
             }
             let text = group.original.as_ref().is_some_and(|m| !m.body.is_empty());
+            if lock(&shared.pictures).attachments.parts(&key.0, &key.1).is_empty()
+                && let Some(place) = place(&group)
+            {
+                shown.push(Shown { key, card: MessageCard::default(), group, only: true, place: Some(place) });
+                continue;
+            }
             let card = cards::plain(&group.cards, &group.buttons);
             if let Some(card) = &card
                 && group.parts.is_empty()
@@ -373,7 +413,7 @@ impl Incoming {
                 && lock(&shared.pictures).attachments.parts(&key.0, &key.1).is_empty()
             {
                 let only = !group.media;
-                shown.push(Shown { key, card: card.clone(), group, only });
+                shown.push(Shown { key, card: card.clone(), group, only, place: None });
                 continue;
             }
             if group.parts.is_empty() && text {
@@ -423,7 +463,7 @@ impl Incoming {
                 }
                 if let Some(card) = card {
                     // The media stored the message; the card only joins it.
-                    shown.push(Shown { key: key.clone(), group: Group::default(), card, only: false });
+                    shown.push(Shown { key: key.clone(), group: Group::default(), card, only: false, place: None });
                 }
                 if group.parts.is_empty() && group.sticker.is_some() {
                     let sticker = group.sticker;
@@ -466,6 +506,10 @@ impl Incoming {
         let mut inserted = 0;
         let mut changed = 0;
         let mut replies = Vec::new();
+        let (places, shown): (Vec<_>, Vec<_>) = shown.into_iter().partition(|s| s.place.is_some());
+        for item in places {
+            self.save_place(store, account, item, &mut inserted, &mut changed, &mut replies)?;
+        }
         let mut remaining = shown.into_iter();
         loop {
             let chunk: Vec<_> = remaining.by_ref().take(MAX_CHANGES).collect();
@@ -506,6 +550,48 @@ impl Incoming {
         }
         changed += save_links(store, account, &replies)?;
         Ok((inserted, changed))
+    }
+}
+
+impl Incoming {
+    /// Save a place with its message, marking the message as one.
+    fn save_place(
+        &mut self,
+        store: &mut InboxStore,
+        account: &str,
+        item: Shown,
+        inserted: &mut usize,
+        changed: &mut usize,
+        replies: &mut Vec<ReplyLink>,
+    ) -> Result<(), (&'static str, &'static str)> {
+        let Some(place) = &item.place else { return Ok(()) };
+        let kind = if place.live { MessageKind::LiveLocation } else { MessageKind::Location };
+        let (thread, id) = (&item.key.0, &item.key.1);
+        let _writer = inbox_write_lock();
+        let outcome = store
+            .apply_plain_media(account, &[PlainMedia { thread, id, original: item.group.original.as_ref(), kind }])
+            .map_err(|e| ("places", e.code()))?
+            .into_iter()
+            .next();
+        match outcome {
+            Some(MediaOutcome::Pending) => {
+                self.keep(item.key, item.group);
+                return Ok(());
+            }
+            Some(MediaOutcome::Inserted) => *inserted += 1,
+            Some(MediaOutcome::Updated | MediaOutcome::Unchanged) => {}
+            _ => return Ok(()),
+        }
+        let marked = matches!(outcome, Some(MediaOutcome::Updated));
+        let Some(message) = store.message(id).map_err(|e| ("places", e.code()))? else { return Ok(()) };
+        let saved = store
+            .store_readable(account, thread, id, &message.sender_id, Readable::Place(place))
+            .map_err(|e| ("places", e.code()))?;
+        *changed += usize::from(saved || marked);
+        if let Some(target_id) = item.group.reply {
+            replies.push(ReplyLink { thread_id: item.key.0, message_id: item.key.1, target_id });
+        }
+        Ok(())
     }
 }
 
@@ -653,6 +739,41 @@ mod tests {
         // Neither card is a download.
         assert!(f.shared.parts("42", "a").is_none() && f.parts("a").is_empty());
         assert_eq!(f.apply(&page), (0, 0));
+    }
+
+    fn pointed(id: &str, item: &str, url: &str, kind: &str) -> Record {
+        Record::AttachmentCta(AttachmentCta { thread_key: 42, message_id: id.into(), attachment_id: Some(item.into()),
+            kind: Some(kind.into()), action_url: None, native_url: Some(url.into()) })
+    }
+
+    #[test]
+    fn a_plain_place_is_saved_from_the_address_of_its_button() {
+        let mut f = Fixture::new();
+        let card = |title: &str| XmaCard { title: Some(title.into()), subtitle: Some("12 Synthetic Road".into()),
+            ..XmaCard::default() };
+        let here = "messenger://location_share?lat=10.5&long=-106.25";
+        let page = [sent("a", 42, ""), xma("a", 42, "one", card("Pinned spot")), pointed("a", "one", here, "xma_map"),
+            sent("b", 42, "coming"), xma("b", 42, "two", card("Live")),
+            pointed("b", "two", here, "xma_live_location_sharing"),
+            // Another form of address stays the card it was.
+            sent("c", 42, ""), xma("c", 42, "three", card("Elsewhere")),
+            pointed("c", "three", "fb://synthetic?lat=1&long=2", "xma_map")];
+        f.apply(&page);
+        for (id, kind, live) in [("a", MessageKind::Location, false), ("b", MessageKind::LiveLocation, true)] {
+            let detail = f.db.message_detail(id).unwrap();
+            assert_eq!(detail.kind, kind, "{id}");
+            assert!(f.card(id).is_none(), "{id}");
+            let place = detail.place.as_ref().unwrap();
+            assert_eq!((place.latitude_e7, place.longitude_e7, place.live), (105_000_000, -1_062_500_000, live));
+            assert_eq!(place.address, "12 Synthetic Road");
+        }
+        assert_eq!(f.db.message("b").unwrap().unwrap().body, "coming");
+        assert_eq!(f.db.message_detail("c").unwrap().kind, MessageKind::Text);
+        assert_eq!(f.card("c").unwrap().title, "Elsewhere");
+        assert_eq!(f.apply(&page), (0, 0));
+        // Unsending takes the place with it.
+        f.apply(&[unsend("a", 42)]);
+        assert!(f.db.message_detail("a").unwrap().place.is_none());
     }
 
     #[test]

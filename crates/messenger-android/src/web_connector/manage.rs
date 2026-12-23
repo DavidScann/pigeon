@@ -17,6 +17,8 @@
 //!   `done` only when the server's rows file the chat as archived and it is still
 //!   saved; a successful task answer alone is not enough, and a chat the rows say
 //!   was removed ends `gone`. Unarchive is the same toward the inbox.
+//! - A change of the approval setting follows the rules of a change of admin, and only goes away
+//!   from the setting saved now.
 //! - A change of admin is offered only to an admin, and is checked again, with
 //!   the member list as saved now, before it leaves.
 //! - One command is in flight at a time. It leaves at most once and is never
@@ -37,12 +39,12 @@
 
 use super::*;
 use messenger_core::sqlite::inbox::{
-    AdminUpdate, ChatInfo, InboxReader, MAX_MUTE_UPDATES, PinUpdate, ThreadFolder, ThreadPeer,
+    AdminUpdate, ChatInfo, FactUpdate, InboxReader, MAX_MUTE_UPDATES, PinUpdate, ThreadFolder, ThreadPeer,
 };
 use messenger_e2ee::group::{GroupChange, GroupChanged};
 use messenger_protocol::{
     connector::{ChatOutcome, replaced_thread},
-    lightspeed::{AdminChange, admin_changes, admin_status},
+    lightspeed::{AdminChange, ChatFact, admin_changes, admin_status, chat_facts},
     gateway::manage::{MIN_GROUP_OTHERS, valid_group_name, valid_members, valid_mute, valid_nickname},
     web_session::upload::valid_file,
 };
@@ -95,6 +97,10 @@ pub(crate) enum Action {
     Admin {
         contact: i64,
         admin: bool,
+    },
+    /// Whether an admin must approve new members.
+    Approval {
+        on: bool,
     },
     /// -1 until turned off, 0 off, else a Unix time in ms.
     Mute(i64),
@@ -222,6 +228,7 @@ trait ManageGateway {
     fn unarchive(&mut self, key: i64) -> Option<i64>;
     fn mark_unread(&mut self, key: i64, last_activity_ms: i64) -> Option<i64>;
     fn set_admin(&mut self, key: i64, contact: i64, admin: bool) -> Option<i64>;
+    fn set_approval(&mut self, key: i64, on: bool) -> Option<i64>;
     fn mute(&mut self, key: i64, expire: i64) -> Option<i64>;
     /// The task ID and the temporary thread key.
     fn create(&mut self, ids: &[i64]) -> Option<(i64, i64)>;
@@ -266,6 +273,9 @@ impl ManageGateway for Connector {
     }
     fn set_admin(&mut self, key: i64, contact: i64, admin: bool) -> Option<i64> {
         self.set_thread_admin(key, contact, admin).ok()
+    }
+    fn set_approval(&mut self, key: i64, on: bool) -> Option<i64> {
+        self.set_thread_approval(key, on).ok()
     }
     fn mute(&mut self, key: i64, expire: i64) -> Option<i64> {
         self.mute_thread(key, expire).ok()
@@ -356,6 +366,8 @@ fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
                     .iter()
                     .any(|member| member.contact_id == contact.to_string() && member.admin != *admin)
         }
+        // As a change of admin, and only away from what is saved now.
+        Action::Approval { on } => own_group && info.admin && info.approval == Some(!*on),
         Action::Mute(_) => inside,
         // Decided above.
         Action::Accept | Action::Block { .. } => false,
@@ -396,6 +408,8 @@ fn fixed_action(code: i32) -> Option<Action> {
         9 => Action::Block { block: true, contact: 0 },
         10 => Action::Block { block: false, contact: 0 },
         19 => Action::Archive,
+        24 => Action::Approval { on: true },
+        25 => Action::Approval { on: false },
         20 => Action::Unarchive,
         21 => Action::MarkUnread,
         _ => return None,
@@ -423,6 +437,7 @@ fn valid_input(action: &Action) -> bool {
         | Action::Archive
         | Action::Unarchive
         | Action::MarkUnread
+        | Action::Approval { .. }
         | Action::Accept
         | Action::Block { .. } => true,
     }
@@ -536,6 +551,17 @@ fn confirmed_by(command: &mut Command, account: i64, records: &[Record]) -> bool
                     && matches!(r, Record::ParticipantAdded(added)
                         if added.thread_key == key && added.contact_id == *contact && added.is_admin)
         }),
+        // The last word of this page on the setting.
+        Action::Approval { on } => {
+            chat_facts(records)
+                .into_iter()
+                .filter_map(|fact| match fact {
+                    ChatFact::Approval { thread_key, on } if thread_key == key => Some(on),
+                    _ => None,
+                })
+                .next_back()
+                == Some(*on)
+        }
         // No row is known to say this. The task answer settles it.
         Action::MarkUnread => false,
         Action::Mute(expire) => records.iter().any(|r| {
@@ -673,6 +699,37 @@ pub(super) fn apply_admins(
     store
         .apply_admins(account, &updates)
         .map_err(|e| ("admins", e.code()))
+}
+
+/// Keep a page's invite link, approval setting and timer rows, in record order and in one
+/// transaction.
+pub(super) fn apply_facts(
+    store: &mut InboxStore,
+    account: &str,
+    records: &[Record],
+) -> Result<usize, (&'static str, &'static str)> {
+    let updates: Vec<FactUpdate> = chat_facts(records)
+        .into_iter()
+        .map(|fact| match fact {
+            ChatFact::Invite { thread_key, link } => {
+                FactUpdate::Invite { thread_id: thread_key.to_string(), link }
+            }
+            ChatFact::Approval { thread_key, on } => {
+                FactUpdate::Approval { thread_id: thread_key.to_string(), on }
+            }
+            ChatFact::Disappearing { thread_key, on } => {
+                FactUpdate::Disappearing { thread_id: thread_key.to_string(), on }
+            }
+            ChatFact::Gone { thread_key } => FactUpdate::Forget { thread_id: thread_key.to_string() },
+        })
+        .collect();
+    if updates.is_empty() {
+        return Ok(0);
+    }
+    let _writer = inbox_write_lock();
+    store
+        .apply_chat_facts(account, &updates)
+        .map_err(|e| ("chat details", e.code()))
 }
 
 /// Whether the saved chat is where an archive or unarchive meant to put it: still saved, and
@@ -1032,6 +1089,7 @@ impl Shared {
                         .ok()
                         .and_then(|last| gateway.mark_unread(key, last)),
                     Action::Admin { contact, admin } => gateway.set_admin(key, *contact, *admin),
+                    Action::Approval { on } => gateway.set_approval(key, *on),
                     Action::Mute(expire) => gateway.mute(key, *expire),
                     Action::Pin { message, pinned } => {
                         let thread = key.to_string();
@@ -1196,6 +1254,17 @@ impl Shared {
             };
             lock(&self.status).changes += changed as u64;
         }
+        if outcome == ChatOutcome::Confirmed
+            && let Some(update) = self.unsaved_approval(task)
+        {
+            let changed = {
+                let _writer = inbox_write_lock();
+                store
+                    .apply_chat_facts(account, &[update])
+                    .map_err(|e| ("chat details", e.code()))?
+            };
+            lock(&self.status).changes += changed as u64;
+        }
         self.manage_answered(task, outcome, created, now);
         Ok(())
     }
@@ -1212,6 +1281,21 @@ impl Shared {
                 key,
                 action: Action::Accept,
             } => Some(key.to_string()),
+            _ => None,
+        }
+    }
+
+    /// The setting a confirmed approval task stands for, so the details show it.
+    fn unsaved_approval(&self, task: i64) -> Option<FactUpdate> {
+        let requests = lock(&self.manage);
+        let command = requests
+            .command
+            .as_ref()
+            .filter(|c| c.task == Some(task) && matches!(c.stage, Stage::Sent(_)))?;
+        match &command.target {
+            Target::Chat { key, action: Action::Approval { on } } => {
+                Some(FactUpdate::Approval { thread_id: key.to_string(), on: *on })
+            }
             _ => None,
         }
     }
@@ -1391,7 +1475,8 @@ mod jni_boundary {
     }
 
     /// The saved chat: encrypted, kind, member, listed, name, mute, folder, the
-    /// other person of a one-to-one (or empty), blocked, whether the account is an admin, then an
+    /// other person of a one-to-one (or empty), blocked, whether the account is an admin, the invite
+    /// link (or empty), whether approval is on ("" unknown), whether a disappearing timer is set, then an
     /// ID, a name, a nickname (or empty) and whether they are an admin for each member. Null when unknown or unreadable. Reads the inbox; call
     /// off the main thread.
     #[unsafe(no_mangle)]
@@ -1424,6 +1509,9 @@ mod jni_boundary {
                 info.peer.unwrap_or_default(),
                 flag(info.blocked),
                 flag(info.admin),
+                info.invite,
+                info.approval.map(flag).unwrap_or_default(),
+                flag(info.disappearing),
             ];
             for member in info.members {
                 values.push(member.contact_id);

@@ -5,7 +5,7 @@
 //! in a chat that has none set. Anything unknown is a no. View-once and camera media are not
 //! images here and are never loaded.
 
-use super::{InboxReader, MessageKind, StorageError, expiry, folders, read_progress, state, threads_schema, valid_id};
+use super::{InboxReader, MessageKind, StorageError, chat_facts, expiry, folders, read_progress, state, threads_schema, valid_id};
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::path::Path;
 
@@ -29,7 +29,9 @@ fn savable(tx: &Transaction<'_>, account: &str, thread: &str, id: &str, since_ms
             |row| row.get(0),
         )
         .optional()?;
-    Ok(found == Some(true) && folders::read(tx, thread)?.reachable())
+    Ok(found == Some(true)
+        && !chat_facts::read(tx, thread)?.disappearing
+        && folders::read(tx, thread)?.reachable())
 }
 
 impl InboxReader {

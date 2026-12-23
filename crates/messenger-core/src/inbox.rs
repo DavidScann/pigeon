@@ -83,6 +83,9 @@ pub use folders::{ThreadFolder, ThreadList};
 
 #[path = "inbox_admins.rs"]
 mod admins;
+#[path = "inbox_chat_facts.rs"]
+mod chat_facts;
+pub use chat_facts::{FactUpdate, MAX_FACT_UPDATES};
 pub use admins::{AdminUpdate, MAX_ADMIN_UPDATES};
 #[path = "inbox_marks.rs"]
 mod marks;
@@ -401,6 +404,7 @@ impl InboxStore {
             pins::migrate(&tx)?;
             marks::migrate(&tx)?;
             admins::migrate(&tx)?;
+            chat_facts::migrate(&tx)?;
             receipts_off::migrate(&tx)?;
             reaction_news::migrate(&tx)?;
             readable::migrate(&tx)?;
@@ -491,6 +495,7 @@ impl InboxStore {
         pins::migrate(&tx)?;
         marks::migrate(&tx)?;
         admins::migrate(&tx)?;
+        chat_facts::migrate(&tx)?;
         receipts_off::migrate(&tx)?;
         reaction_news::migrate(&tx)?;
         readable::migrate(&tx)?;

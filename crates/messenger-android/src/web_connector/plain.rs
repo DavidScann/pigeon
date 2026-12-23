@@ -34,6 +34,11 @@ enum Action {
         target: String,
         emoji: String,
     },
+    /// The quick emoji held to send it `size` times larger.
+    Large {
+        emoji: String,
+        size: u8,
+    },
     Modify {
         target: String,
         replacement: Option<String>,
@@ -142,6 +147,14 @@ fn valid_target(store: &InboxStore, thread: &str, id: &str) -> bool {
 impl Shared {
     pub(crate) fn queue_text(&self, thread_key: i64, text: &str) -> Option<u64> {
         self.queue_message(thread_key, text, None)
+    }
+
+    /// One held quick emoji. Refused outside the three sizes and for anything but a short emoji.
+    pub(crate) fn queue_large(&self, thread_key: i64, emoji: &str, size: u8) -> Option<u64> {
+        if !(1..=3).contains(&size) || emoji.trim().is_empty() || !usable_emoji(emoji) {
+            return None;
+        }
+        self.queue_plain(thread_key, Action::Large { emoji: emoji.into(), size })
     }
 
     pub(super) fn queue_message(
@@ -321,6 +334,7 @@ trait Gateway {
     fn message(&mut self, key: i64, text: &str, reply: Option<&str>, mentions: &[Mention]) -> Option<i64>;
     fn attachment(&mut self, key: i64, id: i64, caption: &str) -> Option<i64>;
     fn sticker(&mut self, key: i64, id: i64) -> Option<i64>;
+    fn large(&mut self, key: i64, emoji: &str, size: u8) -> Option<i64>;
     fn reaction(&mut self, key: i64, id: &str, emoji: &str) -> Option<(i64, i64)>;
 }
 
@@ -346,6 +360,9 @@ impl Gateway for Connector {
     }
     fn sticker(&mut self, key: i64, id: i64) -> Option<i64> {
         self.send_sticker(key, id).ok()
+    }
+    fn large(&mut self, key: i64, emoji: &str, size: u8) -> Option<i64> {
+        self.send_large_emoji(key, emoji, size).ok()
     }
     fn attachment(&mut self, key: i64, id: i64, caption: &str) -> Option<i64> {
         self.send_captioned_attachment(key, id, caption).ok()
@@ -592,6 +609,9 @@ impl Outbox {
                     } else {
                         shared.plain_state(request, SendState::Failed("not_sent"));
                     }
+                }
+                Action::Large { emoji, size } => {
+                    self.track_message(shared, request, gateway.large(thread_key, &emoji, size), now);
                 }
                 Action::Sticker {
                     source,
@@ -1042,6 +1062,7 @@ mod tests {
         mentioned: Vec<Vec<Mention>>,
         attachments: Vec<(i64, i64, String)>,
         stickers: Vec<(i64, i64)>,
+        large: Vec<(i64, String, u8)>,
         modifications: Vec<(i64, String, Option<String>)>,
         removals: Vec<(i64, String)>,
         reactions: Vec<(i64, String, String)>,
@@ -1068,6 +1089,10 @@ mod tests {
         fn sticker(&mut self, key: i64, id: i64) -> Option<i64> {
             self.stickers.push((key, id));
             Some(44)
+        }
+        fn large(&mut self, key: i64, emoji: &str, size: u8) -> Option<i64> {
+            self.large.push((key, emoji.into(), size));
+            Some(91)
         }
         fn attachment(&mut self, key: i64, id: i64, caption: &str) -> Option<i64> {
             self.attachments.push((key, id, caption.into()));
@@ -1112,6 +1137,29 @@ mod tests {
                 offline_threading_id: "2".into(), message_id: "mid.second".into() })]);
             assert_eq!(shared.saved_as(second).as_deref(), Some("mid.second"));
             assert!(!shared.status_json().contains("mid."));
+        });
+    }
+
+    #[test]
+    fn a_held_quick_emoji_leaves_once_and_only_into_an_open_plain_chat() {
+        fixture(|store, shared| {
+            let mut gateway = Mock::default();
+            let mut outbox = Outbox::default();
+            for (key, emoji, size) in [(11, "A", 0), (11, "A", 4), (11, " ", 1), (0, "A", 1)] {
+                assert_eq!(shared.queue_large(key, emoji, size), None);
+            }
+            let request = shared.queue_large(11, "A", 3).unwrap();
+            let sealed = shared.queue_large(13, "A", 1).unwrap();
+            outbox.dispatch(&mut gateway, store, OWNER, shared, Instant::now());
+            outbox.dispatch(&mut gateway, store, OWNER, shared, Instant::now());
+            assert_eq!(gateway.large, [(11, "A".to_owned(), 3)]);
+            assert!(gateway.messages.is_empty());
+            assert_eq!(state(shared, request), SendState::Sent);
+            assert!(matches!(state(shared, sealed), SendState::Failed(_)));
+            // The answer never came: not sent again, and not called done.
+            outbox.dispatch(&mut gateway, store, OWNER, shared, Instant::now() + MAX_WAIT * 2);
+            assert_eq!(state(shared, request), SendState::Failed("unconfirmed"));
+            assert_eq!(gateway.large.len(), 1);
         });
     }
 
