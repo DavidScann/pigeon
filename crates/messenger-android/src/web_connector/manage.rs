@@ -1,7 +1,7 @@
 //! Chat management on the running session: rename, nicknames, quick emoji, group photo,
 //! theme, members, admins, leave, archive, unarchive, delete, mark unread on the account,
-//! account-wide mute, pinned messages and new groups for unencrypted chats; rename, group photo, members and leave for encrypted groups; accepting a message
-//! request and blocking a person for either kind.
+//! account-wide mute, pinned messages and new groups for unencrypted chats; rename, group photo, members and leave for encrypted groups; marking unread on the account, accepting a message
+//! request and blocking or restricting a person for either kind.
 //!
 //! **Unverified on a live account.** Java queues one command here. The socket thread sends
 //! it, except a change to who is in an encrypted group, which only the encrypted client
@@ -27,9 +27,13 @@
 //! - A change to who is in an encrypted group needs the encrypted client online and
 //!   is dropped when that connection is lost.
 //! - Nothing is changed locally on the strength of a request. The inbox moves
-//!   when the server's own rows arrive, with two exceptions: a confirmed accept
-//!   moves the chat to Chats unless a later folder row says otherwise, and a
-//!   confirmed pin or unpin is kept unless a later pin row says otherwise.
+//!   when the server's own rows arrive, with three exceptions: a confirmed accept
+//!   moves the chat to Chats unless a later folder row says otherwise, a
+//!   confirmed pin or unpin is kept unless a later pin row says otherwise, and a
+//!   confirmed restrict or unrestrict is kept, since no row is known that says it.
+//! - While a restriction is being asked for, and after one that got no clear
+//!   answer, no read mark or typing signal goes to that person: it may have
+//!   happened. See [`Shared::restriction_pending`].
 //! - A quick emoji or theme is `done` only when a thread row for the chat
 //!   carries that value; a task answer alone is not enough. A group photo row
 //!   carries a link and no image ID, so it cannot be matched to the upload:
@@ -48,6 +52,7 @@ use messenger_protocol::{
     gateway::manage::{MIN_GROUP_OTHERS, valid_group_name, valid_members, valid_mute, valid_nickname},
     web_session::upload::valid_file,
 };
+use std::collections::{BTreeSet, HashSet};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 /// Messenger's default blue theme, as two public community sources list it. Unverified live.
@@ -67,6 +72,11 @@ const ANSWERED_WAIT: Duration = Duration::from_secs(10);
 const MAX_UNRESOLVED: usize = 64;
 /// The longest message ID a pin request names.
 const MAX_MESSAGE_ID: usize = 512;
+
+/// People, by inbox file, a restriction was asked for without a clear answer. It may have
+/// happened, so nothing is shared with them while the app runs, or until an answer settles it.
+/// Kept outside the session, which is often replaced when a request goes unanswered.
+static UNCONFIRMED: Mutex<BTreeSet<(std::path::PathBuf, i64)>> = Mutex::new(BTreeSet::new());
 
 #[derive(Clone)]
 pub(crate) enum Action {
@@ -119,6 +129,11 @@ pub(crate) enum Action {
         block: bool,
         contact: i64,
     },
+    /// As `Block`: `contact` is filled in when queued.
+    Restrict {
+        restrict: bool,
+        contact: i64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +180,17 @@ enum Target {
     Group(Vec<i64>),
     /// Unblock a person from the list of blocked people, who may have no saved chat.
     Unblock(i64),
+    /// The same from the list of restricted people.
+    Unrestrict(i64),
+}
+
+/// The person a command asks to restrict (true) or unrestrict.
+fn restriction(target: &Target) -> Option<(i64, bool)> {
+    match target {
+        Target::Chat { action: Action::Restrict { restrict, contact }, .. } => Some((*contact, *restrict)),
+        Target::Unrestrict(contact) => Some((*contact, false)),
+        _ => None,
+    }
 }
 
 struct Command {
@@ -233,7 +259,7 @@ trait ManageGateway {
     fn archive(&mut self, key: i64, sealed: bool) -> Option<i64>;
     fn unarchive(&mut self, key: i64, sealed: bool) -> Option<i64>;
     fn share_contact(&mut self, key: i64, contact: i64) -> Option<i64>;
-    fn mark_unread(&mut self, key: i64, last_activity_ms: i64) -> Option<i64>;
+    fn mark_unread(&mut self, key: i64, last_activity_ms: i64, sealed: bool) -> Option<i64>;
     fn set_admin(&mut self, key: i64, contact: i64, admin: bool) -> Option<i64>;
     fn set_approval(&mut self, key: i64, on: bool) -> Option<i64>;
     fn mute(&mut self, key: i64, expire: i64) -> Option<i64>;
@@ -241,6 +267,7 @@ trait ManageGateway {
     fn create(&mut self, ids: &[i64]) -> Option<(i64, i64)>;
     fn accept(&mut self, key: i64, encrypted: bool) -> Option<i64>;
     fn block(&mut self, contact: i64, block: bool) -> Option<i64>;
+    fn restrict(&mut self, contact: i64, restrict: bool) -> Option<i64>;
     fn pin(&mut self, key: i64, message: &str, pinned: bool) -> Option<i64>;
 }
 
@@ -278,8 +305,8 @@ impl ManageGateway for Connector {
     fn share_contact(&mut self, key: i64, contact: i64) -> Option<i64> {
         self.share_contact(key, contact).ok()
     }
-    fn mark_unread(&mut self, key: i64, last_activity_ms: i64) -> Option<i64> {
-        self.mark_thread_unread(key, last_activity_ms).ok()
+    fn mark_unread(&mut self, key: i64, last_activity_ms: i64, sealed: bool) -> Option<i64> {
+        self.mark_thread_unread(key, last_activity_ms, sealed).ok()
     }
     fn set_admin(&mut self, key: i64, contact: i64, admin: bool) -> Option<i64> {
         self.set_thread_admin(key, contact, admin).ok()
@@ -299,14 +326,17 @@ impl ManageGateway for Connector {
     fn block(&mut self, contact: i64, block: bool) -> Option<i64> {
         self.set_user_block(contact, block).ok()
     }
+    fn restrict(&mut self, contact: i64, restrict: bool) -> Option<i64> {
+        self.set_user_restriction(contact, restrict).ok()
+    }
     fn pin(&mut self, key: i64, message: &str, pinned: bool) -> Option<i64> {
         self.pin_message(key, message, pinned).ok()
     }
 }
 
 /// Whether the saved chat allows this action. A held chat (requests, spam or
-/// hidden) allows only accept (requests and spam), delete and block or unblock.
-/// Accept and block also apply to an encrypted chat, and an encrypted group the
+/// hidden) allows only accept (requests and spam), delete, block or unblock and unrestrict.
+/// Accept, block, restrict and mark unread also apply to an encrypted chat, and an encrypted group the
 /// account is in also allows [`sealed_permitted`], and an encrypted chat the [`SEALED_SETTINGS`].
 /// Deleting does not require membership, so a group can be deleted after it
 /// was left.
@@ -323,6 +353,23 @@ fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
         Action::Block { contact, .. } => {
             return info.peer.as_deref().and_then(plain::key) == Some(*contact)
                 && contact.to_string() != account;
+        }
+        // Where a person is blocked as well, the block is what counts. Nobody is newly restricted
+        // from a held chat.
+        Action::Restrict { restrict, contact } => {
+            return info.peer.as_deref().and_then(plain::key) == Some(*contact)
+                && contact.to_string() != account
+                && !info.blocked
+                && info.restricted != *restrict
+                && (!*restrict || info.folder.reachable());
+        }
+        // Nobody else sees it, so also toward a blocked person. A restricted person's chat gets no
+        // read or unread request at all; see also the check as it leaves.
+        Action::MarkUnread => {
+            return matches!((info.encrypted, info.kind), (false, 1 | 2) | (true, 15 | 16))
+                && info.folder.reachable()
+                && !info.restricted
+                && (info.member || (matches!(info.kind, 1 | 15) && !info.listed));
         }
         _ => {}
     }
@@ -390,8 +437,6 @@ fn settings_permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
         Action::Delete => true,
         Action::Archive => info.folder == ThreadFolder::Inbox,
         Action::Unarchive => info.folder == ThreadFolder::Archived,
-        // Nobody else sees it, so also toward a blocked person.
-        Action::MarkUnread => inside,
         // Only an admin, only of someone still listed, and only a change from what is saved now.
         Action::Admin { contact, admin } => {
             own_group
@@ -408,7 +453,7 @@ fn settings_permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
         // A change everyone sees. There is no encrypted form of the card.
         Action::ShareContact { contact } => inside && !info.blocked && other(*contact),
         // Decided above.
-        Action::Accept | Action::Block { .. } => false,
+        Action::Accept | Action::Block { .. } | Action::Restrict { .. } | Action::MarkUnread => false,
     }
 }
 
@@ -445,6 +490,8 @@ fn fixed_action(code: i32) -> Option<Action> {
         // The person is filled in when queued.
         9 => Action::Block { block: true, contact: 0 },
         10 => Action::Block { block: false, contact: 0 },
+        28 => Action::Restrict { restrict: true, contact: 0 },
+        29 => Action::Restrict { restrict: false, contact: 0 },
         19 => Action::Archive,
         24 => Action::Approval { on: true },
         25 => Action::Approval { on: false },
@@ -477,12 +524,16 @@ fn valid_input(action: &Action) -> bool {
         | Action::MarkUnread
         | Action::Approval { .. }
         | Action::Accept
-        | Action::Block { .. } => true,
+        | Action::Block { .. }
+        | Action::Restrict { .. } => true,
     }
 }
 
 /// Server rows that show a sent command took effect. Returns true when they do.
 fn confirmed_by(command: &mut Command, account: i64, records: &[Record]) -> bool {
+    if matches!(command.target, Target::Unrestrict(_)) {
+        return false;
+    }
     if let Target::Unblock(contact) = command.target {
         return records.iter().any(|r| {
             matches!(r, Record::UserBlockStatus(row)
@@ -607,7 +658,7 @@ fn confirmed_by(command: &mut Command, account: i64, records: &[Record]) -> bool
                 == Some(*on)
         }
         // No row is known to say these. The task answer settles them.
-        Action::MarkUnread | Action::ShareContact { .. } => false,
+        Action::MarkUnread | Action::ShareContact { .. } | Action::Restrict { .. } => false,
         Action::Mute(expire) => records.iter().any(|r| {
             let saved = match r {
                 Record::ThreadMute(mute) if mute.thread_key == key => Some(mute.expire_time_ms),
@@ -902,6 +953,10 @@ impl Shared {
                 block,
                 contact: info.peer.as_deref().and_then(plain::key)?,
             },
+            Action::Restrict { restrict, .. } => Action::Restrict {
+                restrict,
+                contact: info.peer.as_deref().and_then(plain::key)?,
+            },
             other => other,
         };
         if !permitted(&info, account, &action)
@@ -957,6 +1012,51 @@ impl Shared {
             return None;
         }
         self.queue(Target::Unblock(contact), false, Vec::new(), Stage::Queued, None)
+    }
+
+    /// Queue an unrestrict of someone on the list of restricted people, who may have no saved
+    /// chat. As [`Self::queue_unblock`].
+    pub(crate) fn queue_unrestrict(&self, contact: i64) -> Option<u64> {
+        if !self.sending_allowed() || !self.live() || contact <= 0 {
+            return None;
+        }
+        let (path, account) = self.inbox.get()?;
+        let listed = {
+            let _writer = inbox_write_lock();
+            InboxReader::default()
+                .restricted_people(path, account)
+                .is_ok_and(|people| people.iter().any(|person| person.contact_id == contact.to_string()))
+        };
+        if !listed {
+            return None;
+        }
+        self.queue(Target::Unrestrict(contact), false, Vec::new(), Stage::Queued, None)
+    }
+
+    /// People nothing may be shared with, though they are not saved as restricted: a restriction
+    /// being asked for now, and any asked for without a clear answer.
+    pub(crate) fn restriction_pending(&self) -> HashSet<String> {
+        let asking = lock(&self.manage)
+            .command
+            .as_ref()
+            .filter(|command| command.stage.active())
+            .and_then(|command| restriction(&command.target))
+            .filter(|(_, restrict)| *restrict)
+            .map(|(contact, _)| contact.to_string());
+        let mut pending: HashSet<String> = asking.into_iter().collect();
+        if let Some((path, _)) = self.inbox.get() {
+            pending.extend(
+                lock(&UNCONFIRMED).iter().filter(|(inbox, _)| inbox == path).map(|(_, contact)| contact.to_string()),
+            );
+        }
+        pending
+    }
+
+    /// A command ended without a clear answer.
+    fn unsettled(&self, target: &Target) {
+        if let (Some((contact, true)), Some((path, _))) = (restriction(target), self.inbox.get()) {
+            lock(&UNCONFIRMED).insert((path.clone(), contact));
+        }
     }
 
     /// Queue a new group with these people. A set whose earlier request has an
@@ -1077,6 +1177,7 @@ impl Shared {
             match command.stage {
                 Stage::Sent(until) if now >= until => {
                     command.stage = Stage::Unknown;
+                    self.unsettled(&command.target);
                     if let Target::Group(others) = &command.target {
                         let others = others.clone();
                         requests.unresolved.insert(others);
@@ -1124,6 +1225,17 @@ impl Shared {
                     _ if info.is_none() => None,
                     Action::Accept => gateway.accept(key, info.is_some_and(|info| info.encrypted)),
                     Action::Block { block, contact } => gateway.block(*contact, *block),
+                    Action::Restrict { restrict, contact } => gateway.restrict(*contact, *restrict),
+                    // Never into a restricted person's chat, blocked as well or not.
+                    Action::MarkUnread => {
+                        let thread = key.to_string();
+                        store
+                            .chat_restricted(account, &thread)
+                            .ok()
+                            .filter(|restricted| !restricted && (sealed || allows_plain(gateway, key)))
+                            .and_then(|_| store.last_activity_ms(account, &thread).ok())
+                            .and_then(|last| gateway.mark_unread(key, last, sealed))
+                    }
                     // Everything below is for a chat the connection knows as unencrypted,
                     // except what `permitted` allows of a chat saved as encrypted.
                     _ if !sealed && !allows_plain(gateway, key) => None,
@@ -1156,10 +1268,6 @@ impl Shared {
                     Action::Remove(contact) => gateway.remove(key, *contact),
                     Action::Leave => plain::key(account).and_then(|own| gateway.remove(key, own)),
                     Action::Delete => gateway.delete(key),
-                    Action::MarkUnread => store
-                        .last_activity_ms(account, &key.to_string())
-                        .ok()
-                        .and_then(|last| gateway.mark_unread(key, last)),
                     Action::Admin { contact, admin } => gateway.set_admin(key, *contact, *admin),
                     Action::Approval { on } => gateway.set_approval(key, *on),
                     Action::Mute(expire) => gateway.mute(key, *expire),
@@ -1177,6 +1285,12 @@ impl Shared {
             // Only someone the saved rows still list as blocked.
             Target::Unblock(contact) => blocked_listed(store, account, *contact)
                 .then(|| gateway.block(*contact, false))
+                .flatten(),
+            // Only someone still saved as restricted.
+            Target::Unrestrict(contact) => store
+                .is_restricted(account, &contact.to_string())
+                .is_ok_and(|restricted| restricted)
+                .then(|| gateway.restrict(*contact, false))
                 .flatten(),
             Target::Group(others) => gateway.create(others).map(|(task, key)| {
                 temporary = Some(key);
@@ -1319,6 +1433,21 @@ impl Shared {
             let changed = self.save_metadata(store, account, &accepted, &[])?;
             lock(&self.status).changes += changed as u64;
         }
+        // Before `done`, so the screens that follow see it.
+        if outcome == ChatOutcome::Confirmed
+            && let Some((contact, restrict)) = self.unsaved_restriction(task)
+        {
+            let changed = {
+                let _writer = inbox_write_lock();
+                store
+                    .set_restricted(account, &contact.to_string(), restrict)
+                    .map_err(|e| ("restrictions", e.code()))?
+            };
+            if let Some((path, _)) = self.inbox.get() {
+                lock(&UNCONFIRMED).remove(&(path.clone(), contact));
+            }
+            lock(&self.status).changes += u64::from(changed);
+        }
         if outcome == ChatOutcome::Confirmed
             && let Some(update) = self.unlisted_pin(task)
         {
@@ -1374,6 +1503,16 @@ impl Shared {
             }
             _ => None,
         }
+    }
+
+    /// The restriction or its end that a task still waited on stands for.
+    fn unsaved_restriction(&self, task: i64) -> Option<(i64, bool)> {
+        let requests = lock(&self.manage);
+        let command = requests
+            .command
+            .as_ref()
+            .filter(|c| c.task == Some(task) && matches!(c.stage, Stage::Sent(_)))?;
+        restriction(&command.target)
     }
 
     /// What a confirmed pin task stands for, when no pin row has said it yet.
@@ -1444,6 +1583,9 @@ impl Shared {
             ChatOutcome::Answered => Stage::Sent(until.min(now + ANSWERED_WAIT)),
             ChatOutcome::Unanswered => Stage::Unknown,
         };
+        if command.stage == Stage::Unknown {
+            self.unsettled(&command.target);
+        }
         if command.stage == Stage::Unknown
             && let Target::Group(others) = &command.target
         {
@@ -1455,6 +1597,9 @@ impl Shared {
     /// The session ended: what never left failed, what left is unknown.
     pub(super) fn finish_manage(&self) {
         if let Some(command) = lock(&self.manage).command.as_mut() {
+            if matches!(command.stage, Stage::Sent(_)) {
+                self.unsettled(&command.target);
+            }
             command.photo = None;
             command.upload = None;
             command.stage = match command.stage {
@@ -1505,6 +1650,8 @@ mod jni_boundary {
     const SHARE_CONTACT: jint = 26;
     /// Unblock from the list of blocked people: no chat, the person as the only ID.
     const UNBLOCK_PERSON: jint = 27;
+    /// 28 and 29 are fixed actions. 30 unrestricts from the list of restricted people, as 27.
+    const UNRESTRICT_PERSON: jint = 30;
     /// Longest ID list accepted from Java.
     const MAX_IDS: i32 = 64;
 
@@ -1557,7 +1704,8 @@ mod jni_boundary {
     /// The saved chat: encrypted, kind, member, listed, name, mute, folder, the
     /// other person of a one-to-one (or empty), blocked, whether the account is an admin, the invite
     /// link (or empty), whether approval is on ("" unknown), whether a disappearing timer is set, the
-    /// numbers of the settings an encrypted chat offers, then an
+    /// numbers of the settings an encrypted chat offers, whether the account restricted the other
+    /// person (false when they are blocked as well), then an
     /// ID, a name, a nickname (or empty) and whether they are an admin for each member. Null when unknown or unreadable. Reads the inbox; call
     /// off the main thread.
     #[unsafe(no_mangle)]
@@ -1594,6 +1742,7 @@ mod jni_boundary {
                 info.approval.map(flag).unwrap_or_default(),
                 flag(info.disappearing),
                 super::SEALED_SETTINGS.iter().map(i32::to_string).collect::<Vec<_>>().join(" "),
+                flag(info.restricted),
             ];
             for member in info.members {
                 values.push(member.contact_id);
@@ -1654,6 +1803,12 @@ mod jni_boundary {
             if action == UNBLOCK_PERSON {
                 return match ids.as_slice() {
                     [contact] => shared.queue_unblock(*contact),
+                    _ => None,
+                };
+            }
+            if action == UNRESTRICT_PERSON {
+                return match ids.as_slice() {
+                    [contact] => shared.queue_unrestrict(*contact),
                     _ => None,
                 };
             }
@@ -1746,6 +1901,36 @@ mod jni_boundary {
                     .ok()?
             };
             let values: Vec<String> = people.into_iter().flat_map(|(id, name)| [id, name]).collect();
+            strings(&mut env, &values)
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(ptr::null_mut())
+    }
+
+    /// The people the account restricted and did not also block: ID, name (or empty) and their
+    /// one-to-one chat (or empty) for each. Null when the inbox cannot be read. Call off the main
+    /// thread.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_restrictedNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        inbox: JString<'_>,
+        account: JString<'_>,
+    ) -> jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &inbox).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let people = {
+                let _writer = super::super::inbox_write_lock();
+                READER
+                    .with_borrow_mut(|r| r.restricted_people(Path::new(&path), &account))
+                    .ok()?
+            };
+            let values: Vec<String> = people
+                .into_iter()
+                .flat_map(|person| [person.contact_id, person.name, person.thread_id])
+                .collect();
             strings(&mut env, &values)
         }))
         .ok()

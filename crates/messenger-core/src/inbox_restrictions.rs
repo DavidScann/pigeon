@@ -215,7 +215,7 @@ impl InboxStore {
     /// `pending`: people a restriction was asked for that is not settled yet. An error means
     /// nothing is known, so nothing may be sent.
     pub fn may_share_activity(
-        &mut self,
+        &self,
         account: &str,
         thread: &str,
         pending: &HashSet<String>,

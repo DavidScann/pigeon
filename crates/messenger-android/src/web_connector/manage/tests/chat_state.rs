@@ -63,8 +63,9 @@ fn only_java_command_5_is_a_delete_and_19_is_an_archive() {
             Some(Action::Unarchive) => assert_eq!(code, 20),
             Some(Action::MarkUnread) => assert_eq!(code, 21),
             Some(Action::Approval { on }) => assert_eq!(code, if on { 24 } else { 25 }),
+            Some(Action::Restrict { restrict, .. }) => assert_eq!(code, if restrict { 28 } else { 29 }),
             Some(_) => assert!(matches!(code, 4 | 8..=10)),
-            None => assert!(!matches!(code, 4 | 5 | 8..=10 | 19..=21 | 24 | 25)),
+            None => assert!(!matches!(code, 4 | 5 | 8..=10 | 19..=21 | 24 | 25 | 28 | 29)),
         }
     }
 }
@@ -191,10 +192,17 @@ fn a_new_message_does_not_bring_an_archived_chat_back() {
 }
 
 #[test]
-fn mark_unread_goes_once_with_the_last_activity_for_a_plain_chat_only() {
+fn mark_unread_goes_once_with_the_last_activity() {
     let mut f = Fixture::with_sealed();
-    assert_eq!(f.queue(SECRET, Action::MarkUnread), None);
-    assert_eq!(f.queue(SEALED, Action::MarkUnread), None);
+    // An encrypted chat's is told apart, group or one-to-one.
+    for chat in [SECRET, SEALED] {
+        f.gateway.sent.clear();
+        let request = f.sent(chat, Action::MarkUnread);
+        assert_eq!(f.gateway.sent, [format!("unread {chat} 10 sealed")]);
+        f.settle(ChatOutcome::Confirmed);
+        assert_eq!(f.state(request), "done");
+    }
+    f.gateway.sent.clear();
     assert!(f.store.set_unread_mark(OWN, "8", true).unwrap());
     let request = f.sent(DIRECT, Action::MarkUnread);
     assert_eq!(f.gateway.sent, ["unread 8 10"]);

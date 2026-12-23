@@ -105,7 +105,7 @@ fn announced(dir: &Dir) -> Vec<String> {
     chats
 }
 
-fn may(store: &mut InboxStore, thread: &str) -> bool {
+fn may(store: &InboxStore, thread: &str) -> bool {
     store.may_share_activity("1", thread, &HashSet::new()).unwrap()
 }
 
@@ -145,17 +145,17 @@ fn nothing_may_be_shared_into_a_restricted_one_to_one() {
     let dir = Dir::new("share");
     let mut store = chats(&dir);
     for chat in ["8", "500", "600", "700", "12"] {
-        assert!(may(&mut store, chat), "{chat}");
+        assert!(may(&store, chat), "{chat}");
     }
     store.set_restricted("1", "8", true).unwrap();
     store.set_restricted("1", "9", true).unwrap();
-    assert!(!may(&mut store, "8"), "by its own ID, with no member list");
-    assert!(!may(&mut store, "500"), "by its member list");
-    assert!(may(&mut store, "600") && may(&mut store, "700"), "groups are unchanged");
-    assert!(may(&mut store, "12"));
+    assert!(!may(&store, "8"), "by its own ID, with no member list");
+    assert!(!may(&store, "500"), "by its member list");
+    assert!(may(&store, "600") && may(&store, "700"), "groups are unchanged");
+    assert!(may(&store, "12"));
     // A chat that is not saved at all, whose ID is the person's.
     store.set_restricted("1", "77", true).unwrap();
-    assert!(!may(&mut store, "77"));
+    assert!(!may(&store, "77"));
     assert!(store.may_share_activity("2", "12", &HashSet::new()).is_err());
     // Asked for and not yet settled.
     let pending: HashSet<String> = ["12".to_owned()].into();
@@ -166,9 +166,9 @@ fn nothing_may_be_shared_into_a_restricted_one_to_one() {
     assert!(store.may_share_activity("1", "700", &pending).unwrap(), "not in a group");
     // A folder and a block still hold things back.
     store.set_thread_folders("1", &[("12".into(), ThreadFolder::Requests)]).unwrap();
-    assert!(!may(&mut store, "12"));
+    assert!(!may(&store, "12"));
     store.set_blocked("1", &[("9".into(), true)]).unwrap();
-    assert!(!may(&mut store, "500"));
+    assert!(!may(&store, "500"));
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn a_block_is_what_shows_and_the_restriction_stands_behind_it() {
     let blocked = info(&store, "8");
     assert!(blocked.blocked && !blocked.restricted);
     assert_eq!(list(&dir, ThreadList::Chats), ["8", "600", "700", "12"], "shown as a blocked chat is");
-    assert!(!may(&mut store, "8"));
+    assert!(!may(&store, "8"));
     assert!(store.chat_restricted("1", "8").unwrap(), "still restricted behind the block");
     store.set_blocked("1", &[("8".into(), false)]).unwrap();
     assert!(info(&store, "8").restricted);
@@ -214,7 +214,7 @@ fn a_chat_the_restriction_filed_as_hidden_can_be_written_in_and_comes_back() {
     store.set_thread_folders("1", &[("500".into(), ThreadFolder::Hidden)]).unwrap();
     assert_eq!(store.thread_route("1", "500").unwrap().held, None);
     assert_eq!(store.chat_info("1", "500").unwrap().unwrap().folder, ThreadFolder::Inbox);
-    assert!(!may(&mut store, "500"), "writing is not sharing");
+    assert!(!may(&store, "500"), "writing is not sharing");
     // Requests and spam stay held, and a hidden chat of anyone else stays hidden.
     store.set_thread_folders("1", &[("8".into(), ThreadFolder::Hidden)]).unwrap();
     assert_eq!(store.thread_route("1", "8").unwrap().held, Some(ThreadFolder::Hidden));

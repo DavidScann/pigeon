@@ -70,8 +70,12 @@ impl ManageGateway for Fake {
     fn share_contact(&mut self, key: i64, contact: i64) -> Option<i64> {
         self.task(format!("share {key} {contact}"))
     }
-    fn mark_unread(&mut self, key: i64, last_activity_ms: i64) -> Option<i64> {
-        self.task(format!("unread {key} {last_activity_ms}"))
+    fn mark_unread(&mut self, key: i64, last_activity_ms: i64, sealed: bool) -> Option<i64> {
+        let mark = if sealed { " sealed" } else { "" };
+        self.task(format!("unread {key} {last_activity_ms}{mark}"))
+    }
+    fn restrict(&mut self, contact: i64, restrict: bool) -> Option<i64> {
+        self.task(format!("restrict {contact} {restrict}"))
     }
     fn set_admin(&mut self, key: i64, contact: i64, admin: bool) -> Option<i64> {
         self.task(format!("admin {key} {contact} {admin}"))
@@ -248,6 +252,7 @@ fn every_action() -> Vec<Action> {
 }
 
 mod chat_state;
+mod restrict;
 
 fn emoji(value: &str) -> Action {
     Action::QuickEmoji(value.into())
@@ -272,7 +277,8 @@ fn nothing_is_queued_for_an_encrypted_one_to_one_or_an_unknown_chat() {
         .unwrap();
     encrypted_online(&f);
     for action in every_action() {
-        if offered_code(&action).is_none() {
+        // Marking unread goes to the account for an encrypted chat too.
+        if offered_code(&action).is_none() && !matches!(action, Action::MarkUnread) {
             assert_eq!(f.queue(SEALED_ONE, action.clone()), None);
         }
         assert_eq!(f.queue(999, action), None);
@@ -310,7 +316,6 @@ fn an_encrypted_group_offers_only_its_name_photo_and_members() {
         Action::Delete,
         Action::Mute(-1),
         Action::ShareContact { contact: 8 },
-        Action::MarkUnread,
         Action::Admin { contact: 8, admin: true },
         Action::Approval { on: true },
         Action::Pin {
@@ -1513,7 +1518,7 @@ fn an_encrypted_chat_offers_its_settings_and_archive_but_never_a_delete() {
             assert_eq!((f.state(request), f.gateway.sent.len()), ("unknown", 1));
         }
         let mut f = with_sealed_one();
-        for action in [Action::Delete, Action::Mute(-1), Action::MarkUnread, Action::ShareContact { contact: 8 }] {
+        for action in [Action::Delete, Action::Mute(-1), Action::ShareContact { contact: 8 }] {
             assert_eq!(f.queue(chat, action), None);
         }
         f.store

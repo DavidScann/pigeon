@@ -342,12 +342,12 @@ pub(crate) struct ActivityJob {
 }
 
 impl ActivityJob {
-    fn resolve(self, store:&InboxStore, account:&str) -> Option<ChatActivity> {
+    fn resolve(self, shared:&Shared, store:&InboxStore, account:&str) -> Option<ChatActivity> {
         if self.expires <= std::time::Instant::now() {return None;}
+        // Requests, spam, hidden chats and blocked or restricted people are never told that they
+        // were read or are being answered.
+        if !shared.may_share(store,account,&self.thread) {return None;}
         let route = store.thread_route(account,&self.thread).ok()?;
-        // Requests, spam, hidden chats and blocked people are never told that they were read or are
-        // being answered.
-        if route.held.is_some() || route.blocked {return None;}
         let chat = Chat::of(route.peer,&self.thread)?;
         let address = chat.address().to_owned();
         if let Some(id)=self.read {
@@ -1965,7 +1965,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
             }
             Some(Command::Activity(job)) => {
                 if shared.activity_allowed() && let Some(store)=sink.store.as_ref()
-                    && let Some(action)=job.resolve(store,account) && shared.activity_allowed() {
+                    && let Some(action)=job.resolve(shared,store,account) && shared.activity_allowed() {
                     client.send_chat_activity(&action,now_ms()/1000);
                 }
                 (None,None)
@@ -3417,7 +3417,7 @@ mod tests {
 
         // Reading and typing go to the group; a read names who wrote the message.
         let resolve = |store: &InboxStore, read: Option<&str>| ActivityJob { thread: GROUP.into(), read: read.map(str::to_owned),
-            typing: true, expires: std::time::Instant::now() + Duration::from_secs(5) }.resolve(store, &account);
+            typing: true, expires: std::time::Instant::now() + Duration::from_secs(5) }.resolve(&Shared::new(true), store, &account);
         assert_eq!(resolve(&store, Some("theirs")), Some(ChatActivity::Read { chat: to.clone(), member: Some(THIRD.into()), ids: vec!["theirs".into()] }));
         assert_eq!(resolve(&store, Some("mine")), None);
         assert_eq!(resolve(&store, None), Some(ChatActivity::Typing { chat: to.clone(), member: None, active: true }));
@@ -3682,7 +3682,7 @@ mod tests {
         let queue = |thread:&str,id:Option<&str>| shared.queue_encrypted_activity(thread.into(),id.map(str::to_string),true);
         let next = || {
             let Some(Command::Activity(job)) = lock(&shared.e2ee.commands).pop_front() else {return None};
-            job.resolve(&store,&account)
+            job.resolve(&shared,&store,&account)
         };
         queue(THREAD,Some("peer"));
         assert!(next().is_none());
@@ -3709,6 +3709,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Queued while the person could still be told, leaving after they were restricted.
+    #[test]
+    fn activity_queued_before_a_restriction_is_dropped_as_it_leaves() {
+        let dir = scratch("restricted-activity");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        store_message(&mut store,&account,"peer",THREAD,PEER,1);
+        let shared = Shared::new(true);
+        shared.set_share_activity(true);
+        lock(&shared.status).e2ee.phase = E2eePhase::Online;
+        let queued = |read:Option<&str>| {
+            shared.queue_encrypted_activity(THREAD.into(),read.map(str::to_string),true);
+            let Some(Command::Activity(job)) = lock(&shared.e2ee.commands).pop_front() else {panic!("nothing queued")};
+            job
+        };
+        let (read, typing) = (queued(Some("peer")), queued(None));
+        assert!(store.set_restricted(&account,PEER,true).unwrap());
+        assert_eq!(read.resolve(&shared,&store,&account),None);
+        assert_eq!(typing.resolve(&shared,&store,&account),None);
+        assert!(store.set_restricted(&account,PEER,false).unwrap());
+        assert!(queued(Some("peer")).resolve(&shared,&store,&account).is_some());
+        assert!(queued(None).resolve(&shared,&store,&account).is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_read_mark_queued_before_the_chats_receipts_went_off_is_not_sent() {
         let dir = scratch("receipts-off");
@@ -3725,10 +3750,10 @@ mod tests {
         };
         let (read, typing) = (queued(Some("peer")), queued(None));
         store.set_receipts_off(&account,THREAD,true).unwrap();
-        assert_eq!(read.resolve(&store,&account),None);
-        assert_eq!(typing.resolve(&store,&account),Some(ChatActivity::Typing {chat:PEER.into(),member:None,active:true}));
+        assert_eq!(read.resolve(&shared,&store,&account),None);
+        assert_eq!(typing.resolve(&shared,&store,&account),Some(ChatActivity::Typing {chat:PEER.into(),member:None,active:true}));
         store.set_receipts_off(&account,THREAD,false).unwrap();
-        assert_eq!(queued(Some("peer")).resolve(&store,&account),Some(ChatActivity::Read {chat:PEER.into(),member:None,ids:vec!["peer".into()]}));
+        assert_eq!(queued(Some("peer")).resolve(&shared,&store,&account),Some(ChatActivity::Read {chat:PEER.into(),member:None,ids:vec!["peer".into()]}));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3759,7 +3784,7 @@ mod tests {
             file(&mut store, folder);
             while let Some(command) = lock(&shared.e2ee.commands).pop_front() {
                 let Command::Activity(job) = command else { panic!("only activity was queued") };
-                assert_eq!(job.resolve(&store, &account), None, "{folder:?}");
+                assert_eq!(job.resolve(&shared, &store, &account), None, "{folder:?}");
             }
             for action in kinds() {
                 request += 1;
@@ -3779,7 +3804,7 @@ mod tests {
             let Command::Activity(job) = command else {
                 panic!("only activity was queued")
             };
-            assert_eq!(job.resolve(&store, &account), None);
+            assert_eq!(job.resolve(&shared, &store, &account), None);
         }
         for action in kinds() {
             request += 1;
@@ -3808,7 +3833,7 @@ mod tests {
             assert_eq!(state, E2eeSend::Confirmed, "{folder:?}");
             shared.queue_encrypted_activity(THREAD.into(), None, true);
             let Some(Command::Activity(queued)) = lock(&shared.e2ee.commands).pop_front() else { panic!("queued") };
-            assert!(queued.resolve(&store, &account).is_some(), "{folder:?}");
+            assert!(queued.resolve(&shared, &store, &account).is_some(), "{folder:?}");
         }
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

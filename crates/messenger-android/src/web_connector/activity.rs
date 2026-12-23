@@ -114,15 +114,6 @@ fn usable(id: &str) -> bool {
     !id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
 }
 
-/// Whether a read mark or typing signal may leave for this thread. Checked at
-/// dispatch, so one queued before the chat moved to requests or spam, or before
-/// its person was blocked, is dropped. An unreadable route shares nothing.
-fn may_share(store: &InboxStore, account: &str, thread: &str) -> bool {
-    store
-        .thread_route(account, thread)
-        .is_ok_and(|route| route.held.is_none() && !route.blocked)
-}
-
 /// Whether the person left this chat's read receipts on. An unreadable choice sends none.
 pub(crate) fn receipts_on(store: &InboxStore, account: &str, thread: &str) -> bool {
     matches!(store.receipts_off(account, thread), Ok(false))
@@ -198,6 +189,16 @@ impl Marks {
 static MARKS: Mutex<Option<Marks>> = Mutex::new(None);
 
 impl Shared {
+    /// Whether a read mark or typing signal may leave for this thread, asked as it leaves by both
+    /// routes: the store's one check, with the restrictions not settled yet. One queued before the
+    /// chat moved to requests or spam, or before its person was blocked or restricted, is dropped.
+    /// Anything unreadable shares nothing.
+    pub(crate) fn may_share(&self, store: &InboxStore, account: &str, thread: &str) -> bool {
+        store
+            .may_share_activity(account, thread, &self.restriction_pending())
+            .is_ok_and(|may| may)
+    }
+
     pub(crate) fn activity_allowed(&self) -> bool {
         self.sending_allowed()
             && self.share_activity.load(Ordering::Acquire)
@@ -459,7 +460,7 @@ impl Shared {
                 lock(&self.status).changes += 1;
             }
             if !send || !self.sending_allowed() || self.stop.load(Ordering::Acquire)
-                || !may_share(store, account, &thread) || !receipts_on(store, account, &thread)
+                || !self.may_share(store, account, &thread) || !receipts_on(store, account, &thread)
             {
                 continue;
             }
@@ -472,7 +473,7 @@ impl Shared {
             }
         }
         for t in typing {
-            if t.expires <= Instant::now() || !self.activity_allowed() || !may_share(store, account, &t.thread) {
+            if t.expires <= Instant::now() || !self.activity_allowed() || !self.may_share(store, account, &t.thread) {
                 continue;
             }
             if t.encrypted {
@@ -672,6 +673,131 @@ mod tests {
         assert_eq!(shared.take_commands(), 0);
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Person 8 is the other side of the plain one-to-one 11 and the encrypted one-to-one 13, and
+    /// in group 12 with the account.
+    struct Restricted {
+        dir: PathBuf,
+        store: InboxStore,
+        shared: Shared,
+    }
+
+    impl Restricted {
+        fn new() -> Self {
+            use messenger_core::sqlite::inbox::{ParticipantChange, ThreadMeta};
+            let dir = std::env::temp_dir().join(format!("messengpui-restricted-activity-{}", rand::random::<u64>()));
+            std::fs::create_dir(&dir).unwrap();
+            let mut store = InboxStore::open(&dir.join("inbox.sqlite"), "7").unwrap();
+            let meta = |id: &str, kind| ThreadMeta {
+                thread_id: id.into(),
+                name: None,
+                kind,
+                encrypted: kind == 15,
+                last_activity_ms: 100,
+                unread_count: Some(1),
+                has_messages: false,
+            };
+            store.upsert_threads("7", &[meta("11", 1), meta("12", 2), meta("13", 15)]).unwrap();
+            let message = |id: &str, thread: &str| InboxMessage {
+                id: id.into(),
+                thread_id: thread.into(),
+                sender_id: "8".into(),
+                body: "synthetic".into(),
+                timestamp_ms: 100,
+            };
+            persist(&mut store, "7", &[], &[message("a", "11"), message("b", "12"), message("c", "13")], &mut 0).unwrap();
+            let members: Vec<_> = ["11", "12", "13"]
+                .into_iter()
+                .flat_map(|id| {
+                    ["7", "8"].map(|contact| ParticipantChange::Add { thread_id: id.into(), contact_id: contact.into() })
+                })
+                .collect();
+            store.apply_participants("7", &members).unwrap();
+            let shared = Shared::new(true);
+            shared.set_share_activity(true);
+            lock(&shared.status).e2ee.phase = crate::e2ee_connector::E2eePhase::Online;
+            Self { dir, store, shared }
+        }
+
+        fn restrict(&mut self, on: bool) {
+            assert!(self.store.set_restricted("7", "8", on).unwrap());
+        }
+
+        /// What the plain route was given, and how many encrypted signals were queued.
+        fn drain(&mut self) -> (Recorder, usize) {
+            let mut gateway = Recorder::default();
+            self.shared.drain_activity(&mut self.store, "7", &mut gateway);
+            (gateway, self.shared.take_commands())
+        }
+
+        /// The same signal toward the restricted one-to-one and the group.
+        fn view(&self, thread: &str, id: &str) {
+            assert!(self.shared.viewed(thread.into(), id.into()));
+            self.shared.viewed("12".into(), "b".into());
+        }
+
+        fn compose(&self, thread: &str, route: i32, active: bool) {
+            self.shared.composing(thread.into(), route, active, Instant::now());
+            self.shared.composing("12".into(), SEND_PLAIN, active, Instant::now());
+        }
+    }
+
+    impl Drop for Restricted {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_restricted_person_gets_no_plain_read_task() {
+        let mut f = Restricted::new();
+        f.restrict(true);
+        f.view("11", "a");
+        let (sent, encrypted) = f.drain();
+        assert_eq!((sent.reads, encrypted), (vec![12], 0), "the group is unchanged");
+        // Read on this device all the same, so the notification's action does what it can.
+        assert_eq!(f.store.thread_meta("11").unwrap().unwrap().unread_count, Some(0));
+        f.restrict(false);
+        f.view("11", "a");
+        assert_eq!(f.drain().0.reads, [11, 12]);
+    }
+
+    #[test]
+    fn a_restricted_person_gets_no_encrypted_read_receipt() {
+        let mut f = Restricted::new();
+        f.restrict(true);
+        f.view("13", "c");
+        assert_eq!(f.drain().1, 0);
+        f.restrict(false);
+        f.view("13", "c");
+        assert_eq!(f.drain().1, 1);
+    }
+
+    #[test]
+    fn a_restricted_person_gets_no_plain_typing_signal() {
+        let mut f = Restricted::new();
+        f.restrict(true);
+        for active in [true, false] {
+            f.compose("11", SEND_PLAIN, active);
+            assert_eq!(f.drain().0.typing, [(12, true, active)]);
+        }
+        f.restrict(false);
+        f.compose("11", SEND_PLAIN, true);
+        assert_eq!(f.drain().0.typing, [(11, false, true), (12, true, true)]);
+    }
+
+    #[test]
+    fn a_restricted_person_gets_no_encrypted_typing_signal() {
+        let mut f = Restricted::new();
+        f.restrict(true);
+        for active in [true, false] {
+            f.compose("13", SEND_ENCRYPTED, active);
+            assert_eq!(f.drain().1, 0);
+        }
+        f.restrict(false);
+        f.compose("13", SEND_ENCRYPTED, true);
+        assert_eq!(f.drain().1, 1);
     }
 
     /// Mark as read on a notification names the newest message it showed. A newer
