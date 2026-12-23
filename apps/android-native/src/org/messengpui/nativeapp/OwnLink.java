@@ -4,7 +4,7 @@ package org.messengpui.nativeapp;
 final class OwnLink {
     private OwnLink() {}
 
-    static final String TITLE = "Your QR code";
+    static final String TITLE = SettingsRows.OWN_LINK_ROW;
     static final String COPY = "Copy link", SHARE = "Share link", COPIED = "Link copied";
 
     /**

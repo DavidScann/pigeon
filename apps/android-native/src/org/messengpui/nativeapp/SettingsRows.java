@@ -17,6 +17,9 @@ final class SettingsRows {
     enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
             CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, OWN_LINK }
 
+    /** Also the titles of the screens these two rows open. */
+    static final String BLOCKED_ROW = "Blocked", OWN_LINK_ROW = "Your QR code";
+
     /** The connection in one line. */
     enum Connection {
         LIVE("Connected"), CONNECTING("Connecting\u2026"), DISCONNECTED("Disconnected"), EXPIRED("Session expired"),
@@ -127,7 +130,7 @@ final class SettingsRows {
         sections.add(new Section(PREFERENCES, preferences));
         List<Row> privacy = new ArrayList<>();
         // Both read what is saved, so they are offered where the chat lists are.
-        if (facts.account && facts.lists && open) privacy.add(row(Id.BLOCKED, PeopleScreen.BLOCKED, "", true));
+        if (facts.account && facts.lists && open) privacy.add(row(Id.BLOCKED, BLOCKED_ROW, "", true));
         if (facts.account && open) {
             // Without a screen lock there is nothing to check: it cannot be on, and the row says why.
             boolean usable = facts.screenLock;
@@ -144,7 +147,7 @@ final class SettingsRows {
         }
         if (!privacy.isEmpty()) sections.add(new Section(PRIVACY, privacy));
         List<Row> account = new ArrayList<>();
-        if (facts.account && facts.lists && open) account.add(row(Id.OWN_LINK, OwnLink.TITLE, "", true));
+        if (facts.account && facts.lists && open) account.add(row(Id.OWN_LINK, OWN_LINK_ROW, "", true));
         account.add(row(Id.CONNECTION, "Connection", facts.connection.line, open));
         if (!facts.loggedOut)
             account.add(new Row(Id.LOG_OUT, "Log out", "", false, false, open, true));

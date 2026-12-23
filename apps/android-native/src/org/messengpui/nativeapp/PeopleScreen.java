@@ -20,7 +20,7 @@ import java.util.function.Consumer;
  * can be sent. It only draws; the caller reads the people and decides what a tap does. Names are never logged.
  */
 final class PeopleScreen {
-    static final String BLOCKED = "Blocked", UNBLOCK = "Unblock", EMPTY = "You haven't blocked anyone";
+    static final String BLOCKED = SettingsRows.BLOCKED_ROW, UNBLOCK = "Unblock", EMPTY = "You haven't blocked anyone";
     /** Said above the list, since only people this app has seen can be on it. */
     static final String BLOCKED_NOTE = "Only people this app has seen are listed. Meta\u2019s Messenger may show more.";
     static final String CARD = "Share contact", NOBODY = "No people found", SEARCH = "Search";

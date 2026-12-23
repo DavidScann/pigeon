@@ -547,7 +547,7 @@ public final class ComposerTest {
                     return new GradientDrawable();
                 }, chosen::add);
         check(((TextView) sheet.getChildAt(0)).getText().toString().equals("Attach without end-to-end encryption"), "says so");
-        check(sheet.getChildCount() == 6 && drawn.size() == 5, "a row and an icon each, got " + sheet.getChildCount());
+        check(sheet.getChildCount() == 7 && drawn.size() == 6, "a row and an icon each, got " + sheet.getChildCount());
         LinearLayout photos = (LinearLayout) sheet.getChildAt(2);
         LinearLayout words = (LinearLayout) photos.getChildAt(1);
         check(((TextView) words.getChildAt(0)).getText().toString().equals("Photos & videos")
