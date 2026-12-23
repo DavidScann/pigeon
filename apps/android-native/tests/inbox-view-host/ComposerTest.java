@@ -375,7 +375,8 @@ public final class ComposerTest {
         touch(mic, android.view.MotionEvent.ACTION_DOWN, 0, 0);
         mic.runDelayed();
         touch(mic, android.view.MotionEvent.ACTION_CANCEL, 0, 0);
-        check(c.voice.equals(java.util.Arrays.asList("hold 100", "discard")), "a lost touch");
+        check(c.voice.equals(java.util.Arrays.asList("hold 100", "discard"))
+                && hint.getText().toString().equals("Recording discarded"), "a lost touch, not a release");
 
         // Leaving the chat or the screen before the delay: the timer starts nothing.
         for (boolean away : new boolean[] {false, true}) {
