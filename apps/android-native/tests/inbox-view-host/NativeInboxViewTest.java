@@ -2082,10 +2082,10 @@ public final class NativeInboxViewTest {
             check(send.getText().toString().equals("Send"), "typing turns the like back into Send");
             check(send.performClick(), "pressed");
             check(session.sent.size() == 1 && session.sent.get(0).equals(SECOND.threadId + "|hello"), "one request for that thread");
-            check(input.getText().length() == 0 && !send.isEnabled() && line.getText().toString().equals("Sending…"),
-                    "box emptied, button locked, sending shown");
+            check(input.getText().length() == 0 && !send.isEnabled() && line.getVisibility() == View.GONE,
+                    "box emptied, button locked, nothing written that would move the list");
             int waiting = h.adapter.getCount() - 1;
-            check(h.adapter.getItemViewType(waiting) == 4 && "hello".equals(h.adapter.getItem(waiting)),
+            check(h.adapter.getItemViewType(waiting) == 4 && h.adapter.waiting().get(0).words.equals("hello"),
                     "the text waits as the last message");
             input.setText("typed while waiting");
             check(!send.performClick() && session.sent.size() == 1, "the locked button does nothing");
@@ -2094,7 +2094,7 @@ public final class NativeInboxViewTest {
             session.outcomes.put(1L, new NativeSendFlow.Outcome("unconfirmed", "timed_out", 0));
             h.view.refreshSend();
             check(line.getText().toString().equals("Not confirmed — check your phone") && send.isEnabled(), "unknown outcome shown");
-            check(h.adapter.getCount() == waiting && h.adapter.sending() == null,
+            check(h.adapter.getCount() == waiting && h.adapter.waiting().isEmpty(),
                     "an unconfirmed send leaves no message and no check behind");
             for (int i = 0; i < 4; i++) h.view.refreshSend();
             check(session.sent.size() == 1, "the unconfirmed text is never sent again by the view");
@@ -2104,11 +2104,11 @@ public final class NativeInboxViewTest {
             check(send.performClick() && session.sent.size() == 2 && session.sent.get(1).equals(SECOND.threadId + "|" + NativeSendBar.LIKE),
                     "the like goes as one text");
             check(!send.performClick() && session.sent.size() == 2, "and the locked button does not repeat it");
-            check(NativeSendBar.LIKE.equals(h.adapter.sending()), "the like waits too");
+            check(h.adapter.waiting().get(0).words.equals(NativeSendBar.LIKE), "the like waits too");
             // Back out of the chat: the bar goes away.
             h.view.back();
             h.drain();
-            check(h.adapter.sending() == null, "the chat list shows no message on its way");
+            check(h.adapter.waiting().isEmpty(), "the chat list shows no message on its way");
             check(bar.getVisibility() == View.GONE && !h.banner.getText().toString().equals(NativeSendBar.ENCRYPTED_NOTICE), "left the chat");
         }
         // Holding a message in an allowed encrypted chat offers reactions to send, and nothing local.
