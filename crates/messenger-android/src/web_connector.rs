@@ -1695,7 +1695,7 @@ mod tests {
             name: Some(name.into()), picture_url: None, snippet: Some("synthetic snippet".into()),
             last_activity_ms: Some(1_700_000_000_000), last_read_watermark_ms: None, folder: Some("inbox".into()),
             unread_count: Some(2), outgoing_bubble_color: None, theme_id: None, custom_emoji: None,
-            mute_expire_time_ms: None })
+            mute_expire_time_ms: None, needs_approval: None, disappearing: None })
     }
 
     pub(super) fn message(id: &str, thread: i64, text: Option<&str>) -> Message {

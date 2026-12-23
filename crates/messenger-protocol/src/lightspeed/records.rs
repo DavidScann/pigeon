@@ -73,6 +73,9 @@
 //! The two pinned message procedures come from one public source and are unverified on a live
 //! account. A call whose columns do not check out stays [`Record::Unhandled`].
 //!
+//! `Thread::needs_approval` is read at 5 of both thread rows and `Thread::disappearing` at 25 of
+//! `deleteThenInsertThread` alone, where the column's place is stated. Both are unverified live.
+//!
 //! `Thread::mute_expire_time_ms` is a tail field read at 14 of both thread rows. It and the mute
 //! procedure's positions come from the same public definitions and are unverified on a live account.
 //! A `updateThreadMuteSetting` call whose columns do not check out stays [`Record::Unhandled`], and a
@@ -302,6 +305,11 @@ pub struct Thread {
     /// The account-wide mute: negative until turned off, 0 not muted, else a Unix time in ms.
     /// Absent when the column is missing, null or not an integer.
     pub mute_expire_time_ms: Option<i64>,
+    /// Whether an admin must approve new members. Absent unless the column is a boolean.
+    pub needs_approval: Option<bool>,
+    /// Whether a disappearing timer is set. Only `deleteThenInsertThread` says; the time's unit
+    /// is unknown, so this is never a reason to delete anything. Absent when not said.
+    pub disappearing: Option<bool>,
 }
 
 impl Thread {
@@ -1373,6 +1381,16 @@ fn thread(
             .unwrap_or(None)
             .filter(|id| *id > 0),
         mute_expire_time_ms: a.opt_i64(14).unwrap_or(None),
+        needs_approval: match a.get(5) {
+            Value::Bool(on) => Some(*on),
+            _ => None,
+        },
+        // The row replaces the chat, so an empty column says there is no timer.
+        disappearing: match (source, a.values.get(25)) {
+            (ThreadSource::DeleteThenInsert, Some(Value::Null)) => Some(false),
+            (ThreadSource::DeleteThenInsert, Some(Value::I64(ttl))) if *ttl >= 0 => Some(*ttl > 0),
+            _ => None,
+        },
     })
 }
 

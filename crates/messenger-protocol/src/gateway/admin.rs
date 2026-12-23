@@ -7,6 +7,9 @@ use super::{json::JsonObject, request::RequestError, task::Task};
 use std::fmt;
 
 pub const LABEL_SET_ADMIN: &str = "25";
+/// Whether an admin must approve new members. One public source. Unverified live.
+pub const LABEL_SET_APPROVAL: &str = "28";
+const APPROVAL_QUEUE: &str = "set_needs_admin_approval_for_new_participant";
 const ADMIN_QUEUE: &str = "admin_status";
 
 pub struct SetAdmin {
@@ -46,6 +49,38 @@ impl Task for SetAdmin {
     }
 }
 
+pub struct SetApproval {
+    pub thread_key: i64,
+    pub on: bool,
+}
+
+impl fmt::Debug for SetApproval {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SetApproval").finish_non_exhaustive()
+    }
+}
+
+impl Task for SetApproval {
+    fn label(&self) -> &'static str {
+        LABEL_SET_APPROVAL
+    }
+
+    fn queue_name(&self) -> String {
+        APPROVAL_QUEUE.to_owned()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        if self.thread_key <= 0 {
+            return Err(RequestError::InvalidThreadKey);
+        }
+        Ok(JsonObject::new()
+            .int("thread_key", self.thread_key)
+            .int("enabled", i64::from(self.on))
+            .int("sync_group", 1)
+            .finish())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,6 +88,25 @@ mod tests {
     // Synthetic values only.
     const THREAD: i64 = 800_000_000_000_001;
     const PERSON: i64 = 900_000_000_000_007;
+
+    #[test]
+    fn approval_exact_bytes_and_bounds() {
+        for (on, wire) in [(true, 1), (false, 0)] {
+            let sent = SetApproval { thread_key: THREAD, on };
+            assert_eq!(
+                (sent.label(), sent.queue_name(), sent.payload().unwrap()),
+                (
+                    "28",
+                    "set_needs_admin_approval_for_new_participant".into(),
+                    format!(r#"{{"thread_key":800000000000001,"enabled":{wire},"sync_group":1}}"#)
+                )
+            );
+            assert!(!format!("{sent:?}").contains("8000000"));
+        }
+        for thread_key in [0, -1] {
+            assert!(SetApproval { thread_key, on: true }.payload().is_err());
+        }
+    }
 
     #[test]
     fn set_admin_exact_bytes_and_bounds() {

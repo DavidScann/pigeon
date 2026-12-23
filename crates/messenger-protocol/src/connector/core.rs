@@ -562,6 +562,18 @@ impl Connector {
         self.send_message(thread_key, caption, Some(fbid), None, &[])
     }
 
+    /// One emoji sent `size` (1 to 3) times larger. Unverified live.
+    pub fn send_large_emoji(&mut self, thread_key: i64, emoji: &str, size: u8) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        let otid = self
+            .time_ids
+            .next_now()
+            .map_err(|_| ConnectorError::Clock)?;
+        let task = SendTextMessage::new(thread_key, otid, emoji).large(size);
+        self.open_task(&task, PendingKind::Send { otid })?;
+        Ok(otid)
+    }
+
     pub fn send_sticker(&mut self, thread_key: i64, sticker: i64) -> Result<i64, ConnectorError> {
         self.check_plain(thread_key)?;
         let otid = self
