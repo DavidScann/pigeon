@@ -112,7 +112,8 @@ final class NativeSendBar {
         this.density = density;
         this.changed = changed;
         flow = new NativeSendFlow(sender, this::render);
-        expireRows = flow::expire;
+        // Armed again afterwards: a timer may run a moment before the wait is over.
+        expireRows = () -> { flow.expire(); armExpiry(); };
         root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setVisibility(View.GONE);
@@ -670,10 +671,15 @@ final class NativeSendBar {
     /** The rows to draw at the end of the chat, given which saved messages its page shows. */
     List<NativeSendFlow.Waiting> waiting(java.util.function.Predicate<String> shows) {
         List<NativeSendFlow.Waiting> rows = flow.waiting(shows);
+        armExpiry();
+        return rows;
+    }
+
+    /** One timer for the rows that wait for a saved message. */
+    private void armExpiry() {
         root.removeCallbacks(expireRows);
         long wait = flow.nextExpiry();
         if (wait >= 0) root.postDelayed(expireRows, Math.max(1, wait));
-        return rows;
     }
 
     /** Whether the chat on screen draws those rows. While it does, their progress is not written here. */

@@ -31,6 +31,10 @@ public final class JumpInChatTest {
         aWindowFollowsChangesAndGuardsItsRows();
         theNewestEndOfAWindowIsTheChat();
         sendingReturnsToTheNewest();
+        oneBubbleFromTapToSaved();
+        aReaderFurtherUpIsNotMovedByTheHandOver();
+        aConfirmedMessageThatNeverComesLeavesWords();
+        aRefusedOrUnknownSendLeavesNoRow();
         arrowButtonCountsWhatArrived();
         arrowButtonTouches();
         notificationEndsAtTheNewest();
@@ -403,6 +407,152 @@ public final class JumpInChatTest {
             check(chat.input().send.performClick(), "sent");
             chat.settle();
             check(chat.h.rows.getFirstVisiblePosition() == chat.h.adapter.getCount() - 1, "scrolled down to it");
+        }
+    }
+
+    private static Object field(Object of, String name) {
+        try {
+            java.lang.reflect.Field field = of.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(of);
+        } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+    }
+
+    /** The send bar's own views and flow, which the harness does not otherwise reach. */
+    private static NativeSendFlow flowOf(Chat chat) {
+        return (NativeSendFlow) field(field(chat.h.view, "sendBar"), "flow");
+    }
+
+    private static View barOf(Chat chat) { return (View) field(field(chat.h.view, "sendBar"), "root"); }
+
+    private static TextView lineOf(Chat chat) { return (TextView) field(field(chat.h.view, "sendBar"), "line"); }
+
+    private static void press(Chat chat, String words) {
+        chat.input().box.setText(words);
+        check(chat.input().send.performClick(), "pressed " + words);
+        chat.settle();
+    }
+
+    /** The ring or check of the waiting row at the end of the list. */
+    private static int lastMark(Chat chat) {
+        LinearLayout row = chat.h.row(chat.h.adapter.getCount() - 1, null);
+        return ((StateMark) row.getChildAt(4)).state();
+    }
+
+    private static boolean atEnd(Chat chat) {
+        return chat.h.rows.getLastVisiblePosition() == chat.h.adapter.getCount() - 1;
+    }
+
+    /** The newest page again, with our message as the server saved it. */
+    private static void arrives(Chat chat, NativeInbox.Message... newer) {
+        NativeInbox.Message[] rows = new NativeInbox.Message[newer.length + 30];
+        System.arraycopy(newer, 0, rows, 0, newer.length);
+        System.arraycopy(run(30, null), 0, rows, newer.length, 30);
+        chat.change();
+        chat.h.complete(THREAD, null, page(OLDER_CURSOR, null, rows));
+        chat.settle();
+    }
+
+    private static void oneBubbleFromTapToSaved() {
+        try (Chat chat = new Chat(run(30, null))) {
+            View.announced.clear();
+            int saved = chat.h.adapter.getCount();
+            press(chat, "on its way");
+            check(chat.h.adapter.getCount() == saved + 1 && lastMark(chat) == StateMark.SENDING && atEnd(chat),
+                    "one row more, at the end, with an empty ring");
+            check(lineOf(chat).getVisibility() == View.GONE
+                    && View.announced.equals(Arrays.asList("Sending\u2026")),
+                    "nothing written; said once: " + View.announced);
+            chat.session.outcomes.put(1L, new NativeSendFlow.Outcome("confirmed", null, 0));
+            chat.h.view.refreshSend();
+            chat.h.view.refreshSend();
+            chat.settle();
+            check(chat.h.adapter.getCount() == saved + 1 && lastMark(chat) == StateMark.SENT, "the same row, confirmed");
+            check(lineOf(chat).getVisibility() == View.GONE
+                    && View.announced.equals(Arrays.asList("Sending\u2026", "Sent")), "said once: " + View.announced);
+            // Another message with the same words is not ours to take the row's place.
+            chat.session.savedAs.put(1L, "m31");
+            arrives(chat, new NativeInbox.Message("other", THREAD, "local-owner", "on its way", 31000));
+            check(chat.h.adapter.getCount() == saved + 2 && chat.h.adapter.waiting().size() == 1,
+                    "same words, another message: the row stays");
+            arrives(chat, said("m31", "local-owner", 32000),
+                    new NativeInbox.Message("other", THREAD, "local-owner", "on its way", 31000));
+            check(chat.h.adapter.getCount() == saved + 2 && chat.h.adapter.waiting().isEmpty()
+                    && chat.h.adapter.find("m31") >= 0 && atEnd(chat), "replaced by the saved message, still at the end");
+            check(lineOf(chat).getVisibility() == View.GONE && View.announced.size() == 2
+                    && !barOf(chat).runDelayed(), "nothing more to write, say or wait for");
+        }
+        // A page that already holds the saved message, before any news of the request.
+        try (Chat chat = new Chat(run(30, null))) {
+            int saved = chat.h.adapter.getCount();
+            press(chat, "quick");
+            chat.session.savedAs.put(1L, "m31");
+            arrives(chat, said("m31", "local-owner", 31000));
+            check(chat.h.adapter.getCount() == saved + 1 && chat.h.adapter.waiting().isEmpty()
+                    && lineOf(chat).getVisibility() == View.GONE, "handed over while still sending");
+        }
+    }
+
+    private static void aReaderFurtherUpIsNotMovedByTheHandOver() {
+        try (Chat chat = new Chat(run(30, null))) {
+            press(chat, "sent, then I read on");
+            chat.scrollTo("m15");
+            int first = chat.h.rows.getFirstVisiblePosition(), top = chat.h.rows.getChildAt(0).getTop();
+            chat.session.outcomes.put(1L, new NativeSendFlow.Outcome("confirmed", null, 0));
+            chat.h.view.refreshSend();
+            chat.settle();
+            chat.session.savedAs.put(1L, "m31");
+            arrives(chat, said("m31", "local-owner", 31000));
+            check(chat.h.adapter.waiting().isEmpty() && chat.h.rows.getFirstVisiblePosition() == first
+                    && chat.h.rows.getChildAt(0).getTop() == top, "the reader stays put");
+        }
+        // From a window at an older place a send goes to the newest page, where its row waits.
+        try (Chat chat = window(NativeSendFlow.Kind.PLAIN)) {
+            press(chat, "from an older place");
+            check(chat.state().selectedMessageId == null && chat.h.adapter.waiting().size() == 1 && atEnd(chat)
+                    && lineOf(chat).getVisibility() == View.GONE, "the row is at the newest end");
+        }
+    }
+
+    private static void aConfirmedMessageThatNeverComesLeavesWords() {
+        try (Chat chat = new Chat(run(30, null))) {
+            long[] now = { 0 };
+            flowOf(chat).clock = () -> now[0];
+            View.announced.clear();
+            int saved = chat.h.adapter.getCount();
+            press(chat, "never saved");
+            chat.session.outcomes.put(1L, new NativeSendFlow.Outcome("confirmed", null, 0));
+            chat.h.view.refreshSend();
+            chat.settle();
+            check(barOf(chat).runDelayed(), "a time limit is running");
+            chat.settle();
+            check(chat.h.adapter.getCount() == saved + 1, "which has not passed yet");
+            now[0] = NativeSendFlow.SAVED_WAIT_MS;
+            check(barOf(chat).runDelayed(), "asked again");
+            chat.settle();
+            check(chat.h.adapter.getCount() == saved && atEnd(chat), "the row goes, the reader stays at the end");
+            check(lineOf(chat).getVisibility() == View.VISIBLE && "Sent".contentEquals(lineOf(chat).getText())
+                    && lineOf(chat).getAccessibilityLiveRegion() == View.ACCESSIBILITY_LIVE_REGION_NONE
+                    && View.announced.equals(Arrays.asList("Sending\u2026", "Sent")),
+                    "the line says it, and it was spoken once: " + View.announced);
+        }
+    }
+
+    private static void aRefusedOrUnknownSendLeavesNoRow() {
+        for (String state : new String[]{"rejected", "not_sent", "unconfirmed"}) {
+            try (Chat chat = new Chat(run(30, null))) {
+                int saved = chat.h.adapter.getCount();
+                press(chat, "ends badly");
+                chat.session.outcomes.put(1L, new NativeSendFlow.Outcome(state, "not_connected", 0));
+                chat.h.view.refreshSend();
+                chat.settle();
+                TextView line = lineOf(chat);
+                check(chat.h.adapter.getCount() == saved && chat.h.adapter.waiting().isEmpty() && atEnd(chat),
+                        state + ": no row is left");
+                check(line.getVisibility() == View.VISIBLE && !"Sent".contentEquals(line.getText())
+                        && line.getAccessibilityLiveRegion() == View.ACCESSIBILITY_LIVE_REGION_POLITE,
+                        state + ": words, and they are read out");
+            }
         }
     }
 

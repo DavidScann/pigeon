@@ -2051,6 +2051,9 @@ public final class NativeInboxViewTest {
         @Override public long edit(String thread, Kind kind, String messageId, String newText) { sent.add(thread + "|edit|" + messageId + "|" + newText); return next++; }
         @Override public long unsend(String thread, Kind kind, String messageId) { sent.add(thread + "|unsend|" + messageId); return next++; }
         @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
+        /** Which saved message each request is. */
+        final java.util.Map<Long, String> savedAs = new java.util.HashMap<>();
+        @Override public String savedAs(long session, long request) { return savedAs.get(request); }
         @Override public boolean live() { return true; }
     }
 
