@@ -405,8 +405,11 @@ public final class ConversationLookTest {
         marks(new Chat(ours("a", 1, false, false), ours("b", 2, false, false)), no, sent);
         marks(new Chat(ours("a", 1, true, false), ours("b", 2, true, false)), no, got);
         // A newer message further along than an older one leaves the older one its own mark.
+        marks(new Chat(ours("a", 1, true, false), ours("b", 2, false, false), ours("c", 3, true, false)),
+                no, sent, got);
+        // Nothing is known below the oldest receipt: messages from before this app kept them stay quiet.
         marks(new Chat(ours("a", 1, false, false), ours("b", 2, false, false), ours("c", 3, true, false)),
-                sent, sent, got);
+                no, no, got);
         marks(new Chat(ours("a", 1, true, false), ours("b", 2, true, false), ours("c", 3, false, false)),
                 no, got, sent);
         // Read messages carry pictures, not marks; what is not read behind a read one keeps its mark.

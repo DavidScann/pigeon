@@ -116,13 +116,18 @@ final class NativeInboxAdapter extends BaseAdapter {
     /**
      * The newest of our messages shows how far it got, until someone has read it. An older one shows it
      * only where it differs from everything newer, so no message looks further along than it is known to be.
+     * Below the oldest message with a receipt nothing is known, which is not the same as "only sent": those
+     * were often sent before this app kept receipts.
      */
     private Map<String, Integer> marks() {
         if (screen != Screen.HISTORY || fromOwner == null) return Collections.emptyMap();
         Map<String, Integer> found = new HashMap<>();
-        int newer = 0;
-        for (NativeInbox.Message message : messages) { // Newest first.
+        int newer = 0, known = messages.size();
+        while (known > 0 && !messages.get(known - 1).delivered && !messages.get(known - 1).seen) known--;
+        for (int i = 0; i < messages.size(); i++) { // Newest first.
+            NativeInbox.Message message = messages.get(i);
             if (message.unsent || message.event() || !mine(message)) continue;
+            if (newer != 0 && i >= known) break;
             int reached = message.seen ? SEEN : message.delivered ? StateMark.DELIVERED : StateMark.SENT;
             if (reached < SEEN && (newer == 0 || reached != newer)) found.put(message.id, reached);
             newer = Math.max(newer, reached);
