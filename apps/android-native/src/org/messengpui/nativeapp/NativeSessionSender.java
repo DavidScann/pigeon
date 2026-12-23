@@ -172,6 +172,11 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         return request;
     }
 
+    @Override public String savedAs(long session, long request) {
+        try { return NativeWebSession.savedAsNative(session, request); }
+        catch (RuntimeException | LinkageError unavailable) { return null; }
+    }
+
     @Override public NativeSendFlow.Outcome outcome(long request) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (snapshot.status == null || snapshot.handle != tracked.sentOn || !account.equals(snapshot.account)

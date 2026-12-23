@@ -94,6 +94,9 @@ pub(crate) struct Status {
     error_details: Vec<String>,
     synced_databases: Vec<i64>,
     sends: BTreeMap<u64, SendState>,
+    /// The inbox ID of the message each send is saved as, for requests of either kind. Memory only,
+    /// and not part of the status JSON.
+    saved_as: BTreeMap<u64, String>,
     /// The encrypted chat client's progress; it writes this from its own thread.
     pub(crate) e2ee: E2eeStatus,
 }
@@ -105,7 +108,8 @@ impl Status {
     pub(crate) fn new() -> Self {
         Self { phase: Phase::Starting, error: None, permanent: false, threads: 0, encrypted_threads: 0, messages: 0, changes: 0, appearance: 0, directory: 0, history: 0,
             databases_synced: 0, protocol_errors: 0, error_details: Vec::new(), synced_databases: Vec::new(),
-            sends: BTreeMap::new(), e2ee: E2eeStatus::new() }
+            sends: BTreeMap::new(), saved_as: BTreeMap::new(),
+            e2ee: E2eeStatus::new() }
     }
 
     /// Content-free JSON for the Java status screen.
@@ -139,6 +143,14 @@ impl Status {
 
     fn fail(&mut self, code: &'static str, permanent: bool) {
         self.phase = Phase::Failed; self.error = Some(code); self.permanent = permanent;
+    }
+
+    /// Must be called before the message can be read from the inbox, so that whoever sees the row
+    /// can also learn which send it belongs to.
+    pub(crate) fn name_send(&mut self, request: u64, message_id: &str) {
+        if message_id.is_empty() { return; }
+        self.saved_as.insert(request, message_id.to_owned());
+        while self.saved_as.len() > MAX_TRACKED_SENDS { self.saved_as.pop_first(); }
     }
 
     fn track_send(&mut self, request: u64, state: SendState) {
@@ -428,6 +440,8 @@ impl Shared {
     }
 
     pub(crate) fn status_json(&self) -> String { lock(&self.status).to_json() }
+
+    pub(crate) fn saved_as(&self, request: u64) -> Option<String> { lock(&self.status).saved_as.get(&request).cloned() }
 
     /// Appearance-only updates do not need a history query or notification scan.
     fn sync_appearance(&self, store: &mut InboxStore, account: &str, records: &[Record],
@@ -837,6 +851,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                 ConnectorEvent::Records { mut records, .. } => {
                     removals::retain_final(&mut records);
                     let (threads, messages) = map_records(&records);
+                    outbox.name_sends(&shared, &records);
                     let save = media_pages.apply_page(&shared, &mut store, &account, &records,
                         &threads, messages, &mut sequence)
                         // After the thread rows, and before this page's removals.
@@ -1230,6 +1245,17 @@ mod jni_boundary {
         let json = catch_unwind(|| super::session(handle as u64).map(|shared| shared.status_json()))
             .ok().flatten().unwrap_or_else(|| "{\"phase\":\"absent\"}".to_owned());
         env.new_string(json).map(|value| value.into_raw()).unwrap_or(std::ptr::null_mut())
+    }
+
+    /// The inbox ID of the message a send is saved as, or null while it has none. Cheap, a lookup in memory.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_savedAsNative(
+        env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, request: jlong,
+    ) -> jstring {
+        catch_unwind(AssertUnwindSafe(|| {
+            let id = super::session(handle as u64)?.saved_as(u64::try_from(request).ok()?)?;
+            Some(env.new_string(id).ok()?.into_raw())
+        })).ok().flatten().unwrap_or(std::ptr::null_mut())
     }
 
     #[unsafe(no_mangle)]

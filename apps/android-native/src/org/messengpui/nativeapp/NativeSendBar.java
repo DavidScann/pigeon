@@ -75,6 +75,7 @@ final class NativeSendBar {
     private String draftNotice = "";
     private long writeVersion;
     private final Runnable saveLater = this::flushDraft;
+    private final Runnable expireRows;
     /** The id of the message being edited, or null. While set, Send becomes "Save edit" and routes to submitEdit. */
     private String editTarget, previousDraft;
     private NativeInboxCompose.Reply quote, submittedQuote;
@@ -111,6 +112,8 @@ final class NativeSendBar {
         this.density = density;
         this.changed = changed;
         flow = new NativeSendFlow(sender, this::render);
+        // Armed again afterwards: a timer may run a moment before the wait is over.
+        expireRows = () -> { flow.expire(); armExpiry(); };
         root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setVisibility(View.GONE);
@@ -665,7 +668,24 @@ final class NativeSendBar {
     /** True while the bar is shown. */
     boolean visible() { return flow.visible(); }
 
-    String sendingText() { return flow.sendingText(); }
+    /** The rows to draw at the end of the chat, given which saved messages its page shows. */
+    List<NativeSendFlow.Waiting> waiting(java.util.function.Predicate<String> shows) {
+        List<NativeSendFlow.Waiting> rows = flow.waiting(shows);
+        armExpiry();
+        return rows;
+    }
+
+    /** One timer for the rows that wait for a saved message. */
+    private void armExpiry() {
+        root.removeCallbacks(expireRows);
+        long wait = flow.nextExpiry();
+        if (wait >= 0) root.postDelayed(expireRows, Math.max(1, wait));
+    }
+
+    /** Whether the chat on screen draws those rows. While it does, their progress is not written here. */
+    void drawn(boolean shown) {
+        if (flow.drawn(shown)) showLine();
+    }
 
     /** Cover the entry controls without detaching the editor or retiring its draft. */
     void choosing(boolean active) {
@@ -875,6 +895,7 @@ final class NativeSendBar {
     void dispose() {
         leaveThread();
         flow.close();
+        root.removeCallbacks(expireRows);
         submittedQuote = null;
         submittedMentions = null;
         submittedText = null;
@@ -978,11 +999,7 @@ final class NativeSendBar {
             submittedText = null;
         }
         if (!ready() || !visible || editing()) hideSuggestions();
-        String text = flow.line();
-        if (!draftNotice.isEmpty()) text = text.isEmpty() ? draftNotice : text + "\n" + draftNotice;
-        if (loaded && !slot.current()) text = "This draft is open in another screen. Reopen the chat.";
-        if (!text.contentEquals(line.getText())) line.setText(text);
-        line.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+        showLine();
         boolean enabled = ready() && flow.canSend();
         input.setEnabled(ready());
         if (emojis != null) emojis.setEnabled(ready());
@@ -992,6 +1009,23 @@ final class NativeSendBar {
         sendLabel();
         refreshPanel();
         changed.run();
+    }
+
+    /** The line above the box. A screen reader is given each send's progress once, written there or not. */
+    private void showLine() {
+        String progress = flow.progress();
+        boolean fresh = flow.hear();
+        String text = flow.line();
+        if (!draftNotice.isEmpty()) text = text.isEmpty() ? draftNotice : text + "\n" + draftNotice;
+        if (loaded && !slot.current()) text = "This draft is open in another screen. Reopen the chat.";
+        if (!text.contentEquals(line.getText())) {
+            // Written after the row has gone, the same words were already said.
+            line.setAccessibilityLiveRegion(!fresh && text.equals(progress)
+                    ? View.ACCESSIBILITY_LIVE_REGION_NONE : View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            line.setText(text);
+        }
+        line.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+        if (fresh && flow.quiet()) root.announceForAccessibility(progress);
     }
 
     private int dp(float value) { return Math.round(value * density); }

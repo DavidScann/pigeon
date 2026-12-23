@@ -1,7 +1,12 @@
 package org.messengpui.nativeapp;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 /**
  * What the compose bar of a chat is doing, with no Android types so a host test can drive it.
@@ -13,6 +18,47 @@ import java.util.function.Consumer;
  * returns its text to the box so it can be sent again by hand.
  */
 final class NativeSendFlow {
+    /** How long a confirmed row waits for its saved message. An implementation choice. */
+    static final long SAVED_WAIT_MS = 6000;
+    /** Bounds the rows of chats that were left before their saved messages were read. */
+    private static final int MAX_WAITING = 16;
+
+    /** What can be sent besides text and has a row of its own. */
+    enum Thing { PHOTO, VIDEO, VOICE, AUDIO, FILE, STICKER }
+
+    /**
+     * A new message of ours that its chat draws at the end until the saved row is on screen. In memory
+     * only, like the request it belongs to. Confirmation makes a new one, so a drawn list shows it changed.
+     */
+    static final class Waiting {
+        /** The message itself; for anything else its caption, which may be empty. */
+        final String words;
+        /** The message replied to, or null. */
+        final String reply;
+        /** What was sent instead of text, or null. The drawn list has the words for it. */
+        final Thing thing;
+        /** Wall-clock time of the press, for the row's time heading. */
+        final long sentAtMs;
+        private final long request, session, confirmedAt;
+        private final String thread;
+        private String savedAs;
+        /** Whether the saved message has taken this row's place. */
+        private boolean saved;
+
+        private Waiting(String thread, long session, long request, String words, Thing thing, String reply,
+                long sentAtMs, long confirmedAt, String savedAs) {
+            this.thread = thread; this.session = session; this.request = request;
+            this.words = words; this.thing = thing; this.reply = reply;
+            this.sentAtMs = sentAtMs; this.confirmedAt = confirmedAt; this.savedAs = savedAs;
+        }
+
+        private Waiting confirmedAt(long now) {
+            return new Waiting(thread, session, request, words, thing, reply, sentAtMs, now, savedAs);
+        }
+
+        boolean confirmed() { return confirmedAt >= 0; }
+    }
+
     static final class File {
         final String name, mime, caption;
         final byte[] bytes, thumbnail;
@@ -106,6 +152,12 @@ final class NativeSendFlow {
         /** Unsends (deletes for everyone) one of the account's own messages once. 0 means refused and nothing was queued. */
         default long unsend(String thread, Kind kind, String messageId) { return 0; }
 
+        /**
+         * The inbox ID of the message a request made on {@code session} is saved as, or null. It is
+         * known before that message can be read from the inbox.
+         */
+        default String savedAs(long session, long request) { return null; }
+
         /** The newest known state of one request, or null while the session has not reported it yet. */
         Outcome outcome(long request);
 
@@ -127,13 +179,22 @@ final class NativeSendFlow {
 
     /** One account's outstanding request. Retained in memory only, with no Activity,
      * callbacks, media, or quoted content. There is deliberately no dispatch method.
-     * A terminal result drops the text unless delivery was conclusively ruled out. */
+     * A terminal result drops the text unless delivery was conclusively ruled out;
+     * a confirmed message's words stay in its row until the saved one is shown or given up on. */
     static final class Tracking {
         long sentOn;
         private long request, route;
         private String thread, line = "", pendingText, reply;
         private Kind kind;
         private boolean unknown, confirmed;
+        /** Rows still waiting for their saved messages, oldest first. */
+        private final List<Waiting> waiting = new ArrayList<>();
+        /** The row of the request {@code line} is about, or null when it has none. */
+        private Waiting row;
+        /** Whether {@code line} only says how far a send got: on its way, or sent. */
+        private boolean progress;
+        /** The progress words of the newest send that a screen reader was last given. */
+        private String heard;
     }
 
     private final Sender sender;
@@ -146,6 +207,10 @@ final class NativeSendFlow {
     private boolean checking;
     private boolean typing;
     private long lastInput, lastComposing;
+    /** Whether the open chat draws its waiting rows now. */
+    private boolean drawn;
+    /** Times the wait for a saved message; replaced by tests. */
+    LongSupplier clock = () -> System.nanoTime() / 1_000_000L;
 
     /** User changes only. A paused signal is sent on empty input, send, exit or inactivity. */
     void inputChanged(boolean hasText, long nowMs) {
@@ -208,15 +273,84 @@ final class NativeSendFlow {
     boolean sending() { return tracked.request != 0; }
 
     /**
-     * The text of the new message now being sent into the open conversation, or null. Only a text or a
-     * reply has one; a request that ended, however it ended, has none.
+     * The rows to draw at the end of the open chat, oldest first. {@code shows} says whether the chat
+     * now shows the saved message of an ID; such a row is done with. Call it only with a read page.
      */
-    String sendingText() {
-        return sending() && threadId != null && threadId.equals(tracked.thread) ? tracked.pendingText : null;
+    List<Waiting> waiting(Predicate<String> shows) {
+        if (threadId == null) return Collections.emptyList();
+        name();
+        List<Waiting> found = new ArrayList<>();
+        for (Iterator<Waiting> all = tracked.waiting.iterator(); all.hasNext();) {
+            Waiting row = all.next();
+            if (!row.thread.equals(threadId)) continue;
+            if (row.savedAs != null && shows.test(row.savedAs)) {
+                row.saved = true;
+                all.remove();
+            } else found.add(row);
+        }
+        return found;
+    }
+
+    /** Learns which saved message each row will be, before a page is compared with them. */
+    private void name() {
+        for (Waiting row : tracked.waiting) {
+            if (row.savedAs == null) row.savedAs = sender.savedAs(row.session, row.request);
+        }
+    }
+
+    /** Milliseconds until a confirmed row of the open chat gives up, or -1 when none waits. */
+    long nextExpiry() {
+        long next = -1;
+        for (Waiting row : tracked.waiting) {
+            if (!row.confirmed() || !row.thread.equals(threadId)) continue;
+            long left = Math.max(0, row.confirmedAt + SAVED_WAIT_MS - clock.getAsLong());
+            next = next < 0 ? left : Math.min(next, left);
+        }
+        return next;
+    }
+
+    /** Drops the rows of the open chat that were confirmed and whose saved message did not come in time. */
+    void expire() {
+        boolean dropped = false;
+        for (Iterator<Waiting> all = tracked.waiting.iterator(); all.hasNext();) {
+            Waiting row = all.next();
+            if (row.confirmed() && row.thread.equals(threadId)
+                    && clock.getAsLong() - row.confirmedAt >= SAVED_WAIT_MS) {
+                all.remove();
+                dropped = true;
+            }
+        }
+        if (dropped) fire();
+    }
+
+    /** Says whether the chat on screen draws the waiting rows. True when that changed. */
+    boolean drawn(boolean shown) {
+        if (drawn == shown) return false;
+        drawn = shown;
+        return true;
+    }
+
+    /** How far the newest send into the open chat got, in the line's words; empty once it ended any other way. */
+    String progress() {
+        return tracked.progress && threadId != null && threadId.equals(tracked.thread) ? tracked.line : "";
+    }
+
+    /** Whether the chat itself shows that progress, so that the line does not write it and move the list. */
+    boolean quiet() {
+        Waiting row = tracked.row;
+        return !progress().isEmpty() && row != null && (row.saved || drawn && tracked.waiting.contains(row));
+    }
+
+    /** True the first time the current progress words are to reach a screen reader, by any route. */
+    boolean hear() {
+        String words = progress();
+        if (words.isEmpty() || words.equals(tracked.heard)) return false;
+        tracked.heard = words;
+        return true;
     }
 
     /** The line under the text box for the open conversation: empty, or the state of its newest send. */
-    String line() { return threadId != null && threadId.equals(tracked.thread) ? tracked.line : ""; }
+    String line() { return threadId != null && threadId.equals(tracked.thread) && !quiet() ? tracked.line : ""; }
 
     /** True while the last outcome shown is "not confirmed", which is never resolved by sending again. */
     boolean unknown() { return tracked.unknown && threadId != null && threadId.equals(tracked.thread); }
@@ -324,7 +458,7 @@ final class NativeSendFlow {
     boolean submitSticker(String target, String source, String id, long expected) {
         if (!canReact(target) || kind != Kind.PLAIN || expected <= 0 || source == null || source.isEmpty()
                 || id == null || id.isEmpty()) return false;
-        return accepted(sender.sticker(target, source, id, expected), null);
+        return accepted(sender.sticker(target, source, id, expected), null, null, Thing.STICKER, "");
     }
 
     boolean submitFile(String target, File file) {
@@ -334,7 +468,14 @@ final class NativeSendFlow {
                 || file.gif && (kind != Kind.ENCRYPTED || file.sticker || !"video/mp4".equals(file.mime))
                 || file.voiceNote && (file.sticker || file.gif || !("audio/ogg; codecs=opus".equals(file.mime) || "audio/mp4".equals(file.mime)))
                 || kind == Kind.ENCRYPTED && "image/gif".equals(file.mime)) return false;
-        return accepted(sender.sendFile(target, kind, file), null);
+        return accepted(sender.sendFile(target, kind, file), null, null, thing(file), file.caption);
+    }
+
+    private static Thing thing(File file) {
+        return file.sticker ? Thing.STICKER : file.voiceNote ? Thing.VOICE
+                : file.mime.startsWith("image/") ? Thing.PHOTO
+                : file.mime.startsWith("video/") ? Thing.VIDEO
+                : file.mime.startsWith("audio/") ? Thing.AUDIO : Thing.FILE;
     }
 
     /** Whether a reaction can be sent into the open conversation now: a checked chat with nothing in flight. */
@@ -384,8 +525,15 @@ final class NativeSendFlow {
     }
 
     private boolean accepted(long id, String text, String reply) {
+        return accepted(id, text, reply, null, null);
+    }
+
+    /** {@code text} goes back to the box if it never left. {@code thing} is what has a row and no text. */
+    private boolean accepted(long id, String text, String reply, Thing thing, String caption) {
         tracked.thread = threadId;
-        tracked.unknown = tracked.confirmed = false;
+        tracked.unknown = tracked.confirmed = tracked.progress = false;
+        tracked.row = null;
+        tracked.heard = null;
         if (id == 0) {
             restore = text;
             restoreReply = reply;
@@ -401,13 +549,23 @@ final class NativeSendFlow {
         tracked.reply = reply;
         restore = restoreReply = null;
         tracked.line = NativeE2eeText.sendState("queued", null, 0);
+        tracked.progress = true;
+        String words = text != null ? text : caption;
+        if (words != null) {
+            tracked.row = new Waiting(threadId, checkedConnection, id, words, thing, reply,
+                    System.currentTimeMillis(), -1, null);
+            tracked.waiting.add(tracked.row);
+            if (tracked.waiting.size() > MAX_WAITING) tracked.waiting.remove(0);
+        }
         fire();
         return true;
     }
 
     /** Looks for news about the request in flight. Call it whenever the session's status may have changed. */
     void refresh() {
-        if (!sending() || sender == null) return;
+        if (sender == null) return;
+        name();
+        if (!sending()) return;
         Outcome outcome = sender.outcome(tracked.request);
         if (outcome == null || !sender.live() && !NativeE2eeText.sendIsFinal(outcome.state)) {
             if (!sender.live()) finish("unconfirmed", "session_ended", 0);
@@ -432,6 +590,13 @@ final class NativeSendFlow {
 
     private void finish(String state, String reason, long code) {
         tracked.line = NativeE2eeText.sendState(state, reason, code);
+        tracked.progress = "confirmed".equals(state);
+        Waiting row = tracked.row;
+        int at = row == null ? -1 : tracked.waiting.indexOf(row);
+        if (tracked.progress && at >= 0) {
+            tracked.row = row.confirmedAt(clock.getAsLong());
+            tracked.waiting.set(at, tracked.row);
+        } else if (!tracked.progress && at >= 0) tracked.waiting.remove(at);
         tracked.unknown = "unconfirmed".equals(state);
         tracked.confirmed = "confirmed".equals(state);
         tracked.request = 0;

@@ -1,10 +1,12 @@
 package org.messengpui.nativeapp;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import org.messengpui.nativeapp.NativeSendFlow.Kind;
 
 /** The send bar's rules with a scripted session. Synthetic ids and texts only. */
@@ -26,6 +28,13 @@ public final class NativeSendFlowTest {
         final List<String> typing = new ArrayList<>();
         @Override public void typing(String thread, Kind kind, boolean active) { typing.add(thread+"|"+kind+"|"+active); }
         final Map<Long, NativeSendFlow.Outcome> outcomes = new HashMap<>();
+        /** Which saved message each request is, by "session:request". */
+        final Map<String, String> savedAs = new HashMap<>();
+        final NativeSendFlow.Tracking tracked = new NativeSendFlow.Tracking();
+        long connection = 1;
+        @Override public NativeSendFlow.Tracking tracking() { return tracked; }
+        @Override public long connection() { return allowed ? connection : 0; }
+        @Override public String savedAs(long session, long request) { return savedAs.get(session + ":" + request); }
         final List<Consumer<Kind>> pendingChecks = new ArrayList<>();
 
         @Override public boolean allowed() { return allowed; }
@@ -86,8 +95,228 @@ public final class NativeSendFlowTest {
         return flow;
     }
 
+    private static NativeSendFlow.File file(String mime, boolean sticker, boolean voice, String caption) {
+        return new NativeSendFlow.File("name", mime, new byte[]{1}, sticker, false, voice, 0, 0, new byte[0])
+                .withCaption(caption);
+    }
+
+    private static final Predicate<String> NOTHING = id -> false;
+
+    private static Predicate<String> only(String... ids) {
+        return id -> Arrays.asList(ids).contains(id);
+    }
+
+    private static String words(List<NativeSendFlow.Waiting> rows) {
+        StringBuilder all = new StringBuilder();
+        for (NativeSendFlow.Waiting row : rows) all.append(row.words).append(row.confirmed() ? "+" : "?").append(';');
+        return all.toString();
+    }
+
+    /** A flow whose chat draws the rows, with a clock the test moves. */
+    private static NativeSendFlow drawing(Fake fake, long[] now) {
+        NativeSendFlow flow = ready(fake, new int[1]);
+        flow.clock = () -> now[0];
+        flow.drawn(true);
+        return flow;
+    }
+
+    /** One row from the press until its saved message is on screen, and every other way it ends. */
+    private static void waitingRows() {
+        long[] now = { 1000 };
+        Fake fake = new Fake();
+        NativeSendFlow flow = drawing(fake, now);
+        check(flow.waiting(NOTHING).isEmpty(), "nothing waits before a press");
+        check(flow.submit("one") && words(flow.waiting(NOTHING)).equals("one?;"), "a row from the press");
+        check(flow.line().isEmpty() && flow.progress().equals("Sending\u2026"), "the row says it, not the line");
+        check(flow.hear() && !flow.hear(), "a screen reader is told once");
+        // Words are never what a row is matched by.
+        check(words(flow.waiting(only("one"))).equals("one?;"), "a row with no ID is not matched");
+        fake.outcomes.put(1L, out("confirmed", null, 0));
+        flow.refresh();
+        check(words(flow.waiting(NOTHING)).equals("one+;") && flow.line().isEmpty() && flow.progress().equals("Sent"),
+                "confirmed: the ring takes a check and the line stays empty");
+        check(flow.hear() && !flow.hear(), "told that it was sent, once");
+        fake.savedAs.put("1:1", "m1");
+        check(words(flow.waiting(only("other"))).equals("one+;"), "another saved message is not this one");
+        check(flow.waiting(only("m1")).isEmpty() && flow.line().isEmpty() && flow.nextExpiry() < 0,
+                "saved: the row is done with and nothing is written afterwards");
+        now[0] += 60_000;
+        flow.expire();
+        check(flow.line().isEmpty(), "nor later");
+
+        // The saved message can come before the confirmation.
+        check(flow.submit("two"), "pressed");
+        fake.savedAs.put("1:2", "m2");
+        check(flow.waiting(only("m2")).isEmpty() && flow.sending() && flow.line().isEmpty(),
+                "handed over while the request still runs");
+        check(flow.nextExpiry() < 0, "nothing to give up on");
+        fake.outcomes.put(2L, out("confirmed", null, 0));
+        flow.refresh();
+        check(flow.line().isEmpty() && flow.progress().equals("Sent") && flow.hear(), "still said once, not written");
+
+        // ...and a saved row does not hide that the request ended badly.
+        check(flow.submit("three"), "pressed");
+        fake.savedAs.put("1:3", "m3");
+        flow.waiting(only("m3"));
+        fake.outcomes.put(3L, out("unconfirmed", "timed_out", 0));
+        flow.refresh();
+        check(flow.line().equals("Not confirmed \u2014 check your phone"), "an unknown result is written");
+
+        // Confirmed, but never saved: the row waits a few seconds, then the line says what is known.
+        check(flow.submit("four"), "pressed");
+        check(flow.nextExpiry() < 0, "a request in flight has no time limit of its own here");
+        now[0] += 60_000;
+        flow.expire();
+        check(words(flow.waiting(NOTHING)).equals("four?;"), "so it stays while in flight");
+        fake.outcomes.put(4L, out("confirmed", null, 0));
+        flow.refresh();
+        check(flow.nextExpiry() == NativeSendFlow.SAVED_WAIT_MS, "from the confirmation");
+        now[0] += NativeSendFlow.SAVED_WAIT_MS - 1;
+        flow.expire();
+        check(words(flow.waiting(NOTHING)).equals("four+;") && flow.nextExpiry() == 1 && flow.line().isEmpty(),
+                "not a moment early");
+        now[0] += 1;
+        flow.expire();
+        check(flow.waiting(NOTHING).isEmpty() && flow.line().equals("Sent") && flow.nextExpiry() < 0,
+                "gone, and the line says it was sent");
+
+        // Refused, rejected, not sent and unconfirmed: words, no row and no check.
+        fake.refuse = true;
+        check(!flow.submit("five") && flow.waiting(NOTHING).isEmpty() && flow.line().startsWith("Not sent."),
+                "refused: nothing was queued and nothing waits");
+        fake.refuse = false;
+        long request = 5;
+        for (String state : new String[]{"rejected", "not_sent", "unconfirmed"}) {
+            check(flow.submit(state), "pressed");
+            fake.outcomes.put(request++, out(state, "not_connected", 0));
+            flow.refresh();
+            check(flow.waiting(NOTHING).isEmpty() && !flow.line().isEmpty() && !flow.line().equals("Sent")
+                    && flow.progress().isEmpty() && !flow.hear(), state + " ends the row and is written");
+        }
+        flow.takeRestore();
+
+        // The session goes away under a request.
+        check(flow.submit("gone"), "pressed");
+        fake.live = false;
+        flow.refresh();
+        check(flow.waiting(NOTHING).isEmpty() && flow.line().equals("Not confirmed \u2014 check your phone"),
+                "session gone: the row ends as unconfirmed");
+        fake.live = true;
+
+        // Leaving the chat and coming back, and a new screen on the same account.
+        fake.kind = Kind.ENCRYPTED;
+        check(flow.submit("kept"), "pressed");
+        flow.close();
+        check(flow.waiting(NOTHING).isEmpty(), "no open chat, no rows");
+        flow.open("200");
+        fake.answerCheck();
+        check(flow.waiting(NOTHING).isEmpty() && flow.line().isEmpty(), "another chat shows none of them");
+        flow.open("100");
+        check(words(flow.waiting(NOTHING)).equals("kept?;"), "there at once on the way back");
+        fake.answerCheck();
+        NativeSendFlow turned = new NativeSendFlow(fake, null);
+        turned.clock = () -> now[0];
+        turned.drawn(true);
+        turned.open("100");
+        fake.answerCheck();
+        check(words(turned.waiting(NOTHING)).equals("kept?;") && turned.line().isEmpty(), "and on a new screen");
+        check(turned.progress().equals("Sending\u2026"), "the same send");
+        fake.outcomes.put(9L, out("confirmed", null, 0));
+        turned.close();
+        turned.refresh();
+        now[0] += 60_000;
+        turned.expire();
+        turned.open("100");
+        fake.answerCheck();
+        // Confirmed long ago while away. A read page is asked first, so it can still take its place.
+        fake.savedAs.put("1:9", "m9");
+        check(turned.waiting(only("m9")).isEmpty() && turned.line().isEmpty(), "found saved on the way back");
+
+        // A second message right after the first: two rows, each handed over on its own.
+        Fake pair = new Fake();
+        flow = drawing(pair, now);
+        check(flow.submit("first"), "pressed");
+        pair.outcomes.put(1L, out("confirmed", null, 0));
+        flow.refresh();
+        check(flow.submit("second") && words(flow.waiting(NOTHING)).equals("first+;second?;"), "both wait, in order");
+        check(flow.progress().equals("Sending\u2026") && flow.hear(), "the newest is what is spoken");
+        pair.savedAs.put("1:1", "a");
+        check(words(flow.waiting(only("a"))).equals("second?;") && flow.line().isEmpty(), "the first takes its place");
+
+        // A new session counts its requests from one again; an old row never takes a new session's ID.
+        Fake again = new Fake();
+        flow = drawing(again, now);
+        check(flow.submit("old"), "pressed");
+        again.connection = 2;
+        again.savedAs.put("2:1", "other");
+        check(words(flow.waiting(only("other"))).equals("old?;"), "asked of the session that took it");
+
+        // A chat that does not draw the rows writes the progress as before.
+        Fake away = new Fake();
+        flow = drawing(away, now);
+        check(flow.drawn(false) && !flow.drawn(false), "told only of a change");
+        check(flow.submit("x") && flow.line().equals("Sending\u2026"), "written while no row is drawn");
+        flow.drawn(true);
+        check(flow.line().isEmpty(), "and not once it is");
+
+        // Reactions, edits and unsends have no row and keep their line.
+        Fake other = new Fake();
+        flow = drawing(other, now);
+        check(flow.submitReaction("100", "m", "\uD83D\uDC4D") && flow.waiting(NOTHING).isEmpty()
+                && flow.line().equals("Sending\u2026"), "reaction");
+        other.outcomes.put(1L, out("confirmed", null, 0));
+        flow.refresh();
+        check(flow.line().equals("Sent"), "its outcome is written");
+        check(flow.submitEdit("100", "m", "new") && flow.waiting(NOTHING).isEmpty() && !flow.line().isEmpty(), "edit");
+        other.outcomes.put(2L, out("confirmed", null, 0));
+        flow.refresh();
+        check(flow.submitUnsend("100", "m") && flow.waiting(NOTHING).isEmpty() && !flow.line().isEmpty(), "unsend");
+
+        // A reply names what it answers; a like is a text; a file is what the chat list would call it.
+        Fake kinds = new Fake();
+        flow = drawing(kinds, now);
+        check(flow.submitReply("100", "m7", "yes") && "m7".equals(flow.waiting(NOTHING).get(0).reply)
+                && flow.waiting(NOTHING).get(0).thing == null, "reply");
+        Object[][] files = {
+            { file("image/jpeg", false, false, ""), NativeSendFlow.Thing.PHOTO, "" },
+            { file("video/mp4", false, false, "look"), NativeSendFlow.Thing.VIDEO, "look" },
+            { file("audio/mp4", false, true, ""), NativeSendFlow.Thing.VOICE, "" },
+            { file("audio/mpeg", false, false, ""), NativeSendFlow.Thing.AUDIO, "" },
+            { file("application/pdf", false, false, ""), NativeSendFlow.Thing.FILE, "" },
+            { file("image/webp", true, false, ""), NativeSendFlow.Thing.STICKER, "" },
+        };
+        long next = 1;
+        for (Object[] wanted : files) {
+            kinds.outcomes.put(next++, out("unconfirmed", null, 0));
+            flow.refresh();
+            check(flow.submitFile("100", (NativeSendFlow.File) wanted[0]), "file");
+            NativeSendFlow.Waiting row = flow.waiting(NOTHING).get(0);
+            check(row.thing == wanted[1] && row.words.equals(wanted[2]) && flow.line().isEmpty(),
+                    "a file's row: " + row.thing);
+        }
+        kinds.outcomes.put(next, out("unconfirmed", null, 0));
+        flow.refresh();
+        kinds.kind = Kind.PLAIN;
+        flow.open("100");
+        kinds.answerCheck();
+        check(flow.submitSticker("100", "100", "s", 5)
+                && flow.waiting(NOTHING).get(0).thing == NativeSendFlow.Thing.STICKER, "a sticker from the tray");
+
+        // Rows of chats left before their saved message was read do not pile up.
+        Fake many = new Fake();
+        flow = drawing(many, now);
+        for (int i = 1; i <= 20; i++) {
+            check(flow.submit("m" + i), "pressed");
+            many.outcomes.put((long) i, out("confirmed", null, 0));
+            flow.refresh();
+        }
+        List<NativeSendFlow.Waiting> kept = flow.waiting(NOTHING);
+        check(kept.size() == 16 && kept.get(0).words.equals("m5"), "the oldest go first");
+    }
+
     public static void main(String[] args) {
         int[] redraws = { 0 };
+        waitingRows();
 
         // Off, or a read-only chat: no bar and nothing is asked twice.
         Fake off = new Fake();

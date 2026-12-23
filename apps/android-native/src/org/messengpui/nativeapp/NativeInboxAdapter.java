@@ -60,8 +60,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     private List<Pending> pending = Collections.emptyList();
     private Screen screen;
     private String anchor;
-    /** The text of a new message on its way, or null. */
-    private String sending;
+    /** Our new messages whose saved rows are not shown yet, oldest first. */
+    private List<NativeSendFlow.Waiting> waiting = Collections.emptyList();
     /** The mark each of our messages that has one carries, by ID, worked out once for the rows submitted. */
     private Map<String, Integer> marks = Collections.emptyMap();
     /** The message that shows when it was sent, by ID. */
@@ -101,8 +101,19 @@ final class NativeInboxAdapter extends BaseAdapter {
     }
 
     void submit(Screen screen, List<NativeInbox.Message> next, String anchor, List<Pending> unsent, boolean quoted) {
-        if (this.screen == screen && messages == next && pending == unsent && this.quoted == quoted
-                && Objects.equals(this.anchor, anchor)) return;
+        submit(screen, next, anchor, unsent, quoted, waiting);
+    }
+
+    /**
+     * The received rows and the waiting ones change together, so a message is never shown twice or not
+     * at all. True when the waiting rows changed.
+     */
+    boolean submit(Screen screen, List<NativeInbox.Message> next, String anchor, List<Pending> unsent, boolean quoted,
+            List<NativeSendFlow.Waiting> rows) {
+        boolean moved = !waiting.equals(rows);
+        if (!moved && this.screen == screen && messages == next && pending == unsent && this.quoted == quoted
+                && Objects.equals(this.anchor, anchor)) return false;
+        waiting = rows;
         if (drafts != null && (this.screen == Screen.THREADS || screen == Screen.THREADS)) drafts.invalidatePreviews();
         this.quoted = quoted;
         this.screen = screen;
@@ -112,6 +123,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         marks = marks();
         generation++;
         notifyDataSetChanged();
+        return moved;
     }
 
     /**
@@ -123,7 +135,9 @@ final class NativeInboxAdapter extends BaseAdapter {
     private Map<String, Integer> marks() {
         if (screen != Screen.HISTORY || fromOwner == null) return Collections.emptyMap();
         Map<String, Integer> found = new HashMap<>();
-        int newer = 0, known = messages.size();
+        // A confirmed row below them is a sent message like any other.
+        int newer = waiting.stream().anyMatch(NativeSendFlow.Waiting::confirmed) ? StateMark.SENT : 0;
+        int known = messages.size();
         while (known > 0 && !messages.get(known - 1).delivered && !messages.get(known - 1).seen) known--;
         for (int i = 0; i < messages.size(); i++) { // Newest first.
             NativeInbox.Message message = messages.get(i);
@@ -146,16 +160,18 @@ final class NativeInboxAdapter extends BaseAdapter {
         });
     }
 
-    String sending() { return sending; }
+    List<NativeSendFlow.Waiting> waiting() { return waiting; }
 
-    /** Draws, or stops drawing, a last row for the message on its way. */
-    void sending(String text) {
-        if (Objects.equals(sending, text)) return;
-        sending = text;
+    /** Changes only the waiting rows. True when they changed. */
+    boolean waiting(List<NativeSendFlow.Waiting> rows) {
+        if (waiting.equals(rows)) return false;
+        waiting = rows;
+        marks = marks();
         notifyDataSetChanged();
+        return true;
     }
 
-    /** How many rows there are before the one for a message on its way. */
+    /** How many rows there are before those of messages on their way. */
     private int saved() { return messages.size() + pending.size(); }
 
     List<Pending> pending() { return pending; }
@@ -242,10 +258,10 @@ final class NativeInboxAdapter extends BaseAdapter {
         return -1;
     }
 
-    @Override public int getCount() { return saved() + (sending != null && screen == Screen.HISTORY ? 1 : 0); }
+    @Override public int getCount() { return saved() + (screen == Screen.HISTORY ? waiting.size() : 0); }
     @Override public Object getItem(int position) {
         return position < messages.size() ? messages.get(receivedIndex(position))
-                : position < saved() ? pending.get(position - messages.size()) : sending;
+                : position < saved() ? pending.get(position - messages.size()) : waiting.get(position - saved());
     }
     @Override public int getViewTypeCount() { return 5; }
     @Override public int getItemViewType(int position) {
@@ -256,9 +272,9 @@ final class NativeInboxAdapter extends BaseAdapter {
 
     @Override public View getView(int position, View recycled, ViewGroup parent) {
         if (position >= saved()) {
-            SendingRow row = recycled != null && recycled.getTag() instanceof SendingRow
-                    ? (SendingRow) recycled.getTag() : new SendingRow();
-            row.bind(sending);
+            WaitingRow row = recycled != null && recycled.getTag() instanceof WaitingRow
+                    ? (WaitingRow) recycled.getTag() : new WaitingRow();
+            row.bind(position);
             return row.container;
         }
         if (position >= messages.size()) {
@@ -972,23 +988,70 @@ final class NativeInboxAdapter extends BaseAdapter {
         }
     }
 
-    /** A new message on its way: its words, and an empty ring until the send ends one way or another. */
-    private final class SendingRow {
+    /** The message itself, or the line the chat list uses for what was sent, and its caption. */
+    private static String said(NativeSendFlow.Waiting row) {
+        if (row.thing == null) return row.words;
+        int kind;
+        switch (row.thing) {
+            case PHOTO: kind = NativeInbox.KIND_IMAGE; break;
+            case VIDEO: kind = NativeInbox.KIND_VIDEO; break;
+            case VOICE: kind = NativeInbox.KIND_VOICE; break;
+            case AUDIO: kind = NativeInbox.KIND_AUDIO; break;
+            case STICKER: kind = NativeInbox.KIND_STICKER; break;
+            default: kind = NativeInbox.KIND_DOCUMENT;
+        }
+        String line = NativeInbox.Message.sentLine(kind, "You");
+        // An audio file has no sentence of its own.
+        if (line == null) line = NativeInbox.Message.placeholder(kind);
+        return row.words.isEmpty() ? line : line + "\n" + row.words;
+    }
+
+    /**
+     * A new message of ours whose saved row is not shown yet: its words or what it is, and the ring of
+     * how far it got. Laid out as the saved message will be, so that taking its place moves as little as
+     * possible. It opens nothing and offers no actions.
+     */
+    private final class WaitingRow {
         final LinearLayout container = new LinearLayout(context);
+        final TextView date = new TextView(context);
+        final TextView identity = new TextView(context);
+        final TextView quote = new TextView(context);
         final TextView body = new TextView(context);
         final GradientDrawable bubble = new GradientDrawable();
         final StateMark mark = new StateMark(context);
 
-        SendingRow() {
+        WaitingRow() {
             container.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
             container.setOrientation(LinearLayout.VERTICAL);
             container.setGravity(Gravity.END);
             container.setClipToPadding(false);
-            container.setPaddingRelative(dp(14), dp(5), dp(STATE_GUTTER_DP), dp(2));
+            date.setGravity(Gravity.CENTER);
+            date.setTextColor(palette.subtle);
+            date.setTextSize(12);
+            // The time stays in the middle of the screen.
+            date.setPaddingRelative(dp(STATE_GUTTER_DP - 14), dp(10), 0, dp(7));
+            container.addView(date, new LinearLayout.LayoutParams(-1, -2));
+            identity.setTextSize(13);
+            identity.setPadding(dp(12), dp(6), dp(12), dp(3));
+            identity.setTextColor(palette.muted);
+            identity.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_END);
+            container.addView(identity, new LinearLayout.LayoutParams(-1, -2));
+            GradientDrawable quoted = new GradientDrawable();
+            quoted.setColor(palette.quote);
+            quoted.setCornerRadius(dp(18));
+            quote.setBackground(quoted);
+            quote.setTextSize(14);
+            quote.setTextColor(palette.muted);
+            quote.setMaxWidth(dp(300));
+            quote.setMaxLines(3);
+            quote.setEllipsize(TextUtils.TruncateAt.END);
+            quote.setPadding(dp(14), dp(8), dp(14), dp(16));
+            LinearLayout.LayoutParams behind = new LinearLayout.LayoutParams(-2, -2);
+            behind.bottomMargin = -dp(10);
+            container.addView(quote, behind);
             bubble.setCornerRadius(dp(19));
             body.setBackground(bubble);
             body.setPadding(dp(14), dp(9), dp(14), dp(9));
-            body.setTextSize(16);
             body.setMaxWidth(dp(340));
             container.addView(body, new LinearLayout.LayoutParams(-2, -2));
             LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(dp(StateMark.SIZE_DP),
@@ -999,12 +1062,38 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.setTag(this);
         }
 
-        void bind(String text) {
-            bubble.setColor(accent);
+        void bind(int position) {
+            NativeSendFlow.Waiting row = waiting.get(position - saved());
+            // What the row above was, for the same time heading and grouping the saved message will get.
+            NativeSendFlow.Waiting before = position > saved() ? waiting.get(position - saved() - 1) : null;
+            NativeInbox.Message above = before == null && !messages.isEmpty()
+                    ? messages.get(receivedIndex(messages.size() - 1)) : null;
+            long gap = before != null ? row.sentAtMs - before.sentAtMs
+                    : above != null ? row.sentAtMs - above.timestampMs : Long.MAX_VALUE;
+            boolean start = gap >= GROUP_GAP_MS || above != null && (above.event() || !mine(above));
+            boolean stamp = gap >= TIME_GAP_MS;
+            date.setVisibility(stamp ? View.VISIBLE : View.GONE);
+            date.setText(stamp ? time.format(new Date(row.sentAtMs)) : "");
+            container.setPaddingRelative(dp(14), dp(start ? 5 : 1), dp(STATE_GUTTER_DP), dp(2));
+            NativeInbox.Message answered = null;
+            for (NativeInbox.Message message : messages) {
+                if (message.id.equals(row.reply)) answered = message;
+            }
+            identity.setVisibility(answered == null ? View.GONE : View.VISIBLE);
+            quote.setVisibility(answered == null ? View.GONE : View.VISIBLE);
+            String name = answered == null || answered.senderName == null ? "" : answered.senderName.trim();
+            identity.setText(answered == null ? "" : "\u21aa You replied to "
+                    + (mine(answered) ? "yourself" : name.isEmpty() ? "a message" : name));
+            String excerpt = answered == null ? "" : Reply.from(answered).excerpt.replace('\n', ' ');
+            quote.setText(answered != null && excerpt.isEmpty() ? "Attachment" : excerpt);
+            String said = said(row);
+            boolean big = row.thing == null && EmojiText.isBig(said);
+            bubble.setColor(big ? 0 : accent);
+            body.setTextSize(big ? 16 * EmojiText.BIG_SCALE : 16);
             body.setTextColor(palette.inkOn(accent));
-            body.setText(text);
-            body.setContentDescription("You. " + text + ". Sending");
-            mark.show(StateMark.SENDING, accent, palette.background);
+            body.setText(said);
+            body.setContentDescription("You. " + said + (row.confirmed() ? ". Sent" : ". Sending"));
+            mark.show(row.confirmed() ? StateMark.SENT : StateMark.SENDING, accent, palette.background);
         }
     }
 

@@ -425,6 +425,99 @@ public final class ChatFixtureActivity extends Activity {
         public boolean loop(long s, NativeInbox.Message row) { return false; }
     }
 
+    /**
+     * The chat "Long" takes texts and replies and pretends an answer two seconds later. Nothing leaves the
+     * device and no file is changed: a saved message is only added to the pages read here, until the
+     * process ends. A text with "refuse" in it is refused, one with "unknown" stays unconfirmed, one with
+     * "lost" is confirmed and never saved, and any other is saved.
+     */
+    private static final class LongSends {
+        static final NativeSendFlow.Tracking TRACKING = new NativeSendFlow.Tracking();
+        private static final java.util.List<LongSends> taken = new java.util.ArrayList<>();
+        private final String target, text;
+        private final long due = android.os.SystemClock.elapsedRealtime() + 2000, at = System.currentTimeMillis();
+        private boolean saved;
+
+        private LongSends(String target, String text) {
+            this.target = target;
+            this.text = text;
+        }
+
+        static synchronized long take(String target, String text) {
+            taken.add(new LongSends(target, text));
+            return taken.size();
+        }
+
+        private static LongSends of(long request) {
+            return request > 0 && request <= taken.size() ? taken.get((int) request - 1) : null;
+        }
+
+        private boolean answered() { return android.os.SystemClock.elapsedRealtime() >= due; }
+
+        private boolean kept() {
+            return !text.contains("refuse") && !text.contains("unknown") && !text.contains("lost");
+        }
+
+        static synchronized NativeSendFlow.Outcome outcome(long request) {
+            LongSends send = of(request);
+            if (send == null) return null;
+            return new NativeSendFlow.Outcome(!send.answered() ? "sending" : send.text.contains("refuse") ? "rejected"
+                    : send.text.contains("unknown") ? "unconfirmed" : "confirmed", null, 0);
+        }
+
+        static synchronized String savedAs(long request) {
+            LongSends send = of(request);
+            return send != null && send.answered() && send.kept() ? "pretend-" + request : null;
+        }
+
+        /** True when another message is now part of the chat. */
+        static synchronized boolean save() {
+            boolean added = false;
+            for (LongSends send : taken) {
+                if (send.saved || !send.answered() || !send.kept()) continue;
+                send.saved = added = true;
+            }
+            return added;
+        }
+
+        private static synchronized NativeInbox.Page with(NativeInbox.Page page) {
+            java.util.List<NativeInbox.Message> rows = new java.util.ArrayList<>(page.messages);
+            for (int i = 0; i < taken.size(); i++) {
+                LongSends send = taken.get(i);
+                if (!send.saved) continue;
+                NativeInboxCompose.Reply reply = null;
+                for (NativeInbox.Message row : rows) {
+                    if (row.id.equals(send.target)) reply = NativeInboxCompose.Reply.from(row);
+                }
+                rows.add(0, new NativeInbox.Message("pretend-" + (i + 1), "long", "7", send.text, send.at, null,
+                        NativeInbox.Activity.EMPTY, null, false, -1, null, false, NativeInbox.KIND_TEXT, false, false,
+                        null, reply));
+            }
+            return new NativeInbox.Page(rows.toArray(new NativeInbox.Message[0]), page.nextCursor,
+                    page.newerCursor, 0);
+        }
+
+        /** The same reader, with the saved messages above the newest page of "Long". */
+        static NativeInboxController.Reader reader(NativeInboxController.Reader real) {
+            return (NativeInboxController.Reader) java.lang.reflect.Proxy.newProxyInstance(
+                    ChatFixtureActivity.class.getClassLoader(), new Class<?>[] {NativeInboxController.Reader.class},
+                    (self, method, args) -> {
+                Object answer;
+                try { answer = method.invoke(real, args); }
+                catch (java.lang.reflect.InvocationTargetException failed) { throw failed.getCause(); }
+                if (!"readHistory".equals(method.getName()) || !"long".equals(args[2]) || args[3] != null) return answer;
+                @SuppressWarnings("unchecked")
+                java.util.concurrent.Future<NativeInbox.Page> read = (java.util.concurrent.Future<NativeInbox.Page>) answer;
+                java.util.concurrent.FutureTask<NativeInbox.Page> added = new java.util.concurrent.FutureTask<>(() -> {
+                    NativeInbox.Page page = read.get();
+                    return page.isSuccess() ? with(page) : page;
+                });
+                new Thread(added, "pretend-page").start();
+                return added;
+            });
+        }
+    }
+
     /** Accepts forwards and reports a result a moment later. Nothing is sent. The chat "other" always fails. */
     private static final class Pretend implements NativeSendFlow.Sender {
         private final NativeSendFlow.Sender routes;
@@ -509,20 +602,19 @@ public final class ChatFixtureActivity extends Activity {
                         : "asks".equals(thread) ? NativeSendFlow.Kind.REQUEST : "junk".equals(thread) ? NativeSendFlow.Kind.SPAM
                         : NativeSendFlow.Kind.PLAIN);
             }
-            // "Long" takes texts and replies, to see a send return to the newest message. Nothing leaves
-            // the device and nothing is added to the chat.
-            private long taken;
-            private long take(String thread) { return "long".equals(thread) ? ++taken : 0; }
-            @Override public long send(String thread, NativeSendFlow.Kind kind, String text) { return take(thread); }
+            @Override public NativeSendFlow.Tracking tracking() { return LongSends.TRACKING; }
+            @Override public long send(String thread, NativeSendFlow.Kind kind, String text) {
+                return "long".equals(thread) ? LongSends.take(null, text) : 0;
+            }
             @Override public long reply(String thread, NativeSendFlow.Kind kind, String target, String text) {
-                return take(thread);
+                return "long".equals(thread) ? LongSends.take(target, text) : 0;
             }
-            @Override public NativeSendFlow.Outcome outcome(long request) {
-                return request > 0 ? new NativeSendFlow.Outcome("confirmed", "not_connected", 0) : null;
-            }
-            @Override public boolean live() { return false; }
+            @Override public String savedAs(long session, long request) { return LongSends.savedAs(request); }
+            @Override public NativeSendFlow.Outcome outcome(long request) { return LongSends.outcome(request); }
+            @Override public boolean live() { return true; }
         };
-        NativeInboxController controller = NativeInboxController.forReader(path, "7", new NativeWebInbox.Reader(stub), null);
+        NativeInboxController controller = NativeInboxController.forReader(path, "7",
+                LongSends.reader(new NativeWebInbox.Reader(stub)), null);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setFitsSystemWindows(true);
@@ -537,6 +629,7 @@ public final class ChatFixtureActivity extends Activity {
         MessageExpiry.watch(this, path, "7");
         view.setExpiry(MessageExpiry.VIEW);
         if (restored) NativeInbox.Changes.publish(path, "7");
+        watchPretendSends(path);
         String details = keptDetails;
         keptDetails = null;
         if (details != null && restored) view.openDetails(details);
@@ -557,6 +650,19 @@ public final class ChatFixtureActivity extends Activity {
                     () -> android.util.Log.i("OfflineChatCheck", "Share released"));
             android.util.Log.i("OfflineChatCheck", refused == null ? "Share offered" : "Share refused");
         }
+    }
+
+    /** Stands in for the service's status poll while a pretend send is under way. */
+    private void watchPretendSends(String path) {
+        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        main.post(new Runnable() {
+            @Override public void run() {
+                if (isDestroyed() || isFinishing() || view == null) return;
+                if (LongSends.save()) NativeInbox.Changes.publish(path, "7");
+                view.refreshSend();
+                main.postDelayed(this, 500);
+            }
+        });
     }
 
     private void openSettings() {

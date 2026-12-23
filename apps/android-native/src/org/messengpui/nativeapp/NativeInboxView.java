@@ -482,7 +482,7 @@ final class NativeInboxView {
         int beforeBar = root.getChildCount();
         sendBar = sender == null ? null : new NativeSendBar(context, root, density, sender, () -> {
             showBanner();
-            showSending();
+            showWaiting();
         }, features);
         composerView = sendBar == null ? null : root.getChildAt(beforeBar);
         if (sendBar != null) {
@@ -902,8 +902,9 @@ final class NativeInboxView {
         boolean attach = selected != null && composer == null;
         if (attach) composer = new Composer(selected);
         List<Pending> pending = selected == null ? Collections.emptyList() : selected.pending();
-        adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply);
-        adapter.sending(sendingText());
+        boolean end = history && rows.atEnd();
+        boolean waited = adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply,
+                waiting(state));
         if (changed || firstPage || reset) {
             if (history && state.selectedMessageId == null) restoreHistory(controller.historyPosition(state));
             else rows.restorePosition(adapter.receivedPosition(pane.firstVisible), pane.topOffsetPx);
@@ -915,7 +916,7 @@ final class NativeInboxView {
             else if (newest && history) rows.followEnd();
             else rows.restorePosition(newest ? 0 : at >= 0 ? at : Math.min(heldPosition, adapter.getCount() - 1),
                     newest ? 0 : heldTop);
-        }
+        } else if (waited && end) rows.followEnd();
         showNotice();
         if (state.selectedMessageId == null) litWindow = null;
         else if (readOnly && history && pane.loaded && !state.selectedMessageId.equals(litWindow)
@@ -2322,20 +2323,26 @@ final class NativeInboxView {
         banner.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
-    /** The text to draw as a message on its way: only at the newest end of the chat it is sent into. */
-    private String sendingText() {
-        return sendBar != null && displayed.screen == Screen.HISTORY && displayed.selectedMessageId == null
-                && Objects.equals(sendThread, displayed.selectedThreadId) ? sendBar.sendingText() : null;
+    /** The rows of messages on their way: only at the newest end of the chat they are sent into. */
+    private List<NativeSendFlow.Waiting> waiting(State state) {
+        if (sendBar == null) return Collections.emptyList();
+        boolean here = state.screen == Screen.HISTORY && state.selectedMessageId == null
+                && Objects.equals(sendThread, state.selectedThreadId);
+        sendBar.drawn(here);
+        // A page not read yet cannot say which of them it already holds.
+        if (!here || !state.history.loaded) return Collections.emptyList();
+        List<NativeInbox.Message> page = state.history.rows;
+        return sendBar.waiting(id -> {
+            for (NativeInbox.Message message : page) if (message.id.equals(id)) return true;
+            return false;
+        });
     }
 
-    /** A send started or ended. A reader at the newest end stays there. */
-    private void showSending() {
+    /** A send started, ended or was saved. A reader at the newest end stays there. */
+    private void showWaiting() {
         if (disposed || adapter == null || displayed == null) return;
-        String text = sendingText();
-        if (Objects.equals(text, adapter.sending())) return;
         boolean follow = displayed.screen == Screen.HISTORY && rows.atEnd();
-        adapter.sending(text);
-        if (follow) rows.followEnd();
+        if (adapter.waiting(waiting(displayed)) && follow) rows.followEnd();
     }
 
     /**

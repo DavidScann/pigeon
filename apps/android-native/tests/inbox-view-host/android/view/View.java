@@ -33,7 +33,7 @@ public class View {
     public static final int INVISIBLE = 4;
     public static final int GONE = 8;
     public static final int IMPORTANT_FOR_AUTOFILL_NO = 2;
-    public static final int ACCESSIBILITY_LIVE_REGION_POLITE = 1;
+    public static final int ACCESSIBILITY_LIVE_REGION_NONE = 0, ACCESSIBILITY_LIVE_REGION_POLITE = 1;
 
     public interface OnClickListener { void onClick(View view); }
     public interface OnLongClickListener { boolean onLongClick(View view); }
@@ -206,7 +206,12 @@ public class View {
     public Drawable getBackground() { return background; }
     public void setBackgroundColor(int color) { backgroundColor = color; }
     public int getBackgroundColor() { return backgroundColor; }
-    public void setAccessibilityLiveRegion(int value) {}
+    private int liveRegion;
+    public void setAccessibilityLiveRegion(int value) { liveRegion = value; }
+    public int getAccessibilityLiveRegion() { return liveRegion; }
+    /** What was spoken through any view, in order. */
+    public static final java.util.List<String> announced = new java.util.ArrayList<>();
+    public void announceForAccessibility(CharSequence text) { announced.add(text.toString()); }
     public void setAccessibilityHeading(boolean value) {}
     public void setBackgroundResource(int resource) {}
     public void setOutlineProvider(ViewOutlineProvider value) {}
