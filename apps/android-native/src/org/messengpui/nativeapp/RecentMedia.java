@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.graphics.Bitmap;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.CancellationSignal;
@@ -21,6 +22,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.GridView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -60,7 +62,7 @@ final class RecentMedia {
     private GridView grid;
     private Adapter adapter;
     private Button button;
-    private int side;
+    private int side, cellSide, columns;
     private boolean closed;
     private final List<GalleryCell> cells = new ArrayList<>();
 
@@ -116,12 +118,23 @@ final class RecentMedia {
             view.addView(row(GalleryAccess.SELECT_MORE, GalleryAccess.SELECTED_NOTE, v -> request()));
         boolean first = model == null;
         if (first) start();
-        view.addView(grid, new LinearLayout.LayoutParams(-1,
-                Math.round(activity.getResources().getDisplayMetrics().heightPixels * .4f)));
-        view.addView(button);
+        // Send lies over the grid, so that the first choice moves nothing under the finger.
+        FrameLayout area = new FrameLayout(activity);
+        if (grid.getParent() != null) ((ViewGroup) grid.getParent()).removeAllViews();
+        area.addView(grid, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout.LayoutParams low = new FrameLayout.LayoutParams(-1, px(48), Gravity.BOTTOM);
+        low.setMargins(px(16), 0, px(16), px(8));
+        area.addView(button, low);
+        view.addView(area, new LinearLayout.LayoutParams(-1, height()));
         if (first) model.start();
         else model.reload();
         refresh();
+    }
+
+    /** As high as its rows, up to two fifths of the screen. */
+    private int height() {
+        int lines = (model.size() + columns - 1) / columns, line = cellSide + px(2);
+        return Math.min(lines * line, Math.round(activity.getResources().getDisplayMetrics().heightPixels * .4f));
     }
 
     private void ask() {
@@ -153,8 +166,9 @@ final class RecentMedia {
 
     private void start() {
         int width = activity.getResources().getDisplayMetrics().widthPixels;
-        int columns = GalleryModel.columns(Math.round(width / density));
-        side = Math.min(384, width / columns);
+        columns = GalleryModel.columns(Math.round(width / density));
+        cellSide = (width - (columns - 1) * px(2)) / columns;
+        side = Math.min(384, cellSide);
         source = new GallerySource(activity);
         thumbnails = new GalleryModel.Cache<>(CACHE, Bitmap::getAllocationByteCount);
         queries = pool(1);
@@ -174,8 +188,13 @@ final class RecentMedia {
         }, new GalleryModel.Listener() {
             @Override public void changed() {
                 adapter.notifyDataSetChanged();
-                // No blank block for a gallery with nothing in it.
-                grid.setVisibility(model.size() == 0 ? View.GONE : View.VISIBLE);
+                // No blank block for a gallery with little or nothing in it.
+                View area = (View) grid.getParent();
+                int high = height();
+                if (area != null && area.getLayoutParams().height != high) {
+                    area.getLayoutParams().height = high;
+                    area.requestLayout();
+                }
                 refresh();
             }
             @Override public void picked() { refresh(); }
@@ -191,15 +210,22 @@ final class RecentMedia {
             }
         };
         grid.setNumColumns(columns);
-        grid.setVerticalSpacing(Math.round(2 * density));
-        grid.setHorizontalSpacing(Math.round(2 * density));
+        grid.setVerticalSpacing(px(2));
+        grid.setHorizontalSpacing(px(2));
+        grid.setClipToPadding(false);
         adapter = new Adapter();
         grid.setAdapter(adapter);
         grid.setRecyclerListener(cell -> drop((GalleryCell) cell));
 
         button = new Button(activity);
         button.setAllCaps(false);
-        button.setTextColor(palette.link);
+        button.setTextColor(palette.inkOn(palette.outgoing));
+        button.setTextSize(16);
+        button.setStateListAnimator(null);
+        GradientDrawable fill = new GradientDrawable();
+        fill.setCornerRadius(px(24));
+        fill.setColor(palette.outgoing);
+        button.setBackground(fill);
         button.setOnClickListener(v -> sendSelected());
 
         observer = new ContentObserver(main) {
@@ -237,6 +263,9 @@ final class RecentMedia {
         if (model == null) return;
         int count = model.count();
         button.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
+        // The last row can be scrolled clear of the button.
+        int below = count > 0 ? px(64) : 0;
+        if (grid.getPaddingBottom() != below) grid.setPadding(0, 0, 0, below);
         if (count > 0) button.setText(GalleryModel.send(count));
         for (int i = 0; i < grid.getChildCount(); i++) {
             GalleryCell cell = (GalleryCell) grid.getChildAt(i);
@@ -348,7 +377,8 @@ final class RecentMedia {
         row.setOrientation(LinearLayout.VERTICAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(px(56));
-        row.setPadding(px(20), px(8), px(20), px(8));
+        // In line with the words of the rows below, which have a picture before them.
+        row.setPaddingRelative(px(76), px(8), px(20), px(8));
         row.setFocusable(true);
         row.setContentDescription(label + ". " + note);
         row.setOnClickListener(tapped);

@@ -5,7 +5,9 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 /** One square of the gallery grid. It draws itself, so showing another item allocates nothing. */
@@ -21,6 +23,9 @@ final class GalleryCell extends View {
     GalleryModel.Item item;
     int order;
     private Bitmap thumbnail;
+    private GalleryModel.Item touched;
+    private float downX, downY;
+    private final int slop;
     /** The thumbnail being made for {@link #item}, or null. */
     Runnable loading;
     android.os.CancellationSignal cancel;
@@ -32,7 +37,25 @@ final class GalleryCell extends View {
         density = context.getResources().getDisplayMetrics().density;
         // In sp, so it grows with the person's text size.
         text.setTextSize(13 * context.getResources().getDisplayMetrics().scaledDensity);
+        slop = ViewConfiguration.get(context).getScaledTouchSlop();
         setFocusable(true);
+    }
+
+    /**
+     * Lifting a finger is a tap only where it came down, on the picture it came down on. The grid takes a drag
+     * over by itself, except when a page arrives in the middle of it and lays the cells out again.
+     */
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            touched = item;
+            downX = event.getRawX();
+            downY = event.getRawY();
+        } else if (action == MotionEvent.ACTION_UP && (item != touched
+                || Math.abs(event.getRawX() - downX) > slop || Math.abs(event.getRawY() - downY) > slop)) {
+            event.setAction(MotionEvent.ACTION_CANCEL);
+        }
+        return super.onTouchEvent(event);
     }
 
     @Override public CharSequence getAccessibilityClassName() { return "android.widget.CheckBox"; }
