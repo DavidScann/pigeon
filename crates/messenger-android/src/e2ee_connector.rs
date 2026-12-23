@@ -14,7 +14,7 @@ use crate::{
     web_connector::{self, Shared, lock},
 };
 use messenger_core::sqlite::inbox::{ChangeOutcome, ChatTimer, Ephemeral, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MAX_MENTIONS, MentionSpan, MessageKind, MessageMentions,
-    MessageTimer, Readable, ReplyLink, StoredPlace, StoredPoll, ThreadPeer};
+    MessageTimer, Readable, ReplyLink, StoredContact, StoredPlace, StoredPoll, ThreadPeer};
 use messenger_e2ee::{
     activity::ChatActivity,
     client::{Client, ClientConfig, ClientError},
@@ -31,7 +31,7 @@ use messenger_e2ee::{
 };
 use messenger_protocol::{
     connector::Transport,
-    e2ee_message::{Content, Edit, EphemeralSetting, MediaKind, MediaStub, Reaction, Revoke, Unshown, common::{MessageKey, MessageText}},
+    e2ee_message::{Content, ContactDetail, Edit, EphemeralSetting, MediaKind, MediaStub, Reaction, Revoke, Unshown, common::{MessageKey, MessageText}},
     mention::{self, Mention},
     lightspeed::Record,
     web_session::{BootstrapPage, WebHost, WebSessionCookies},
@@ -1171,6 +1171,7 @@ pub(crate) struct Read {
 enum ReadContent {
     Place(StoredPlace),
     Poll(StoredPoll),
+    Contact(StoredContact),
 }
 
 /// What [`map_message`] leaves out of the row for this content.
@@ -1182,6 +1183,13 @@ fn read_content(content: &Content) -> Option<ReadContent> {
         })),
         Content::Poll(poll) => Some(ReadContent::Poll(StoredPoll {
             question: poll.question.clone(), options: poll.options.clone(),
+        })),
+        Content::Contact(contact) => Some(ReadContent::Contact(StoredContact {
+            name: contact.name.clone(),
+            details: contact.details.iter().map(|detail| match detail {
+                ContactDetail::Phone(number) => (false, number.clone()),
+                ContactDetail::Email(address) => (true, address.clone()),
+            }).collect(),
         })),
         _ => None,
     }
@@ -1198,6 +1206,7 @@ fn save_read(store: &mut InboxStore, account: &str, read: &[Read]) {
         let content = match &row.content {
             ReadContent::Place(place) => Readable::Place(place),
             ReadContent::Poll(poll) => Readable::Poll(poll),
+            ReadContent::Contact(contact) => Readable::Contact(contact),
         };
         let _ = store.store_readable(account, &row.thread, &row.id, &row.sender, content);
     }
@@ -1251,12 +1260,14 @@ pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
                 timestamp_ms: stated(reaction.sender_timestamp_ms) }),
             _ => Mapped::Other,
         },
-        // The place or poll itself is saved beside the row. A place may come with typed words.
-        Content::Place(_) | Content::Poll(_) => {
+        // The place, poll or contact itself is saved beside the row. A place or contact may come
+        // with typed words.
+        Content::Place(_) | Content::Poll(_) | Content::Contact(_) => {
             if !usable_id(&message.message_id) { return Mapped::Other; }
             let (kind, typed) = match &message.content {
                 Content::Place(place) => (if place.live { MessageKind::LiveLocation } else { MessageKind::Location },
                     place.typed.as_deref().filter(|text| usable_text(text))),
+                Content::Contact(contact) => (MessageKind::Contact, contact.typed.as_deref().filter(|text| usable_text(text))),
                 _ => (MessageKind::Poll, None),
             };
             let message = InboxMessage { id: message.message_id.clone(), thread_id: thread.to_owned(), sender_id: sender.to_owned(),
@@ -1864,7 +1875,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                     ClientEvent::ChatActivity(activity) => activities.push(activity),
                     other => {
                         if let ClientEvent::Message(msg) = &other {
-                            if !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_) | Content::Share(_) | Content::Unshown(_) | Content::Place(_) | Content::Poll(_)) {
+                            if !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_) | Content::Share(_) | Content::Unshown(_) | Content::Place(_) | Content::Poll(_) | Content::Contact(_)) {
                                 activities.push(ChatActivity::Typing {
                                     chat: if msg.is_group { msg.chat.to_string() } else { msg.sender.user.clone() },
                                     member: msg.is_group.then(|| msg.sender.user.clone()), active:false});
@@ -2920,6 +2931,27 @@ mod tests {
         // Delivered again after the unsend: still nothing.
         pump(&mut store, &mut sequence, delivered.to_vec());
         assert_eq!((detail(&store, "where").place, detail(&store, "vote").poll_text), (None, None));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_contact_card_is_saved_with_the_row_that_says_one_came() {
+        use messenger_protocol::e2ee_message::Contact;
+        let dir = scratch("contact");
+        let mut store = inbox_for_sends(&dir);
+        let mut sequence = 0;
+        let card = Content::Contact(Contact { name: "Sample Person".into(), typed: Some("sample words".into()),
+            details: vec![ContactDetail::Phone("5550100".into()), ContactDetail::Email("a@example.org".into())] });
+        let delivered = vec![stating("who", card, 30, None)];
+        pump(&mut store, &mut sequence, delivered.clone());
+        assert_eq!((store.message_detail("who").unwrap().kind, store.message("who").unwrap().unwrap().body.as_str()),
+            (MessageKind::Contact, "sample words"));
+        let saved = store.message_detail("who").unwrap().contact.unwrap();
+        assert_eq!((saved.name.as_str(), saved.details), ("Sample Person",
+            vec![(false, "5550100".to_owned()), (true, "a@example.org".to_owned())]));
+        pump(&mut store, &mut sequence, vec![stating("who", Content::Revoke(Revoke { key: target("who") }), 0, None)]);
+        pump(&mut store, &mut sequence, delivered);
+        assert_eq!(store.message_detail("who").unwrap().contact, None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

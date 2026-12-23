@@ -121,6 +121,7 @@ impl MessageKind {
             Self::Location => "Shared a location.",
             Self::LiveLocation => "Shared a live location.",
             Self::Poll => "Created a poll.",
+            Self::Contact => "Shared contact details.",
             _ => return None,
         })
     }
@@ -205,6 +206,8 @@ pub struct MessageDetail {
     pub card: Option<super::MessageCard>,
     /// The shared place the message is.
     pub place: Option<super::StoredPlace>,
+    /// The contact card the message is.
+    pub contact: Option<super::StoredContact>,
     /// The question and options of the poll the message is.
     pub poll_text: Option<super::StoredPoll>,
     /// How many earlier texts are kept for an edited message.

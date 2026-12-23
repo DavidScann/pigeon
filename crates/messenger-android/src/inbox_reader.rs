@@ -177,6 +177,12 @@ mod android {
                     place.address.clone(), if place.live { "1" } else { "0" }.to_owned()];
                 set_strings(env, &item, "place", values.iter().map(String::as_str))?;
             }
+            // A contact card: the name, then "p" (number) or "e" (mail address) and the value, in turn.
+            if let Some(contact) = detail.and_then(|d| d.contact.as_ref()) {
+                let values = std::iter::once(contact.name.as_str()).chain(contact.details.iter()
+                    .flat_map(|(email, value)| [if *email { "e" } else { "p" }, value.as_str()]));
+                set_strings(env, &item, "contact", values)?;
+            }
             // A received poll's words: the question, then each option.
             if let Some(poll) = detail.and_then(|d| d.poll_text.as_ref()) {
                 let values = std::iter::once(&poll.question).chain(&poll.options);
