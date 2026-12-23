@@ -397,7 +397,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         NativeInbox.Message bound = held.container.bound;
         if (held.container != row || bound == null || !bound.id.equals(id)) return null;
         List<View> parts = new ArrayList<>();
-        for (View part : new View[] {held.quote, held.preview, held.body, held.card, held.reactions}) {
+        for (View part : new View[] {held.quote, held.preview, held.voice, held.body, held.card, held.reactions}) {
             if (part != null && part.getVisibility() == View.VISIBLE) parts.add(part);
         }
         return parts;
@@ -452,7 +452,9 @@ final class NativeInboxAdapter extends BaseAdapter {
                     startY = event.getY();
                     if (replyGeneration != null && page == generation && bound != null && !body.hasSelection()
                             && (inside(body,startX,startY) || inside(preview,startX,startY)
-                            || card != null && inside(card,startX,startY))) {
+                            || card != null && inside(card,startX,startY)
+                            || voice != null && inside(voice,startX,startY)
+                                    && !voice.onBar(startX - voice.getLeft(), startY - voice.getTop()))) {
                         opened = replyGeneration.applyAsLong(bound);
                         if (opened >= 0) {
                             target = bound;
@@ -501,6 +503,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                 preview.setTranslationX(offset);
                 reactions.setTranslationX(offset);
                 if (card != null) card.setTranslationX(offset);
+                if (voice != null) voice.setTranslationX(offset);
             }
         }
         private float downX, downY;
@@ -550,6 +553,8 @@ final class NativeInboxAdapter extends BaseAdapter {
         };
         /** Under the text. Built only for the first card this row shows. */
         LinkCardView card;
+        /** In place of the text of a voice message. Built only for the first one this row shows. */
+        VoiceBubble voice;
         /** Whether this row is the found message of the local inbox, and whether its bubble is ringed. */
         private boolean matched, ringed;
 
@@ -561,7 +566,10 @@ final class NativeInboxAdapter extends BaseAdapter {
                     ? palette.between(palette.background, palette.selection, glow) : palette.background;
             container.setBackgroundColor(ground);
             // An unsent message keeps its outline.
-            if (message != null && !message.unsent) bubble.setStroke(ringed ? dp(2) : 0, ground);
+            if (message != null && !message.unsent) {
+                bubble.setStroke(ringed ? dp(2) : 0, ground);
+                if (voice != null) voice.ring(ringed ? dp(2) : 0, ground);
+            }
         }
 
         HistoryRow() {
@@ -755,14 +763,17 @@ final class NativeInboxAdapter extends BaseAdapter {
             if (!previewed) { preview.setTag(null); preview.setVisibility(View.GONE); }
             String caption = message.body == null ? "" : message.body;
             // Keep the file count visible even when the first photo replaces its label.
-            boolean available = attachment && (message.kind != NativeInbox.KIND_OTHER || count > 0);
+            // One sound plays in its own bubble. Several attachments are still chosen from a list.
+            boolean voiced = attachment && count <= 1 && features.playsVoice()
+                    && (message.kind == NativeInbox.KIND_VOICE || message.kind == NativeInbox.KIND_AUDIO);
+            boolean available = attachment && !voiced && (message.kind != NativeInbox.KIND_OTHER || count > 0);
             String action = count > 1 ? count + " attachments · Tap to choose"
                     : available ? "Tap to open" : "Preview unavailable";
-            String shown = previewed ? caption : message.unsent ? message.unsentNotice(own) : message.display();
-            if (attachment && (!previewed || count > 1)) shown += (shown.isEmpty() ? "" : "\n") + action;
+            String shown = previewed || voiced ? caption : message.unsent ? message.unsentNotice(own) : message.display();
+            if (attachment && !voiced && (!previewed || count > 1)) shown += (shown.isEmpty() ? "" : "\n") + action;
             // A card stands in for text that is not there: no bubble with its label above it.
             boolean onlyCard = message.card != null && !message.unsent && caption.isEmpty() && !attachment;
-            body.setVisibility(previewed && shown.isEmpty() || onlyCard ? View.GONE : View.VISIBLE);
+            body.setVisibility((previewed || voiced) && shown.isEmpty() || onlyCard ? View.GONE : View.VISIBLE);
             // One to three emoji and nothing else: large, with no bubble. An implementation choice.
             boolean big = message.kind == NativeInbox.KIND_TEXT && !message.unsent && EmojiText.isBig(message.display());
             // An unsent message is an outline. A reply is ringed in the row's color, to stand off what it quotes.
@@ -786,6 +797,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                     : NativeE2eeText.reached(message.seenBy, message.seen, message.delivered);
             String told = reached == null ? "" : ". " + reached;
             body.setContentDescription(showName ? null : author + ". " + shown + told);
+            bindVoice(message, voiced, blue, selected, showName ? "" : author + ". ", told);
             preview.setContentDescription(previewed ? (showName ? "" : author + ". ") + kindLabel(message.kind)
                     + (caption.isEmpty() ? "" : ". " + caption) + ". " + action + told : null);
             if (previewed) {
@@ -870,6 +882,37 @@ final class NativeInboxAdapter extends BaseAdapter {
             });
             reaction.setClickable(emoji != 0);
             bindCard(message, own, selected, showName ? "" : author + ". ", told);
+        }
+
+        /** The bubble of a voice message, in the colors the text bubble would have had. */
+        private void bindVoice(NativeInbox.Message message, boolean voiced, boolean blue, boolean selected,
+                String said, String told) {
+            if (!voiced) {
+                if (voice == null || voice.getVisibility() == View.GONE) return;
+                voice.setVisibility(View.GONE);
+                features.voiceBubble(voice, null, "", "");
+                return;
+            }
+            if (voice == null) {
+                voice = new VoiceBubble(context);
+                container.addView(voice, container.indexOfChild(body),
+                        new LinearLayout.LayoutParams(VoiceBubble.width(context), -2));
+            }
+            voice.setVisibility(View.VISIBLE);
+            voice.style(blue ? accent : selected ? palette.selectionBubble : palette.incoming,
+                    blue ? palette.inkOn(accent) : palette.ink);
+            paint();
+            features.voiceBubble(voice, message, said, told);
+            long bound = generation;
+            voice.setOnClickListener(view -> {
+                if (bound == generation) toggleDetail(message.id);
+            });
+            View.OnLongClickListener hold = view -> {
+                if (bound != generation) return false;
+                actions.accept(message);
+                return true;
+            };
+            for (View part : new View[] {voice, voice.play, voice.speed}) part.setOnLongClickListener(hold);
         }
 
         /**

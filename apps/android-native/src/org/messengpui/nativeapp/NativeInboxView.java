@@ -102,6 +102,17 @@ final class NativeInboxView {
          */
         default boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx, long stamp) { return false; }
         default long mediaStamp(NativeInbox.Message row) { return 0; }
+        /** Whether voice messages and audio files play in their own bubble. */
+        default boolean playsVoice() { return false; }
+        /**
+         * Shows {@code row}'s sound and playback on {@code view}, or lets go of the view when {@code row} is
+         * null. TalkBack hears {@code said} before what it is, and {@code told} after it.
+         */
+        default void voiceBubble(VoiceBubble view, NativeInbox.Message row, String said, String told) {}
+        /** The chat on screen was left, for the list or another chat. */
+        default void leftChat() {}
+        /** The open chat's messages were read again: what stopped being there must not go on. */
+        default void historyChanged() {}
         /** Fills a card's picture view, or leaves it hidden when there is no picture to show. */
         default void cardPicture(ImageView view, NativeInbox.Message row) {}
         /** Hands the address of a tapped card to another app. */
@@ -194,6 +205,8 @@ final class NativeInboxView {
     }
     private final Features features;
     private final Palette palette;
+    /** The history rows the features were last told about. */
+    private List<NativeInbox.Message> heard;
 
     private final Context context;
     private final NativeInboxController controller;
@@ -930,6 +943,10 @@ final class NativeInboxView {
         if (attach) composer = new Composer(selected);
         List<Pending> pending = selected == null ? Collections.emptyList() : selected.pending();
         boolean end = history && rows.atEnd();
+        if (features != null && history && pane.rows != heard) {
+            heard = pane.rows;
+            features.historyChanged();
+        }
         boolean waited = adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply,
                 waiting(state));
         if (!history) showTypingRows();
@@ -2390,6 +2407,7 @@ final class NativeInboxView {
                 && (readOnly || state.selectedMessageId == null && state.searchThreadId == null)
                 ? state.selectedThreadId : null;
         if (Objects.equals(wanted, sendThread)) return;
+        if (features != null && sendThread != null) features.leftChat();
         sendThread = wanted;
         if (features != null && wanted != null) features.opened(wanted);
         if (sendBar != null) { if (wanted == null) sendBar.close(); else sendBar.open(wanted); }

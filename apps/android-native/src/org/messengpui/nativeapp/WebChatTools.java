@@ -60,6 +60,11 @@ final class WebChatTools implements NativeInboxView.Features {
     private final PollActions polls;
     private volatile long mediaGeneration;
     private final MediaSource source;
+    private final VoiceRows sounding;
+    private final Runnable voiceRemoved;
+    /** Two, so that a second message does not wait behind the download of the first. */
+    private final ThreadPoolExecutor sounds = new ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>());
     private NativeSendBar target;
     private String targetThread;
     private boolean asSticker;
@@ -129,6 +134,21 @@ final class WebChatTools implements NativeInboxView.Features {
             public void write(String value) { if (stickerPrefs != null) stickerPrefs.edit().putString("favorites", value).apply(); }
         });
         media = new ChatMedia(activity, account, source);
+        sounds.allowCoreThreadTimeOut(true);
+        VoiceOutput output = new VoiceOutput(activity);
+        sounding = new VoiceRows(new VoiceRows.Files() {
+            @Override public long session() { return source.session(); }
+            @Override public Long token(long session, NativeInbox.Message row) {
+                NativeWebSession.Part[] parts = source.parts(session, row);
+                return parts != null && parts.length == 1 ? parts[0].token : null;
+            }
+            @Override public byte[] load(long session, NativeInbox.Message row, long token) {
+                return source.load(session, row, token);
+            }
+            @Override public byte[] shape(long session, NativeInbox.Message row) { return source.voice(session, row); }
+        }, output, sounds, activity::runOnUiThread, () -> note("Reconnect to open this attachment"));
+        voiceRemoved = sounding::forgetRemoved;
+        MessageExpiry.onRemoved(voiceRemoved);
         drafts = new NativeChatDrafts(activity, account);
         manager = new ChatManager(activity, account, palette, media::avatar, media::savedAvatar);
         polls = new PollActions(activity, account, palette);
@@ -150,6 +170,7 @@ final class WebChatTools implements NativeInboxView.Features {
 
     void pause() {
         ++mediaGeneration;
+        sounding.pause();
         if (playback != null) playback.dismiss();
         closeReactions();
         if (viewer != null) viewer.pause();
@@ -175,6 +196,9 @@ final class WebChatTools implements NativeInboxView.Features {
         polls.dispose();
         closeTray();
         discardVoiceNote();
+        MessageExpiry.offRemoved(voiceRemoved);
+        sounding.close();
+        sounds.shutdown();
         media.dispose();
         drafts.dispose();
         // Let queued cleanup blocks run. They discard private files even on a closed screen.
@@ -965,6 +989,18 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void headerAvatar(TextView title, String thread) { media.headerAvatar(title, thread); }
     @Override public void invalidateAvatars() { media.invalidateAvatars(); }
 
+    // ---- voice messages -----------------------------------------------------------------------
+
+    @Override public boolean playsVoice() { return true; }
+
+    @Override public void voiceBubble(VoiceBubble view, NativeInbox.Message row, String said, String told) {
+        sounding.bind(view, row, said, told);
+    }
+
+    @Override public void leftChat() { sounding.stop(); }
+
+    @Override public void historyChanged() { sounding.changed(); }
+
     @Override public boolean preview(ImageView view, NativeInbox.Message row, int maxWidthPx, long stamp) {
         return media.preview(view, row, maxWidthPx, stamp);
     }
@@ -1171,6 +1207,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     private void startRecording(NativeSendBar bar, String thread, long opened) {
+        sounding.pause();
         if (disposed || recorder != null || !bar.acceptsFile(thread, opened)) return;
         VoiceRecorder rec = new VoiceRecorder(activity);
         if (!rec.start()) { note("Could not start recording"); return; }
@@ -1869,6 +1906,8 @@ final class WebChatTools implements NativeInboxView.Features {
         boolean loop(long session, NativeInbox.Message row);
         /** The stated size of the attachment, or 0 when unknown. */
         default long size(long session, NativeInbox.Message row) { return 0; }
+        /** A voice note's stated length and bars, as {@link NativeWebSession#voiceNative} gives them, or null. */
+        default byte[] voice(long session, NativeInbox.Message row) { return null; }
     }
 
     private final class SessionMedia implements MediaSource {
@@ -1898,6 +1937,9 @@ final class WebChatTools implements NativeInboxView.Features {
         }
         @Override public byte[] cardPicture(long s, NativeInbox.Message row) {
             return NativeWebSession.cardPictureNative(s, row.threadId, row.id);
+        }
+        @Override public byte[] voice(long s, NativeInbox.Message row) {
+            return NativeWebSession.voiceNative(s, row.threadId, row.id);
         }
         public boolean loop(long s, NativeInbox.Message row) {
             return NativeWebSession.gifNative(s, row.threadId, row.id);
@@ -1939,6 +1981,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     private void openPart(long session, NativeInbox.Message row, NativeWebSession.Part selection, boolean forward) {
+        sounding.pause();
         AlertDialog waiting = new AlertDialog.Builder(activity).setMessage("Opening attachment…")
                 .setNegativeButton("Cancel", null).create();
         long opened = ++mediaGeneration;
@@ -2092,6 +2135,7 @@ final class WebChatTools implements NativeInboxView.Features {
             NativeWebSession.Part chosen) {
         if (disposed || viewer != null || session != source.session()
                 || activity.isFinishing() || activity.isDestroyed()) return;
+        sounding.pause();
         List<NativeWebSession.Part> media = MediaAlbum.media(parts);
         viewer = new MediaViewer(activity, account, row.threadId,
                 new MediaAlbum(row, media, session, media.indexOf(chosen)), new ViewerHost(), () -> viewer = null);

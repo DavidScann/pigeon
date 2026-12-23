@@ -10,7 +10,6 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
-import java.util.Locale;
 
 /**
  * Plays verified bytes directly. No file on shared storage, no external player intent. A video fills this view,
@@ -45,10 +44,7 @@ final class ChatPlayer extends LinearLayout {
         }
     };
 
-    static String clock(int millis) {
-        int seconds = Math.max(0, millis) / 1000;
-        return String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60);
-    }
+    static String clock(int millis) { return VoicePlayer.clock(millis); }
 
     static int clamp(int value, int duration) { return Math.max(0, Math.min(value, duration)); }
 

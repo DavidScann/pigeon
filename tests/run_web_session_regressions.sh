@@ -73,6 +73,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/ComposerPanelState.java" "$web_src/ComposerFold.java" "$web_src/AttachChoices.java" \
     "$web_repo/tests/web-session-host/ComposerRulesTest.java" \
     "$web_repo/tests/web-session-host/VoiceRecorderTest.java" "$web_repo/tests/web-session-host/CameraCaptureTest.java" \
+    "$web_src/VoicePlayer.java" "$web_repo/tests/web-session-host/VoicePlayerTest.java" \
     "$web_src/MessageActions.java" "$web_src/MessageOverlayPlacement.java" \
     "$web_repo/tests/web-session-host/MessageActionsTest.java"
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebSessionCookiesTest
@@ -122,3 +123,4 @@ java -ea -Xmx64m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.Shar
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MentionsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.LinkCardTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MessageActionsTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VoicePlayerTest
