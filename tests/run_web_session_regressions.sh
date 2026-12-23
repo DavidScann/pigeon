@@ -95,6 +95,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/IncomingLink.java" "$web_src/LinkActivity.java" "$web_repo/tests/web-session-host/IncomingLinkTest.java" \
     "$web_src/ReadableContent.java" "$web_repo/tests/web-session-host/ReadableContentTest.java" \
     "$web_src/AppLock.java" "$web_src/LockFlow.java" "$web_src/LockGate.java" "$web_repo/tests/web-session-host/AppLockTest.java" \
+    "$web_src/GalleryAccess.java" "$web_src/GalleryModel.java" "$web_repo/tests/web-session-host/GalleryTest.java" \
     "$web_src/SearchPause.java" "$web_src/StickerList.java" "$web_repo/tests/web-session-host/StickerPickerTest.java"
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebSessionCookiesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebInboxTextTest
@@ -103,6 +104,7 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeStatusTe
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NotificationPlannerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ReactionNewsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.DataSaverTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.GalleryTest
 # A heap smaller than the largest file it copies: what grows with the file fails here.
 java -ea -Xmx48m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MediaTransferTest
 java -ea -Xmx16m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.LargeAttachmentTest
