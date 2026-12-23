@@ -69,6 +69,8 @@ final class StickerShelf {
     /** Tapped while pictures were held back, being fetched, and fetched in vain. */
     private final Set<Long> tapped = new HashSet<>(), loading = new HashSet<>(), broken = new HashSet<>();
     private boolean closed;
+    /** Redraws the list of packs as it is on screen now: an answer may come back to a list made anew. */
+    private Runnable packsShown = () -> {};
 
     StickerShelf(Activity activity, Palette palette, Host host) {
         this.activity = activity;
@@ -235,7 +237,7 @@ final class StickerShelf {
             if (ticket == 0) return;
             fill[0].run();
             read(session -> NativeCatalog.stickerTrayNative(session, next), lines -> {
-                if (packs.answer(ticket, lines, true)) fill[0].run();
+                if (packs.answer(ticket, lines, true)) packsShown.run();
             });
         };
         fill[0] = () -> {
@@ -252,6 +254,7 @@ final class StickerShelf {
                     : packs.items.isEmpty() ? "No sticker packs" : "");
             status.setVisibility(status.getText().length() == 0 ? View.GONE : View.VISIBLE);
         };
+        packsShown = fill[0];
         if (packs.items.isEmpty()) load.accept(false);
         fill[0].run();
     }

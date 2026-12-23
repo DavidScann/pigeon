@@ -1632,6 +1632,13 @@ final class WebChatTools implements NativeInboxView.Features {
             mine.setText("Yours");
             packs.setText("Packs");
             search.setText("Search");
+            // The part on show is marked; the search is a window over it.
+            Consumer<Button> chosen = shown -> {
+                for (Button part : new Button[]{mine, packs}) {
+                    part.setSelected(part == shown);
+                    part.setBackgroundColor(part == shown ? palette.surface : 0);
+                }
+            };
             for (Button part : new Button[]{mine, packs, search}) {
                 part.setAllCaps(false);
                 part.setStateListAnimator(null);
@@ -1639,8 +1646,13 @@ final class WebChatTools implements NativeInboxView.Features {
                 part.setTextColor(palette.ink);
                 parts.addView(part, new LinearLayout.LayoutParams(0, dp(48), 1));
             }
-            mine.setOnClickListener(view -> own.run());
+            chosen.accept(mine);
+            mine.setOnClickListener(view -> {
+                chosen.accept(mine);
+                own.run();
+            });
             packs.setOnClickListener(view -> {
+                chosen.accept(packs);
                 closeTray();
                 body.removeAllViews();
                 shelf = new StickerShelf(activity, palette, shelfHost(thread, bar, generation));
