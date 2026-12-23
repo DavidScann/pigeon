@@ -51,7 +51,7 @@ pub struct ThreadSummaryPage {
 /// or hostile changes that bypass OS notifications and SQLite locking are
 /// outside this contract. Without a usable watch every page runs quick_check.
 /// Before restarting a read, give a concurrent rollback-mode writer up to
-/// 64 one-millisecond waits and three attempts at a full query. A slow
+/// one second of capped backoff and three attempts at a full query. A slow
 /// query exhausts this budget. Recovery files are never removed. Concurrent
 /// database migrations, including switches to WAL, are unsupported.
 #[derive(Default)]
@@ -639,7 +639,7 @@ impl InboxReader {
             }
             // All statements, transactions, locks and file handles must be gone before waiting.
             previous = None;
-            if attempts >= 3 || waits >= 64 || start.elapsed() >= Duration::from_millis(64) {
+            if attempts >= 3 || waits >= 64 || start.elapsed() >= Duration::from_secs(1) {
                 return Err(if journal {
                     recovery_required()
                 } else {
@@ -647,7 +647,7 @@ impl InboxReader {
                 });
             }
             waits += 1;
-            pause(Duration::from_millis(1));
+            pause(Duration::from_millis(1 << (waits / 3).min(5)));
             let current = DatabaseFile::inspect(path)?;
             file.same_file(&current)?;
             file = current;
@@ -787,9 +787,9 @@ fn journal_wait_is_bounded_and_restarts_validation_on_the_same_file_only() {
     let page = reader
         .read_with_backoff(&path, "owner", heads, |duration| {
             waits += 1;
-            assert_eq!(duration, Duration::from_millis(1));
+            assert!((1..=32).contains(&duration.as_millis()));
             assert_eq!(fs::read(&journal).unwrap(), b"active");
-            if waits == 2 {
+            if waits == 18 {
                 fs::remove_file(&journal).unwrap();
                 writer.initialize_sequence("owner", 9).unwrap();
                 let text = super::InboxMessage {
@@ -805,7 +805,7 @@ fn journal_wait_is_bounded_and_restarts_validation_on_the_same_file_only() {
             }
         })
         .unwrap();
-    assert_eq!(waits, 2);
+    assert_eq!(waits, 18);
     assert_eq!(page.messages[0].id, "committed");
     assert_eq!(INTEGRITY_SCANS.get(), 2);
     drop(writer);

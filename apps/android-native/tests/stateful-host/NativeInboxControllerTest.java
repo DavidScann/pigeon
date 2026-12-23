@@ -44,7 +44,8 @@ public final class NativeInboxControllerTest {
     }
 
     private static final class FakeReader implements NativeInboxController.Reader {
-        boolean filter;
+        boolean filter, live;
+        @Override public boolean readOnly() { return live; }
         @Override public boolean searchesChats() { return filter; }
         @Override public CompletableFuture<NativeInbox.Page> searchChats(
                 String path, String account, String query, String cursor, int limit) {
@@ -218,6 +219,7 @@ public final class NativeInboxControllerTest {
         retiredNewerReadsCannotReturn();
         retiredSearchAndHistoryCannotReturn();
         recreationPreservesPendingWork();
+        liveHistoryRecoversOnCommit();
         insertsRespectSnapshotAndBinding();
         insertsDuringNavigationAndRecreation();
         closeDoesNotJoinItsWorker();
@@ -1123,6 +1125,30 @@ public final class NativeInboxControllerTest {
             c.back();
             check(c.state().screen == SEARCH && c.state().results.rows.size() == 2,
                     "restored history returns to its own results");
+        }
+    }
+
+    private static void liveHistoryRecoversOnCommit() {
+        try (Search h = new Search()) {
+            h.reader.live = true;
+            NativeInboxController c = h.controller;
+            c.openThread(HIT.threadId);
+            h.resolve(HISTORY, BUSY);
+            NativeInbox.Changes.publish("local", "owner");
+            h.ui.drain();
+            h.resolve(HISTORY, page(Collections.singletonList(OTHER), null));
+            NativeInbox.Changes.publish("local", "owner");
+            h.ui.drain();
+            c.refreshUpdates(c.state(), null);
+            h.resolve(HISTORY, NativeInbox.Page.failure(NativeInbox.Error.READ_FAILED));
+            check(c.state().updatesAvailable && h.worker.tasks.isEmpty(), "no retry loop after a failed refresh");
+            NativeInbox.Changes.publish("local", "owner");
+            h.ui.drain();
+            check(c.state().history.error == NativeInbox.Error.NONE && c.state().updatesAvailable
+                    && c.state().history.rows.get(0) == OTHER, "next commit reopens catch-up with old rows visible");
+            c.refreshUpdates(c.state(), null);
+            h.resolve(HISTORY, HITS);
+            check(!c.state().updatesAvailable && c.state().history.rows.get(0) == HIT, "new group message visible");
         }
     }
 

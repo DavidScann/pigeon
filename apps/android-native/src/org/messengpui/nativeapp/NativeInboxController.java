@@ -652,6 +652,16 @@ final class NativeInboxController implements AutoCloseable {
                 insertQueued = false;
                 // Recheck the current binding. A queued notification may predate a rebind.
                 Pane pane = activeLocked();
+                // A live read may have collided with a save. A subsequent commit
+                // is a new reason to read even if the failed refresh left the
+                // updates flag set. Keep search windows and local snapshots still.
+                if (reader.readOnly() && request == null && screen != Screen.SEARCH
+                        && historyMessageId == null && pane.generation != changes.revision()
+                        && (pane.error == NativeInbox.Error.READ_FAILED || pane.error == NativeInbox.Error.BUSY)) {
+                    if (!pane.loaded) return Change.READ;
+                    setPaneLocked(screen, pane.withError(NativeInbox.Error.NONE, false, false));
+                    return Change.RENDER; // Let the view choose depth from its current scroll position.
+                }
                 return pane.loaded && pane.generation != changes.revision() && !state.updatesAvailable
                         ? Change.RENDER : Change.IGNORE;
             }));
