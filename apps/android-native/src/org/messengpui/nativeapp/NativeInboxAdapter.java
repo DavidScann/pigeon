@@ -1298,7 +1298,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             shownGeneration = generation;
             writing = typing.contains(row.threadId);
             String title = NativeWebInbox.title(row);
-            boolean fresh = row.unread > 0;
+            boolean fresh = row.unread > 0 || row.marked;
             circle.setColor(avatarColor(row.threadId));
             avatar.setBackground(circle);
             avatar.setText(initial(title));
@@ -1315,7 +1315,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             stamp.setText(when);
             unread.setVisibility(fresh ? View.VISIBLE : View.GONE);
             String prefix = title + (muted ? ". Messages muted" : "") + (row.encrypted ? ". End-to-end encrypted" : "")
-                    + (fresh ? ". " + row.unread + " unread" : "") + ". ";
+                    + (row.unread > 0 ? ". " + row.unread + " unread" : row.marked ? ". Marked unread" : "") + ". ";
             container.setContentDescription(prefix + preview + (preview.endsWith(".") ? " " : ". ") + when);
             long bound = generation;
             long mine = ++binding;

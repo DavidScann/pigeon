@@ -1460,6 +1460,34 @@ mod jni_boundary {
         })).unwrap_or(false) as jboolean
     }
 
+    /// The unread mark of one chat, on this device only. See [`super::activity::mark_unread`].
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_markUnreadNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, inbox: JString<'_>, account: JString<'_>,
+        thread_id: JString<'_>, unread: jboolean,
+    ) -> jstring {
+        use crate::inbox_jni::{identifier, read_path};
+        catch_unwind(AssertUnwindSafe(|| {
+            let (Ok(path), Ok(account), Ok(thread)) = (read_path(&mut env, &inbox), identifier(&mut env, &account),
+                identifier(&mut env, &thread_id)) else { return None };
+            let newest = super::activity::mark_unread(std::path::Path::new(&path), &account, &thread, unread != JNI_FALSE)?;
+            env.new_string(newest).ok().map(|value| value.into_raw())
+        })).ok().flatten().unwrap_or(std::ptr::null_mut())
+    }
+
+    /// A chat was opened: see [`super::activity::clear_mark_on_open`].
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_openedNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, inbox: JString<'_>, account: JString<'_>, thread_id: JString<'_>,
+    ) -> jboolean {
+        use crate::inbox_jni::{identifier, read_path};
+        catch_unwind(AssertUnwindSafe(|| {
+            let (Ok(path), Ok(account), Ok(thread)) = (read_path(&mut env, &inbox), identifier(&mut env, &account),
+                identifier(&mut env, &thread_id)) else { return false };
+            super::activity::clear_mark_on_open(std::path::Path::new(&path), &account, &thread)
+        })).unwrap_or(false) as jboolean
+    }
+
     /// Turns sending on or off for the running session, as the person flipped it. Anything already
     /// queued still runs; nothing new is accepted while it is off.
     #[unsafe(no_mangle)]

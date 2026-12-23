@@ -69,12 +69,14 @@ pub enum ThreadList {
     Requests,
     Spam,
     Archived,
+    /// The chats of the main list that are unread or marked unread.
+    Unread,
 }
 
 impl ThreadList {
     pub(super) fn folder(self) -> Option<ThreadFolder> {
         match self {
-            Self::Chats => None,
+            Self::Chats | Self::Unread => None,
             Self::Requests => Some(ThreadFolder::Requests),
             Self::Spam => Some(ThreadFolder::Spam),
             Self::Archived => Some(ThreadFolder::Archived),

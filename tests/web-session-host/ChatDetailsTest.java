@@ -191,7 +191,7 @@ public final class ChatDetailsTest {
                             "the row says whom it affects " + shape);
                 }
 
-            List<ChatDetails.Item> menu = ChatDetails.menu(chat, false, NOW);
+            List<ChatDetails.Item> menu = ChatDetails.menu(chat, false, false, NOW);
             check(menu.get(menu.size() - 1).action == ChatDetails.Action.DETAILS
                     && "Chat info".equals(menu.get(menu.size() - 1).label), "the menu leads to the details");
             List<ChatManageFlow.Option> listed1 = new ArrayList<>(), wanted = new ArrayList<>(today);
@@ -200,6 +200,18 @@ public final class ChatDetailsTest {
                     ChatManageFlow.Option.BLOCK, ChatManageFlow.Option.UNBLOCK, ChatManageFlow.Option.DELETE,
                     ChatManageFlow.Option.LEAVE));
             check(sorted(listed1).equals(sorted(wanted)), "the menu holds only list actions " + shape);
+            // One entry turns the unread mark on or off, in every chat that is not held or unreadable.
+            List<ChatDetails.Item> unreadMenu = ChatDetails.menu(chat, false, true, NOW);
+            List<ChatDetails.Action> offeredMarks = new ArrayList<>(), unreadMarks = new ArrayList<>();
+            for (ChatDetails.Item item : leaves(menu)) if (item.id == ChatDetails.Id.MARK) offeredMarks.add(item.action);
+            for (ChatDetails.Item item : leaves(unreadMenu)) if (item.id == ChatDetails.Id.MARK) unreadMarks.add(item.action);
+            boolean markable = chat != null && !chat.held();
+            check(offeredMarks.equals(markable ? Arrays.asList(ChatDetails.Action.MARK_UNREAD)
+                    : new ArrayList<ChatDetails.Action>()), "mark unread " + shape);
+            check(unreadMarks.equals(markable ? Arrays.asList(ChatDetails.Action.MARK_READ)
+                    : new ArrayList<ChatDetails.Action>()), "mark read " + shape);
+            if (markable) check(menu.get(1).label.endsWith("on this device only")
+                    && "Mark as read".equals(unreadMenu.get(1).label), "the mark says where it is kept " + shape);
 
             // The rows do not depend on the switch; what a tap would send does.
             for (boolean sending : new boolean[] {false, true}) {
@@ -262,7 +274,7 @@ public final class ChatDetailsTest {
         // A request cannot be muted on the account, so the button speaks for this device alone.
         ChatDetails held = ChatDetails.of(chat("0", "1", "1", "1", "1", "8", "0", "-1"), false, THUMB, NOW);
         check("Mute".equals(row(held, ChatDetails.Id.MUTE).label), "no unmute it cannot do");
-        check("Unmute".equals(ChatDetails.menu(direct(), true, NOW).get(0).label), "the menu agrees");
+        check("Unmute".equals(ChatDetails.menu(direct(), true, false, NOW).get(0).label), "the menu agrees");
     }
 
     private static void theLineUnderTheName() {

@@ -142,6 +142,25 @@ final class NativeWebSession {
      * where none is saved), or none at all for a one-to-one.
      */
     static native String[] typingNative(long handle, String thread);
+    /** Sets or clears this device's unread mark: the chat's newest message ID, "" for none, or null. */
+    static native String markUnreadNative(String inbox, String account, String thread, boolean unread);
+    /** Clears the mark of a chat just opened; true when it had one. */
+    static native boolean openedNative(String inbox, String account, String thread);
+
+    /**
+     * Blocking. Nothing about a mark is sent. Marking read then reports the newest message seen, as
+     * opening the chat does, so the same switches decide what leaves.
+     */
+    static boolean markUnread(String inbox, String account, String thread, boolean unread) {
+        String newest = markUnreadNative(inbox, account, thread, unread);
+        if (newest == null) return false;
+        MessengerSyncState.Snapshot now = MessengerSyncState.get();
+        if (!unread && !newest.isEmpty() && now.handle != 0 && account.equals(now.account)
+                && !MessengerSyncState.signingOut) viewedNative(now.handle, thread, newest);
+        NativeInbox.Changes.publish(inbox, account);
+        return true;
+    }
+
     /** The chats someone types in now, or null when there is none. */
     static native String[] typingThreadsNative(long handle);
     static native void composingNative(long handle, String thread, int route, boolean active);

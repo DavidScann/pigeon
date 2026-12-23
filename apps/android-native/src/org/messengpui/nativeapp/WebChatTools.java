@@ -661,12 +661,33 @@ final class WebChatTools implements NativeInboxView.Features {
         };
     }
 
-    @Override public void listMenu(String thread, Runnable refresh, Runnable search) {
+    @Override public void opened(String thread) {
+        String path = inboxPath();
+        NativeInbox.execute(() -> {
+            if (NativeWebSession.openedNative(path, account, thread)) NativeInbox.Changes.publish(path, account);
+        });
+    }
+
+    private String inboxPath() {
+        return new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
+    }
+
+    private void markUnread(String thread, boolean unread) {
+        String path = inboxPath();
+        NativeInbox.execute(() -> {
+            if (!NativeWebSession.markUnread(path, account, thread, unread)) {
+                activity.runOnUiThread(() -> { if (!disposed) note("Could not mark this chat"); });
+            }
+        });
+    }
+
+    @Override public void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {
         if (thread == null || disposed) return;
         manager.load(thread, chat -> {
             if (disposed || MessengerSyncState.signingOut) return;
             Runnable changed = after(thread, refresh);
-            List<ChatDetails.Item> items = ChatDetails.menu(chat, alerts.muted(thread), System.currentTimeMillis());
+            List<ChatDetails.Item> items = ChatDetails.menu(chat, alerts.muted(thread), unread,
+                    System.currentTimeMillis());
             String[] labels = new String[items.size()];
             for (int i = 0; i < labels.length; i++) labels[i] = items.get(i).label;
             String name = chat == null ? "" : chat.shownName();
@@ -709,6 +730,8 @@ final class WebChatTools implements NativeInboxView.Features {
                     changed.run();
                 } else chooseMute(thread, changed);
                 break;
+            case MARK_READ: markUnread(thread, false); break;
+            case MARK_UNREAD: markUnread(thread, true); break;
             case MANAGE: manager.choose(item.option, thread, chat, changed); break;
             default: break;
         }

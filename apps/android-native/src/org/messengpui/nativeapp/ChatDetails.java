@@ -16,19 +16,23 @@ final class ChatDetails {
     /** Where a button or row sits. A choice shown after a tap keeps its row's ID. */
     enum Id {
         AUDIO_CALL, VIDEO_CALL, MUTE, SEARCH, THEME, QUICK_REACTION, NICKNAMES, MEMBERS, NAME, PHOTO, POLL,
-        MEDIA, PINNED, ACCEPT, MESSENGER, BLOCK, DELETE, LEAVE, DETAILS
+        MEDIA, PINNED, ACCEPT, MESSENGER, BLOCK, DELETE, LEAVE, DETAILS, MARK
     }
 
-    /** What a tap does. Only {@link #MANAGE} is sent to Messenger; every other choice stays on the device. */
+    /**
+     * What a tap does. Only {@link #MANAGE} changes anything on Messenger, and {@link #MARK_READ} may
+     * report messages seen as opening the chat does; every other choice stays on the device.
+     */
     enum Action {
         AUDIO_CALL, VIDEO_CALL, SEARCH, MEDIA, PINNED, POLL, MESSENGER, DETAILS,
-        DEVICE_MUTE, DEVICE_COLOR, DEVICE_EMOJI, MANAGE
+        DEVICE_MUTE, DEVICE_COLOR, DEVICE_EMOJI, MARK_READ, MARK_UNREAD, MANAGE
     }
 
     static final String CUSTOMIZATION = "Customization", CHAT_INFO = "Chat info", SUPPORT = "Privacy & support";
     /** What TalkBack reads for the search button, whose own label is short to fit large text. */
     static final String SEARCH_SPOKEN = "Search in conversation";
     static final String THIS_DEVICE = "This device only";
+    static final String MARK_READ = "Mark as read", MARK_UNREAD = "Mark as unread on this device only";
     static final String EITHER = "This device only, or everyone in the chat";
 
     static final class Item {
@@ -157,11 +161,16 @@ final class ChatDetails {
      * The short menu a long press on a chat in the list opens: actions on the chat as a whole, then
      * the way to the details screen.
      */
-    static List<Item> menu(ChatManageFlow.Chat chat, boolean deviceMuted, long now) {
+    static List<Item> menu(ChatManageFlow.Chat chat, boolean deviceMuted, boolean unread, long now) {
         List<ChatManageFlow.Option> options = ChatManageFlow.options(chat);
         List<Item> items = new ArrayList<>();
         items.add(mute(chat, options, deviceMuted,
                 options.contains(ChatManageFlow.Option.MUTE) && chat.mutedAt(now)));
+        // A request or spam chat is not reported seen, and is not in the list this filters.
+        if (chat != null && !chat.held()) {
+            items.add(unread ? Item.of(Id.MARK, MARK_READ, Action.MARK_READ)
+                    : Item.of(Id.MARK, MARK_UNREAD, Action.MARK_UNREAD));
+        }
         for (ChatManageFlow.Option option : new ChatManageFlow.Option[] {ChatManageFlow.Option.ACCEPT,
                 ChatManageFlow.Option.BLOCK, ChatManageFlow.Option.UNBLOCK, ChatManageFlow.Option.DELETE,
                 ChatManageFlow.Option.LEAVE}) {

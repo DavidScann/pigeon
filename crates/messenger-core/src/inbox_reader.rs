@@ -29,6 +29,8 @@ pub struct ThreadPreview {
 pub struct ThreadSummary {
     pub thread: ThreadMeta,
     pub latest: Option<ThreadPreview>,
+    /// Marked unread on this device, whatever the server's count says.
+    pub marked: bool,
 }
 
 pub struct ThreadSummaryPage {
@@ -350,6 +352,7 @@ impl InboxReader {
             })?)
         } else { None };
         let mut rows = Vec::with_capacity(limit.min(100));
+        let marked = super::marks::all(tx)?;
         let next_cursor = InboxStore::visit_thread_metas(tx, account, list, cursor, limit, true, filter, |thread| {
             let latest = if thread.has_messages {
                 let latest = head.query_row([&thread.thread_id], |row| {
@@ -398,7 +401,10 @@ impl InboxReader {
                 }
                 if !found { return Ok(false); }
             }
-            if rows.len() < limit { rows.push(ThreadSummary { thread, latest }); }
+            if rows.len() < limit {
+                let marked = marked.contains(&thread.thread_id);
+                rows.push(ThreadSummary { thread, latest, marked });
+            }
             Ok(true)
         })?;
         Ok(ThreadSummaryPage { rows, next_cursor })

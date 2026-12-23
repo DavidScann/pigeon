@@ -174,7 +174,9 @@ final class NativeInboxView {
          */
         void details(String thread, Runnable refresh, Runnable search);
         /** Opens the short menu of a chat held in the list, from which the details screen opens too. */
-        default void listMenu(String thread, Runnable refresh, Runnable search) {}
+        default void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {}
+        /** A chat was just opened: a mark left on it on this device goes. */
+        default void opened(String thread) {}
         /** Adds what a chat held in requests or spam allows. {@code refresh} runs after a confirmed change. */
         default void heldActions(String thread, LinearLayout column, Runnable refresh) {}
         /** Opens Meta's Messenger on this chat for a call. This app never places one. */
@@ -1319,7 +1321,8 @@ final class NativeInboxView {
             if (!current()) return;
             hideKeyboard();
             String thread = message.threadId;
-            features.listMenu(thread, chatRefresh(thread), () -> searchIn(thread));
+            features.listMenu(thread, message.unread > 0 || message.marked, chatRefresh(thread),
+                    () -> searchIn(thread));
             return;
         }
         if (readOnly) {
@@ -2366,6 +2369,7 @@ final class NativeInboxView {
                 ? state.selectedThreadId : null;
         if (Objects.equals(wanted, sendThread)) return;
         sendThread = wanted;
+        if (features != null && wanted != null) features.opened(wanted);
         if (sendBar != null) { if (wanted == null) sendBar.close(); else sendBar.open(wanted); }
         if (expiry != null) expiry.show(wanted, this::showBanner);
     }

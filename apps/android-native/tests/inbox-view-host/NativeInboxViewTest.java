@@ -2405,6 +2405,40 @@ public final class NativeInboxViewTest {
         } finally { senderForNext = null; featuresForNext = null; }
     }
 
+    private static void signedInListShowsAndClearsUnreadMarks() {
+        ArrayList<String> asked = new ArrayList<>(), openedChats = new ArrayList<>();
+        NativeInbox.Message marked = SECOND.with(null, NativeInbox.Activity.EMPTY);
+        marked.marked = true;
+        featuresForNext = new NativeInboxView.Features() {
+            public void avatar(TextView view, String thread) {}
+            public void openMedia(NativeInbox.Message row) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public int accent(String thread) { return Palette.LIGHT.outgoing; }
+            public void details(String thread, Runnable refresh, Runnable search) {}
+            public void dispose() {}
+            public void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {
+                asked.add(thread + " " + unread);
+            }
+            public void opened(String thread) { openedChats.add(thread); }
+        };
+        senderForNext = new ScriptedSender();
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, FIRST, marked));
+            LinearLayout read = h.row(0, null), unread = h.row(1, null);
+            check(read.getChildAt(2).getVisibility() == View.GONE && unread.getChildAt(2).getVisibility() == View.VISIBLE,
+                    "a marked chat carries the unread dot");
+            check(unread.getContentDescription().toString().contains("Marked unread")
+                    && !read.getContentDescription().toString().contains("unread"), "and says so");
+            check(read.performLongClick() && unread.performLongClick()
+                    && asked.equals(java.util.Arrays.asList(FIRST.threadId + " false", SECOND.threadId + " true")),
+                    "the menu knows which it is " + asked);
+            check(openedChats.isEmpty(), "a held chat stays closed");
+            unread.performClick();
+            h.complete(SECOND.threadId, null, page(HISTORY, SECOND, SECOND));
+            check(openedChats.equals(java.util.Collections.singletonList(SECOND.threadId)), "opening tells it once " + openedChats);
+        } finally { senderForNext = null; featuresForNext = null; }
+    }
+
     private static void messageSearchFromTheSearchBox() {
         try (Inbox h = signedIn(new ScriptedSender(), SECOND, FIRST)) {
             h.search.setText("  ");
@@ -3570,7 +3604,7 @@ public final class NativeInboxViewTest {
                 detailed.add(new HeldAsked(thread, null, refresh));
                 searches.add(search);
             }
-            public void listMenu(String thread, Runnable refresh, Runnable search) {
+            public void listMenu(String thread, boolean unread, Runnable refresh, Runnable search) {
                 optioned.add(new HeldAsked(thread, null, refresh));
                 searches.add(search);
             }
@@ -4718,6 +4752,7 @@ public final class NativeInboxViewTest {
         signedInChatSearch();
         signedInListHeader();
         signedInListSaysWhoIsBeingTyped();
+        signedInListShowsAndClearsUnreadMarks();
         messageSearchFromTheSearchBox();
         chatDetailsFromTheChat();
         signedInServerSearch();

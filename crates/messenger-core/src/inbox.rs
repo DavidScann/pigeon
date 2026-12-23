@@ -81,6 +81,9 @@ pub use pictures::{MAX_PICTURE_ROWS, MAX_PICTURE_UPDATES, MAX_PICTURE_URL_BYTES,
 mod folders;
 pub use folders::{ThreadFolder, ThreadList};
 
+#[path = "inbox_marks.rs"]
+mod marks;
+
 #[path = "inbox_receipts.rs"]
 mod receipts;
 pub use receipts::{GroupRead, Receipt, SeenReader, VisibleHead};
@@ -203,6 +206,9 @@ struct ThreadMetaScope {
     /// Absent for the main list. A cursor of one list is refused by another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     folder: Option<i64>,
+    /// The unread chats of the main list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unread: bool,
 }
 
 /// Which received rows to include in a local activity projection.
@@ -375,6 +381,7 @@ impl InboxStore {
             polls::migrate(&tx)?;
             cards::migrate(&tx)?;
             pins::migrate(&tx)?;
+            marks::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -459,6 +466,7 @@ impl InboxStore {
         polls::migrate(&tx)?;
         cards::migrate(&tx)?;
         pins::migrate(&tx)?;
+        marks::migrate(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -573,7 +581,7 @@ impl InboxStore {
             None => None,
         };
         let expected = ThreadMetaScope { thread_meta: true, chat_query_hex,
-            folder: list.folder().and_then(ThreadFolder::code) };
+            folder: list.folder().and_then(ThreadFolder::code), unread: list == ThreadList::Unread };
         let invalid = || error("input_invalid", "Invalid inbox page cursor");
         let after = match cursor {
             None => None,
@@ -591,9 +599,28 @@ impl InboxStore {
         let derive_titles = with_messages && directory::available(tx)?;
         let has_threads = threads_schema(tx)?.is_some();
         let filed = folders::available(tx)?;
+        // A store without thread metadata has neither a count nor a mark.
+        if list == ThreadList::Unread && !has_threads { return Ok(None); }
         if has_threads || with_messages {
             let searching = filter.is_some();
-            let sql = if has_threads && !with_messages {
+            let sql = if list == ThreadList::Unread {
+                // Starts from the unread chats alone, so a page costs the same however many are read.
+                let marked = if marks::available(tx)? { "UNION SELECT thread_id FROM inbox_unread_marks" } else { "" };
+                let condition = list.condition("unread.id", searching, filed);
+                format!("WITH unread(id) AS (
+                   SELECT thread_id FROM inbox_threads WHERE unread_count>0 {marked}
+                 ), merged AS (
+                   SELECT unread.id AS thread_id,t.name,coalesce(t.kind,0) AS kind,coalesce(t.encrypted,0) AS encrypted,
+                          t.unread_count,EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=unread.id) AS has_messages,
+                          max(coalesce(t.last_activity_ms,0),
+                              coalesce((SELECT max(timestamp_ms) FROM inbox_messages m WHERE m.thread_id=unread.id),0)) AS activity
+                     FROM unread LEFT JOIN inbox_threads t ON t.thread_id=unread.id
+                    WHERE {condition}
+                 )
+                 SELECT thread_id,name,kind,encrypted,activity,unread_count,has_messages FROM merged
+                 WHERE ?1 IS NULL OR (activity,thread_id)<(?1,?2)
+                 ORDER BY activity DESC,thread_id DESC LIMIT ?3")
+            } else if has_threads && !with_messages {
                 format!("SELECT thread_id,name,kind,encrypted,last_activity_ms,unread_count,0 FROM inbox_threads
                  WHERE (?1 IS NULL OR (last_activity_ms,thread_id)<(?1,?2)) AND {}
                  ORDER BY last_activity_ms DESC,thread_id DESC LIMIT ?3",

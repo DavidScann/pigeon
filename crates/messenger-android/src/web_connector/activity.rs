@@ -4,6 +4,7 @@
 
 use super::*;
 use messenger_core::sqlite::inbox::{GroupRead, Receipt, ThreadPeer};
+use std::path::{Path, PathBuf};
 use messenger_e2ee::activity::ChatActivity;
 
 const LIFETIME: Duration = Duration::from_secs(6);
@@ -128,6 +129,56 @@ pub(crate) fn encrypted_peer(store: &InboxStore, account: &str, thread: &str) ->
     };
     Some(peer)
 }
+
+/// Sets or removes this device's unread mark on one saved chat, and queues nothing to be sent.
+/// Returns the chat's newest saved message, empty when it has none: marking read then reports that
+/// one as seen, exactly as opening the chat does. None when the inbox could not be written.
+pub(crate) fn mark_unread(inbox: &Path, account: &str, thread: &str, unread: bool) -> Option<String> {
+    let _writer = inbox_write_lock();
+    let mut store = InboxStore::open_existing(inbox, account).ok()?;
+    store.set_unread_mark(account, thread, unread).ok()?;
+    if let Some(known) = lock(&MARKS).as_mut().filter(|known| known.is_of(inbox, account)) {
+        if unread { known.threads.insert(thread.to_owned()); } else { known.threads.remove(thread); }
+    }
+    Some(store.newest_message_id(account, thread).ok()?.unwrap_or_default())
+}
+
+/// Opening a chat removes its mark. True when it had one; a chat without one touches no file.
+pub(crate) fn clear_mark_on_open(inbox: &Path, account: &str, thread: &str) -> bool {
+    let marked = |known: &Marks| known.is_of(inbox, account).then(|| known.threads.contains(thread));
+    let cached = lock(&MARKS).as_ref().and_then(marked);
+    let marked = match cached {
+        Some(marked) => marked,
+        None => {
+            // The same order as in `mark_unread`, so a mark set meanwhile is not lost from the cache.
+            let _writer = inbox_write_lock();
+            let Ok(threads) = InboxStore::open_read_only(inbox, account).and_then(|store| store.unread_marks(account))
+            else {
+                return false;
+            };
+            let marked = threads.contains(thread);
+            *lock(&MARKS) = Some(Marks { inbox: inbox.to_owned(), account: account.to_owned(), threads });
+            marked
+        }
+    };
+    marked && mark_unread(inbox, account, thread, false).is_some()
+}
+
+/// One inbox's marks, read once. It may still name a chat that was since deleted, which costs one
+/// needless write; it never misses a mark, since every new one passes through `mark_unread`.
+struct Marks {
+    inbox: PathBuf,
+    account: String,
+    threads: HashSet<String>,
+}
+
+impl Marks {
+    fn is_of(&self, inbox: &Path, account: &str) -> bool {
+        self.inbox == inbox && self.account == account
+    }
+}
+
+static MARKS: Mutex<Option<Marks>> = Mutex::new(None);
 
 impl Shared {
     pub(crate) fn activity_allowed(&self) -> bool {
@@ -580,6 +631,61 @@ mod tests {
         shared.drain_activity(&mut store, "7", &mut gateway);
         assert_eq!(gateway.reads, [11]);
         drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unread_mark_sends_nothing_and_survives_a_restart_and_a_sync() {
+        use messenger_core::sqlite::inbox::{InboxReader, ThreadList, ThreadMeta};
+        let dir = std::env::temp_dir().join(format!("messengpui-mark-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let chat = |id: &str, at: u64, unread| ThreadMeta { thread_id: id.into(), name: None, kind: 1,
+            encrypted: false, last_activity_ms: at, unread_count: Some(unread), has_messages: false };
+        let mut store = InboxStore::open(&path, "7").unwrap();
+        store.upsert_threads("7", &[chat("11", 100, 0), chat("12", 200, 0), chat("13", 50, 3)]).unwrap();
+        for (id, thread) in [("a", "11"), ("b", "11")] {
+            let message = InboxMessage { id: id.into(), thread_id: thread.into(), sender_id: "8".into(),
+                body: "synthetic".into(), timestamp_ms: 100 };
+            persist(&mut store, "7", &[], &[message], &mut 0).unwrap();
+        }
+        drop(store);
+        let listed = |list| {
+            InboxReader::default().thread_summaries_in_list(&path, "7", list, None, 10).unwrap().rows.into_iter()
+                .map(|row| (row.thread.thread_id, row.marked, row.thread.unread_count))
+                .collect::<Vec<_>>()
+        };
+        let row = |id: &str, marked, unread| (id.to_owned(), marked, Some(unread));
+        assert_eq!(listed(ThreadList::Unread), [row("13", false, 3)]);
+        // The newest message is what a read mark would name.
+        assert_eq!(mark_unread(&path, "7", "11", true).as_deref(), Some("b"));
+        assert_eq!(mark_unread(&path, "7", "12", true).as_deref(), Some(""));
+        // A chat that is not saved gets no mark.
+        assert_eq!(mark_unread(&path, "7", "99", true).as_deref(), Some(""));
+        assert_eq!(listed(ThreadList::Unread), [row("12", true, 0), row("11", true, 0), row("13", false, 3)]);
+        // A sync that says the chats are read elsewhere changes counts, never marks.
+        let mut store = InboxStore::open(&path, "7").unwrap();
+        store.upsert_threads("7", &[chat("11", 300, 0), chat("13", 300, 0)]).unwrap();
+        store.sync_read_marks("7", &[("11".into(), 300)]).unwrap();
+        drop(store);
+        assert_eq!(listed(ThreadList::Unread), [row("11", true, 0), row("12", true, 0)]);
+        assert_eq!(listed(ThreadList::Chats), [row("13", false, 0), row("11", true, 0), row("12", true, 0)]);
+        let mut shared = Recorder::default();
+        let mut store = InboxStore::open(&path, "7").unwrap();
+        Shared::new(true).drain_activity(&mut store, "7", &mut shared);
+        assert!(shared.reads.is_empty() && shared.typing.is_empty());
+        drop(store);
+        // Opening a chat removes its mark and no other; an unmarked one is left alone.
+        assert!(!clear_mark_on_open(&path, "7", "13"));
+        assert!(clear_mark_on_open(&path, "7", "12"));
+        assert!(!clear_mark_on_open(&path, "7", "12"));
+        assert_eq!(listed(ThreadList::Unread), [row("11", true, 0)]);
+        assert_eq!(mark_unread(&path, "7", "12", true).as_deref(), Some(""));
+        assert!(clear_mark_on_open(&path, "7", "12"), "a mark set after the first look is seen");
+        assert_eq!(mark_unread(&path, "7", "11", false).as_deref(), Some("b"));
+        assert!(listed(ThreadList::Unread).is_empty());
+        assert_eq!(mark_unread(&path, "7", "12", true).as_deref(), Some(""));
+        assert_eq!(mark_unread(&dir.join("missing.sqlite"), "7", "11", true), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
