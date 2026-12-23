@@ -103,14 +103,14 @@ public final class ComposerRulesTest {
         check(labels(AttachChoices.camera(true, true, true)).equals("Take photo, Record video"), "the camera's two uses");
         check(labels(AttachChoices.camera(true, false, true)).equals("Record video"), "only what there is");
 
-        check(find(AttachChoices.camera(false, true, true), AttachChoices.Kind.RECORD_VIDEO).note.equals("MP4. Up to 25 MB")
+        check(find(AttachChoices.camera(false, true, true), AttachChoices.Kind.RECORD_VIDEO).note.equals("MP4. Videos over 25 MB are made smaller")
                 && find(AttachChoices.camera(false, true, true), AttachChoices.Kind.TAKE_PHOTO).note.equals("Photos up to 25 MB; photos over 8 MB are made smaller"),
                 "a recorded video and a taken photo may be as large as a picked one");
         check(find(AttachChoices.camera(true, true, false), AttachChoices.Kind.TAKE_PHOTO).note.contains("up to 100 MB")
                 && find(AttachChoices.of(true, true, true), AttachChoices.Kind.CAMERA).note
                         .startsWith("Photos and videos up to 100 MB; ")
                 && find(AttachChoices.of(false, true, false), AttachChoices.Kind.CAMERA).note.startsWith("Photos up to 25 MB; ")
-                && find(AttachChoices.of(false, false, true), AttachChoices.Kind.CAMERA).note.equals("Up to 25 MB"),
+                && find(AttachChoices.of(false, false, true), AttachChoices.Kind.CAMERA).note.equals("Videos over 25 MB are made smaller"),
                 "the camera says the chat's limit");
 
         check(AttachChoices.heading(true).equals("Attach to encrypted chat")
@@ -125,7 +125,8 @@ public final class ComposerRulesTest {
         for (AttachChoices.Kind kind : new AttachChoices.Kind[] {AttachChoices.Kind.PHOTOS, AttachChoices.Kind.FILES})
             check(find(secret, kind).note.contains("10 at once, 100 MB each")
                     && find(plain, kind).note.contains("10 at once, 25 MB each")
-                    && find(plain, kind).note.contains("Photos over 8 MB are made smaller"), kind + " says what each may be");
+                    && find(plain, kind).note.contains("Photos over 8 MB and larger videos are made smaller"),
+                    kind + " says what each may be");
         check(find(secret, AttachChoices.Kind.STICKER_FILE).note.equals("WebP images only. Up to 8 MB"),
                 "a sticker file stays small");
         check(find(secret, AttachChoices.Kind.PHOTOS).note.contains("MP4")
@@ -134,8 +135,8 @@ public final class ComposerRulesTest {
                 && !find(plain, AttachChoices.Kind.PHOTOS).note.contains("GIF"), "only an encrypted chat turns a GIF into video");
 
         check("*/*".equals(AttachChoices.pickerType(AttachChoices.Kind.PHOTOS))
-                && String.join(" ", AttachChoices.pickerTypes(AttachChoices.Kind.PHOTOS)).equals("image/* video/mp4"),
-                "photos and MP4 in one picker");
+                && String.join(" ", AttachChoices.pickerTypes(AttachChoices.Kind.PHOTOS)).equals("image/* video/*"),
+                "photos and videos in one picker");
         check("*/*".equals(AttachChoices.pickerType(AttachChoices.Kind.FILES))
                 && AttachChoices.pickerTypes(AttachChoices.Kind.FILES) == null, "any file");
         check("image/webp".equals(AttachChoices.pickerType(AttachChoices.Kind.STICKER_FILE))
@@ -146,8 +147,9 @@ public final class ComposerRulesTest {
         check(AttachChoices.photoPicker(30, 2) && AttachChoices.photoPicker(32, 7), "so does an updated 11 or 12");
         check(!AttachChoices.photoPicker(30, 1) && !AttachChoices.photoPicker(32, 0)
                 && !AttachChoices.photoPicker(29, 9) && !AttachChoices.photoPicker(26, 0), "older ones keep the file picker");
-        check(AttachChoices.photo("image/heic") && AttachChoices.photo("video/mp4"), "photos and MP4 videos");
-        check(!AttachChoices.photo("video/quicktime") && !AttachChoices.photo("video/webm") && !AttachChoices.photo(null)
-                && !AttachChoices.photo("application/pdf"), "and nothing else from the photo picker");
+        check(AttachChoices.photo("image/heic") && AttachChoices.photo("video/mp4")
+                && AttachChoices.photo("video/quicktime") && AttachChoices.photo("video/webm"), "photos and videos");
+        check(!AttachChoices.photo(null) && !AttachChoices.photo("application/pdf")
+                && !AttachChoices.photo("audio/mp4"), "and nothing else from the photo picker");
     }
 }

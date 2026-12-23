@@ -73,6 +73,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/VideoRules.java" "$web_repo/tests/web-session-host/VideoRulesTest.java" \
     "$web_src/VideoCodecs.java" "$web_src/VideoPump.java" "$web_src/VideoMaker.java" \
     "$web_repo/tests/web-session-host/VideoMakerTest.java" \
+    "$web_src/VideoShare.java" "$web_repo/tests/web-session-host/VideoShareTest.java" \
     "$web_repo/tests/web-session-host/CallPlannerTest.java" \
     "$web_repo/tests/web-session-host/CallHandoffTest.java" \
     "$web_repo/tests/web-session-host/NativeChatDraftsTest.java" \
@@ -114,6 +115,7 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MessageGoneT
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VideoRulesTest
 # Holds one made video several times over to look inside it.
 java -ea -Xmx128m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VideoMakerTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.VideoShareTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.CallPlannerTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ExpiryRulesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.QrCodeTest

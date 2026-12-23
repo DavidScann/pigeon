@@ -32,7 +32,7 @@ final class AttachChoices {
 
     private static String several(boolean encrypted) {
         return "Up to " + FileBatch.LIMIT + " at once, " + most(encrypted) + " each. Photos over " + SMALL
-                + " are made smaller";
+                + " and larger videos are made smaller";
     }
 
     static String heading(boolean encrypted) {
@@ -44,7 +44,7 @@ final class AttachChoices {
         List<Choice> choices = new ArrayList<>();
         if (photoCamera || videoCamera) choices.add(new Choice(Kind.CAMERA, "Camera", taken(photoCamera, videoCamera, encrypted)));
         choices.add(new Choice(Kind.PHOTOS, "Photos & videos",
-                (encrypted ? "A GIF up to " + SMALL + " is sent as a short video. " : "") + "Videos must be MP4. "
+                (encrypted ? "A GIF up to " + SMALL + " is sent as a short video. " : "") + "Videos are sent as MP4. "
                         + several(encrypted)));
         choices.add(new Choice(Kind.FILES, "Files", several(encrypted)));
         // A chat without end-to-end encryption is never offered a sticker from an encrypted chat.
@@ -55,9 +55,9 @@ final class AttachChoices {
     }
 
     private static String taken(boolean photo, boolean video, boolean encrypted) {
-        if (!photo) return "Up to " + most(encrypted);
+        if (!photo) return "Videos over " + most(encrypted) + " are made smaller";
         return (video ? "Photos and videos" : "Photos") + " up to " + most(encrypted) + "; photos over " + SMALL
-                + " are made smaller";
+                + (video ? " and larger videos" : "") + " are made smaller";
     }
 
     /** The two things a camera row can mean. */
@@ -89,13 +89,13 @@ final class AttachChoices {
      */
     static boolean photoPicker(int sdk, int extension) { return sdk >= 33 || sdk >= 30 && extension >= 2; }
 
-    /** What "Photos &amp; videos" takes. The system photo picker cannot narrow videos to MP4 by itself. */
+    /** What "Photos &amp; videos" takes. A video in another container than MP4 is converted before it is sent. */
     static boolean photo(String mime) {
-        return mime != null && (mime.startsWith("image/") || "video/mp4".equals(mime));
+        return mime != null && (mime.startsWith("image/") || mime.startsWith("video/"));
     }
 
-    /** Narrows {@code *}{@code /*} to photos and MP4 videos in one picker, or null. */
+    /** Narrows {@code *}{@code /*} to photos and videos in one picker, or null. */
     static String[] pickerTypes(Kind kind) {
-        return kind == Kind.PHOTOS ? new String[]{"image/*", "video/mp4"} : null;
+        return kind == Kind.PHOTOS ? new String[]{"image/*", "video/*"} : null;
     }
 }

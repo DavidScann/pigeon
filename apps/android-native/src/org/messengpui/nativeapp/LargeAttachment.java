@@ -30,6 +30,8 @@ final class LargeAttachment {
     static final class Watch {
         private volatile long done, total;
         private volatile boolean cancelled;
+        /** How far a video conversion is, 0 to 100, or -1 while nothing is converted. */
+        volatile int percent = -1;
 
         void cancel() { cancelled = true; }
         boolean cancelled() { return cancelled; }

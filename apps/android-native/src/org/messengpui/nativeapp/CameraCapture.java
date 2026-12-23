@@ -28,7 +28,8 @@ final class CameraCapture {
         Intent intent = new Intent(action(video));
         intent.putExtra(MediaStore.EXTRA_OUTPUT, output);
         intent.setClipData(android.content.ClipData.newRawUri("Camera output", output));
-        if (video) intent.putExtra(MediaStore.EXTRA_SIZE_LIMIT, LargeAttachment.limit(encrypted));
+        // More than a chat takes, since a recording over its limit is made smaller afterwards.
+        if (video) intent.putExtra(MediaStore.EXTRA_SIZE_LIMIT, VideoRules.CAPTURE_BYTES);
         intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         return intent;
     }
