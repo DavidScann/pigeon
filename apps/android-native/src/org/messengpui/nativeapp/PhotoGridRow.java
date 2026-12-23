@@ -67,68 +67,96 @@ final class PhotoGridRow {
         Picture(Context context) { super(context); }
     }
 
+    /** A frame and a picture. Everything over the picture is built for the first message that needs it. */
     private final class Tile {
         final FrameLayout frame = new FrameLayout(context) {
             @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
         };
         final Picture picture = new Picture(context);
         /** In place of a picture that was unsent, or that there is none to show of. */
-        final TextView label = new TextView(context);
-        final TextView more = new TextView(context);
-        final TextView pinned = new TextView(context);
-        final TextView reactions = new TextView(context);
-        final StateMark mark = new StateMark(context);
-        final GradientDrawable pill = new GradientDrawable();
+        private TextView label;
+        private TextView more;
+        private TextView pinned;
+        private TextView reactions;
+        private StateMark mark;
+        private GradientDrawable pill;
         NativeInbox.Message message;
 
         Tile() {
             frame.setClipToOutline(true);
             picture.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            label.setGravity(Gravity.CENTER);
-            label.setTextSize(12);
-            label.setTextColor(host.palette().muted);
-            label.setPadding(dp(4), dp(4), dp(4), dp(4));
-            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            frame.addView(label, new FrameLayout.LayoutParams(-1, -1));
             frame.addView(picture, new FrameLayout.LayoutParams(-1, -1));
-            more.setGravity(Gravity.CENTER);
-            more.setTextSize(22);
-            more.setTextColor(Color.WHITE);
-            more.setBackgroundColor(0x99000000);
-            more.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            frame.addView(more, new FrameLayout.LayoutParams(-1, -1));
-            GradientDrawable name = new GradientDrawable();
-            name.setColor(host.palette().background);
-            name.setCornerRadius(dp(8));
-            pinned.setBackground(name);
-            pinned.setTextSize(11);
-            pinned.setTextColor(host.palette().muted);
-            pinned.setPadding(dp(5), dp(1), dp(5), dp(1));
-            pinned.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
-            corner.topMargin = dp(4);
-            corner.setMarginStart(dp(4));
-            frame.addView(pinned, corner);
-            pill.setCornerRadius(dp(11));
-            reactions.setBackground(pill);
-            reactions.setTextSize(12);
-            reactions.setTextColor(host.palette().ink);
-            reactions.setMaxLines(1);
-            reactions.setPadding(dp(6), dp(2), dp(6), dp(2));
-            FrameLayout.LayoutParams low = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
-            low.bottomMargin = dp(4);
-            low.setMarginStart(dp(4));
-            frame.addView(reactions, low);
-            GradientDrawable disc = new GradientDrawable();
-            disc.setShape(GradientDrawable.OVAL);
-            disc.setColor(host.palette().background);
-            mark.setBackground(disc);
-            FrameLayout.LayoutParams far = new FrameLayout.LayoutParams(dp(StateMark.SIZE_DP), dp(StateMark.SIZE_DP),
-                    Gravity.BOTTOM | Gravity.END);
-            far.bottomMargin = dp(4);
-            far.setMarginEnd(dp(4));
-            frame.addView(mark, far);
+        }
+
+        private void label(String words) {
+            if (label == null) {
+                if (words == null) return;
+                label = new TextView(context);
+                label.setGravity(Gravity.CENTER);
+                label.setTextSize(12);
+                label.setTextColor(host.palette().muted);
+                label.setPadding(dp(4), dp(4), dp(4), dp(4));
+                label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                frame.addView(label, 0, new FrameLayout.LayoutParams(-1, -1));
+            }
+            label.setVisibility(words == null ? View.GONE : View.VISIBLE);
+            label.setText(words == null ? "" : words);
+        }
+
+        /** Over the picture and under the pills. */
+        private void more(int hidden) {
+            if (more == null) {
+                if (hidden == 0) return;
+                more = new TextView(context);
+                more.setGravity(Gravity.CENTER);
+                more.setTextSize(22);
+                more.setTextColor(Color.WHITE);
+                more.setBackgroundColor(0x99000000);
+                more.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                frame.addView(more, frame.indexOfChild(picture) + 1, new FrameLayout.LayoutParams(-1, -1));
+            }
+            more.setVisibility(hidden > 0 ? View.VISIBLE : View.GONE);
+            more.setText(hidden > 0 ? "+" + (hidden + 1) : "");
+        }
+
+        private void pinned(boolean pin) {
+            if (pinned == null) {
+                if (!pin) return;
+                pinned = new TextView(context);
+                GradientDrawable ground = new GradientDrawable();
+                ground.setColor(host.palette().background);
+                ground.setCornerRadius(dp(8));
+                pinned.setBackground(ground);
+                pinned.setTextSize(11);
+                pinned.setTextColor(host.palette().muted);
+                pinned.setPadding(dp(5), dp(1), dp(5), dp(1));
+                pinned.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+                corner.topMargin = dp(4);
+                corner.setMarginStart(dp(4));
+                frame.addView(pinned, corner);
+            }
+            pinned.setVisibility(pin ? View.VISIBLE : View.GONE);
+            pinned.setText(pin ? "Pinned" : "");
+        }
+
+        private void mark(Integer state) {
+            if (mark == null) {
+                if (state == null) return;
+                mark = new StateMark(context);
+                GradientDrawable disc = new GradientDrawable();
+                disc.setShape(GradientDrawable.OVAL);
+                disc.setColor(host.palette().background);
+                mark.setBackground(disc);
+                FrameLayout.LayoutParams far = new FrameLayout.LayoutParams(dp(StateMark.SIZE_DP),
+                        dp(StateMark.SIZE_DP), Gravity.BOTTOM | Gravity.END);
+                far.bottomMargin = dp(4);
+                far.setMarginEnd(dp(4));
+                frame.addView(mark, far);
+            }
+            mark.setVisibility(state == null ? View.GONE : View.VISIBLE);
+            if (state != null) mark.show(state, host.accent(), host.palette().background);
         }
 
         /** Nothing is shown here: no late picture may land, and no press reaches a message. */
@@ -169,20 +197,16 @@ final class PhotoGridRow {
             }
             picture.setVisibility(shown ? View.VISIBLE : View.GONE);
             String words = next.unsent ? next.unsentNotice(info.own) : video ? "🎥 Video" : "📷 Photo";
-            label.setText(shown ? "" : words);
-            more.setVisibility(hidden > 0 ? View.VISIBLE : View.GONE);
-            more.setText(hidden > 0 ? "+" + (hidden + 1) : "");
+            label(shown ? null : words);
+            more(hidden);
             boolean pin = next.pinned && !next.unsent;
-            pinned.setVisibility(pin ? View.VISIBLE : View.GONE);
-            pinned.setText(pin ? "Pinned" : "");
+            pinned(pin);
             String counts = next.unsent ? null : next.reactions;
             String told = bindReactions(next, counts);
             // The mark of the newest it stands for, so that nothing looks further along than it is known to be.
             NativeInbox.Message marked = next;
             for (NativeInbox.Message one : behind) if (host.mark(one.id) != null) marked = one;
-            Integer state = host.mark(marked.id);
-            mark.setVisibility(state == null ? View.GONE : View.VISIBLE);
-            if (state != null) mark.show(state, host.accent(), host.palette().background);
+            mark(host.mark(marked.id));
             String reached = !info.own || marked.unsent ? null
                     : NativeE2eeText.reached(marked.seenBy, marked.seen, marked.delivered);
             frame.setContentDescription((video ? "Video " : "Photo ") + number + " of " + of
@@ -206,6 +230,21 @@ final class PhotoGridRow {
 
         /** The pill over the picture, which opens the list of who reacted. */
         private String bindReactions(NativeInbox.Message next, String counts) {
+            if (reactions == null) {
+                if (counts == null) return "";
+                reactions = new TextView(context);
+                pill = new GradientDrawable();
+                pill.setCornerRadius(dp(11));
+                reactions.setBackground(pill);
+                reactions.setTextSize(12);
+                reactions.setTextColor(host.palette().ink);
+                reactions.setMaxLines(1);
+                reactions.setPadding(dp(6), dp(2), dp(6), dp(2));
+                FrameLayout.LayoutParams low = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
+                low.bottomMargin = dp(4);
+                low.setMarginStart(dp(4));
+                frame.addView(reactions, low);
+            }
             reactions.setVisibility(counts == null ? View.GONE : View.VISIBLE);
             reactions.setText(counts == null ? "" : counts);
             boolean chose = counts != null && next.myReaction != null;

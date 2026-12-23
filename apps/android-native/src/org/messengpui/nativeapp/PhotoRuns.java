@@ -136,27 +136,34 @@ final class PhotoRuns {
                 i++;
                 continue;
             }
+            List<Integer> kept = new ArrayList<>();
+            kept.add(i);
             int next = i + 1, position = first;
-            while (next < line.ids.length && position + 1 < taken.length
-                    && message(newestFirst, position + 1).id.equals(line.ids[next]) && !taken[position + 1]
-                    && stays(message(newestFirst, position + 1), picture)) {
-                next++;
-                position++;
+            for (; next < line.ids.length; next++) {
+                Integer here = at.get(line.ids[next]);
+                // One that is gone does not part its neighbours: the line stays one row.
+                if (here == null) continue;
+                if (here != position + 1 || taken[here] || !stays(message(newestFirst, here), picture)) break;
+                position = here;
+                kept.add(next);
             }
             List<String> behind = new ArrayList<>();
             // Only what still follows the last tile can stay behind it.
             if (next == line.ids.length) {
                 for (String id : line.hidden) {
                     Integer follows = at.get(id);
-                    if (follows == null || follows != position + 1 + behind.size() || taken[follows]
+                    if (follows == null) continue;
+                    if (follows != position + 1 + behind.size() || taken[follows]
                             || !stays(message(newestFirst, follows), picture)) break;
                     behind.add(id);
                 }
             }
-            String[] ids = new String[next - i];
-            int[] slots = new int[next - i];
-            System.arraycopy(line.ids, i, ids, 0, ids.length);
-            System.arraycopy(line.slots, i, slots, 0, slots.length);
+            String[] ids = new String[kept.size()];
+            int[] slots = new int[kept.size()];
+            for (int k = 0; k < ids.length; k++) {
+                ids[k] = line.ids[kept.get(k)];
+                slots[k] = line.slots[kept.get(k)];
+            }
             starting[first] = new Line(ids, line.columns, slots, behind.toArray(new String[0]), first);
             for (int p = first; p <= position + behind.size(); p++) taken[p] = true;
             i = next;

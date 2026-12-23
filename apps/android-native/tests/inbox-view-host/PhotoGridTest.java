@@ -115,7 +115,11 @@ public final class PhotoGridTest {
         /** Every picture asked for: the view, the message and the widest box wanted. */
         final List<Object[]> asked = new ArrayList<>();
         Consumer<NativeInbox.Message> showInChat;
+        /** The messages whose list of reactions was asked for. */
+        final List<String> reactors = new ArrayList<>();
         final NativeInboxViewTest.Inbox h;
+        /** What the session says of a message's files, for the next chat. */
+        static java.util.function.ToLongFunction<NativeInbox.Message> stamps = row -> 0;
 
         Chat(NativeInbox.Page newest) {
             NativeInboxViewTest.senderForNext = session;
@@ -133,6 +137,8 @@ public final class PhotoGridTest {
                     return true;
                 }
                 public void jumps(Consumer<NativeInbox.Message> value) { showInChat = value; }
+                public long mediaStamp(NativeInbox.Message row) { return stamps.applyAsLong(row); }
+                public void showReactions(NativeInbox.Message row) { reactors.add(row.id); }
             };
             try {
                 h = new NativeInboxViewTest.Inbox();
