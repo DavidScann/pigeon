@@ -22,6 +22,7 @@ mod message_search;
 mod manage;
 mod polls;
 mod pinned_chats;
+mod presence;
 use plain::Outgoing;
 
 use crate::e2ee_connector::{self, E2eeControl, E2eePhase, E2eeStart, E2eeStatus};
@@ -436,6 +437,7 @@ pub(crate) struct Shared {
     message_search: Mutex<message_search::Requests>,
     manage: Mutex<manage::Requests>,
     chat_pins: Mutex<pinned_chats::Requests>,
+    presence: Mutex<presence::Presence>,
     polls: Mutex<polls::Requests>,
     share_activity: AtomicBool,
     pub(crate) stop: AtomicBool,
@@ -457,7 +459,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwr
 impl Shared {
     pub(crate) fn new(allow_send: bool) -> Self {
         Self { status: Mutex::new(Status::new()), outgoing: Mutex::new(VecDeque::new()), activity: Mutex::default(), share_activity: AtomicBool::new(false),
-            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), message_search: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(),
+            stop: AtomicBool::new(false), routes: Mutex::default(), people: Mutex::default(), history: Mutex::default(), message_search: Mutex::default(), manage: Mutex::default(), polls: Mutex::default(), chat_pins: Mutex::default(), presence: Mutex::default(),
             e2ee: E2eeControl::new(), pictures: Mutex::default(), inbox: OnceLock::new(), themes: Mutex::default(), reads: OnceLock::new(), catalog: Mutex::default(), allow_send: AtomicBool::new(allow_send), next_request: AtomicU64::new(1), uploads: Mutex::default() }
     }
 
@@ -896,6 +898,8 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
             shared.drain_polls(&mut connector,&store,&account);
             shared.drain_chat_pins(&mut connector,Instant::now());
             shared.drain_activity(&mut store,&account,&mut connector);
+            // Last, so that everything being sent has left first.
+            shared.drain_presence(&mut connector,&store,&account,Instant::now());
         }
         sequence_started = true;
         for event in connector.poll(Instant::now(), POLL_BUDGET) {
@@ -941,6 +945,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                                 0
                             });
                             let lifted = pinned_chats::apply(&mut store,&account,&records,pinned_chats::now_ms());
+                            shared.observe_presence(&store,&account,&records,pinned_chats::now_ms());
                             shared.observe_manage(&store,&account,&records);
                             shared.note_membership(&records);
                             shared.observe_polls(&store,&account,&records);
@@ -994,6 +999,7 @@ fn run(cookies: WebSessionCookies, inbox: PathBuf, e2ee: Option<(Zeroizing<Vec<u
                 }
                 ConnectorEvent::Error { detail } => lock(&shared.status).note_error(&detail),
                 ConnectorEvent::Draining => {}
+                ConnectorEvent::PresenceAnswered { task_id, answered } => shared.presence_answered(task_id,answered),
                 ConnectorEvent::PeopleFound { task_id, people } => shared.people_found(task_id,people,&store,&account),
                 ConnectorEvent::HistoryAnswered { task_id, accepted } => shared.history_answered(task_id,accepted),
                 ConnectorEvent::MessagesFound { task_id, page } => shared.messages_found(task_id,page,&mut store,&account),
@@ -1618,6 +1624,51 @@ mod jni_boundary {
         _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
     ) -> jni::sys::jint {
         catch_unwind(|| super::session(handle as u64).map_or(0, |shared| shared.take_chat_pin_refusal())).unwrap_or(0)
+    }
+
+    /// The switch "See when others are active", whether asking is allowed now, and the chats on
+    /// screen. Returns the version of what [`Self`] can read, or -1 without a session.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_presenceNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, enabled: jboolean, may_ask: jboolean,
+        threads: jni::objects::JObjectArray<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::session(handle as u64)?;
+            let may_ask = may_ask != JNI_FALSE;
+            let mut ids = Vec::new();
+            if may_ask {
+                let count = env.get_array_length(&threads).ok()?.clamp(0, 200);
+                ids.reserve(count as usize);
+                for index in 0..count {
+                    let item = env.get_object_array_element(&threads, index).ok()?;
+                    let item = JString::from(item);
+                    if let Ok(id) = crate::inbox_jni::identifier(&mut env, &item) {
+                        ids.push(id);
+                    }
+                    env.delete_local_ref(item).ok()?;
+                }
+            }
+            Some(shared.tell_presence(enabled != JNI_FALSE, may_ask, ids, std::time::Instant::now()) as jlong)
+        })).ok().flatten().unwrap_or(-1)
+    }
+
+    /// Triples of id, active until (ms, 0 when not) and last active (ms, 0 when unknown).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_presenceSnapshotNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
+    ) -> jni::sys::jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let values = super::session(handle as u64)?.presence_snapshot();
+            let empty = env.new_string("").ok()?;
+            let array = env.new_object_array(values.len() as i32, "java/lang/String", &empty).ok()?;
+            for (index, value) in values.iter().enumerate() {
+                let item = env.new_string(value).ok()?;
+                env.set_object_array_element(&array, index as i32, &item).ok()?;
+                env.delete_local_ref(item).ok()?;
+            }
+            Some(array.into_raw())
+        })).ok().flatten().unwrap_or(std::ptr::null_mut())
     }
 
     /// One chat's read receipts on this device. See [`super::activity::set_receipts_off`].
