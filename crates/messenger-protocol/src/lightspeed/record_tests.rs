@@ -811,6 +811,26 @@ fn read_receipts_and_own_read_state() {
 }
 
 #[test]
+fn delivery_positions_come_as_a_row_of_their_own_and_with_a_participant() {
+    assert_eq!(
+        one("updateDeliveryReceipt", vec![int(T0), int(THREAD), int(PEER)]).unwrap(),
+        Record::DeliveryReceipt(DeliveryReceipt { thread_key: THREAD, contact_id: PEER, delivered_watermark_ms: Some(T0) })
+    );
+    assert!(one("updateDeliveryReceipt", vec![int(T0), int(THREAD)]).is_err());
+
+    let joined = |values| match one("addParticipantIdToGroupThread", values).unwrap() {
+        Record::ParticipantAdded(participant) => participant,
+        _ => panic!(),
+    };
+    let rows = [(0, int(THREAD)), (1, int(PEER)), (4, int(T0))];
+    assert_eq!(joined(row(7, &rows)).delivered_watermark_ms, Some(T0));
+    assert_eq!(joined(vec![int(THREAD), int(PEER)]).delivered_watermark_ms, None);
+    // Something else in that place still adds the participant.
+    let odd = joined(row(7, &[(0, int(THREAD)), (1, int(PEER)), (4, json!("synthetic"))]));
+    assert_eq!((odd.contact_id, odd.delivered_watermark_ms), (PEER, None));
+}
+
+#[test]
 fn first_block_carries_cursors_in_both_layouts() {
     let v1 = vec![
         int(1),

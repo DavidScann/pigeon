@@ -40,7 +40,7 @@
 //! | `markOptimisticMessageFailed` | [`SendFailure`] | 0 otid, 1 message |
 //! | `verifyContactRowExists` | [`Contact`] | 0 ID, 2 picture, 3 name |
 //! | `deleteThenInsertContact` | [`Contact`] | 0 ID, 2 picture, 5 large picture, 9 name |
-//! | `addParticipantIdToGroupThread` | [`ThreadParticipant`] | 0 thread, 1 contact, 5 nickname (tail), 6 admin flag (tail) |
+//! | `addParticipantIdToGroupThread` | [`ThreadParticipant`] | 0 thread, 1 contact, 4 delivered watermark (tail), 5 nickname (tail), 6 admin flag (tail) |
 //! | `removeParticipantFromThread` | `ParticipantRemoved` | 0 thread, 1 contact |
 //! | `removeAllParticipantsForThread` | `ParticipantsCleared` | 0 thread |
 //! | `upsertReaction` | [`ReactionUpdate`] | 0 thread, 1 time, 2 message, 3 actor, 4 emoji |
@@ -48,6 +48,7 @@
 //! | `replaceOptimisticReaction` | [`ReactionUpdate`] | 0 thread, 1 actor, 2 message |
 //! | `updateTypingIndicator` | [`TypingIndicator`] | 0 thread, 1 sender, 2 typing |
 //! | `updateReadReceipt` | [`ReadReceipt`] | 0 watermark, 1 thread, 2 contact, 3 action time (tail) |
+//! | `updateDeliveryReceipt` | [`DeliveryReceipt`] | 0 watermark, 1 thread, 2 contact |
 //! | `markThreadRead` | [`ThreadRead`] | 0 watermark, 1 thread |
 //! | `markThreadReadV2` | [`ThreadRead`] | 0 thread, 1 watermark |
 //! | `updateThreadMuteSetting` | `ThreadMute` | 0 thread, 1 mute expiry (ms; negative until turned off) |
@@ -121,6 +122,7 @@ pub mod procedure {
     pub const REPLACE_REACTION: &str = "replaceOptimisticReaction";
     pub const UPDATE_TYPING: &str = "updateTypingIndicator";
     pub const UPDATE_READ_RECEIPT: &str = "updateReadReceipt";
+    pub const UPDATE_DELIVERY_RECEIPT: &str = "updateDeliveryReceipt";
     pub const MARK_THREAD_READ: &str = "markThreadRead";
     pub const MARK_THREAD_READ_V2: &str = "markThreadReadV2";
     pub const UPDATE_THREAD_MUTE: &str = "updateThreadMuteSetting";
@@ -175,6 +177,7 @@ pub mod procedure {
         REPLACE_REACTION,
         UPDATE_TYPING,
         UPDATE_READ_RECEIPT,
+        UPDATE_DELIVERY_RECEIPT,
         MARK_THREAD_READ,
         MARK_THREAD_READ_V2,
         EXECUTE_FIRST_BLOCK,
@@ -513,6 +516,8 @@ pub struct ThreadParticipant {
     /// Empty when this person has no nickname in the thread; `None` when the row did not say.
     pub nickname: Option<String>,
     pub is_admin: bool,
+    /// Messages up to this time have reached one of this person's devices.
+    pub delivered_watermark_ms: Option<i64>,
 }
 
 /// A replacement acknowledges the optimistic update but has no new emoji.
@@ -557,6 +562,14 @@ pub struct ReadReceipt {
     pub contact_id: i64,
     pub read_watermark_ms: Option<i64>,
     pub read_action_ms: Option<i64>,
+}
+
+/// Another participant's device received up to a point.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeliveryReceipt {
+    pub thread_key: i64,
+    pub contact_id: i64,
+    pub delivered_watermark_ms: Option<i64>,
 }
 
 /// The viewer's own read watermark for a thread.
@@ -788,6 +801,7 @@ pub enum Record {
     Reaction(ReactionUpdate),
     Typing(TypingIndicator),
     ReadReceipt(ReadReceipt),
+    DeliveryReceipt(DeliveryReceipt),
     ThreadRead(ThreadRead),
     ThreadMute(ThreadMute),
     UserBlockStatus(UserBlockStatus),
@@ -983,6 +997,8 @@ impl Record {
                     // A shorter row says nothing about it.
                     nickname: a.opt_string(5)?.or_else(|| (values.len() > 5).then(String::new)),
                     is_admin: a.flag(6)?,
+                    // A column we only read for a mark never costs us the membership row.
+                    delivered_watermark_ms: a.opt_i64(4).unwrap_or(None),
                 })
             }
             p::REMOVE_PARTICIPANT => {
@@ -1033,6 +1049,14 @@ impl Record {
                     thread_key: a.i64(1)?,
                     contact_id: a.i64(2)?,
                     read_action_ms: a.opt_i64(3)?,
+                })
+            }
+            p::UPDATE_DELIVERY_RECEIPT => {
+                let a = Args::new(p::UPDATE_DELIVERY_RECEIPT, values, 3)?;
+                Record::DeliveryReceipt(DeliveryReceipt {
+                    delivered_watermark_ms: a.opt_i64(0)?,
+                    thread_key: a.i64(1)?,
+                    contact_id: a.i64(2)?,
                 })
             }
             p::MARK_THREAD_READ => {
@@ -1660,6 +1684,7 @@ impl fmt::Debug for ThreadParticipant {
             .field("contact_id", &self.contact_id)
             .field("nickname", &text(&self.nickname))
             .field("is_admin", &self.is_admin)
+            .field("delivered_watermark_ms", &self.delivered_watermark_ms)
             .finish()
     }
 }

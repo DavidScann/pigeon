@@ -1,4 +1,4 @@
-//! Typing and read receipts. Shapes follow the public whatsmeow presence and
+//! Typing, delivery and read receipts. Shapes follow the public whatsmeow presence and
 //! receipt descriptions, with no global presence updates. In a group the stanza
 //! goes to the group and `participant` names the person it is about.
 //! Callers must check the account's sharing preference and message ownership.
@@ -23,6 +23,8 @@ pub enum ChatActivity {
     /// Received: the other person, or `member` of a group, read our `ids`. Sent: we
     /// read `ids`, which in a group were all written by `member`.
     Read { chat: String, member: Option<String>, ids: Vec<String> },
+    /// Received only: a device of the other person, or of `member` of a group, has our `ids`.
+    Delivered { chat: String, member: Option<String>, ids: Vec<String> },
 }
 
 impl fmt::Debug for ChatActivity {
@@ -30,6 +32,7 @@ impl fmt::Debug for ChatActivity {
         match self {
             Self::Typing { active, .. } => f.debug_tuple("Typing").field(active).finish(),
             Self::Read { ids, .. } => f.debug_struct("Read").field("count", &ids.len()).finish(),
+            Self::Delivered { ids, .. } => f.debug_struct("Delivered").field("count", &ids.len()).finish(),
         }
     }
 }
@@ -43,6 +46,21 @@ fn valid_peer(id: &str, account: u64) -> bool {
 
 fn valid_id(id: &str) -> bool {
     !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
+}
+
+/// The messages a receipt names: its own `id`, then a bounded `<list>`.
+fn receipt_ids(node: &Node) -> Option<Vec<String>> {
+    let mut ids = vec![node.attr_string("id").filter(|id| valid_id(id))?];
+    if let Some(list) = node.child("list") {
+        for item in list.children().iter().take(MAX_READ_IDS - 1) {
+            if item.tag == "item"
+                && let Some(id) = item.attr_string("id").filter(|id| valid_id(id))
+            {
+                ids.push(id);
+            }
+        }
+    }
+    Some(ids)
 }
 
 pub(crate) fn incoming(node: &Node, account: u64) -> Option<ClientEvent> {
@@ -75,18 +93,10 @@ pub(crate) fn incoming(node: &Node, account: u64) -> Option<ClientEvent> {
             ChatActivity::Typing { chat, member, active }
         }
         "receipt" if node.attr_string("type").as_deref() == Some("read") => {
-            let mut ids = vec![node.attr_string("id").filter(|id| valid_id(id))?];
-            if let Some(list) = node.child("list") {
-                for item in list.children().iter().take(MAX_READ_IDS - 1) {
-                    if item.tag == "item"
-                        && let Some(id) = item.attr_string("id").filter(|id| valid_id(id))
-                    {
-                        ids.push(id);
-                    }
-                }
-            }
-            ChatActivity::Read { chat, member, ids }
+            ChatActivity::Read { chat, member, ids: receipt_ids(node)? }
         }
+        // No type at all is delivery. Every other type, known or not, says something else.
+        "receipt" if node.attr("type").is_none() => ChatActivity::Delivered { chat, member, ids: receipt_ids(node)? },
         _ => return None,
     };
     Some(ClientEvent::ChatActivity(activity))
@@ -99,13 +109,14 @@ impl<T: Transport> Client<T> {
             return false;
         }
         let account = self.device().account_id();
-        let (ChatActivity::Typing { chat, .. } | ChatActivity::Read { chat, .. }) = activity;
+        let (ChatActivity::Typing { chat, .. } | ChatActivity::Read { chat, .. } | ChatActivity::Delivered { chat, .. }) = activity;
         let Some(to) = group::chat(chat) else { return false };
         let in_group = to.server == GROUP_SERVER;
         if !in_group && !valid_peer(chat, account) {
             return false;
         }
         let stanza = match activity {
+            ChatActivity::Delivered { .. } => return false,
             ChatActivity::Typing { active, .. } => Node::new("chatstate")
                 .with_attr("to", to)
                 .with_children(vec![Node::new(if *active {
@@ -186,7 +197,6 @@ mod tests {
             .with_children(vec![
                 Node::new("list").with_children(vec![Node::new("item").with_attr("id", "another")]),
             ]);
-        assert!(incoming(&receipt, 456).is_none());
         assert!(incoming(&receipt.clone().with_attr("type", "read-self"), 456).is_none());
         let event = incoming(&receipt.with_attr("type", "read"), 456).unwrap();
         assert_eq!(
@@ -198,6 +208,35 @@ mod tests {
             })
         );
         assert!(!format!("{event:?}").contains("synthetic-id"));
+    }
+
+    #[test]
+    fn a_receipt_with_no_type_from_another_person_is_delivery() {
+        let receipt = |from: Jid| Node::new("receipt").with_attr("from", from).with_attr("id", "synthetic-1")
+            .with_children(vec![Node::new("list").with_children(
+                (0..80).map(|n| Node::new("item").with_attr("id", format!("synthetic-more-{n}"))).collect())]);
+        let delivered = |node: &Node| match incoming(node, 456) {
+            Some(ClientEvent::ChatActivity(ChatActivity::Delivered { chat, member, ids })) => Some((chat, member, ids)),
+            _ => None,
+        };
+        let (chat, member, ids) = delivered(&receipt(Jid::messenger("123", 3))).unwrap();
+        assert_eq!((chat.as_str(), member), ("123", None));
+        assert_eq!((ids.len(), ids[0].as_str(), ids[1].as_str()), (MAX_READ_IDS, "synthetic-1", "synthetic-more-0"));
+        let group = receipt(Jid::new("77", "g.us")).with_attr("participant", Jid::messenger("123", 3));
+        let (chat, member, _) = delivered(&group).unwrap();
+        assert_eq!((chat.as_str(), member.as_deref()), ("77@g.us", Some("123")));
+        // Our own other devices, alone or in a group, and a group receipt that names nobody.
+        for own in [receipt(Jid::messenger("456", 1)), receipt(Jid::new("77", "g.us")),
+            receipt(Jid::new("77", "g.us")).with_attr("participant", Jid::messenger("456", 1))] {
+            assert_eq!(incoming(&own, 456), None);
+        }
+        // Every other type says something else.
+        for kind in ["sender", "retry", "inactive", "played", "server-error", "read-self", ""] {
+            assert!(delivered(&receipt(Jid::messenger("123", 3)).with_attr("type", kind)).is_none(), "{kind}");
+        }
+        assert!(delivered(&Node::new("receipt").with_attr("from", Jid::messenger("123", 3))).is_none(), "no ID");
+        let event = incoming(&receipt(Jid::messenger("123", 3)), 456).unwrap();
+        assert!(!format!("{event:?}").contains("synthetic"));
     }
 
     #[test]

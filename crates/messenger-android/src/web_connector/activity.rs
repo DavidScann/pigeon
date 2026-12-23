@@ -76,6 +76,11 @@ impl Activity {
     }
 }
 
+fn delivery(thread: i64, contact: i64, through_ms: Option<i64>) -> Option<GroupRead> {
+    let through_ms = through_ms.filter(|at| thread > 0 && contact > 0 && *at > 0)?;
+    Some(GroupRead { thread: thread.to_string(), contact: contact.to_string(), through_ms })
+}
+
 fn usable(id: &str) -> bool {
     !id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
 }
@@ -175,6 +180,19 @@ impl Shared {
                     lock(&self.status).changes += 1;
                 }
             }
+            ChatActivity::Delivered { chat, member, ids } => {
+                let group = match &member {
+                    Some(_) => match chat.strip_suffix("@g.us") {
+                        Some(thread) => Some(thread),
+                        None => return,
+                    },
+                    None => None,
+                };
+                let _writer = inbox_write_lock();
+                if store.note_delivered(account, group, member.as_deref().unwrap_or(&chat), &ids).unwrap_or(false) {
+                    lock(&self.status).changes += 1;
+                }
+            }
             ChatActivity::Read { chat: peer, member: None, ids } => {
                 let _writer = inbox_write_lock();
                 if store
@@ -224,6 +242,7 @@ impl Shared {
         let mut changed = 0;
         let mut read_marks = HashMap::<i64, i64>::new();
         let mut group_reads = Vec::new();
+        let mut delivered = Vec::new();
         for row in records {
             let own_read = match row {
                 Record::Thread(t) => Some((t.thread_key, t.last_read_watermark_ms)),
@@ -277,8 +296,14 @@ impl Shared {
                         );
                     }
                 }
+                Record::DeliveryReceipt(r) => delivered.extend(delivery(r.thread_key, r.contact_id, r.delivered_watermark_ms)),
+                Record::ParticipantAdded(p) => delivered.extend(delivery(p.thread_key, p.contact_id, p.delivered_watermark_ms)),
                 _ => {}
             }
+        }
+        for chunk in delivered.chunks(MAX_DIRECTORY_UPDATES) {
+            let _writer = inbox_write_lock();
+            changed += store.note_delivery(account, chunk).unwrap_or(0) as u64;
         }
         for chunk in group_reads.chunks(MAX_DIRECTORY_UPDATES) {
             let _writer = inbox_write_lock();
