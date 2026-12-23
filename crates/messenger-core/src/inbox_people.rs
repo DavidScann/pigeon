@@ -18,6 +18,32 @@ const SCANNED_CHATS: usize = 100;
 /// Members looked at in one group.
 const GROUP_MEMBERS: i64 = 50;
 
+/// Most people the list to share a card from holds.
+pub const MAX_SAVED_PEOPLE: usize = 1_000;
+
+/// Every person saved here with a name, by name: ID and name. Never the account itself.
+fn saved_people(tx: &Transaction<'_>, account: &str) -> Result<Vec<(String, String)>, StorageError> {
+    read_progress(tx, account)?;
+    if !directory::available(tx)? {
+        return Ok(Vec::new());
+    }
+    let mut people = tx
+        .prepare("SELECT contact_id,name FROM inbox_contacts WHERE name IS NOT NULL AND contact_id<>?1")?
+        .query_map([account], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    people.retain(|(id, name)| usable(name, id));
+    people.sort_by_cached_key(|(id, name)| (name.to_lowercase(), id.clone()));
+    people.truncate(MAX_SAVED_PEOPLE);
+    Ok(people)
+}
+
+impl InboxReader {
+    /// The people a contact card can be picked from.
+    pub fn saved_people(&mut self, path: &Path, account: &str) -> Result<Vec<(String, String)>, StorageError> {
+        self.read_checked(path, account, |tx| saved_people(tx, account))
+    }
+}
+
 /// Most shared groups one person's page lists.
 pub const MAX_SHARED_GROUPS: i64 = 50;
 
@@ -160,5 +186,32 @@ impl InboxReader {
             Ok(directory::name_of(tx, account)?
                 .filter(|name| usable(name, account) && !name.trim().bytes().all(|byte| byte.is_ascii_digit())))
         })
+    }
+}
+
+#[cfg(test)]
+mod saved_tests {
+    use super::*;
+    use crate::sqlite::inbox::ContactName;
+
+    #[test]
+    fn every_named_person_is_listed_by_name_and_never_the_account() {
+        let dir = std::env::temp_dir().join(format!("messengpui-saved-people-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("db");
+        let mut store = InboxStore::open(&db, "1").unwrap();
+        let people = [("1", Some("Me")), ("8", Some("zed")), ("9", Some("Amy")), ("10", None), ("11", Some("11"))];
+        store
+            .upsert_contacts(
+                "1",
+                &people.map(|(id, name)| ContactName { contact_id: id.into(), name: name.map(Into::into) }),
+            )
+            .unwrap();
+        let found = InboxReader::default().saved_people(&db, "1").unwrap();
+        let expected: Vec<(String, String)> = [("9", "Amy"), ("8", "zed")].map(|(a, b)| (a.into(), b.into())).into();
+        assert_eq!(found, expected);
+        assert!(InboxReader::default().saved_people(&db, "2").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

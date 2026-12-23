@@ -78,8 +78,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private Dialog memberScreen, picker;
     private BaseAdapter memberAdapter;
     private String memberThread;
-    /** Nicknames are offered only in a chat without encryption. */
-    private boolean memberNicknames;
+    /** Whether the member list offers nicknames, and whether it is a chat without encryption. */
+    private boolean memberNicknames, memberPlain;
     private boolean memberRuns;
     private Consumer<String> openGroup;
     /** Opens a member's page: ID, then what the group calls them. */
@@ -88,6 +88,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private long requestedOn;
     private boolean requestedRemoval;
     private boolean disposed;
+    private PeopleScreen blockedScreen, cardScreen;
+    private Dialog linkScreen;
     /** The group whose photo is being picked. */
     private String photoThread;
 
@@ -123,6 +125,9 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         dismiss(question);
         dismiss(memberScreen);
         dismiss(picker);
+        dismiss(linkScreen);
+        if (blockedScreen != null) blockedScreen.dismiss();
+        if (cardScreen != null) cardScreen.dismiss();
         worker.shutdownNow();
     }
 
@@ -181,6 +186,82 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         if (!usable()) return;
         question = next;
         next.show();
+    }
+
+    /** The saved people the rows say the account blocked, each with Unblock. */
+    void showBlocked() {
+        if (!usable()) return;
+        blockedPeople(people -> {
+            if (blockedScreen != null) blockedScreen.dismiss();
+            blockedScreen = new PeopleScreen(activity, palette, avatar, true, person -> {
+                if (usable()) flow.start(ChatManageFlow.Command.unblockPerson(person.id,
+                        person.name.isEmpty() ? "this person" : person.name), null);
+            });
+            blockedScreen.show(people);
+        });
+    }
+
+    private void blockedPeople(Consumer<List<SavedPeople.Person>> done) {
+        background(() -> NativeChatManager.blockedNative(path, account), null, read -> {
+            if (read == null) status("Blocked people cannot be read right now.");
+            else done.accept(SavedPeople.parse(read));
+        });
+    }
+
+    /** The account's own link, to copy, share or scan. Made from what is saved; nothing is asked of Messenger. */
+    void showOwnLink() {
+        if (!usable()) return;
+        background(() -> NativeChatManager.ownUsernameNative(path, account), "", username -> {
+            String link = OwnLink.link(username, account);
+            if (link == null) return;
+            LinearLayout column = new LinearLayout(activity);
+            column.setOrientation(LinearLayout.VERTICAL);
+            column.setPadding(dp(24), dp(8), dp(24), 0);
+            ImageView code = InviteLink.code(activity, link, "QR code of your link");
+            if (code != null) column.addView(code, new LinearLayout.LayoutParams(-1, -2));
+            TextView shown = text(link, 15, palette.ink);
+            shown.setTextIsSelectable(true);
+            ScreenParts.inCenter(shown);
+            shown.setPadding(0, dp(12), 0, dp(4));
+            column.addView(shown, new LinearLayout.LayoutParams(-1, -2));
+            column.addView(action(OwnLink.COPY, OwnLink.COPY, palette.link, () -> {
+                if (InviteLink.copy(activity, link, "Your link")) status(OwnLink.COPIED);
+            }), new LinearLayout.LayoutParams(-1, -2));
+            column.addView(action(OwnLink.SHARE, OwnLink.SHARE, palette.link, () -> {
+                if (!InviteLink.share(activity, link)) status("No app can share this link");
+            }), new LinearLayout.LayoutParams(-1, -2));
+            android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+            scroll.addView(column);
+            dismiss(linkScreen);
+            linkScreen = new ChatQuestion(activity).setTitle(OwnLink.TITLE).setView(scroll)
+                    .setPositiveButton("Close", null).create();
+            linkScreen.show();
+        });
+    }
+
+    /** Pick a saved person and send their card into this plain chat, after a question naming both. */
+    void shareContact(String thread) {
+        if (!usable() || !flow.offer()) return;
+        background(() -> NativeChatManager.savedPeopleNative(path, account), null, read -> {
+            if (read == null) {
+                status("Saved people cannot be read right now.");
+                return;
+            }
+            if (cardScreen != null) cardScreen.dismiss();
+            cardScreen = new PeopleScreen(activity, palette, avatar, false, person -> {
+                cardScreen.dismiss();
+                // Read again: the chat may have changed while the list was up.
+                load(thread, chat -> {
+                    if (chat == null || !chat.plain() || chat.held() || chat.blocked) {
+                        status(ChatManageFlow.REFUSED);
+                        return;
+                    }
+                    flow.start(ChatManageFlow.Command.shareContact(thread, person.id, person.shown(),
+                            chat.shownName().isEmpty() ? "this chat" : chat.shownName()), null);
+                });
+            });
+            cardScreen.show(SavedPeople.parse(read));
+        });
     }
 
     void themes(ThemeScreen list) { catalogue = list; }
@@ -489,7 +570,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private void showMembers(String thread, ChatManageFlow.Chat chat) {
         dismiss(memberScreen);
         memberThread = thread;
-        memberNicknames = chat.plain();
+        memberPlain = chat.plain();
+        memberNicknames = chat.plain() || chat.offers(ChatManageFlow.NICKNAME);
         memberRuns = chat.runsGroup();
         members.clear();
         members.addAll(chat.members);
@@ -570,7 +652,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         ((TextView) names.getChildAt(0)).setText(shown(member));
         // The real name stays readable under a nickname, and who runs a plain group is said there.
         TextView real = (TextView) names.getChildAt(1);
-        String under = ChatManageFlow.underName(member, account, memberNicknames);
+        String under = ChatManageFlow.underName(member, account, memberPlain);
         real.setText(under);
         real.setVisibility(under.isEmpty() ? View.GONE : View.VISIBLE);
         View nickname = row.getChildAt(2);
@@ -730,10 +812,12 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             return;
         }
         if (done) {
-            status(command.action == ChatManageFlow.ARCHIVE ? ChatManageFlow.ARCHIVED
+            status(command.action == ChatManageFlow.SHARE_CONTACT ? ChatManageFlow.CONTACT_SENT
+                    : command.action == ChatManageFlow.ARCHIVE ? ChatManageFlow.ARCHIVED
                     : command.action == ChatManageFlow.UNARCHIVE ? ChatManageFlow.UNARCHIVED : ChatManageFlow.DONE);
         } else {
-            String failed = command.action == ChatManageFlow.PIN ? "Can’t pin message" : "Not changed";
+            String failed = command.action == ChatManageFlow.PIN ? "Can’t pin message"
+                    : command.action == ChatManageFlow.SHARE_CONTACT ? "Not sent" : "Not changed";
             ask(new ChatQuestion(activity)
                     .setTitle(outcome == ChatManageFlow.Outcome.FAILED ? failed
                             : outcome == ChatManageFlow.Outcome.PARTIAL ? ChatManageFlow.PARTIAL_TITLE
@@ -757,6 +841,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         if (done && (command.action == ChatManageFlow.DELETE || command.action == ChatManageFlow.LEAVE
                 || command.action == ChatManageFlow.ARCHIVE || command.action == ChatManageFlow.BLOCK))
             ChatShortcuts.drop(activity, account, command.thread);
+        if (command.action == ChatManageFlow.UNBLOCK_PERSON && blockedScreen != null && blockedScreen.showing())
+            blockedPeople(blockedScreen::update);
         reloadMembers(command.thread);
         if (done && changed != null) changed.run();
     }

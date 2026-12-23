@@ -95,9 +95,11 @@ public final class ComposerRulesTest {
     private static void choices() {
         List<AttachChoices.Choice> secret = AttachChoices.of(true, true, true), plain = AttachChoices.of(false, true, true);
         check(labels(secret).equals("Camera, Photos & videos, Files, Stickers, Sticker file"), labels(secret));
-        check(labels(plain).equals(labels(secret)), "the same rows without encryption");
+        check(labels(plain).equals(labels(secret) + ", Share contact"), "a contact card only without encryption");
         check(labels(AttachChoices.of(true, false, false)).equals("Photos & videos, Files, Stickers, Sticker file"),
                 "no camera row without a camera app");
+        check(find(plain, AttachChoices.Kind.CONTACT).note.equals("A person saved on this phone")
+                && AttachChoices.pickerType(AttachChoices.Kind.CONTACT) == null, "the card opens no file picker");
         check(AttachChoices.of(true, true, false).size() == 5 && AttachChoices.of(true, false, true).size() == 5,
                 "either camera is enough");
         check(labels(AttachChoices.camera(true, true, true)).equals("Take photo, Record video"), "the camera's two uses");

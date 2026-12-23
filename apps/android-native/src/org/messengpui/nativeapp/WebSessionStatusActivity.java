@@ -487,6 +487,8 @@ public final class WebSessionStatusActivity extends Activity {
                 case SPAM: openList(NativeInboxController.ThreadList.SPAM); break;
                 case ARCHIVED: openList(NativeInboxController.ThreadList.ARCHIVED); break;
                 case SOUNDS: openNotificationSettings(); break;
+                case BLOCKED: if (chatTools != null) chatTools.showBlocked(); break;
+                case OWN_LINK: if (chatTools != null) chatTools.showOwnLink(); break;
                 case CONNECTION: showConnection(); break;
                 case LOG_OUT: askLogOut(); break;
                 default: break;

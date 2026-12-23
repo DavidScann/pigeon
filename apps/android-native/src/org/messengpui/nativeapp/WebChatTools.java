@@ -283,6 +283,10 @@ final class WebChatTools implements NativeInboxView.Features {
         if (settings != null && !disposed && !MessengerSyncState.signingOut) settings.run();
     }
 
+    /** Settings' Blocked and Your QR code rows. */
+    void showBlocked() { if (!disposed) manager.showBlocked(); }
+    void showOwnLink() { if (!disposed) manager.showOwnLink(); }
+
     /** The account's own picture, if this device holds it. Never asks the server. */
     void ownAvatar(TextView view) { media.savedAvatar(view, NativeInboxAdapter.PERSON + account); }
 
@@ -1372,6 +1376,7 @@ final class WebChatTools implements NativeInboxView.Features {
             case RECORD_VIDEO: return ChatHeaderIcon.Icon.VIDEO;
             case PHOTOS: return ChatHeaderIcon.Icon.PHOTOS;
             case FILES: return ChatHeaderIcon.Icon.FILE;
+            case CONTACT: return ChatHeaderIcon.Icon.FACE;
             default: return ChatHeaderIcon.Icon.STICKER;
         }
     }
@@ -1382,6 +1387,9 @@ final class WebChatTools implements NativeInboxView.Features {
         switch (kind) {
             case STICKERS:
                 bar.showStickers();
+                return;
+            case CONTACT:
+                manager.shareContact(thread);
                 return;
             case CAMERA:
                 boolean photo = CameraCapture.available(activity, false), video = CameraCapture.available(activity, true);

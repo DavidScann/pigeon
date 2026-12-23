@@ -1753,6 +1753,32 @@ mod jni_boundary {
         .unwrap_or(ptr::null_mut())
     }
 
+    /// The named people saved here, as ID and name pairs, by name. Null when the inbox cannot be
+    /// read. Call off the main thread.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_savedPeopleNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        inbox: JString<'_>,
+        account: JString<'_>,
+    ) -> jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &inbox).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let people = {
+                let _writer = super::super::inbox_write_lock();
+                READER
+                    .with_borrow_mut(|r| r.saved_people(Path::new(&path), &account))
+                    .ok()?
+            };
+            let values: Vec<String> = people.into_iter().flat_map(|(id, name)| [id, name]).collect();
+            strings(&mut env, &values)
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(ptr::null_mut())
+    }
+
     /// The account's own saved username, or empty. Null when the inbox cannot be read. Call off
     /// the main thread.
     #[unsafe(no_mangle)]
