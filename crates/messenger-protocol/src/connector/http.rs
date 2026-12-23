@@ -6,8 +6,8 @@ use reqwest::header::{HeaderMap, LOCATION, SET_COOKIE};
 
 use super::ConnectorError;
 use crate::web_session::{
-    BootstrapError, BootstrapOutcome, BootstrapPage, BootstrapResponseMeta, WebHost,
-    WebSessionCookies, classify_bootstrap_response, parse_bootstrap_page,
+    BootstrapError, BootstrapOutcome, BootstrapPage, BootstrapResponseMeta, GraphqlRequest,
+    WebHost, WebSessionCookies, classify_bootstrap_response, parse_bootstrap_page,
     prepare_bootstrap_request,
     upload::{MAX_RESPONSE_BYTES, UploadRequest},
 };
@@ -80,6 +80,15 @@ pub trait Http {
     fn post_upload(&self, _request: UploadRequest) -> Result<HttpResponse, HttpError> {
         Err(HttpError::Other)
     }
+
+    /// One POST of a persisted query, its answer capped at `limit` bytes.
+    fn post_graphql(
+        &self,
+        _request: &GraphqlRequest,
+        _limit: usize,
+    ) -> Result<HttpResponse, HttpError> {
+        Err(HttpError::Other)
+    }
 }
 
 /// [`Http`] over the blocking `reqwest` client: HTTPS only, no redirects,
@@ -119,6 +128,20 @@ impl Http for ReqwestHttp {
                 .headers(request.headers)
                 .body(request.body),
             MAX_RESPONSE_BYTES,
+        )
+    }
+
+    fn post_graphql(
+        &self,
+        request: &GraphqlRequest,
+        limit: usize,
+    ) -> Result<HttpResponse, HttpError> {
+        read_response(
+            self.client
+                .post(request.url())
+                .headers(request.headers().clone())
+                .body(request.body().to_vec()),
+            limit.min(MAX_BODY_BYTES),
         )
     }
 }
