@@ -62,7 +62,7 @@ final class NativeSendBar {
     private LinearLayout heldChoices;
     private String heldChoicesFor;
     /** The line above the composer of a restricted person\u2019s chat, and the chat it was read for. */
-    private LinearLayout restricted;
+    private final LinearLayout restricted;
     private String restrictedFor;
     private Consumer<String> heldChanged;
     private TextView attach, emojis, mic, micCancel;
@@ -176,6 +176,9 @@ final class NativeSendBar {
         holdHint.setPadding(dp(16), dp(4), dp(16), 0);
         holdHint.setVisibility(View.GONE);
         status.addView(holdHint);
+        restricted = new LinearLayout(context);
+        restricted.setOrientation(LinearLayout.VERTICAL);
+        status.addView(restricted);
         root.addView(status);
         LinearLayout bar = new LinearLayout(context);
         bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -1025,13 +1028,8 @@ final class NativeSendBar {
         String wanted = features != null && !choosing && flow.visible() && flow.held() == null ? thread : null;
         if (Objects.equals(wanted, restrictedFor)) return;
         restrictedFor = wanted;
-        if (restricted != null) restricted.removeAllViews();
+        restricted.removeAllViews();
         if (wanted == null) return;
-        if (restricted == null) {
-            restricted = new LinearLayout(context);
-            restricted.setOrientation(LinearLayout.VERTICAL);
-            parent.addView(restricted, parent.indexOfChild(root), new LinearLayout.LayoutParams(-1, -2));
-        }
         // A fresh column each time, as for the held choices.
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
@@ -1048,7 +1046,7 @@ final class NativeSendBar {
     void refreshHeld() {
         if (heldChoices != null) heldChoices.removeAllViews();
         heldChoicesFor = null;
-        if (restricted != null) restricted.removeAllViews();
+        restricted.removeAllViews();
         restrictedFor = null;
         showHeld();
     }
