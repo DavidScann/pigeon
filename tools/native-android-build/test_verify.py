@@ -23,6 +23,25 @@ class NativeSegments(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_alignments(data, "arm64-v8a")
 
+    @staticmethod
+    def narrow(machine=40, alignment=16384, offset=0):
+        data = bytearray(84)
+        data[:6] = b"\x7fELF\x01\x01"
+        struct.pack_into("<HH", data, 16, 3, machine)
+        struct.pack_into("<I", data, 28, 52)
+        struct.pack_into("<HH", data, 42, 32, 1)
+        struct.pack_into("<IIIIIIII", data, 52, 1, offset, 0, 0, 64, 128, 5, alignment)
+        return data
+
+    def test_a_32_bit_library_only_where_one_belongs(self):
+        self.assertEqual(load_alignments(self.narrow(), "armeabi-v7a"), [16384])
+        for data in [self.library(), self.library(40), self.narrow(3), self.narrow(alignment=4096),
+                     self.narrow(offset=2), self.narrow()[:-1]]:
+            with self.assertRaises(ValueError):
+                load_alignments(data, "armeabi-v7a")
+        with self.assertRaises(ValueError):
+            load_alignments(self.narrow(183), "arm64-v8a")
+
 
 class Manifest(unittest.TestCase):
     def test_only_a_components_own_flags_count(self):

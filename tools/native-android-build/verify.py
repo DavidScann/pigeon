@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a pair of signed, single-ABI development APKs built from this checkout."""
+"""Verify the signed, single-ABI development APKs built from this checkout."""
 import argparse
 import hashlib
 import json
@@ -27,17 +27,21 @@ def sha(data):
 
 
 def load_alignments(library, abi):
-    """Validate ELF64 little-endian headers and every loadable segment, directly in the signed APK."""
-    require(library[:6] == b"\x7fELF\x02\x01", "Expected a little-endian ELF64 library")
-    expected = {"arm64-v8a": 183, "x86_64": 62}[abi]
+    """Validate little-endian ELF headers and every loadable segment, directly in the signed APK."""
+    expected, wide = {"arm64-v8a": (183, True), "x86_64": (62, True), "armeabi-v7a": (40, False)}[abi]
+    require(library[:6] == (b"\x7fELF\x02\x01" if wide else b"\x7fELF\x01\x01"),
+            f"Expected a little-endian ELF{64 if wide else 32} library")
     require(struct.unpack_from("<HH", library, 16) == (3, expected), f"Wrong ELF type or machine for {abi}")
-    offset = struct.unpack_from("<Q", library, 32)[0]
-    size, count = struct.unpack_from("<HH", library, 54)
-    require(size == 56 and offset + size * count <= len(library), "Invalid program headers")
+    offset = struct.unpack_from("<Q" if wide else "<I", library, 32 if wide else 28)[0]
+    size, count = struct.unpack_from("<HH", library, 54 if wide else 42)
+    require(size == (56 if wide else 32) and offset + size * count <= len(library), "Invalid program headers")
     result = []
     for index in range(count):
-        kind, _, start, vaddr, _, file_size, mem_size, alignment = struct.unpack_from(
-            "<IIQQQQQQ", library, offset + index * size)
+        fields = struct.unpack_from("<IIQQQQQQ" if wide else "<IIIIIIII", library, offset + index * size)
+        if wide:
+            kind, _, start, vaddr, _, file_size, mem_size, alignment = fields
+        else:
+            kind, start, vaddr, _, file_size, mem_size, _, alignment = fields
         if kind != 1:
             continue
         require(alignment >= 16384 and alignment & (alignment - 1) == 0 and (start - vaddr) % alignment == 0,
@@ -123,16 +127,16 @@ def verify(directory, abi, head, sources, digest):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path, help="Parent of the two ABI directories")
+    parser.add_argument("directory", type=Path, help="Parent of the ABI directories")
     args = parser.parse_args()
     sources, digest = source_identity()
     head = run("git", "rev-parse", "HEAD").strip()
-    result = {abi: verify(args.directory, abi, head, sources, digest) for abi in ("arm64-v8a", "x86_64")}
+    result = {abi: verify(args.directory, abi, head, sources, digest) for abi in ("arm64-v8a", "x86_64", "armeabi-v7a")}
     for field in ("cert_sha256", "dex_sha256"):
         require(len({check[field] for check in result.values()}) == 1, f"Different {field} between APKs")
     output = args.directory / "checks.json"
     output.write_text(json.dumps(result, indent=2) + "\n")
-    print(f"Verified both signed APKs at {head}. Details in {output}")
+    print(f"Verified the {len(result)} signed APKs at {head}. Details in {output}")
 
 
 if __name__ == "__main__":

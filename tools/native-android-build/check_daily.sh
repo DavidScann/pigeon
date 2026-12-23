@@ -38,7 +38,7 @@ run_check bash apps/android-native/tests/run_stateful_backend_regressions.sh
 run_check bash apps/android-native/tests/run_viewport_regressions.sh
 grep -E 'ViewTest:|StateTest:|ControllerTest:' "$gate"
 echo "All suites passed"
-for abi in x86_64 arm64-v8a; do
+for abi in x86_64 arm64-v8a armeabi-v7a; do
     mkdir "$out/$abi"
     # Optional copy-on-write seed. Cargo still rebuilds and relinks the current checkout.
     if [[ -n $previous && -d "$previous/$abi/cargo" ]]; then

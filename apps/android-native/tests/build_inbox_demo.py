@@ -141,7 +141,7 @@ def build(production, work, packets=False, updates=False, chat=False):
 
     metadata = json.loads(source("manifest.json").read_text())
     abis = tuple(metadata["libraries"]) if chat else ABIS
-    require(abis and set(abis).issubset(ABIS), "Unknown production ABI")
+    require(abis and set(abis).issubset({*ABIS, "armeabi-v7a"}), "Unknown production ABI")
     original = source("messenger-native.apk")
     require(metadata["package"] == JAVA and sha(original.read_bytes()) == metadata["apk"]["sha256"],
             "Production APK does not match the build manifest")

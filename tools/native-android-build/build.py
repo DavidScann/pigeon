@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 ABIS = {
     "x86_64": ("x86_64-linux-android", "x86_64-linux-android"),
     "arm64-v8a": ("aarch64-linux-android", "aarch64-linux-android"),
+    # Cheap and older phones, whose Android runs 32-bit apps only.
+    "armeabi-v7a": ("armv7-linux-androideabi", "armv7a-linux-androideabi"),
 }
 # The Cargo profile of the shipped library, and the folder Cargo puts it in.
 PROFILE = "android"
