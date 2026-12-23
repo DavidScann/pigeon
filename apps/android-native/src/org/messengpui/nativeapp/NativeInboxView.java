@@ -473,6 +473,11 @@ final class NativeInboxView {
         composition.setVisibility(View.GONE);
         root.addView(composition, new LinearLayout.LayoutParams(-1, -2));
         NativeSendFlow.Sender sender = controller.sender();
+        adapter.onResize(change -> {
+            boolean follow = rows.atEnd();
+            change.run();
+            if (follow) rows.followEnd();
+        });
         if (features != null && sender != null) adapter.showDrafts(features.drafts(), sender::allowed);
         int beforeBar = root.getChildCount();
         sendBar = sender == null ? null : new NativeSendBar(context, root, density, sender, () -> {

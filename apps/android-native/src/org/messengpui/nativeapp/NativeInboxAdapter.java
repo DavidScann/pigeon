@@ -66,6 +66,7 @@ final class NativeInboxAdapter extends BaseAdapter {
     private Map<String, Integer> marks = Collections.emptyMap();
     /** The message that shows when it was sent, by ID. */
     private String detail;
+    private Consumer<Runnable> resizing = Runnable::run;
     private boolean quoted;
     private Predicate<NativeInbox.Message> fromOwner;
     /** Whether a sender ID is the signed-in account, for a quoted original that is only an ID. */
@@ -133,6 +134,16 @@ final class NativeInboxAdapter extends BaseAdapter {
             newer = Math.max(newer, reached);
         }
         return found;
+    }
+
+    /** Runs a change to the height of a row, so that the list can keep a reader at its end there. */
+    void onResize(Consumer<Runnable> around) { resizing = around; }
+
+    private void toggleDetail(String id) {
+        resizing.accept(() -> {
+            detail = id.equals(detail) ? null : id;
+            notifyDataSetChanged();
+        });
     }
 
     String sending() { return sending; }
@@ -808,8 +819,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (available) features.openMedia(message);
                 else if (fromOwner == null) actions.accept(message);
                 else {
-                    detail = message.id.equals(detail) ? null : message.id;
-                    notifyDataSetChanged();
+                    toggleDetail(message.id);
                 }
             });
             body.setOnLongClickListener(!attachment && fromOwner == null ? null : view -> {
@@ -912,8 +922,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (bound != generation) return;
                 if (shown.openable()) { if (features != null) features.open(shown.url); }
                 else if (fromOwner != null) {
-                    detail = message.id.equals(detail) ? null : message.id;
-                    notifyDataSetChanged();
+                    toggleDetail(message.id);
                 }
             });
             card.setOnLongClickListener(view -> {
