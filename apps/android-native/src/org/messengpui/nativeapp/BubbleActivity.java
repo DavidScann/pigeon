@@ -82,7 +82,7 @@ public final class BubbleActivity extends Activity {
     private void apply(MessengerSyncState.Snapshot now) {
         if (over) return;
         if (MessengerSyncState.signingOut || now.phase == MessengerSyncState.Phase.NO_SESSION
-                || now.phase == MessengerSyncState.Phase.BROKEN
+                || now.phase == MessengerSyncState.Phase.BROKEN || now.rejected()
                 || account != null && now.account != null && !account.equals(now.account)) {
             end("This chat is not available. Open Messenger.");
             return;

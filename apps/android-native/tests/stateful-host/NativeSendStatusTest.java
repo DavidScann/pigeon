@@ -17,7 +17,32 @@ public final class NativeSendStatusTest {
                 + " but read " + (outcome == null ? "nothing" : outcome.state));
     }
 
+    private static void savedInboxAvailability() {
+        for (String status : new String[] {null, "{\"phase\":\"starting\"}", "{\"phase\":\"bootstrapping\"}",
+                "{\"phase\":\"syncing\"}", "{\"phase\":\"failed\",\"error\":\"http\"}",
+                "{\"phase\":\"disconnected\",\"permanent\":false}"}) {
+            MessengerSyncState.Snapshot cached = new MessengerSyncState.Snapshot(
+                    MessengerSyncState.Phase.RUNNING, 11, "7", status, false, true);
+            check(cached.canOpenInbox("7") && !cached.canOpenInbox("8") && !cached.canOpenInbox(null),
+                    "offline reads are bound to the session owner");
+            check(!cached.canSend(NativeSendFlow.Kind.PLAIN) && !cached.canSend(NativeSendFlow.Kind.ENCRYPTED),
+                    "saved rows grant no network access");
+            check(!new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING, 11, "7", status, false)
+                    .canOpenInbox("7"), "a new account waits for a real inbox");
+            boolean failed = status != null && (status.contains("failed") || status.contains("disconnected"));
+            check((failed ? "Offline" : "Connecting…").equals(cached.connectionLine()), "temporary state");
+        }
+        for (MessengerSyncState.Phase phase : MessengerSyncState.Phase.values()) {
+            check(!new MessengerSyncState.Snapshot(phase, 0, "7", null, false, true).canOpenInbox("7"),
+                    "a file alone never opens Chats");
+        }
+        MessengerSyncState.Snapshot ended = new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING,
+                11, "7", "{\"phase\":\"failed\",\"error\":\"account_mismatch\",\"permanent\":true}", false, true);
+        check(ended.rejected() && !ended.canOpenInbox("7"), "a rejected session no longer has offline access");
+    }
+
     public static void main(String[] args) {
+        savedInboxAvailability();
         // The native route codes, and which of them leave the composer closed with a reason.
         NativeSendFlow.Kind[] routes = {NativeSendFlow.Kind.READ_ONLY, NativeSendFlow.Kind.PLAIN,
                 NativeSendFlow.Kind.ENCRYPTED, NativeSendFlow.Kind.REQUEST, NativeSendFlow.Kind.SPAM,
@@ -63,6 +88,7 @@ public final class NativeSendStatusTest {
                 11, "7", "{\"phase\":\"live\",\"e2ee\":{\"phase\":\"connecting\"}}", false);
         check(plainOnly.canSend(NativeSendFlow.Kind.PLAIN) && !plainOnly.canSend(NativeSendFlow.Kind.ENCRYPTED),
                 "plain readiness");
+        check(plainOnly.canOpenInbox("7") && plainOnly.connectionLine().isEmpty(), "first successful sync");
         MessengerSyncState.Snapshot sealedOnly = new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING,
                 11, "7", "{\"phase\":\"connecting\",\"e2ee\":{\"phase\":\"online\"}}", false);
         check(!sealedOnly.canSend(NativeSendFlow.Kind.PLAIN) && sealedOnly.canSend(NativeSendFlow.Kind.ENCRYPTED),

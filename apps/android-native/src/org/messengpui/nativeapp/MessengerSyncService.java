@@ -52,7 +52,7 @@ public final class MessengerSyncService extends Service {
     private boolean notificationsAllowed;
     private final CallPlanner calls = new CallPlanner();
     private static volatile CallPlanner activeCalls;
-    private boolean keyUnavailable, everLive, announcedPermanent;
+    private boolean keyUnavailable, everLive, announcedPermanent, savedInbox;
     private NotificationPlanner planner;
     private ReactionNews reactions;
     private ChatAlerts alerts;
@@ -192,7 +192,10 @@ public final class MessengerSyncService extends Service {
                     try { e2eeKey = NativeE2eeKey.loadOrCreate(NativeSessionStore.forE2eeDeviceKey(app), owner); }
                     catch (NativeSessionStore.StoreException e) { keyFailed = true; }
                     // The account is a validated decimal ID, so it is safe in a file name.
-                    inboxPath = new File(dir, "web-inbox-" + owner + ".sqlite").getAbsolutePath();
+                    File inbox = new File(dir, "web-inbox-" + owner + ".sqlite");
+                    inboxPath = inbox.getAbsolutePath();
+                    // Check once, off the UI thread, before a first sync could create an empty file.
+                    savedInbox = inbox.isFile() && inbox.length() > 0;
                     // Sending starts as the person last left the switch for this account, off until they turn it on.
                     boolean allowSend = NativeSendSetting.allowed(NativeSendSetting.of(preferences()), owner);
                     started = NativeWebSession.startNative(bytes, inboxPath, allowSend, e2eeKey);
@@ -234,7 +237,8 @@ public final class MessengerSyncService extends Service {
         if (!MessengerSyncState.signingOut) SyncRestart.want(SyncRestartReceiver.store(preferences()), owner);
         keyUnavailable = keyFailed;
         handle = started;
-        MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING, started, owner, null, keyFailed));
+        MessengerSyncState.set(new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING, started,
+                owner, null, keyFailed, savedInbox));
         return true;
     }
 
@@ -242,7 +246,8 @@ public final class MessengerSyncService extends Service {
         if (stopped || handle == 0) return;
         String status = NativeWebSession.statusNative(handle);
         MessengerSyncState.Snapshot snapshot = new MessengerSyncState.Snapshot(
-                MessengerSyncState.Phase.RUNNING, handle, account, status, keyUnavailable);
+                MessengerSyncState.Phase.RUNNING, handle, account, status, keyUnavailable, savedInbox);
+        if (snapshot.live()) savedInbox = true;
         MessengerSyncState.set(snapshot);
         refreshNotification(status);
         NotificationReplies.tick();

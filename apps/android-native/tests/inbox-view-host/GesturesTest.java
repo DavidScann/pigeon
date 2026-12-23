@@ -36,6 +36,7 @@ public final class GesturesTest {
         theRowsWaitForAFingerAtRest();
         aPullReadsTheListAgain();
         aPullWithoutAConnectionTriesItAgain();
+        savedChatsStayOnScreenAsTheConnectionChanges();
         aPullNeedsTheTopOfTheChatList();
         aChatOpenedFromASearchIsKept();
         theRecentSearchesStandWhereTheListIs();
@@ -79,6 +80,7 @@ public final class GesturesTest {
             did.add(act + " " + thread);
         }
         @Override public boolean connected() { return online; }
+        @Override public String connectionLine() { return online ? "" : "Offline"; }
         @Override public boolean reconnect() {
             did.add("reconnect");
             return lost;
@@ -436,6 +438,26 @@ public final class GesturesTest {
             s.phone.lost = false;
             pull(s, 260);
             check(PullRefresh.OFFLINE.contentEquals(s.sign().getText()), "nothing to try: " + s.sign().getText());
+        }
+    }
+
+    private static void savedChatsStayOnScreenAsTheConnectionChanges() {
+        try (Screen s = new Screen(CHAT)) {
+            s.phone.online = false;
+            s.h.view.refreshSend();
+            check(s.h.banner.getVisibility() == View.VISIBLE && "Offline".contentEquals(s.h.banner.getText()),
+                    "Chats tells the reader these are saved rows");
+            check(s.h.adapter.getItem(0) == CHAT && s.h.retry.getVisibility() == View.GONE,
+                    "no read error or lost rows while offline");
+            s.open(text("one", false, null));
+            check(!"Offline".contentEquals(s.h.banner.getText()), "the conversation keeps its own heading");
+            s.h.view.back();
+            s.settle();
+            check("Offline".contentEquals(s.h.banner.getText()), "return to the offline list");
+            s.phone.online = true;
+            s.h.view.refreshSend();
+            check(s.h.banner.getVisibility() == View.GONE && s.h.adapter.getItem(0) == CHAT,
+                    "the offline notice disappears in place");
         }
     }
 

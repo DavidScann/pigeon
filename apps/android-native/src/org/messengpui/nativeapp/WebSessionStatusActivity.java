@@ -77,7 +77,7 @@ public final class WebSessionStatusActivity extends Activity {
     private android.widget.ScrollView statusRoot;
     private String accountId;
     private boolean signInAttempted, e2eeKeyUnavailable, signedOut;
-    private boolean openChatsWhenLive;
+    private boolean openChatsWhenReady;
     private long requestedAt;
     // The inbox replaces this screen's content but never ends the session the service owns.
     private NativeInboxView inboxView;
@@ -208,7 +208,7 @@ public final class WebSessionStatusActivity extends Activity {
         // A chat asked for and not opened yet, as behind the lock, outlives a redraw.
         pendingThread = state == null ? getIntent().getStringExtra(EXTRA_THREAD) : state.getString(EXTRA_THREAD);
         pendingAccount = state == null ? getIntent().getStringExtra(EXTRA_ACCOUNT) : state.getString(EXTRA_ACCOUNT);
-        openChatsWhenLive = state == null ? getIntent().getBooleanExtra(EXTRA_CHATS, false)
+        openChatsWhenReady = state == null ? getIntent().getBooleanExtra(EXTRA_CHATS, false)
                 : state.getBoolean(EXTRA_CHATS, false);
         if (signedOut) {
             signOutWatch.run();
@@ -221,7 +221,7 @@ public final class WebSessionStatusActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        state.putBoolean(EXTRA_CHATS, !signedOut && (openChatsWhenLive || reopenInbox || inboxView != null));
+        state.putBoolean(EXTRA_CHATS, !signedOut && (openChatsWhenReady || reopenInbox || inboxView != null));
         state.putString(EXTRA_THREAD, pendingThread);
         state.putString(EXTRA_ACCOUNT, pendingAccount);
         state.putBoolean(STATE_SETTINGS, settings != null);
@@ -244,15 +244,15 @@ public final class WebSessionStatusActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        openChatsWhenLive = intent.getBooleanExtra(EXTRA_CHATS, false);
+        openChatsWhenReady = intent.getBooleanExtra(EXTRA_CHATS, false);
         closeSettings();
         backToSettings = false;
         String thread = intent.getStringExtra(EXTRA_THREAD);
         if (thread != null) { pendingThread = thread; pendingAccount = intent.getStringExtra(EXTRA_ACCOUNT); apply(MessengerSyncState.get()); }
-        else if (openChatsWhenLive) {
+        else if (openChatsWhenReady) {
             pendingThread = null;
             if (inboxView == null) apply(MessengerSyncState.get());
-            else openChatsWhenLive = false;
+            else openChatsWhenReady = false;
         }
     }
 
@@ -319,7 +319,7 @@ public final class WebSessionStatusActivity extends Activity {
     /** Shows what the service reports. The service does the loading, so this only reads. */
     private void apply(MessengerSyncState.Snapshot snapshot) {
         if (accountId != null && (snapshot.phase == MessengerSyncState.Phase.NO_SESSION
-                || snapshot.phase == MessengerSyncState.Phase.BROKEN
+                || snapshot.phase == MessengerSyncState.Phase.BROKEN || snapshot.rejected()
                 || snapshot.account != null && !accountId.equals(snapshot.account))) {
             detachInbox();
             pendingThread = null;
@@ -361,15 +361,27 @@ public final class WebSessionStatusActivity extends Activity {
                 status.setText("The saved session could not be read. Log out, then log in again.");
                 break;
             case RUNNING:
+                connect.setVisibility(View.GONE);
+                if (snapshot.rejected()) {
+                    openInbox.setVisibility(View.GONE);
+                    // Preserve the reason and the recovery directions for a checkpoint or account mismatch.
+                    render(snapshot.status);
+                    showSwitch(false);
+                    enableE2ee.setVisibility(View.GONE);
+                    break;
+                }
                 accountId = snapshot.account;
                 e2eeKeyUnavailable = snapshot.e2eeKeyUnavailable;
-                connect.setVisibility(View.GONE);
+                boolean ready = snapshot.canOpenInbox(accountId);
+                openInbox.setVisibility(ready ? View.VISIBLE : View.GONE);
                 if (snapshot.status != null) {
                     // Settings over the inbox need the switches' rule kept current too.
                     if (inboxView == null || settings != null) render(snapshot.status);
                     if (inboxView != null) publishIfChanged(snapshot);
                 }
+                if (!ready) break;
                 openPendingThread();
+                if (openChatsWhenReady && pendingThread == null) showInbox();
                 // An open viewer or inbox comes back at once, also while the session is still catching up.
                 if (retainedViewer != null || retainedPhoto != null || retainedDetails != null || reopenInbox)
                     showInbox();
@@ -438,8 +450,7 @@ public final class WebSessionStatusActivity extends Activity {
                 s == null ? null : s.optString("phase"), s == null ? "" : s.optString("error"),
                 s != null && s.optBoolean("permanent"));
         boolean account = accountId != null && !signedOut;
-        facts.lists = account && (inboxView != null || snapshot.phase == MessengerSyncState.Phase.RUNNING
-                && accountId.equals(snapshot.account));
+        facts.lists = account && (inboxView != null || snapshot.canOpenInbox(accountId));
         facts.switches = account && switchesShown;
         if (facts.switches) {
             facts.previews = new ChatAlerts(this, accountId).previews();
@@ -748,14 +759,13 @@ public final class WebSessionStatusActivity extends Activity {
     /** Show the saved conversations. The session keeps syncing underneath while this is open. */
     private void showInbox() {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
-        if (inboxView != null || snapshot.phase != MessengerSyncState.Phase.RUNNING || accountId == null
-                || !accountId.equals(snapshot.account)
-                || signedOut || isDestroyed()) return;
+        if (inboxView != null || !snapshot.canOpenInbox(accountId) || MessengerSyncState.signingOut
+                || signedOut || isFinishing() || isDestroyed()) return;
         if (gate.locked()) {
             reopenInbox = true;
             return;
         }
-        openChatsWhenLive = false;
+        openChatsWhenReady = false;
         reopenInbox = false;
         backToSettings = false;
         float density = getResources().getDisplayMetrics().density;
@@ -988,9 +998,6 @@ public final class WebSessionStatusActivity extends Activity {
         notificationSettings.setVisibility(notifying ? View.GONE : View.VISIBLE);
         detail.setText(text);
         enableE2ee.setVisibility(NativeE2eeText.canEnable(e2eePhase) ? View.VISIBLE : View.GONE);
-        // Open the inbox only when the session is live. An already open inbox stays open.
-        openInbox.setVisibility(phase.equals("live") ? View.VISIBLE : View.GONE);
-        if (openChatsWhenLive && pendingThread == null && phase.equals("live")) showInbox();
     }
 
     private static String explain(String error) {

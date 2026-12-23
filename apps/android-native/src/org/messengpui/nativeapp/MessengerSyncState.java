@@ -36,11 +36,17 @@ final class MessengerSyncState {
         final long appearance, directory;
         /** Moves when a request for older messages or chats ends. */
         final long history;
-        private final boolean gatewayLive, encryptedOnline;
+        private final boolean gatewayLive, encryptedOnline, savedInbox, permanent;
+        private final String connection;
         /** True when this phone's key for encrypted chats could not be opened. */
         final boolean e2eeKeyUnavailable;
 
         Snapshot(Phase phase, long handle, String account, String status, boolean e2eeKeyUnavailable) {
+            this(phase, handle, account, status, e2eeKeyUnavailable, false);
+        }
+
+        Snapshot(Phase phase, long handle, String account, String status, boolean e2eeKeyUnavailable,
+                boolean savedInbox) {
             this.phase = phase;
             this.handle = handle;
             this.account = account;
@@ -51,7 +57,10 @@ final class MessengerSyncState {
             this.appearance = parsed == null ? 0 : parsed.optLong("appearance");
             this.directory = parsed == null ? 0 : parsed.optLong("directory");
             this.history = parsed == null ? 0 : parsed.optLong("history");
-            this.gatewayLive = parsed != null && "live".equals(parsed.optString("phase"));
+            this.connection = parsed == null ? "" : parsed.optString("phase");
+            this.gatewayLive = "live".equals(connection);
+            this.permanent = parsed != null && parsed.optBoolean("permanent");
+            this.savedInbox = savedInbox;
             this.encryptedOnline = sealed != null && "online".equals(sealed.optString("phase"));
             this.e2eeKeyUnavailable = e2eeKeyUnavailable;
         }
@@ -59,8 +68,25 @@ final class MessengerSyncState {
         /** The gateway is connected and synced, whatever may be sent over it. */
         boolean live() { return gatewayLive; }
 
+        /** A local session can open its own saved rows before the network answers.
+         * The reader still checks the database owner, integrity and expiry on every read. */
+        boolean canOpenInbox(String owner) {
+            return phase == Phase.RUNNING && handle != 0 && account != null && account.equals(owner)
+                    && !permanent && (gatewayLive || savedInbox);
+        }
+
+        boolean rejected() { return phase == Phase.RUNNING && permanent; }
+
+        String connectionLine() {
+            if (gatewayLive) return "";
+            if (rejected()) return "Session expired";
+            if (phase == Phase.IDLE || "disconnected".equals(connection)
+                    || "failed".equals(connection) || "stopped".equals(connection)) return "Offline";
+            return "Connecting…";
+        }
+
         boolean canSend(NativeSendFlow.Kind kind) {
-            return phase == Phase.RUNNING && handle != 0 &&
+            return phase == Phase.RUNNING && handle != 0 && !permanent &&
                     (kind == NativeSendFlow.Kind.PLAIN && gatewayLive
                     || kind == NativeSendFlow.Kind.ENCRYPTED && encryptedOnline && !e2eeKeyUnavailable);
         }

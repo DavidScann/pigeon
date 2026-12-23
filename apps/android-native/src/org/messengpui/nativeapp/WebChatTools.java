@@ -1035,6 +1035,8 @@ final class WebChatTools implements NativeInboxView.Features {
         return handle() != 0 && MessengerSyncState.get().canSend(NativeSendFlow.Kind.PLAIN);
     }
 
+    @Override public String connectionLine() { return MessengerSyncState.get().connectionLine(); }
+
     @Override public boolean reconnect() {
         return !disposed && (MessengerSyncState.get().phase == MessengerSyncState.Phase.STARTING
                 || MessengerSyncService.hurry());

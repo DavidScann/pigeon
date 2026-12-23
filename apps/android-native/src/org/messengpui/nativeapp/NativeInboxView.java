@@ -197,6 +197,8 @@ final class NativeInboxView {
         default long olderState(String thread) { return NativeHistory.UNAVAILABLE; }
         /** Whether the connection that brings new messages is up. */
         default boolean connected() { return false; }
+        /** Short status under Chats while viewing a saved inbox without a live gateway. */
+        default String connectionLine() { return ""; }
         /** Ends the wait before a lost connection is tried again. False when nothing is waiting to. */
         default boolean reconnect() { return false; }
         /** The chats last opened from a search, newest first. */
@@ -2783,6 +2785,7 @@ final class NativeInboxView {
 
     private void showBanner() {
         String text = sendBar != null && sendBar.visible() ? sendBar.notice() : baseBanner;
+        if (readOnly && features != null && onChatList()) text = features.connectionLine();
         if (features != null && sendThread != null) {
             String lastActive = features.lastActive(sendThread);
             // In place of the plain word on encryption, which chat info says too: with both, the header
@@ -2855,7 +2858,7 @@ final class NativeInboxView {
                 dismissOptions();
             keepComposerPlace();
         }
-        if (sendThread != null) showBanner();
+        if (sendThread != null || onChatList()) showBanner();
         showTypingRows();
         boolean follow = displayed != null && displayed.screen == Screen.HISTORY && rows.atEnd();
         if (showTypist() && follow) rows.followEnd();
