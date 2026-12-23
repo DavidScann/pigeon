@@ -48,6 +48,29 @@ def load_alignments(library, abi):
     return result
 
 
+# What another app can start. Anything added here reads input a stranger wrote.
+EXPORTED = {".MainActivity", ".ShareActivity", ".LinkActivity", ".SyncRestartReceiver"}
+
+
+def exported_components(tree):
+    """The exported components in `aapt2 dump xmltree` output of a manifest."""
+    components, depth = [], None
+    for line in tree.splitlines():
+        element = re.match(r"( *)E: ([\w-]+)", line)
+        if element:
+            if element[2] in ("activity", "activity-alias", "service", "receiver", "provider"):
+                depth = len(element[1])
+                components.append({})
+            elif depth is not None and len(element[1]) <= depth:
+                depth = None
+            continue
+        attribute = re.match(r"( *)A: http://schemas\.android\.com/apk/res/android:(\w+)\(\w+\)=(.*)", line)
+        # A component's own attributes, not those of its filters.
+        if attribute and depth is not None and len(attribute[1]) == depth + 2:
+            components[-1][attribute[2]] = attribute[3]
+    return {one["name"].split('"')[1] for one in components if one.get("exported") == "true"}
+
+
 def verify(directory, abi, head, sources, digest):
     metadata = json.loads((directory / abi / "manifest.json").read_text())
     require(metadata["git_head"] == head and metadata["source_sha256"] == digest and metadata["source_files"] == sources,
@@ -68,6 +91,9 @@ def verify(directory, abi, head, sources, digest):
     badging = run(tools / "aapt2", "dump", "badging", apk).splitlines()
     require(badging[0].startswith("package: name='org.messengpui.nativeapp' ") and "compileSdkVersion='35'" in badging[0],
             "Unexpected application or compile SDK")
+    manifest = run(tools / "aapt2", "dump", "xmltree", "--file", "AndroidManifest.xml", apk)
+    require(exported_components(manifest) == EXPORTED, "Unexpected exported component")
+    require(":autoVerify" not in manifest, "Links must not be claimed as verified")
     required = ["minSdkVersion:'26'", "targetSdkVersion:'34'", f"native-code: '{abi}'"]
     require(all(line in badging for line in required), "Unexpected Android API or native code")
     with zipfile.ZipFile(apk) as archive:

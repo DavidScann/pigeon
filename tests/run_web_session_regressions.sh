@@ -74,7 +74,8 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_repo/tests/web-session-host/ComposerRulesTest.java" \
     "$web_repo/tests/web-session-host/VoiceRecorderTest.java" "$web_repo/tests/web-session-host/CameraCaptureTest.java" \
     "$web_src/MessageActions.java" "$web_src/MessageOverlayPlacement.java" \
-    "$web_repo/tests/web-session-host/MessageActionsTest.java"
+    "$web_repo/tests/web-session-host/MessageActionsTest.java" \
+    "$web_src/IncomingLink.java" "$web_src/LinkActivity.java" "$web_repo/tests/web-session-host/IncomingLinkTest.java"
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebSessionCookiesTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.WebInboxTextTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.E2eeKeyNamespaceTest
@@ -122,3 +123,4 @@ java -ea -Xmx64m -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.Shar
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MentionsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.LinkCardTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.MessageActionsTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.IncomingLinkTest

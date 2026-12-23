@@ -32,6 +32,49 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+        <!-- Links to a chat. Not verified as this app's: the person chooses it for them. -->
+        <activity android:name=".LinkActivity" android:exported="true" android:theme="@style/SessionTheme"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="m.me" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="messenger.com" />
+                <data android:host="www.messenger.com" />
+                <data android:pathPrefix="/t/" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="facebook.com" />
+                <data android:host="www.facebook.com" />
+                <data android:host="m.facebook.com" />
+                <data android:pathPrefix="/messages/t/" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="fb-messenger" />
+                <data android:host="user" />
+                <data android:host="user-thread" />
+                <data android:host="thread" />
+            </intent-filter>
+        </activity>
         <activity android:name=".CallOpenActivity" android:exported="false" android:theme="@android:style/Theme.NoDisplay"
             android:excludeFromRecents="true" android:noHistory="true" />
         <service android:name=".MessengerSyncService" android:exported="false" android:foregroundServiceType="remoteMessaging" />

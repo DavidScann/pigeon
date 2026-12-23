@@ -1,7 +1,7 @@
 import struct
 import unittest
 
-from verify import load_alignments
+from verify import exported_components, load_alignments
 
 
 class NativeSegments(unittest.TestCase):
@@ -22,6 +22,28 @@ class NativeSegments(unittest.TestCase):
                      self.library(offset=2), self.library(offset=16384), self.library()[:-1]]:
             with self.assertRaises(ValueError):
                 load_alignments(data, "arm64-v8a")
+
+
+class Manifest(unittest.TestCase):
+    def test_only_a_components_own_flags_count(self):
+        android = "http://schemas.android.com/apk/res/android:"
+        tree = "\n".join([
+            "    E: application (line=1)",
+            "        E: activity (line=2)",
+            f'          A: {android}name(0x01010003)=".Open" (Raw: ".Open")',
+            f"          A: {android}exported(0x01010010)=true",
+            "            E: intent-filter (line=3)",
+            "                E: action (line=4)",
+            f'                  A: {android}name(0x01010003)="x.VIEW" (Raw: "x.VIEW")',
+            "        E: receiver (line=5)",
+            f'          A: {android}name(0x01010003)=".Private" (Raw: ".Private")',
+            f"          A: {android}exported(0x01010010)=false",
+            "        E: provider (line=6)",
+            f"          A: {android}exported(0x01010010)=true",
+            f'          A: {android}name(0x01010003)=".Shared" (Raw: ".Shared")',
+        ])
+        # Whichever of the two attributes is listed first.
+        self.assertEqual(exported_components(tree), {".Open", ".Shared"})
 
 
 if __name__ == "__main__":

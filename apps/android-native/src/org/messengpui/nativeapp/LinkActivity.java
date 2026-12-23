@@ -1,0 +1,141 @@
+package org.messengpui.nativeapp;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.io.File;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * The target for m.me, messenger.com, facebook.com/messages and fb-messenger links. Any app can start it, so it
+ * reads only the address, as {@link IncomingLink} allows, and never an extra. A number of a chat saved for the
+ * signed-in account opens that chat. Anything else says so and can go on to a browser. Nothing is looked up
+ * over the network, and nothing is sent or filled in.
+ */
+public final class LinkActivity extends Activity {
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private Palette palette;
+    private TextView line, browser;
+    private IncomingLink link;
+
+    @Override protected void attachBaseContext(android.content.Context base) {
+        super.attachBaseContext(base);
+        DarkMode.attach(this, base);
+    }
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        palette = Palette.forUiMode(getResources().getConfiguration().uiMode);
+        int pad = ScreenParts.dp(this, 24);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER);
+        root.setBackgroundColor(palette.background);
+        root.setFitsSystemWindows(true);
+        line = ScreenParts.text(this, "Opening chat…", 16, palette.ink);
+        line.setGravity(Gravity.CENTER);
+        line.setPadding(pad, pad, pad, pad);
+        root.addView(line);
+        browser = button("Open in browser", this::openBrowser);
+        browser.setVisibility(android.view.View.GONE);
+        root.addView(browser);
+        root.addView(button("Close", this::finish));
+        setContentView(root);
+        Intent intent = getIntent();
+        link = Intent.ACTION_VIEW.equals(intent.getAction()) ? IncomingLink.parse(intent.getDataString()) : null;
+        resolve();
+    }
+
+    private TextView button(String label, Runnable click) {
+        TextView view = ScreenParts.text(this, label, 16, palette.link);
+        int pad = ScreenParts.dp(this, 12);
+        view.setPadding(pad, pad, pad, pad);
+        view.setMinHeight(ScreenParts.dp(this, 48));
+        view.setGravity(Gravity.CENTER);
+        view.setFocusable(true);
+        view.setOnClickListener(v -> click.run());
+        return view;
+    }
+
+    private void resolve() {
+        if (link == null) {
+            line.setText("This link can’t be opened in Messenger.");
+            return;
+        }
+        if (MessengerSyncState.signingOut) { finish(); return; }
+        if (link.thread == null) { missing(); return; }
+        MessengerSyncState.Snapshot running = MessengerSyncState.get();
+        String live = running.phase == MessengerSyncState.Phase.RUNNING ? running.account : null;
+        // An exported activity must respect Disconnect, even when a session is still saved.
+        if (live == null && !SyncRestartReceiver.wanted(this)) {
+            line.setText("Open Messenger and connect, then open the link again.");
+            return;
+        }
+        final android.content.Context app = getApplicationContext();
+        final String thread = link.thread;
+        worker.execute(() -> {
+            String account = live != null ? live : savedAccount(app);
+            boolean saved = account != null && saved(new File(app.getNoBackupFilesDir(),
+                    "web-inbox-" + account + ".sqlite").getAbsolutePath(), account, thread);
+            main.post(() -> {
+                if (isFinishing() || isDestroyed() || MessengerSyncState.signingOut) return;
+                if (account == null) line.setText("Open Messenger and sign in, then open the link again.");
+                else if (saved) open(account, thread);
+                else missing();
+            });
+        });
+    }
+
+    private static String savedAccount(android.content.Context app) {
+        try (NativeSessionStore.Candidate candidate = NativeSessionStore.forWebSession(app).readCandidate()) {
+            return candidate == null ? null : candidate.accountId();
+        } catch (NativeSessionStore.StoreException unreadable) {
+            return null;
+        }
+    }
+
+    private static boolean saved(String inbox, String account, String thread) {
+        try { return ChatManageFlow.Chat.parse(NativeChatManager.infoNative(inbox, account, thread)) != null; }
+        catch (RuntimeException | LinkageError unreadable) { return false; }
+    }
+
+    /** As a notification tap opens it. */
+    private void open(String account, String thread) {
+        startActivity(new Intent(this, WebSessionStatusActivity.class)
+                .putExtra(WebSessionStatusActivity.EXTRA_THREAD, thread)
+                .putExtra(WebSessionStatusActivity.EXTRA_ACCOUNT, account)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        finish();
+    }
+
+    private void missing() {
+        line.setText("This chat can’t be found on this phone.");
+        browser.setVisibility(android.view.View.VISIBLE);
+    }
+
+    private void openBrowser() {
+        // Chosen as if for a bare web address, so that this app is not offered its own link again.
+        Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(link.web));
+        view.setSelector(new Intent(Intent.ACTION_VIEW, Uri.fromParts("https", "", null))
+                .addCategory(Intent.CATEGORY_BROWSABLE));
+        try {
+            startActivity(view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            finish();
+        } catch (RuntimeException unavailable) {
+            line.setText("No browser is available.");
+        }
+    }
+
+    @Override protected void onDestroy() {
+        worker.shutdown();
+        super.onDestroy();
+    }
+}
