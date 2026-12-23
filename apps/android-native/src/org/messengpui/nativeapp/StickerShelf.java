@@ -295,6 +295,7 @@ final class StickerShelf {
     Dialog search(Runnable dismissed) {
         LinearLayout column = new LinearLayout(activity);
         column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(dp(16), dp(12), dp(16), 0);
         SharedPreferences told = activity.getSharedPreferences("sticker-search", Context.MODE_PRIVATE);
         if (!told.getBoolean("told", false)) {
             TextView notice = line();

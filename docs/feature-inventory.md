@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows: 100 yes, 35 partly, 43 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
+**178 rows: 101 yes, 36 partly, 41 no.** State was read from our code on 2026-12-23; nothing was run on a device or an account.
 
 How to read it:
 
@@ -113,7 +113,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | @mentions in groups, with “everyone” | **yes** | `Mentions.java:17` | live |
 | Emoji picker with search, recents, skin tones | **yes** | `ComposerPanel.java:209` | — |
 | Recent and favorite stickers | **yes** | `StickerTray.java:106` | live |
-| Sticker store and sticker search | **no** | ref “Sticker store” | facts |
+| Sticker store and sticker search | **partly**: plain chats only, the account's packs, one page of search | `StickerShelf.java:218` | live, facts |
 | Avatar stickers | **no** | ref “Open Avatar Sticker tray” | outside |
 | GIF search | **no** | ref “Search GIPHY and Klipy” | facts, owner |
 | Send a GIF file | **yes**: MP4 in encrypted chats | `GifTranscoder.java:27` | live |
@@ -178,8 +178,8 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Details screen with call, mute and search buttons | **yes** | `ChatDetailsScreen.java:25` | — |
 | View a person's profile | **yes**: a page from what is saved here; the public profile opens in the browser | `PersonPage.java`, `PersonScreen.java` | — |
 | Search in the conversation | **partly**: saved messages; server search in plain chats only | `NativeInboxView.java:310`, `ServerSearch.java:14` | live, facts |
-| Change theme for everyone | **partly**: plain chats, only themes already seen, color only | `ChatManager.java:326` | live, facts |
-| Theme backgrounds and gradients | **no** | `ChatManager.java:321` | facts |
+| Change theme for everyone | **partly**: plain chats only | `ChatManager.java:None` | live, facts |
+| Theme backgrounds and gradients | **yes** | `ThemeScreen.java:103` | live |
 | Chat color on this device only | **yes** | `WebChatTools.java:766` | — |
 | Change quick reaction | **yes**: device-only anywhere, for everyone in plain chats | `ChatDetails.java:123` | live |
 | Nicknames | **partly**: plain chats | `ChatDetails.java:125` | live, facts |

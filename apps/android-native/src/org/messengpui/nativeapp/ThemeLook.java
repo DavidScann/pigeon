@@ -4,7 +4,8 @@ package org.messengpui.nativeapp;
  * What one theme looks like in the light or the dark palette, with text that stays readable. Pure rules,
  * so that a host test can drive them.
  *
- * <p>Every text on a bubble reaches 4.5:1 at every color its fill passes through, or the fill is not used.
+ * <p>Every text on a bubble reaches 4.5:1 at every color its fill passes through. A gradient that no text
+ * color reads on all along is darkened or lightened, as a whole and as little as that needs.
  * A background is laid under a veil of the screen's own color, as thick as the screen's quietest text needs
  * over the background's lightest and darkest parts.
  *
@@ -31,7 +32,7 @@ final class ThemeLook {
     final int accent;
     /** Text on a plain {@link #accent} fill. */
     final int accentInk;
-    /** Our bubbles. Never null: a gradient no text reads on gives way to {@link #accent}. */
+    /** Our bubbles: the theme's gradient, or {@link #accent} where it has none. */
     final Fill own;
     /** The received bubbles, or null for the usual ones. */
     final Fill other;
@@ -51,25 +52,42 @@ final class ThemeLook {
 
     static ThemeLook of(ChatTheme theme, boolean night) {
         ChatTheme.Colors colors = theme.colors(night);
-        Fill own = colors.own.length == 0 ? null : fill(colors.own);
-        return new ThemeLook(colors.fallback, own != null ? own : plain(colors.fallback),
+        return new ThemeLook(colors.fallback, colors.own.length == 0 ? plain(colors.fallback) : fill(colors.own),
                 colors.other.length == 0 ? null : fill(colors.other), colors.background, colors.picture);
     }
 
-    /** These stops with the text color that reads on all of them, or null when none does. */
+    /**
+     * These stops with the text color that reads on all of them. Where none does, the stops go towards
+     * black under white text, or towards white under dark text, whichever changes them less.
+     */
     static Fill fill(int[] stops) {
         // White or the usual dark ink where either will do; black reads on a few mid colors that neither does.
         for (int ink : new int[]{ WHITE, DARK_INK, BLACK }) {
             if (lowest(ink, stops) >= READABLE) return new Fill(stops.clone(), ink);
         }
-        return null;
+        int darker = least(stops, BLACK, WHITE), lighter = least(stops, WHITE, DARK_INK);
+        return darker <= lighter ? new Fill(towards(stops, BLACK, darker), WHITE)
+                : new Fill(towards(stops, WHITE, lighter), DARK_INK);
     }
 
     /** One color always has a text color: white or black reads on any at 4.5:1 or more. */
-    private static Fill plain(int color) {
-        Fill fill = fill(new int[]{ color });
-        return fill != null ? fill : new Fill(new int[]{ color },
-                Palette.contrast(WHITE, color) >= Palette.contrast(BLACK, color) ? WHITE : BLACK);
+    private static Fill plain(int color) { return fill(new int[]{ color }); }
+
+    /** How far, 1 to 255, these stops must go towards {@code end} before {@code ink} reads on them all along. */
+    private static int least(int[] stops, int end, int ink) {
+        int fails = 0, reads = 255;
+        while (reads - fails > 1) {
+            int half = (fails + reads) / 2;
+            if (lowest(ink, towards(stops, end, half)) >= READABLE) reads = half;
+            else fails = half;
+        }
+        return reads;
+    }
+
+    private static int[] towards(int[] stops, int end, int amount) {
+        int[] moved = new int[stops.length];
+        for (int i = 0; i < moved.length; i++) moved[i] = over(end, stops[i], amount);
+        return moved;
     }
 
     /**

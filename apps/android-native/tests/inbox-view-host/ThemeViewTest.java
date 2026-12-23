@@ -75,7 +75,7 @@ public final class ThemeViewTest {
     /** Every gradient that is used reads at every point, sampled here without the rule's own arithmetic. */
     private static void textReadsAtEveryPointOfEveryGradientUsed() {
         Random random = new Random(7);
-        int used = 0, refused = 0;
+        int kept = 0, moved = 0;
         for (int trial = 0; trial < 1500; trial++) {
             int[] stops = new int[2 + random.nextInt(4)];
             int base = random.nextInt(0x1000000);
@@ -89,17 +89,21 @@ public final class ThemeViewTest {
                 stops[i] = stop;
             }
             ThemeLook.Fill fill = ThemeLook.fill(stops);
-            if (fill == null) {
-                refused++;
-                continue;
+            // A gradient that reads as it is stays as it is.
+            if (Arrays.equals(fill.colors, stops)) kept++;
+            else {
+                moved++;
+                for (int ink : new int[]{ 0xffffffff, 0xff111111, 0xff000000 }) {
+                    check(ThemeLook.lowest(ink, stops) < 4.5, "moved without need, trial " + trial);
+                }
+                check(fill.colors.length == stops.length, "every stop is kept");
             }
-            used++;
             for (int point = 0; point <= 2000; point++) {
                 double at = point / 2000.0 * (stops.length - 1);
                 int from = Math.min(stops.length - 2, (int) at);
                 int color = 0xff000000;
                 for (int shift = 0; shift <= 16; shift += 8) {
-                    int a = stops[from] >> shift & 0xff, b = stops[from + 1] >> shift & 0xff;
+                    int a = fill.colors[from] >> shift & 0xff, b = fill.colors[from + 1] >> shift & 0xff;
                     color |= (int) Math.round(a + (b - a) * (at - from)) << shift;
                 }
                 if (Palette.contrast(fill.ink, color) < 4.5) {
@@ -107,21 +111,27 @@ public final class ThemeViewTest {
                 }
             }
         }
-        check(used > 200 && refused > 200, "both answers were met: " + used + " and " + refused);
-        // White reads on neither end of black to white, and nothing reads on all of it.
-        check(ThemeLook.fill(new int[]{ 0xff000000, 0xffffffff }) == null, "nothing reads on black to white");
+        check(kept > 200 && moved > 200, "both answers were met: " + kept + " and " + moved);
         for (int i = 0; i < 2000; i++) {
-            check(ThemeLook.fill(new int[]{ 0xff000000 | random.nextInt(0x1000000) }) != null, "one color always reads");
+            int one = 0xff000000 | random.nextInt(0x1000000);
+            check(ThemeLook.fill(new int[]{ one }).colors[0] == one, "one color is never changed");
         }
     }
 
-    private static void anUnreadableGradientGivesWayToThePlainColor() {
+    private static void aGradientNothingReadsOnIsMovedAsLittleAsItNeeds() {
         ThemeLook look = ThemeLook.of(theme(
-                colors(RED, list(0xff000000, 0xffffffff), list(0xff000000, 0xffffffff), "", ""),
+                colors(RED, list(0xff7b2ff7, 0xfff107a3), list(0xff222222, 0xffffffff, 0xfff4f4f4, 0xffffffff), "", ""),
                 colors(PALE, "", "", "", "")), false);
-        check(look.own.colors.length == 1 && look.own.colors[0] == RED, "our bubbles take the plain color");
-        check(Palette.contrast(look.own.ink, RED) >= 4.5, "with text that reads");
-        check(look.other == null, "their bubbles stay as they were");
+        check(look.own.colors.length == 2 && look.own.ink == 0xffffffff, "our gradient stays, under white text");
+        for (int i = 0; i < 2; i++) {
+            int was = i == 0 ? 0xff7b2ff7 : 0xfff107a3;
+            for (int shift = 0; shift <= 16; shift += 8) {
+                int gone = (was >> shift & 0xff) - (look.own.colors[i] >> shift & 0xff);
+                check(gone >= 0 && gone <= 24, "a little darker, by " + gone);
+            }
+        }
+        check(look.other.colors.length == 4 && ThemeLook.lowest(look.other.ink, look.other.colors) >= 4.5,
+                "their gradient stays too");
         ThemeLook dark = ThemeLook.of(theme(colors(RED, "", "", "", ""), colors(PALE, "", "", "", "")), true);
         check(dark.accent == PALE && Palette.contrast(dark.accentInk, PALE) >= 4.5, "the dark variant");
     }
@@ -397,7 +407,7 @@ public final class ThemeViewTest {
     public static void main(String[] args) {
         linesThatDoNotReadAreLeftOut();
         textReadsAtEveryPointOfEveryGradientUsed();
-        anUnreadableGradientGivesWayToThePlainColor();
+        aGradientNothingReadsOnIsMovedAsLittleAsItNeeds();
         aBackgroundIsVeiledUntilTheScreensTextReads();
         theListIsKeptAndAFailedAnswerChangesNothing();
         aChatWearsThisPhonesChoiceThenEveryones();
