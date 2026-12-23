@@ -4413,7 +4413,9 @@ mod tests {
 
     #[test]
     fn a_place_is_queued_only_with_sending_on_a_connection_and_a_real_point() {
-        assert_eq!(Shared::new(false).queue_e2ee_location(THREAD, 1.0, 2.0), None);
+        let off = Shared::new(false);
+        lock(&off.status).e2ee.phase = E2eePhase::Online;
+        assert_eq!(off.queue_e2ee_location(THREAD, 1.0, 2.0), None, "sending off");
         let shared = Shared::new(true);
         assert_eq!(shared.queue_e2ee_location(THREAD, 1.0, 2.0), None, "not connected");
         lock(&shared.status).e2ee.phase = E2eePhase::Online;
