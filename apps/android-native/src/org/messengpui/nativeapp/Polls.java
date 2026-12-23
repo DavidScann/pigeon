@@ -147,6 +147,18 @@ final class Polls {
         return true;
     }
 
+    /** Why this option cannot be added to the poll, or null. The limits are those of a new poll. */
+    static String optionProblem(Poll poll, String text) {
+        String option = trim(text);
+        if (poll.choices.size() >= MAX_OPTIONS) return "Use at most " + MAX_OPTIONS + " options.";
+        if (option.isEmpty()) return "Enter an option.";
+        if (!fits(option, MAX_OPTION)) return "Keep each option to one line of " + MAX_OPTION + " characters.";
+        for (Choice choice : poll.choices) {
+            if (trim(choice.text).equals(option)) return "Each option must be different.";
+        }
+        return null;
+    }
+
     /** Why a new poll cannot be sent, or null. Empty option fields do not count. */
     static String problem(String question, List<String> options) {
         String asked = trim(question);

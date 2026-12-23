@@ -27,7 +27,22 @@ impl Connector {
         selected: &[i64],
     ) -> Result<i64, ConnectorError> {
         self.check_plain(thread_key)?;
-        let task = VotePoll { thread_key, poll_id, selected };
+        let task = VotePoll { thread_key, poll_id, selected, added: &[] };
+        self.open_task(&task, PendingKind::Manage { thread_key })
+    }
+
+    /// Add one option to a poll. `selected` is the account's current selection, which the
+    /// request replaces, so that the vote stays as it was. Has a server effect.
+    pub fn add_poll_option(
+        &mut self,
+        thread_key: i64,
+        poll_id: i64,
+        selected: &[i64],
+        option: &str,
+    ) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        let added = [option.to_owned()];
+        let task = VotePoll { thread_key, poll_id, selected, added: &added };
         self.open_task(&task, PendingKind::Manage { thread_key })
     }
 }

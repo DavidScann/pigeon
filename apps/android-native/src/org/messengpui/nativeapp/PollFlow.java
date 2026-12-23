@@ -8,8 +8,8 @@ import java.util.Set;
 import java.util.function.LongConsumer;
 
 /**
- * The local selection on each poll, and one vote or new poll at a time from the press to its
- * outcome. No Android types, so a host test can drive it. All calls happen on one thread.
+ * The local selection on each poll, and one vote, added option or new poll at a time from the
+ * press to its outcome. No Android types, so a host test can drive it. All calls happen on one thread.
  *
  * <p>The server requests behind these commands are unverified against a live account.
  */
@@ -23,19 +23,26 @@ final class PollFlow {
     static final String SENDING = ChatManageFlow.SENDING;
     static final String VOTED = "Vote counted.";
     static final String CREATED = "Poll created.";
+    static final String ADDED = "Option added.";
+    static final String NOT_CONFIRMED = "Not confirmed: the option may or may not have been added. "
+            + "It will not be sent again; check the poll before trying again.";
     static final String FAILED = "Failed. Nothing changed.";
     static final String UNKNOWN = "Unknown: Messenger has not confirmed this. It may or may not have happened. "
             + "It will not be sent again; check the chat before trying again.";
 
     static final class Command {
         final String thread;
-        /** The poll voted on, or 0 for a new poll. */
+        /** The poll voted on or added to, or 0 for a new poll. */
         final long poll;
         final long[] selected;
         final String question;
         final String[] options;
+        /** The option to add, or null. */
+        final String added;
 
-        private Command(String thread, long poll, long[] selected, String question, String[] options) {
+        private Command(String thread, long poll, long[] selected, String question, String[] options,
+                String added) {
+            this.added = added;
             this.thread = thread;
             this.poll = poll;
             this.selected = selected;
@@ -44,16 +51,22 @@ final class PollFlow {
         }
 
         static Command vote(String thread, long poll, long[] selected) {
-            return new Command(thread, poll, selected, "", new String[0]);
+            return new Command(thread, poll, selected, "", new String[0], null);
         }
 
         /** Only for a question and options that {@link Polls#problem} accepts. */
         static Command create(String thread, String question, List<String> options) {
             return new Command(thread, 0, new long[0], Polls.trim(question),
-                    Polls.filled(options).toArray(new String[0]));
+                    Polls.filled(options).toArray(new String[0]), null);
         }
 
-        boolean isVote() { return poll != 0; }
+        /** The vote is not named: the one saved when it leaves is sent with it. */
+        static Command add(String thread, long poll, String option) {
+            return new Command(thread, poll, new long[0], "", new String[0], Polls.trim(option));
+        }
+
+        boolean isVote() { return poll != 0 && added == null; }
+        boolean isAdd() { return added != null; }
     }
 
     interface Port {
@@ -125,8 +138,21 @@ final class PollFlow {
         send(command, null);
     }
 
-    /** Whether a new poll can be started now; says why when it cannot. */
+    /** Whether a new poll or option can be started now; says why when it cannot. */
     boolean offer() { return !closed && free(); }
+
+    /** The Add button of the one-field form, which is the consent. {@code queued} closes the form. */
+    void add(String thread, Polls.Poll shown, String option, Runnable queued) {
+        if (closed || !free()) return;
+        String problem = Polls.optionProblem(shown, option);
+        if (problem != null) {
+            screen.status(problem);
+            return;
+        }
+        Command command = Command.add(thread, shown.id, option);
+        active = command;
+        send(command, queued);
+    }
 
     /** {@code queued} runs once the command has been accepted, for the form that should then close. */
     void create(Command command, Runnable queued) {
@@ -188,10 +214,11 @@ final class PollFlow {
             }
             // "absent" means the session that took the command is gone, so its fate is not known.
             if ("done".equals(state)) {
-                picked.remove(command.poll);
-                finish(command, command.isVote() ? VOTED : CREATED);
+                // Ticks not yet sent stay when an option was added.
+                if (command.isVote()) picked.remove(command.poll);
+                finish(command, command.isVote() ? VOTED : command.isAdd() ? ADDED : CREATED);
             } else {
-                finish(command, "failed".equals(state) ? FAILED : UNKNOWN);
+                finish(command, "failed".equals(state) ? FAILED : command.isAdd() ? NOT_CONFIRMED : UNKNOWN);
             }
         };
         timer.post(poll, POLL_MS);
@@ -199,7 +226,7 @@ final class PollFlow {
 
     private void finish(Command command, String text) {
         active = null;
-        if (command.isVote() && !VOTED.equals(text)) notes.put(command.poll, text);
+        if (command.poll != 0 && !VOTED.equals(text) && !ADDED.equals(text)) notes.put(command.poll, text);
         screen.status(text);
         screen.changed();
     }

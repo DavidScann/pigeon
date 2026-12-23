@@ -41,6 +41,29 @@ pub fn valid_poll(question: &str, options: &[String]) -> bool {
             .all(|(index, option)| clean(option, MAX_CHOICE_CHARS) && !options[..index].contains(option))
 }
 
+/// Options added to a poll: trimmed, short, distinct, and no more than a new one holds.
+pub fn valid_added(added: &[String]) -> bool {
+    added.len() <= MAX_POLL_CHOICES
+        && added
+            .iter()
+            .enumerate()
+            .all(|(index, option)| clean(option, MAX_CHOICE_CHARS) && !added[..index].contains(option))
+}
+
+/// Option texts as a payload carries them: a list of strings, as a new poll sends them. That
+/// `added_options` takes the same form is an assumption; this is the one place that says so.
+fn text_list(texts: &[String]) -> String {
+    let mut list = String::from("[");
+    for (index, text) in texts.iter().enumerate() {
+        if index > 0 {
+            list.push(',');
+        }
+        push_string(&mut list, text);
+    }
+    list.push(']');
+    list
+}
+
 /// Distinct positive option IDs. Empty takes every vote back.
 pub fn valid_selection(selected: &[i64]) -> bool {
     selected.len() <= MAX_SELECTED
@@ -56,11 +79,12 @@ pub struct CreatePoll<'a> {
     pub options: &'a [String],
 }
 
-/// The whole selection, which replaces the old one.
+/// The whole selection, which replaces the old one, and any options to add to the poll.
 pub struct VotePoll<'a> {
     pub thread_key: i64,
     pub poll_id: i64,
     pub selected: &'a [i64],
+    pub added: &'a [String],
 }
 
 impl fmt::Debug for CreatePoll<'_> {
@@ -96,18 +120,10 @@ impl Task for CreatePoll<'_> {
         if !valid_poll(self.question, self.options) {
             return Err(RequestError::InvalidField("poll"));
         }
-        let mut options = String::from("[");
-        for (index, option) in self.options.iter().enumerate() {
-            if index > 0 {
-                options.push(',');
-            }
-            push_string(&mut options, option);
-        }
-        options.push(']');
         Ok(JsonObject::new()
             .string("question_text", self.question)
             .int("thread_key", self.thread_key)
-            .raw("options", &options)
+            .raw("options", &text_list(self.options))
             .int("sync_group", 1)
             .finish())
     }
@@ -124,7 +140,7 @@ impl Task for VotePoll<'_> {
 
     fn payload(&self) -> Result<String, RequestError> {
         check_thread(self.thread_key)?;
-        if self.poll_id <= 0 || !valid_selection(self.selected) {
+        if self.poll_id <= 0 || !valid_selection(self.selected) || !valid_added(self.added) {
             return Err(RequestError::InvalidField("poll"));
         }
         let selected: Vec<_> = self.selected.iter().map(i64::to_string).collect();
@@ -132,7 +148,7 @@ impl Task for VotePoll<'_> {
             .int("thread_key", self.thread_key)
             .int("poll_id", self.poll_id)
             .raw("selected_options", &format!("[{}]", selected.join(",")))
-            .raw("added_options", "[]")
+            .raw("added_options", &text_list(self.added))
             .int("sync_group", 1)
             .finish())
     }
@@ -155,13 +171,13 @@ mod tests {
             create.payload().unwrap(),
             r#"{"question_text":"Lunch?","thread_key":4242,"options":["Ramen","Say \"yes\""],"sync_group":1}"#
         );
-        let vote = VotePoll { thread_key: 4242, poll_id: 77, selected: &[5, 9] };
+        let vote = VotePoll { thread_key: 4242, poll_id: 77, selected: &[5, 9], added: &[] };
         assert_eq!((vote.label(), vote.queue_name().as_str()), ("164", "poll_update"));
         assert_eq!(
             vote.payload().unwrap(),
             r#"{"thread_key":4242,"poll_id":77,"selected_options":[5,9],"added_options":[],"sync_group":1}"#
         );
-        let none = VotePoll { thread_key: 4242, poll_id: 77, selected: &[] };
+        let none = VotePoll { thread_key: 4242, poll_id: 77, selected: &[], added: &[] };
         assert_eq!(
             none.payload().unwrap(),
             r#"{"thread_key":4242,"poll_id":77,"selected_options":[],"added_options":[],"sync_group":1}"#
@@ -183,10 +199,33 @@ mod tests {
         assert!(!valid_poll("q", &many));
         assert!(valid_poll("q", &many[..MAX_POLL_CHOICES]));
         for bad in [&[0][..], &[-1], &[3, 3]] {
-            assert!(VotePoll { thread_key: 1, poll_id: 1, selected: bad }.payload().is_err());
+            assert!(VotePoll { thread_key: 1, poll_id: 1, selected: bad, added: &[] }.payload().is_err());
         }
-        assert!(VotePoll { thread_key: 0, poll_id: 1, selected: &[] }.payload().is_err());
-        assert!(VotePoll { thread_key: 1, poll_id: 0, selected: &[] }.payload().is_err());
+        assert!(VotePoll { thread_key: 0, poll_id: 1, selected: &[], added: &[] }.payload().is_err());
+        assert!(VotePoll { thread_key: 1, poll_id: 0, selected: &[], added: &[] }.payload().is_err());
         assert!(CreatePoll { thread_key: 0, question: "q", options: &two }.payload().is_err());
+    }
+
+    #[test]
+    fn an_added_option_goes_with_the_current_selection() {
+        let added = ["a \"b\"".to_owned()];
+        let task = VotePoll { thread_key: 4242, poll_id: 77, selected: &[5], added: &added };
+        assert_eq!(
+            task.payload().unwrap(),
+            r#"{"thread_key":4242,"poll_id":77,"selected_options":[5],"added_options":["a \"b\""],"sync_group":1}"#
+        );
+        let long = "x".repeat(MAX_CHOICE_CHARS + 1);
+        let many: Vec<String> = (0..=MAX_POLL_CHOICES).map(|i| i.to_string()).collect();
+        for bad in [
+            vec![String::new()],
+            vec![" a".to_owned()],
+            vec!["a\nb".to_owned()],
+            vec![long],
+            vec!["a".to_owned(), "a".to_owned()],
+            many,
+        ] {
+            let task = VotePoll { thread_key: 1, poll_id: 1, selected: &[], added: &bad };
+            assert!(task.payload().is_err());
+        }
     }
 }

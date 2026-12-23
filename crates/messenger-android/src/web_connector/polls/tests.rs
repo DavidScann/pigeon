@@ -34,6 +34,9 @@ impl PollGateway for Fake {
     fn vote(&mut self, key: i64, poll: i64, selected: &[i64]) -> Option<i64> {
         self.task(format!("vote {key} {poll} {selected:?}"))
     }
+    fn add(&mut self, key: i64, poll: i64, selected: &[i64], option: &str) -> Option<i64> {
+        self.task(format!("add {key} {poll} {selected:?} {option}"))
+    }
 }
 
 struct Fixture {
@@ -370,4 +373,63 @@ fn a_new_poll_is_done_only_when_a_new_matching_poll_arrives() {
     f.dispatch(45);
     assert_eq!(f.state(again), "unknown");
     assert_eq!(f.gateway.sent.len(), 2);
+}
+
+#[test]
+fn an_added_option_keeps_the_vote_and_leaves_once() {
+    let mut f = Fixture::new();
+    persist(&mut f.store, OWN, &[vote(POLL, 2, 7, false), vote(POLL, 1, 8, false)]).unwrap();
+    let request = f.shared.queue_poll_option(&GROUP.to_string(), POLL, "  Soup ").unwrap();
+    assert!(f.gateway.sent.is_empty(), "queued only");
+    assert_eq!(f.vote(&[1]), None, "one at a time");
+    // The vote changes before it leaves: the current one is what must be kept.
+    persist(&mut f.store, OWN, &[vote(POLL, 1, 7, false)]).unwrap();
+    f.dispatch(0);
+    f.dispatch(1);
+    assert_eq!(f.gateway.sent, ["add 42 500 [1, 2] Soup"]);
+    assert_eq!(f.state(request), "sent");
+    f.answer(ChatOutcome::Confirmed);
+    assert_eq!(f.state(request), "sent", "an answer is not the server's rows");
+    f.arrive(&[vote(POLL, 1, 8, false)]);
+    assert_eq!(f.state(request), "sent", "a vote lists no option");
+    f.arrive(&[option(POLL, 4, "Curry")]);
+    assert_eq!(f.state(request), "sent", "another option");
+    f.arrive(&[option(POLL, 3, "Soup")]);
+    assert_eq!(f.state(request), "done");
+    assert_eq!(f.store.poll_selection(OWN, "42", POLL).unwrap().unwrap().mine, [1, 2]);
+    assert_eq!(f.gateway.sent.len(), 1);
+}
+
+#[test]
+fn an_option_is_added_only_with_room_and_once() {
+    let mut f = Fixture::new();
+    let group = GROUP.to_string();
+    for text in ["", "  ", "Ramen", " Tacos ", "a\nb"] {
+        assert_eq!(f.shared.queue_poll_option(&group, POLL, text), None, "{text:?}");
+    }
+    assert_eq!(f.shared.queue_poll_option(&group, POLL, &"x".repeat(101)), None);
+    assert_eq!(f.shared.queue_poll_option(&group, 501, "Soup"), None, "unknown poll");
+    assert_eq!(f.shared.queue_poll_option(&DIRECT.to_string(), POLL, "Soup"), None);
+    f.shared.set_sending_allowed(false);
+    assert_eq!(f.shared.queue_poll_option(&group, POLL, "Soup"), None);
+    f.shared.set_sending_allowed(true);
+
+    // It arrives from someone else before ours leaves: nothing is sent.
+    let late = f.shared.queue_poll_option(&group, POLL, "Soup").unwrap();
+    persist(&mut f.store, OWN, &[option(POLL, 3, "Soup")]).unwrap();
+    f.dispatch(0);
+    assert_eq!(f.state(late), "failed");
+    assert!(f.gateway.sent.is_empty());
+
+    let more: Vec<Record> = (4..=9).map(|id| option(POLL, id, &format!("Option {id}"))).collect();
+    persist(&mut f.store, OWN, &more).unwrap();
+    let tenth = f.shared.queue_poll_option(&group, POLL, "Tenth").unwrap();
+    f.dispatch(0);
+    assert_eq!(f.state(tenth), "sent");
+    f.answer(ChatOutcome::Unanswered);
+    assert_eq!(f.state(tenth), "unknown");
+    f.dispatch(100);
+    assert_eq!(f.gateway.sent.len(), 1, "never again by itself");
+    persist(&mut f.store, OWN, &[option(POLL, 10, "Tenth")]).unwrap();
+    assert_eq!(f.shared.queue_poll_option(&group, POLL, "Eleventh"), None, "the poll is full");
 }

@@ -51,7 +51,7 @@ final class PollActions implements PollFlow.Port, PollFlow.Screen {
     View card(String thread, String[] row) {
         Polls.Poll poll = Polls.parse(row);
         if (poll == null || !usable()) return null;
-        PollCard card = new PollCard(activity, palette, thread, poll, flow, this::showVoters);
+        PollCard card = new PollCard(activity, palette, thread, poll, flow, this::showVoters, this::addOption);
         cards.put(card, Boolean.TRUE);
         return card;
     }
@@ -59,6 +59,27 @@ final class PollActions implements PollFlow.Port, PollFlow.Screen {
     private void showVoters(Polls.Choice choice) {
         if (usable()) ask(new ChatQuestion(activity).setTitle(choice.text)
                 .setMessage(Polls.voters(choice)).setPositiveButton("Close", null).create());
+    }
+
+    /** One field for one more option. Its Add button is what sends it. */
+    private void addOption(String thread, Polls.Poll poll) {
+        if (!usable() || !flow.offer()) return;
+        int pad = Math.round(activity.getResources().getDisplayMetrics().density * 20);
+        LinearLayout column = new LinearLayout(activity);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(pad, pad / 2, pad, 0);
+        EditText option = field("Option");
+        column.addView(option);
+        AlertDialog next = new ChatQuestion(activity).setTitle("Add option")
+                .setMessage("Everyone in this chat will see it.").setView(column)
+                .setPositiveButton("Add", null).setNegativeButton("Cancel", null).create();
+        // Set after showing, so that a mistake does not close the form and lose what was typed.
+        next.setOnShowListener(shown -> next.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            if (usable()) flow.add(thread, poll, option.getText().toString(), () -> dismiss(next));
+        }));
+        dismiss(form);
+        form = next;
+        next.show();
     }
 
     /** The form for a new poll in this chat. */
@@ -193,6 +214,8 @@ final class PollActions implements PollFlow.Port, PollFlow.Screen {
                     if (handle() == session && sendingAllowed()) {
                         queued = command.isVote()
                                 ? NativePolls.voteNative(session, command.thread, command.poll, command.selected)
+                                : command.isAdd()
+                                ? NativePolls.addOptionNative(session, command.thread, command.poll, command.added)
                                 : NativePolls.createNative(session, command.thread, command.question,
                                         command.options);
                     }

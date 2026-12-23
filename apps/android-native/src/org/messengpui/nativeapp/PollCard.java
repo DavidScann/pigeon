@@ -21,6 +21,11 @@ final class PollCard extends LinearLayout {
         void show(Polls.Choice choice);
     }
 
+    /** Opens the one-field form for another option. */
+    interface Adder {
+        void add(String thread, Polls.Poll poll);
+    }
+
     static final int MAX_WIDTH_DP = 340;
 
     private final String thread;
@@ -28,9 +33,12 @@ final class PollCard extends LinearLayout {
     private final PollFlow flow;
     private final Palette palette;
     private final Voters voters;
+    private final Adder adder;
 
-    PollCard(Context context, Palette palette, String thread, Polls.Poll poll, PollFlow flow, Voters voters) {
+    PollCard(Context context, Palette palette, String thread, Polls.Poll poll, PollFlow flow, Voters voters,
+            Adder adder) {
         super(context);
+        this.adder = adder;
         this.thread = thread;
         this.poll = poll;
         this.flow = flow;
@@ -102,6 +110,20 @@ final class PollCard extends LinearLayout {
                 count.setOnClickListener(view -> voters.show(choice));
             }
             addView(count, new LayoutParams(-1, -2));
+        }
+        if (poll.choices.size() < Polls.MAX_OPTIONS) {
+            TextView more = new TextView(getContext()) {
+                @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+            };
+            more.setText("Add option");
+            more.setTextSize(14);
+            more.setTextColor(palette.link);
+            more.setGravity(Gravity.CENTER);
+            more.setMinHeight(dp(48));
+            more.setFocusable(true);
+            more.setEnabled(!flow.sending(poll.id));
+            more.setOnClickListener(view -> adder.add(thread, poll));
+            addView(more, new LayoutParams(-1, -2));
         }
         Button vote = new Button(getContext());
         vote.setText("Vote");
