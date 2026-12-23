@@ -33,7 +33,7 @@ def main():
         "MessageActions", "MessageActionIcon", "MessageOverlay", "MessageOverlayPlacement",
         "ComposerPanel", "ComposerPanelState", "ComposerFold", "AttachChoices", "AttachSheet", "AttachmentInput", "FileBatch", "HoldToRecord", "PictureInput",
         "EmojiCatalog", "EmojiSearch",
-        "VoiceBubble", "VoicePlayer", "VoiceRows",
+        "VoiceBubble", "VoicePlayer", "VoiceRows", "TypingDots",
         "ScreenParts", "PinnedList", "ReactionSheet", "SettingsRows", "SettingsList", "DarkMode", "LogOutQuestion", "MessengerSyncState",
     )]
     sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")

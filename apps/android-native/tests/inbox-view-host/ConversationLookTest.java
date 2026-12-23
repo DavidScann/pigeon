@@ -594,7 +594,7 @@ public final class ConversationLookTest {
 
     private static void aMessageOnItsWayHasAnEmptyRing() {
         Chat chat = new Chat(ours("a", 1, true, false));
-        check(chat.adapter.getCount() == 1 && chat.adapter.getViewTypeCount() == 5, "nothing on its way");
+        check(chat.adapter.getCount() == 1 && chat.adapter.getViewTypeCount() == 6, "nothing on its way");
         chat.adapter.waiting(onTheirWay("on its way"));
         check(chat.adapter.getCount() == 2 && chat.adapter.getItemViewType(1) == 4 && chat.adapter.key(1) == null
                 && chat.adapter.time(1) == 0, "a last row that names no saved message");

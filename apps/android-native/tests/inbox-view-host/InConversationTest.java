@@ -1,5 +1,6 @@
 package org.messengpui.nativeapp;
 
+import android.animation.ValueAnimator;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -29,6 +30,9 @@ public final class InConversationTest {
         leavingTheChatStops();
         theBarCanBeDragged();
         otherRowsKeepTheirLabel();
+        typingIsABubbleAtTheEnd();
+        typingDoesNotMoveAReaderFurtherUp();
+        theDotsRunOnlyWhileDrawn();
         System.out.println("PASS " + assertions + " in conversation assertions.");
     }
 
@@ -360,5 +364,89 @@ public final class InConversationTest {
             LinearLayout several = chat.row("a1", row);
             check(bubble(several) == null && says(several, "2 attachments"), "several are still chosen from a list");
         }
+    }
+
+    private static int last(Chat chat) { return chat.h.adapter.getCount() - 1; }
+
+    private static void typingIsABubbleAtTheEnd() {
+        try (Chat chat = new Chat(text("t2", 2000), text("t1", 1000))) {
+            View.announced.clear();
+            int rows = chat.h.adapter.getCount();
+            chat.typing = new String[] {"Robin"};
+            chat.h.view.refreshSend();
+            check(chat.h.adapter.getCount() == rows + 1, "one more row");
+            View bubble = chat.h.adapter.getView(last(chat), null, chat.h.rows);
+            check(child(bubble, TypingDots.class) != null && "Robin is typing…".equals(described(bubble)),
+                    "the dots, named for TalkBack " + described(bubble));
+            TextView picture = child(bubble, TextView.class);
+            check(picture.getVisibility() == View.VISIBLE && "R".contentEquals(picture.getText()), "a group: the picture");
+            check(!chat.h.banner.getText().toString().contains("typing"), "not in the header too");
+            check(chat.h.adapter.time(last(chat)) == 0 && chat.h.adapter.find(null) < 0, "it is no message");
+            check(View.announced.equals(Arrays.asList("Robin is typing…")), "said once " + View.announced);
+            chat.h.view.refreshSend();
+            chat.h.view.refreshSend();
+            chat.read(text("t2", 2000), text("t1", 1000));
+            check(View.announced.size() == 1 && chat.h.adapter.getCount() == rows + 1, "not at each update");
+            View again = chat.h.adapter.getView(last(chat), bubble, chat.h.rows);
+            check(again == bubble, "its row is reused");
+            chat.typing = new String[0];
+            chat.h.view.refreshSend();
+            View one = chat.h.adapter.getView(last(chat), bubble, chat.h.rows);
+            check(child(one, TextView.class).getVisibility() == View.INVISIBLE, "a one-to-one has no picture");
+            check("Typing…".equals(described(one)), described(one));
+            chat.typing = null;
+            chat.h.view.refreshSend();
+            check(chat.h.adapter.getCount() == rows, "gone when they stop");
+            chat.typing = new String[] {"Robin"};
+            chat.h.view.refreshSend();
+            check(View.announced.size() == 3, "starting again is said again");
+            chat.h.view.back();
+            chat.settle();
+            check(chat.h.adapter.getCount() == 1, "no bubble in the chat list");
+        } finally { View.announced.clear(); }
+    }
+
+    private static void typingDoesNotMoveAReaderFurtherUp() {
+        NativeInbox.Message[] page = new NativeInbox.Message[12];
+        for (int i = 0; i < page.length; i++) page[i] = text("m" + (12 - i), (12 - i) * 1000L);
+        try (Chat chat = new Chat(page)) {
+            chat.h.rows.layout(0, 0, 240, 600);
+            chat.h.rows.setSelectionFromTop(3, 0);
+            chat.typing = new String[] {"Robin"};
+            chat.h.view.refreshSend();
+            chat.h.rows.layout(0, 0, 240, 600);
+            check(chat.h.rows.getFirstVisiblePosition() == 3, "a reader further up stays "
+                    + chat.h.rows.getFirstVisiblePosition());
+            chat.typing = null;
+            chat.h.view.refreshSend();
+            chat.h.rows.layout(0, 0, 240, 600);
+            check(chat.h.rows.getFirstVisiblePosition() == 3, "when it goes too");
+            int end = chat.h.adapter.getCount() - 1;
+            chat.h.rows.setSelectionFromTop(end, 0);
+            chat.typing = new String[] {"Robin"};
+            chat.h.view.refreshSend();
+            chat.h.rows.layout(0, 0, 240, 600);
+            check(chat.h.rows.getFirstVisiblePosition() == end + 1, "a reader at the newest sees it "
+                    + chat.h.rows.getFirstVisiblePosition());
+        }
+    }
+
+    private static void theDotsRunOnlyWhileDrawn() {
+        try (Chat chat = new Chat(text("t1", 1000))) {
+            chat.typing = new String[0];
+            chat.h.view.refreshSend();
+            TypingDots dots = child(chat.h.adapter.getView(last(chat), null, chat.h.rows), TypingDots.class);
+            check(!dots.runDelayed(), "nothing is scheduled before it is drawn");
+            check(dots.drawForTest() && dots.runDelayed(), "drawn, it asks for one more frame");
+            check(!dots.runDelayed(), "and only one");
+            ValueAnimator.enabledForTest = false;
+            dots.drawForTest();
+            check(!dots.runDelayed(), "no motion when animations are off");
+            ValueAnimator.enabledForTest = true;
+            dots.drawForTest();
+            dots.windowVisibilityForTest(View.VISIBLE);
+            check(dots.runDelayed(), "pending while drawn");
+        } finally { ValueAnimator.enabledForTest = true; }
+        check(TypingDots.lift(0) == 0 && TypingDots.lift(240) > 0.99f && TypingDots.lift(600) == 0, "one rise a round");
     }
 }

@@ -205,6 +205,8 @@ final class NativeInboxView {
     }
     private final Features features;
     private final Palette palette;
+    /** What was last said aloud about someone typing, or null while nobody does. */
+    private String announced;
     /** The history rows the features were last told about. */
     private List<NativeInbox.Message> heard;
 
@@ -950,6 +952,7 @@ final class NativeInboxView {
         boolean waited = adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply,
                 waiting(state));
         if (!history) showTypingRows();
+        boolean typed = showTypist();
         if (changed || firstPage || reset) {
             if (history && state.selectedMessageId == null) restoreHistory(controller.historyPosition(state));
             else rows.restorePosition(adapter.receivedPosition(pane.firstVisible), pane.topOffsetPx);
@@ -961,7 +964,7 @@ final class NativeInboxView {
             else if (newest && history) rows.followEnd();
             else rows.restorePosition(newest ? 0 : at >= 0 ? at : Math.min(heldPosition, adapter.getCount() - 1),
                     newest ? 0 : heldTop);
-        } else if (waited && end) rows.followEnd();
+        } else if ((waited || typed) && end) rows.followEnd();
         showNotice();
         if (state.selectedMessageId == null) litWindow = null;
         else if (readOnly && history && pane.loaded && !state.selectedMessageId.equals(litWindow)
@@ -2363,7 +2366,8 @@ final class NativeInboxView {
         String text = sendBar != null && sendBar.visible() ? sendBar.notice() : baseBanner;
         if (features != null && sendThread != null) {
             if (features.muted(sendThread)) text += text.isEmpty() ? "Messages muted" : " · Messages muted";
-            String[] typers = features.typing(sendThread);
+            // Where the chat has a bubble at its end for this, the header does not say it too.
+            String[] typers = typingBubble() ? null : features.typing(sendThread);
             if (typers != null) {
                 String said = NativeWebInbox.typing(typers);
                 text = text.isEmpty() ? said : said + " · " + text;
@@ -2425,6 +2429,39 @@ final class NativeInboxView {
         }
         if (sendThread != null) showBanner();
         showTypingRows();
+        boolean follow = displayed != null && displayed.screen == Screen.HISTORY && rows.atEnd();
+        if (showTypist() && follow) rows.followEnd();
+    }
+
+    /** Whether the open chat shows who types as a bubble: it has messages and is not opened at an older one. */
+    private boolean typingBubble() {
+        return displayed != null && displayed.screen == Screen.HISTORY && displayed.selectedMessageId == null
+                && Objects.equals(sendThread, displayed.selectedThreadId) && !displayed.history.rows.isEmpty();
+    }
+
+    /** Puts the typing bubble at the chat's end or takes it away, and says once who started. */
+    private boolean showTypist() {
+        if (features == null || adapter == null) return false;
+        String[] names = sendThread != null && typingBubble() ? features.typing(sendThread) : null;
+        NativeInboxAdapter.Typist typist = names == null ? null : new NativeInboxAdapter.Typist(sendThread, names,
+                names.length == 0 ? null : senderNamed(displayed.history.rows, names[0]));
+        String said = typist == null ? null : typist.said();
+        if (said != null && !said.equals(announced)) rows.announceForAccessibility(said);
+        announced = said;
+        return adapter.typist(typist);
+    }
+
+    /** The one person in these messages with this name, for their picture. Null when none or more than one. */
+    private String senderNamed(List<NativeInbox.Message> page, String name) {
+        String wanted = name.trim(), found = null;
+        if (wanted.isEmpty()) return null;
+        for (NativeInbox.Message message : page) {
+            if (message.senderName == null || !wanted.equals(message.senderName.trim())
+                    || controller.fromOwner(message)) continue;
+            if (found != null && !found.equals(message.senderId)) return null;
+            found = message.senderId;
+        }
+        return found;
     }
 
     /** The list says who is being typed to it. Only the rows that change are drawn again. */

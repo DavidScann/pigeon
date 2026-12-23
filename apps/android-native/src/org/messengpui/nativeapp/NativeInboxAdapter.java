@@ -61,6 +61,8 @@ final class NativeInboxAdapter extends BaseAdapter {
     private List<Pending> pending = Collections.emptyList();
     private Screen screen;
     private String anchor;
+    /** Who types in the open chat, shown as a bubble after its last row, or null. */
+    private Typist typist;
     /** Our new messages whose saved rows are not shown yet, oldest first. */
     private List<NativeSendFlow.Waiting> waiting = Collections.emptyList();
     /** The mark each of our messages that has one carries, by ID, worked out once for the rows submitted. */
@@ -174,6 +176,44 @@ final class NativeInboxAdapter extends BaseAdapter {
         return true;
     }
 
+    /** Someone typing: their names as {@link NativeWebSession#typingNative} gives them. */
+    static final class Typist {
+        final String[] names;
+        /** The first one's ID for their picture, or null when it is not known. */
+        final String sender;
+        final String thread;
+
+        Typist(String thread, String[] names, String sender) {
+            this.thread = thread;
+            this.names = names;
+            this.sender = sender;
+        }
+
+        String said() { return NativeWebInbox.typing(names); }
+
+        @Override public boolean equals(Object other) {
+            if (!(other instanceof Typist)) return false;
+            Typist that = (Typist) other;
+            return thread.equals(that.thread) && java.util.Arrays.equals(names, that.names)
+                    && Objects.equals(sender, that.sender);
+        }
+
+        @Override public int hashCode() { return thread.hashCode() + java.util.Arrays.hashCode(names); }
+    }
+
+    /** Shows or removes the typing bubble. True when that changed the list. */
+    boolean typist(Typist next) {
+        if (Objects.equals(typist, next)) return false;
+        typist = next;
+        notifyDataSetChanged();
+        return true;
+    }
+
+    /** Whether the last row is the typing bubble. */
+    private boolean typingRow() {
+        return typist != null && screen == Screen.HISTORY && !messages.isEmpty();
+    }
+
     /** How many rows there are before those of messages on their way. */
     private int saved() { return messages.size() + pending.size(); }
 
@@ -271,19 +311,27 @@ final class NativeInboxAdapter extends BaseAdapter {
         return -1;
     }
 
-    @Override public int getCount() { return saved() + (screen == Screen.HISTORY ? waiting.size() : 0); }
+    private int sent() { return saved() + (screen == Screen.HISTORY ? waiting.size() : 0); }
+    @Override public int getCount() { return sent() + (typingRow() ? 1 : 0); }
     @Override public Object getItem(int position) {
+        if (position >= sent()) return typist;
         return position < messages.size() ? messages.get(receivedIndex(position))
                 : position < saved() ? pending.get(position - messages.size()) : waiting.get(position - saved());
     }
-    @Override public int getViewTypeCount() { return 5; }
+    @Override public int getViewTypeCount() { return 6; }
     @Override public int getItemViewType(int position) {
-        return position >= saved() ? 4 : position >= messages.size() ? 1 : screen != Screen.HISTORY ? 0
+        return position >= sent() ? 5 : position >= saved() ? 4 : position >= messages.size() ? 1 : screen != Screen.HISTORY ? 0
                 : messages.get(receivedIndex(position)).event() ? 3 : 2;
     }
     @Override public long getItemId(int position) { return position; }
 
     @Override public View getView(int position, View recycled, ViewGroup parent) {
+        if (position >= sent()) {
+            TypingRow row = recycled != null && recycled.getTag() instanceof TypingRow
+                    ? (TypingRow) recycled.getTag() : new TypingRow();
+            row.bind(typist);
+            return row.container;
+        }
         if (position >= saved()) {
             WaitingRow row = recycled != null && recycled.getTag() instanceof WaitingRow
                     ? (WaitingRow) recycled.getTag() : new WaitingRow();
@@ -1042,6 +1090,56 @@ final class NativeInboxAdapter extends BaseAdapter {
             container.setGravity(Gravity.CENTER_HORIZONTAL);
             if (card != null) container.addView(card, new LinearLayout.LayoutParams(-1, -2));
             line.setPadding(0, 0, 0, card == null ? 0 : dp(6));
+        }
+    }
+
+    /** The other side's bubble with three moving dots, where their message will appear. */
+    private final class TypingRow {
+        final LinearLayout container = new LinearLayout(context);
+        final TextView avatar = new TextView(context);
+        final GradientDrawable circle = new GradientDrawable();
+        final GradientDrawable bubble = new GradientDrawable();
+        final TypingDots dots = new TypingDots(context);
+
+        TypingRow() {
+            container.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
+            container.setGravity(Gravity.BOTTOM);
+            container.setPaddingRelative(dp(8), dp(5), dp(14), dp(2));
+            circle.setCornerRadius(dp(PICTURE_DP / 2));
+            avatar.setGravity(Gravity.CENTER);
+            avatar.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            avatar.setTextColor(Color.WHITE);
+            avatar.setIncludeFontPadding(false);
+            avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams gutter = new LinearLayout.LayoutParams(dp(PICTURE_DP), dp(PICTURE_DP));
+            gutter.setMarginEnd(dp(GUTTER_DP - PICTURE_DP));
+            container.addView(avatar, gutter);
+            bubble.setCornerRadius(dp(19));
+            bubble.setColor(palette.incoming);
+            dots.setBackground(bubble);
+            dots.color(palette.muted);
+            dots.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            container.addView(dots, new LinearLayout.LayoutParams(dp(58), dp(38)));
+            container.setFocusable(true);
+            container.setTag(this);
+        }
+
+        void bind(Typist who) {
+            // Only a group names who types; in a one-to-one the gutter stays empty.
+            boolean named = who.names.length > 0;
+            String name = named ? who.names[0].trim() : "";
+            avatar.setVisibility(named ? View.VISIBLE : View.INVISIBLE);
+            if (named) {
+                circle.setColor(avatarColor(who.sender == null ? name : who.sender));
+                avatar.setBackground(circle);
+                avatar.setText(initial(name));
+            }
+            if (features != null) {
+                features.avatar(avatar, named && who.sender != null ? pictureKey(who.sender, who.thread) : null);
+            }
+            container.setContentDescription(who.said());
+            // A row taken up again can keep its old picture: drawing it starts the dots.
+            dots.invalidate();
         }
     }
 
