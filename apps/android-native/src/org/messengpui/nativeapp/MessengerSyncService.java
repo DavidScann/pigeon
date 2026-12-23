@@ -63,6 +63,16 @@ public final class MessengerSyncService extends Service {
         context.startForegroundService(new Intent(context, MessengerSyncService.class));
     }
 
+    /** Whether a lost connection waits to be tried again, and whether the person asked not to wait. */
+    private static volatile boolean waiting, hurried;
+
+    /** Tries a lost connection again at the next tick. False when none is waiting. Repeats add nothing. */
+    static boolean hurry() {
+        if (!waiting || MessengerSyncState.signingOut) return false;
+        hurried = true;
+        return true;
+    }
+
     /** Ends the session and the notification. */
     static void stop(Context context) {
         context.stopService(new Intent(context, MessengerSyncService.class));
@@ -347,9 +357,10 @@ public final class MessengerSyncService extends Service {
         } catch (Exception ignored) { }
         boolean lost = phase.equals("disconnected") && !permanent || phase.equals("failed") && TRANSIENT.contains(error);
         if (phase.equals("live")) { backoff = RETRY_FIRST_MS; retryAt = 0; }
-        if (!lost || MessengerSyncState.signingOut) { if (!lost) retryAt = 0; return false; }
+        waiting = lost && !MessengerSyncState.signingOut;
+        if (!waiting) { if (!lost) retryAt = 0; hurried = false; return false; }
         if (retryAt == 0) retryAt = now + backoff;
-        return now >= retryAt;
+        return hurried || now >= retryAt;
     }
 
     /** Ends the lost session and opens a fresh one after the encrypted client has had time to stop. */
@@ -357,6 +368,7 @@ public final class MessengerSyncService extends Service {
         long old = handle;
         handle = 0;
         retryAt = 0;
+        waiting = hurried = false;
         backoff = Math.min(backoff * 2, RETRY_MAX_MS);
         if (old != 0) NativeWebSession.stopNative(old);
         MessageNotifier.regate(this, account, alerts, java.util.Collections.<String>emptySet());

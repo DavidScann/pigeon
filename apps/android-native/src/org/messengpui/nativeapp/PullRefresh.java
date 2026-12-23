@@ -8,14 +8,14 @@ import android.widget.TextView;
 import java.util.function.BooleanSupplier;
 
 /**
- * The sign over the top of the chat list: it follows a pull down, then says what is being waited for. It
+ * The sign over the top of the chat list: it follows a pull down, then says what the pull did. It
  * lies over the list and takes no touches. Nothing runs while it is hidden, and nothing in it animates.
  */
 final class PullRefresh extends TextView {
     static final String PULL = "Pull to refresh", RELEASE = "Release to refresh", WAITING = "Refreshing\u2026";
-    static final String OFFLINE = "No connection";
-    /** The longest an answer is waited for, and how long a notice stays. */
-    static final int ANSWER_MS = 10_000, NOTICE_MS = 2_500;
+    static final String CONNECTING = "Connecting\u2026", OFFLINE = "No connection";
+    /** How long each sign stays. The list is read from this device, which takes a moment at most. */
+    static final int READ_MS = 700, NOTICE_MS = 2_500;
     static final int TRIGGER_DP = 96;
 
     private final float density;
@@ -45,9 +45,6 @@ final class PullRefresh extends TextView {
     }
 
     private int dp(float value) { return Math.round(value * density); }
-
-    /** Whether an answer is still being waited for. */
-    boolean waiting() { return busy; }
 
     enum Touch { PASS, CLAIMED, OWNED }
 
@@ -92,18 +89,12 @@ final class PullRefresh extends TextView {
         setVisibility(View.VISIBLE);
     }
 
-    /** A request is under way; the sign goes when {@link #done} is called, or after a while. */
-    void await() {
-        show(WAITING);
+    /** Says so for a while, in which the list cannot be pulled again. */
+    void say(String words) {
+        show(words);
         busy = true;
         setTranslationY(dp(8));
-        postDelayed(hide, ANSWER_MS);
-    }
-
-    void noConnection() {
-        show(OFFLINE);
-        setTranslationY(dp(8));
-        postDelayed(hide, NOTICE_MS);
+        postDelayed(hide, words.equals(WAITING) ? READ_MS : NOTICE_MS);
     }
 
     void done() {

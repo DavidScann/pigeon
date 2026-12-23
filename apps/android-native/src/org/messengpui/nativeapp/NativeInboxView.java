@@ -170,8 +170,10 @@ final class NativeInboxView {
          */
         default long askOlder(String thread, long shownMs) { return NativeHistory.UNAVAILABLE; }
         default long olderState(String thread) { return NativeHistory.UNAVAILABLE; }
-        /** Whether there is a connection a pull on the chat list could ask. */
+        /** Whether the connection that brings new messages is up. */
         default boolean connected() { return false; }
+        /** Ends the wait before a lost connection is tried again. False when nothing is waiting to. */
+        default boolean reconnect() { return false; }
         /** The chats last opened from a search, newest first. */
         default List<String> recentSearches() { return Collections.emptyList(); }
         default void rememberSearch(String thread) {}
@@ -1159,7 +1161,6 @@ final class NativeInboxView {
     /** A request for older rows ended. {@code again} forgets earlier answers: the session is a new one. */
     void refreshOlder(boolean again) {
         if (disposed || !readOnly || displayed == null) return;
-        if (pull != null && pull.waiting()) pullAnswered();
         if (again) olderAsked = false;
         else if (olderAsked && serverHasOlder()) {
             boolean waiting = (older & 7) == NativeHistory.LOADING;
@@ -1280,27 +1281,18 @@ final class NativeInboxView {
     }
 
     /**
-     * Reads the saved list again and asks the connection for older chats, the one request the list already
-     * makes. The newest chats are pushed by the connection; there is no request for them.
+     * Reads the saved list again. The connection pushes what is new, so there is nothing to ask it for; a
+     * lost one is tried again now instead of after its wait.
      */
     private void pulled() {
         if (!current() || !onChatList()) return;
         if (!features.connected()) {
-            pull.noConnection();
+            pull.say(features.reconnect() ? PullRefresh.CONNECTING : PullRefresh.OFFLINE);
             return;
         }
-        pull.await();
+        pull.say(PullRefresh.WAITING);
         controller.refreshInPlace(displayed,
                 Math.max(displayed.active().rows.size(), NativeInboxController.DEFAULT_PAGE_SIZE));
-        if ((features.askOlder(null, 0) & 7) != NativeHistory.LOADING) pull.done();
-    }
-
-    private void pullAnswered() {
-        long state = features.olderState(null) & 7;
-        if (state == NativeHistory.LOADING) return;
-        pull.done();
-        // The older chats it saved are read along with the rows on screen.
-        if (state == NativeHistory.LOADED) growing = true;
     }
 
     /** A second tap on a message's text: the heart, or back again. The checks are those of the reactions bar. */

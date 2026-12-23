@@ -33,8 +33,8 @@ public final class GesturesTest {
         aSwipeLeavesScrollingAndTheEdges();
         aRightToLeftSwipeGoesTheOtherWay();
         talkBackHasTheActions();
-        aPullAsksOnceForOlderChats();
-        aPullWithoutAConnectionSaysSo();
+        aPullReadsTheListAgain();
+        aPullWithoutAConnectionTriesItAgain();
         aPullNeedsTheTopOfTheChatList();
         aChatOpenedFromASearchIsKept();
         theRecentSearchesStandWhereTheListIs();
@@ -45,7 +45,7 @@ public final class GesturesTest {
     /** What the screen asked of the features, and what they answer. */
     private static final class Phone implements NativeInboxView.Features {
         final List<String> did = new ArrayList<>(), recent = new ArrayList<>();
-        boolean online = true, link;
+        boolean online = true, lost, link;
         long answer = NativeHistory.LOADING;
         int parts;
         java.util.function.Consumer<String> opens;
@@ -68,6 +68,10 @@ public final class GesturesTest {
             did.add(act + " " + thread);
         }
         @Override public boolean connected() { return online; }
+        @Override public boolean reconnect() {
+            did.add("reconnect");
+            return lost;
+        }
         @Override public long askOlder(String thread, long shownMs) {
             did.add("ask " + thread + " " + shownMs);
             return answer;
@@ -327,38 +331,37 @@ public final class GesturesTest {
         touch(s.h.rows, MotionEvent.ACTION_UP, 100, to, 90);
     }
 
-    private static void aPullAsksOnceForOlderChats() {
+    private static void aPullReadsTheListAgain() {
         try (Screen s = new Screen(CHAT)) {
             check(s.sign().getVisibility() == View.GONE, "idle and hidden");
-            pull(s, 160);
-            check(s.phone.did.isEmpty() && s.sign().getVisibility() == View.GONE, "a short pull does nothing");
             int reads = s.h.reads;
+            pull(s, 160);
+            check(s.h.reads == reads && s.sign().getVisibility() == View.GONE, "a short pull does nothing");
             pull(s, 260);
             s.h.complete(null, null, NativeInboxViewTest.page(null, CHAT));
             check(s.h.reads == reads + 1, "the saved list is read again");
-            check(s.phone.did.equals(Arrays.asList("ask null 0")), "one request: " + s.phone.did);
+            check(s.phone.did.isEmpty(), "nothing is asked of the server: " + s.phone.did);
             check(PullRefresh.WAITING.contentEquals(s.sign().getText()) && s.sign().getVisibility() == View.VISIBLE,
-                    "the sign stays while it is waited for");
+                    "the sign says so");
             pull(s, 260);
-            check(s.phone.count("ask") == 1, "not a second one meanwhile");
-            s.phone.answer = NativeHistory.LOADED;
-            s.h.view.refreshOlder(false);
-            check(s.sign().getVisibility() == View.GONE, "the answer takes it away");
-            s.phone.did.clear();
-            s.phone.answer = NativeHistory.LOADING;
-            pull(s, 260);
-            check(s.phone.count("ask null") == 1, "a later pull asks again: " + s.phone.did);
-            check(s.sign().runDelayed() && s.sign().getVisibility() == View.GONE, "and the wait ends by itself");
+            check(s.h.reads == reads + 1, "not a second one meanwhile");
+            check(s.sign().runDelayed() && s.sign().getVisibility() == View.GONE, "then goes");
         }
     }
 
-    private static void aPullWithoutAConnectionSaysSo() {
+    private static void aPullWithoutAConnectionTriesItAgain() {
         try (Screen s = new Screen(CHAT)) {
             s.phone.online = false;
+            s.phone.lost = true;
             pull(s, 260);
-            check(s.phone.did.isEmpty(), "nothing is asked");
-            check(PullRefresh.OFFLINE.contentEquals(s.sign().getText()), "says " + s.sign().getText());
+            check(s.phone.did.equals(Arrays.asList("reconnect")), "the wait is cut short: " + s.phone.did);
+            check(PullRefresh.CONNECTING.contentEquals(s.sign().getText()), "says " + s.sign().getText());
+            pull(s, 260);
+            check(s.phone.did.size() == 1, "once while the sign is up");
             check(s.sign().runDelayed() && s.sign().getVisibility() == View.GONE, "then goes");
+            s.phone.lost = false;
+            pull(s, 260);
+            check(PullRefresh.OFFLINE.contentEquals(s.sign().getText()), "nothing to try: " + s.sign().getText());
         }
     }
 
@@ -374,7 +377,7 @@ public final class GesturesTest {
         }
         try (Screen s = new Screen(CHAT).open(text("m1", false, null))) {
             pull(s, 260);
-            check(s.phone.count("ask null") == 0, "a chat has no pull");
+            check(s.sign().getVisibility() == View.GONE, "a chat has no pull");
         }
     }
 

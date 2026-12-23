@@ -668,7 +668,6 @@ public final class ChatFixtureActivity extends Activity {
         String[] asked = {""};
         // Every second pull on the chat list finds no connection, so that both signs can be seen.
         int[] pulls = {0};
-        long[] older = {NativeHistory.UNAVAILABLE};
         return (NativeInboxView.Features) java.lang.reflect.Proxy.newProxyInstance(
                 ChatFixtureActivity.class.getClassLoader(), new Class<?>[] {NativeInboxView.Features.class}, (self, method, args) -> {
             switch (method.getName()) {
@@ -689,19 +688,7 @@ public final class ChatFixtureActivity extends Activity {
                     return someoneTypes() && "look".equals(args[0]) ? new String[] {"Robin"} : null;
                 case "connected":
                     return pulls[0]++ % 2 == 0;
-                // Older chats "arrive" two seconds after they are asked for.
-                case "askOlder":
-                    if (args[0] != null) break;
-                    android.util.Log.i("OfflineChatCheck", "Older chats asked");
-                    older[0] = NativeHistory.LOADING;
-                    getWindow().getDecorView().postDelayed(() -> {
-                        older[0] = NativeHistory.COMPLETE;
-                        if (view != null) view.refreshOlder(false);
-                    }, 2000);
-                    return older[0];
-                case "olderState":
-                    if (args[0] != null) break;
-                    return older[0];
+                case "reconnect": return true;
                 case "searchServer":
                     due[1] = asked[0].equals(args[1]) ? 1 : 0;
                     asked[0] = (String) args[1];
