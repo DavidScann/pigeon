@@ -5,7 +5,8 @@
 //! are personal data: nothing here logs, formats or returns one outside a result value.
 
 use super::{
-    InboxReader, InboxStore, MAX_NAME_BYTES, StorageError, ThreadList, ThreadMeta, blocks, directory, error,
+    InboxReader, InboxStore, MAX_NAME_BYTES, StorageError, ThreadList, ThreadMeta, blocks, directory, error, folders,
+    read_progress, threads_schema, valid_id,
 };
 use rusqlite::{Transaction, params};
 use std::{collections::HashSet, path::Path};
@@ -16,6 +17,54 @@ pub const MAX_SUGGESTED: usize = 30;
 const SCANNED_CHATS: usize = 100;
 /// Members looked at in one group.
 const GROUP_MEMBERS: i64 = 50;
+
+/// Most shared groups one person's page lists.
+pub const MAX_SHARED_GROUPS: i64 = 50;
+
+/// What this device has saved about one person.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Person {
+    /// Empty when no name is saved.
+    pub name: String,
+    pub blocked: bool,
+    /// Group chats that both the account and the person are in, newest first: ID and title
+    /// (empty when the chat has none). Requests, spam and hidden chats are left out.
+    pub groups: Vec<(String, String)>,
+}
+
+fn person(tx: &Transaction<'_>, account: &str, id: &str) -> Result<Person, StorageError> {
+    valid_id(id)?;
+    read_progress(tx, account)?;
+    let mut found = Person::default();
+    if !directory::available(tx)? || threads_schema(tx)?.is_none() {
+        return Ok(found);
+    }
+    found.name = directory::name_of(tx, id)?.filter(|name| usable(name, id)).unwrap_or_default();
+    found.blocked = blocks::contains(tx, id)?;
+    if id == account {
+        return Ok(found);
+    }
+    // A plain group, or an encrypted one.
+    let mut shared = tx.prepare(
+        "SELECT t.thread_id FROM inbox_participants p
+         JOIN inbox_participants me ON me.thread_id=p.thread_id AND me.contact_id=?2
+         JOIN inbox_threads t ON t.thread_id=p.thread_id
+         WHERE p.contact_id=?1 AND ((t.encrypted=0 AND t.kind=2) OR (t.encrypted=1 AND t.kind=16))
+         ORDER BY t.last_activity_ms DESC, t.thread_id LIMIT ?3",
+    )?;
+    let threads = shared
+        .query_map(params![id, account, MAX_SHARED_GROUPS], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for thread in threads {
+        if !folders::read(tx, &thread)?.reachable() {
+            continue;
+        }
+        let Some(meta) = super::read_thread(tx, &thread)? else { continue };
+        let title = InboxStore::thread_title(tx, account, &thread, meta.kind, meta.name)?.unwrap_or_default();
+        found.groups.push((thread, title));
+    }
+    Ok(found)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SuggestedPerson {
@@ -95,6 +144,11 @@ impl InboxReader {
             return Err(error("input_invalid", "Invalid number of suggested people"));
         }
         self.read_checked(path, account, |tx| suggested(tx, account, group_members, limit))
+    }
+
+    /// One person's saved name and the groups shared with them. Reads only what is saved here.
+    pub fn person(&mut self, path: &Path, account: &str, id: &str) -> Result<Person, StorageError> {
+        self.read_checked(path, account, |tx| person(tx, account, id))
     }
 
     /// The account holder's own saved name, or `None`. A number is never returned as a name.

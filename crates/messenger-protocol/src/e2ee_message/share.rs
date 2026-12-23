@@ -12,7 +12,7 @@ use core::fmt;
 
 use super::common::{SubProtocolRef, decode_sub_protocol};
 use super::content::{Unshown, well_formed};
-use super::readable::{self, Place};
+use super::readable::{self, Contact, Place};
 use super::wire::{Reader, WireError};
 use crate::link_card::{self, Card};
 
@@ -22,6 +22,8 @@ pub const ARMADILLO_APPLICATION_VERSION: i32 = 1;
 const EXTERNAL_LINK: i32 = 2000;
 /// `ExtendedContentType.MSG_LOCATION_SHARING_V2`.
 const LOCATION: i32 = 2003;
+/// `ExtendedContentType.MSG_CONTACT`.
+const CONTACT: i32 = 2010;
 /// Call invitations and records. They are not shares (implementation choice).
 const CALLS: core::ops::RangeInclusive<i32> = 3000..=3099;
 const MAX_ACTIONS: usize = 8;
@@ -57,6 +59,23 @@ impl Share {
         let mut place = Place::new(latitude, longitude, name, address, false)?;
         place.typed.clone_from(&self.message_text);
         Some(place)
+    }
+
+    /// The contact of a contact share that states a number or an address. It is read from the
+    /// ordinary card fields: the name from the title, the rest from the lines under it and from
+    /// `tel:` and `mailto:` buttons. Unverified against a live account.
+    pub fn contact(&self) -> Option<Contact> {
+        if self.target_type != CONTACT {
+            return None;
+        }
+        let name = self.title.as_deref().or(self.header_title.as_deref()).unwrap_or_default();
+        let links = self.actions.iter()
+            .flat_map(|(native, action)| [native.as_deref(), action.as_deref()])
+            .flatten();
+        let texts = [&self.subtitle, &self.header_subtitle].into_iter().filter_map(Option::as_deref);
+        let mut contact = Contact::new(name, texts, links)?;
+        contact.typed.clone_from(&self.message_text);
+        Some(contact)
     }
 
     /// What may be shown and opened. `None` when there is neither text nor a usable address.

@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.function.LongFunction;
 
 /**
- * A shared place, a received poll's words and a message's earlier texts, as the native reader hands them
+ * A shared place, a contact card, a received poll's words and a message's earlier texts, as the native reader hands them
  * over. All of it came from someone else, so it is checked again here. No Android types.
  */
 final class ReadableContent {
@@ -78,6 +78,97 @@ final class ReadableContent {
             return (tenMillionths < 0 ? "-" : "") + value / 10_000_000L + "." + fraction;
         }
     }
+
+    /** A contact card holds no more numbers and addresses than the store does. */
+    static final int MAX_DETAILS = 8;
+    static final String CONTACT = "Contact", ADD_CONTACT = "Add to contacts";
+    /** The extra names of Android's new-contact screen, in the order it fills them. */
+    static final String[] PHONE_EXTRAS = {"phone", "secondary_phone", "tertiary_phone"},
+            EMAIL_EXTRAS = {"email", "secondary_email", "tertiary_email"};
+
+    static final class Detail {
+        final boolean email;
+        final String value;
+
+        private Detail(boolean email, String value) {
+            this.email = email;
+            this.value = value;
+        }
+
+        String label() { return (email ? "Send email · " : "Call ") + value; }
+
+        /**
+         * What the dialler or the email app is given: the digits (with a leading {@code +}) or the address,
+         * which {@code Uri.fromParts} then encodes.
+         */
+        String target() {
+            if (email) return value;
+            StringBuilder digits = new StringBuilder(value.startsWith("+") ? "+" : "");
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if (c >= '0' && c <= '9') digits.append(c);
+            }
+            return digits.toString();
+        }
+    }
+
+    static final class Contact {
+        /** Empty when the card gives none. */
+        final String name;
+        final List<Detail> details;
+
+        private Contact(String name, List<Detail> details) {
+            this.name = name;
+            this.details = details;
+        }
+
+        /** The name, then "p" (number) or "e" (mail address) and the value, in turn. Null for anything else. */
+        static Contact parse(String[] values) {
+            if (values == null || values.length < 3 || values.length % 2 == 0
+                    || values.length > 1 + 2 * MAX_DETAILS) return null;
+            for (String value : values) if (value == null) return null;
+            List<Detail> details = new ArrayList<>();
+            for (int i = 1; i < values.length; i += 2) {
+                boolean email = "e".equals(values[i]);
+                if (!email && !"p".equals(values[i])) return null;
+                if (!(email ? email(values[i + 1]) : phone(values[i + 1]))) return null;
+                details.add(new Detail(email, values[i + 1]));
+            }
+            return new Contact(values[0].trim(), details);
+        }
+
+        String title() { return name.isEmpty() ? CONTACT : name; }
+
+        /** What Android's new-contact screen is filled with. It saves nothing until the person does. */
+        java.util.Map<String, String> extras() {
+            java.util.Map<String, String> extras = new java.util.LinkedHashMap<>();
+            if (!name.isEmpty()) extras.put("name", name);
+            int phones = 0, emails = 0;
+            for (Detail detail : details) {
+                String[] slots = detail.email ? EMAIL_EXTRAS : PHONE_EXTRAS;
+                int at = detail.email ? emails++ : phones++;
+                if (at < slots.length) extras.put(slots[at], detail.value);
+            }
+            return extras;
+        }
+    }
+
+    /** The same rule as Rust's {@code phone}: 5 to 15 digits, and nothing a dialler reads as a command. */
+    static boolean phone(String text) {
+        if (text.length() > 40) return false;
+        int digits = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c >= '0' && c <= '9') digits++;
+            else if (!(c == '+' && i == 0) && " -.()".indexOf(c) < 0) return false;
+        }
+        return digits >= 5 && digits <= 15;
+    }
+
+    private static final java.util.regex.Pattern EMAIL = java.util.regex.Pattern.compile(
+            "[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+");
+
+    static boolean email(String text) { return text.length() <= 254 && EMAIL.matcher(text).matches(); }
 
     static final class Poll {
         final String question;

@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.provider.ContactsContract;
 import android.text.Layout;
 import android.text.Spannable;
 import android.text.SpannableString;
@@ -124,6 +125,33 @@ final class ChatLinks {
         }
     }
 
+    /** Offers the dialler or an email app for one line of a contact card. Nothing is called or sent by itself. */
+    static void reach(Context context, ReadableContent.Detail detail) {
+        Intent open = detail.email
+                ? new Intent(Intent.ACTION_SENDTO, Uri.fromParts("mailto", detail.target(), null))
+                : new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", detail.target(), null));
+        start(context, open, detail.email ? "No app can send email" : "No app can call this number");
+    }
+
+    /**
+     * Opens Android's own new-contact screen filled in. Nothing is written to the phone's contacts until
+     * the person saves there, and no permission is asked.
+     */
+    static void addContact(Context context, ReadableContent.Contact contact) {
+        Intent add = new Intent(ContactsContract.Intents.Insert.ACTION)
+                .setType(ContactsContract.RawContacts.CONTENT_TYPE);
+        for (java.util.Map.Entry<String, String> extra : contact.extras().entrySet())
+            add.putExtra(extra.getKey(), extra.getValue());
+        start(context, add, "No app can add contacts");
+    }
+
+    private static void start(Context context, Intent intent, String missing) {
+        try { context.startActivity(intent); }
+        catch (ActivityNotFoundException | SecurityException unavailable) {
+            Toast.makeText(context, missing, Toast.LENGTH_SHORT).show();
+        }
+    }
+
     /** Fills the dialler with a number that {@link #dialable} allows. */
     static void dial(Context context, String url) {
         if (!dialable(url)) return;
@@ -146,6 +174,28 @@ final class ChatLinks {
                 marked.setSpan(new Link(found.getURL()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         return marked;
+    }
+
+    /**
+     * The text with its street addresses marked too, or null when there is nothing to add. A stretch that is
+     * already a link stays what it was.
+     */
+    static Spannable withAddresses(CharSequence text, java.util.List<int[]> ranges) {
+        Spannable marked = new SpannableString(text);
+        boolean added = false;
+        for (int[] range : ranges) {
+            if (range[1] > marked.length() || marked.getSpans(range[0], range[1], Link.class).length > 0) continue;
+            String address = marked.subSequence(range[0], range[1]).toString();
+            marked.setSpan(new Link(StreetAddresses.geo(address)), range[0], range[1],
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            added = true;
+        }
+        return added ? marked : null;
+    }
+
+    /** Hands an address found in a message to a map app, on a tap. */
+    private static void openAddress(Context context, String geo) {
+        start(context, new Intent(Intent.ACTION_VIEW, Uri.parse(geo)), "No app can show this place");
     }
 
     /** Opens the address under a point of the view, if there is one. */
@@ -172,7 +222,9 @@ final class ChatLinks {
         @Override public void updateDrawState(TextPaint paint) { paint.setUnderlineText(true); }
 
         @Override public void onClick(View view) {
-            if (dialable(url)) dial(view.getContext(), url);
+            // Only {@link #withAddresses} makes one: a message's own geo: text is never marked.
+            if (url.startsWith("geo:0,0?q=")) openAddress(view.getContext(), url);
+            else if (dialable(url)) dial(view.getContext(), url);
             else open(view.getContext(), url);
         }
     }

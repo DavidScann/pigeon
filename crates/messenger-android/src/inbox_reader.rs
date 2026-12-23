@@ -177,6 +177,12 @@ mod android {
                     place.address.clone(), if place.live { "1" } else { "0" }.to_owned()];
                 set_strings(env, &item, "place", values.iter().map(String::as_str))?;
             }
+            // A contact card: the name, then "p" (number) or "e" (mail address) and the value, in turn.
+            if let Some(contact) = detail.and_then(|d| d.contact.as_ref()) {
+                let values = std::iter::once(contact.name.as_str()).chain(contact.details.iter()
+                    .flat_map(|(email, value)| [if *email { "e" } else { "p" }, value.as_str()]));
+                set_strings(env, &item, "contact", values)?;
+            }
             // A received poll's words: the question, then each option.
             if let Some(poll) = detail.and_then(|d| d.poll_text.as_ref()) {
                 let values = std::iter::once(&poll.question).chain(&poll.options);
@@ -604,6 +610,29 @@ mod android {
                     let text = env.auto_local(env.new_string(value).ok()?);
                     env.set_object_array_element(&array, (row * 3 + part) as i32, &text).ok()?;
                 }
+            }
+            Some(array.into_raw())
+        })).ok().flatten().unwrap_or(ptr::null_mut())
+    }
+
+    /// One person as saved here: name, "1" when blocked, then the ID and title of each shared group.
+    /// Null when the inbox cannot be read. Reads only what is saved on this device.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativePeople_personNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, path: JString<'_>, account: JString<'_>, id: JString<'_>,
+    ) -> jni::sys::jobjectArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &path).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let id = identifier(&mut env, &id).ok()?;
+            let person = READER.with_borrow_mut(|reader| reader.person(Path::new(&path), &account, &id).ok())?;
+            let values: Vec<&str> = [person.name.as_str(), if person.blocked { "1" } else { "0" }].into_iter()
+                .chain(person.groups.iter().flat_map(|(thread, title)| [thread.as_str(), title.as_str()]))
+                .collect();
+            let array = env.new_object_array(values.len() as i32, "java/lang/String", JObject::null()).ok()?;
+            for (at, value) in values.into_iter().enumerate() {
+                let text = env.auto_local(env.new_string(value).ok()?);
+                env.set_object_array_element(&array, at as i32, &text).ok()?;
             }
             Some(array.into_raw())
         })).ok().flatten().unwrap_or(ptr::null_mut())

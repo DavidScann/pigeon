@@ -1,7 +1,7 @@
-//! What a message says beyond its text: a shared place, a poll's question and options, and the
-//! text a message had before it was edited.
+//! What a message says beyond its text: a shared place, a poll's question and options, a contact
+//! card, and the text a message had before it was edited.
 //!
-//! Three additive tables sit beside `inbox_messages`, keyed by message ID, so a chat that is
+//! Four additive tables sit beside `inbox_messages`, keyed by message ID, so a chat that is
 //! moved or adopted keeps them. Triggers remove a message's rows with the message itself and on
 //! unsend, whichever code path does it, also in an app version from before these tables. Every
 //! writable open drops rows whose message is gone or unsent, and every read skips an unsent one.
@@ -9,7 +9,7 @@
 //! due. Log out keeps the saved messages, and so their places and polls; it removes the earlier
 //! texts with [`InboxStore::forget_earlier`].
 //!
-//! Places, polls and earlier texts are personal data: nothing here logs or formats one.
+//! Places, polls, contact cards and earlier texts are personal data: nothing here logs or formats one.
 
 use super::{
     InboxReader, InboxStore, MessageDetail, StorageError, error, read_progress, state, threads_schema, valid_id,
@@ -21,21 +21,30 @@ use std::path::Path;
 pub(super) const PLACES: &str = "CREATE TABLE inbox_places(message_id TEXT PRIMARY KEY,live INTEGER NOT NULL CHECK(live IN (0,1)),latitude_e7 INTEGER NOT NULL CHECK(latitude_e7 BETWEEN -900000000 AND 900000000),longitude_e7 INTEGER NOT NULL CHECK(longitude_e7 BETWEEN -1800000000 AND 1800000000),name TEXT NOT NULL,address TEXT NOT NULL) STRICT";
 pub(super) const POLLS: &str = "CREATE TABLE inbox_poll_texts(message_id TEXT PRIMARY KEY,question TEXT NOT NULL,options TEXT NOT NULL) STRICT";
 pub(super) const EARLIER: &str = "CREATE TABLE inbox_earlier_texts(message_id TEXT NOT NULL,body TEXT NOT NULL,replaced_ms INTEGER NOT NULL CHECK(replaced_ms>=0)) STRICT";
+pub(super) const CONTACTS: &str = "CREATE TABLE inbox_shared_contacts(message_id TEXT PRIMARY KEY,name TEXT NOT NULL,details TEXT NOT NULL) STRICT";
 const EARLIER_INDEX: &str = "CREATE INDEX inbox_earlier_texts_message ON inbox_earlier_texts(message_id)";
 
 const GONE: &str = "BEGIN DELETE FROM inbox_places WHERE message_id=NEW_ID; DELETE FROM inbox_poll_texts WHERE message_id=NEW_ID; DELETE FROM inbox_earlier_texts WHERE message_id=NEW_ID; END";
 
+/// Contact cards have triggers of their own: the ones above are stored in databases already, and a
+/// stored definition that differs from the code's refuses the whole database.
+const CONTACT_GONE: &str = "BEGIN DELETE FROM inbox_shared_contacts WHERE message_id=NEW_ID; END";
+
 /// The triggers, by name, as they are stored.
-fn triggers() -> [(&'static str, String); 3] {
+fn triggers() -> [(&'static str, String); 6] {
     let body = |id: &str| GONE.replace("NEW_ID", id);
+    let contact = |id: &str| CONTACT_GONE.replace("NEW_ID", id);
+    let on = |name: &'static str, when: &str, body: String| (name, format!("CREATE TRIGGER {name} AFTER {when} {body}"));
+    const DELETE: &str = "DELETE ON inbox_messages";
+    const ADDED: &str = "INSERT ON inbox_message_state WHEN NEW.unsent=1";
+    const SET: &str = "UPDATE OF unsent ON inbox_message_state WHEN NEW.unsent=1";
     [
-        ("inbox_readable_deleted", format!("CREATE TRIGGER inbox_readable_deleted AFTER DELETE ON inbox_messages {}", body("OLD.id"))),
-        ("inbox_readable_unsent_added", format!(
-            "CREATE TRIGGER inbox_readable_unsent_added AFTER INSERT ON inbox_message_state WHEN NEW.unsent=1 {}",
-            body("NEW.message_id"))),
-        ("inbox_readable_unsent_set", format!(
-            "CREATE TRIGGER inbox_readable_unsent_set AFTER UPDATE OF unsent ON inbox_message_state WHEN NEW.unsent=1 {}",
-            body("NEW.message_id"))),
+        on("inbox_readable_deleted", DELETE, body("OLD.id")),
+        on("inbox_readable_unsent_added", ADDED, body("NEW.message_id")),
+        on("inbox_readable_unsent_set", SET, body("NEW.message_id")),
+        on("inbox_contact_deleted", DELETE, contact("OLD.id")),
+        on("inbox_contact_unsent_added", ADDED, contact("NEW.message_id")),
+        on("inbox_contact_unsent_set", SET, contact("NEW.message_id")),
     ]
 }
 
@@ -48,6 +57,8 @@ const MAX_EARLIER_ROWS: i64 = 20_000;
 /// layer cuts them shorter; this refuses anything that did not come through it.
 const MAX_LINE_BYTES: usize = 1_300;
 pub const MAX_OPTIONS: usize = 32;
+/// Most numbers and addresses of one contact card.
+pub const MAX_CONTACT_DETAILS: usize = 8;
 
 /// A shared place. The coordinates are in ten-millionths of a degree.
 #[derive(Clone, PartialEq, Eq)]
@@ -80,10 +91,25 @@ impl std::fmt::Debug for StoredPoll {
     }
 }
 
+/// Somebody's contact card: a name, or none, and at least one number or mail address.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoredContact {
+    pub name: String,
+    /// Whether it is a mail address (else a phone number), and the value.
+    pub details: Vec<(bool, String)>,
+}
+
+impl std::fmt::Debug for StoredContact {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredContact").field("details", &self.details.len()).finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Readable<'a> {
     Place(&'a StoredPlace),
     Poll(&'a StoredPoll),
+    Contact(&'a StoredContact),
 }
 
 impl Readable<'_> {
@@ -93,6 +119,7 @@ impl Readable<'_> {
             Self::Place(p) if p.live => super::MessageKind::LiveLocation,
             Self::Place(_) => super::MessageKind::Location,
             Self::Poll(_) => super::MessageKind::Poll,
+            Self::Contact(_) => super::MessageKind::Contact,
         }
     }
 
@@ -103,6 +130,8 @@ impl Readable<'_> {
                 && line(&p.name) && line(&p.address),
             Self::Poll(p) => !p.question.is_empty() && line(&p.question) && (1..=MAX_OPTIONS).contains(&p.options.len())
                 && p.options.iter().all(|option| !option.is_empty() && line(option)),
+            Self::Contact(c) => line(&c.name) && (1..=MAX_CONTACT_DETAILS).contains(&c.details.len())
+                && c.details.iter().all(|(_, value)| !value.is_empty() && line(value)),
         }
     }
 }
@@ -136,7 +165,8 @@ fn schema_matches(connection: &Connection, kind: &str, name: &str, expected: &st
 /// Creates what is missing and drops rows whose message is gone or unsent. A foreign definition
 /// under one of these names fails the whole migration, which changes nothing.
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
-    for (name, ddl) in [("inbox_places", PLACES), ("inbox_poll_texts", POLLS), ("inbox_earlier_texts", EARLIER)] {
+    for (name, ddl) in [("inbox_places", PLACES), ("inbox_poll_texts", POLLS), ("inbox_earlier_texts", EARLIER),
+        ("inbox_shared_contacts", CONTACTS)] {
         if !state::exact(tx, name, ddl)? {
             tx.execute_batch(ddl)?;
         }
@@ -149,7 +179,7 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
             tx.execute_batch(&ddl)?;
         }
     }
-    for table in ["inbox_places", "inbox_poll_texts", "inbox_earlier_texts"] {
+    for table in ["inbox_places", "inbox_poll_texts", "inbox_earlier_texts", "inbox_shared_contacts"] {
         tx.execute(
             &format!(
                 "DELETE FROM {table} WHERE NOT EXISTS(SELECT 1 FROM inbox_messages m WHERE m.id={table}.message_id)
@@ -164,7 +194,8 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
 fn available(connection: &Connection) -> Result<bool, StorageError> {
     Ok(state::exact(connection, "inbox_places", PLACES)?
         && state::exact(connection, "inbox_poll_texts", POLLS)?
-        && state::exact(connection, "inbox_earlier_texts", EARLIER)?)
+        && state::exact(connection, "inbox_earlier_texts", EARLIER)?
+        && state::exact(connection, "inbox_shared_contacts", CONTACTS)?)
 }
 
 /// Called before an edit replaces a message's text, to keep the text it has now. Nothing is kept
@@ -208,6 +239,7 @@ pub(super) fn line(connection: &Connection, message_id: &str, kind: super::Messa
     let table = match kind {
         super::MessageKind::Location | super::MessageKind::LiveLocation => "inbox_places",
         super::MessageKind::Poll => "inbox_poll_texts",
+        super::MessageKind::Contact => "inbox_shared_contacts",
         _ => return Ok(None),
     };
     if !available(connection)? {
@@ -247,6 +279,13 @@ pub(super) fn fill(connection: &Connection, ids: &[String], found: &mut HashMap<
             found.entry(row.get(0)?).or_default().poll_text = Some(poll);
         }
     }
+    let mut query = connection.prepare(&live("inbox_shared_contacts", "t.name,t.details", ""))?;
+    let mut rows = query.query(rusqlite::params_from_iter(ids))?;
+    while let Some(row) = rows.next()? {
+        if let Some(contact) = contact(row, 1)? {
+            found.entry(row.get(0)?).or_default().contact = Some(contact);
+        }
+    }
     let mut query = connection.prepare(&live("inbox_earlier_texts", "count(*)", "GROUP BY t.message_id"))?;
     let mut rows = query.query(rusqlite::params_from_iter(ids))?;
     while let Some(row) = rows.next()? {
@@ -271,6 +310,13 @@ fn poll(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Option<StoredPol
     let options: String = row.get(at + 1)?;
     let poll = serde_json::from_str::<Vec<String>>(&options).ok().map(|options| StoredPoll { question, options });
     Ok(poll.filter(|poll| Readable::Poll(poll).usable()))
+}
+
+fn contact(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Option<StoredContact>> {
+    let name: String = row.get(at)?;
+    let details: String = row.get(at + 1)?;
+    let contact = serde_json::from_str::<Vec<(bool, String)>>(&details).ok().map(|details| StoredContact { name, details });
+    Ok(contact.filter(|contact| Readable::Contact(contact).usable()))
 }
 
 impl InboxStore {
@@ -315,6 +361,14 @@ impl InboxStore {
                 ("inbox_poll_texts", tx.execute(
                     "INSERT OR IGNORE INTO inbox_poll_texts(message_id,question,options) VALUES(?1,?2,?3)",
                     params![message_id, p.question, options],
+                )?)
+            }
+            Readable::Contact(c) => {
+                let details = serde_json::to_string(&c.details)
+                    .map_err(|_| error("input_invalid", "Invalid contact details"))?;
+                ("inbox_shared_contacts", tx.execute(
+                    "INSERT OR IGNORE INTO inbox_shared_contacts(message_id,name,details) VALUES(?1,?2,?3)",
+                    params![message_id, c.name, details],
                 )?)
             }
         };

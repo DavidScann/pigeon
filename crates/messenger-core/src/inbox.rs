@@ -47,7 +47,7 @@ pub use removals::PlainRemoval;
 
 #[path = "inbox_people.rs"]
 mod people;
-pub use people::{MAX_SUGGESTED, SuggestedPerson};
+pub use people::{MAX_SHARED_GROUPS, MAX_SUGGESTED, Person, SuggestedPerson};
 
 #[path = "inbox_stickers.rs"]
 mod stickers;
@@ -132,9 +132,13 @@ mod polls;
 pub use polls::{MAX_POLL_OPTIONS, MAX_POLL_ROWS, MAX_POLL_TEXT_BYTES, Poll, PollChange, PollChoice, PollSelection, PollUpdate};
 #[path = "inbox_pins.rs"]
 mod pins;
+#[path = "inbox_autosave.rs"]
+mod autosave;
+
 #[path = "inbox_readable.rs"]
 mod readable;
-pub use readable::{EarlierText, MAX_EARLIER_PER_MESSAGE, Readable, StoredPlace, StoredPoll};
+pub use readable::{EarlierText, MAX_CONTACT_DETAILS, MAX_EARLIER_PER_MESSAGE, Readable, StoredContact, StoredPlace,
+    StoredPoll};
 #[path = "inbox_usernames.rs"]
 mod usernames;
 pub use usernames::MAX_USERNAME_BYTES;

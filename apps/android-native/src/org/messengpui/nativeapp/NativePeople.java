@@ -33,6 +33,12 @@ final class NativePeople {
      */
     static native String[] suggestedNative(String inboxPath, String account, boolean groupMembers, int limit);
 
+    /**
+     * One person as saved here, as {@link PersonPage#parse} reads it, or null. Never asks the server. Reads
+     * the inbox: call off the main thread.
+     */
+    static native String[] personNative(String inboxPath, String account, String userId);
+
     /** The account's own saved name, or null. Never a number. Reads the inbox: call off the main thread. */
     static native String ownNameNative(String inboxPath, String account);
 }

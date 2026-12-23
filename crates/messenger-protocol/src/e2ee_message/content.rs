@@ -20,7 +20,7 @@ use core::fmt;
 use super::common::{
     MessageKey, MessageText, Redacted, decode_message_key, decode_message_text, decode_sub_protocol,
 };
-use super::readable::{self, Place, PollText};
+use super::readable::{self, Contact, Place, PollText};
 use super::share::{MAX_PREVIEW_BYTES, Share};
 use super::wire::{Reader, WireError};
 use crate::link_card::{self, Card};
@@ -44,6 +44,8 @@ pub enum Content {
     Share(Share),
     /// A location, or a live location, whose point could be read.
     Place(Place),
+    /// A contact card that states a number or an address.
+    Contact(Contact),
     /// A poll whose question and options could be read. Its votes are not.
     Poll(PollText),
     /// Something a person sent that is named here by its type and otherwise not read.

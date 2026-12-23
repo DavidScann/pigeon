@@ -15,7 +15,7 @@ import java.util.List;
  */
 final class SettingsRows {
     enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
-            CONNECTION, LOG_OUT, DATA_SAVER }
+            CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS }
 
     /** The connection in one line. */
     enum Connection {
@@ -40,6 +40,8 @@ final class SettingsRows {
     static final String DATA_SAVER_NOTE = "On mobile data and other metered networks, pictures and videos "
             + "load when you tap them";
     static final String ANDROID_SAVER_NOTE = DATA_SAVER_NOTE + ". On because of Android’s Data Saver.";
+    static final String SAVE_PHOTOS_NOTE = "Save photos you receive";
+    static final String SAVE_PHOTOS_OLD = SAVE_PHOTOS_NOTE + ". Needs Android 10 or later.";
     static final String NO_SCREEN_LOCK = "Set a screen lock on this phone to use app lock.";
 
     /** What the signed-in screen knows right now. */
@@ -52,6 +54,8 @@ final class SettingsRows {
         boolean previews, sending, sharing;
         /** Data saver as chosen here, and Android's own for this app, which counts as on. */
         boolean dataSaver, androidSaver;
+        /** "Save photos" as chosen, and whether this Android can do it without a permission. */
+        boolean savePhotos, canSavePhotos;
         /** An account is signed in, so app lock is offered. */
         boolean account;
         /** App lock is on, the phone has a screen lock to check, and the chosen delay in words. */
@@ -117,6 +121,9 @@ final class SettingsRows {
         preferences.add(toggle(Id.DATA_SAVER, "Data saver",
                 facts.androidSaver ? ANDROID_SAVER_NOTE : DATA_SAVER_NOTE,
                 facts.dataSaver || facts.androidSaver, open && !facts.androidSaver));
+        preferences.add(toggle(Id.SAVE_PHOTOS, "Save photos",
+                facts.canSavePhotos ? SAVE_PHOTOS_NOTE : SAVE_PHOTOS_OLD,
+                facts.canSavePhotos && facts.savePhotos, open && facts.canSavePhotos));
         sections.add(new Section(PREFERENCES, preferences));
         List<Row> privacy = new ArrayList<>();
         if (facts.account && open) {

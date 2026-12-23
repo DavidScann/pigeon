@@ -52,7 +52,7 @@ public final class ChatDetailsTest {
     private static final String MEDIA = "View media, files & links";
     private static final String PINNED = MEDIA + " | Pinned messages";
     private static final String CALLS = "Open Meta\u2019s Messenger for calls";
-    private static final String GROUPED = "Create group chat with Sam Sample | ";
+    private static final String GROUPED = "Profile | Create group chat with Sam Sample | ";
 
     private static void expect(ChatManageFlow.Chat chat, String expected, String label) {
         String actual = layout(of(chat));
@@ -86,7 +86,7 @@ public final class ChatDetailsTest {
                 + "\nPrivacy & support: " + CALLS + " | Block | Delete chat", "a hidden chat");
         expect(chat("1", "15", "1", "1", "1", "8", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
                 + "\nPrivacy & support: Accept request | " + CALLS + " | Block", "an encrypted request");
-        expect(chat("0", "1", "1", "1", "0", "8", "1", "0"), BUTTONS + LOOK + " | Nicknames\nChat info: " + PINNED
+        expect(chat("0", "1", "1", "1", "0", "8", "1", "0"), BUTTONS + LOOK + " | Nicknames\nChat info: " + "Profile | " + PINNED
                 + "\nPrivacy & support: " + CALLS + " | Archive | Unblock | Delete chat", "a blocked person");
         expect(null, BUTTONS + LOOK + "\nChat info: " + MEDIA + "\nPrivacy & support: " + CALLS, "unreadable");
         expect(chat("0", "3", "1", "1", "0", "", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
@@ -192,6 +192,9 @@ public final class ChatDetailsTest {
             // A group with this person: only from a one-to-one that is neither held nor blocked.
             if (chat.known() && (kind.equals("1") || kind.equals("15")) && peer.equals("8") && !chat.held()
                     && !chat.blocked) expected.put(ChatDetails.Action.NEW_GROUP, 1);
+            // The other person's page: from a known one-to-one that is not held.
+            if (chat.known() && (chat.kind == 1 || chat.kind == 15) && chat.peer.equals("8") && !chat.held())
+                expected.put(ChatDetails.Action.PERSON, 1);
             check(expected.equals(local), "the same device choices as the old menu " + shape);
             for (ChatDetails.Section section : details.sections) check(!section.rows.isEmpty(), "no empty heading");
             for (ChatDetails.Section section : details.sections)
