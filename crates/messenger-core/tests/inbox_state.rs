@@ -369,6 +369,53 @@ fn replies_resolve_only_within_the_conversation_and_follow_edits_and_unsends() {
 }
 
 #[test]
+fn a_push_without_thread_metadata_lights_the_badge_until_that_head_is_seen() {
+    use messenger_core::sqlite::inbox::{ThreadFolder, ThreadList, ThreadMeta};
+    for encrypted in [false, true] {
+        let db = Database::new();
+        let mut store = db.open();
+        let meta = |at, count| ThreadMeta {
+            thread_id: THREAD.into(), name: Some("Team".into()), kind: if encrypted { 16 } else { 2 },
+            encrypted, last_activity_ms: at, unread_count: count, has_messages: false,
+        };
+        let list = |which| {
+            InboxReader::default().thread_summaries_in_list(&db.path(), ME, which, None, 1).unwrap()
+                .rows.into_iter().map(|row| row.thread.unread_count).collect::<Vec<_>>()
+        };
+        store.upsert_threads(ME, &[meta(1000, Some(0))]).unwrap();
+        add(&mut store, &[message("old", "alice", "old", 999), message("new", "alice", "new", 1001),
+            message("mine", ME, "own", 1002)]);
+        assert_eq!(list(ThreadList::Unread), [Some(1)]);
+        assert_eq!(list(ThreadList::Chats), [Some(1)]);
+        store.set_chat_pin(ME, THREAD, Some(10)).unwrap();
+        store.insert_attachment(ME, &message("image", "bob", "", 1003), MessageKind::Image).unwrap();
+        assert_eq!(list(ThreadList::Chats), [Some(2)], "pinned badge counts a received attachment");
+        let hit = InboxReader::default().search_chats(&db.path(), ME, "Team", None, 1).unwrap();
+        assert_eq!(hit.rows[0].thread.unread_count, Some(2));
+        store.apply_unsend(ME, "new", "alice").unwrap();
+        assert_eq!(list(ThreadList::Unread), [Some(1)]);
+        assert!(store.view_head(ME, THREAD, "mine").unwrap().is_none());
+        assert_eq!(list(ThreadList::Unread), [Some(1)]);
+        store.view_head(ME, THREAD, "image").unwrap().unwrap();
+        assert!(list(ThreadList::Unread).is_empty());
+        store.upsert_threads(ME, &[meta(1010, None)]).unwrap();
+        add(&mut store, &[message("more", "alice", "more", 1010), message("backfill", "bob", "old", 1000)]);
+        assert_eq!(list(ThreadList::Unread), [Some(1)], "known watermark, missing counter");
+        store.upsert_threads(ME, &[meta(1010, Some(3))]).unwrap();
+        assert_eq!(list(ThreadList::Chats), [Some(3)], "do not double count a server update");
+        store.sync_read(ME, THREAD, 1010).unwrap();
+        assert!(list(ThreadList::Unread).is_empty());
+        store.set_unread_mark(ME, THREAD, true).unwrap();
+        assert_eq!(list(ThreadList::Unread), [Some(0)], "manual mark is separate");
+        store.set_unread_mark(ME, THREAD, false).unwrap();
+        store.set_thread_folders(ME, &[(THREAD.into(), ThreadFolder::Spam)]).unwrap();
+        store.insert_attachment(ME, &message("spam", "alice", "", 1011), MessageKind::Voice).unwrap();
+        assert!(list(ThreadList::Unread).is_empty());
+        assert_eq!(list(ThreadList::Spam), [Some(1)]);
+    }
+}
+
+#[test]
 fn visible_heads_and_receipts_are_monotonic_account_bound_and_scoped_to_the_peer() {
     use messenger_core::sqlite::inbox::{ThreadMeta,ParticipantChange,Receipt};
     for encrypted in [false,true] {

@@ -187,7 +187,7 @@ final class NativeInbox {
         final String title;
         /** True for an end-to-end encrypted thread row. Previews come from locally saved messages. */
         final boolean encrypted;
-        /** Server unread count for a thread row, or -1 when unknown. */
+        /** Unread count including saved arrivals since a known read, or -1 when unknown. */
         final int unread;
         /** The sender's saved contact name for a history row or thread preview, or null when unknown. */
         final String senderName;

@@ -31,6 +31,32 @@ pub(super) fn all(connection: &Connection) -> Result<HashSet<String>, StorageErr
     Ok(found)
 }
 
+/// Live pushes can contain a message without a new thread row. Count only
+/// incoming rows past a known read position. A zero count at a known time
+/// also establishes a read position. Never infer one from an empty history.
+/// Shared by the unread filter (before LIMIT) and each displayed badge.
+pub(super) const INCOMING: &str = "FROM inbox_messages m
+    WHERE m.thread_id=t.thread_id
+      AND m.timestamp_ms>max(coalesce(r.local_ms,0),CASE WHEN t.unread_count=0 THEN t.last_activity_ms ELSE 0 END)
+      AND (r.local_ms>0 OR (t.unread_count=0 AND t.last_activity_ms>0))
+      AND m.sender_id<>(SELECT account FROM inbox_meta WHERE singleton=1)
+      AND NOT EXISTS(SELECT 1 FROM inbox_message_state s WHERE s.message_id=m.id AND s.unsent=1)";
+
+pub(super) fn incoming_available(tx: &Transaction<'_>) -> Result<bool, StorageError> {
+    Ok(super::receipts::available(tx)? && state::available(tx)?)
+}
+
+pub(super) fn count_sql() -> String {
+    format!("SELECT (SELECT count(*) {INCOMING}) FROM inbox_threads t
+        LEFT JOIN inbox_read_state r ON r.thread_id=t.thread_id WHERE t.thread_id=?1")
+}
+
+pub(super) fn unread_sql() -> String {
+    format!("UNION SELECT t.thread_id FROM inbox_threads t
+        LEFT JOIN inbox_read_state r ON r.thread_id=t.thread_id
+        WHERE coalesce(t.unread_count,0)=0 AND EXISTS(SELECT 1 {INCOMING})")
+}
+
 impl InboxStore {
     /// Marks one saved chat unread, or removes its mark. True when something changed; a chat
     /// that is not saved is never marked.

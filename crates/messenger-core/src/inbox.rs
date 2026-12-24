@@ -670,11 +670,14 @@ impl InboxStore {
                 if restricting { format!("{condition} AND NOT {}", restrictions::shown(thread)) } else { condition }
             };
             let sql = if list == ThreadList::Unread {
-                // Starts from the unread chats alone, so a page costs the same however many are read.
+                // Include a push that advanced a chat beyond its last known read position.
                 let marked = if marks::available(tx)? { "UNION SELECT thread_id FROM inbox_unread_marks" } else { "" };
+                let incoming = if with_messages && marks::incoming_available(tx)? {
+                    marks::unread_sql()
+                } else { String::new() };
                 let condition = within("unread.id");
                 format!("WITH unread(id) AS (
-                   SELECT thread_id FROM inbox_threads WHERE unread_count>0 {marked}
+                   SELECT thread_id FROM inbox_threads WHERE unread_count>0 {marked} {incoming}
                  ), merged AS (
                    SELECT unread.id AS thread_id,t.name,coalesce(t.kind,0) AS kind,coalesce(t.encrypted,0) AS encrypted,
                           t.unread_count,EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=unread.id) AS has_messages,

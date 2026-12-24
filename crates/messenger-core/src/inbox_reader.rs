@@ -358,7 +358,10 @@ impl InboxReader {
         let mut rows = Vec::with_capacity(limit.min(100));
         let marked = super::marks::all(tx)?;
         let pinned = super::pinned_chats::all(tx)?;
-        let next_cursor = InboxStore::visit_thread_metas(tx, account, list, cursor, limit, true, filter, true, |thread| {
+        let mut incoming = if super::threads_schema(tx)?.is_some() && super::marks::incoming_available(tx)? {
+            Some(tx.prepare(&super::marks::count_sql())?)
+        } else { None };
+        let next_cursor = InboxStore::visit_thread_metas(tx, account, list, cursor, limit, true, filter, true, |mut thread| {
             let latest = if thread.has_messages {
                 let latest = head.query_row([&thread.thread_id], |row| {
                     let unsent = row.get(4)?;
@@ -410,6 +413,14 @@ impl InboxReader {
                 if !found { return Ok(false); }
             }
             if rows.len() < limit {
+                if thread.has_messages && let Some(count) = &mut incoming {
+                    // A server count can include rows that have not reached this phone.
+                    // Never add the same incoming message to both counters.
+                    let local: Option<u32> = count.query_row([&thread.thread_id], |r| r.get(0)).optional()?;
+                    if let Some(n) = local.filter(|n| *n > thread.unread_count.unwrap_or(0)) {
+                        thread.unread_count = Some(n);
+                    }
+                }
                 let marked = marked.contains(&thread.thread_id);
                 let pinned = pinned.contains(&thread.thread_id);
                 rows.push(ThreadSummary { thread, latest, marked, pinned });
