@@ -86,7 +86,7 @@ fn map_signal(error: &SignalError) -> DecryptFailureKind {
 }
 
 /// Where a message came from and which chat it belongs to.
-struct Route {
+pub(crate) struct Route {
     chat: Jid,
     sender: Jid,
     from_me: bool,
@@ -104,8 +104,11 @@ fn route(node: &Node, own_user: &str) -> Option<Route> {
             is_group: true,
         })
     } else if from.user == own_user {
-        // Another of our own devices: the chat is the recipient.
-        let chat = node.attr_jid("recipient")?.to_non_device();
+        // Another of our own devices: the chat is the recipient. A chat with ourselves has no
+        // other recipient, so a stanza that names none belongs to it.
+        let chat = node
+            .attr_jid("recipient")
+            .map_or_else(|| Jid::new(own_user, MESSENGER_SERVER), |jid| jid.to_non_device());
         Some(Route {
             chat,
             sender: from,
@@ -120,6 +123,22 @@ fn route(node: &Node, own_user: &str) -> Option<Route> {
             is_group: false,
         })
     }
+}
+
+/// The chat a decoded message belongs to. A copy from our own other device carries the chat it
+/// was sent to; when that is our own user, it is the chat with ourselves, whatever the stanza
+/// said. Nothing else is taken from it.
+pub(crate) fn chat_of(route: &Route, decoded: &DecodedMessage, own_user: &str) -> Jid {
+    let to_self = route.from_me
+        && !route.is_group
+        && decoded
+            .transport
+            .dsm
+            .as_ref()
+            .and_then(|dsm| dsm.destination_jid.as_deref())
+            .and_then(|text| Jid::parse(text).ok())
+            .is_some_and(|jid| jid.user == own_user && jid.server == MESSENGER_SERVER);
+    if to_self { Jid::new(own_user, MESSENGER_SERVER) } else { route.chat.clone() }
 }
 
 /// The group id as the group JID's canonical string, so a distribution's
@@ -386,9 +405,10 @@ pub(crate) fn process_message<R: RngCore + CryptoRng>(
         match outcome.result {
             Ok(Decrypted::Message(decoded)) => {
                 shown = true;
+                let chat = chat_of(&route, &decoded, &own_user);
                 out.events.push(ClientEvent::Message(Box::new(IncomingMessage {
-                    thread_key: thread_key(&route.chat),
-                    chat: route.chat.clone(),
+                    thread_key: thread_key(&chat),
+                    chat,
                     sender: route.sender.clone(),
                     message_id: id.to_owned(),
                     timestamp: node.attr_string("t").and_then(|t| t.parse().ok()),

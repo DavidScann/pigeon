@@ -834,6 +834,38 @@ pub(crate) mod receiving {
     }
 
     #[test]
+    fn a_copy_from_our_other_device_destined_to_our_own_user_is_the_chat_with_ourselves() {
+        let own = ACCOUNT.to_string();
+        for recipient in [None, Some(Jid::new(&own, "msgr"))] {
+            let (mut h, upload) = online();
+            let mut phone = contact(&own, 2);
+            phone.start_session(&upload, 0);
+            let plain = encode_text_message("note to self", Some(&format!("{own}@msgr")), &mut OsRng).unwrap().transport;
+            let mut node = stanza("S2", phone.jid(), vec![enc_of(&phone.seal(&plain))]);
+            if let Some(recipient) = recipient { node = node.with_attr("recipient", recipient); }
+            deliver(&mut h, node);
+            let got = messages(&h);
+            assert_eq!(got.len(), 1);
+            assert!(got[0].from_me && !got[0].is_group);
+            assert_eq!(got[0].chat, Jid::new(&own, "msgr"));
+            assert_eq!(got[0].thread_key.as_deref(), Some(own.as_str()));
+            assert_eq!(got[0].content.plain_text(), Some("note to self"));
+            assert!(failures(&h).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_copy_destined_to_a_contact_stays_in_that_contacts_chat_even_with_a_stray_destination() {
+        let (mut h, upload) = online();
+        let mut phone = contact(&ACCOUNT.to_string(), 2);
+        phone.start_session(&upload, 0);
+        let plain = encode_text_message("hi", Some(&format!("{CONTACT}@msgr")), &mut OsRng).unwrap().transport;
+        let node = stanza("S3", phone.jid(), vec![enc_of(&phone.seal(&plain))]).with_attr("recipient", Jid::new(CONTACT, "msgr"));
+        deliver(&mut h, node);
+        assert_eq!(messages(&h)[0].thread_key.as_deref(), Some(CONTACT));
+    }
+
+    #[test]
     fn group_messages_decrypt_after_a_sender_key_distribution() {
         let (mut h, upload) = online();
         let mut bob = contact(CONTACT, 3);
