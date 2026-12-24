@@ -1,8 +1,8 @@
-//! The task behind searching the text of one unencrypted chat on the server.
+//! The task behind searching the text of one unencrypted chat, or of all of them, on the server.
 //!
-//! **Unverified on a live account.** The label, queue name and payload keys
-//! are wire facts read from one public protocol source. None has crossed the
-//! wire from this project.
+//! Seen live December 25, 2026: `type` 2 with a chat answers with that chat's messages, for a
+//! person and a group alike. `type` 1 answers with chats and how many messages match in each, and
+//! ignores a chat named with it. Public sources that call these a person and a group are wrong.
 //!
 //! | Label | Queue | Payload |
 //! | --- | --- | --- |
@@ -19,14 +19,6 @@ pub const MAX_QUERY_CHARS: usize = 128;
 /// Local cap on a page cursor the server handed back.
 pub const MAX_CURSOR_BYTES: usize = 4_096;
 
-/// The `type` of the chat being searched.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SearchKind {
-    OneToOne = 1,
-    Group = 2,
-    Page = 3,
-}
-
 /// Whether `query`, already trimmed, is something to ask the server for.
 pub fn valid_query(query: &str) -> bool {
     query.trim() == query
@@ -34,12 +26,12 @@ pub fn valid_query(query: &str) -> bool {
         && !query.chars().any(char::is_control)
 }
 
-/// Search one chat (label 107). The query and the chat are private, so
+/// Search one chat, or all of them (label 107). The query and the chat are private, so
 /// `Debug` shows neither.
 pub struct SearchMessages<'a> {
     pub query: &'a str,
-    pub kind: SearchKind,
-    pub thread_key: i64,
+    /// `None` for all chats.
+    pub thread_key: Option<i64>,
     /// `None` for the first page.
     pub cursor: Option<&'a str>,
 }
@@ -65,7 +57,7 @@ impl Task for SearchMessages<'_> {
         if !valid_query(self.query) {
             return Err(RequestError::InvalidField("query"));
         }
-        if self.thread_key <= 0 {
+        if self.thread_key.is_some_and(|key| key <= 0) {
             return Err(RequestError::InvalidThreadKey);
         }
         if self
@@ -74,12 +66,12 @@ impl Task for SearchMessages<'_> {
         {
             return Err(RequestError::InvalidField("next_page_cursor"));
         }
-        Ok(JsonObject::new()
-            .string("query", self.query)
-            .int("type", self.kind as i64)
-            .int("thread_key", self.thread_key)
-            .optional_string("next_page_cursor", self.cursor)
-            .finish())
+        let task = JsonObject::new().string("query", self.query);
+        let task = match self.thread_key {
+            Some(key) => task.int("type", 2).int("thread_key", key),
+            None => task.int("type", 1),
+        };
+        Ok(task.optional_string("next_page_cursor", self.cursor).finish())
     }
 }
 
@@ -92,8 +84,7 @@ mod tests {
     fn task(query: &str) -> SearchMessages<'_> {
         SearchMessages {
             query,
-            kind: SearchKind::Group,
-            thread_key: 900_000_000_000_007,
+            thread_key: Some(900_000_000_000_007),
             cursor: None,
         }
     }
@@ -111,18 +102,17 @@ mod tests {
             )
         );
         let next = SearchMessages {
-            kind: SearchKind::OneToOne,
+            thread_key: None,
             cursor: Some("synthetic-cursor"),
             ..task("syn")
         };
         assert_eq!(
             next.payload().unwrap(),
             concat!(
-                r#"{"query":"syn","type":1,"thread_key":900000000000007,"#,
+                r#"{"query":"syn","type":1,"#,
                 r#""next_page_cursor":"synthetic-cursor"}"#
             )
         );
-        assert_eq!(SearchKind::Page as i64, 3);
         let mut batch = TaskBatch::new();
         batch.push(&first, 0).unwrap();
         assert!(!format!("{first:?} {batch:?}").contains("syn"));
@@ -142,7 +132,7 @@ mod tests {
             );
         }
         for key in [0, -1] {
-            assert!(SearchMessages { thread_key: key, ..task("ab") }.payload().is_err());
+            assert!(SearchMessages { thread_key: Some(key), ..task("ab") }.payload().is_err());
         }
         let huge = "c".repeat(MAX_CURSOR_BYTES + 1);
         for cursor in ["", huge.as_str()] {

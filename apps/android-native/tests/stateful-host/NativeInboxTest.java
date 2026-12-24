@@ -138,7 +138,7 @@ public final class NativeInboxTest {
 
     private static void searchAndOpen(String path, String owner, String thread, String historyCursor,
             String exactBody) throws Exception {
-        String query = "  O \t";
+        String query = "  \"O\" \t";
         NativeInbox.Page latest = await(NativeInbox.searchMessages(path, owner, query, null, 1));
         check(latest.isSuccess() && latest.messages.size() == 1 && latest.nextCursor != null
                 && latest.newerCursor == null,

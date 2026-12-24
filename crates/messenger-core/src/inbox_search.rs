@@ -1,6 +1,6 @@
-//! Literal search on the existing append-only inbox, without schema changes.
+//! Search on the existing append-only inbox, without schema changes.
 
-use super::{INBOX_SCHEMA, InboxMessage, MessageRef, StorageError, valid_id};
+use super::{INBOX_SCHEMA, InboxMessage, MessageRef, StorageError, matching::Needle, valid_id};
 use rusqlite::{Connection, ToSql, params, params_from_iter};
 use std::collections::{BTreeMap, HashSet};
 
@@ -103,7 +103,7 @@ pub(super) fn collect(
     db: &Connection,
     ceiling: i64,
     anchor: Option<(i64, &str)>,
-    needle: &str,
+    needle: &Needle,
     titled: &HashSet<String>,
     limit: usize,
     messages: &mut Vec<InboxMessage>,
@@ -132,7 +132,7 @@ pub(super) fn collect(
 struct Search<'a> {
     db: &'a Connection,
     ceiling: i64,
-    needle: &'a str,
+    needle: &'a Needle,
     /// Messages whose card title matches, found once for the whole search.
     titled: &'a HashSet<String>,
     limit: usize,
@@ -174,7 +174,7 @@ impl Search<'_> {
                 result.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?,
             )?;
             let boundary = (message.timestamp_ms as i64, message.id);
-            if message.body.to_lowercase().contains(needle) || titled.contains(message.id) {
+            if needle.matches(message.body) || titled.contains(message.id) {
                 if messages.len() == limit {
                     return Ok(Some(true));
                 }
@@ -220,7 +220,7 @@ impl Search<'_> {
                     continue;
                 }
             }
-            if message.body.to_lowercase().contains(needle) || titled.contains(message.id) {
+            if needle.matches(message.body) || titled.contains(message.id) {
                 best.insert((message.timestamp_ms, message.id.to_owned()), row.get(5)?);
                 if best.len() > needed + 1 {
                     best.pop_first();

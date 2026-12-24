@@ -399,7 +399,7 @@ impl InboxReader {
         tx: &rusqlite::Transaction<'_>, account: &str, list: ThreadList, filter: Option<&str>,
         cursor: Option<&str>, limit: usize,
     ) -> Result<ThreadSummaryPage, StorageError> {
-        let needle = filter.map(|query| query.trim().to_lowercase());
+        let needle = filter.map(super::matching::Needle::new);
         let (fields, join) = if super::state::available(tx)? {
             ("coalesce(s.kind,0),s.edited_at_ms IS NOT NULL,coalesce(s.unsent,0)",
              "LEFT JOIN inbox_message_state s ON s.message_id=m.id")
@@ -492,7 +492,7 @@ impl InboxReader {
                 None
             };
             if let Some(needle) = &needle {
-                let contains = |value: &str| value.to_lowercase().contains(needle);
+                let contains = |value: &str| needle.matches(value);
                 let mut found = contains(&thread.thread_id) || thread.name.as_deref().is_some_and(contains)
                     // Our own name would find every chat we wrote in last.
                     || latest.as_ref().is_some_and(|p| p.sender_id != account && (contains(&p.sender_id)

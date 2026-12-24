@@ -1,12 +1,12 @@
-//! Messages in the answer to a search of one chat.
+//! What the answer to a message search holds: messages of one chat, or chats.
 //!
-//! **Unverified on a live account.** The column positions are wire facts read
-//! from one public protocol source:
+//! The column positions were read from one public protocol source and from Meta's Android app, and
+//! seen live December 25, 2026:
 //!
 //! | `insertMessageSearchResult` | | `updateMessageSearchQueryStatus` | |
 //! | --- | --- | --- | --- |
 //! | 0 | query | 0 | query |
-//! | 1 | result index | 1 | total |
+//! | 1 | result index | 1 | search type |
 //! | 2 | thread key | 2 | status |
 //! | 5 | sender name | 3 | has more |
 //! | 6 | message ID | 4 | next page cursor |
@@ -14,6 +14,10 @@
 //! | 8 | snippet | | |
 //! | 9 | picture URL (not read) | | |
 //! | 11, 12 | highlight offset, length (not read) | | |
+//! | 13 | matches in the chat | | |
+//!
+//! In a search of all chats each row is a chat: 5 is its name, 6 is null unless one message matches,
+//! 8 is then its text, and the status row names no chat.
 //!
 //! A row that does not check out is skipped and counted. A readable row for
 //! another query or chat is ignored and counted apart. Neither rejects the
@@ -47,11 +51,32 @@ impl fmt::Debug for MessageHit {
     }
 }
 
-/// What one answer says about one query in one chat.
+/// A chat with matching messages. Everything in it is private, so `Debug` shows nothing.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChatHits {
+    pub thread_key: i64,
+    /// Of the newest match.
+    pub timestamp_ms: i64,
+    pub name: Option<String>,
+    /// How many messages match, at least 1.
+    pub count: i64,
+    /// The message and part of its text, when only one matches.
+    pub only: Option<(String, String)>,
+}
+
+impl fmt::Debug for ChatHits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ChatHits")
+    }
+}
+
+/// What one answer says about one query, in one chat or in all.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct MessageSearchPage {
     /// In server order, without repeats.
     pub hits: Vec<MessageHit>,
+    /// In place of `hits` when all chats were searched.
+    pub chats: Vec<ChatHits>,
     /// Set only when the server said there is more and gave a usable cursor.
     pub next_cursor: Option<String>,
     /// Whether a status row for this query and chat was read.
@@ -66,7 +91,7 @@ impl MessageSearchPage {
     /// Whether the answer says anything about this search. Without this it
     /// must not be read as "nothing found".
     pub fn answered(&self) -> bool {
-        self.status_seen || !self.hits.is_empty()
+        self.status_seen || !self.hits.is_empty() || !self.chats.is_empty()
     }
 }
 
@@ -74,6 +99,7 @@ impl fmt::Debug for MessageSearchPage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MessageSearchPage")
             .field("hits", &self.hits.len())
+            .field("chats", &self.chats.len())
             .field("more", &self.next_cursor.is_some())
             .field("status_seen", &self.status_seen)
             .field("unreadable", &self.unreadable)
@@ -88,8 +114,8 @@ pub fn is_message_search_row(record: &Record) -> bool {
         if name == INSERT_MESSAGE_SEARCH_RESULT || name == UPDATE_MESSAGE_SEARCH_QUERY_STATUS)
 }
 
-/// The rows of one response that belong to `query` in chat `thread_key`.
-pub fn message_search_page(records: &[Record], query: &str, thread_key: i64) -> MessageSearchPage {
+/// The rows of one response that belong to `query` in chat `thread_key`, or in all chats.
+pub fn message_search_page(records: &[Record], query: &str, thread_key: Option<i64>) -> MessageSearchPage {
     let mut page = MessageSearchPage::default();
     let mut seen = HashSet::new();
     for record in records {
@@ -102,16 +128,25 @@ pub fn message_search_page(records: &[Record], query: &str, thread_key: i64) -> 
             UPDATE_MESSAGE_SEARCH_QUERY_STATUS => 5,
             _ => continue,
         };
-        let (Some(of_query), Some(of_thread)) = (column(0).as_str(), column(thread_column).as_i64())
-        else {
+        let of_thread = column(thread_column).as_i64();
+        let Some(of_query) = column(0).as_str().filter(|_| thread_key.is_none() || of_thread.is_some()) else {
             page.unreadable += 1;
             continue;
         };
-        if of_query != query || of_thread != thread_key {
+        if of_query != query || thread_key.is_some_and(|key| of_thread != Some(key)) {
             page.unrelated += 1;
             continue;
         }
-        if name == INSERT_MESSAGE_SEARCH_RESULT {
+        if name == INSERT_MESSAGE_SEARCH_RESULT && thread_key.is_none() {
+            match chat(&column) {
+                Some(chat) => {
+                    if page.chats.len() < MAX_MESSAGE_HITS && !page.chats.iter().any(|c| c.thread_key == chat.thread_key) {
+                        page.chats.push(chat);
+                    }
+                }
+                None => page.unreadable += 1,
+            }
+        } else if name == INSERT_MESSAGE_SEARCH_RESULT {
             match hit(&column) {
                 Some(hit) => {
                     if page.hits.len() < MAX_MESSAGE_HITS && seen.insert(hit.message_id.clone()) {
@@ -135,31 +170,45 @@ pub fn message_search_page(records: &[Record], query: &str, thread_key: i64) -> 
     page
 }
 
+fn chat<'a>(column: &impl Fn(usize) -> &'a Value) -> Option<ChatHits> {
+    let count = column(13).as_i64().filter(|n| *n > 0)?;
+    Some(ChatHits {
+        thread_key: column(2).as_i64().filter(|key| *key > 0)?,
+        timestamp_ms: column(7).as_i64().filter(|ms| *ms > 0)?,
+        name: name(column(5)),
+        count,
+        only: message_id(column(6)).zip(snippet(column(8))).filter(|_| count == 1),
+    })
+}
+
 fn hit<'a>(column: &impl Fn(usize) -> &'a Value) -> Option<MessageHit> {
-    let message_id = column(6).as_str().filter(|id| {
-        !id.is_empty() && id.len() <= MAX_ID_BYTES && !id.chars().any(char::is_control)
-    })?;
-    let timestamp_ms = column(7).as_i64().filter(|ms| *ms > 0)?;
-    let snippet = column(8).as_str().filter(|text| {
+    Some(MessageHit {
+        message_id: message_id(column(6))?,
+        timestamp_ms: column(7).as_i64().filter(|ms| *ms > 0)?,
+        sender: name(column(5)),
+        snippet: snippet(column(8))?,
+    })
+}
+
+fn message_id(value: &Value) -> Option<String> {
+    value.as_str()
+        .filter(|id| !id.is_empty() && id.len() <= MAX_ID_BYTES && !id.chars().any(char::is_control))
+        .map(str::to_owned)
+}
+
+fn snippet(value: &Value) -> Option<String> {
+    value.as_str().filter(|text| {
         !text.trim().is_empty()
             && text.len() <= MAX_SNIPPET_BYTES
             // Message text has line breaks and tabs.
             && !text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-    })?;
-    let sender = column(5)
-        .as_str()
-        .filter(|name| {
-            !name.trim().is_empty()
-                && name.len() <= MAX_SENDER_BYTES
-                && !name.chars().any(char::is_control)
-        })
-        .map(str::to_owned);
-    Some(MessageHit {
-        message_id: message_id.to_owned(),
-        timestamp_ms,
-        sender,
-        snippet: snippet.to_owned(),
-    })
+    }).map(str::to_owned)
+}
+
+fn name(value: &Value) -> Option<String> {
+    value.as_str().filter(|name| {
+        !name.trim().is_empty() && name.len() <= MAX_SENDER_BYTES && !name.chars().any(char::is_control)
+    }).map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -174,7 +223,7 @@ mod tests {
     }
 
     fn row(fields: &[(usize, Value)]) -> Record {
-        let mut args = vec![Value::Undefined; 13];
+        let mut args = vec![Value::Undefined; 14];
         for (index, value) in [
             (0, string("syn")),
             (1, Value::I64(0)),
@@ -210,7 +259,7 @@ mod tests {
     }
 
     fn page(records: &[Record]) -> MessageSearchPage {
-        message_search_page(records, "syn", THREAD)
+        message_search_page(records, "syn", Some(THREAD))
     }
 
     #[test]
@@ -309,5 +358,27 @@ mod tests {
         let found = page(&records);
         assert_eq!(found.hits.len(), MAX_MESSAGE_HITS);
         assert_eq!(found.hits[1].message_id, "mid.0");
+    }
+
+    #[test]
+    fn a_search_of_all_chats_reads_chats() {
+        let all = |records: &[Record]| message_search_page(records, "syn", None);
+        let mut done = status("syn", THREAD, Value::Bool(false), Value::Null);
+        if let Record::Unhandled { args, .. } = &mut done {
+            args[5] = Value::Null;
+        }
+        let found = all(&[
+            row(&[(6, Value::Null), (13, Value::I64(62))]),
+            row(&[(2, Value::I64(THREAD + 1)), (13, Value::I64(1))]),
+            row(&[(2, Value::I64(THREAD)), (13, Value::I64(3))]),
+            row(&[(2, Value::I64(THREAD + 2)), (13, Value::I64(0))]),
+            row(&[(0, string("other")), (13, Value::I64(3))]),
+            done,
+        ]);
+        let chats: Vec<_> = found.chats.iter().map(|c| (c.thread_key, c.count, c.only.is_some())).collect();
+        assert_eq!(chats, [(THREAD, 62, false), (THREAD + 1, 1, true)]);
+        assert!(found.status_seen && found.hits.is_empty());
+        assert_eq!((found.unreadable, found.unrelated), (1, 1));
+        assert!(!format!("{found:?} {:?}", found.chats).contains("ynthetic"));
     }
 }

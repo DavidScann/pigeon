@@ -224,11 +224,11 @@ public final class NativeInboxIntegrationTest implements NativeInboxController.R
             settle();
             initial = first.state().history;
             first.findInConversation(first.state());
-            first.setMessageQuery(" o ");
+            first.setMessageQuery(" \"o\" ");
             first.submitSearch();
             settle();
             String cursor = first.state().results.nextCursor;
-            check(cursor != null && searchQuery.equals(" o ") && first.state().searchThreadId.equals(THREAD),
+            check(cursor != null && searchQuery.equals(" \"o\" ") && first.state().searchThreadId.equals(THREAD),
                     "scoped lookup reaches SQLite through JNI");
             first.loadMore(NativeInboxController.Screen.SEARCH);
             settle();
@@ -302,7 +302,7 @@ public final class NativeInboxIntegrationTest implements NativeInboxController.R
 
             next.back();
             next.showSearch();
-            String query = "  O \t";
+            String query = "  \"O\" \t";
             next.setMessageQuery(query);
             next.submitSearch();
             settle();

@@ -250,9 +250,9 @@ final class NativeInboxView {
                 Runnable search) {}
         /** How a screen these features put up opens a chat. */
         default void opens(java.util.function.Consumer<String> open) {}
-        /** Whether an unencrypted chat can also be searched on the server. */
+        /** Whether unencrypted chats can also be searched on the server. */
         default boolean searchesServer() { return false; }
-        /** Starts a server search of one chat, or returns 0 when the session cannot. See {@link NativeSearch}. */
+        /** Starts a server search of one chat, or of all when {@code thread} is empty, or returns 0 when the session cannot. See {@link NativeSearch}. */
         default long searchServer(String thread, String query) { return 0; }
         default String[] serverSearchResult(long search) { return new String[] {"failed", "0"}; }
         default boolean serverSearchMore(long search) { return false; }
@@ -377,6 +377,8 @@ final class NativeInboxView {
     private ViewTreeObserver.OnPreDrawListener follow;
     /** A chat to open find in conversation in, once its saved messages are read. */
     private String pendingFind;
+    /** What to look for there, or null to leave the box empty. */
+    private String pendingWords;
     private final Runnable dayTurn = this::refreshTimes;
     private java.time.LocalDate timesDrawn;
     /** The signed-in chat's way to its newest message; null in the local inbox. */
@@ -633,6 +635,10 @@ final class NativeInboxView {
             }
             saveViewport();
             rememberIfSearched(message.threadId);
+            if (message.serverMatch == NativeInbox.Message.MATCH_CHAT) {
+                pendingFind = message.threadId;
+                pendingWords = displayed.messageQuery;
+            }
             if (displayed.screen == Screen.SEARCH) controller.openResult(message);
             else controller.openChat(message);
         }, item -> {
@@ -769,6 +775,7 @@ final class NativeInboxView {
     private void searchIn(String thread) {
         if (disposed || displayed == null) return;
         pendingFind = thread;
+        pendingWords = null;
         if (displayed.screen == Screen.HISTORY && thread.equals(displayed.selectedThreadId)
                 && displayed.selectedMessageId == null && displayed.searchThreadId == null) findWhenLoaded();
         else controller.openThread(thread);
@@ -788,7 +795,14 @@ final class NativeInboxView {
         if (pane.rows.isEmpty()) {
             lastActionNotice = "No messages saved on this device to search.";
             showNotice();
-        } else findInConversation();
+            return;
+        }
+        String words = pendingWords;
+        findInConversation();
+        if (words == null || controller.state().screen != Screen.SEARCH) return;
+        controller.setMessageQuery(words);
+        controller.submitSearch();
+        askServer();
     }
 
     /** The row under the filtered chat list: the same words, in the text of all messages. */
@@ -802,6 +816,7 @@ final class NativeInboxView {
         controller.showSearch();
         controller.setMessageQuery(text);
         controller.submitSearch();
+        askServer();
     }
 
     /** Something was changed about the open chat: redraw it, or leave it once it has been deleted. */
@@ -836,9 +851,10 @@ final class NativeInboxView {
         hideKeyboard();
     }
 
-    /** Typing restarts the wait; a pause searches as the Search button does. */
+    /** What is saved here is searched with every letter; the server is asked after a pause. */
     private void searchAfterPause(String text) {
         search.removeCallbacks(searchPause);
+        if (readOnly) controller.submitSearch();
         if (serverSearchable(controller.state()) && ServerSearch.wanted(text) != null) {
             search.postDelayed(searchPause, ServerSearch.PAUSE_MS);
         }
@@ -851,10 +867,10 @@ final class NativeInboxView {
         askServer();
     }
 
-    /** Only the search of one unencrypted chat. Rust checks the chat again before anything leaves. */
+    /** Every search but that of an encrypted chat. Rust checks the chat again before anything leaves. */
     private boolean serverSearchable(State state) {
-        if (disposed || features == null || !features.searchesServer() || state.screen != Screen.SEARCH
-                || state.searchThreadId == null) return false;
+        if (disposed || features == null || !features.searchesServer() || state.screen != Screen.SEARCH) return false;
+        if (state.searchThreadId == null) return true;
         for (NativeInbox.Message row : state.threads.rows) {
             if (row.threadId.equals(state.searchThreadId)) return !row.encrypted;
         }
@@ -868,8 +884,9 @@ final class NativeInboxView {
         if (!serverSearchable(state)) return;
         String query = ServerSearch.wanted(state.messageQuery);
         if (query == null) return;
+        String thread = state.searchThreadId == null ? "" : state.searchThreadId;
         ServerSearch current = state.server;
-        if (current != null && current.covers(state.searchThreadId, query)) {
+        if (current != null && current.covers(thread, query)) {
             rereadServer(current);
             return;
         }
@@ -879,10 +896,10 @@ final class NativeInboxView {
             pollLater();
             return;
         }
-        long ticket = features.searchServer(state.searchThreadId, query);
+        long ticket = features.searchServer(thread, query);
         // Offline: keep what earlier pages brought.
         if (ticket == 0 && current != null && current.query.equals(query) && current.canRetryPage()) return;
-        if (!controller.serverStarted(ServerSearch.started(state.searchThreadId, query, ticket))) {
+        if (!controller.serverStarted(ServerSearch.started(thread, query, ticket))) {
             features.endServerSearch(ticket);
         }
     }
@@ -1133,7 +1150,7 @@ final class NativeInboxView {
                 && pane.error == NativeInbox.Error.INVALID_REQUEST;
         boolean hasMore = pane.nextCursor != null;
         submit.setVisibility(searching ? View.VISIBLE : View.GONE);
-        boolean enabled = searching && !state.loading && NativeInboxController.hasQueryText(state.messageQuery);
+        boolean enabled = searching && (readOnly || !state.loading) && NativeInboxController.hasQueryText(state.messageQuery);
         submit.setEnabled(enabled);
         submit.setTextColor(enabled ? palette.link : palette.muted);
         showAction(newer, !readOnly && state.selectedMessageId != null && pane.newerCursor != null
@@ -1157,6 +1174,7 @@ final class NativeInboxView {
         adapter.archivedList = state.screen == Screen.THREADS && state.list == ThreadList.ARCHIVED;
         adapter.firstUnread = history ? state.firstUnread : null;
         showStart();
+        if (state.screen == Screen.SEARCH) adapter.searching(state.messageQuery);
         boolean waited = adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply,
                 waiting(state));
         if (!history) showTypingRows();
@@ -2487,7 +2505,9 @@ final class NativeInboxView {
             if (!state.submitted) return state.searchThreadId == null
                     ? "Search the text of messages stored on this device."
                     : "Search received messages in this conversation.";
-            int count = pane.rows.size();
+            int chats = 0;
+            for (NativeInbox.Message row : pane.rows) if (row.serverMatch == NativeInbox.Message.MATCH_CHAT) chats++;
+            int count = pane.rows.size() - chats;
             ServerSearch server = state.server;
             boolean more = pane.nextCursor != null;
             if (server != null) {
@@ -2502,7 +2522,7 @@ final class NativeInboxView {
                     default: more |= server.canLoadMore();
                 }
             }
-            if (count == 0) return "No matching messages.";
+            if (count == 0) return chats == 0 ? "No matching messages." : "No matches saved on this phone";
             if (more) return count + " matches shown · More available";
             return count == 1 ? "1 matching message" : count + " matching messages";
         }

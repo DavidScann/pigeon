@@ -25,6 +25,8 @@ pub use compose::{ComposeAction, ComposePreview, ComposeSnapshot, PendingText, R
 mod reader;
 pub use reader::{InboxReader, ThreadPreview, ThreadSummary, ThreadSummaryPage};
 
+#[path = "inbox_match.rs"]
+mod matching;
 #[path = "inbox_search.rs"]
 mod search;
 
@@ -893,8 +895,8 @@ impl InboxStore {
         self.page(account, PageRequest::Newer(thread_id), Some(cursor), limit)
     }
 
-    /// Find literal substrings in all message bodies, newest first. Matching
-    /// lowercases both sides after trimming the query. Continuations require
+    /// Find the query's words in all message bodies, newest first, as
+    /// `inbox_match.rs` reads them. Continuations require
     /// the original, untrimmed query (at most 512 UTF-8 bytes).
     pub fn search_page(
         &self, account: &str, query: &str, cursor: Option<&str>, limit: usize,
@@ -934,7 +936,7 @@ impl InboxStore {
         if !(1..=100).contains(&limit) { return Err(error("input_invalid", "Invalid inbox page size")); }
         let scope = request.scope()?;
         let needle = match request {
-            PageRequest::Search(query) | PageRequest::ThreadSearch { query, .. } => Some(query.trim().to_lowercase()),
+            PageRequest::Search(query) | PageRequest::ThreadSearch { query, .. } => Some(matching::Needle::new(query)),
             _ => None,
         };
         let thread = match request {
@@ -1002,7 +1004,7 @@ impl InboxStore {
                     MessageRef::from(&event)
                 }
             };
-            if needle.as_ref().is_some_and(|q| !message.body.to_lowercase().contains(q) && !titled.contains(message.id)) {
+            if needle.as_ref().is_some_and(|q| !q.matches(message.body) && !titled.contains(message.id)) {
                 return Err(invalid());
             }
             anchor_time = Some(message.timestamp_ms as i64);
@@ -1039,7 +1041,7 @@ impl InboxStore {
             let mut rows = statement.query(params![ceiling, anchor_time, anchor, count, thread])?;
             while let Some(row) = rows.next()? {
                 let message = MessageRef::checked_row(row)?;
-                if needle.as_ref().is_some_and(|q| !message.body.to_lowercase().contains(q) && !titled.contains(message.id)) { continue; }
+                if needle.as_ref().is_some_and(|q| !q.matches(message.body) && !titled.contains(message.id)) { continue; }
                 if messages.len() == limit {
                     has_more = true;
                     break;

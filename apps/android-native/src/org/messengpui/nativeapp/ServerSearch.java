@@ -3,12 +3,14 @@ package org.messengpui.nativeapp;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
- * The server part of a search of one unencrypted chat: what was asked, what came back and how it joins the
+ * The server part of a search of one unencrypted chat, or of all with an empty {@link #thread}: what was asked, what came back and how it joins the
  * saved matches. Immutable. Its matches are kept in memory only and are never written to the inbox.
  */
 final class ServerSearch {
@@ -115,6 +117,11 @@ final class ServerSearch {
                 continue;
             }
             if (!seen.add(id)) continue;
+            if (thread.isEmpty()) {
+                NativeInbox.Message chat = chat(id, at, sender, snippet, result[i + 4]);
+                if (chat != null) found.add(chat);
+                continue;
+            }
             NativeInbox.Message hit = new NativeInbox.Message(id, thread, "", snippet, at, null,
                     NativeInbox.Activity.EMPTY, null, false, -1, sender.isEmpty() ? null : sender, false,
                     NativeInbox.KIND_TEXT, false, false, null);
@@ -126,25 +133,51 @@ final class ServerSearch {
         return Collections.unmodifiableList(found);
     }
 
+    /** A chat the server found messages in: how many, or the text of the only one. */
+    private static NativeInbox.Message chat(String thread, long at, String name, String only, String count) {
+        int matches;
+        try {
+            matches = Integer.parseInt(count);
+        } catch (NumberFormatException | NullPointerException ignored) {
+            return null;
+        }
+        NativeInbox.Message chat = new NativeInbox.Message("chat:" + thread, thread, "",
+                matches == 1 && !only.isEmpty() ? only : matches + (matches == 1 ? " match on Messenger" : " matches on Messenger"),
+                at);
+        chat.chat = name.isEmpty() ? "Chat" : name;
+        chat.serverMatch = NativeInbox.Message.MATCH_CHAT;
+        chat.matches = matches;
+        return chat;
+    }
+
     private static final Comparator<NativeInbox.Message> NEWEST = (a, b) -> a.timestampMs != b.timestampMs
             ? Long.compare(b.timestampMs, a.timestampMs) : b.id.compareTo(a.id);
 
     private static boolean same(List<NativeInbox.Message> a, List<NativeInbox.Message> b) {
         if (a.size() != b.size()) return false;
         for (int i = 0; i < a.size(); i++) {
-            if (!a.get(i).id.equals(b.get(i).id) || a.get(i).serverMatch != b.get(i).serverMatch) return false;
+            if (!a.get(i).id.equals(b.get(i).id) || a.get(i).serverMatch != b.get(i).serverMatch
+                    || a.get(i).matches != b.get(i).matches) return false;
         }
         return true;
     }
 
     /**
      * One list, newest first. {@code saved} keeps its own order, a server match of a saved match is left out,
-     * and a server match goes before the first older saved one.
+     * and a server match goes before the first older saved one. A chat is left out when as many of its
+     * messages are listed already.
      */
     static List<NativeInbox.Message> merge(List<NativeInbox.Message> saved, List<NativeInbox.Message> hits) {
         if (hits.isEmpty()) return saved;
         Set<String> ids = new HashSet<>();
-        for (NativeInbox.Message row : saved) ids.add(row.id);
+        Map<String, Integer> listed = new HashMap<>();
+        for (NativeInbox.Message row : saved) {
+            ids.add(row.id);
+            listed.merge(row.threadId, 1, Integer::sum);
+        }
+        for (NativeInbox.Message hit : hits)
+            if (hit.serverMatch == NativeInbox.Message.MATCH_CHAT
+                    && listed.getOrDefault(hit.threadId, 0) >= hit.matches) ids.add(hit.id);
         List<NativeInbox.Message> out = new ArrayList<>(saved.size() + hits.size());
         int next = 0;
         for (NativeInbox.Message row : saved) {

@@ -1,6 +1,6 @@
-//! Searching one unencrypted chat on the server, on the running session.
+//! Searching one unencrypted chat, or all of them, on the server, on the running session.
 //!
-//! **Unverified on a live account.** Java queues a command here; only the
+//! Java queues a command here; only the
 //! socket thread sends it. The request is read only: it needs a live session
 //! but not "Allow sending", and nothing else is sent with it.
 //!
@@ -14,8 +14,8 @@
 use super::*;
 use messenger_core::sqlite::inbox::SearchHit;
 use messenger_protocol::{
-    gateway::search::{SearchKind, valid_query},
-    lightspeed::{MessageHit, MessageSearchPage},
+    gateway::search::valid_query,
+    lightspeed::{ChatHits, MessageHit, MessageSearchPage},
 };
 use std::{collections::HashSet, mem};
 
@@ -51,7 +51,8 @@ struct Found {
 
 struct Search {
     id: u64,
-    thread: i64,
+    /// `None` for all chats.
+    thread: Option<i64>,
     query: Zeroizing<String>,
     /// Where the next page starts. `None` before the first one and after the last.
     cursor: Option<String>,
@@ -60,7 +61,9 @@ struct Search {
     task: Option<(i64, Instant)>,
     state: State,
     hits: Vec<Found>,
-    /// Every message ID the server has named, shown or not.
+    /// In place of `hits` when all chats are searched.
+    chats: Vec<ChatHits>,
+    /// Every message or chat ID the server has named, shown or not.
     seen: HashSet<String>,
     pages: usize,
 }
@@ -73,8 +76,7 @@ pub(crate) struct Requests {
 trait SearchGateway {
     fn search(
         &mut self,
-        thread: i64,
-        kind: SearchKind,
+        thread: Option<i64>,
         query: &str,
         cursor: Option<&str>,
     ) -> Option<i64>;
@@ -83,12 +85,11 @@ trait SearchGateway {
 impl SearchGateway for Connector {
     fn search(
         &mut self,
-        thread: i64,
-        kind: SearchKind,
+        thread: Option<i64>,
         query: &str,
         cursor: Option<&str>,
     ) -> Option<i64> {
-        self.search_messages(thread, kind, query, cursor).ok()
+        self.search_messages(thread, query, cursor).ok()
     }
 }
 
@@ -121,12 +122,37 @@ fn check(
         .collect())
 }
 
+/// The chats that are saved here and still have something to show. A single match that is saved is
+/// the phone's own to find, and one that is gone is not shown.
+fn check_chats(store: &mut InboxStore, account: &str, chats: Vec<ChatHits>) -> Result<Vec<ChatHits>, &'static str> {
+    let mut kept = Vec::new();
+    for chat in chats {
+        let thread = chat.thread_key.to_string();
+        let known = store.thread_meta(&thread).map_err(|error| error.code())?.is_some_and(|meta| !meta.encrypted);
+        let shown = known && match &chat.only {
+            None => true,
+            Some((id, _)) => {
+                let _writer = inbox_write_lock();
+                store.search_hits(account, &thread, &[(id, chat.timestamp_ms)]).map_err(|error| error.code())?
+                    == [SearchHit::Unsaved]
+            }
+        };
+        if shown {
+            kept.push(chat);
+        }
+    }
+    Ok(kept)
+}
+
 impl Shared {
-    /// Queue a search of one chat, replacing any earlier one. `None` when the
+    /// Queue a search of one chat, or of all when `thread` is empty, replacing any earlier one. `None` when the
     /// session is not online or the request cannot be made.
     pub(crate) fn queue_message_search(&self, thread: &str, query: &str) -> Option<u64> {
         let query = query.trim();
-        let thread = plain::key(thread).filter(|_| valid_query(query) && self.live())?;
+        let thread = if thread.is_empty() { None } else { Some(plain::key(thread)?) };
+        if !valid_query(query) || !self.live() {
+            return None;
+        }
         let id = self.next_request.fetch_add(1, Ordering::Relaxed);
         lock(&self.message_search).search = Some(Search {
             id,
@@ -137,6 +163,7 @@ impl Shared {
             task: None,
             state: State::Pending,
             hits: Vec::new(),
+            chats: Vec::new(),
             seen: HashSet::new(),
             pages: 0,
         });
@@ -162,7 +189,9 @@ impl Shared {
 
     /// `None` while a page is pending. Otherwise the state, `1` when the server
     /// has more, then five strings for each match: message ID, time, sender
-    /// name (empty when unknown), snippet and `1` when the message is saved.
+    /// name (empty when unknown), snippet and `1` when the message is saved. When
+    /// all chats were searched: chat ID, time, chat name, the text of its only
+    /// match or nothing, and the number of matches.
     #[cfg_attr(
         not(any(target_os = "android", feature = "host-jni", test)),
         allow(dead_code)
@@ -183,6 +212,13 @@ impl Shared {
             out.push(found.hit.sender.clone().unwrap_or_default());
             out.push(found.hit.snippet.clone());
             out.push(flag(found.saved));
+        }
+        for chat in &search.chats {
+            out.push(chat.thread_key.to_string());
+            out.push(chat.timestamp_ms.to_string());
+            out.push(chat.name.clone().unwrap_or_default());
+            out.push(chat.only.as_ref().map(|(_, text)| text.clone()).unwrap_or_default());
+            out.push(chat.count.to_string());
         }
         Some(out)
     }
@@ -222,18 +258,18 @@ impl Shared {
             (search.id, search.thread, search.query.clone(), search.cursor.clone())
         };
         // Java reads through the lock, so it is not held across these.
-        let kind = match store.thread_meta(&thread.to_string()) {
-            Ok(Some(meta)) if !meta.encrypted && meta.kind == 1 => Ok(SearchKind::OneToOne),
-            Ok(Some(meta)) if !meta.encrypted && meta.kind == 2 => Ok(SearchKind::Group),
+        let allowed = match thread.map_or(Ok(None), |thread| store.thread_meta(&thread.to_string())) {
+            Ok(None) if thread.is_none() => Ok(()),
+            Ok(Some(meta)) if !meta.encrypted && matches!(meta.kind, 1 | 2) => Ok(()),
             Ok(_) => Err(State::Unsupported),
             Err(error) => {
                 lock(&self.status).note_error(&format!("storage: search {}", error.code()));
                 Err(State::Failed)
             }
         };
-        let sent = kind.and_then(|kind| {
+        let sent = allowed.and_then(|()| {
             self.live()
-                .then(|| gateway.search(thread, kind, &query, cursor.as_deref()))
+                .then(|| gateway.search(thread, &query, cursor.as_deref()))
                 .flatten()
                 .ok_or(State::Failed)
         });
@@ -262,7 +298,7 @@ impl Shared {
             ));
         }
         let current = |s: &&mut Search| s.task.is_some_and(|(id, _)| id == task);
-        let (id, thread, fresh, next) = {
+        let (id, thread, fresh, chats, next) = {
             let mut requests = lock(&self.message_search);
             let Some(search) = requests.search.as_mut().filter(current) else {
                 return;
@@ -277,26 +313,35 @@ impl Shared {
                 .into_iter()
                 .filter(|hit| search.seen.insert(hit.message_id.clone()))
                 .collect();
+            let chats: Vec<ChatHits> = page
+                .chats
+                .into_iter()
+                .filter(|chat| search.seen.insert(chat.thread_key.to_string()))
+                .collect();
             search.pages += 1;
             // A server that claims more without moving, or adds nothing, would
             // be asked forever by a list that stays short.
             let next = page.next_cursor.filter(|next| {
-                !fresh.is_empty()
+                (!fresh.is_empty() || !chats.is_empty())
                     && search.cursor.as_ref() != Some(next)
                     && search.pages < MAX_PAGES
                     && search.seen.len() < MAX_HITS
             });
-            (search.id, search.thread, fresh, next)
+            (search.id, search.thread, fresh, chats, next)
         };
-        let checked = check(store, account, thread, fresh);
+        let checked = match thread {
+            Some(thread) => check(store, account, thread, fresh).map(|found| (found, Vec::new())),
+            None => check_chats(store, account, chats).map(|chats| (Vec::new(), chats)),
+        };
         let mut requests = lock(&self.message_search);
         let Some(search) = requests.search.as_mut().filter(|s| s.id == id) else {
             return;
         };
         match checked {
-            Ok(found) => {
+            Ok((found, chats)) => {
                 let room = MAX_HITS.saturating_sub(search.hits.len());
                 search.hits.extend(found.into_iter().take(room));
+                search.chats.extend(chats);
                 search.cursor = next;
                 search.state = State::Done;
             }
@@ -310,18 +355,20 @@ impl Shared {
     /// Something was unsent, removed or cleared: look the matches up again so
     /// that a snippet does not outlive its message. Call after it is stored.
     pub(super) fn recheck_message_search(&self, store: &mut InboxStore, account: &str) {
-        let (id, thread, hits) = {
+        let (id, thread, hits, chats) = {
             let mut requests = lock(&self.message_search);
-            let Some(search) = requests.search.as_mut().filter(|s| !s.hits.is_empty()) else {
+            let Some(search) = requests.search.as_mut().filter(|s| !s.hits.is_empty() || !s.chats.is_empty()) else {
                 return;
             };
             let hits: Vec<MessageHit> = search.hits.iter().map(|f| f.hit.clone()).collect();
-            (search.id, search.thread, hits)
+            (search.id, search.thread, hits, search.chats.clone())
         };
         // Unreadable storage cannot vouch for any snippet.
-        let checked = check(store, account, thread, hits).unwrap_or_default();
+        let checked = thread.and_then(|thread| check(store, account, thread, hits).ok()).unwrap_or_default();
+        let chats = check_chats(store, account, chats).unwrap_or_default();
         if let Some(search) = lock(&self.message_search).search.as_mut().filter(|s| s.id == id) {
             search.hits = checked;
+            search.chats = chats;
         }
     }
 

@@ -243,9 +243,12 @@ final class NativeInbox {
         /** The link card or shared post under the message, or null. Set once by the reader. */
         LinkCard card;
         /** A saved row, or a server search match whose message is saved here or is not. */
-        static final int SAVED_ROW = 0, MATCH_SAVED = 1, MATCH_ELSEWHERE = 2;
+        static final int SAVED_ROW = 0, MATCH_SAVED = 1, MATCH_ELSEWHERE = 2,
+                /** A chat in which the server found messages. */ MATCH_CHAT = 3;
         /** One of those. A server match's body is a snippet, not the message. Set once by {@link ServerSearch}. */
         int serverMatch;
+        /** On such a chat, how many messages match. */
+        int matches;
         /** Listed by the server for a chat's media and not saved here. Set once by {@link ServerMedia}. */
         boolean unsaved;
         /** The chat's title on a match from the search of all chats, or null. Set once by the reader. */
@@ -508,6 +511,7 @@ final class NativeInbox {
             copy.poll = poll;
             copy.card = card;
             copy.serverMatch = serverMatch;
+            copy.matches = matches;
             copy.unsaved = unsaved;
             copy.chat = chat;
             copy.pinned = pinned;

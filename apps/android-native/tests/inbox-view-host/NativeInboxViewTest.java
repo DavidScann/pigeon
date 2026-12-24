@@ -2688,7 +2688,7 @@ public final class NativeInboxViewTest {
     private static final class ServerFeatures implements NativeInboxView.Features {
         final ArrayDeque<String> calls = new ArrayDeque<>();
         final java.util.Map<Long, String[]> answers = new java.util.HashMap<>();
-        boolean online = true, pages = true;
+        boolean online = true, pages = true, all;
         long last;
         public void avatar(TextView view, String thread) {}
         public void openMedia(NativeInbox.Message row) {}
@@ -2698,7 +2698,7 @@ public final class NativeInboxViewTest {
         public void dispose() {}
         @Override public boolean searchesServer() { return true; }
         @Override public long searchServer(String thread, String query) {
-            check(SECOND.threadId.equals(thread), "the open chat only");
+            check(all ? thread.isEmpty() : SECOND.threadId.equals(thread), "the open chat only");
             calls.add("search " + query);
             return online ? ++last : 0;
         }
@@ -2756,6 +2756,11 @@ public final class NativeInboxViewTest {
     private static void type(Inbox h, String text) {
         h.search.typeForTest(text);
         h.drain();
+        // A read for the letters before was given up and reads nothing.
+        int reads = h.reads;
+        while (h.worker.size() > 1) h.worker.remove().run();
+        h.drain();
+        check(h.reads == reads, "only the newest words are read");
     }
 
     /** The answer arrives at the next poll. */
@@ -2771,6 +2776,37 @@ public final class NativeInboxViewTest {
         h.drain();
     }
 
+    /** Typing in the search of all chats, words in bold, and a chat with more on the server. */
+    private static void searchOfAllChats() {
+        ServerFeatures server = new ServerFeatures();
+        server.all = true;
+        senderForNext = new ScriptedSender();
+        featuresForNext = server;
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, SECOND, FIRST));
+            h.search.setText("some");
+            h.complete(null, null, page(null, SECOND));
+            h.searchMessages.performClick();
+            h.drain();
+            check("search some".equals(server.asked()), "asked with the tap");
+            h.complete(null, null, page(null, MATCH));
+            android.text.SpannableString body = (android.text.SpannableString) ((TextView) h.row(0, null).getChildAt(1)).getText();
+            check("saved some".equals(body.toString()) && body.spans.size() == 1 && body.spans.get(0)[0].equals(6)
+                    && body.spans.get(0)[1].equals(10), "the word is marked");
+            arrive(h, server, 1, new String[] {"done", "0", FIRST.threadId, "90", "Pat", "", "7",
+                    SECOND.threadId, "80", "Ada", "", "1"});
+            check(("chat:" + FIRST.threadId + " mid:match").equals(shown(h)), "only what is not listed: " + shown(h));
+            LinearLayout chat = h.row(0, null);
+            check(chat.getContentDescription().toString().startsWith("Search in Pat")
+                    && "7 matches on Messenger".contentEquals(((TextView) chat.getChildAt(1)).getText().toString()), "how many");
+            server.all = false;
+            chat.performClick();
+            h.drain();
+            check(h.controller.state().screen == NativeInboxController.Screen.HISTORY
+                    && FIRST.threadId.equals(h.controller.state().selectedThreadId), "opens the chat");
+        } finally { senderForNext = null; featuresForNext = null; }
+    }
+
     private static void signedInServerSearch() {
         ServerFeatures server = new ServerFeatures();
         ScriptedSender session = new ScriptedSender();
@@ -2780,11 +2816,12 @@ public final class NativeInboxViewTest {
             type(h, "so");
             type(h, "som");
             type(h, "some");
-            check(server.calls.isEmpty() && h.worker.isEmpty(), "nothing while typing");
+            check(server.calls.isEmpty() && !h.worker.isEmpty(), "every letter searches this phone and asks nobody");
+            h.complete(SECOND.threadId, null, page(null, MATCH));
+            check("mid:match".equals(shown(h)), "no wait for the pause");
             check(h.search.runDelayed() && !h.search.runDelayed(), "one pause");
             h.drain();
             check("search some".equals(server.asked()), "one request for the word");
-            h.complete(SECOND.threadId, null, page(null, MATCH));
             check("mid:match".equals(shown(h)), "saved matches show without waiting");
             h.notice("1 matches shown · Searching older messages…");
             check(h.status.runDelayed(), "poll");
@@ -2886,7 +2923,7 @@ public final class NativeInboxViewTest {
             h.submit.performClick();
             h.drain();
             h.complete(SECOND.threadId, null, page(null, MATCH));
-            check("search other".equals(server.asked()), "Search asks at once");
+            { String got = server.asked(); check("search other".equals(got), "Search asks at once: " + got); }
             check(!h.search.runDelayed(), "and cancels the pause");
             arrive(h, server, 4, matches("failed", false));
             h.notice("Showing messages saved on this phone");
@@ -2922,7 +2959,7 @@ public final class NativeInboxViewTest {
         ServerFeatures encrypted = new ServerFeatures();
         try (Inbox h = openFind(encrypted, new ScriptedSender(), true)) {
             type(h, "some");
-            check(!h.search.runDelayed(), "an encrypted chat waits for Search, as before");
+            check(!h.search.runDelayed(), "an encrypted chat is searched on this phone only");
             h.submit.performClick();
             h.drain();
             h.complete(SECOND.threadId, null, page(null, MATCH));
@@ -5318,6 +5355,7 @@ public final class NativeInboxViewTest {
         messageSearchFromTheSearchBox();
         chatDetailsFromTheChat();
         signedInServerSearch();
+        searchOfAllChats();
         signedInSwipesAndPicker();
         MessageOverlayViewTest.run();
         editUnsendOwnMessage();

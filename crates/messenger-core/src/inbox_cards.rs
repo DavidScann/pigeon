@@ -251,16 +251,16 @@ pub(super) fn label_of(connection: &Connection, message_id: &str) -> Result<Opti
     Ok(stored(connection, message_id)?.map(|card| card.label().to_owned()))
 }
 
-/// Messages whose card title contains `needle`, which is already lower case.
-pub(super) fn titled(connection: &Connection, needle: &str) -> Result<HashSet<String>, StorageError> {
+/// Messages whose card title matches `needle`.
+pub(super) fn titled(connection: &Connection, needle: &super::matching::Needle) -> Result<HashSet<String>, StorageError> {
     let mut found = HashSet::new();
-    if needle.is_empty() || !available(connection)? {
+    if !available(connection)? {
         return Ok(found);
     }
     let mut query = connection.prepare("SELECT message_id,title FROM inbox_cards WHERE title<>''")?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
-        if row.get::<_, String>(1)?.to_lowercase().contains(needle) {
+        if needle.matches(&row.get::<_, String>(1)?) {
             found.insert(row.get(0)?);
         }
     }

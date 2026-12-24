@@ -276,7 +276,7 @@ final class NativeInboxController implements AutoCloseable {
         /** Stable throughout one visit, even if seeing the head clears the badge. */
         final String firstUnread;
         final Pane threads, results, history;
-        /** The server part of the conversation search, or null. {@link #results} already includes it. */
+        /** The server part of the search, or null. {@link #results} already includes it. */
         final ServerSearch server;
         final boolean loading, closed, updatesAvailable;
         final boolean viewingReply;
@@ -433,7 +433,7 @@ final class NativeInboxController implements AutoCloseable {
     private NativeInboxEditor editor;
     private HistoryPosition position;
     private Pane threads = Pane.EMPTY, results = Pane.EMPTY, history = Pane.EMPTY;
-    // Server matches of the conversation search. Never written into `results`.
+    // Server matches of the search. Never written into `results`.
     private ServerSearch server;
     private List<NativeInbox.Message> mergedSaved, mergedHits, merged;
     // `threads` is the list on show. While it is a folder, Chats waits here with its place.
@@ -836,10 +836,10 @@ final class NativeInboxController implements AutoCloseable {
         });
     }
 
-    /** Records a request just made for the conversation search on show. False when the screen has moved on. */
+    /** Records a request just made for the search on show. False when the screen has moved on. */
     boolean serverStarted(ServerSearch next) {
         return change(() -> {
-            if (screen != Screen.SEARCH || origin == null || !origin.thread.equals(next.thread)
+            if (screen != Screen.SEARCH || !(origin == null ? "" : origin.thread).equals(next.thread)
                     || !next.query.equals(ServerSearch.wanted(messageQuery))) return Change.IGNORE;
             server = next;
             return Change.RENDER;
@@ -862,7 +862,7 @@ final class NativeInboxController implements AutoCloseable {
 
     // The same list object for the same parts, so that the view can tell what changed.
     private Pane shownResultsLocked() {
-        if (server == null || server.hits.isEmpty() || origin == null || !submitted || !results.loaded) {
+        if (server == null || server.hits.isEmpty() || !submitted || !results.loaded) {
             return results;
         }
         if (mergedSaved != results.rows || mergedHits != server.hits) {
@@ -938,6 +938,7 @@ final class NativeInboxController implements AutoCloseable {
                     || origin != null && !origin.thread.equals(match.threadId)
                     || match.serverMatch == NativeInbox.Message.MATCH_ELSEWHERE
                     || !shownResultsLocked().rows.contains(match)) return Change.IGNORE;
+            if (match.serverMatch == NativeInbox.Message.MATCH_CHAT) return openLocked(match.threadId, null, true);
             return openLocked(match.threadId, match.id, true);
         });
     }

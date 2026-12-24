@@ -6,7 +6,10 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.StyleSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -122,6 +125,9 @@ final class NativeInboxAdapter extends BaseAdapter {
     private long generation;
     /** The message the reader was just taken to, lit at this strength from 1 down to 0. */
     private String highlighted;
+    private String searchedFor;
+    /** The words of the search on show, to mark in its results. */
+    private SearchWords searched;
     private float glow;
 
     NativeInboxAdapter(Context context, float density, Consumer<NativeInbox.Message> open,
@@ -429,6 +435,13 @@ final class NativeInboxAdapter extends BaseAdapter {
     List<Pending> pending() { return pending; }
 
     /** Lights the row of this message, or none. */
+    /** Before the results of {@code query} are submitted. */
+    void searching(String query) {
+        if (query.equals(searchedFor)) return;
+        searchedFor = query;
+        searched = new SearchWords(query);
+    }
+
     void highlight(String id) {
         highlighted = id;
         glow = 1;
@@ -673,10 +686,10 @@ final class NativeInboxAdapter extends BaseAdapter {
         row.identity.setText(unread ? "●  " + identity : identity);
         row.identity.setTextColor(unread ? palette.linkStrong : palette.ink);
         row.body.setTypeface(unread ? row.bold : row.normal);
-        row.body.setText(displayed);
+        row.body.setText(result ? marked(displayed) : displayed);
         row.body.setTextColor(!showLocal ? palette.secondary
                 : local.draft ? palette.danger : palette.linkStrong);
-        row.container.setContentDescription((elsewhere ? "Show matching text from "
+        row.container.setContentDescription((message.serverMatch == NativeInbox.Message.MATCH_CHAT ? "Search in " : elsewhere ? "Show matching text from "
                 : result ? fromOwner == null ? "Open matching message in " : "Open matching message from " : "Open local conversation ") + identity + (unread ? ". Unread. " : ". ") + displayed);
         // ListView can still dispatch a click from an old child before the next layout.
         long bound = generation;
@@ -690,6 +703,18 @@ final class NativeInboxAdapter extends BaseAdapter {
         });
         row.container.setLongClickable(!result);
         return row.container;
+    }
+
+    /** The part of a match that has the words, with the words in bold. */
+    private CharSequence marked(String text) {
+        if (searched == null) return text;
+        String shown = searched.excerpt(text);
+        int[] pairs = searched.in(shown);
+        if (pairs.length == 0) return shown;
+        SpannableString out = new SpannableString(shown);
+        for (int i = 0; i < pairs.length; i += 2)
+            out.setSpan(new StyleSpan(Typeface.BOLD), pairs[i], pairs[i + 1], Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return out;
     }
 
     /** Names and a time over a signed-in match: the chat only in the search of all chats, and never an ID. */

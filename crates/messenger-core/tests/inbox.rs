@@ -1100,7 +1100,7 @@ fn thread_search_bounds_maximal_cursor_and_checks_raw_query_bytes() {
 }
 
 #[test]
-fn search_matches_literal_lowercase_substrings_in_bodies_only() {
+fn search_takes_no_wildcards_and_reads_bodies_only() {
     let db = Database::new();
     let store = db.open();
     let search = |q| store.search_page("account-a", q, None, 100).unwrap();
@@ -1108,12 +1108,12 @@ fn search_matches_literal_lowercase_substrings_in_bodies_only() {
     let special = InboxMessage { body: "  a%_\\'\"|\0B\nİ🚀CAFÉ Straße ΟΣ  ".into(), ..message("1") };
     let other = InboxMessage { body: "a1234b".into(), ..message("id-only") };
     db.open().apply_batch(&InboxBatch { messages: vec![special.clone(), other], ..batch(None, "first", &[]) }).unwrap();
-    for query in ["%", "_", "a%_\\'\"|\0b", "i\u{307}🚀", "café", "STRAẞE", "ος"] {
+    for query in ["%", "_", "a%_\\'\"|\0b", "i\u{307}🚀", "café", "STRAẞE", "ος", "cafe\u{301}", "straße cafe"] {
         let page = search(query);
         assert_eq!(page.messages, [special.clone()]);
         assert_eq!(page.next_cursor, None);
     }
-    for query in ["id-only", "thread:opaque", "sender:opaque", "cafe\u{301}", "STRASSE", "a.*b"] {
+    for query in ["id-only", "thread:opaque", "sender:opaque", "STRASSE", "a.*b"] {
         let page = search(query);
         assert!(page.messages.is_empty() && page.next_cursor.is_none());
     }

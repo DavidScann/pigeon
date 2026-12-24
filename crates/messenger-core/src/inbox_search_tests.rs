@@ -110,7 +110,7 @@ fn boundary_and_out_of_order_damage_preserve_lookahead_validation() {
         .unwrap();
         let read = |limit| {
             let mut out = Vec::new();
-            let more = collect(&db, 1200, None, "match", &Default::default(), limit, &mut out)?;
+            let more = collect(&db, 1200, None, &Needle::new("match"), &Default::default(), limit, &mut out)?;
             Ok::<_, StorageError>((out.into_iter().map(|m| m.id).collect::<Vec<_>>(), more))
         };
         assert_eq!(read(1).unwrap(), (vec!["00689🪐".into()], true));

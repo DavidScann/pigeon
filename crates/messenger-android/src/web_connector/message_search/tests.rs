@@ -5,19 +5,18 @@ use messenger_protocol::lightspeed::UnsentMessage;
 #[derive(Default)]
 struct Mock {
     refuse: bool,
-    sent: Vec<(i64, SearchKind, String, Option<String>)>,
+    sent: Vec<(Option<i64>, String, Option<String>)>,
 }
 
 impl SearchGateway for Mock {
     fn search(
         &mut self,
-        thread: i64,
-        kind: SearchKind,
+        thread: Option<i64>,
         query: &str,
         cursor: Option<&str>,
     ) -> Option<i64> {
         self.sent
-            .push((thread, kind, query.to_owned(), cursor.map(str::to_owned)));
+            .push((thread, query.to_owned(), cursor.map(str::to_owned)));
         (!self.refuse).then_some(self.sent.len() as i64)
     }
 }
@@ -139,7 +138,7 @@ fn one_read_only_request_with_sending_off() {
     let id = f.ask("42", "  synthetic ");
     assert_eq!(
         f.gateway.sent,
-        [(42, SearchKind::OneToOne, "synthetic".to_owned(), None)]
+        [(Some(42), "synthetic".to_owned(), None)]
     );
     assert_eq!(f.result(id), None, "pending");
     // Nothing else is queued, and more drains send nothing more.
@@ -148,7 +147,7 @@ fn one_read_only_request_with_sending_off() {
     assert_eq!(f.gateway.sent.len(), 1);
     assert!(lock(&f.shared.outgoing).is_empty());
     f.ask("44", "synthetic");
-    assert_eq!(f.gateway.sent[1].1, SearchKind::Group);
+    assert_eq!(f.gateway.sent[1].0, Some(44));
 }
 
 #[test]
@@ -246,7 +245,7 @@ fn later_pages_are_asked_for_one_at_a_time_and_add_up() {
     assert!(f.shared.queue_message_search_more(id));
     assert!(!f.shared.queue_message_search_more(id), "already queued");
     f.drain();
-    assert_eq!(f.gateway.sent[1].3.as_deref(), Some("two"));
+    assert_eq!(f.gateway.sent[1].2.as_deref(), Some("two"));
     // A failed page keeps what is there, and asking again repeats that page.
     f.answer(2, None);
     assert_eq!(f.summary(id), ("failed".into(), "1".into(), words(&["mid.1", "mid.2"])));
@@ -254,7 +253,7 @@ fn later_pages_are_asked_for_one_at_a_time_and_add_up() {
     assert_eq!(f.gateway.sent.len(), 2, "no retry by itself");
     assert!(f.shared.queue_message_search_more(id));
     f.drain();
-    assert_eq!(f.gateway.sent[2].3.as_deref(), Some("two"));
+    assert_eq!(f.gateway.sent[2].2.as_deref(), Some("two"));
     f.answer(3, page(&["mid.2", "mid.3"], Some("three")));
     assert_eq!(
         f.summary(id),
@@ -335,4 +334,28 @@ fn closing_and_ending_the_session_forget_the_matches() {
     f.shared.finish_message_search();
     assert!(lock(&f.shared.message_search).search.is_none());
     assert!(f.summary(id).2.is_empty());
+}
+
+#[test]
+fn a_search_of_all_chats_brings_chats_that_are_saved_here() {
+    let mut f = Fixture::new();
+    let id = f.ask("", "synthetic");
+    assert_eq!(f.gateway.sent, [(None, "synthetic".to_owned(), None)]);
+    let chat = |thread_key, count, only: Option<&str>| ChatHits {
+        thread_key, timestamp_ms: 100, name: Some("Synthetic Chat".into()), count,
+        only: only.map(|id| (id.to_owned(), "synthetic text".to_owned())),
+    };
+    f.answer(1, Some(MessageSearchPage {
+        // Many matches, a saved one, one from elsewhere, an encrypted chat and an unknown one.
+        chats: vec![chat(42, 62, None), chat(44, 1, Some("mid.other")), chat(43, 2, None), chat(99, 2, None)],
+        status_seen: true, ..Default::default()
+    }));
+    assert_eq!(f.result(id).unwrap(), words(&[
+        "done", "0",
+        "42", "100", "Synthetic Chat", "", "62",
+        "44", "100", "Synthetic Chat", "synthetic text", "1",
+    ]));
+    let id = f.ask("", "synthetic");
+    f.answer(2, Some(MessageSearchPage { chats: vec![chat(42, 1, Some("mid.saved"))], status_seen: true, ..Default::default() }));
+    assert_eq!(f.summary(id), ("done".into(), "0".into(), vec![]), "the phone finds that one itself");
 }

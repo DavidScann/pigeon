@@ -18,7 +18,7 @@ javac -Xlint:all -Xlint:-deprecation -cp "$web_android_jar" -sourcepath "$web_re
     "$web_src/CallPlanner.java" "$web_src/CallHandoff.java" "$web_src/CallOpenActivity.java" "$web_src/NativeCalls.java" \
     "$web_repo/tests/web-session-host/AttachmentExportTest.java" \
     "$web_src/AttachmentInput.java" "$web_repo/tests/web-session-host/AttachmentInputTest.java" \
-    "$web_src/NativeSearch.java" "$web_src/ServerSearch.java" "$web_repo/tests/web-session-host/ServerSearchTest.java" \
+    "$web_src/NativeSearch.java" "$web_src/ServerSearch.java" "$web_src/SearchWords.java" "$web_repo/tests/web-session-host/SearchWordsTest.java" "$web_repo/tests/web-session-host/ServerSearchTest.java" \
     "$web_src/NativePeople.java" "$web_src/NewMessage.java" "$web_src/NewMessageFlow.java" \
     "$web_repo/tests/web-session-host/NewMessageFlowTest.java" \
     "$web_src/NativeChatManager.java" "$web_src/ChatManageFlow.java" "$web_src/ChatManager.java" "$web_src/GroupPhoto.java" \
@@ -139,6 +139,7 @@ java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.NativeSendSe
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PaletteTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.PollsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ServerSearchTest
+java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.SearchWordsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.GifTranscoderTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.StickerRecentsTest
 java -ea -cp "$web_build:$web_android_jar" org.messengpui.nativeapp.ChatMediaTest

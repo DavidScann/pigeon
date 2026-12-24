@@ -59,7 +59,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | --- | --- | --- | --- |
 | Search saved chats by name, member or preview | **yes** | `NativeInboxView.java:854` | — |
 | Search all saved message text | **yes** | `NativeInboxView.java:851` | — |
-| Server search of all chats' messages | **no**: saved messages only | `NativeInboxView.java:877` | facts |
+| Server search of all chats' messages | **yes**: chats with their number of matches, beside the messages saved here | `ServerSearch.java`, `web_connector/message_search.rs` | live |
 | Server search for people | **yes** | `NewMessage.java:162` | live |
 | Search for Pages, businesses and groups | **no**: people only | `NewMessage.java:161` | facts |
 | Recent searches | **yes**: on this phone, can be cleared | `RecentSearches.java`, `RecentPanel.java` | — |
@@ -177,7 +177,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | --- | --- | --- | --- |
 | Details screen with call, mute and search buttons | **yes** | `ChatDetailsScreen.java:25` | — |
 | View a person's profile | **yes**: a page from what is saved here; the public profile opens in the browser | `PersonPage.java`, `PersonScreen.java` | — |
-| Search in the conversation | **partly**: saved messages; server search in plain chats only; on December 24 the server answered a message search with result rows | `NativeInboxView.java:310`, `ServerSearch.java:14` | live, facts |
+| Search in the conversation | **yes**: words in any order, with or without accents; older messages from the server in plain chats, encrypted ones as far as they are saved | `inbox_match.rs`, `ServerSearch.java` | live |
 | Change theme for everyone | **yes**: seen working in an encrypted chat on December 24 | `ChatManager.java:361` | live in plain chats |
 | Theme backgrounds and gradients | **yes** | `ThemeScreen.java:103` | live |
 | Chat color on this device only | **yes** | `WebChatTools.java:766` | — |

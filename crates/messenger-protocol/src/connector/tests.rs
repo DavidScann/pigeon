@@ -18,7 +18,6 @@ use crate::{
         frame::{DataFrame, Frame, FramePayload, StreamId, decode_frames, encode_frames},
         request::RequestType,
         media::MediaGroup,
-        search::SearchKind,
     },
     lightspeed::Record,
     web_session::{BootstrapError, CheckpointKind, WebHost, WebSessionCookies},
@@ -2305,7 +2304,7 @@ fn a_message_search_sends_the_task_and_keeps_its_rows_out_of_the_records() {
     let mut h = harness();
     let task_id = h
         .connector
-        .search_messages(THREAD, SearchKind::OneToOne, "synthetic", None)
+        .search_messages(Some(THREAD), "synthetic", None)
         .unwrap();
     let data: Vec<_> = h
         .wire
@@ -2324,7 +2323,7 @@ fn a_message_search_sends_the_task_and_keeps_its_rows_out_of_the_records() {
     assert_eq!(
         tasks[0]["payload"].as_str().unwrap(),
         format!(
-            r#"{{"query":"synthetic","type":1,"thread_key":{THREAD},"next_page_cursor":null}}"#
+            r#"{{"query":"synthetic","type":2,"thread_key":{THREAD},"next_page_cursor":null}}"#
         )
     );
     let events = task_answer(
@@ -2357,7 +2356,7 @@ fn the_next_page_carries_its_cursor_and_a_refusal_or_silence_has_no_page() {
     let mut h = harness();
     let task_id = h
         .connector
-        .search_messages(THREAD, SearchKind::Group, "synthetic", Some("next-page"))
+        .search_messages(Some(THREAD), "synthetic", Some("next-page"))
         .unwrap();
     assert_eq!(
         sent_task(&h)["payload"].as_str().unwrap(),
@@ -2375,14 +2374,14 @@ fn the_next_page_carries_its_cursor_and_a_refusal_or_silence_has_no_page() {
     let mut h = harness();
     let task_id = h
         .connector
-        .search_messages(THREAD, SearchKind::Group, "synthetic", None)
+        .search_messages(Some(THREAD), "synthetic", None)
         .unwrap();
     // The stream never answers: the machine fails it after 5 s.
     let events = h.poll(6);
     assert_eq!(found_page(&events, task_id), Some(None));
     assert!(
         h.connector
-            .search_messages(THREAD, SearchKind::Group, "a", None)
+            .search_messages(Some(THREAD), "a", None)
             .is_err()
     );
 }

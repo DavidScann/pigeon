@@ -37,7 +37,21 @@ public final class ServerSearchTest {
         answers();
         paging();
         rereading();
+        allChats();
         System.out.println("ServerSearchTest passed");
+    }
+
+    private static void allChats() {
+        ServerSearch search = ServerSearch.started("", "ab", 1).answered(1, new String[] {"done", "0",
+                "42", "20", "Pat", "", "2", "43", "40", "", "only text", "1", "44", "30", "Lee", "", "7", "45", "1", "Bad", "", "x"});
+        check("chat:43 chat:44 chat:42".equals(ids(search.hits)), "chats, newest first: " + ids(search.hits));
+        NativeInbox.Message one = search.hits.get(0), many = search.hits.get(1);
+        check("only text".equals(one.body) && "Chat".equals(one.chat) && "7 matches on Messenger".equals(many.body)
+                && "Lee".equals(many.chat) && "44".equals(many.threadId)
+                && many.serverMatch == NativeInbox.Message.MATCH_CHAT, "what each says");
+        check("chat:43 e chat:44 c".equals(ids(ServerSearch.merge(Arrays.asList(saved("e", 35), saved("c", 5)), search.hits))),
+                "a chat whose matches are all listed is left out");
+        check("chat:43 chat:44 chat:42 e".equals(ids(ServerSearch.merge(Arrays.asList(saved("e", 5)), search.hits))), "one of two is not all");
     }
 
     private static void wanted() {

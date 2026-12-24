@@ -271,7 +271,7 @@ pub(super) enum PendingKind {
     Search,
     /// Kept to tell this search's rows from any other.
     MessageSearch {
-        thread_key: i64,
+        thread_key: Option<i64>,
         query: zeroize::Zeroizing<String>,
     },
     Chat {
