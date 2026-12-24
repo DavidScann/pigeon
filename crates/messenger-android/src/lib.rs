@@ -24,6 +24,8 @@ mod web_connector;
 mod e2ee_store;
 #[cfg(any(target_os = "android", feature = "host-jni", test))]
 mod chat_drafts;
+#[cfg(any(target_os = "android", feature = "host-jni", test))]
+mod compare_keys;
 mod e2ee_connector;
 mod e2ee_group_lines;
 

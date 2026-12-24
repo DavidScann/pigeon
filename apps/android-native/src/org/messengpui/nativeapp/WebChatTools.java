@@ -69,6 +69,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private java.util.function.Function<NativeInbox.Message, java.util.function.BooleanSupplier> unreact;
     private java.util.function.Function<NativeInbox.Message, ViewerAnswer> answers;
     private PinnedMessagesScreen pinned;
+    private CompareKeysScreen keys;
     private android.app.Dialog composer;
     /** Opens a chat on the screen underneath, such as a group just created. */
     private java.util.function.Consumer<String> openChat;
@@ -1260,6 +1261,7 @@ final class WebChatTools implements NativeInboxView.Features {
     void closeDetails() {
         person.dismiss();
         if (pinned != null) pinned.dismiss();
+        if (keys != null) keys.dismiss();
         if (details != null) details.dismiss();
         detailsThread = null;
     }
@@ -1505,6 +1507,11 @@ final class WebChatTools implements NativeInboxView.Features {
             case SEARCH: search.run(); break;
             case MEDIA: sharedMedia(thread); break;
             case PINNED: pinnedMessages(thread); break;
+            case KEYS:
+                if (keys != null || MessengerSyncState.signingOut) break;
+                keys = new CompareKeysScreen(activity, account, chat, palette, () -> keys = null);
+                keys.show();
+                break;
             case POLL: polls.create(thread); break;
             case MESSENGER: openMessenger(); break;
             case PERSON: openPerson(chat.peer, chat.shownName()); break;
