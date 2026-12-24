@@ -1912,6 +1912,28 @@ public final class NativeInboxViewTest {
         }
     }
 
+    /** A picture that loads after its row is placed must not leave the newest message cut off. */
+    private static void rowGrowsAtTheEnd() {
+        try (Inbox h = new Inbox(null, new DraftStore())) {
+            h.openComposer();
+            h.drain();
+            int last = h.adapter.getCount() - 1;
+            h.rows.getChildAt(0).setMeasuredHeightForTest(100);
+            h.rows.setSelectionFromTop(last, 392);
+            h.rows.layout(0, 0, 360, 500);
+            h.anchor(last, 392);
+            h.rows.growAtLayoutForTest(900);
+            h.rows.layout(0, 0, 360, 500);
+            h.anchor(last, 492 - 900);
+            // Reading further up: the row on screen stays where it is.
+            h.rows.setSelectionFromTop(0, -30);
+            h.rows.layout(0, 0, 360, 500);
+            h.rows.growAtLayoutForTest(950);
+            h.rows.layout(0, 0, 360, 500);
+            h.anchor(0, -30);
+        }
+    }
+
     private static void findWithDraft(boolean rotate) {
         DraftStore store = new DraftStore();
         Inbox h = new Inbox(null, store);
@@ -5199,6 +5221,7 @@ public final class NativeInboxViewTest {
         activityScope();
         groupedMessages();
         chronologicalViewport();
+        rowGrowsAtTheEnd();
         composeAndRecreate();
         replyAndRecreate();
         followQuotedSource();

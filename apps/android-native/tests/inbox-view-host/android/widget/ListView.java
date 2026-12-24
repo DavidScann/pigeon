@@ -76,7 +76,14 @@ public class ListView extends ViewGroup {
     private int layouts;
     /** How often the rows were really laid out. */
     public int layoutsForTest() { return layouts; }
-    protected void layoutChildren() { layouts++; }
+    private int grown;
+    /** The first row on screen measures this tall at the next layout, as when its picture has loaded. */
+    public void growAtLayoutForTest(int height) { grown = height; }
+    protected void layoutChildren() {
+        layouts++;
+        if (grown > 0) syntheticFirstChild.setMeasuredHeightForTest(grown);
+        grown = 0;
+    }
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {}
     public void requestLayout() {}
     public int getFirstVisiblePosition() { return firstVisiblePosition; }

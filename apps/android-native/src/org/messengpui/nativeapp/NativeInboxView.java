@@ -1152,6 +1152,7 @@ final class NativeInboxView {
             if (pane.newerCount == 0 && pane.newerCursor != null) jumping = litWindow;
             focusMessage(litWindow);
         }
+        rows.keepsEnd(history && state.selectedMessageId == null);
         placeButton();
         if (attach) composer.attach();
         if (kept != null && overlay != null && kept != choosing) {
@@ -2468,6 +2469,9 @@ final class NativeInboxView {
     }
 
     private static final class InboxList extends ListView {
+        private boolean keepsEnd;
+        /** How many rows the last layout had. */
+        private int laidOut = -1;
         private int pendingPosition = -1;
         private int pendingTop;
         private boolean pendingEnd;
@@ -2664,6 +2668,9 @@ final class NativeInboxView {
 
         void keepMatch(int position) { pendingMatch = position; }
 
+        /** A chat that is not opened at one message stays at its end when a row there grows. */
+        void keepsEnd(boolean value) { keepsEnd = value; }
+
         boolean includesMatch(int position) {
             if (pendingPosition >= 0) return pendingMatch == position;
             if (position <= getFirstVisiblePosition() || position > getLastVisiblePosition()) return false;
@@ -2680,6 +2687,9 @@ final class NativeInboxView {
             // captured the old pane's first row. Apply the new pane's anchor once.
             boolean end = pendingEnd;
             int match = pendingMatch;
+            // A picture that has loaded makes its row taller. The children still have their old places here.
+            boolean stay = keepsEnd && !end && pendingPosition < 0 && match < 0 && getChildCount() > 0
+                    && getCount() == laidOut && atEnd();
             pendingMatch = -1;
             pendingEnd = false;
             if (pendingPosition >= 0 && pendingPosition < getCount()) {
@@ -2694,6 +2704,12 @@ final class NativeInboxView {
                 setSelectionFromTop(match, 0);
                 super.layoutChildren();
             }
+            if (stay && !atEnd()) {
+                setSelectionFromTop(getCount() - 1, 0);
+                super.layoutChildren();
+                end = true;
+            }
+            laidOut = getCount();
             // A single long bubble can exceed a screen. Align the end only when
             // following latest, never when an exact search hit was requested.
             if (end && getChildCount() > 0 && getLastVisiblePosition() == getCount() - 1) {
