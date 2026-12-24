@@ -42,6 +42,7 @@
 mod admins;
 mod chat_pins;
 mod decode;
+mod emoji_only;
 mod facts;
 mod people;
 mod polls;

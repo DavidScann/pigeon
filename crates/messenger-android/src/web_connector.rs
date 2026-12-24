@@ -1911,7 +1911,7 @@ mod tests {
     pub(super) fn message(id: &str, thread: i64, text: Option<&str>) -> Message {
         Message { source: MessageSource::Insert, thread_key: thread, message_id: id.into(), offline_threading_id: None,
             sender_id: Some(100000000000002), timestamp_ms: Some(1_700_000_000_500), text: text.map(Into::into),
-            sticker_id: None, edit_count: None, is_admin_message: false, is_unsent: false, reply_to_message_id: None, has_attachments: false,
+            sticker_id: None, edit_count: None, is_admin_message: false, is_unsent: false, reply_to_message_id: None, hot_emoji_size: None, has_attachments: false,
             mentions: vec![] }
     }
 

@@ -420,6 +420,74 @@ fn every_message_row_variant_reads_the_mention_columns() {
     assert_eq!(message.text.as_deref(), Some("Hello from a synthetic test"));
 }
 
+fn held(name: &str, len: usize, size_at: usize, size: Json, extra: &[(usize, Json)]) -> Option<u8> {
+    let mut fields = vec![(size_at, size)];
+    fields.extend_from_slice(extra);
+    let Record::Message(message) = one(name, message_row(len, &fields)).unwrap() else {
+        panic!("{name}")
+    };
+    message.hot_emoji_size
+}
+
+#[test]
+fn a_held_quick_reaction_keeps_its_size_from_the_documented_position() {
+    let emoji = [(0, json!("👍"))];
+    for size in 1..=3 {
+        assert_eq!(held("upsertMessage", 82, 56, int(size), &emoji), Some(size as u8));
+        assert_eq!(held("deleteThenInsertMessage", 80, 55, int(size), &emoji), Some(size as u8));
+    }
+    // The other variant's position says nothing.
+    assert_eq!(held("upsertMessage", 82, 55, int(2), &emoji), None);
+    assert_eq!(held("deleteThenInsertMessage", 80, 56, int(2), &emoji), None);
+    // Absent, short rows and an insert row (position not established) have no size.
+    assert_eq!(held("upsertMessage", 82, 56, json!([9]), &emoji), None);
+    assert_eq!(held("upsertMessage", 57, 56, json!([9]), &emoji), None);
+    assert_eq!(held("upsertMessage", 24, 23, json!([9]), &emoji), None);
+    assert_eq!(held("insertMessage", 82, 56, int(2), &emoji), None);
+    assert_eq!(held("insertMessage", 82, 55, int(2), &emoji), None);
+    // The position does not disturb the edit count column.
+    let Record::Message(m) = one("upsertMessage", message_row(82, &[(0, json!("👍")), (56, int(2)), (68, int(3))])).unwrap() else {
+        panic!()
+    };
+    assert_eq!((m.hot_emoji_size, m.edit_count), (Some(2), Some(3)));
+}
+
+#[test]
+fn a_held_size_outside_one_to_three_or_of_another_kind_is_no_size() {
+    let emoji = [(0, json!("👍"))];
+    for bad in [int(0), int(4), int(-1), int(256), int(257), int(i64::MAX), json!("2"), json!(true), json!([9]), json!(null)] {
+        assert_eq!(held("upsertMessage", 82, 56, bad.clone(), &emoji), None, "{bad}");
+        assert_eq!(held("deleteThenInsertMessage", 80, 55, bad, &emoji), None);
+    }
+}
+
+#[test]
+fn a_held_size_needs_text_of_a_few_emoji_and_nothing_else() {
+    for text in ["👍", "👍🏽", "❤️", "🇫🇷", "🔥🔥", "😀 😀 😀"] {
+        assert_eq!(held("upsertMessage", 82, 56, int(3), &[(0, json!(text))]), Some(3), "{text}");
+    }
+    for text in ["", "ok", "👍 ok", "🔥🔥🔥🔥", "7", "👍\u{200D}"] {
+        assert_eq!(held("upsertMessage", 82, 56, int(3), &[(0, json!(text))]), None, "{text:?}");
+    }
+    assert_eq!(held("upsertMessage", 82, 56, int(3), &[(0, json!([9]))]), None);
+    // Nor with a sticker, a quoted message or a mention.
+    for extra in [
+        (11, int(369_239_263_222_822)),
+        (23, json!("mid.$synthetic0000")),
+        (19, json!("0")),
+    ] {
+        let mut fields = vec![(0, json!("👍")), extra];
+        if fields[1].0 == 19 {
+            fields.extend([(20, json!("2")), (21, json!("100000000000002")), (22, json!("p"))]);
+        }
+        assert_eq!(held("upsertMessage", 82, 56, int(1), &fields), None, "{}", fields[1].0);
+    }
+    let Record::Message(m) = one("upsertMessage", message_row(82, &[(0, json!("👍")), (56, int(1))])).unwrap() else {
+        panic!()
+    };
+    assert!(!format!("{m:?}").contains("👍"));
+}
+
 #[test]
 fn delete_then_insert_message_reports_an_unsend() {
     let unsent = message_row(

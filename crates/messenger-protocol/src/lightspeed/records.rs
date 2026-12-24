@@ -25,8 +25,8 @@
 //! | `moveThreadToE2EECutoverFolder` | `ThreadMovedToEncrypted` | 0 key |
 //! | `moveThreadToArchivedFolder` | `ThreadArchived` | 0 key |
 //! | `moveThreadToInboxAndUpdateParent` | `ThreadMovedToInbox` | 0 key, 1 parent key |
-//! | `upsertMessage`, `insertMessage` | [`Message`] | 0 text, 3 thread, 5 timestamp, 8 message ID, 9 otid, 10 sender, 11 sticker, 12 admin flag, 17 unsent flag, 23 reply source ID |
-//! | `deleteThenInsertMessage` | [`UnsentMessage`] when 17 is set, else [`Message`] | as above, plus 18 unsent time |
+//! | `upsertMessage`, `insertMessage` | [`Message`] | 0 text, 3 thread, 5 timestamp, 8 message ID, 9 otid, 10 sender, 11 sticker, 12 admin flag, 17 unsent flag, 23 reply source ID, 56 held-emoji size on `upsertMessage` only |
+//! | `deleteThenInsertMessage` | [`UnsentMessage`] when 17 is set, else [`Message`] | as above, plus 18 unsent time, 55 held-emoji size |
 //! | `editMessage` | [`MessageEdit`] | 0 message ID, 2 replacement, 3 edit count |
 //! | `deleteMessage` | [`DeletedMessage`] | 0 thread, 1 message ID |
 //! | `setPinnedMessage` | [`PinnedMessage`] | 0 thread, 1 message ID, 2 pinned time; 3 (authority) is not read |
@@ -82,6 +82,7 @@
 //! non-integer mute column reads as absent, so neither can stop a sync.
 
 use super::decode::{LightSpeedResponse, ProcedureCall};
+use super::emoji_only;
 use crate::mention::{self, Mention};
 use super::polls::{self, PollRow};
 use super::value::{ByteLen, Value, ValueKind};
@@ -374,6 +375,10 @@ pub struct Message {
     pub reply_to_message_id: Option<String>,
     /// "@Name" spans of `text`, unchecked against it.
     pub mentions: Vec<Mention>,
+    /// 1 to 3 when the sender held the quick reaction to send it larger: `upsertMessage` position
+    /// 56 or `deleteThenInsertMessage` 55. Kept only for a text of one to three emoji and nothing
+    /// else; `insertMessage` is not read, as its position is not established.
+    pub hot_emoji_size: Option<u8>,
     /// Set by a sticker on the row, or by an attachment record for this
     /// thread and message ID in the same response (see [`records`]).
     pub has_attachments: bool,
@@ -1418,9 +1423,18 @@ fn thread(
 
 fn message(a: &Args<'_>, source: MessageSource) -> Result<Message, RecordError> {
     let sticker_id = a.opt_i64(11)?;
+    let text = a.opt_string(0)?;
+    let reply_to_message_id = a.opt_string(23)?;
+    let mentions = mentions(a);
+    // Only a plain quick reaction is sent larger, never a reply, a mention or a sticker.
+    let hot_emoji_size = hot_emoji_size(a, text.as_deref(), source).filter(|_| {
+        sticker_id.is_none_or(|id| id == 0)
+            && reply_to_message_id.as_deref().is_none_or(str::is_empty)
+            && mentions.is_empty()
+    });
     Ok(Message {
         source,
-        text: a.opt_string(0)?,
+        text,
         thread_key: a.i64(3)?,
         timestamp_ms: a.opt_i64(5)?,
         message_id: a.string(8)?,
@@ -1431,10 +1445,23 @@ fn message(a: &Args<'_>, source: MessageSource) -> Result<Message, RecordError> 
         is_unsent: a.flag(17)?,
         // This column shifts on the delete-then-insert variant. Older rows omit it.
         edit_count: a.opt_i64(if source == MessageSource::DeleteThenInsert {67} else {68}).ok().flatten().filter(|n| *n>0),
-        reply_to_message_id: a.opt_string(23)?,
-        mentions: mentions(a),
+        reply_to_message_id,
+        mentions,
+        hot_emoji_size,
         has_attachments: sticker_id.is_some_and(|id| id != 0),
     })
+}
+
+/// The held quick reaction's size. The column is optional and its value is never trusted: a
+/// value of another kind or outside 1 to 3, or text that is not a few emoji, means no size.
+fn hot_emoji_size(a: &Args<'_>, text: Option<&str>, source: MessageSource) -> Option<u8> {
+    let index = match source {
+        MessageSource::Upsert => 56,
+        MessageSource::DeleteThenInsert => 55,
+        MessageSource::Insert => return None,
+    };
+    let size = u8::try_from(a.opt_i64(index).ok().flatten()?).ok().filter(|size| (1..=3).contains(size))?;
+    text.is_some_and(emoji_only::is_short_emoji_only).then_some(size)
 }
 
 /// Positions 19 to 22 hold offsets, lengths, ids and types, on every message row variant. A row
@@ -1694,6 +1721,7 @@ impl fmt::Debug for Message {
             .field("is_unsent", &self.is_unsent)
             .field("reply_to_message_id", &text(&self.reply_to_message_id))
             .field("mentions", &self.mentions.len())
+            .field("hot_emoji_size", &self.hot_emoji_size)
             .field("has_attachments", &self.has_attachments)
             .finish()
     }

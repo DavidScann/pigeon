@@ -184,6 +184,7 @@ fn a_new_message_does_not_bring_an_archived_chat_back() {
         is_admin_message: false,
         is_unsent: false,
         reply_to_message_id: None,
+        hot_emoji_size: None,
         has_attachments: false,
         mentions: vec![],
     });
