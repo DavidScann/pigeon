@@ -1966,6 +1966,18 @@ final class WebChatTools implements NativeInboxView.Features {
                 CameraCapture.available(activity, false), CameraCapture.available(activity, true)));
     }
 
+    @Override public void take(String thread, NativeSendBar bar, boolean gallery) {
+        if (batch != null) { note("Wait for the files to finish sending"); return; }
+        long opened = bar.generation();
+        if (bar.acceptsFile(thread, opened))
+            attach(thread, bar, opened, gallery ? AttachChoices.Kind.PHOTOS : AttachChoices.Kind.CAMERA);
+    }
+
+    @Override public void styleTools(TextView camera, TextView gallery) {
+        ChatHeaderIcon.apply(camera, ChatHeaderIcon.Icon.CAMERA, dp(44));
+        ChatHeaderIcon.apply(gallery, ChatHeaderIcon.Icon.PHOTOS, dp(44));
+    }
+
     /** A sheet for one chat and composer generation. A choice made after either changed does nothing. */
     private void attachSheet(String thread, NativeSendBar bar, long opened, List<AttachChoices.Choice> choices) {
         closeSheet();
@@ -2294,9 +2306,13 @@ final class WebChatTools implements NativeInboxView.Features {
 
     private void confirmListedSticker(String thread, NativeSendBar bar, long opened, long sticker,
             Drawable preview) {
-        if (disposed || !bar.acceptsFile(thread, opened) || bar.encrypted()) {
-            if (!disposed) note(bar.offersStickers(thread, opened) && !bar.encrypted()
+        if (disposed || !bar.acceptsFile(thread, opened)) {
+            if (!disposed) note(bar.offersStickers(thread, opened)
                     ? "Wait for the last send to finish" : "That sticker can\u2019t be sent here now");
+            return;
+        }
+        if (bar.encrypted()) {
+            readListedSticker(thread, bar, opened, sticker);
             return;
         }
         ImageView image = new ImageView(activity);
@@ -2308,6 +2324,26 @@ final class WebChatTools implements NativeInboxView.Features {
                     if (bar.sendListedSticker(thread, opened, sticker)) closeStickerSearch();
                     else note("Sticker was not queued");
                 }).create());
+    }
+
+    /** An encrypted chat takes no sticker by its number: its picture is fetched and goes out sealed, as one of one's own does. */
+    private void readListedSticker(String thread, NativeSendBar bar, long opened, long sticker) {
+        long session = handle();
+        if (session == 0) { note("Reconnect to use stickers"); return; }
+        try {
+            NativeInbox.execute(() -> {
+                StickerTray.Selection read = null;
+                try { read = StickerTray.listed(activity.getResources(), NativeCatalog.stickerPictureNative(session, sticker)); }
+                catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) { /* Said below. */ }
+                StickerTray.Selection ready = read;
+                activity.runOnUiThread(() -> {
+                    if (disposed || activity.isFinishing() || activity.isDestroyed() || !bar.encrypted()) {
+                        if (ready != null) ready.clear();
+                    } else if (ready == null) note("That sticker is not available");
+                    else confirmSticker(thread, bar, opened, null, null, ready);
+                });
+            });
+        } catch (RejectedExecutionException busy) { note("Try again in a moment"); }
     }
 
     private void closeGifSearch() {
@@ -2399,66 +2435,55 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (RejectedExecutionException closing) { note("GIF was not sent"); }
     }
 
-    /**
-     * The sticker tab: one's own stickers, and in a chat without end-to-end encryption also the packs and
-     * the search. Returns the place the chosen part is put in.
-     */
+    /** The sticker tab: one's own stickers, the packs and the search. Returns the place the chosen part is put in. */
     private LinearLayout stickerParts(String thread, NativeSendBar bar, long generation, LinearLayout into,
             Runnable own) {
         LinearLayout body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
-        if (bar.encrypted()) {
-            TextView only = new TextView(activity);
-            only.setText("Sticker packs and search are for chats without end-to-end encryption.");
-            only.setTextColor(palette.muted);
-            only.setPadding(dp(18), dp(6), dp(18), dp(6));
-            into.addView(only);
-        } else {
-            LinearLayout parts = new LinearLayout(activity);
-            Button mine = new Button(activity), packs = new Button(activity), search = new Button(activity);
-            mine.setText("Yours");
-            packs.setText("Packs");
-            search.setText("Search");
-            // The part on show is marked; the search is a window over it.
-            Consumer<Button> chosen = shown -> {
-                for (Button part : new Button[]{mine, packs}) {
-                    part.setSelected(part == shown);
-                    part.setBackgroundColor(part == shown ? palette.surface : 0);
-                }
-            };
-            for (Button part : new Button[]{mine, packs, search}) {
-                part.setAllCaps(false);
-                part.setStateListAnimator(null);
-                part.setBackgroundColor(0);
-                part.setTextColor(palette.ink);
-                parts.addView(part, new LinearLayout.LayoutParams(0, dp(48), 1));
+        LinearLayout parts = new LinearLayout(activity);
+        Button mine = new Button(activity), packs = new Button(activity), search = new Button(activity);
+        mine.setText("Yours");
+        packs.setText("Packs");
+        search.setText("Search");
+        // The part on show is marked; the search is a window over it.
+        Consumer<Button> chosen = shown -> {
+            for (Button part : new Button[]{mine, packs}) {
+                part.setSelected(part == shown);
+                part.setBackgroundColor(part == shown ? palette.surface : 0);
             }
-            chosen.accept(mine);
-            mine.setOnClickListener(view -> {
-                chosen.accept(mine);
-                own.run();
-            });
-            packs.setOnClickListener(view -> {
-                chosen.accept(packs);
-                closeTray();
-                body.removeAllViews();
-                shelf = new StickerShelf(activity, palette, shelfHost(thread, bar, generation));
-                body.addView(shelf.packs(), new LinearLayout.LayoutParams(-1, -1));
-            });
-            search.setOnClickListener(view -> {
-                if (disposed || !bar.offersStickers(thread, generation)) return;
-                closeStickerSearch();
-                searchShelf = new StickerShelf(activity, palette, shelfHost(thread, bar, generation));
-                StickerShelf opened = searchShelf;
-                Dialog window = opened.search(() -> {
-                    opened.close();
-                    if (searchShelf == opened) searchShelf = null;
-                });
-                stickerSearch = window;
-                window.show();
-            });
-            into.addView(parts);
+        };
+        for (Button part : new Button[]{mine, packs, search}) {
+            part.setAllCaps(false);
+            part.setStateListAnimator(null);
+            part.setBackgroundColor(0);
+            part.setTextColor(palette.ink);
+            parts.addView(part, new LinearLayout.LayoutParams(0, dp(48), 1));
         }
+        chosen.accept(mine);
+        mine.setOnClickListener(view -> {
+            chosen.accept(mine);
+            own.run();
+        });
+        packs.setOnClickListener(view -> {
+            chosen.accept(packs);
+            closeTray();
+            body.removeAllViews();
+            shelf = new StickerShelf(activity, palette, shelfHost(thread, bar, generation));
+            body.addView(shelf.packs(), new LinearLayout.LayoutParams(-1, -1));
+        });
+        search.setOnClickListener(view -> {
+            if (disposed || !bar.offersStickers(thread, generation)) return;
+            closeStickerSearch();
+            searchShelf = new StickerShelf(activity, palette, shelfHost(thread, bar, generation));
+            StickerShelf opened = searchShelf;
+            Dialog window = opened.search(() -> {
+                opened.close();
+                if (searchShelf == opened) searchShelf = null;
+            });
+            stickerSearch = window;
+            window.show();
+        });
+        into.addView(parts);
         into.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
         return body;
     }
@@ -2614,6 +2639,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     boolean accepted = catalog != null ? bar.sendSticker(thread, opened, entry.thread, entry.id, catalog)
                             : bar.sendFile(thread, opened, file);
                     if (!accepted) note("Sticker was not queued");
+                    else closeStickerSearch();
                 }).create();
         playback = choice;
         choice.setOnDismissListener(d -> {

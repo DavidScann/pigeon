@@ -77,6 +77,8 @@ final class StickerTray {
     private final java.util.Set<String> tapped = new java.util.HashSet<>();
     private final java.util.Map<ImageView,String> bound = new java.util.WeakHashMap<>();
     private volatile boolean closed;
+    /** Told of each sticker whose picture could not be read. */
+    private java.util.function.Consumer<StickerRecents.Entry> unavailable = entry -> { };
 
     StickerTray(Activity activity, Palette palette, Host host) {
         this.activity = activity;
@@ -171,6 +173,10 @@ final class StickerTray {
                     : favoritesOnly[0] ? "Hold a sticker to remove it from Favorites." : "Hold a sticker to add or remove a favorite.");
             adapter.notifyDataSetChanged();
             grid.setSelection(0);
+        };
+        // A recent sticker whose picture is no longer to be had cannot be sent either. A favorite stays, and says so.
+        unavailable = entry -> {
+            if (!favoritesOnly[0] && !favorites.contains(entry) && entries.remove(entry)) adapter.notifyDataSetChanged();
         };
         recent.setOnClickListener(v -> { if (!choosing) { favoritesOnly[0]=false; display.run(); } });
         pinned.setOnClickListener(v -> { if (!choosing) { favoritesOnly[0]=true; display.run(); } });
@@ -276,6 +282,7 @@ final class StickerTray {
                             view.setContentDescription("Sticker unavailable");
                         }
                     }
+                    if (result == null && active == null) unavailable.accept(entry);
                 });
             });
         } catch (RejectedExecutionException full) { loading.remove(key); }
@@ -305,6 +312,31 @@ final class StickerTray {
             this.height = height;
         }
         void clear() { stop(preview); Arrays.fill(data, (byte)0); }
+    }
+
+    /** Worker only. A sticker of a pack or a search, as WebP, or null when its picture cannot be used. */
+    static Selection listed(android.content.res.Resources resources, byte[] data) {
+        if (data == null) return null;
+        Bitmap shown = WebChatTools.sample(data, 480);
+        if (shown == null) return null;
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+        int width = bounds.outWidth, height = bounds.outHeight;
+        if (!isWebp(data)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            if (!shown.compress(webp(), 100, out)) return null;
+            data = out.toByteArray();
+            width = shown.getWidth();
+            height = shown.getHeight();
+        }
+        return validDimensions(width, height) ? new Selection(data, new BitmapDrawable(resources, shown), width, height) : null;
+    }
+
+    /** Without loss from Android 11; the older form at its best before that. Both keep the clear ground. */
+    @SuppressWarnings("deprecation")
+    private static Bitmap.CompressFormat webp() {
+        return Build.VERSION.SDK_INT >= 30 ? Bitmap.CompressFormat.WEBP_LOSSLESS : Bitmap.CompressFormat.WEBP;
     }
 
     private void choose(StickerRecents.Entry entry) {

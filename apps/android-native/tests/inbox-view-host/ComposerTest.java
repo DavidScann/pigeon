@@ -30,6 +30,7 @@ public final class ComposerTest {
         keyboardAfterTheViewer();
         leaving();
         foldingButtons();
+        cameraAndGallery();
         holdingTheMicrophone();
         pastingPictures();
         attachSheet();
@@ -104,8 +105,8 @@ public final class ComposerTest {
             root = (LinearLayout) parent.getChildAt(0);
             entry = (LinearLayout) root.getChildAt(1);
             attach = (TextView) entry.getChildAt(0);
-            emojis = (TextView) entry.getChildAt(1);
-            input = (EditText) entry.getChildAt(2);
+            emojis = (TextView) entry.getChildAt(4);
+            input = (EditText) entry.getChildAt(3);
             chat("100");
         }
 
@@ -121,6 +122,7 @@ public final class ComposerTest {
         @Override public void avatar(TextView view, String key) {}
         @Override public void openMedia(NativeInbox.Message row) {}
         @Override public void pick(String thread, NativeSendBar from) { picks.add(thread); }
+        @Override public void take(String thread, NativeSendBar from, boolean gallery) { picks.add(thread + (gallery ? " gallery" : " camera")); }
         /** What the microphone asked of the screen, in order. */
         final List<String> voice = new ArrayList<>();
         @Override public void voice(String thread, NativeSendBar from) { voice.add("tap"); }
@@ -297,7 +299,7 @@ public final class ComposerTest {
         c.bar.refresh();
         c.input.setText("typing");
         check(c.screen.stickers.size() == 1 && c.screen.stickersClosed == 0, "not read again for the same chat");
-        ((TextView) c.entry.getChildAt(5)).performClick();
+        ((TextView) c.entry.getChildAt(7)).performClick();
         check(c.sender.sent.size() == 1 && c.screen.stickers.size() == 1 && c.screen.stickersClosed == 0
                 && c.panelShows(), "a send in flight keeps the tray up");
         check(!c.bar.acceptsFile("100", generation) && c.bar.offersStickers("100", generation),
@@ -437,9 +439,36 @@ public final class ComposerTest {
         mic.dispatchTouchEvent(new android.view.MotionEvent(action, x, y, 0, 1));
     }
 
+    private static void cameraAndGallery() {
+        Composer c = new Composer();
+        TextView camera = (TextView) c.entry.getChildAt(1), gallery = (TextView) c.entry.getChildAt(2);
+        check("Open camera".contentEquals(camera.getContentDescription())
+                && "Open photo gallery".contentEquals(gallery.getContentDescription()), "both keys are named");
+        check(camera.getVisibility() == View.VISIBLE && gallery.getVisibility() == View.VISIBLE, "beside an empty box");
+        camera.performClick();
+        gallery.performClick();
+        check(c.picks.equals(java.util.Arrays.asList("100 camera", "100 gallery")) && c.sender.sent.isEmpty(),
+                "each asks for its own picture: " + c.picks);
+        c.input.setText("a");
+        check(camera.getVisibility() == View.GONE && gallery.getVisibility() == View.GONE, "text takes their room");
+        c.input.setText("");
+        check(camera.getVisibility() == View.VISIBLE, "an emptied box has them again");
+        c.emojis.performClick();
+        check(camera.getVisibility() == View.GONE && gallery.getVisibility() == View.GONE, "the open panel takes their room");
+        android.content.res.Configuration screen = android.content.res.Configuration.current;
+        int width = screen.screenWidthDp;
+        screen.screenWidthDp = 340;
+        try {
+            camera = (TextView) new Composer().entry.getChildAt(1);
+            check(camera.getVisibility() == View.GONE, "a narrow screen keeps the box readable");
+        } finally {
+            screen.screenWidthDp = width;
+        }
+    }
+
     private static void holdingTheMicrophone() {
         Composer c = new Composer();
-        TextView mic = (TextView) c.entry.getChildAt(4);
+        TextView mic = (TextView) c.entry.getChildAt(6);
         android.widget.TextView hint = (TextView) ((LinearLayout) c.root.getChildAt(0)).getChildAt(3);
         check("Record voice message".contentEquals(mic.getContentDescription()), "this is the microphone");
 
@@ -481,7 +510,7 @@ public final class ComposerTest {
         // Leaving the chat or the screen before the delay: the timer starts nothing.
         for (boolean away : new boolean[] {false, true}) {
             Composer left = new Composer();
-            TextView button = (TextView) left.entry.getChildAt(4);
+            TextView button = (TextView) left.entry.getChildAt(6);
             touch(button, android.view.MotionEvent.ACTION_DOWN, 0, 0);
             if (away) left.bar.pauseTyping();
             else left.chat("200");
@@ -539,27 +568,23 @@ public final class ComposerTest {
 
     private static void foldingButtons() {
         Composer c = new Composer();
-        check(c.attach.getVisibility() == View.VISIBLE && c.emojis.getVisibility() == View.VISIBLE, "an empty box has both");
+        View camera = c.entry.getChildAt(1);
+        check(c.attach.getVisibility() == View.VISIBLE && camera.getVisibility() == View.VISIBLE, "an empty box has them all");
         c.input.setText("h");
-        check(c.attach.getVisibility() == View.VISIBLE && c.emojis.getVisibility() == View.GONE
-                && "More options".contentEquals(c.attach.getContentDescription()), "text folds them behind one arrow");
+        check(c.attach.getVisibility() == View.VISIBLE && camera.getVisibility() == View.GONE
+                && c.emojis.getVisibility() == View.VISIBLE
+                && "More options".contentEquals(c.attach.getContentDescription()),
+                "text folds them behind one arrow, and the emoji key stays in the box");
         c.attach.performClick();
-        check(c.picks.isEmpty() && c.emojis.getVisibility() == View.VISIBLE
+        check(c.picks.isEmpty() && camera.getVisibility() == View.VISIBLE
                 && !"More options".contentEquals(c.attach.getContentDescription()), "the arrow brings them back");
         c.attach.performClick();
         check(c.picks.size() == 1 && c.picks.get(0).equals("100"), "and then the button attaches");
         c.input.setText("hi");
-        check(c.emojis.getVisibility() == View.GONE, "typing folds them again");
+        check(camera.getVisibility() == View.GONE, "typing folds them again");
         c.input.setText("");
-        check(c.emojis.getVisibility() == View.VISIBLE && !"More options".contentEquals(c.attach.getContentDescription()),
+        check(camera.getVisibility() == View.VISIBLE && !"More options".contentEquals(c.attach.getContentDescription()),
                 "an empty box has them back");
-
-        // The panel's own key never folds away under an open panel.
-        c.emojis.performClick();
-        c.cell(0).performClick();
-        check(c.emojis.getVisibility() == View.VISIBLE, "shown while the panel is open");
-        c.bar.closePanel();
-        check(c.emojis.getVisibility() == View.GONE, "folded once it closes");
 
         // Attach with the panel open closes the panel first.
         c.input.setText("");
@@ -567,13 +592,9 @@ public final class ComposerTest {
         c.attach.performClick();
         check(!c.panelShows() && c.picks.size() == 2, "the panel gives way to the attachment choices");
 
-        // While editing there is nothing to attach, but the arrow still brings the emoji key back.
         c.bar.startEdit("m1", "old words");
-        check(c.attach.getVisibility() == View.VISIBLE && "More options".contentEquals(c.attach.getContentDescription()),
-                "arrow while editing");
-        c.attach.performClick();
         check(c.attach.getVisibility() == View.GONE && c.emojis.getVisibility() == View.VISIBLE && c.picks.size() == 2,
-                "expanded without an attach button");
+                "nothing to attach while editing, and no arrow that opens onto nothing");
         c.bar.cancelMode();
         check(c.attach.getVisibility() == View.VISIBLE, "attach returns after the edit");
     }
@@ -613,7 +634,7 @@ public final class ComposerTest {
         bar.open("100");
         sender.checks.remove(0).accept(Kind.PLAIN);
         LinearLayout root = (LinearLayout) parent.getChildAt(0);
-        ((LinearLayout) root.getChildAt(1)).getChildAt(1).performClick();
+        ((LinearLayout) root.getChildAt(1)).getChildAt(4).performClick();
         check(root.getChildCount() == 2 && popups.size() == 1 && !bar.closePanel(), "a host with no panel keeps the pop-up");
     }
 }

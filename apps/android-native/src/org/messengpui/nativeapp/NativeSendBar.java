@@ -1,6 +1,7 @@
 package org.messengpui.nativeapp;
 
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.graphics.drawable.GradientDrawable;
@@ -65,7 +66,7 @@ final class NativeSendBar {
     private final LinearLayout restricted;
     private String restrictedFor;
     private Consumer<String> heldChanged;
-    private TextView attach, emojis, mic, micCancel;
+    private TextView attach, camera, gallery, emojis, mic, micCancel;
     /** The line shown while the microphone is held. */
     private TextView holdHint;
     private HoldToRecord hold;
@@ -248,12 +249,22 @@ final class NativeSendBar {
             attach = tool("＋", ATTACH);
             attach.setOnClickListener(v -> attachPressed());
             bar.addView(attach, touch(attach, 44));
-            emojis = tool("☺", "Insert emoji");
-            emojis.setOnClickListener(v -> emojiPressed());
-            bar.addView(emojis, touch(emojis, 44));
+            camera = tool("", "Open camera");
+            camera.setOnClickListener(v -> take(false));
+            bar.addView(camera, touch(camera, 44));
+            gallery = tool("", "Open photo gallery");
+            gallery.setOnClickListener(v -> take(true));
+            bar.addView(gallery, touch(gallery, 44));
         }
         bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
         if (features != null) {
+            // The emoji key lies over the end of the box, whose text stops before it.
+            emojis = tool("☺", "Insert emoji");
+            emojis.setOnClickListener(v -> emojiPressed());
+            LinearLayout.LayoutParams inside = touch(emojis, 48);
+            inside.setMarginStart(-dp(48));
+            bar.addView(emojis, inside);
+            input.setPaddingRelative(dp(16), dp(12), dp(48), dp(12));
             // The mic and its discard control sit between the box and Send. They show only for an
             // enabled chat, and only while the box is empty or a recording is in flight.
             micCancel = tool(DISCARD, "Discard the voice note");
@@ -493,6 +504,19 @@ final class NativeSendBar {
         }
     }
 
+    private void take(boolean fromGallery) {
+        if (!acceptsFile(thread, generation())) return;
+        closePanel();
+        hideSoftInput();
+        features.take(thread, this, fromGallery);
+    }
+
+    /** Whether the box keeps room for its hint beside every key. */
+    private boolean roomy() {
+        Configuration screen = context.getResources().getConfiguration();
+        return screen.screenWidthDp / Math.max(1f, screen.fontScale) >= 380;
+    }
+
     private void emojiPressed() {
         if (!ready()) return;
         if (panel == null) pickEmoji(false);
@@ -527,12 +551,15 @@ final class NativeSendBar {
         return attach != null && fold.folded(input.getText().length() > 0, recording, panelOpen());
     }
 
-    /** Which of the buttons left of the box are on show, and what they are called. */
+    /** Which of the buttons left of the box are on show, and what they and the emoji key are called. */
     private void arrange() {
         if (attach == null) return;
         boolean folded = folded(), mode = editing() || quote != null;
-        attach.setVisibility(flow.visible() && (folded || !mode) ? View.VISIBLE : View.GONE);
-        emojis.setVisibility(folded ? View.GONE : View.VISIBLE);
+        attach.setVisibility(flow.visible() && !mode ? View.VISIBLE : View.GONE);
+        // Only where a file could be sent now.
+        boolean direct = flow.visible() && ready() && flow.canSend() && !mode && !recording && !panelOpen()
+                && !folded && roomy();
+        for (TextView key : new TextView[]{camera, gallery}) key.setVisibility(direct ? View.VISIBLE : View.GONE);
         attach.setContentDescription(folded ? "More options" : ATTACH);
         boolean enabled = folded || ready() && flow.canSend();
         attach.setEnabled(enabled);
@@ -596,7 +623,7 @@ final class NativeSendBar {
     void setAccent(int color) {
         accent = color;
         cancelContext.setTextColor(color);
-        if (attach != null) { attach.setTextColor(color); emojis.setTextColor(color); }
+        if (attach != null) for (TextView key : new TextView[]{attach, camera, gallery, emojis}) key.setTextColor(color);
         if (mic != null) { mic.setTextColor(color); micCancel.setTextColor(color); }
         send.setTextColor(ready() && flow.canSend() ? color : palette.muted);
         styleComposer();
@@ -946,6 +973,7 @@ final class NativeSendBar {
         boolean folded = folded(), open = panelOpen();
         features.styleComposer(folded ? null : attach, open ? null : emojis, mic, send, recording,
                 input.getText().length() > 0, editing());
+        features.styleTools(camera, gallery);
         if (folded) features.styleFold(attach);
         if (open) features.styleKeyboardKey(emojis);
     }

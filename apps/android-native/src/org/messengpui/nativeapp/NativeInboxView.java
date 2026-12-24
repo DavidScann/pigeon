@@ -208,6 +208,9 @@ final class NativeInboxView {
         default void removalKind(String thread, java.util.function.IntConsumer ready) { ready.accept(0); }
         default void removeMessage(NativeInbox.Message row, boolean deviceOnly) {}
         void pick(String thread, NativeSendBar bar);
+        /** The camera, or the photos to choose from, without the sheet between. */
+        default void take(String thread, NativeSendBar bar, boolean gallery) {}
+        default void styleTools(TextView camera, TextView gallery) {}
         /** The mic was tapped: start or stop a voice note. The bar shows the recording state. */
         default void voice(String thread, NativeSendBar bar) {}
         /** The cancel control was tapped: discard the recording in progress, if any. */
