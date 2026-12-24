@@ -5,10 +5,13 @@
 //! - Kept in memory only, never saved, for at most [`MAX_PEOPLE`] people. Turning "See when others
 //!   are active" off drops all of it and asks nothing.
 //! - Only status 2 is active now, until the row's expiry, or five minutes without one.
-//! - One question (task 184) names the one-to-one chats on screen and the open one, at most a
-//!   hundred people, at most once a minute, and only while Java says it may: the app in front,
+//! - One question (task 184) names the people of the one-to-one chats on screen and the open one,
+//!   then, while there is room, members of the groups there who have a chat with this account too: at
+//!   most a hundred people, at most once a minute, and only while Java says it may: the app in front,
 //!   connected, and no data or battery saving. Java says so again with every status poll, so a
 //!   screen that has gone stops it.
+//! - The server answers for contacts only: 94 members of groups named alone brought no row (seen
+//!   live December 24, 2026). So a group may be active without this client knowing.
 //! - A question is not a send. After three in a row without an answer none is asked until the app
 //!   starts again.
 //! - Blocked people are neither asked for nor kept.
@@ -29,6 +32,8 @@ const WANTED_FOR: Duration = Duration::from_secs(10);
 /// How often the chats are looked up again while there is nobody to ask about.
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
 const GIVE_UP_AFTER: u32 = 3;
+/// In place of a last activity: this is a group. `Presence.java` knows it too.
+const GROUP_MARK: i64 = -1;
 const WITHOUT_EXPIRY_MS: i64 = 5 * 60 * 1000;
 
 /// The limits on asking. One for the whole process, so that a reconnect does not start them again.
@@ -56,6 +61,8 @@ pub(crate) struct Presence {
     people: HashMap<i64, Person>,
     /// The wanted chats whose id is not the other person's: encrypted ones.
     chats: HashMap<String, i64>,
+    /// The wanted groups and their members.
+    groups: HashMap<String, Vec<i64>>,
     task: Option<i64>,
     /// Moves whenever what Java would read changes.
     version: u64,
@@ -65,7 +72,7 @@ pub(crate) struct Presence {
 impl Default for Presence {
     fn default() -> Self {
         Self { enabled: false, wanted: Vec::new(), wanted_at: None, looked: None, people: HashMap::new(),
-            chats: HashMap::new(), task: None, version: 0, pace: PACE.clone() }
+            chats: HashMap::new(), groups: HashMap::new(), task: None, version: 0, pace: PACE.clone() }
     }
 }
 
@@ -76,6 +83,7 @@ impl Presence {
         if !enabled && !(self.people.is_empty() && self.chats.is_empty()) {
             self.people.clear();
             self.chats.clear();
+            self.groups.clear();
             self.version += 1;
         }
         self.enabled = enabled;
@@ -131,7 +139,8 @@ impl Presence {
         }
     }
 
-    /// Triples of id, active until and last active. An id is a person's, or an encrypted chat's.
+    /// Triples of id, active until and last active. An id is a person's, or an encrypted chat's; or a
+    /// group's, active as long as its last active member, with [`GROUP_MARK`] for the third.
     fn snapshot(&self) -> Vec<String> {
         let mut out = Vec::with_capacity(3 * (self.people.len() + self.chats.len()));
         let mut push = |id: String, person: &Person| {
@@ -143,6 +152,12 @@ impl Presence {
         for (chat, contact) in &self.chats {
             if let Some(person) = self.people.get(contact) {
                 push(chat.clone(), person);
+            }
+        }
+        for (group, members) in &self.groups {
+            let until_ms = members.iter().filter_map(|id| self.people.get(id)).map(|p| p.until_ms).max().unwrap_or(0);
+            if until_ms > 0 {
+                push(group.clone(), &Person { until_ms, last_active_ms: GROUP_MARK });
             }
         }
         out
@@ -181,14 +196,36 @@ fn other(store: &InboxStore, account: &str, thread: &str) -> Option<(i64, bool)>
     Some((contact, blocked))
 }
 
+/// The other members of a saved group that may be asked about: those with a one-to-one chat, since
+/// nothing is answered about strangers.
+fn members(store: &InboxStore, account: &str, thread: &str) -> Option<Vec<i64>> {
+    let meta = store.thread_meta(thread).ok()??;
+    if !matches!(meta.kind, 2 | 16) {
+        return None;
+    }
+    let info = store.chat_info(account, thread).ok()??;
+    if !info.folder.reachable() || !info.member {
+        return None;
+    }
+    Some(info.members.iter().filter(|member| member.contact_id != account)
+        .filter_map(|member| member.contact_id.parse().ok().filter(|id| *id > 0))
+        .filter(|id: &i64| matches!(store.thread_meta(&id.to_string()), Ok(Some(chat)) if chat.kind == 1)).collect())
+}
+
 impl Shared {
     /// Sends the question that is due, if one is. Only the socket thread calls this.
     pub(crate) fn drain_presence(&self, gateway: &mut impl PresenceGateway, store: &InboxStore, account: &str,
         now: Instant) {
         let Some(threads) = lock(&self.presence).due(now) else { return };
         let (mut ids, mut chats, mut blocked) = (Vec::new(), HashMap::new(), Vec::new());
+        let mut groups = Vec::new();
         for thread in threads {
-            let Some((contact, held)) = other(store, account, &thread) else { continue };
+            let Some((contact, held)) = other(store, account, &thread) else {
+                if let Some(members) = members(store, account, &thread) {
+                    groups.push((thread, members));
+                }
+                continue;
+            };
             if held {
                 blocked.push(contact);
             } else if ids.len() < MAX_PRESENCE_IDS || ids.contains(&contact) {
@@ -200,6 +237,16 @@ impl Shared {
                 }
             }
         }
+        // One of each group in turn, so that a large one does not take all the room.
+        for at in 0..groups.iter().map(|(_, members)| members.len()).max().unwrap_or(0) {
+            for id in groups.iter().filter_map(|(_, members)| members.get(at)) {
+                if ids.len() < MAX_PRESENCE_IDS && !ids.contains(id)
+                    && !store.is_blocked(account, &id.to_string()).unwrap_or(true) {
+                    ids.push(*id);
+                }
+            }
+        }
+        let groups: HashMap<_, _> = groups.into_iter().collect();
         let mut presence = lock(&self.presence);
         for contact in blocked {
             presence.forget(contact);
@@ -208,8 +255,9 @@ impl Shared {
         if !presence.enabled {
             return;
         }
-        if presence.chats != chats {
+        if presence.chats != chats || presence.groups != groups {
             presence.chats = chats;
+            presence.groups = groups;
             presence.version += 1;
         }
         if ids.is_empty() {
@@ -335,7 +383,7 @@ mod tests {
         let add = |thread: &str, contact: i64| ParticipantChange::Add { thread_id: thread.into(),
             contact_id: contact.to_string() };
         store.apply_participants(ACCOUNT, &[add(SEALED, SEALED_PEER), add(SEALED, ACCOUNT.parse().unwrap()),
-            add(GROUP, FRIEND), add(GROUP, OTHER)]).unwrap();
+            add(GROUP, ACCOUNT.parse().unwrap()), add(GROUP, FRIEND), add(GROUP, OTHER), add(GROUP, BLOCKED)]).unwrap();
         store.set_blocked(ACCOUNT, &[(BLOCKED.to_string(), true)]).unwrap();
         store.set_thread_folders(ACCOUNT, &[(ASKING.to_string(), ThreadFolder::Requests)]).unwrap();
         let shared = Shared::new(false);
@@ -370,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_people_of_the_one_to_one_chats_on_screen_are_asked_about() {
+    fn only_the_people_of_the_chats_on_screen_are_asked_about() {
         let (_dir, store, shared) = setup();
         let mut gateway = Fake::default();
         turn(&shared, &store, &mut gateway, &everything(), Instant::now());
@@ -401,7 +449,7 @@ mod tests {
         assert_eq!(gateway.0.len(), 3);
         // Nobody to ask about costs no turn, and someone arriving is asked at once.
         let later = start + SEC * 400;
-        turn(&shared, &store, &mut gateway, &[GROUP.to_owned()], later);
+        turn(&shared, &store, &mut gateway, &[ACCOUNT.to_owned()], later);
         turn(&shared, &store, &mut gateway, &friend, later + LOOK_AGAIN);
         assert_eq!(gateway.0.len(), 4);
     }
@@ -414,6 +462,27 @@ mod tests {
         let mut gateway = Fake::default();
         turn(&shared, &store, &mut gateway, &ids, Instant::now());
         assert_eq!(gateway.0[0].len(), MAX_PRESENCE_IDS);
+    }
+
+    #[test]
+    fn groups_share_what_room_the_one_to_one_chats_leave() {
+        let (_dir, mut store, shared) = setup();
+        let (big, small) = ("900000000000002", "900000000000003");
+        store.upsert_threads(ACCOUNT, &[meta(big, 2, false), meta(small, 2, false)]).unwrap();
+        let add = |thread: &str, contact: i64| ParticipantChange::Add { thread_id: thread.into(), contact_id: contact.to_string() };
+        let me: i64 = ACCOUNT.parse().unwrap();
+        let mut changes = vec![add(big, me), add(small, me), add(small, OTHER)];
+        let known: Vec<i64> = (0..150).map(|i| 100_000_000_001_000 + i).collect();
+        store.upsert_threads(ACCOUNT, &known.iter().map(|id| meta(&id.to_string(), 1, false)).collect::<Vec<_>>()).unwrap();
+        let stranger = 100_000_000_002_000;
+        changes.extend(known.iter().map(|id| add(big, *id)).chain([add(small, stranger)]));
+        store.apply_participants(ACCOUNT, &changes).unwrap();
+        let mut gateway = Fake::default();
+        turn(&shared, &store, &mut gateway, &[big.to_owned(), small.to_owned(), FRIEND.to_string()], Instant::now());
+        let asked = &gateway.0[0];
+        assert_eq!((asked[0], asked.len()), (FRIEND, MAX_PRESENCE_IDS));
+        assert!(asked.contains(&OTHER));
+        assert!(!asked.contains(&stranger), "nothing is answered about them");
     }
 
     #[test]
@@ -471,6 +540,7 @@ mod tests {
             (SEALED_PEER.to_string(), now + WITHOUT_EXPIRY_MS, 0),
             // The encrypted chat is found by its own id too.
             (SEALED.to_owned(), now + WITHOUT_EXPIRY_MS, 0),
+            (GROUP.to_owned(), now + 7, GROUP_MARK),
         ]);
         let version = shared.tell_presence(true, false, Vec::new(), Instant::now());
         assert!(version > before);
@@ -504,7 +574,7 @@ mod tests {
         store.set_blocked(ACCOUNT, &[(FRIEND.to_string(), true)]).unwrap();
         turn(&shared, &store, &mut gateway, &everything(), Instant::now());
         assert_eq!(gateway.0, [vec![OTHER, SEALED_PEER]]);
-        assert_eq!(read(&shared), [(OTHER.to_string(), 9, 1)]);
+        assert_eq!(read(&shared), [(OTHER.to_string(), 9, 1), (GROUP.to_owned(), 9, GROUP_MARK)]);
     }
 
     #[test]

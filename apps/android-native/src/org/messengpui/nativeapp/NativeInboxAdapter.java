@@ -51,7 +51,7 @@ final class NativeInboxAdapter extends BaseAdapter {
     /** The room at the end of our own rows for the state mark, and what is left between it and the edge. */
     private static final int STATE_GUTTER_DP = 24, STATE_EDGE_DP = 5;
     /** A reader's picture under the last message of ours they read. */
-    private static final int READER_DP = 14;
+    private static final int READER_DP = 14, FORWARD_DP = 44;
     /** Past the states a mark is drawn for: a read message carries pictures instead. */
     private static final int SEEN = StateMark.DELIVERED + 1;
     private final DateFormat time = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT);
@@ -737,8 +737,12 @@ final class NativeInboxAdapter extends BaseAdapter {
     /** The callback belongs to the current binding only. A failed worker
      * must check the view tag before invoking it. */
     static final class PreviewImage extends ImageView {
-        private Runnable fallback;
+        private Runnable fallback, resized;
         PreviewImage(Context context) { super(context); }
+        @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+            super.onSizeChanged(width, height, oldWidth, oldHeight);
+            if (resized != null) resized.run();
+        }
         void unavailable() {
             Runnable show = fallback;
             fallback = null;
@@ -832,6 +836,8 @@ final class NativeInboxAdapter extends BaseAdapter {
                 quote.setTranslationX(offset);
                 body.setTranslationX(offset);
                 preview.setTranslationX(offset);
+                slid = offset;
+                placeForward();
                 reactions.setTranslationX(offset);
                 if (card != null) card.setTranslationX(offset);
                 if (voice != null) voice.setTranslationX(offset);
@@ -876,6 +882,10 @@ final class NativeInboxAdapter extends BaseAdapter {
         private ColorStateList links;
         /** Inline picture of an attachment. Hidden for text and for kinds without a preview. */
         final PreviewImage preview = new PreviewImage(context);
+        /** The round key beside a picture. Made when a row first shows one. */
+        private TextView forward;
+        private float slid;
+        private boolean ours;
         final TextView edited = new TextView(context);
         final TextView reactions = new TextView(context);
         /** The state line a tap shows. */
@@ -1178,6 +1188,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                 preview.fallback = () -> {
                     if (binding != generation) return;
                     preview.setVisibility(View.GONE);
+                    if (forward != null) forward.setVisibility(View.GONE);
                     preview.setContentDescription(null);
                     preview.setOnClickListener(null);
                     preview.setOnLongClickListener(null);
@@ -1244,6 +1255,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                 actions.accept(message);
                 return true;
             });
+            bindForward(message, own, previewed);
             preview.setOnClickListener(!previewed ? null : view -> {
                 if (bound != generation) return;
                 if (!features.waitsForTap(preview)) {
@@ -1266,6 +1278,44 @@ final class NativeInboxAdapter extends BaseAdapter {
             bindCard(message, own, selected, showName ? "" : author + ". ", told);
             bindReadable(message, shared, asked, person, filed ? named ? message.body.trim() : "" : null, available, selected,
                     showName ? "" : author + ". ", told);
+        }
+
+        /** Beside a picture, on the side where its row has room, as in Messenger. */
+        private void bindForward(NativeInbox.Message message, boolean own, boolean previewed) {
+            boolean shown = previewed && features.canForward(message);
+            if (forward == null) {
+                if (!shown) return;
+                forward = new TextView(context) {
+                    @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+                };
+                GradientDrawable ground = new GradientDrawable();
+                ground.setColor(palette.surface);
+                ground.setCornerRadius(dp(FORWARD_DP / 2));
+                forward.setBackground(new InsetDrawable(ground, dp(4), dp(4), dp(4), dp(4)));
+                forward.setForeground(new InsetDrawable(
+                        new MessageActionIcon(MessageActions.Action.FORWARD, palette.ink, dp(20)), dp(12), dp(12), dp(12), dp(12)));
+                forward.setContentDescription(MessageActions.Action.FORWARD.label);
+                forward.setFocusable(true);
+                // Takes no height of its own.
+                LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(dp(FORWARD_DP), dp(FORWARD_DP));
+                place.topMargin = -dp(FORWARD_DP);
+                container.addView(forward, container.indexOfChild(preview) + 1, place);
+                preview.resized = this::placeForward;
+            }
+            ours = own;
+            forward.setVisibility(shown ? View.VISIBLE : View.GONE);
+            long bound = generation;
+            forward.setOnClickListener(!shown ? null : view -> { if (bound == generation) features.forward(message); });
+            placeForward();
+        }
+
+        /** Level with the picture's middle, just past its inner edge. */
+        private void placeForward() {
+            if (forward == null) return;
+            boolean left = ours != (container.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL);
+            float past = preview.getWidth() + dp(4);
+            forward.setTranslationX(slid + (left ? -past : past));
+            forward.setTranslationY((dp(FORWARD_DP) - preview.getHeight()) / 2f);
         }
 
         /** "Edited" opens the earlier texts where this phone has any. A recycled label is reset either way. */

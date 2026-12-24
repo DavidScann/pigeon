@@ -5165,6 +5165,8 @@ public final class NativeInboxViewTest {
         adapter.features = new NativeInboxView.Features() {
             @Override public void avatar(TextView view, String thread) { }
             @Override public void openMedia(NativeInbox.Message row) { opened.add(row.id); }
+            @Override public boolean canForward(NativeInbox.Message row) { return "keyed".equals(row.id); }
+            @Override public void forward(NativeInbox.Message row) { opened.add("forward-" + row.id); }
             @Override public void pick(String thread, NativeSendBar bar) { }
             @Override public int accent(String thread) { return 0; }
             @Override public void details(String thread, Runnable refresh, Runnable search) { }
@@ -5214,6 +5216,20 @@ public final class NativeInboxViewTest {
         adapter.getView(0, bare, null);
         check(picture.getTag() == null && picture.getVisibility() == View.GONE && "plain".contentEquals(bubble.getText()),
                 "text clears the picture");
+        // Only a picture that may be forwarded has the key, and a used row drops it.
+        NativeInbox.Message keyed = new NativeInbox.Message("keyed", "t", "s", "", 100L,
+                null, null, null, false, -1, null, false, NativeInbox.KIND_IMAGE, false, false, null);
+        adapter.submit(NativeInboxController.Screen.HISTORY, Arrays.asList(keyed, rows.get(4)), null,
+                java.util.Collections.<NativeInboxCompose.Pending>emptyList());
+        LinearLayout beside = (LinearLayout) adapter.getView(1, null, null);
+        TextView key = (TextView) beside.getChildAt(4);
+        check("Forward".contentEquals(key.getContentDescription()) && key.getVisibility() == View.VISIBLE, "a forward key");
+        opened.clear();
+        key.performClick();
+        check(opened.equals(java.util.Collections.singletonList("forward-keyed")), "forwards that picture " + opened);
+        adapter.getView(0, beside, null);
+        check(key.getVisibility() == View.GONE, "text has none");
+        opened.set(0, "m0");
         NativeInbox.Message multiple = new NativeInbox.Message("album", "t", "s", "A day out", 100L,
                 null, null, null, false, -1, null, false, NativeInbox.KIND_IMAGE, false, false, null);
         NativeInbox.Message placeholder = new NativeInbox.Message("unavailable", "t", "s", "", 100L,

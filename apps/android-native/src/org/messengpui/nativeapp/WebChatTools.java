@@ -1468,6 +1468,10 @@ final class WebChatTools implements NativeInboxView.Features {
         return ChatPresence.latest().active(thread, System.currentTimeMillis());
     }
 
+    @Override public boolean activePerson(String thread) {
+        return activeNow(thread) && !ChatPresence.latest().group(thread);
+    }
+
     @Override public int activeMinutes(String thread) {
         return ChatPresence.latest().minutes(thread, System.currentTimeMillis());
     }

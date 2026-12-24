@@ -37,6 +37,12 @@ final class Presence {
         return found != null && found[0] > now;
     }
 
+    /** Whether this is a group with somebody active, marked so by the native side. */
+    boolean group(String id) {
+        long[] found = known.get(id);
+        return found != null && found[1] == -1;
+    }
+
     /** "Active now", "Active 5 minutes ago", or empty when there is nothing to say. */
     String line(String id, long now) {
         long[] found = known.get(id);

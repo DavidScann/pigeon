@@ -32,6 +32,10 @@ public final class PresenceTest {
         check(Presence.spoken(0).equals(Presence.SPOKEN) && Presence.spoken(-1).isEmpty()
                 && Presence.spoken(1).equals(", active 1 minute ago"), "and in words");
 
+        Presence group = Presence.of(new String[] {"6", Long.toString(NOW + 5), "-1"});
+        check(group.active("6", NOW) && group.group("6") && !presence.group("1") && group.line("6", NOW).equals("Active now")
+                && group.line("6", NOW + 9).isEmpty() && group.minutes("6", NOW + 9) == -1, "a group is active or says nothing");
+
         String[][] ages = {
                 {"-5000", "Active 1 minute ago"}, {"0", "Active 1 minute ago"}, {"119999", "Active 1 minute ago"},
                 {"120000", "Active 2 minutes ago"}, {Long.toString(59 * MINUTE), "Active 59 minutes ago"},

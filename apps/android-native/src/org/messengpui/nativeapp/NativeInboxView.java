@@ -286,8 +286,10 @@ final class NativeInboxView {
          * chats on screen, or the open one.
          */
         default void statusMoved(java.util.function.Supplier<List<String>> shown) {}
-        /** Whether the other person of this one-to-one chat is active now. */
+        /** Whether the other person of this chat, or somebody in this group, is active now. */
         default boolean activeNow(String thread) { return false; }
+        /** Whether this is a chat with one person, who is active now. */
+        default boolean activePerson(String thread) { return activeNow(thread); }
         /** 0 while they are active, the minutes since when that is under an hour, else -1. */
         default int activeMinutes(String thread) { return activeNow(thread) ? 0 : -1; }
         /** "Active now", "Active 5 minutes ago", or empty. */
@@ -2986,7 +2988,7 @@ final class NativeInboxView {
         if (displayed.screen == Screen.THREADS && displayed.list == ThreadList.CHATS
                 && !NativeInboxController.hasQueryText(displayed.query)) {
             for (NativeInbox.Message row : displayed.threads.rows)
-                if (features.activeNow(row.threadId)) active.add(row);
+                if (features.activePerson(row.threadId)) active.add(row);
         }
         activeRow.show(active);
     }
