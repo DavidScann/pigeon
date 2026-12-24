@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows covering 117 implemented, 32 partial and 29 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
+**178 rows covering 117 implemented, 33 partial and 28 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
 
 How to read it:
 
@@ -85,7 +85,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Tappable phone numbers, emails and street addresses | **yes**: addresses where Android's own classifier is sure (Android 9 and later) | `ChatLinks.java`, `StreetAddresses.java` | — |
 | Select part of a message's text | **yes** | `NativeInboxAdapter.java:590` | — |
 | Link preview cards received | **yes** | `LinkCardView.java:16` | live |
-| Link preview on links we send | **no** | `LinkCard.java:10` | facts |
+| Link preview on links we send | **partly**: plain chats ask the server for one; the web client sends none in encrypted chats (R70) | `gateway/task.rs` `SEND_LINK_PREVIEWS` | live |
 | Shared posts and reels as cards | **partly**: card opens a browser; no in-app playback | `LinkCard.java:10` | live |
 | Group event lines (renamed, added, theme) | **partly**: in encrypted groups people, names and admins, not theme, picture or nicknames | `NativeInboxAdapter.java:953`, `e2ee_group_lines.rs` | live, facts |
 | Photo, video and sticker previews inline | **yes** | `ChatMedia.java:47` | live |
