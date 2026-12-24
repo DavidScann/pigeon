@@ -83,8 +83,8 @@ public final class PeopleTest {
     private static void blockedFailure() {
         List<SavedPeople.Person> saved = SavedPeople.parse(new String[] {"8", "Sam Sample", "9", "Kim"});
         SavedPeople.Blocked failed = SavedPeople.mergeBlocked(saved, null);
-        check("Could not load the full list from Messenger.".equals(failed.line)
-                && failed.line.equals(SavedPeople.BLOCKED_FAILED), "the quiet line, word for word");
+        check("See everyone you blocked on Facebook".equals(failed.line)
+                && failed.line.equals(SavedPeople.BLOCKED_FAILED), "the link, word for word");
         check(!failed.full() && failed.people == saved && "8 9".equals(ids(failed.people)), "the saved list is kept as it was");
         check(!SavedPeople.mergeBlocked(saved, new String[] {"8"}).full(), "pairs that do not pair are a failure");
         check(PeopleScreen.BLOCKED_NOTE.startsWith("Only people this app has seen"), "the existing note stays for a failure");

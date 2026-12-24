@@ -82,7 +82,7 @@ final class EmojiPicker {
         query.setSaveEnabled(false);
         query.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         query.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        query.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        query.setImeOptions(EditorInfo.IME_ACTION_DONE);
         query.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(64) });
         column.addView(query, new LinearLayout.LayoutParams(-1,-2));
 

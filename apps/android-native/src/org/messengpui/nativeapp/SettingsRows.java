@@ -16,12 +16,15 @@ import java.util.List;
  */
 final class SettingsRows {
     enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
-            CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, RESTRICTED, OWN_LINK,
+            CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, RESTRICTED, DELIVERY, OWN_LINK,
             OWN_ACTIVE, SEE_ACTIVE, SETTINGS }
 
     /** Also the titles of the screens these two rows open. */
     static final String BLOCKED_ROW = "Blocked", RESTRICTED_ROW = "Restricted profiles",
-            OWN_LINK_ROW = "Your QR code";
+            OWN_LINK_ROW = "Your QR code", DELIVERY_ROW = "Message delivery";
+    static final String DELIVERY_NOTE = "Choose who can message you. Opens Facebook\u2019s settings.";
+    /** Messenger's web client has no screen of its own for this either: it links to Facebook. */
+    static final String DELIVERY_PAGE = "https://www.facebook.com/settings?tab=how_people_find_and_contact_you";
 
     /** The connection in one line. */
     enum Connection {
@@ -156,6 +159,7 @@ final class SettingsRows {
             privacy.add(row(Id.RESTRICTED, RESTRICTED_ROW, "", true));
         }
         if (facts.account && open) {
+            privacy.add(row(Id.DELIVERY, DELIVERY_ROW, DELIVERY_NOTE, true));
             // Without a screen lock there is nothing to check: it cannot be on, and the row says why.
             boolean usable = facts.screenLock;
             privacy.add(toggle(Id.APP_LOCK, "App lock", usable ? LOCK_NOTE : NO_SCREEN_LOCK,

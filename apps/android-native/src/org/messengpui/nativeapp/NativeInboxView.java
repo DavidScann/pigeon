@@ -527,7 +527,7 @@ final class NativeInboxView {
         search.setSaveEnabled(false);
         search.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         search.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH
                 | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         search.setTextSize(16);
         search.setMinHeight(dp(48));
@@ -2191,7 +2191,7 @@ final class NativeInboxView {
             input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
             input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                     | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-            input.setImeOptions(EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            input.setImeOptions(EditorInfo.IME_ACTION_NONE
                     | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
             input.setMaxLines(4);
             input.setMinHeight(dp(48));

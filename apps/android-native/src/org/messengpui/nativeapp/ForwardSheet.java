@@ -109,7 +109,6 @@ final class ForwardSheet {
         field.setMaxLines(3);
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        field.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         if (palette != null) {
             field.setTextColor(palette.ink);
             field.setHintTextColor(palette.muted);
@@ -206,7 +205,7 @@ final class ForwardSheet {
         query.setSaveEnabled(false);
         query.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         query.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        query.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        query.setImeOptions(EditorInfo.IME_ACTION_DONE);
         query.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(64) });
         query.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}

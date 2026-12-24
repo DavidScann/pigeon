@@ -582,9 +582,10 @@ public final class WebSessionStatusActivity extends Activity {
         @Override public void press(SettingsRows.Id id) {
             switch (id) {
                 case SOUNDS: openNotificationSettings(); break;
-                case BLOCKED: if (chatTools != null) chatTools.showBlocked(); break;
-                case RESTRICTED: if (chatTools != null) chatTools.showRestricted(thread -> openFromSettings(thread)); break;
-                case OWN_LINK: if (chatTools != null) chatTools.showOwnLink(); break;
+                case BLOCKED: if (openChatTools()) chatTools.showBlocked(); break;
+                case RESTRICTED: if (openChatTools()) chatTools.showRestricted(thread -> openFromSettings(thread)); break;
+                case DELIVERY: ChatLinks.open(WebSessionStatusActivity.this, SettingsRows.DELIVERY_PAGE); break;
+                case OWN_LINK: if (openChatTools()) chatTools.showOwnLink(); break;
                 case CONNECTION: showConnection(); break;
                 case LOG_OUT: askLogOut(); break;
                 default: break;
@@ -627,6 +628,12 @@ public final class WebSessionStatusActivity extends Activity {
         }
 
         @Override public void dark(DarkMode.Choice choice) { DarkMode.apply(WebSessionStatusActivity.this, choice); }
+    }
+
+    /** Settings can be over the connection page, where no chat list is up: these rows need its tools. */
+    private boolean openChatTools() {
+        if (chatTools == null) showInbox();
+        return chatTools != null;
     }
 
     /** A chat picked on a screen over Settings, opened as a notification's is. */
@@ -877,7 +884,7 @@ public final class WebSessionStatusActivity extends Activity {
                 new File(saved), worker, task -> main.post(task), new NativeSendFlow.Tracking()));
         chatTools.settings = this::openSettings;
         chatTools.screen = seen;
-        inboxView = new NativeInboxView(this, root, controller, density, this::closeInbox, chatTools);
+        inboxView = new NativeInboxView(this, root, controller, density, this::leaveChats, chatTools);
         MessageExpiry.watch(this, inboxPath, accountId);
         inboxView.setExpiry(MessageExpiry.VIEW);
         if (resumed) NativeInbox.Changes.publish(inboxPath, accountId);
@@ -933,6 +940,11 @@ public final class WebSessionStatusActivity extends Activity {
         MessengerSyncState.watch(seen, thread);
         if (thread != null && !thread.equals(announcedThread)) MessageNotifier.cancelThread(getApplicationContext(), thread);
         announcedThread = thread;
+    }
+
+    /** Back on the chat list leaves the app and keeps the list as it is. The page under it is Settings, Connection. */
+    private void leaveChats() {
+        if (!moveTaskToBack(true)) closeInbox();
     }
 
     private void closeInbox() {

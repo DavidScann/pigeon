@@ -566,7 +566,7 @@ public final class NativeInboxViewTest {
             action(h.latest, false);
             check(!h.submit.isEnabled() && h.submit.getVisibility() == View.VISIBLE
                     && h.search.getText().length() == 0 && !h.search.isSaveEnabled()
-                    && (h.search.getImeOptions() & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0,
+                    && (h.search.getImeOptions() & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) == 0,
                     "a private empty search field keeps the thread filter separate");
             h.notice("Search the text of messages stored on this device.");
             h.search.setText("  \u00a0\u2003");
@@ -1403,7 +1403,7 @@ public final class NativeInboxViewTest {
             oldQueue = h.queue();
             check(retired.isEnabled() && !retired.isSaveEnabled() && !retired.isSingleLine()
                     && retired.getImportantForAutofill() == View.IMPORTANT_FOR_AUTOFILL_NO
-                    && (retired.getImeOptions() & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0,
+                    && (retired.getImeOptions() & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) == 0,
                     "private multiline local draft");
             check(!oldQueue.isEnabled(), "no empty message");
             retired.setText("  ");

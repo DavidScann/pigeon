@@ -25,10 +25,14 @@ import java.util.function.Consumer;
  */
 final class PeopleScreen {
     static final String BLOCKED = SettingsRows.BLOCKED_ROW, UNBLOCK = "Unblock", EMPTY = "You haven't blocked anyone";
+    /** Until Messenger's own list is in, an empty list says nothing about the account. */
+    static final String NONE_SEEN = "No blocked people saved on this phone";
     /** Said above the list until Messenger's own list is in, and when it cannot be had. */
     static final String BLOCKED_NOTE = "Only people this app has seen are listed. Meta\u2019s Messenger may show more.";
     /** Said above the list once Messenger's own list is in. */
     static final String BLOCKED_LISTED_NOTE = "People you blocked on Messenger, and people this app has seen.";
+    /** Facebook's page of everyone the account blocked, where the web client sends people too. */
+    static final String BLOCKING_PAGE = "https://www.facebook.com/settings?tab=blocking";
     /** Under a person that Messenger itself listed. */
     static final String ON_MESSENGER = "Blocked on Messenger";
     static final String CARD = "Share contact", NOBODY = "No people found", SEARCH = "Search";
@@ -119,9 +123,19 @@ final class PeopleScreen {
             content.addView(note, new LinearLayout.LayoutParams(-1, -2));
             quiet = null;
             if (kind == Kind.BLOCKED) {
-                // Only when Messenger's own list could not be had.
-                quiet = ScreenParts.text(context, SavedPeople.BLOCKED_FAILED, 13, palette.muted);
-                quiet.setPadding(dp(16), 0, dp(16), dp(8));
+                // Facebook's own page, only when Messenger's own list could not be had.
+                quiet = new TextView(context) {
+                    @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
+                };
+                quiet.setText(SavedPeople.BLOCKED_FAILED);
+                quiet.setTextSize(15);
+                quiet.setTextColor(palette.link);
+                quiet.setGravity(Gravity.CENTER_VERTICAL);
+                quiet.setMinHeight(dp(48));
+                quiet.setPadding(dp(16), 0, dp(16), 0);
+                quiet.setFocusable(true);
+                ScreenParts.touchable(quiet);
+                quiet.setOnClickListener(view -> ChatLinks.open(activity, BLOCKING_PAGE));
                 quiet.setVisibility(View.GONE);
                 content.addView(quiet, new LinearLayout.LayoutParams(-1, -2));
             }
@@ -145,7 +159,7 @@ final class PeopleScreen {
             content.addView(search, field);
         }
         empty = ScreenParts.text(context,
-                kind == Kind.BLOCKED ? EMPTY : kind == Kind.RESTRICTED ? NONE_RESTRICTED : NOBODY, 16, palette.muted);
+                kind == Kind.BLOCKED ? NONE_SEEN : kind == Kind.RESTRICTED ? NONE_RESTRICTED : NOBODY, 16, palette.muted);
         empty.setPadding(dp(16), dp(16), dp(16), dp(16));
         content.addView(empty, new LinearLayout.LayoutParams(-1, -2));
         ListView list = new ListView(context);
@@ -172,6 +186,7 @@ final class PeopleScreen {
         if (!showing() || kind != Kind.BLOCKED) return;
         people = blocked.people;
         if (note != null) note.setText(blocked.full() ? BLOCKED_LISTED_NOTE : BLOCKED_NOTE);
+        if (empty != null) empty.setText(blocked.full() ? EMPTY : NONE_SEEN);
         if (quiet != null) {
             quiet.setText(blocked.line);
             quiet.setVisibility(blocked.full() ? View.GONE : View.VISIBLE);

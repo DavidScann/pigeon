@@ -50,8 +50,8 @@ final class SavedPeople {
         return people;
     }
 
-    /** What the blocked list says when Messenger's own list could not be had. */
-    static final String BLOCKED_FAILED = "Could not load the full list from Messenger.";
+    /** The link the blocked list offers when Messenger's own list could not be had. */
+    static final String BLOCKED_FAILED = "See everyone you blocked on Facebook";
 
     /** The blocked people to show, and the quiet line under the note, empty when there is none. */
     static final class Blocked {

@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows covering 117 implemented, 33 partial and 28 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
+**178 rows covering 117 implemented, 34 partial and 27 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
 
 How to read it:
 
@@ -239,10 +239,10 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Turn Active Status on or off, appear offline | **partly**: the account's own setting is read live (December 24) and can be changed with Allow sending on; the change is not yet tried live | `ActiveStatus.java`, `web_session/active_status.rs` | live |
 | Turn read receipts and typing off | **yes** | `SettingsRows.java:106` | live |
 | Block and unblock | **yes**: from a chat | `ChatDetails.java:189` | live |
-| List of blocked people | **partly**: only people this app has seen; the app's list query is built, but on December 24 the web endpoint answered it with errors, so Messenger's list is not shown | `PeopleScreen.java` | facts |
+| List of blocked people | **partly**: people this app has seen, and a link to Facebook's own list when Messenger's cannot be read (the web endpoint answered our query with errors on December 24; the web client has no list either, R70) | `PeopleScreen.java` | facts |
 | Restrict or ignore a person | **yes**: restrict and unrestrict from details, the long press menu and Settings; restrictions made elsewhere are not seen | `inbox_restrictions.rs`, `ChatManageFlow.java` | live |
 | Report a person or chat, report a problem | **no** | ref “Report a problem” | facts |
-| Who can message you (delivery settings) † | **no** | ref “Choose who can share your contact info” | facts |
+| Who can message you (delivery settings) † | **partly**: a row that opens Facebook's settings, as the web client does | `SettingsRows.java` | outside |
 | Secure storage and chat restore | **no**: offline decrypt core only, linked by nothing | ref “Turn on secure storage”, `code.rs:12` | owner |
 | App lock | **yes** | `AppLock.java`, `LockGate.java` | — |
 | Data saver | **yes**: on metered networks pictures load on a tap | `DataSaver.java` | live |
