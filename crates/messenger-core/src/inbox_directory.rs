@@ -31,13 +31,24 @@ const PRIVATE_PAIRS: &str = "FROM inbox_threads t
       AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=t.thread_id AND me.contact_id=owner.account)
       AND (SELECT count(*) FROM inbox_participants q WHERE q.thread_id=t.thread_id)=2";
 
-/// Exclude only empty, resolved markers before applying list limits. Unresolved
-/// markers still expose any history waiting for the full participant list.
+/// Exclude only empty, resolved markers before applying list limits, and the empty plain row of the
+/// chat with yourself. Unresolved markers still expose any history waiting for the full participant list.
+/// The count names `known` so that SQLite scans the chats only once that row is found.
 pub(super) fn resolved_markers() -> String {
     format!("SELECT other.contact_id {PRIVATE_PAIRS} AND {CUTOVER}
         AND NOT EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=known.thread_id)
-        GROUP BY other.contact_id HAVING count(*)=1")
+        GROUP BY other.contact_id HAVING count(*)=1
+        UNION ALL SELECT owner.account FROM inbox_meta owner JOIN inbox_threads known ON known.thread_id=owner.account
+        WHERE owner.singleton=1
+          AND NOT EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=known.thread_id)
+          AND (SELECT count(*) FROM inbox_threads t WHERE t.thread_id<>known.thread_id AND {OWN_CHAT})=1")
 }
+
+// An encrypted chat that lists the account alone: the chat with yourself. The server also sends a
+// plain row keyed by the account's own ID, which stays empty.
+const OWN_CHAT: &str = "t.encrypted=1 AND t.kind=15 AND t.thread_id<>owner.account
+      AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=t.thread_id AND me.contact_id=owner.account)
+      AND NOT EXISTS(SELECT 1 FROM inbox_participants q WHERE q.thread_id=t.thread_id AND q.contact_id<>owner.account)";
 
 /// Most rows accepted by one call.
 pub const MAX_DIRECTORY_UPDATES: usize = 1_000;
@@ -313,20 +324,18 @@ impl InboxStore {
                 super::expiry::move_chat(&tx, &key, &thread)?;
             }
         }
-        // The chat with yourself is filed under the account's own ID, by the same rule. It is
-        // moved only into the one encrypted thread that lists the account alone, and only while
-        // no thread already has that ID.
-        let (selves, thread): (i64, Option<String>) = tx.query_row(
-            "SELECT count(*), min(t.thread_id) FROM inbox_threads t
-               WHERE t.encrypted=1 AND t.kind=15
-                 AND (SELECT count(*) FROM inbox_participants q WHERE q.thread_id=t.thread_id)=1
-                 AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=t.thread_id AND me.contact_id=?1)
-                 AND NOT EXISTS(SELECT 1 FROM inbox_threads known WHERE known.thread_id=?1)
-                 AND (EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=?1)
-                      OR EXISTS(SELECT 1 FROM inbox_chat_timers c WHERE c.thread_id=?1))",
+        // The chat with yourself is filed under the account's own ID, by the same rule. The server
+        // can send a plain row with that ID as well. Plain messages (`mid.`) are that row's own and stay.
+        let (selves, thread): (i64, Option<String>) = tx.query_row(&format!(
+            "SELECT count(*), min(t.thread_id) FROM inbox_threads t JOIN inbox_meta owner ON owner.singleton=1
+               WHERE {OWN_CHAT}
+                 AND NOT EXISTS(SELECT 1 FROM inbox_threads known WHERE known.thread_id=?1 AND known.encrypted=1)
+                 AND (EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=?1 AND m.id NOT GLOB 'mid.*')
+                      OR EXISTS(SELECT 1 FROM inbox_chat_timers c WHERE c.thread_id=?1))"),
             [account], |r| Ok((r.get(0)?, r.get(1)?)))?;
         if let (1, Some(thread)) = (selves, thread) {
-            moved += tx.execute("UPDATE inbox_messages SET thread_id=?1 WHERE thread_id=?2", [&thread, account])?;
+            moved += tx.execute("UPDATE inbox_messages SET thread_id=?1 WHERE thread_id=?2 AND id NOT GLOB 'mid.*'",
+                [&thread, account])?;
             super::expiry::move_chat(&tx, account, &thread)?;
         }
         tx.commit()?;

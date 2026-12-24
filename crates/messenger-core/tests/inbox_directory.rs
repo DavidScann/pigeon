@@ -316,8 +316,9 @@ fn a_chat_with_yourself_is_titled_with_your_own_name() {
     // Encrypted and plain one-to-one chats whose only member is the account.
     store.upsert_threads(ME, &[thread("1000000000000071", None, 15, true, 9), thread("1000000000000072", None, 1, false, 8)]).unwrap();
     store.apply_participants(ME, &[add("1000000000000071", ME), add("1000000000000072", ME)]).unwrap();
-    // A plain thread keyed by the account's own ID, with a row and without one.
+    // A plain thread keyed by the account's own ID, listed once it holds a message.
     store.upsert_threads(ME, &[thread(ME, None, 1, false, 7)]).unwrap();
+    say(&db, "mid.own", ME, 7);
     assert_eq!(title(&db, "1000000000000071").as_deref(), Some("Me Synthetic"));
     assert_eq!(title(&db, "1000000000000072").as_deref(), Some("Me Synthetic"));
     assert_eq!(title(&db, ME).as_deref(), Some("Me Synthetic"));
@@ -449,16 +450,40 @@ fn messages_under_our_own_id_stay_when_the_chat_with_ourselves_is_not_exactly_on
     chat(&mut store, "t-b", true, &[ME]);
     assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
     assert_eq!(owner_of(&db, "m1"), ME);
-    // A plain thread alone, or a thread already named by the account, is not a destination.
+    // A plain thread alone is not a destination, and an encrypted row with the account's ID keeps its own.
     let db = Database::new();
     let mut store = db.open();
     say(&db, "m1", ME, 10);
     chat(&mut store, "t-plain", false, &[ME]);
     assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
     chat(&mut store, "t-self", true, &[ME]);
-    store.upsert_threads(ME, &[thread(ME, None, 1, false, 7)]).unwrap();
+    store.upsert_threads(ME, &[thread(ME, None, 1, true, 7)]).unwrap();
     assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
     assert_eq!(owner_of(&db, "m1"), ME);
+}
+
+/// The server also sends a plain row with the account's own ID, and nothing in it.
+#[test]
+fn an_empty_plain_row_does_not_split_the_chat_with_ourselves() {
+    let db = Database::new();
+    let mut store = db.open();
+    let listed = |db: &Database| {
+        let mut ids: Vec<String> = titles(db).into_iter().map(|(id, _)| id).collect();
+        ids.sort();
+        ids
+    };
+    store.upsert_threads(ME, &[thread(ME, None, 1, false, 7)]).unwrap();
+    assert_eq!(listed(&db), [ME], "alone, the plain row is the chat");
+    say(&db, "7541", ME, 10);
+    chat(&mut store, "1234567890123456", true, &[ME]);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 1);
+    assert_eq!(ids(&store, "1234567890123456"), ["7541"]);
+    assert_eq!(listed(&db), ["1234567890123456"]);
+    // A plain message belongs to the plain row, which is then listed.
+    say(&db, "mid.1", ME, 20);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
+    assert_eq!(owner_of(&db, "mid.1"), ME);
+    assert_eq!(listed(&db), ["1234567890123456", ME]);
 }
 
 #[test]
