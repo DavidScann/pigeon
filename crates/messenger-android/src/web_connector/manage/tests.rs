@@ -83,6 +83,9 @@ impl ManageGateway for Fake {
     fn set_approval(&mut self, key: i64, on: bool) -> Option<i64> {
         self.task(format!("approval {key} {on}"))
     }
+    fn reset_invite(&mut self, key: i64) -> Option<i64> {
+        self.task(format!("reset-invite {key}"))
+    }
     fn mute(&mut self, key: i64, expire: i64) -> Option<i64> {
         self.task(format!("mute {key} {expire}"))
     }
@@ -248,6 +251,7 @@ fn every_action() -> Vec<Action> {
         Action::Unarchive,
         Action::MarkUnread,
         Action::Admin { contact: 8, admin: true },
+        Action::ResetInvite,
     ]
 }
 

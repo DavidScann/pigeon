@@ -63,9 +63,10 @@ fn only_java_command_5_is_a_delete_and_19_is_an_archive() {
             Some(Action::Unarchive) => assert_eq!(code, 20),
             Some(Action::MarkUnread) => assert_eq!(code, 21),
             Some(Action::Approval { on }) => assert_eq!(code, if on { 24 } else { 25 }),
+            Some(Action::ResetInvite) => assert_eq!(code, 31),
             Some(Action::Restrict { restrict, .. }) => assert_eq!(code, if restrict { 28 } else { 29 }),
             Some(_) => assert!(matches!(code, 4 | 8..=10)),
-            None => assert!(!matches!(code, 4 | 5 | 8..=10 | 19..=21 | 24 | 25 | 28 | 29)),
+            None => assert!(!matches!(code, 4 | 5 | 8..=10 | 19..=21 | 24 | 25 | 28 | 29 | 31)),
         }
     }
 }
@@ -382,4 +383,135 @@ fn chat_detail_rows_are_saved_and_go_with_the_chat() {
     assert_eq!(f.store.chat_info(OWN, "42").unwrap().unwrap().invite, link);
     apply_facts(&mut f.store, OWN, &[deleted(GROUP)]).unwrap();
     assert_eq!(f.store.chat_info(OWN, "42").unwrap().unwrap().invite, "");
+}
+
+const LINK: &str = "https://example.org/j/x";
+const NEW_LINK: &str = "https://example.org/j/y";
+
+fn invite(link: &str) -> Record {
+    Record::Unhandled {
+        name: "updateThreadInviteLinksInfo".into(),
+        args: vec![Value::I64(GROUP), Value::I64(1), Value::String(link.into())],
+    }
+}
+
+impl Fixture {
+    /// An admin of the group, whose invite link the rows have shown.
+    fn linked() -> Self {
+        let mut f = Fixture::new();
+        f.rank(GROUP, 7, true);
+        apply_facts(&mut f.store, OWN, &[invite(LINK)]).unwrap();
+        f
+    }
+
+    fn link_saved(&self) -> String {
+        self.store.chat_info(OWN, "42").unwrap().unwrap().invite
+    }
+}
+
+#[test]
+fn only_an_admin_resets_the_link_of_a_plain_group_that_has_one() {
+    let mut f = Fixture::new();
+    f.rank(GROUP, 7, true);
+    assert_eq!(f.queue(GROUP, Action::ResetInvite), None, "no link was ever shown");
+    let mut f = Fixture::linked();
+    f.rank(GROUP, 7, false);
+    assert_eq!(f.queue(GROUP, Action::ResetInvite), None, "not an admin");
+    let f = Fixture::linked();
+    assert_eq!(f.queue(DIRECT, Action::ResetInvite), None, "a one-to-one has no link");
+    assert_eq!(f.queue(SECRET, Action::ResetInvite), None, "an encrypted group is not plain");
+    assert_eq!(f.queue(999, Action::ResetInvite), None, "an unknown chat");
+    f.store_left();
+    assert_eq!(f.queue(GROUP, Action::ResetInvite), None, "no longer in the group");
+}
+
+impl Fixture {
+    fn store_left(&self) {
+        let mut store = InboxStore::open(&self.shared.inbox.get().unwrap().0, OWN).unwrap();
+        let leave = ParticipantChange::Remove { thread_id: GROUP.to_string(), contact_id: OWN.into() };
+        store.apply_participants(OWN, &[leave]).unwrap();
+    }
+}
+
+#[test]
+fn a_reset_needs_sending_and_a_live_session_both_when_queued_and_when_it_leaves() {
+    let f = Fixture::linked();
+    f.shared.set_sending_allowed(false);
+    assert_eq!(f.queue(GROUP, Action::ResetInvite), None, "sending is off");
+    f.shared.set_sending_allowed(true);
+    lock(&f.shared.status).phase = Phase::Syncing;
+    assert_eq!(f.queue(GROUP, Action::ResetInvite), None, "not live");
+    lock(&f.shared.status).phase = Phase::Live;
+
+    // Switched off after it was queued: nothing leaves.
+    let mut f = Fixture::linked();
+    let request = f.queue(GROUP, Action::ResetInvite).unwrap();
+    f.shared.set_sending_allowed(false);
+    f.dispatch(0);
+    assert_eq!(f.state(request), "failed");
+    assert!(f.gateway.sent.is_empty());
+
+    // The rank was lost, or the group turned out to be encrypted, before it left.
+    let mut f = Fixture::linked();
+    let request = f.queue(GROUP, Action::ResetInvite).unwrap();
+    f.rank(GROUP, 7, false);
+    f.dispatch(0);
+    assert_eq!(f.state(request), "failed");
+    assert!(f.gateway.sent.is_empty());
+    let mut f = Fixture::linked();
+    let request = f.queue(GROUP, Action::ResetInvite).unwrap();
+    f.gateway.encrypted.push(GROUP);
+    f.dispatch(0);
+    assert_eq!(f.state(request), "failed");
+    assert!(f.gateway.sent.is_empty());
+}
+
+#[test]
+fn a_reset_leaves_once_and_never_again() {
+    let mut f = Fixture::linked();
+    let request = f.sent(GROUP, Action::ResetInvite);
+    for seconds in [1, 2, 5] {
+        f.dispatch(seconds);
+    }
+    assert_eq!(f.gateway.sent, ["reset-invite 42"]);
+    assert_eq!(f.queue(GROUP, Action::ResetInvite), None, "one at a time");
+    // No answer: it may have happened, and is not sent again.
+    f.dispatch(600);
+    assert_eq!(f.state(request), "unknown");
+    f.dispatch(1_200);
+    assert_eq!(f.gateway.sent, ["reset-invite 42"]);
+
+    // The connection refusing it fails it, with nothing sent.
+    let mut f = Fixture::linked();
+    f.gateway.refuse = true;
+    let request = f.queue(GROUP, Action::ResetInvite).unwrap();
+    f.dispatch(0);
+    assert_eq!(f.state(request), "failed");
+    assert!(f.gateway.sent.is_empty());
+}
+
+#[test]
+fn a_reset_ends_on_the_answer_and_keeps_the_link_until_the_rows_bring_a_new_one() {
+    for (outcome, state) in [
+        (ChatOutcome::Confirmed, "done"),
+        (ChatOutcome::Rejected, "failed"),
+        (ChatOutcome::Unanswered, "unknown"),
+    ] {
+        let mut f = Fixture::linked();
+        let request = f.sent(GROUP, Action::ResetInvite);
+        // Rows that say nothing about the link settle nothing.
+        f.observe(&[approval(true), deleted(DIRECT)]);
+        assert_eq!(f.state(request), "sent");
+        f.settle(outcome);
+        assert_eq!(f.state(request), state);
+        assert_eq!(f.link_saved(), LINK, "{state}: no link is made up");
+    }
+    // An answer that says neither way waits for the rows.
+    let mut f = Fixture::linked();
+    let request = f.sent(GROUP, Action::ResetInvite);
+    f.settle(ChatOutcome::Answered);
+    assert_eq!(f.state(request), "sent");
+    // The new link comes as the server's own row, and is saved as any other.
+    apply_facts(&mut f.store, OWN, &[invite(NEW_LINK)]).unwrap();
+    assert_eq!(f.link_saved(), NEW_LINK);
 }

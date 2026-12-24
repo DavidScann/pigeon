@@ -19,6 +19,9 @@
 //!   was removed ends `gone`. Unarchive is the same toward the inbox.
 //! - A change of the approval setting follows the rules of a change of admin, and only goes away
 //!   from the setting saved now.
+//! - A reset of the invite link is offered only to an admin of a plain group whose link is
+//!   saved. It ends `done` on the server's successful answer; the new link is not in it and is
+//!   never made up, so the details show whatever link the rows bring next.
 //! - A change of admin is offered only to an admin, and is checked again, with
 //!   the member list as saved now, before it leaves.
 //! - One command is in flight at a time. It leaves at most once and is never
@@ -107,6 +110,9 @@ pub(crate) enum Action {
     Approval {
         on: bool,
     },
+    /// Replace the group's invite link. The new link is not asked for or made up here: it comes
+    /// back in the thread rows, like any other change of the link.
+    ResetInvite,
     /// -1 until turned off, 0 off, else a Unix time in ms.
     Mute(i64),
     /// Send this person's card into a plain chat.
@@ -282,6 +288,7 @@ trait ManageGateway {
     fn mark_unread(&mut self, key: i64, last_activity_ms: i64, sealed: bool) -> Option<i64>;
     fn set_admin(&mut self, key: i64, contact: i64, admin: bool) -> Option<i64>;
     fn set_approval(&mut self, key: i64, on: bool) -> Option<i64>;
+    fn reset_invite(&mut self, key: i64) -> Option<i64>;
     fn mute(&mut self, key: i64, expire: i64) -> Option<i64>;
     /// The task ID and the temporary thread key.
     fn create(&mut self, ids: &[i64]) -> Option<(i64, i64)>;
@@ -333,6 +340,9 @@ impl ManageGateway for Connector {
     }
     fn set_approval(&mut self, key: i64, on: bool) -> Option<i64> {
         self.set_thread_approval(key, on).ok()
+    }
+    fn reset_invite(&mut self, key: i64) -> Option<i64> {
+        self.reset_thread_invite_link(key).ok()
     }
     fn mute(&mut self, key: i64, expire: i64) -> Option<i64> {
         self.mute_thread(key, expire).ok()
@@ -469,6 +479,9 @@ fn settings_permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
         }
         // As a change of admin, and only away from what is saved now.
         Action::Approval { on } => own_group && info.admin && info.approval == Some(!*on),
+        // Only an admin, and only of a link the rows have shown: there is nothing to reset
+        // otherwise, and this never makes a first link.
+        Action::ResetInvite => own_group && info.admin && !info.invite.is_empty(),
         Action::Mute(_) => inside,
         // A change everyone sees. There is no encrypted form of the card.
         Action::ShareContact { contact } => inside && !info.blocked && other(*contact),
@@ -515,6 +528,7 @@ fn fixed_action(code: i32) -> Option<Action> {
         19 => Action::Archive,
         24 => Action::Approval { on: true },
         25 => Action::Approval { on: false },
+        31 => Action::ResetInvite,
         20 => Action::Unarchive,
         21 => Action::MarkUnread,
         _ => return None,
@@ -543,6 +557,7 @@ fn valid_input(action: &Action) -> bool {
         | Action::Unarchive
         | Action::MarkUnread
         | Action::Approval { .. }
+        | Action::ResetInvite
         | Action::Accept
         | Action::Block { .. }
         | Action::Restrict { .. } => true,
@@ -677,8 +692,12 @@ fn confirmed_by(command: &mut Command, account: i64, records: &[Record]) -> bool
                 .next_back()
                 == Some(*on)
         }
-        // No row is known to say these. The task answer settles them.
-        Action::MarkUnread | Action::ShareContact { .. } | Action::Restrict { .. } => false,
+        // No row is known to say these. The task answer settles them. After a reset the new link
+        // arrives in the thread rows and is saved like any other; it is never made up here.
+        Action::MarkUnread
+        | Action::ShareContact { .. }
+        | Action::Restrict { .. }
+        | Action::ResetInvite => false,
         Action::Mute(expire) => records.iter().any(|r| {
             let saved = match r {
                 Record::ThreadMute(mute) if mute.thread_key == key => Some(mute.expire_time_ms),
@@ -1278,6 +1297,7 @@ impl Shared {
                     Action::Delete => gateway.delete(key),
                     Action::Admin { contact, admin } => gateway.set_admin(key, *contact, *admin),
                     Action::Approval { on } => gateway.set_approval(key, *on),
+                    Action::ResetInvite => gateway.reset_invite(key),
                     Action::Mute(expire) => gateway.mute(key, *expire),
                     Action::Pin { message, pinned } => {
                         let thread = key.to_string();
@@ -1664,7 +1684,7 @@ mod jni_boundary {
     /// Name one member as the only ID.
     const MAKE_ADMIN: jint = 22;
     const REMOVE_ADMIN: jint = 23;
-    /// Names the person as the only ID. 24 to 25 are fixed actions.
+    /// Names the person as the only ID. 24, 25 and 31 are fixed actions.
     const SHARE_CONTACT: jint = 26;
     /// Unblock from the list of blocked people: no chat, the person as the only ID.
     const UNBLOCK_PERSON: jint = 27;
