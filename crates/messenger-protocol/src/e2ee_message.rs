@@ -27,6 +27,6 @@ pub use readable::{Contact, ContactDetail, Place, Point, PollText};
 pub use decode::{DecodeError, DecodedMessage, decode_application_content, decode_message, decode_message_with_limits};
 pub use encode::{
     EncodeError, EncodedText, encode_edit_application, encode_location_application, encode_mention_application, encode_reaction_application, encode_reply_application, encode_revoke_application,
-    encode_text_application, encode_text_message, encode_transport,
+    encode_text_application, encode_text_message, encode_timer_application, encode_transport,
 };
 pub use wire::{Limits, WireError};

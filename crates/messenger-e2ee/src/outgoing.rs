@@ -23,7 +23,7 @@ use messenger_protocol::{
     connector::Transport,
     e2ee_message::{
         Edit, EphemeralSetting, MediaStub, Point, Reaction, Revoke, EncodeError, encode_location_application, encode_mention_application, encode_reply_application, encode::{random_franking_key, random_padding_len}, encode_edit_application,
-        encode_reaction_application, encode_revoke_application, encode_text_application, encode_transport,
+        encode_reaction_application, encode_revoke_application, encode_text_application, encode_timer_application, encode_transport,
         encode::{encode_distribution_transport, encode_group_transport},
     },
 };
@@ -97,12 +97,15 @@ enum Outgoing<'a> {
     Reaction(&'a Reaction),
     Edit(&'a Edit),
     Revoke(&'a Revoke),
+    /// The chat's disappearing setting in seconds, 0 for off. It has no content.
+    Timer(u32),
 }
 
 impl Outgoing<'_> {
     fn attrs(&self) -> ContentAttrs {
         match self {
-            Self::Text(_) | Self::Reply { .. } | Self::Mention { .. } | Self::Location(_) => ContentAttrs::TEXT,
+            // The web client's stanza type for a message without a payload is "text" too.
+            Self::Text(_) | Self::Reply { .. } | Self::Mention { .. } | Self::Location(_) | Self::Timer(_) => ContentAttrs::TEXT,
             Self::Media(stub) if stub.voice_note == Some(true) => ContentAttrs::media(Some("ptt")),
             Self::Media(stub) => ContentAttrs::media(stub.kind.map(crate::media::label)),
             Self::Reaction(_) => ContentAttrs::REACTION,
@@ -218,6 +221,13 @@ impl<T: Transport> Client<T> {
         let mut revoke = revoke.clone();
         name_chat(&mut revoke.key, peer);
         self.send_payload(peer, Outgoing::Revoke(&revoke), timeout)
+    }
+
+    /// Sets the disappearing setting of the one-to-one chat `peer`, `seconds` long or 0 for off:
+    /// a message that carries the setting and nothing else. A group is refused before anything
+    /// is looked up. Same at-most-once contract as [`Client::send_text`].
+    pub fn send_timer(&mut self, peer: &str, seconds: u32, timeout: Duration) -> SendReport {
+        self.send_payload(peer, Outgoing::Timer(seconds), timeout)
     }
 
     /// Makes the sends inside `send` state `timer` beside their content. Reactions, edits and
@@ -641,10 +651,12 @@ impl<T: Transport> Client<T> {
             Outgoing::Reaction(reaction) => encode_reaction_application(reaction, &franking_key),
             Outgoing::Edit(edit) => encode_edit_application(edit, &franking_key),
             Outgoing::Revoke(revoke) => encode_revoke_application(revoke, &franking_key),
+            Outgoing::Timer(_) if in_group => return Err(NotSentReason::InvalidRecipient),
+            Outgoing::Timer(seconds) => encode_timer_application(seconds, &franking_key),
         }.map_err(|e| match e {
             EncodeError::EmptyText | EncodeError::TextTooLong { .. }
             | EncodeError::EmptyTarget | EncodeError::ReactionTooLong { .. }
-            | EncodeError::InvalidMention => NotSentReason::InvalidText,
+            | EncodeError::InvalidMention | EncodeError::TimerTooLong { .. } => NotSentReason::InvalidText,
             _ => NotSentReason::EncryptFailed,
         })?;
         let tag = franking_tag(&franking_key, &application);

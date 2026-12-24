@@ -1456,6 +1456,20 @@ mod jni_boundary {
         })).unwrap_or(0)
     }
 
+    /// The disappearing setting of an encrypted one-to-one chat, after the person confirmed it:
+    /// `seconds` long, or 0 for off. 0 when refused; otherwise as for text.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendE2eeTimerNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_id: JString<'_>, seconds: jint,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let Some(shared) = super::session(handle as u64) else { return 0 };
+            let Ok(thread_id) = crate::inbox_jni::identifier(&mut env,&thread_id) else { return 0 };
+            let Ok(seconds) = u32::try_from(seconds) else { return 0 };
+            shared.queue_e2ee_timer(&thread_id, seconds).map_or(0, |request| request as jlong)
+        })).unwrap_or(0)
+    }
+
     /// One text reply. The worker derives the quoted author from the saved message.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_replyNative(

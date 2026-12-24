@@ -902,7 +902,41 @@ public final class ChatManageFlowTest {
                 "who is an admin, in a plain group only");
     }
 
+    private static void disappearingIsAskedOnceAndNeverSentTwice() {
+        ChatManageFlow.Command on = ChatManageFlow.Command.disappearing("42", 86_400);
+        check(on.action == ChatManageFlow.DISAPPEARING && "42".equals(on.thread) && "86400".equals(on.name)
+                && "Turn on disappearing messages?".equals(on.title) && "Turn on".equals(on.button)
+                && "New messages will disappear for everyone in the chat 24 hours after they\u2019ve been sent."
+                        .equals(on.message), "says who is affected: " + on.message);
+        ChatManageFlow.Command off = ChatManageFlow.Command.disappearing("42", 0);
+        check("0".equals(off.name) && "Turn off disappearing messages?".equals(off.title)
+                && "Turn off".equals(off.button) && off.message.contains("everyone in the chat"), "off");
+        Harness h = new Harness();
+        h.sending = false;
+        h.start(on);
+        check(h.questions == 0 && h.sent.isEmpty() && ChatManageFlow.SENDING_OFF.equals(h.last()), "sending off");
+        h.sending = true;
+        h.online = false;
+        h.start(on);
+        check(h.questions == 0 && h.sent.isEmpty() && ChatManageFlow.OFFLINE.equals(h.last()), "offline");
+        h.online = true;
+        h.start(on);
+        h.no.run();
+        h.yes.run();
+        check(h.questions == 1 && h.sent.isEmpty(), "cancel sends nothing");
+        h.start(on);
+        h.accept();
+        h.yes.run();
+        check(h.questions == 2 && h.sent.size() == 1, "one question, one send");
+        h.advance(61_000);
+        check(h.outcomes.equals(Arrays.asList(ChatManageFlow.Outcome.UNKNOWN)) && h.sent.size() == 1,
+                "no repeat on timeout");
+        check(ChatManageFlow.text(on, ChatManageFlow.Outcome.UNKNOWN).contains("will not be sent again"),
+                "and says so");
+    }
+
     public static void main(String[] args) {
+        disappearingIsAskedOnceAndNeverSentTwice();
         archiveIsNeverADelete();
         unreadOnTheAccount();
         adminsAreAskedForByName();

@@ -1280,13 +1280,16 @@ final class WebChatTools implements NativeInboxView.Features {
             /** This chat's receipt switch, read with the chat so that both are of one moment. */
             private Boolean receiptsOff;
             private Boolean pinnedHere;
+            private Long timer;
 
             public void chat(java.util.function.Consumer<ChatManageFlow.Chat> done) {
-                manager.load(thread, chat -> readReceiptsOff(thread, off -> readPin(thread, pin -> {
+                manager.load(thread, chat -> readReceiptsOff(thread, off -> readPin(thread, pin ->
+                        readTimer(thread, setting -> {
                     receiptsOff = off;
                     pinnedHere = pin;
+                    timer = setting;
                     done.accept(chat);
-                })));
+                }))));
             }
             public void name(java.util.function.Consumer<String> done) { chatHeading(thread, done); }
             public ChatDetails details(ChatManageFlow.Chat chat) {
@@ -1295,7 +1298,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 return ChatDetails.of(chat, alerts.muted(thread), quickEmoji(thread), System.currentTimeMillis(),
                         new ChatDetails.Local(receiptsOff, NativeSendSetting.allowed(switches, account),
                                 NativeSendSetting.sharesActivity(switches, account), alerts.mentionsWhenMuted(thread),
-                                pinnedHere));
+                                pinnedHere, timer));
             }
             public void avatar(TextView view) { media.avatar(view, thread); }
             public int pictureColor() { return NativeInboxAdapter.avatarColor(thread); }
@@ -1330,6 +1333,17 @@ final class WebChatTools implements NativeInboxView.Features {
             NativeInbox.execute(() -> {
                 int state = NativeWebSession.receiptsOffNative(path, account, thread);
                 activity.runOnUiThread(() -> done.accept(state < 0 ? null : state == 1));
+            });
+        } catch (RejectedExecutionException busy) { done.accept(null); }
+    }
+
+    /** The chat's disappearing setting, or null when it cannot be asked for, which leaves the row out. */
+    private void readTimer(String thread, java.util.function.Consumer<Long> done) {
+        String path = inboxPath();
+        try {
+            NativeInbox.execute(() -> {
+                long setting = NativeExpiry.settingNative(path, account, thread);
+                activity.runOnUiThread(() -> done.accept(setting));
             });
         } catch (RejectedExecutionException busy) { done.accept(null); }
     }
@@ -1539,6 +1553,7 @@ final class WebChatTools implements NativeInboxView.Features {
                         chat.peer, chat.shownName());
                 break;
             case MANAGE: manager.choose(item.option, thread, chat, changed); break;
+            case DISAPPEARING: manager.disappearing(thread, changed); break;
             case COPY_LINK:
                 if (InviteLink.copy(activity, chat.invite)) note(ChatDetails.COPIED);
                 break;

@@ -38,6 +38,8 @@ final class ChatManageFlow {
     static final int RESTRICT = 28, UNRESTRICT = 29, UNRESTRICT_PERSON = 30;
     /** Also a number in {@code web_connector/manage.rs}: replaces the group's invite link. */
     static final int RESET_INVITE = 31;
+    /** An encrypted chat's disappearing setting; it has its own native call, like a message's removal. */
+    static final int DISAPPEARING = 32;
     static final String CONTACT_SENT = "Contact sent";
     static final String INVITE_RESET = "Invite link reset. The new link shows here once Messenger sends it.";
     static final int MAX_NICKNAME = 50;
@@ -465,6 +467,16 @@ final class ChatManageFlow {
                             + "return unless someone in the group adds you. The chat stays in your list.", "Leave");
         }
 
+        /** An encrypted one-to-one chat's setting, {@code seconds} long or 0 for off; the name carries it. */
+        static Command disappearing(String thread, int seconds) {
+            return of(DISAPPEARING, thread, Integer.toString(seconds), new String[0], 0).asking(
+                    seconds == 0 ? "Turn off disappearing messages?" : "Turn on disappearing messages?",
+                    seconds == 0 ? "New messages will no longer disappear, for everyone in the chat."
+                            : "New messages will disappear for everyone in the chat " + ExpiryRules.length(seconds)
+                                    + " after they\u2019ve been sent.",
+                    seconds == 0 ? "Turn off" : "Turn on");
+        }
+
         static Command removeMessage(String thread, String id, boolean deviceOnly) {
             return of(deviceOnly ? REMOVE_LOCAL : REMOVE_MESSAGE, thread, "", new String[]{ id }, 0)
                     .asking(deviceOnly ? "Remove from this device?" : "Remove for you?",
@@ -717,7 +729,7 @@ final class ChatManageFlow {
         });
     }
 
-    /** One removal in the plain outbox. A stale snapshot can predate the request. */
+    /** One removal or disappearing setting in an outbox. A stale snapshot can predate the request. */
     static String removalState(NativeSendFlow.Outcome result) {
         if (result == null || !NativeE2eeText.sendIsFinal(result.state)) return "sent";
         if ("confirmed".equals(result.state)) return "done";

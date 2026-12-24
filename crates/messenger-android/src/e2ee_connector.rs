@@ -13,7 +13,7 @@ use crate::{
     e2ee_store::{EncryptedFileStore, KEY_BYTES, StoreFailure},
     web_connector::{self, Shared, lock},
 };
-use messenger_core::sqlite::inbox::{ChangeOutcome, ChatTimer, Ephemeral, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MAX_MENTIONS, MentionSpan, MessageKind, MessageMentions,
+use messenger_core::sqlite::inbox::{ChangeOutcome, ChatTimer, Ephemeral, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MAX_LIFETIME_SECS, MAX_MENTIONS, MentionSpan, MessageKind, MessageMentions,
     MessageTimer, Readable, ReplyLink, StoredContact, StoredPlace, StoredPoll, ThreadPeer};
 use messenger_e2ee::{
     activity::ChatActivity,
@@ -395,6 +395,8 @@ enum SendAction {
     Reaction(String),
     Edit(String),
     Unsend(String),
+    /// The chat's disappearing setting in seconds, 0 for off.
+    Timer(u32),
     File(Upload),
     /// Where we are, once. It is not kept anywhere but here until it is sent and saved.
     Location(Point),
@@ -500,6 +502,11 @@ impl Shared {
         self.queue_job(thread, "", SendAction::Unsend(message.into()))
     }
 
+    /// The chat's disappearing setting, `seconds` long or 0 for off. One-to-one chats only.
+    pub(crate) fn queue_e2ee_timer(&self, thread: &str, seconds: u32) -> Option<u64> {
+        self.queue_job(thread, "", SendAction::Timer(seconds))
+    }
+
     /// `None` also for a point that is not one: out of range, not a number, or 0, 0.
     pub(crate) fn queue_e2ee_location(&self, thread: &str, latitude: f64, longitude: f64) -> Option<u64> {
         self.queue_job(thread, "", SendAction::Location(Point::new(latitude, longitude)?))
@@ -513,6 +520,7 @@ impl Shared {
             SendAction::Reply(id) | SendAction::Edit(id) => usable_id(id) && valid_text(),
             SendAction::Unsend(id) => usable_id(id),
             SendAction::Location(_) => text.is_empty(),
+            SendAction::Timer(seconds) => text.is_empty() && *seconds <= MAX_LIFETIME_SECS,
             SendAction::Reaction(id) => usable_id(id) && usable_emoji(text),
             SendAction::File(file) => (1..=media::MAX_BYTES).contains(&file.bytes.len())
                 && (text.is_empty() || valid_text() && matches!(file.kind, MediaKind::Image | MediaKind::Video)),
@@ -889,6 +897,9 @@ pub(crate) trait TextSender {
     fn send_unsend(&mut self, _peer: &str, _revoke: &Revoke, _timeout: Duration) -> SendReport {
         SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidText) }
     }
+    fn send_timer(&mut self, _peer: &str, _seconds: u32, _timeout: Duration) -> SendReport {
+        SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidRecipient) }
+    }
     /// Content-free lines on why the last send stopped short, when it did.
     fn last_send_detail(&self) -> &[String] { &[] }
 }
@@ -921,6 +932,7 @@ impl<T: Transport> TextSender for Client<T> {
     fn send_reaction(&mut self, peer: &str, reaction: &Reaction, timeout: Duration) -> SendReport { Client::send_reaction(self, peer, reaction, timeout) }
     fn send_edit(&mut self, peer: &str, edit: &Edit, timeout: Duration) -> SendReport { Client::send_edit(self, peer, edit, timeout) }
     fn send_unsend(&mut self, peer: &str, revoke: &Revoke, timeout: Duration) -> SendReport { Client::send_unsend(self, peer, revoke, timeout) }
+    fn send_timer(&mut self, peer: &str, seconds: u32, timeout: Duration) -> SendReport { Client::send_timer(self, peer, seconds, timeout) }
     fn last_send_detail(&self) -> &[String] { Client::last_send_detail(self) }
 }
 
@@ -1006,6 +1018,7 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         SendAction::Reaction(target) => return finish(execute_reaction(sender, store, shared, account, &chat, thread_id, target, text)),
         SendAction::Edit(target) => return finish(execute_edit(sender, store, shared, account, chat.address(), thread_id, target, text)),
         SendAction::Unsend(target) => return finish(execute_unsend(sender, store, shared, account, chat.address(), thread_id, target)),
+        SendAction::Timer(seconds) => return finish(execute_timer(sender, store, shared, account, &chat, thread_id, *seconds)),
         SendAction::File(file) => match sender.send_file(chat.address(), file, text, timer, SEND_TIMEOUT) {
             Some((report, media)) => (report, Some(media)),
             None => return finish(E2eeSend::not_sent(UPLOAD_FAILED)),
@@ -1265,6 +1278,37 @@ fn execute_unsend(sender: &mut impl TextSender, store: &mut InboxStore, shared: 
     if matches!(report.outcome, SendOutcome::Confirmed(_)) {
         let change = InboxChange::Unsend { message_id: target.to_owned(), sender_id: account.to_owned() };
         confirmed_change(shared, store, account, change);
+    }
+    E2eeSend::from_outcome(&report.outcome)
+}
+
+/// Sends a chat's new disappearing setting, which only a chat with one person has. The setting
+/// here changes only once the server has accepted it, as of that time and by the rule a received
+/// one goes by, so a newer received setting stays. No message is written, and the messages
+/// already in the chat keep their deadlines.
+fn execute_timer(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str, chat: &Chat,
+    thread_id: &str, seconds: u32) -> E2eeSend {
+    if !matches!(chat, Chat::Person(_)) { return E2eeSend::not_sent(NOT_ONE_TO_ONE); }
+    let report = sender.send_timer(chat.address(), seconds, SEND_TIMEOUT);
+    if matches!(report.outcome, SendOutcome::NotSent(_)) && !sender.last_send_detail().is_empty() {
+        let mut status = lock(&shared.status);
+        for line in sender.last_send_detail() { status.e2ee.note_detail(line); }
+    }
+    if let SendOutcome::Confirmed(confirmation) = &report.outcome {
+        let now = now_ms();
+        let accepted_ms = confirmation.server_time.map_or(now, |seconds| seconds.saturating_mul(1000));
+        // Stated on what we send next with its time in milliseconds, as the web client does.
+        let stated = Ephemeral { lifetime_secs: seconds, set_at: Some(accepted_ms.min(i64::MAX as u64) as i64), kind: 0 };
+        let saved = {
+            let _writer = web_connector::inbox_write_lock();
+            store.set_chat_timer(account, thread_id, stated.chat_timer(accepted_ms, now), Some(&stated))
+        };
+        match saved {
+            Ok(true) => lock(&shared.status).redraw(),
+            Ok(false) => {}
+            // It was delivered; only our own copy of the setting is missing.
+            Err(_) => lock(&shared.status).e2ee.note_detail("storage: sent setting unavailable"),
+        }
     }
     E2eeSend::from_outcome(&report.outcome)
 }
@@ -2939,11 +2983,11 @@ mod tests {
     struct Scripted { outcome: SendOutcome, calls: Vec<(String, usize)>, detail: Vec<String>, reactions: Vec<(String, Reaction)>,
         replies: Vec<(String,String,String)>, edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)>,
         mentions: Vec<(String, Vec<Mention>, Option<(String,String)>)>, timers: Vec<Option<Disappearing>>,
-        places: Vec<(String, Point)> }
+        places: Vec<(String, Point)>, timer_changes: Vec<(String, u32)> }
 
     impl Scripted {
         fn new(outcome: SendOutcome) -> Self {
-            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new(), places: Vec::new() }
+            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new(), places: Vec::new(), timer_changes: Vec::new() }
         }
     }
 
@@ -2994,6 +3038,10 @@ mod tests {
         fn send_unsend(&mut self, peer: &str, revoke: &Revoke, _timeout: Duration) -> SendReport {
             self.unsends.push((peer.to_owned(), revoke.clone()));
             SendReport { message_id: "7000000000000000045".into(), outcome: self.outcome.clone() }
+        }
+        fn send_timer(&mut self, peer: &str, seconds: u32, _timeout: Duration) -> SendReport {
+            self.timer_changes.push((peer.to_owned(), seconds));
+            SendReport { message_id: "7000000000000000047".into(), outcome: self.outcome.clone() }
         }
         fn last_send_detail(&self) -> &[String] { &self.detail }
     }
@@ -3762,8 +3810,224 @@ mod tests {
         let mut quiet = Scripted::new(SendOutcome::NotSent(NotSentReason::NotOnline));
         execute_send(&mut quiet, &mut store, &off, &account, &mut sequence, &job(3, SELF_THREAD, "x"));
         assert!(quiet.calls.is_empty());
+        // Its disappearing setting goes to the same place, and is kept on its own thread.
+        let mut timer = Scripted::new(confirmed_now());
+        let state = execute_send(&mut timer, &mut store, &shared, &account, &mut sequence, &timer_job(4, SELF_THREAD, 86_400));
+        assert_eq!(state, E2eeSend::Confirmed);
+        assert_eq!(timer.timer_changes, [(account.clone(), 86_400)]);
+        assert_eq!(store.chat_timer(SELF_THREAD).unwrap().map(|t| t.lifetime_secs), Some(86_400));
+        assert_eq!(store.chat_timer(THREAD).unwrap(), None);
         assert_eq!(web_connector::send_kind(&dir.join("inbox.sqlite"), &account, SELF_THREAD), web_connector::SEND_ENCRYPTED);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn timer_job(request: u64, thread_id: &str, seconds: u32) -> SendJob {
+        SendJob { action: SendAction::Timer(seconds), ..job(request, thread_id, "") }
+    }
+
+    fn confirmed_at(seconds: u64) -> SendOutcome {
+        SendOutcome::Confirmed(Confirmation { server_time: Some(seconds), server_id: None, devices_stale: false })
+    }
+
+    /// What the chat of `thread` would state on a message now, as its seconds and time.
+    fn now_states(store: &InboxStore, thread: &str) -> Option<(u32, Option<i64>)> {
+        store.send_setting(&ACCOUNT.to_string(), &[thread, PEER]).unwrap().map(|s| (s.lifetime_secs, s.set_at))
+    }
+
+    #[test]
+    fn a_timer_change_is_only_for_an_encrypted_chat_with_one_person_that_is_neither_held_nor_blocked() {
+        use messenger_core::sqlite::inbox::{ParticipantChange, ThreadFolder, ThreadMeta};
+        let dir = scratch("timer-refused");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        store.upsert_threads(&account, &[ThreadMeta { thread_id: "room".into(), name: None, kind: 16, encrypted: true,
+            last_activity_ms: 1, unread_count: None, has_messages: false }]).unwrap();
+        let add = |who: &str| ParticipantChange::Add { thread_id: "room".into(), contact_id: who.into() };
+        store.apply_participants(&account, &[add(&account), add(PEER), add("100000000000003")]).unwrap();
+        let shared = Shared::new(true);
+        let mut sender = Scripted::new(confirmed_now());
+        let (mut sequence, mut request) = (0, 0);
+        let mut refused = |store: &mut InboxStore, sender: &mut Scripted, thread: &str| {
+            request += 1;
+            let state = execute_send(sender, store, &shared, &account, &mut sequence, &timer_job(request, thread, 86_400));
+            assert_eq!(state_of(&shared, request), state);
+            assert!(sender.timer_changes.is_empty(), "the client was never involved");
+            assert_eq!(store.chat_timer(thread).unwrap(), None);
+            state
+        };
+        assert_eq!(refused(&mut store, &mut sender, "plain"), E2eeSend::not_sent(NOT_ENCRYPTED));
+        assert_eq!(refused(&mut store, &mut sender, "room"), E2eeSend::not_sent(NOT_ONE_TO_ONE));
+        assert_eq!(refused(&mut store, &mut sender, "missing"), E2eeSend::not_sent(UNKNOWN_THREAD));
+        for folder in [ThreadFolder::Requests, ThreadFolder::Spam, ThreadFolder::Hidden] {
+            store.set_thread_folders(&account, &[(THREAD.to_owned(), folder)]).unwrap();
+            assert_eq!(refused(&mut store, &mut sender, THREAD), E2eeSend::not_sent(HELD_THREAD), "{folder:?}");
+        }
+        store.set_thread_folders(&account, &[(THREAD.to_owned(), ThreadFolder::Inbox)]).unwrap();
+        store.set_blocked(&account, &[(PEER.to_owned(), true)]).unwrap();
+        assert_eq!(refused(&mut store, &mut sender, THREAD), E2eeSend::not_sent(BLOCKED_THREAD));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn allow_sending_governs_a_timer_change_as_every_send() {
+        let online = |allow: bool| { let shared = Shared::new(allow); lock(&shared.status).e2ee.phase = E2eePhase::Online; shared };
+        let off = online(false);
+        assert_eq!(off.queue_e2ee_timer(THREAD, 86_400), None);
+        assert!(lock(&off.e2ee.commands).is_empty());
+        assert_eq!(Shared::new(true).queue_e2ee_timer(THREAD, 86_400), None, "not online");
+        let shared = online(true);
+        assert_eq!(shared.queue_e2ee_timer("", 86_400), None);
+        assert_eq!(shared.queue_e2ee_timer(THREAD, MAX_LIFETIME_SECS + 1), None);
+        for seconds in [0, 86_400, MAX_LIFETIME_SECS] {
+            let request = shared.queue_e2ee_timer(THREAD, seconds).unwrap();
+            assert_eq!(state_of(&shared, request), E2eeSend::Queued);
+        }
+        assert_eq!(lock(&shared.e2ee.commands).len(), 3);
+        // Switched off after it was queued: nothing leaves.
+        let dir = scratch("timer-switched-off");
+        let mut store = inbox_for_sends(&dir);
+        let mut sender = Scripted::new(confirmed_now());
+        let state = execute_send(&mut sender, &mut store, &off, &ACCOUNT.to_string(), &mut 0, &timer_job(1, THREAD, 86_400));
+        assert_eq!(state, E2eeSend::not_sent(NOT_CONNECTED));
+        assert!(sender.timer_changes.is_empty());
+        assert_eq!(store.chat_timer(THREAD).unwrap(), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_an_accepted_timer_change_changes_the_setting_as_of_the_time_it_was_accepted() {
+        let dir = scratch("timer-accepted");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let mut sequence = 0;
+        pump(&mut store, &mut sequence, vec![setting_change(THREAD, 500, 3600, 3)]);
+        let before = (store.chat_timer(THREAD).unwrap(), now_states(&store, THREAD));
+        let shared = Shared::new(true);
+        let outcomes = [SendOutcome::Rejected { code: Some(479) }, SendOutcome::Unconfirmed(UnconfirmedReason::TimedOut),
+            SendOutcome::Unconfirmed(UnconfirmedReason::ConnectionClosed), SendOutcome::NotSent(NotSentReason::NotOnline)];
+        for (request, outcome) in outcomes.into_iter().enumerate() {
+            let mut sender = Scripted::new(outcome.clone());
+            let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence,
+                &timer_job(request as u64, THREAD, 86_400));
+            assert_eq!(state, E2eeSend::from_outcome(&outcome));
+            assert_eq!(sender.timer_changes, [(PEER.to_owned(), 86_400)], "handed over once, never again by itself");
+            assert_eq!((store.chat_timer(THREAD).unwrap(), now_states(&store, THREAD)), before);
+        }
+        let at = now_ms() / 1000;
+        let changes = || serde_json::from_str::<serde_json::Value>(&shared.status_json()).unwrap()["changes"].as_u64().unwrap();
+        let drawn = changes();
+        let mut sender = Scripted::new(confirmed_at(at));
+        let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &timer_job(10, THREAD, 86_400));
+        assert_eq!(state, E2eeSend::Confirmed);
+        assert_eq!(store.chat_timer(THREAD).unwrap(), Some(ChatTimer { lifetime_secs: 86_400, after_read: false, set_ms: at * 1000 }));
+        assert_eq!(now_states(&store, THREAD), Some((86_400, Some(at as i64 * 1000))));
+        assert_eq!(changes(), drawn + 1, "the chat is drawn again");
+        // No row for it, and what is sent next states it.
+        assert!(store.message_even_if_due("7000000000000000047").unwrap().is_none());
+        assert_eq!(store.next_expiry().unwrap(), None);
+        execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job(11, THREAD, "synthetic"));
+        assert_eq!(sender.timers.last().unwrap().map(|t| (t.setting.expiration_secs, t.setting.setting_timestamp)),
+            Some((86_400, Some(at as i64 * 1000))));
+        // Off again, a second later: nothing is stated.
+        let mut off = Scripted::new(confirmed_at(at + 1));
+        execute_send(&mut off, &mut store, &shared, &account, &mut sequence, &timer_job(12, THREAD, 0));
+        assert_eq!(off.timer_changes, [(PEER.to_owned(), 0)]);
+        assert_eq!(store.chat_timer(THREAD).unwrap(), Some(ChatTimer { lifetime_secs: 0, after_read: false, set_ms: (at + 1) * 1000 }));
+        execute_send(&mut off, &mut store, &shared, &account, &mut sequence, &job(13, THREAD, "synthetic"));
+        assert_eq!(off.timers, [None]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_newer_received_timer_setting_stays_and_an_older_one_arriving_later_changes_nothing() {
+        let account = ACCOUNT.to_string();
+        // Filed under the thread, and under the peer's account ID as a delivery is before the two are matched.
+        for (case, key) in [THREAD, PEER].into_iter().enumerate() {
+            let dir = scratch(&format!("timer-newer-{case}"));
+            let mut store = inbox_for_sends(&dir);
+            let mut sequence = 0;
+            let shared = Shared::new(true);
+            // They changed it after the server had already taken ours.
+            pump(&mut store, &mut sequence, vec![setting_change(key, 10, 3600, 3)]);
+            adopt(&mut store, &account).unwrap();
+            let theirs = store.chat_timer(THREAD).unwrap();
+            assert_eq!(theirs.map(|t| t.lifetime_secs), Some(3600));
+            let mut sender = Scripted::new(confirmed_at(now_ms() / 1000 - 100));
+            let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &timer_job(1, THREAD, 86_400));
+            assert_eq!(state, E2eeSend::Confirmed);
+            assert_eq!(store.chat_timer(THREAD).unwrap(), theirs);
+            // Ours, accepted now, is newer; a late copy of an older change does not undo it.
+            let mut sender = Scripted::new(confirmed_now());
+            execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &timer_job(2, THREAD, 86_400));
+            pump(&mut store, &mut sequence, vec![setting_change(key, 60, 0, 3)]);
+            adopt(&mut store, &account).unwrap();
+            assert_eq!(store.chat_timer(THREAD).unwrap().map(|t| t.lifetime_secs), Some(86_400));
+            assert_eq!(now_states(&store, THREAD).map(|s| s.0), Some(86_400));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_timer_change_leaves_the_messages_already_in_the_chat_and_their_deadlines_alone() {
+        let dir = scratch("timer-existing");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let mut sequence = 0;
+        let set_at = i64::try_from(now_ms() / 1000 - 500).unwrap();
+        pump(&mut store, &mut sequence, vec![stating("untimed", text("synthetic"), 900, None),
+            stating("timed", text("synthetic"), 300, Some((3600, Some(set_at), 3)))]);
+        let deadline = store.next_expiry().unwrap().unwrap();
+        let shared = Shared::new(true);
+        let at = now_ms() / 1000;
+        for (request, seconds) in [(1, 60), (2, 0), (3, 86_400)] {
+            let mut sender = Scripted::new(confirmed_at(at + request));
+            let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence,
+                &timer_job(request, THREAD, seconds));
+            assert_eq!(state, E2eeSend::Confirmed);
+            assert_eq!(store.next_expiry().unwrap(), Some(deadline));
+        }
+        // Long past every setting tried, only the one that already had a timer goes.
+        assert_eq!(store.sweep_expired(&account, deadline - 1).unwrap(), 0);
+        assert_eq!(store.sweep_expired(&account, i64::MAX as u64 / 2).unwrap(), 1);
+        assert!(store.message_even_if_due("timed").unwrap().is_none());
+        assert!(store.message("untimed").unwrap().is_some());
+        assert_eq!(store.next_expiry().unwrap(), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_received_timer_change_alone_leaves_no_row_unread_or_notice_from_them_or_from_us() {
+        use messenger_core::sqlite::inbox::{AfterMessage, InboxReader};
+        let dir = scratch("timer-silent");
+        let account = ACCOUNT.to_string();
+        let path = dir.join("inbox.sqlite");
+        let mut store = inbox_for_sends(&dir);
+        let mut sequence = 0;
+        pump(&mut store, &mut sequence, vec![stating("before", text("synthetic"), 900, None)]);
+        let summaries = || {
+            let page = InboxReader::default().thread_summaries_page(&path, &account, None, 20).unwrap();
+            format!("{:?}", page.rows.iter().map(|row| (&row.thread, row.latest.as_ref().map(|p| (&p.sender_id, &p.excerpt, p.kind)), &row.first_unread, row.marked)).collect::<Vec<_>>())
+        };
+        let notices = || InboxReader::default()
+            .incoming_after(&path, &account, AfterMessage { timestamp_ms: 0, id: "" }, &account, 20).unwrap()
+            .into_iter().map(|notice| notice.id).collect::<Vec<_>>();
+        let before = summaries();
+        assert_eq!(notices(), ["before"]);
+        // Theirs, then our own copy of one made on another of our devices.
+        let theirs = setting_change(PEER, 200, 3600, 3);
+        let mut ours = setting_change(PEER, 100, 86_400, 3);
+        ours.from_me = true;
+        ours.sender = Jid::messenger(&account, 4);
+        for (message, seconds) in [(theirs, 3600), (ours, 86_400)] {
+            let saved = pump(&mut store, &mut sequence, vec![message]);
+            assert_eq!((saved.inserted, saved.changes.len(), saved.retimed), (0, 0, true));
+            adopt(&mut store, &account).unwrap();
+            assert_eq!(store.chat_timer(THREAD).unwrap().map(|t| t.lifetime_secs), Some(seconds));
+            assert_eq!(summaries(), before);
+            assert_eq!(notices(), ["before"]);
+        }
+        assert_eq!(store.next_expiry().unwrap(), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

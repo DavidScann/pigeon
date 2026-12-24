@@ -120,6 +120,12 @@ final class NativeWebSession {
     static native long sendE2eeLocationNative(long handle, String threadId, double latitude, double longitude);
 
     /**
+     * Queues an encrypted one-to-one chat's disappearing setting, {@code seconds} long or 0 for off,
+     * on the same terms as {@link #sendE2eeTextNative}. Only after the person confirmed it.
+     */
+    static native long sendE2eeTimerNative(long handle, String threadId, int seconds);
+
+    /**
      * One reaction on the checked route. An empty emoji removes it. The worker verifies that
      * the target belongs to this thread. A zero return means nothing was queued.
      */

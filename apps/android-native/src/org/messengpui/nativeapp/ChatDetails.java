@@ -17,7 +17,7 @@ final class ChatDetails {
     enum Id {
         AUDIO_CALL, VIDEO_CALL, MUTE, SEARCH, THEME, QUICK_REACTION, NICKNAMES, MEMBERS, NAME, PHOTO, POLL,
         MEDIA, PINNED, PIN, ACCEPT, MESSENGER, BLOCK, ARCHIVE, DELETE, LEAVE, DETAILS, MARK, GROUP, READ_RECEIPTS, MENTIONS,
-        PERSON, INVITE_COPY, INVITE_SHARE, INVITE_QR, INVITE_RESET, APPROVAL, RESTRICT, KEYS
+        PERSON, INVITE_COPY, INVITE_SHARE, INVITE_QR, INVITE_RESET, APPROVAL, RESTRICT, KEYS, DISAPPEARING
     }
 
     /**
@@ -27,7 +27,7 @@ final class ChatDetails {
     enum Action {
         AUDIO_CALL, VIDEO_CALL, SEARCH, MEDIA, PINNED, POLL, MESSENGER, DETAILS,
         DEVICE_MUTE, DEVICE_COLOR, DEVICE_EMOJI, MARK_READ, MARK_UNREAD, NEW_GROUP, MANAGE, DEVICE_RECEIPTS, DEVICE_MENTIONS,
-        PERSON, COPY_LINK, SHARE_LINK, QR_CODE, PIN_CHAT, UNPIN_CHAT, KEYS
+        PERSON, COPY_LINK, SHARE_LINK, QR_CODE, PIN_CHAT, UNPIN_CHAT, KEYS, DISAPPEARING
     }
 
     static final String COPY_INVITE = "Copy invite link", SHARE_INVITE = "Share link", QR = "QR code",
@@ -47,6 +47,25 @@ final class ChatDetails {
 
     static final String PIN = "Pin", UNPIN = "Unpin", PINNED = "Pinned";
 
+    static final String DISAPPEARING = "Disappearing messages";
+
+    /** A chat whose disappearing setting can be changed: encrypted, with one person or with ourselves. */
+    static boolean timed(ChatManageFlow.Chat chat) {
+        return chat != null && chat.encrypted && chat.kind == 15 && !chat.held() && !chat.blocked;
+    }
+
+    /** How a setting reads, from {@code NativeExpiry.settingNative}'s number. */
+    static String timer(long setting) {
+        if (setting < 0 || setting >> 1 == 0) return "Off";
+        return (setting & 1) != 0 ? "After being seen" : ExpiryRules.length(setting >> 1);
+    }
+
+    /** What the row offers, in the same numbers: off (-1), 24 hours, and the present one if it is another. */
+    static long[] timers(long present) {
+        long day = 86_400L << 1;
+        return present < 0 || present == day ? new long[] {-1, day} : new long[] {-1, day, present};
+    }
+
     static final String RECEIPTS = "Read receipts", OFF_IN_SETTINGS = "Off in Settings";
     static final String OFF_RESTRICTED = "Off while restricted";
     static final String MENTIONS = "Mentions and replies", MENTIONS_NOTE = "Notify while muted · " + THIS_DEVICE;
@@ -61,12 +80,19 @@ final class ChatDetails {
         final boolean mentions;
         /** Whether this chat is pinned, or null when that cannot be read, which offers neither. */
         final Boolean pinned;
+        /** The chat's disappearing setting as {@link #timer} reads it, or null to leave its row out. */
+        final Long timer;
 
         Local(Boolean receiptsOff, boolean sending, boolean sharing, boolean mentions) {
             this(receiptsOff, sending, sharing, mentions, null);
         }
 
         Local(Boolean receiptsOff, boolean sending, boolean sharing, boolean mentions, Boolean pinned) {
+            this(receiptsOff, sending, sharing, mentions, pinned, null);
+        }
+
+        Local(Boolean receiptsOff, boolean sending, boolean sharing, boolean mentions, Boolean pinned, Long timer) {
+            this.timer = timer;
             this.pinned = pinned;
             this.receiptsOff = receiptsOff;
             this.sending = sending;
@@ -248,6 +274,9 @@ final class ChatDetails {
             support.add(Item.toggle(Id.MENTIONS, MENTIONS, MENTIONS_NOTE, Action.DEVICE_MENTIONS, local.mentions, true));
         Item receipts = receipts(chat, local);
         if (receipts != null) support.add(receipts);
+        if (local != null && local.timer != null && timed(chat))
+            support.add(new Item(Id.DISAPPEARING, DISAPPEARING, timer(local.timer), false, Action.DISAPPEARING, null,
+                    Collections.<Item>emptyList()));
         if (options.contains(ChatManageFlow.Option.ACCEPT))
             support.add(manage(ChatManageFlow.Option.ACCEPT));
         support.add(Item.of(Id.MESSENGER, "Open Meta\u2019s Messenger for calls", Action.MESSENGER));
