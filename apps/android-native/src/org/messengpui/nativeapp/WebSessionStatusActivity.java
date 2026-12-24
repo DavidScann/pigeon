@@ -42,6 +42,7 @@ import org.json.JSONObject;
 public final class WebSessionStatusActivity extends Activity {
     /** Extra naming the conversation a message notification opens. */
     static final String EXTRA_THREAD = "thread_id";
+    static final String EXTRA_REMINDER = "reminder_message";
     static final String EXTRA_CHATS = "open_chats";
     /** Set by a conversation shortcut, which can outlive the account that published it. */
     static final String EXTRA_ACCOUNT = "shortcut_account";
@@ -84,7 +85,7 @@ public final class WebSessionStatusActivity extends Activity {
     private WebChatTools chatTools;
     private NativeInboxController inboxController;
     private String inboxPath, pendingThread, announcedThread;
-    private String pendingAccount;
+    private String pendingAccount, pendingReminder;
     private NativeInboxController.SavedState retainedInbox;
     /** The media viewer as it was before a turn, until the inbox is back to show it. */
     private ViewerKept retainedViewer;
@@ -208,6 +209,7 @@ public final class WebSessionStatusActivity extends Activity {
         // A chat asked for and not opened yet, as behind the lock, outlives a redraw.
         pendingThread = state == null ? getIntent().getStringExtra(EXTRA_THREAD) : state.getString(EXTRA_THREAD);
         pendingAccount = state == null ? getIntent().getStringExtra(EXTRA_ACCOUNT) : state.getString(EXTRA_ACCOUNT);
+        pendingReminder = state == null ? getIntent().getStringExtra(EXTRA_REMINDER) : state.getString(EXTRA_REMINDER);
         openChatsWhenReady = state == null ? getIntent().getBooleanExtra(EXTRA_CHATS, false)
                 : state.getBoolean(EXTRA_CHATS, false);
         if (signedOut) {
@@ -224,6 +226,7 @@ public final class WebSessionStatusActivity extends Activity {
         state.putBoolean(EXTRA_CHATS, !signedOut && (openChatsWhenReady || reopenInbox || inboxView != null));
         state.putString(EXTRA_THREAD, pendingThread);
         state.putString(EXTRA_ACCOUNT, pendingAccount);
+        state.putString(EXTRA_REMINDER, pendingReminder);
         state.putBoolean(STATE_SETTINGS, settings != null);
         state.putBoolean(STATE_BACK_TO_SETTINGS, backToSettings);
         state.putBoolean(STATE_SIGNED_OUT, signedOut);
@@ -248,6 +251,7 @@ public final class WebSessionStatusActivity extends Activity {
         closeSettings();
         backToSettings = false;
         String thread = intent.getStringExtra(EXTRA_THREAD);
+        pendingReminder = intent.getStringExtra(EXTRA_REMINDER);
         if (thread != null) { pendingThread = thread; pendingAccount = intent.getStringExtra(EXTRA_ACCOUNT); apply(MessengerSyncState.get()); }
         else if (openChatsWhenReady) {
             pendingThread = null;
@@ -323,6 +327,7 @@ public final class WebSessionStatusActivity extends Activity {
                 || snapshot.account != null && !accountId.equals(snapshot.account))) {
             detachInbox();
             pendingThread = null;
+            pendingReminder = null;
             retainedInbox = null;
             dropRetainedViewer();
             dropRetainedPhoto();
@@ -546,6 +551,7 @@ public final class WebSessionStatusActivity extends Activity {
     /** A chat picked on a screen over Settings, opened as a notification's is. */
     private void openFromSettings(String thread) {
         pendingThread = thread;
+        pendingReminder = null;
         pendingAccount = accountId;
         openPendingThread();
     }
@@ -670,6 +676,7 @@ public final class WebSessionStatusActivity extends Activity {
         // Log out in Settings has the inbox open underneath. No draft can be written back now.
         detachInbox();
         pendingThread = null;
+        pendingReminder = null;
         reopenInbox = false;
         backToSettings = false;
         final long session = MessengerSyncState.get().handle;
@@ -693,6 +700,7 @@ public final class WebSessionStatusActivity extends Activity {
             }
             // The session is over: end the service and take its notifications down before the account goes.
             SyncRestart.clear(SyncRestartReceiver.store(app.getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)));
+            ReminderReceiver.clear(app);
             MessengerSyncService.stop(app);
             MessageNotifier.cancelAllMessages(app);
             boolean cleared = false;
@@ -820,8 +828,10 @@ public final class WebSessionStatusActivity extends Activity {
         showInbox();
         if (inboxController == null) return;
         String thread = pendingThread;
+        String message = pendingReminder;
         pendingThread = null;
-        if (pendingAccount != null && !pendingAccount.equals(accountId)) {
+        pendingReminder = null;
+        if ((pendingAccount != null || message != null) && !accountId.equals(pendingAccount)) {
             // Another account's shortcut: only the chat list.
             detachInbox();
             retainedInbox = null;
@@ -832,7 +842,8 @@ public final class WebSessionStatusActivity extends Activity {
         }
         closeSettings();
         chatTools.closeDetails();
-        inboxView.openAtNewest(thread);
+        if (message == null) inboxView.openAtNewest(thread);
+        else inboxController.openReminder(thread, message);
         MessageNotifier.cancelThread(getApplicationContext(), thread);
     }
 

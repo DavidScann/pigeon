@@ -346,7 +346,7 @@ final class NativeInboxController implements AutoCloseable {
 
     /** In-memory view restoration token. It is accepted only for the same explicit binding. */
     static final class SavedState {
-        private final String path, account, historyThreadId, historyMessageId;
+        private final String path, account, historyThreadId, historyMessageId, reminder;
         // Keep this binding's revision clock alive during the gap between Activities.
         private final NativeInbox.Changes changes;
         private final State snapshot;
@@ -365,6 +365,7 @@ final class NativeInboxController implements AutoCloseable {
             changes = owner.changes;
             historyThreadId = owner.historyThreadId;
             historyMessageId = owner.historyMessageId;
+            reminder = owner.reminder;
             snapshot = owner.state;
             editor = owner.editor;
             position = owner.position;
@@ -419,7 +420,7 @@ final class NativeInboxController implements AutoCloseable {
     private String query = "", messageQuery = "";
     private boolean submitted, returnToSearch;
     private String historyThreadId, historyMessageId;
-    private String firstUnread;
+    private String firstUnread, reminder;
     private SearchOrigin origin;
     // The same editor and its position stay attached to the original history.
     // The quoted source is read-only and can never open a nested quote.
@@ -705,7 +706,7 @@ final class NativeInboxController implements AutoCloseable {
             query = messageQuery = "";
             submitted = returnToSearch = false;
             historyThreadId = historyMessageId = null;
-            firstUnread = null;
+            firstUnread = reminder = null;
             origin = null;
             replyOrigin = null;
             list = ThreadList.CHATS;
@@ -932,6 +933,21 @@ final class NativeInboxController implements AutoCloseable {
         });
     }
 
+    /** A notification can outlive the saved row. Come back at the end if it has vanished. */
+    void openReminder(String thread, String id) {
+        change(() -> {
+            if (thread == null || id == null || !reader.readOnly()) return Change.IGNORE;
+            if (replyOrigin != null) restoreReplyLocked();
+            if (origin != null) restoreOriginLocked();
+            firstUnread = null;
+            history = Pane.EMPTY;
+            historyMessageId = null;
+            Change next = openLocked(thread, id, false);
+            reminder = id;
+            return next;
+        });
+    }
+
     /** Opens a chat at one saved message, as a search result does. */
     void showMessage(String threadId, String messageId) {
         change(() -> {
@@ -1067,6 +1083,7 @@ final class NativeInboxController implements AutoCloseable {
         if (next == Screen.THREADS && origin != null) restoreOriginLocked();
         screen = next;
         if (next == Screen.THREADS) firstUnread = null;
+        if (next != Screen.HISTORY || !Objects.equals(reminder, historyMessageId)) reminder = null;
         if (next != Screen.HISTORY) retireEditorLocked();
         Pane pane = activeLocked();
         if (pane.loaded || pane.error != NativeInbox.Error.NONE
@@ -1176,6 +1193,7 @@ final class NativeInboxController implements AutoCloseable {
             returnToSearch = previous.returnToSearch;
             historyThreadId = saved.historyThreadId;
             historyMessageId = saved.historyMessageId;
+            reminder = saved.reminder;
             firstUnread = previous.firstUnread;
             threads = previous.threads;
             results = saved.results;
@@ -1415,10 +1433,11 @@ final class NativeInboxController implements AutoCloseable {
                     if (pending.refresh && screen == Screen.HISTORY && historyMessageId != null) {
                         result = result.anchoredAt(Math.max(0, result.indexOf(historyMessageId)));
                     }
-                } else if (screen == Screen.HISTORY && firstUnread != null && firstUnread.equals(historyMessageId)
+                } else if (screen == Screen.HISTORY && historyMessageId != null
+                        && (historyMessageId.equals(firstUnread) || historyMessageId.equals(reminder))
                         && !pending.newer && pending.cursor == null && page.error == NativeInbox.Error.READ_FAILED) {
                     // A deleted or expired entry must not strand the reader in a missing window.
-                    historyMessageId = firstUnread = null;
+                    historyMessageId = firstUnread = reminder = null;
                     position = null;
                     history = Pane.EMPTY;
                     return Change.READ;

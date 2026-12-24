@@ -12,6 +12,7 @@ public final class SyncRestartReceiver extends BroadcastReceiver {
         if (!Intent.ACTION_BOOT_COMPLETED.equals(action) && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) return;
         try {
             Context app = context.getApplicationContext();
+            ReminderReceiver.restore(app);
             if (!wanted(app)) return;
             MessengerSyncService.start(app);
         } catch (RuntimeException e) {

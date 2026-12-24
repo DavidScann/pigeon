@@ -323,6 +323,14 @@ final class WebChatTools implements NativeInboxView.Features {
 
     @Override public boolean hasSettings() { return settings != null; }
 
+    @Override public boolean reminders() {
+        return !disposed && !MessengerSyncState.signingOut && account.equals(MessengerSyncState.get().account);
+    }
+
+    @Override public void remind(NativeInbox.Message row) {
+        if (reminders()) new ReminderPicker(activity, this::show, account, row).open();
+    }
+
     @Override public void openSettings() {
         if (settings != null && !disposed && !MessengerSyncState.signingOut) settings.run();
     }

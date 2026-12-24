@@ -139,6 +139,8 @@ final class NativeInboxView {
         default void contact(ReadableContent.Contact contact, int which) {}
         /** Lists the texts an edited message had before. */
         default void earlierTexts(NativeInbox.Message row) {}
+        default boolean reminders() { return false; }
+        default void remind(NativeInbox.Message row) {}
         void openMedia(NativeInbox.Message row);
         /** A card shown under an event line that carries a poll, or null for the line alone. */
         default View pollCard(String thread, String[] poll) { return null; }
@@ -1811,6 +1813,7 @@ final class NativeInboxView {
         facts.modifiable = sendBar != null && sendBar.visible() && !stale() && sendBar.canModify(message.threadId);
         facts.forwardable = features != null && features.canForward(message);
         facts.tools = features != null;
+        facts.reminders = features != null && features.reminders() && !message.unsaved && !stale();
         facts.removal = removal;
         return facts;
     }
@@ -1881,6 +1884,7 @@ final class NativeInboxView {
             case SHARE: features.shareText(MessageActions.shareText(message.body, message.card)); return;
             case FORWARD: features.forward(message); return;
             case COPY_LINK: features.copy(message.card.url); return;
+            case REMIND: features.remind(message); return;
             case PIN: features.pinMessage(message, true); return;
             case UNPIN: features.pinMessage(message, false); return;
             case REMOVE_FOR_YOU: features.removeMessage(message, false); return;

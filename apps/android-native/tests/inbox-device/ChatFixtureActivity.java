@@ -178,6 +178,13 @@ public final class ChatFixtureActivity extends Activity {
                 stage = "shares";
                 checkShare();
                 stage = "notifications";
+                Reminder item = new Reminder("7", "state-thread", "m1", System.currentTimeMillis());
+                Notification reminder = ReminderReceiver.notification(this, item, java.util.UUID.randomUUID().toString());
+                if (reminder.contentIntent == null || reminder.visibility != Notification.VISIBILITY_SECRET
+                        || !Notification.CATEGORY_REMINDER.equals(reminder.category)
+                        || !ReminderReceiver.present(this, item) || ReminderReceiver.present(this,
+                                new Reminder("7", "state-thread", "m2", item.at))) throw new IllegalStateException();
+                android.util.Log.i("OfflineChatCheck", "PASS private reminder, saved and withdrawn targets");
                 // With app lock on, Reply opens the app, which this check does not expect.
                 if (!LockGate.on(this)) checkNotifications(path);
                 stage = "photo quality";

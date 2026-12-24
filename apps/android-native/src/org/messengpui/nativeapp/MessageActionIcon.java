@@ -75,6 +75,9 @@ final class MessageActionIcon extends Drawable {
                 path.moveTo(12, 14); path.lineTo(12, 20.5f);
                 if (action == MessageActions.Action.UNPIN) { path.moveTo(4.5f, 4.5f); path.lineTo(19.5f, 19.5f); }
                 break;
+            case REMIND:
+                path.moveTo(12, 7); path.lineTo(12, 12); path.lineTo(15.5f, 14);
+                break;
             case REMOVE_FOR_YOU:
             case REMOVE_FROM_DEVICE:
                 path.moveTo(4.5f, 6.5f); path.lineTo(19.5f, 6.5f);
@@ -105,7 +108,8 @@ final class MessageActionIcon extends Drawable {
             canvas.drawLine(4, 15, 4, 5, paint);
             canvas.drawLine(5, 4, 15, 4, paint);
         } else {
-            if (action == MessageActions.Action.UNSEND) canvas.drawCircle(12, 12, 9.5f, paint);
+            if (action == MessageActions.Action.UNSEND || action == MessageActions.Action.REMIND)
+                canvas.drawCircle(12, 12, 9.5f, paint);
             canvas.drawPath(path, paint);
         }
         canvas.restoreToCount(save);

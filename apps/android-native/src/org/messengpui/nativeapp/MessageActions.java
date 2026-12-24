@@ -14,7 +14,7 @@ final class MessageActions {
     /** Listed in the order they are offered. The labels are the reference app's where it has them. */
     enum Action {
         REPLY("Reply"), COPY("Copy"), FORWARD("Forward"), EDIT("Edit"), UNSEND("Unsend"),
-        SHARE("Share"), COPY_LINK("Copy link"), PIN("Pin"), UNPIN("Unpin"),
+        SHARE("Share"), COPY_LINK("Copy link"), PIN("Pin"), UNPIN("Unpin"), REMIND("Set a reminder"),
         REMOVE_FOR_YOU("Remove for you"), REMOVE_FROM_DEVICE("Remove from this device");
 
         final String label;
@@ -42,6 +42,7 @@ final class MessageActions {
         boolean forwardable;
         /** This phone can copy, share and remove. */
         boolean tools;
+        boolean reminders;
         /** {@link #NO_REMOVAL}, or how the chat can forget a message. */
         int removal;
     }
@@ -87,6 +88,7 @@ final class MessageActions {
         if (f.tools && linked) out.add(Action.COPY_LINK);
         // Removing for the account is offered in exactly the chats a pin is: unencrypted, open, sending on.
         if (f.tools && f.removal == FOR_YOU) out.add(f.pinned ? Action.UNPIN : Action.PIN);
+        if (f.tools && f.reminders && f.kind != NativeInbox.KIND_VIEW_ONCE) out.add(Action.REMIND);
         if (f.tools && f.removal == FOR_YOU) out.add(Action.REMOVE_FOR_YOU);
         if (f.tools && f.removal == FROM_DEVICE) out.add(Action.REMOVE_FROM_DEVICE);
         return out;
