@@ -23,6 +23,7 @@ use rand::{Rng, RngCore};
 
 use super::decode::{APPLICATION_PAYLOAD_VERSION, CONSUMER_APPLICATION_VERSION};
 use super::share::ARMADILLO_APPLICATION_VERSION;
+use super::sync::SyncAction;
 use super::wire::Writer;
 use crate::mention::{self, Mention};
 
@@ -288,6 +289,50 @@ pub fn encode_timer_application(expiration_secs: u32, franking_key: &[u8; FRANKI
     let mut app = Writer::new();
     app.message(2, &metadata);
     Ok(app.finish())
+}
+
+/// A deletion for the account's own other devices, as `Armadillo.payload.applicationData.metadataSync`
+/// with one action. The caller addresses it to those devices alone. See [`super::sync`] for the
+/// field numbers. Unverified against a live account.
+pub fn encode_sync_application(action: &SyncAction, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+    let named = |text: &Option<String>| text.as_deref().is_some_and(|text| !text.is_empty());
+    // `MetadataSyncAction { chatAction = 101, messageAction = 102 }`.
+    let mut entry = Writer::new();
+    match action {
+        SyncAction::DeleteMessage(key) => {
+            if !named(&key.id) || !named(&key.remote_jid) || key.from_me.is_none() {
+                return Err(EncodeError::EmptyTarget);
+            }
+            // `SyncMessageAction { key = 1, messageDelete = 101 }`.
+            let mut body = Writer::new();
+            body.message(1, &encode_message_key(key)).message(101, &Writer::new());
+            entry.message(102, &body);
+        }
+        SyncAction::DeleteChat { chat_id, last_message_timestamp } => {
+            if chat_id.is_empty() || *last_message_timestamp <= 0 {
+                return Err(EncodeError::EmptyTarget);
+            }
+            // `SyncChatAction { chatID = 1, chatDelete = 102 { messageRange = 1 {
+            // lastMessageTimestamp = 1 } } }`.
+            let mut range = Writer::new();
+            range.uint64(1, *last_message_timestamp as u64);
+            let mut delete = Writer::new();
+            delete.message(1, &range);
+            let mut body = Writer::new();
+            body.string(1, chat_id).message(102, &delete);
+            entry.message(101, &body);
+        }
+    }
+    let mut sync = Writer::new();
+    sync.message(2, &entry);
+    let mut data = Writer::new();
+    data.message(1, &sync);
+    let mut payload = Writer::new();
+    payload.message(2, &data);
+    let mut armadillo = Writer::new();
+    armadillo.message(1, &payload);
+    // `SubProtocolPayload.armadillo = 7`.
+    Ok(envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, None, None))
 }
 
 /// `WACommon.MessageKey`, the target reference shared by reactions, edits and revokes.

@@ -77,7 +77,7 @@ public final class ChatDetailsTest {
             if (kind.equals("15")) own = GROUPED;
             expect(chat("1", kind, "1", "1", "0", peer, "0", "0"), BUTTONS + LOOK
                     + (peer.isEmpty() ? "" : " | Nicknames") + "\nChat info: " + own + PINNED
-                    + "\nPrivacy & support: " + KEYS + " | " + CALLS + " | Archive" + (peer.isEmpty() ? " | Leave group" : " | Restrict | Block"),
+                    + "\nPrivacy & support: " + KEYS + " | " + CALLS + " | Archive" + (peer.isEmpty() ? " | Delete chat | Leave group" : " | Restrict | Block | Delete chat"),
                     "encrypted " + kind);
         }
         expect(chat("0", "1", "1", "1", "1", "8", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
@@ -87,7 +87,7 @@ public final class ChatDetailsTest {
         expect(chat("0", "1", "1", "1", "4", "8", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
                 + "\nPrivacy & support: " + CALLS + " | Block | Delete chat", "a hidden chat");
         expect(chat("1", "15", "1", "1", "1", "8", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
-                + "\nPrivacy & support: Accept request | " + CALLS + " | Block", "an encrypted request");
+                + "\nPrivacy & support: Accept request | " + CALLS + " | Block | Delete chat", "an encrypted request");
         expect(chat("0", "1", "1", "1", "0", "8", "1", "0"), BUTTONS + LOOK + " | Nicknames\nChat info: " + "Profile | " + PINNED
                 + "\nPrivacy & support: " + CALLS + " | Archive | Unblock | Delete chat", "a blocked person");
         expect(null, BUTTONS + LOOK + "\nChat info: " + MEDIA + "\nPrivacy & support: " + CALLS, "unreadable");
@@ -122,7 +122,7 @@ public final class ChatDetailsTest {
         public boolean online() { return true; }
         public boolean sendingAllowed() { return sending; }
         public void request(ChatManageFlow.Command command, LongConsumer done) { sent++; }
-        public void removeLocal(String thread, String id, Consumer<Boolean> done) {}
+        public void removeSealed(ChatManageFlow.Command command, LongConsumer done) {}
         public String state(long request) { return "sent"; }
         public String created(long request) { return null; }
         public void saved(String thread, Consumer<Boolean> done) {}

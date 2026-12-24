@@ -29,7 +29,7 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
             tx.execute_batch(ddl)?;
         }
     }
-    Ok(())
+    super::sealed::migrate(tx)
 }
 
 /// Only needed if a saved cursor exceeds the largest surviving row.
@@ -57,7 +57,7 @@ pub(super) fn removed_here(db: &Connection, id: &str) -> Result<bool, StorageErr
 }
 
 /// Delete one saved message and everything that hangs off it.
-fn retire_message(tx: &Transaction<'_>, thread: &str, id: &str) -> Result<usize, StorageError> {
+pub(super) fn retire_message(tx: &Transaction<'_>, thread: &str, id: &str) -> Result<usize, StorageError> {
     for sql in [
         "DELETE FROM inbox_reactions WHERE message_id=?1",
         "DELETE FROM inbox_message_state WHERE message_id=?1",
@@ -127,7 +127,7 @@ pub(super) fn forget(
     Ok(true)
 }
 
-fn last_row(db: &Connection) -> Result<i64, StorageError> {
+pub(super) fn last_row(db: &Connection) -> Result<i64, StorageError> {
     Ok(db.query_row(
         "SELECT coalesce(max(rowid),0) FROM inbox_messages",
         [],
@@ -135,7 +135,7 @@ fn last_row(db: &Connection) -> Result<i64, StorageError> {
     )?)
 }
 
-fn keep_floor(tx: &Transaction<'_>, max_row: i64) -> Result<(), StorageError> {
+pub(super) fn keep_floor(tx: &Transaction<'_>, max_row: i64) -> Result<(), StorageError> {
     tx.execute(
         "INSERT INTO inbox_message_floor(singleton,last_row) VALUES(1,?1)
         ON CONFLICT(singleton) DO UPDATE SET last_row=?1 WHERE last_row<?1",

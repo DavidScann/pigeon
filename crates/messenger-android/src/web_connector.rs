@@ -1577,7 +1577,7 @@ mod jni_boundary {
     }
 
     /// How "Remove for you" works in a saved chat: 0 not offered, 1 for the whole account
-    /// (`removeNative`), 2 from this device only (`removeLocalNative`). Reads the saved inbox.
+    /// (`removeNative`), 2 an encrypted chat's (`removeSealedNative`). Reads the saved inbox.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_removalKindNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, inbox: JString<'_>, account: JString<'_>, thread_id: JString<'_>,
@@ -1604,18 +1604,63 @@ mod jni_boundary {
         })).unwrap_or(0)
     }
 
-    /// Removes an encrypted chat's message from this device. `handle` may be 0 with no session.
+    /// "Remove for you" in an encrypted chat, telling our other devices when `tell` asks. See
+    /// [`super::removals::remove_sealed`] for the answer. `handle` may be 0 with no session.
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_removeLocalNative(
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_removeSealedNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, inbox: JString<'_>, account: JString<'_>,
-        thread_id: JString<'_>, message_id: JString<'_>,
-    ) -> jboolean {
+        thread_id: JString<'_>, message_id: JString<'_>, tell: jboolean,
+    ) -> jlong {
         use crate::inbox_jni::{identifier, read_path};
         catch_unwind(AssertUnwindSafe(|| {
             let (Ok(path), Ok(account), Ok(thread), Ok(id)) = (read_path(&mut env, &inbox), identifier(&mut env, &account),
-                identifier(&mut env, &thread_id), identifier(&mut env, &message_id)) else { return false };
+                identifier(&mut env, &thread_id), identifier(&mut env, &message_id))
+                else { return super::removals::SEALED_NOTHING };
             let session = super::session(handle as u64);
-            super::removals::remove_from_device(session.as_deref(), std::path::Path::new(&path), &account, &thread, &id)
+            super::removals::remove_sealed(session.as_deref(), std::path::Path::new(&path), &account, &thread, &id,
+                tell != JNI_FALSE)
+        })).unwrap_or(super::removals::SEALED_NOTHING)
+    }
+
+    /// "Delete chat" for an encrypted chat. See [`super::removals::delete_sealed`].
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_deleteSealedNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, inbox: JString<'_>, account: JString<'_>,
+        thread_id: JString<'_>, tell: jboolean,
+    ) -> jlong {
+        use crate::inbox_jni::{identifier, read_path};
+        catch_unwind(AssertUnwindSafe(|| {
+            let (Ok(path), Ok(account), Ok(thread)) = (read_path(&mut env, &inbox), identifier(&mut env, &account),
+                identifier(&mut env, &thread_id)) else { return super::removals::SEALED_NOTHING };
+            let session = super::session(handle as u64);
+            super::removals::delete_sealed(session.as_deref(), std::path::Path::new(&path), &account, &thread,
+                tell != JNI_FALSE)
+        })).unwrap_or(super::removals::SEALED_NOTHING)
+    }
+
+    /// Whether the account has another device to tell: 1 yes, 0 no, -1 not known.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_otherDevicesNative(
+        _env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong,
+    ) -> jint {
+        catch_unwind(AssertUnwindSafe(|| {
+            super::session(handle as u64)
+                .and_then(|shared| super::lock(&shared.status).e2ee.other_devices)
+                .map_or(-1, i32::from)
+        })).unwrap_or(-1)
+    }
+
+    /// Whether an encrypted chat was deleted and nothing has come since.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_deletedChatNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, inbox: JString<'_>, account: JString<'_>, thread_id: JString<'_>,
+    ) -> jboolean {
+        use crate::inbox_jni::{identifier, read_path};
+        catch_unwind(AssertUnwindSafe(|| {
+            let (Ok(path), Ok(account), Ok(thread)) = (read_path(&mut env, &inbox), identifier(&mut env, &account),
+                identifier(&mut env, &thread_id)) else { return false };
+            messenger_core::sqlite::inbox::InboxReader::sealed_chat_gone(std::path::Path::new(&path), &account, &thread)
+                .unwrap_or(false)
         })).unwrap_or(false) as jboolean
     }
 

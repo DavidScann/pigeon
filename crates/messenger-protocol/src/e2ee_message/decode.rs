@@ -14,6 +14,7 @@ use core::fmt;
 use super::application::{ApplicationMeta, ApplicationPayload, decode_application};
 use super::content::{Content, decode_consumer};
 use super::share;
+use super::sync;
 use super::transport::{TransportMeta, decode_transport};
 use super::wire::{Limits, Reader, WireError};
 
@@ -104,6 +105,9 @@ fn application_content(mut app_reader: Reader<'_>) -> Result<(ApplicationMeta, C
             }
             let mut r = app_reader.child(consumer.payload).map_err(in_layer("ConsumerApplication"))?;
             decode_consumer(&mut r).map_err(in_layer("ConsumerApplication"))?
+        }
+        ApplicationPayload::Armadillo(armadillo) if let Some(actions) = sync::decode(&app_reader, armadillo) => {
+            Content::Sync(actions)
         }
         ApplicationPayload::Armadillo(armadillo) => share::decode(&app_reader, armadillo)
             .map(|share| match (share.place(), share.contact()) {

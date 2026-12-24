@@ -32,7 +32,7 @@ use messenger_e2ee::{
 };
 use messenger_protocol::{
     connector::Transport,
-    e2ee_message::{Content, ContactDetail, Edit, EphemeralSetting, MediaKind, MediaStub, Point, Reaction, Revoke, Unshown, common::{MessageKey, MessageText}},
+    e2ee_message::{Content, ContactDetail, Edit, EphemeralSetting, MediaKind, MediaStub, Point, Reaction, Revoke, SyncAction, Unshown, common::{MessageKey, MessageText}},
     mention::{self, Mention},
     lightspeed::Record,
     web_session::{BootstrapPage, WebHost, WebSessionCookies},
@@ -51,6 +51,9 @@ use std::{
 use zeroize::Zeroizing;
 
 const MAX_ERROR_DETAILS: usize = 8;
+/// How long one question about our other devices may take, and how soon it may be asked again.
+const DEVICES_WAIT: Duration = Duration::from_secs(5);
+const DEVICES_AGAIN: Duration = Duration::from_secs(300);
 const MAX_ERROR_DETAIL_BYTES: usize = 200;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_ID_BYTES: usize = 512;
@@ -176,6 +179,8 @@ pub(crate) struct E2eeStatus {
     /// fit between two polls. Store no caller identity or name with it.
     last_call: Option<EndedCall>,
     closed_calls: VecDeque<u64>,
+    /// Whether the account has another device to tell, when that is known.
+    pub(crate) other_devices: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -191,7 +196,7 @@ impl E2eeStatus {
         Self { phase: E2eePhase::Off, registered: false, error: None, saved: 0, sent: 0, decrypt_failures: 0, reconnects: 0,
             unmapped: 0, edited: 0, unsent: 0, reacted: 0, missing_target: 0, other: 0, error_details: Vec::new(),
             sends: BTreeMap::new(), call: None, call_caller: None, call_thread: None, last_call: None,
-            closed_calls: VecDeque::new() }
+            closed_calls: VecDeque::new(), other_devices: None }
     }
 
     pub(crate) fn to_value(&self) -> serde_json::Value {
@@ -397,6 +402,8 @@ enum SendAction {
     Unsend(String),
     /// The chat's disappearing setting in seconds, 0 for off.
     Timer(u32),
+    /// A deletion made here, told to our own other devices.
+    Sync(Box<SyncAction>),
     File(Upload),
     /// Where we are, once. It is not kept anywhere but here until it is sent and saved.
     Location(Point),
@@ -507,6 +514,11 @@ impl Shared {
         self.queue_job(thread, "", SendAction::Timer(seconds))
     }
 
+    /// Word to our own other devices of a deletion made here in `thread`. Nobody else gets it.
+    pub(crate) fn queue_e2ee_sync(&self, thread: &str, action: SyncAction) -> Option<u64> {
+        self.queue_job(thread, "", SendAction::Sync(Box::new(action)))
+    }
+
     /// `None` also for a point that is not one: out of range, not a number, or 0, 0.
     pub(crate) fn queue_e2ee_location(&self, thread: &str, latitude: f64, longitude: f64) -> Option<u64> {
         self.queue_job(thread, "", SendAction::Location(Point::new(latitude, longitude)?))
@@ -519,7 +531,7 @@ impl Shared {
             SendAction::Text => valid_text(),
             SendAction::Reply(id) | SendAction::Edit(id) => usable_id(id) && valid_text(),
             SendAction::Unsend(id) => usable_id(id),
-            SendAction::Location(_) => text.is_empty(),
+            SendAction::Location(_) | SendAction::Sync(_) => text.is_empty(),
             SendAction::Timer(seconds) => text.is_empty() && *seconds <= MAX_LIFETIME_SECS,
             SendAction::Reaction(id) => usable_id(id) && usable_emoji(text),
             SendAction::File(file) => (1..=media::MAX_BYTES).contains(&file.bytes.len())
@@ -900,6 +912,10 @@ pub(crate) trait TextSender {
     fn send_timer(&mut self, _peer: &str, _seconds: u32, _timeout: Duration) -> SendReport {
         SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidRecipient) }
     }
+    /// To our own other devices only; see [`Client::send_sync`].
+    fn send_sync(&mut self, _action: &SyncAction, _timeout: Duration) -> SendReport {
+        SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidRecipient) }
+    }
     /// Content-free lines on why the last send stopped short, when it did.
     fn last_send_detail(&self) -> &[String] { &[] }
 }
@@ -933,6 +949,7 @@ impl<T: Transport> TextSender for Client<T> {
     fn send_edit(&mut self, peer: &str, edit: &Edit, timeout: Duration) -> SendReport { Client::send_edit(self, peer, edit, timeout) }
     fn send_unsend(&mut self, peer: &str, revoke: &Revoke, timeout: Duration) -> SendReport { Client::send_unsend(self, peer, revoke, timeout) }
     fn send_timer(&mut self, peer: &str, seconds: u32, timeout: Duration) -> SendReport { Client::send_timer(self, peer, seconds, timeout) }
+    fn send_sync(&mut self, action: &SyncAction, timeout: Duration) -> SendReport { Client::send_sync(self, action, timeout) }
     fn last_send_detail(&self) -> &[String] { Client::last_send_detail(self) }
 }
 
@@ -983,6 +1000,17 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
     let request = *request;
     let finish = |state: E2eeSend| { lock(&shared.status).e2ee.track_send(request, state.clone()); state };
     lock(&shared.status).e2ee.track_send(request, E2eeSend::Sending);
+    // To our own devices and nobody else, so nothing about the chat stands in its way: a held or
+    // blocked chat was deleted here all the same.
+    if let SendAction::Sync(action) = action {
+        if stopping(shared) || !shared.sending_allowed() { return finish(E2eeSend::not_sent(NOT_CONNECTED)); }
+        let report = sender.send_sync(action, SEND_TIMEOUT);
+        if matches!(report.outcome, SendOutcome::NotSent(_)) && !sender.last_send_detail().is_empty() {
+            let mut status = lock(&shared.status);
+            for line in sender.last_send_detail() { status.e2ee.note_detail(line); }
+        }
+        return finish(E2eeSend::from_outcome(&report.outcome));
+    }
     // Never resolve the recipient from a partially replaced participant list.
     let route = {
         let _writer = web_connector::inbox_write_lock();
@@ -1019,6 +1047,8 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         SendAction::Edit(target) => return finish(execute_edit(sender, store, shared, account, chat.address(), thread_id, target, text)),
         SendAction::Unsend(target) => return finish(execute_unsend(sender, store, shared, account, chat.address(), thread_id, target)),
         SendAction::Timer(seconds) => return finish(execute_timer(sender, store, shared, account, &chat, thread_id, *seconds)),
+        // Told above.
+        SendAction::Sync(_) => return finish(E2eeSend::not_sent(UNKNOWN_THREAD)),
         SendAction::File(file) => match sender.send_file(chat.address(), file, text, timer, SEND_TIMEOUT) {
             Some((report, media)) => (report, Some(media)),
             None => return finish(E2eeSend::not_sent(UPLOAD_FAILED)),
@@ -1491,7 +1521,8 @@ pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
                 body: String::new(), timestamp_ms: stanza_ms };
             Mapped::Change(InboxChange::Attachment { message, kind: unshown_kind(*unshown) })
         }
-        Content::Unsupported(_) => Mapped::Other,
+        // Taken by `absorb`, which knows who it came from. It is never a row.
+        Content::Sync(_) | Content::Unsupported(_) => Mapped::Other,
     }
 }
 
@@ -1522,6 +1553,15 @@ pub(crate) struct Incoming {
     /// Deadlines of the messages above, and each chat's newly stated setting.
     timers: Vec<MessageTimer>,
     chat_timers: Vec<(String, ChatTimer, Ephemeral)>,
+    /// Deletions another device of this account made.
+    deletions: Vec<Deletion>,
+}
+
+/// One deletion as it came: who sent it, when, and what it names.
+struct Deletion {
+    sender: String,
+    sent_ms: u64,
+    action: SyncAction,
 }
 
 /// Counts only: the parts name chats and messages.
@@ -1537,6 +1577,7 @@ impl std::fmt::Debug for Incoming {
 impl Incoming {
     fn is_empty(&self) -> bool {
         self.messages.is_empty() && self.changes.is_empty() && self.chat_timers.is_empty() && self.groups.is_empty()
+            && self.deletions.is_empty()
     }
 }
 
@@ -1576,6 +1617,18 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
                 status.remember_ended(token);
                 if let Some(last) = &mut status.last_call && last.token == token { last.answered |= answered; }
             }
+        }
+        // Only another device of this account may delete anything here: its own message to us,
+        // outside any group. From anyone else it says nothing.
+        ClientEvent::Message(message) if matches!(message.content, Content::Sync(_)) => {
+            let Content::Sync(actions) = message.content else { return };
+            if !message.from_me || message.is_group {
+                status.other += 1;
+                return;
+            }
+            let sent_ms = message.timestamp.map_or(now_ms, |seconds| seconds.saturating_mul(1000));
+            let sender = message.sender.user;
+            out.deletions.extend(actions.into_iter().map(|action| Deletion { sender: sender.clone(), sent_ms, action }));
         }
         ClientEvent::Message(message) => {
             let mapped = map_message(&message, now_ms);
@@ -1721,6 +1774,10 @@ pub(crate) struct Saved {
     pub(crate) unlined: bool,
     /// Messages whose card preview descriptor is to be kept.
     pub(crate) pictured: Vec<String>,
+    /// What deletions from our other devices took.
+    pub(crate) deleted: Vec<web_connector::removals::Deleted>,
+    /// One of them could not be applied.
+    pub(crate) undeleted: bool,
 }
 
 /// Writes one pump's messages, then its changes in arrival order, so an edit or reaction that
@@ -1754,7 +1811,19 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
             retimed |= store.set_chat_timer(account, thread, *timer, Some(stated)).map_err(|e| ("timer", e.code()))?;
         }
     }
-    Ok(Saved { inserted, changes, outcomes, retimed, pictured, lined, unlined })
+    // Last, so that what came in this same batch from before a deletion goes with it.
+    let (mut deleted, mut undeleted) = (Vec::new(), false);
+    for deletion in &incoming.deletions {
+        // Asked again where the account is known.
+        if deletion.sender != account { continue; }
+        let _writer = web_connector::inbox_write_lock();
+        match web_connector::removals::apply_synced(store, account, deletion.sent_ms, &deletion.action) {
+            Ok(Some(taken)) => deleted.push(taken),
+            Ok(None) => {}
+            Err(_) => undeleted = true,
+        }
+    }
+    Ok(Saved { inserted, changes, outcomes, retimed, pictured, lined, unlined, deleted, undeleted })
 }
 
 /// Applies changes under the write lock, in arrival order, and reports each outcome. A step and a
@@ -2043,6 +2112,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
     inbox: &std::path::Path, account: &str) -> Ended {
     let mut online_since: Option<std::time::Instant> = None;
     let mut hosts = media::DownloadHosts::default();
+    let mut devices_asked: Option<std::time::Instant> = None;
     loop {
         if stopping(shared) { let _ = client.close(); lock(&shared.status).e2ee.phase = E2eePhase::Off; return Ended::Finished; }
         // Before anything queued is sealed, so it uses a list and key that fit.
@@ -2058,6 +2128,14 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                 None => shared.retire_group_change(),
             }
         }
+        // A removal's question says whether another device is there to be told. A read, asked
+        // only while sending is on, and not again for a while.
+        if online_since.is_some() && shared.sending_allowed() && client.other_devices().is_none()
+            && devices_asked.is_none_or(|at| at.elapsed() >= DEVICES_AGAIN) {
+            devices_asked = Some(std::time::Instant::now());
+            client.look_up_other_devices(DEVICES_WAIT);
+        }
+        lock(&shared.status).e2ee.other_devices = client.other_devices();
         let command = lock(&shared.e2ee.commands).pop_front();
         let (command, command_send) = match command {
             Some(Command::Download { thread, id, reply, expires }) => {
@@ -2178,6 +2256,8 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                         _ => {}
                     }
                 }
+                // After the descriptors above, so that none outlives its message.
+                web_connector::removals::erase_after(Some(shared), inbox, account, &saved.deleted);
             }
             let adopted = match (&result, sink.store.as_mut()) {
                 (Ok(_), Some(store)) => adopt(store, account).err(),
@@ -2188,7 +2268,8 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
             match result {
                 Ok(saved) => {
                     status.e2ee.saved += saved.inserted as u64;
-                    if saved.retimed || saved.lined { status.redraw(); }
+                    if saved.retimed || saved.lined || !saved.deleted.is_empty() { status.redraw(); }
+                    if saved.undeleted { status.e2ee.note_detail("storage: deletion unavailable"); }
                     if saved.unlined { status.e2ee.note_detail("storage: group line unavailable"); }
                     tally(&mut status.e2ee, &saved.changes, &saved.outcomes);
                 }
@@ -2983,11 +3064,11 @@ mod tests {
     struct Scripted { outcome: SendOutcome, calls: Vec<(String, usize)>, detail: Vec<String>, reactions: Vec<(String, Reaction)>,
         replies: Vec<(String,String,String)>, edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)>,
         mentions: Vec<(String, Vec<Mention>, Option<(String,String)>)>, timers: Vec<Option<Disappearing>>,
-        places: Vec<(String, Point)>, timer_changes: Vec<(String, u32)> }
+        places: Vec<(String, Point)>, timer_changes: Vec<(String, u32)>, syncs: Vec<SyncAction> }
 
     impl Scripted {
         fn new(outcome: SendOutcome) -> Self {
-            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new(), places: Vec::new(), timer_changes: Vec::new() }
+            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new(), places: Vec::new(), timer_changes: Vec::new(), syncs: Vec::new() }
         }
     }
 
@@ -3042,6 +3123,10 @@ mod tests {
         fn send_timer(&mut self, peer: &str, seconds: u32, _timeout: Duration) -> SendReport {
             self.timer_changes.push((peer.to_owned(), seconds));
             SendReport { message_id: "7000000000000000047".into(), outcome: self.outcome.clone() }
+        }
+        fn send_sync(&mut self, action: &SyncAction, _timeout: Duration) -> SendReport {
+            self.syncs.push(action.clone());
+            SendReport { message_id: "7000000000000000048".into(), outcome: self.outcome.clone() }
         }
         fn last_send_detail(&self) -> &[String] { &self.detail }
     }
@@ -3818,6 +3903,175 @@ mod tests {
         assert_eq!(store.chat_timer(SELF_THREAD).unwrap().map(|t| t.lifetime_secs), Some(86_400));
         assert_eq!(store.chat_timer(THREAD).unwrap(), None);
         assert_eq!(web_connector::send_kind(&dir.join("inbox.sqlite"), &account, SELF_THREAD), web_connector::SEND_ENCRYPTED);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const OTHER: &str = "100000000000003";
+
+    fn delete_chat(jid: &str, through_secs: u64) -> SyncAction {
+        SyncAction::DeleteChat { chat_id: jid.into(), last_message_timestamp: through_secs as i64 }
+    }
+
+    fn delete_message(jid: &str, from_me: bool, id: &str, author: Option<&str>) -> SyncAction {
+        SyncAction::DeleteMessage(MessageKey { remote_jid: Some(jid.into()), from_me: Some(from_me), id: Some(id.into()),
+            participant: author.map(|id| format!("{id}@msgr")) })
+    }
+
+    /// The deletion as it arrives: from `user`'s device, marked ours or not, in a group or not.
+    fn synced(user: &str, from_me: bool, is_group: bool, action: SyncAction) -> IncomingMessage {
+        let mut message = incoming(None, Content::Sync(vec![action]));
+        message.sender = Jid::messenger(user, 2);
+        message.from_me = from_me;
+        message.is_group = is_group;
+        message.timestamp = Some(now_ms() / 1000);
+        message
+    }
+
+    #[test]
+    fn a_deletion_is_applied_from_our_own_devices_and_ignored_from_anyone_else() {
+        let dir = scratch("sync-receive");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let mut sequence = 0;
+        let now = now_ms() / 1000;
+        pump(&mut store, &mut sequence, vec![stating("one", text("synthetic one"), 120, None),
+            stating("two", text("synthetic two"), 60, None)]);
+        let row = |id: &str, thread: &str| InboxMessage { id: id.into(), thread_id: thread.into(),
+            sender_id: PEER.into(), body: "synthetic".into(), timestamp_ms: (now - 90) * 1000 };
+        web_connector::persist(&mut store, &account, &[], &[row("grouped", "group")], &mut sequence).unwrap();
+        let has = |store: &InboxStore, id: &str| store.message(id).unwrap().is_some();
+        let jid = format!("{PEER}@msgr");
+        let actions = [delete_chat(&jid, now), delete_message(&jid, false, "one", None)];
+        for (user, from_me, is_group) in [(PEER, false, false), (OTHER, false, true), (&*account, true, true),
+            // Marked ours, but not sent by this account.
+            (PEER, true, false)] {
+            for action in &actions {
+                let saved = pump(&mut store, &mut sequence, vec![synced(user, from_me, is_group, action.clone())]);
+                assert!(saved.deleted.is_empty() && saved.inserted == 0 && !saved.undeleted, "{user} {from_me}");
+            }
+        }
+        assert!(has(&store, "one") && has(&store, "two") && has(&store, "grouped"));
+
+        // From another device of ours: the one message, then the chat up to the time it states.
+        let saved = pump(&mut store, &mut sequence, vec![synced(&account, true, false, actions[1].clone())]);
+        assert_eq!(saved.deleted.len(), 1);
+        assert!(!has(&store, "one") && has(&store, "two"));
+        let early = synced(&account, true, false, delete_chat(&jid, now - 100));
+        pump(&mut store, &mut sequence, vec![early]);
+        assert!(has(&store, "two"), "newer than the stated time");
+        pump(&mut store, &mut sequence, vec![synced(&account, true, false, delete_chat(&jid, now - 60))]);
+        assert!(!has(&store, "two"));
+        assert!(has(&store, "grouped"), "another chat");
+        // Neither an old message nor the removed one comes back.
+        pump(&mut store, &mut sequence, vec![stating("two", text("synthetic two"), 60, None),
+            stating("one", text("synthetic one"), 120, None)]);
+        assert!(!has(&store, "one") && !has(&store, "two"));
+        pump(&mut store, &mut sequence, vec![stating("three", text("synthetic three"), 0, None)]);
+        assert!(has(&store, "three"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deletion_is_told_to_our_devices_even_for_a_held_or_blocked_chat_once_and_only_while_sending_is_on() {
+        use messenger_core::sqlite::inbox::ThreadFolder;
+        let dir = scratch("sync-send");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        store.set_thread_folders(&account, &[(THREAD.to_owned(), ThreadFolder::Spam)]).unwrap();
+        store.set_blocked(&account, &[(PEER.to_owned(), true)]).unwrap();
+        let action = delete_chat(&format!("{PEER}@msgr"), 1_700_000_000);
+        let job = SendJob { action: SendAction::Sync(Box::new(action.clone())), ..job(1, THREAD, "") };
+        let mut sequence = 0;
+        let mut sender = Scripted::new(confirmed_now());
+        let off = Shared::new(false);
+        assert_eq!(execute_send(&mut sender, &mut store, &off, &account, &mut sequence, &job),
+            E2eeSend::not_sent(NOT_CONNECTED));
+        assert!(sender.syncs.is_empty(), "sending is off");
+        let shared = Shared::new(true);
+        assert_eq!(execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job), E2eeSend::Confirmed);
+        assert_eq!(sender.syncs, [action]);
+        assert!(sender.calls.is_empty());
+        // An unanswered one is not tried again.
+        let mut silent = Scripted::new(SendOutcome::Unconfirmed(UnconfirmedReason::TimedOut));
+        let state = execute_send(&mut silent, &mut store, &shared, &account, &mut sequence, &job);
+        assert!(matches!(state, E2eeSend::Unconfirmed { .. }), "{state:?}");
+        assert_eq!(silent.syncs.len(), 1);
+        assert!(lock(&shared.e2ee.commands).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Takes the one deletion waiting to be told, if any.
+    fn told(shared: &Shared) -> Option<SyncAction> {
+        let mut queue = lock(&shared.e2ee.commands);
+        let command = queue.pop_front()?;
+        assert!(queue.is_empty(), "once");
+        match command {
+            Command::SendText(SendJob { action: SendAction::Sync(action), .. }) => Some(*action),
+            _ => panic!("something other than a deletion waits"),
+        }
+    }
+
+    #[test]
+    fn removing_and_deleting_here_tell_our_other_devices_when_asked_and_allowed() {
+        use messenger_core::sqlite::inbox::{ParticipantChange, ThreadMeta};
+        use web_connector::removals::{SEALED_HERE, SEALED_NOTHING, delete_sealed, remove_sealed};
+        let dir = scratch("sync-removal");
+        let account = ACCOUNT.to_string();
+        let path = dir.join("inbox.sqlite");
+        let mut store = inbox_for_sends(&dir);
+        const ROOM: &str = "4234567890123456";
+        store.upsert_threads(&account, &[ThreadMeta { thread_id: ROOM.into(), name: None, kind: 16, encrypted: true,
+            last_activity_ms: 1, unread_count: None, has_messages: false }]).unwrap();
+        let add = |who: &str| ParticipantChange::Add { thread_id: ROOM.into(), contact_id: who.into() };
+        store.apply_participants(&account, &[add(&account), add(PEER), add(OTHER)]).unwrap();
+        let row = |id: &str, thread: &str, sender: &str, at: u64| InboxMessage { id: id.into(), thread_id: thread.into(),
+            sender_id: sender.into(), body: "synthetic".into(), timestamp_ms: at };
+        let rows = [row("a", THREAD, PEER, 1_000), row("b", THREAD, &account, 2_000), row("c", THREAD, PEER, 3_000),
+            row("d", THREAD, PEER, 4_000), row("mid.$x", THREAD, PEER, 4_500), row("e", THREAD, PEER, 5_700),
+            row("g", ROOM, OTHER, 1_000), row("h", ROOM, PEER, 2_000)];
+        web_connector::persist(&mut store, &account, &[], &rows, &mut 0).unwrap();
+        let online = |allow: bool| {
+            let shared = Shared::new(allow);
+            shared.inbox.set((path.clone(), account.clone())).unwrap();
+            lock(&shared.status).e2ee.phase = E2eePhase::Online;
+            shared
+        };
+        let (shared, off) = (online(true), online(false));
+        let remove = |session, thread, id, tell| remove_sealed(session, &path, &account, thread, id, tell);
+        let peer = format!("{PEER}@msgr");
+
+        assert!(remove(Some(&shared), THREAD, "a", true) > 0);
+        assert_eq!(told(&shared), Some(delete_message(&peer, false, "a", None)));
+        assert!(remove(Some(&shared), THREAD, "b", true) > 0);
+        assert_eq!(told(&shared), Some(delete_message(&peer, true, "b", None)));
+        assert!(remove(Some(&shared), ROOM, "g", true) > 0);
+        assert_eq!(told(&shared), Some(delete_message(&format!("{ROOM}@g.us"), false, "g", Some(OTHER))));
+        // Not asked, not allowed, no session, or not an encrypted message: removed here only.
+        assert_eq!(remove(Some(&shared), THREAD, "c", false), SEALED_HERE);
+        assert_eq!(remove(Some(&off), THREAD, "d", true), SEALED_HERE);
+        assert_eq!(remove(Some(&shared), THREAD, "mid.$x", true), SEALED_HERE);
+        assert_eq!(remove(Some(&shared), THREAD, "a", true), SEALED_NOTHING, "already gone");
+        assert_eq!((told(&shared), told(&off)), (None, None));
+        for id in ["a", "b", "c", "d", "mid.$x", "g"] { assert!(store.message(id).unwrap().is_none(), "{id}"); }
+
+        // A chat's deletion takes its drafts and sealed files, and no other chat's.
+        let files = EncryptedFileStore::new(&dir, &account, &[1; KEY_BYTES]).unwrap();
+        let route = web_connector::SEND_ENCRYPTED as u8;
+        let kept = [files.draft(route, ROOM), files.media("h")];
+        let gone = [files.draft(route, THREAD), files.media("e")];
+        for file in kept.iter().chain(&gone) { file.write(b"synthetic").unwrap(); }
+        let delete = |session, thread, tell| delete_sealed(session, &path, &account, thread, tell);
+        assert!(delete(Some(&shared), THREAD, true) > 0);
+        assert_eq!(told(&shared), Some(delete_chat(&peer, 6)));
+        assert!(store.message("e").unwrap().is_none() && store.message("h").unwrap().is_some());
+        assert!(gone.iter().all(|file| file.read().unwrap().is_none()));
+        assert!(kept.iter().all(|file| file.read().unwrap().is_some()));
+        assert_eq!(delete(Some(&off), ROOM, true), SEALED_HERE);
+        assert_eq!(told(&off), None);
+        assert!(store.message("h").unwrap().is_none());
+        assert_eq!(delete(Some(&shared), "plain", true), SEALED_NOTHING);
+        assert_eq!(delete(Some(&shared), "missing", true), SEALED_NOTHING);
+        assert_eq!(told(&shared), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

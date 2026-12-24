@@ -19,7 +19,7 @@ use crate::{
     },
 };
 use messenger_protocol::e2ee_message::{
-    Content, DecodedMessage, EphemeralSetting, decode_message, encode_text_application, encode_timer_application,
+    Content, DecodedMessage, EphemeralSetting, SyncAction, common::MessageKey, decode_message, encode_text_application, encode_timer_application,
     encode_transport,
 };
 use messenger_signal::store::ProtocolAddress;
@@ -973,5 +973,71 @@ fn a_timer_change_is_refused_for_a_group_or_a_length_past_ninety_days() {
         assert_eq!(not_sent(&report.outcome), reason);
         assert_nothing_transmitted(&h, &report);
         assert_eq!(iq_count(&h, "fbid:devices"), 0);
+    }
+}
+
+// --- deletions for our own other devices ----------------------------------------
+
+/// A deletion naming each kind of chat: a person, a group and ourselves.
+fn deletions() -> Vec<SyncAction> {
+    let mut actions = Vec::new();
+    for chat in [format!("{PEER}@msgr"), crate::group::address("2234567890123456"), format!("{ACCOUNT}@msgr")] {
+        actions.push(SyncAction::DeleteChat { chat_id: chat.clone(), last_message_timestamp: 1_700_000_001 });
+        actions.push(SyncAction::DeleteMessage(MessageKey { remote_jid: Some(chat), from_me: Some(false),
+            id: Some("4242".into()), participant: None }));
+    }
+    actions
+}
+
+/// Every address a stanza hands a copy to, or names as one.
+fn recipients(node: &Node) -> Vec<Jid> {
+    let mut found: Vec<Jid> = ["to", "recipient", "participant", "jid"].iter()
+        .filter_map(|key| node.attr_jid(key)).collect();
+    found.extend(node.children().iter().flat_map(recipients));
+    found
+}
+
+#[test]
+fn a_deletion_is_addressed_and_sealed_to_devices_of_our_own_account_and_nobody_else() {
+    let mut h = online_with(server_with(&[0, 3], &[2, 4]));
+    for action in deletions() {
+        confirmed(&h.client.send_sync(&action, WAIT).outcome);
+        let stanza = sent_messages(&h).pop().unwrap();
+        assert_eq!(stanza.attr_string("type").as_deref(), Some("text"));
+        assert_eq!(stanza.attr_string("to"), Some(format!("{ACCOUNT}@msgr")));
+        let all = recipients(&stanza);
+        assert_eq!(all.len(), 3, "the chat with ourselves and two devices");
+        assert!(all.iter().all(|jid| jid.user == own() && jid.server == "msgr"), "{all:?}");
+        let opened = open_all(&h, &stanza);
+        let mut devices: Vec<u16> = opened.iter().map(|copy| copy.device.device).collect();
+        devices.sort_unstable();
+        assert_eq!(devices, [2, 4], "our other devices, not this one");
+        for copy in &opened {
+            assert_eq!(copy.decoded.content, Content::Sync(vec![action.clone()]));
+            assert_eq!(copy.decoded.transport.dsm.as_ref().unwrap().destination_jid, Some(format!("{ACCOUNT}@msgr")));
+        }
+    }
+    assert_eq!(sent_messages(&h).len(), deletions().len(), "one stanza each, none again");
+    assert_eq!(iq_count(&h, "fbid:devices"), 1, "only our own devices were ever looked up");
+}
+
+#[test]
+fn a_deletion_with_no_other_device_is_refused_before_anything_leaves() {
+    let mut h = online_with(server_with(&[2], &[]));
+    let report = h.client.send_sync(&deletions()[0], WAIT);
+    assert_eq!(not_sent(&report.outcome), NotSentReason::NoOtherDevice);
+    assert_nothing_transmitted(&h, &report);
+    assert_eq!(h.client.other_devices(), Some(false));
+}
+
+#[test]
+fn whether_we_have_another_device_is_known_only_after_a_lookup() {
+    for (extra, other) in [(&[2u16][..], true), (&[][..], false)] {
+        let mut h = online_with(server_with(&[5], extra));
+        assert_eq!(h.client.other_devices(), None);
+        assert_eq!(h.client.look_up_other_devices(WAIT), Some(other));
+        assert_eq!(h.client.look_up_other_devices(WAIT), Some(other));
+        assert_eq!(iq_count(&h, "fbid:devices"), 1);
+        assert!(sent_messages(&h).is_empty(), "a lookup only reads");
     }
 }

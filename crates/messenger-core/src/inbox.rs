@@ -45,6 +45,10 @@ mod withdrawals;
 mod removals;
 pub use removals::PlainRemoval;
 
+#[path = "inbox_sealed.rs"]
+mod sealed;
+pub use sealed::{SealedChat, SealedDeletion, SealedName};
+
 #[path = "inbox_people.rs"]
 mod people;
 pub use people::{MAX_SHARED_GROUPS, MAX_SUGGESTED, Person, SuggestedPerson};
@@ -667,10 +671,15 @@ impl InboxStore {
         if has_threads || with_messages {
             let searching = filter.is_some();
             let markers = (derive_titles && has_threads && filed).then(directory::resolved_markers);
+            let deletions = has_threads && sealed::available(tx)? && events::available(tx)?;
             let within_as = |thread: &str, shown: fn(&str) -> String| {
                 let mut condition = list.condition(thread, searching, filed);
                 if let Some(keys) = &markers {
                     condition.push_str(&format!(" AND {thread} NOT IN ({keys})"));
+                }
+                // A deleted encrypted chat stays away until something newer comes.
+                if deletions {
+                    condition.push_str(&format!(" AND NOT {}", sealed::gone(thread)));
                 }
                 if restricting { format!("{condition} AND NOT ({})", shown(thread)) } else { condition }
             };
@@ -1227,7 +1236,9 @@ fn validate_message(m: &InboxMessage) -> Result<(), StorageError> {
 }
 
 fn insert_message(connection: &Connection, message: &InboxMessage) -> Result<bool, StorageError> {
-    if removals::removed_here(connection, &message.id)? || already_stored(connection, message)? { return Ok(false); }
+    if removals::removed_here(connection, &message.id)?
+        || sealed::cleared(connection, &message.thread_id, &message.id, message.timestamp_ms as i64)?
+        || already_stored(connection, message)? { return Ok(false); }
     let inserted = connection.prepare_cached(
         "INSERT INTO inbox_messages(rowid,id,thread_id,sender_id,body,timestamp_ms)
          VALUES((SELECT max(coalesce(max(rowid),0),coalesce((SELECT last_row FROM inbox_message_floor WHERE singleton=1),0))+1

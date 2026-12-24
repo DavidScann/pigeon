@@ -544,7 +544,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     @Override public void removeMessage(NativeInbox.Message row, boolean deviceOnly) {
-        if (!row.unsent) manager.removeMessage(row.threadId, row.id, deviceOnly);
+        if (!row.unsent) manager.removeMessage(row.threadId, row.id);
     }
 
     /**

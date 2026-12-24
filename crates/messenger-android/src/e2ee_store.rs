@@ -114,12 +114,26 @@ impl EncryptedFileStore {
     /// binds the sealed contents to this specific account, route and conversation.
     #[cfg(any(target_os = "android", feature = "host-jni", test))]
     pub(crate) fn draft(&self, route: u8, thread: &str) -> Self {
+        let name = Self::draft_name(&self.account, route, thread);
+        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone() }
+    }
+
+    fn draft_name(account: &str, route: u8, thread: &str) -> String {
         use sha2::{Digest, Sha256};
         use std::fmt::Write;
         let digest = Sha256::new().chain_update([route]).chain_update(thread.as_bytes()).finalize();
-        let mut name = format!("draft-{}-v1-", self.account);
+        let mut name = format!("draft-{account}-v1-");
         for byte in digest { let _ = write!(name, "{byte:02x}"); }
-        Self { path: self.path.with_file_name(&name), account: name, key: self.key.clone() }
+        name
+    }
+
+    /// Removes a conversation's saved draft without opening it, so no key is needed.
+    pub(crate) fn erase_draft(directory: &Path, account: &str, route: u8, thread: &str) -> Result<(), StoreFailure> {
+        if account.is_empty() || account.len() > 32 || !account.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(StoreFailure::BadInput);
+        }
+        let name = Self::draft_name(account, route, thread);
+        Self::erase_files(&directory.join(&name), &directory.join(format!("{name}.tmp")))
     }
 
     fn temporary(&self) -> PathBuf {

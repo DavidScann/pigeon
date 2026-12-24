@@ -338,7 +338,11 @@ public final class GesturesTest {
             LinearLayout other = s.h.row(1, null);
             node = new AccessibilityNodeInfo();
             other.onInitializeAccessibilityNodeInfo(node);
-            check(node.getActionList().size() == 2, "an encrypted chat has no archive or delete");
+            labels.clear();
+            for (AccessibilityNodeInfo.AccessibilityAction one : node.getActionList())
+                labels.add(one.getLabel().toString());
+            check(labels.equals(Arrays.asList("Mute", "Mark as unread", "Delete chat")),
+                    "an encrypted chat has delete and no archive: " + labels);
 
             // The same row in the Archived list brings the chat back instead, under its own name.
             s.h.view.showList(NativeInboxController.ThreadList.ARCHIVED);
