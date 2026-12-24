@@ -1252,6 +1252,7 @@ fn insert_message(connection: &Connection, message: &InboxMessage) -> Result<boo
         params![message.id, message.thread_id, message.sender_id, message.body, message.timestamp_ms as i64],
     )?;
     if inserted != 1 { return Err(error("storage_corrupt", "Inbox message insert failed")); }
+    receipts::answered(connection, &message.thread_id, Some(&message.id))?;
     Ok(true)
 }
 

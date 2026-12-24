@@ -28,6 +28,8 @@ pub struct ThreadPreview {
     pub unsent: bool,
     /// What the message says is saved here, so its line need not send anyone elsewhere.
     pub shown: bool,
+    /// Only a card: a shared post, reel or link without words.
+    pub card: bool,
 }
 
 pub struct ThreadSummary {
@@ -39,6 +41,8 @@ pub struct ThreadSummary {
     pub marked: bool,
     /// Pinned to the top of the main list.
     pub pinned: bool,
+    /// Muted for the whole account when the page was read.
+    pub muted: bool,
 }
 
 pub struct ThreadSummaryPage {
@@ -370,6 +374,7 @@ impl InboxReader {
             })?)
         } else { None };
         let mut rows = Vec::with_capacity(limit.min(100));
+        let now_ms = super::expiry::now_ms() as i64;
         let marked = super::marks::all(tx)?;
         let pinned = super::pinned_chats::all(tx)?;
         let mut incoming = if super::threads_schema(tx)?.is_some() && super::marks::incoming_available(tx)? {
@@ -398,6 +403,7 @@ impl InboxReader {
                         edited: row.get(3)?,
                         unsent,
                         shown: false,
+                        card: false,
                     }))
                 }).optional()?;
                 match latest {
@@ -406,7 +412,10 @@ impl InboxReader {
                             && super::readable::line(tx, &id, latest.kind)?.is_some();
                         // A message that is only a card shows the card's label.
                         if latest.excerpt.is_empty() && !latest.unsent && latest.kind == MessageKind::Text {
-                            latest.excerpt = super::cards::label_of(tx, &id)?.unwrap_or_default();
+                            if let Some(label) = super::cards::label_of(tx, &id)? {
+                                latest.excerpt = label;
+                                latest.card = true;
+                            }
                         }
                         latest.excerpt = super::compose::excerpt(&super::mentions::named(
                             tx, account, &thread.thread_id, &id, latest.excerpt)?);
@@ -455,7 +464,8 @@ impl InboxReader {
                     }
                     _ => None,
                 };
-                rows.push(ThreadSummary { thread, latest, first_unread, marked, pinned });
+                let muted = super::manage::muted_at(super::manage::mute_of(tx, &thread.thread_id)?, now_ms);
+                rows.push(ThreadSummary { thread, latest, first_unread, marked, pinned, muted });
             }
             Ok(true)
         })?;

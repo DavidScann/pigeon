@@ -31,15 +31,19 @@ final class NativeWebInbox {
         return first + " and " + second + " are typing…";
     }
 
+    /** Above this the list stops counting (implementation choice; Messenger was seen to state 83). */
+    private static final int MOST_NEW = 99;
+
     static String preview(NativeInbox.Message row, boolean mine) {
         if (!row.hasMessages) return EMPTY;
+        if (row.unread > 1 && !mine) return row.unread > MOST_NEW ? MOST_NEW + "+ new messages" : row.unread + " new messages";
         if (row.unsent) return row.unsentNotice(mine);
         String text = SPACING.matcher(row.display()).replaceAll(" ").trim();
         if (text.isEmpty()) return "Message";
         String name = row.senderName == null ? "" : row.senderName.trim();
         boolean titled = name.isEmpty() || name.equals(title(row));
-        String sent = row.body.trim().isEmpty()
-                ? NativeInbox.Message.sentLine(row.wordKind(), mine ? "You" : titled ? null : name) : null;
+        String sent = row.cardOnly || row.body.trim().isEmpty()
+                ? NativeInbox.Message.sentLine(row.cardOnly ? NativeInbox.KIND_OTHER : row.wordKind(), mine ? "You" : titled ? null : name) : null;
         // There is no "Sent a file." in the reference, so a named chat keeps the name.
         if (sent != null && !mine && titled && row.kind == NativeInbox.KIND_DOCUMENT)
             sent = name.isEmpty() ? null : NativeInbox.Message.sentLine(row.kind, name);

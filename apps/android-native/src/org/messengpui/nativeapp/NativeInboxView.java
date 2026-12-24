@@ -89,6 +89,8 @@ final class NativeInboxView {
          * thread lets go of the title.
          */
         default void headerAvatar(TextView title, String thread) {}
+        /** Hands over what opens the other person's page, for a chat with one person. */
+        default void profile(String thread, java.util.function.Consumer<Runnable> open) {}
         default void chatHeading(String thread, java.util.function.Consumer<String> ready) {}
         default void invalidateAvatars() {}
         /** Draws the composer's buttons. A button that reads as something else for now is passed as null. */
@@ -1129,6 +1131,7 @@ final class NativeInboxView {
         if (history) adapter.reading(onScreen(), end);
         adapter.archivedList = state.screen == Screen.THREADS && state.list == ThreadList.ARCHIVED;
         adapter.firstUnread = history ? state.firstUnread : null;
+        showStart();
         boolean waited = adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply,
                 waiting(state));
         if (!history) showTypingRows();
@@ -1291,6 +1294,29 @@ final class NativeInboxView {
             olderAsked = false; // Coming back asks again.
         }
         showNotice();
+        showStart();
+    }
+
+    private ChatStart chatStart;
+
+    /** The head of a chat, once nothing older is saved or, in a plain chat, on the server. */
+    private void showStart() {
+        NativeInboxController.Pane pane = displayed.active();
+        NativeInbox.Message row = readOnly && features != null && displayed.screen == Screen.HISTORY ? threadRow(displayed) : null;
+        if (row == null || !pane.loaded || pane.nextCursor != null || pane.rows.isEmpty()
+                || !row.encrypted && (older & 7) != NativeHistory.COMPLETE) {
+            adapter.start(null);
+            return;
+        }
+        if (chatStart == null || !chatStart.thread.equals(row.threadId)) {
+            ChatStart made = new ChatStart(context, density, palette, row.threadId);
+            made.note.setVisibility(row.encrypted ? View.VISIBLE : View.GONE);
+            made.title(NativeWebInbox.title(row));
+            features.avatar(made.picture, row.threadId);
+            features.profile(row.threadId, made::person);
+            chatStart = made;
+        }
+        adapter.start(chatStart);
     }
 
     /** A request for older rows ended. {@code again} forgets earlier answers: the session is a new one. */
@@ -1303,6 +1329,7 @@ final class NativeInboxView {
             growing |= waiting && (older & 7) == NativeHistory.LOADED;
         }
         showNotice();
+        showStart();
         rows.checkAfterLayout();
     }
 

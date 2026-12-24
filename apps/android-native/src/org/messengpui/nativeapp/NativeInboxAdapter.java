@@ -557,8 +557,27 @@ final class NativeInboxAdapter extends BaseAdapter {
         return position < received() ? messages.get(receivedIndex(position))
                 : position < saved() ? pending.get(position - received()) : waiting.get(position - saved());
     }
-    @Override public int getViewTypeCount() { return 7; }
+    /** Stands above the first message once that is known to be the first, or null. */
+    private ChatStart start;
+
+    /** True when the rows changed. */
+    boolean start(ChatStart next) {
+        if (start == next) return false;
+        start = next;
+        notifyDataSetChanged();
+        return true;
+    }
+
+    private boolean starts(int position) {
+        return position == 0 && start != null && screen == Screen.HISTORY && received() > 0;
+    }
+
+    @Override public int getViewTypeCount() { return 8; }
     @Override public int getItemViewType(int position) {
+        return starts(position) ? 7 : rowType(position);
+    }
+
+    private int rowType(int position) {
         return position >= sent() ? 5 : position >= saved() ? 4 : position >= received() ? 1 : screen != Screen.HISTORY ? 0
                 : lines != null && lines.get(position).columns > 0 ? 6
                 : messages.get(receivedIndex(position)).event() ? 3 : 2;
@@ -566,6 +585,20 @@ final class NativeInboxAdapter extends BaseAdapter {
     @Override public long getItemId(int position) { return position; }
 
     @Override public View getView(int position, View recycled, ViewGroup parent) {
+        if (!starts(position)) return rowView(position, recycled);
+        // One row of the chat, so it is made anew. Whoever looks for the message finds it by the tag.
+        LinearLayout both = new LinearLayout(context);
+        both.setOrientation(LinearLayout.VERTICAL);
+        both.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
+        if (start.view.getParent() != null) ((ViewGroup) start.view.getParent()).removeView(start.view);
+        both.addView(start.view, new LinearLayout.LayoutParams(-1, -2));
+        View row = rowView(position, null);
+        both.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        both.setTag(row.getTag());
+        return both;
+    }
+
+    private View rowView(int position, View recycled) {
         if (position >= sent()) {
             TypingRow row = recycled != null && recycled.getTag() instanceof TypingRow
                     ? (TypingRow) recycled.getTag() : new TypingRow();
@@ -1696,14 +1729,18 @@ final class NativeInboxAdapter extends BaseAdapter {
 
     /** Who answered whom, in the reference app's wording. */
     private String replyLine(NativeInbox.Message message, Reply reference, boolean own, String author) {
+        boolean bumped = message.kind == NativeInbox.KIND_BUMPED;
+        String did = bumped ? " bumped " : " replied to ";
         if (reference.sender.equals(message.senderId)) {
-            return author + " replied to " + (own ? "yourself" : "themself");
+            if (bumped) return author + did + (own ? "your message" : "their message");
+            return author + did + (own ? "yourself" : "themself");
         }
-        if (!own && ownerId != null && ownerId.test(reference.sender)) return author + " replied to you";
+        if (!own && ownerId != null && ownerId.test(reference.sender)) return author + did + (bumped ? "your message" : "you");
         // A sender ID of the signed-in account is a number, and not a name to show.
         String name = reference.name != null && !reference.name.trim().isEmpty() ? reference.name.trim()
-                : fromOwner == null && !reference.sender.isEmpty() ? reference.sender : "a message";
-        return author + " replied to " + name;
+                : fromOwner == null && !reference.sender.isEmpty() ? reference.sender : null;
+        if (name == null) return author + did + "a message";
+        return author + did + name + (bumped ? "'s message" : "");
     }
 
     /** The first letter of a name, shown where there is no picture. */
@@ -1773,6 +1810,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         final TextView stamp = new TextView(context);
         final TextView unread = new TextView(context);
         final View pinSign = new View(context);
+        final View muteSign = new View(context);
         /** Built once: a row turns it on and off. */
         PresenceDot dot;
         private boolean active;
@@ -1802,7 +1840,16 @@ final class NativeInboxAdapter extends BaseAdapter {
             identity.setTextColor(palette.ink);
             identity.setMaxLines(1);
             identity.setEllipsize(TextUtils.TruncateAt.END);
-            lines.addView(identity, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout heading = new LinearLayout(context);
+            heading.setGravity(Gravity.CENTER_VERTICAL);
+            heading.addView(identity, new LinearLayout.LayoutParams(0, -2, 1));
+            muteSign.setBackground(new MuteSign(palette.subtle, density));
+            // The row says "Messages muted" itself.
+            muteSign.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams mutePlace = new LinearLayout.LayoutParams(dp(16), dp(16));
+            mutePlace.setMarginStart(dp(6));
+            heading.addView(muteSign, mutePlace);
+            lines.addView(heading, new LinearLayout.LayoutParams(-1, -2));
             LinearLayout detail = new LinearLayout(context);
             detail.setGravity(Gravity.CENTER_VERTICAL);
             excerpt.setTextSize(15);
@@ -1868,8 +1915,9 @@ final class NativeInboxAdapter extends BaseAdapter {
             avatar.setBackground(circle);
             avatar.setText(initial(title));
             if (features != null) features.avatar(avatar, row.threadId);
-            boolean muted = features != null && features.muted(row.threadId);
-            identity.setText(muted ? title + " · Muted" : title);
+            boolean muted = row.chatMuted || features != null && features.muted(row.threadId);
+            identity.setText(title);
+            muteSign.setVisibility(muted ? View.VISIBLE : View.GONE);
             identity.setTypeface(fresh ? bold : medium);
             String preview = writing ? NativeWebInbox.TYPING : NativeWebInbox.preview(row, mine(row));
             excerpt.setText(preview);

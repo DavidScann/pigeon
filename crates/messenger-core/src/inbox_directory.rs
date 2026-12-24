@@ -301,7 +301,20 @@ impl InboxStore {
         // Look up candidate peer keys in the thread/time index instead of walking
         // the entire message history whenever an encrypted event arrives. Apply
         // the limit only after all matches for a key have been considered.
+        // The line of a screenshot is filed the same way. A plain chat's own lines (`mid.`) stay.
+        let events = super::events::available(&tx)?;
+        let line_of = |key: &str| if events {
+            format!("OR EXISTS(SELECT 1 FROM inbox_events e WHERE e.thread_id={key} AND e.message_id NOT GLOB 'mid.*')")
+        } else { String::new() };
+        let move_lines = |key: &str, thread: &str| -> Result<(), StorageError> {
+            if events {
+                tx.execute("UPDATE inbox_events SET thread_id=?1 WHERE thread_id=?2 AND message_id NOT GLOB 'mid.*'",
+                    [thread, key])?;
+            }
+            Ok(())
+        };
         let matches: Vec<(String, String)> = {
+            let lines = line_of("other.contact_id");
             // Only the encrypted socket files direct messages under the peer
             // key. Leave historical web rows and unexpected senders alone.
             let marker = if folders::available(&tx)? { CUTOVER } else { "0" };
@@ -311,7 +324,7 @@ impl InboxStore {
                         AND NOT EXISTS(SELECT 1 FROM inbox_messages old WHERE old.thread_id=known.thread_id
                             AND (old.id GLOB 'mid.*' OR old.sender_id NOT IN (owner.account,other.contact_id)))))
                    AND (EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=other.contact_id)
-                        OR EXISTS(SELECT 1 FROM inbox_chat_timers c WHERE c.thread_id=other.contact_id))
+                        OR EXISTS(SELECT 1 FROM inbox_chat_timers c WHERE c.thread_id=other.contact_id) {lines})
                  GROUP BY other.contact_id HAVING count(*)=1 LIMIT ?1"))?;
             let rows = statement.query_map([MAX_ADOPTED_KEYS as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<Result<_, _>>()?
@@ -322,6 +335,8 @@ impl InboxStore {
             for (key, thread) in matches {
                 moved += adopt.execute([&thread, &key])?;
                 super::expiry::move_chat(&tx, &key, &thread)?;
+                super::receipts::answered(&tx, &thread, None)?;
+                move_lines(&key, &thread)?;
             }
         }
         // The chat with yourself is filed under the account's own ID, by the same rule. The server
@@ -331,12 +346,14 @@ impl InboxStore {
                WHERE {OWN_CHAT}
                  AND NOT EXISTS(SELECT 1 FROM inbox_threads known WHERE known.thread_id=?1 AND known.encrypted=1)
                  AND (EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=?1 AND m.id NOT GLOB 'mid.*')
-                      OR EXISTS(SELECT 1 FROM inbox_chat_timers c WHERE c.thread_id=?1))"),
+                      OR EXISTS(SELECT 1 FROM inbox_chat_timers c WHERE c.thread_id=?1) {})", line_of("?1")),
             [account], |r| Ok((r.get(0)?, r.get(1)?)))?;
         if let (1, Some(thread)) = (selves, thread) {
             moved += tx.execute("UPDATE inbox_messages SET thread_id=?1 WHERE thread_id=?2 AND id NOT GLOB 'mid.*'",
                 [&thread, account])?;
             super::expiry::move_chat(&tx, account, &thread)?;
+            super::receipts::answered(&tx, &thread, None)?;
+            move_lines(account, &thread)?;
         }
         tx.commit()?;
         Ok(moved)

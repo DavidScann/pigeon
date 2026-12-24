@@ -1530,6 +1530,18 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (RejectedExecutionException busy) { note("Could not open this profile"); }
     }
 
+    @Override public void profile(String thread, java.util.function.Consumer<Runnable> open) {
+        if (disposed || thread == null || MessengerSyncState.signingOut) return;
+        try {
+            NativeInbox.execute(() -> {
+                String peer = CallHandoff.peerOf(activity, account, thread);
+                if (peer != null) activity.runOnUiThread(() -> {
+                    if (!disposed) open.accept(() -> openPerson(peer, ""));
+                });
+            });
+        } catch (RejectedExecutionException busy) { /* The chat's info has the page as well. */ }
+    }
+
     /** Leaves the screens above the chat list, then opens a chat. */
     private void jumpTo(String thread) {
         manager.closeMembers();

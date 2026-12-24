@@ -172,6 +172,8 @@ final class NativeInbox {
             KIND_POLL = 13, KIND_INVITE = 14, KIND_CAMERA = 15;
     /** An encrypted video that plays as a GIF, for the words about it. A {@link Message} of it is a video. */
     static final int KIND_GIF = 16;
+    /** An earlier message brought up again. Its reply is that message. */
+    static final int KIND_BUMPED = 17;
 
     /** What stands for a message that was unsent for everyone when its sender has no name. Its text is gone. */
     static final String UNSENT_TEXT = "Message unsent";
@@ -218,6 +220,10 @@ final class NativeInbox {
         boolean marked;
         /** The chat is pinned to the top of the list. Set once by the reader, on a chat list row. */
         boolean chatPinned;
+        /** The chat is muted for the whole account. Set once by the reader, on a chat list row. */
+        boolean chatMuted;
+        /** The last message is only a card, and the body its label. Set once by the reader, on a chat list row. */
+        boolean cardOnly;
         /** ID and name pairs of those whose newest read message of ours is this one, or null. Set once by the reader. */
         String[] readers;
         /** How many such people there are beyond {@link #readers}. Set once by the reader. */
@@ -382,6 +388,7 @@ final class NativeInbox {
                 case KIND_POLL: return "Created a poll. Open Messenger to see it.";
                 case KIND_INVITE: return "Sent a group invite. Open Messenger to see it.";
                 case KIND_CAMERA: return "Sent a photo or video. Open Messenger to see it.";
+                case KIND_BUMPED: return "Bumped a message.";
                 default: return null;
             }
         }
@@ -408,7 +415,7 @@ final class NativeInbox {
 
         /** Whether a row of this kind is only a line about what came: nothing in it to copy, send on or open. */
         static boolean unshown(int kind) {
-            return kind >= KIND_VIEW_ONCE && kind <= KIND_CAMERA;
+            return kind >= KIND_VIEW_ONCE && kind <= KIND_CAMERA || kind == KIND_BUMPED;
         }
 
         /** The notice in place of a message unsent for everyone. Never names a sender by ID. */
@@ -434,6 +441,7 @@ final class NativeInbox {
                 case KIND_DOCUMENT: thing = "a file"; break;
                 case KIND_STICKER: thing = "a sticker"; break;
                 case KIND_OTHER: thing = "an attachment"; break;
+                case KIND_BUMPED: return (who == null ? "Bumped" : who + " bumped") + " a message.";
                 default: return null;
             }
             return (who == null ? "Sent " : who + " sent ") + thing + ".";
@@ -476,6 +484,8 @@ final class NativeInbox {
             copy.marked = marked;
             copy.firstUnread = firstUnread;
             copy.chatPinned = chatPinned;
+            copy.chatMuted = chatMuted;
+            copy.cardOnly = cardOnly;
             copy.readers = readers;
             copy.moreReaders = moreReaders;
             return copy;

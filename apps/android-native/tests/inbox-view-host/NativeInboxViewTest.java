@@ -2454,6 +2454,38 @@ public final class NativeInboxViewTest {
         } finally { senderForNext = null; featuresForNext = null; }
     }
 
+    /** The picture, name and word on encryption stand above the first message, and only there. */
+    private static void aChatOpensWithItsHead() {
+        ArrayList<String> pages = new ArrayList<>();
+        featuresForNext = new NativeInboxView.Features() {
+            public void avatar(TextView view, String thread) {}
+            public void openMedia(NativeInbox.Message row) {}
+            public void pick(String thread, NativeSendBar bar) {}
+            public int accent(String thread) { return Palette.LIGHT.outgoing; }
+            public void details(String thread, Runnable refresh, Runnable search) {}
+            public void dispose() {}
+            public void profile(String thread, Consumer<Runnable> open) { open.accept(() -> pages.add(thread)); }
+        };
+        senderForNext = new ScriptedSender();
+        try (Inbox h = new Inbox()) {
+            NativeInbox.Message chat = new NativeInbox.Message("c", "9", "8", "hello", 20, null, null, "Ada", true, 0, null, true);
+            NativeInbox.Message hello = new NativeInbox.Message("c", "9", "8", "hello", 20);
+            h.complete(null, null, page(null, chat));
+            h.row(0, null).performClick();
+            h.complete("9", null, page("older", hello));
+            check(h.adapter.getItemViewType(0) != 7, "older saved messages come first");
+            h.controller.loadMore(NativeInboxController.Screen.HISTORY);
+            h.complete("9", "older", page(null, new NativeInbox.Message("b", "9", "8", "first", 10)));
+            check(h.adapter.getItemViewType(0) == 7 && h.adapter.getItemViewType(1) != 7, "the first message has the head");
+            LinearLayout both = (LinearLayout) h.adapter.getView(0, null, null);
+            LinearLayout head = (LinearLayout) both.getChildAt(0);
+            check("Ada".contentEquals(((TextView) head.getChildAt(1)).getText())
+                    && head.getChildAt(3).getVisibility() == View.VISIBLE && both.getChildCount() == 2, "name and encryption");
+            head.getChildAt(2).performClick();
+            check(pages.equals(java.util.Collections.singletonList("9")), "View profile opens the page");
+        } finally { senderForNext = null; featuresForNext = null; }
+    }
+
     private static void signedInListShowsAndClearsUnreadMarks() {
         ArrayList<String> asked = new ArrayList<>(), openedChats = new ArrayList<>();
         NativeInbox.Message marked = SECOND.with(null, NativeInbox.Activity.EMPTY);
@@ -2478,6 +2510,15 @@ public final class NativeInboxViewTest {
                     "a marked chat carries the unread dot");
             check(unread.getContentDescription().toString().contains("Marked unread")
                     && !read.getContentDescription().toString().contains("unread"), "and says so");
+            NativeInbox.Message several = new NativeInbox.Message("m", "9", "8", "text", 20, null, null, "Ada", true, 2, null, true);
+            NativeInbox.Message many = new NativeInbox.Message("m", "9", "8", "text", 20, null, null, "Ada", true, 120, null, true);
+            NativeInbox.Message one = new NativeInbox.Message("m", "9", "8", "text", 20, null, null, "Ada", true, 1, null, true);
+            NativeInbox.Message post = new NativeInbox.Message("m", "9", "8", "text", 20, null, null, "Ada", true, 0, null, true);
+            post.cardOnly = true;
+            check("2 new messages".equals(NativeWebInbox.preview(several, false))
+                    && "99+ new messages".equals(NativeWebInbox.preview(many, false))
+                    && !NativeWebInbox.preview(one, false).contains("new message"), "several new messages are counted");
+            check("You sent an attachment.".equals(NativeWebInbox.preview(post, true)), "a shared post is an attachment");
             check(read.performLongClick() && unread.performLongClick()
                     && asked.equals(java.util.Arrays.asList(FIRST.threadId + " false", SECOND.threadId + " true")),
                     "the menu knows which it is " + asked);
@@ -4312,10 +4353,14 @@ public final class NativeInboxViewTest {
             NativeInbox.Message empty = new NativeInbox.Message("empty", "empty", "", "", 900,
                     null, null, "Empty", true, 0, null, false);
             team.chatPinned = true;
+            team.chatMuted = true;
             h.complete(null, null, page(null, team, empty));
             LinearLayout row = h.row(0, null);
             check(row.getContentDescription().toString().startsWith("Team. Pinned. ")
                     && row.getChildAt(3).getVisibility() == View.VISIBLE, "a pinned chat says so and shows the sign");
+            ViewGroup heading = (ViewGroup) ((ViewGroup) row.getChildAt(1)).getChildAt(0);
+            check(heading.getChildAt(1).getVisibility() == View.VISIBLE
+                    && row.getContentDescription().toString().contains("Messages muted"), "muted for the account shows the bell");
             check(row.getContentDescription().toString().contains("You: Dinner?")
                     && row.getContentDescription().toString().contains("3 unread")
                     && row.getChildAt(2).getVisibility() == View.VISIBLE, "owner preview and unread dot");
@@ -5206,6 +5251,7 @@ public final class NativeInboxViewTest {
         signedInListHeader();
         signedInListSaysWhoIsBeingTyped();
         signedInListShowsAndClearsUnreadMarks();
+        aChatOpensWithItsHead();
         signedInUnreadChats();
         messageSearchFromTheSearchBox();
         chatDetailsFromTheChat();

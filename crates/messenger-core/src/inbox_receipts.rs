@@ -92,6 +92,29 @@ fn advance(tx: &Transaction<'_>, thread: &str, at: i64) -> Result<bool, StorageE
     )? > 0 || recorded > 0)
 }
 
+/// An answer of ours, sent from any device, means that what came before it was read. It moves a
+/// known read position forward, and never starts one: old history would then count as unread.
+/// Looks at one message, or at the newest of ours in the chat.
+pub(super) fn answered(conn: &Connection, thread: &str, id: Option<&str>) -> Result<(), StorageError> {
+    if !available(conn)? {
+        return Ok(());
+    }
+    let at: Option<i64> = conn.prepare_cached(
+        "SELECT max(timestamp_ms) FROM inbox_messages WHERE thread_id=?1 AND (?2 IS NULL OR id=?2)
+         AND sender_id=(SELECT account FROM inbox_meta WHERE singleton=1)")?
+        .query_row(params![thread, id], |r| r.get(0))?;
+    let Some(at) = at.filter(|at| *at > 0) else { return Ok(()) };
+    let moved = conn.prepare_cached(
+        "UPDATE inbox_read_state SET local_ms=?2 WHERE thread_id=?1 AND local_ms>0 AND local_ms<?2")?
+        .execute(params![thread, at])?;
+    if moved > 0 && super::threads_schema(conn)?.is_some() {
+        conn.prepare_cached("UPDATE inbox_threads SET unread_count=0
+            WHERE thread_id=?1 AND last_activity_ms<=?2 AND unread_count>0")?
+            .execute(params![thread, at])?;
+    }
+    Ok(())
+}
+
 pub struct VisibleHead {
     pub timestamp_ms: i64,
     pub changed: bool,

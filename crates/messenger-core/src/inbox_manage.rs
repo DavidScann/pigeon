@@ -88,7 +88,7 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn mute_of(tx: &Transaction<'_>, thread: &str) -> Result<i64, StorageError> {
+pub(super) fn mute_of(tx: &Transaction<'_>, thread: &str) -> Result<i64, StorageError> {
     if !state::exact(tx, "inbox_mutes", MUTES_TABLE)? {
         return Ok(0);
     }

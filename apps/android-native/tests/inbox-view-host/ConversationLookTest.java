@@ -369,6 +369,34 @@ public final class ConversationLookTest {
         }
     }
 
+    private static void bumpsSayWhoBumpedWhose() {
+        String[][] cases = {
+            {"ada", OWNER, null, "Ada bumped your message"},
+            {"ada", "ada", "Ada", "Ada bumped their message"},
+            {"ada", "bo", "Bo", "Ada bumped Bo's message"},
+            {"ada", "gone", null, "Ada bumped a message"},
+            {OWNER, OWNER, null, "You bumped your message"},
+            {OWNER, "bo", "Bo", "You bumped Bo's message"},
+        };
+        for (String[] one : cases) {
+            boolean own = OWNER.equals(one[0]);
+            Chat chat = new Chat(new NativeInbox.Message("r", GROUP, one[0], "", MINUTE, null, null, null, false, -1,
+                    own ? null : "Ada", false, NativeInbox.KIND_BUMPED, false, false, null, to(one[1], one[2], "first"),
+                    false, null));
+            LinearLayout row = chat.row(0);
+            check(("↪ " + one[3]).contentEquals(identity(row).getText()), one[3]);
+            check("Bumped a message.".contentEquals(body(row).getText())
+                    && "first".contentEquals(quote(row).getText()), "a bump quotes what it brings up");
+            check(quote(row).performClick() && chat.opened.size() == 1, "and leads to it");
+        }
+        check(NativeInbox.Message.unshown(NativeInbox.KIND_BUMPED) && !NativeInbox.Message.unshown(NativeInbox.KIND_GIF)
+                && "You bumped a message.".equals(NativeInbox.Message.sentLine(NativeInbox.KIND_BUMPED, "You"))
+                && "Ada bumped a message.".equals(NativeInbox.Message.sentLine(NativeInbox.KIND_BUMPED, "Ada"))
+                && "Bumped a message.".equals(NativeInbox.Message.sentLine(NativeInbox.KIND_BUMPED, null))
+                && "Bumped a message.".equals(NativeInbox.Message.noticeText(NativeInbox.KIND_BUMPED, "Bumped a message.")),
+                "the words for a bump");
+    }
+
     /** A row with no text of its own says what the chat list would, above its caption. */
     private static void aFileOnItsWayIsNamed() {
         Object[][] files = {
@@ -596,7 +624,7 @@ public final class ConversationLookTest {
 
     private static void aMessageOnItsWayHasAnEmptyRing() {
         Chat chat = new Chat(ours("a", 1, true, false));
-        check(chat.adapter.getCount() == 1 && chat.adapter.getViewTypeCount() == 7, "nothing on its way");
+        check(chat.adapter.getCount() == 1 && chat.adapter.getViewTypeCount() == 8, "nothing on its way");
         chat.adapter.waiting(onTheirWay("on its way"));
         check(chat.adapter.getCount() == 2 && chat.adapter.getItemViewType(1) == 4 && chat.adapter.key(1) == null
                 && chat.adapter.time(1) == 0, "a last row that names no saved message");
@@ -711,6 +739,7 @@ public final class ConversationLookTest {
         senderPicturesEndEachRun();
         recycledRowsNeverShowAnotherPerson();
         quotedRepliesSayWhoAnsweredWhom();
+        bumpsSayWhoBumpedWhose();
         reactionsAreOnePill();
         unsentMessagesAreOutlines();
         darkModeUsesDarkColors();

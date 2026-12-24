@@ -370,6 +370,12 @@ mod android {
             if summary.pinned {
                 env.set_field(&item, "chatPinned", "Z", JValue::Bool(true.into()))?;
             }
+            if summary.muted {
+                env.set_field(&item, "chatMuted", "Z", JValue::Bool(true.into()))?;
+            }
+            if latest.is_some_and(|p| p.card) {
+                env.set_field(&item, "cardOnly", "Z", JValue::Bool(true.into()))?;
+            }
             if latest.is_some_and(|p| p.shown) {
                 env.set_field(&item, "shownHere", "Z", JValue::Bool(true.into()))?;
             }

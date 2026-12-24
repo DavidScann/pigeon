@@ -168,6 +168,47 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn an_answer_of_ours_reads_what_came_before_it_and_the_list_knows_the_account_mute() {
+        use super::super::{InboxBatch, InboxMessage};
+        let dir = std::env::temp_dir().join(format!("messengpui-answered-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let _ = std::fs::remove_file(&path);
+        let mut store = InboxStore::open(&path, "7").unwrap();
+        let chat = |id: &str| ThreadMeta { thread_id: id.into(), name: None, kind: 15, encrypted: true,
+            last_activity_ms: 1, unread_count: None, has_messages: false };
+        store.upsert_threads("7", &[chat("40"), chat("41")]).unwrap();
+        store.apply_mutes("7", &[("40".into(), -1), ("41".into(), 5)]).unwrap();
+        // Chat 40 has a known read position, chat 41 has none.
+        store.sync_read("7", "40", 1).unwrap();
+        let mut step = 0;
+        let mut save = |store: &mut InboxStore, id: &str, thread: &str, sender: &str, at: u64| {
+            step += 1;
+            store.apply_batch(&InboxBatch { account: "7".into(), expected_checkpoint: (step > 1).then(|| (step - 1).to_string()),
+                next_checkpoint: step.to_string(), messages: vec![InboxMessage { id: id.into(), thread_id: thread.into(),
+                    sender_id: sender.into(), body: "words".into(), timestamp_ms: at }] }).unwrap();
+        };
+        let counts = || {
+            let mut rows: Vec<_> = InboxReader::default().thread_summaries_page(&path, "7", None, 9).unwrap().rows.into_iter()
+                .map(|row| (row.thread.thread_id, row.thread.unread_count.unwrap_or(0), row.muted)).collect();
+            rows.sort();
+            rows
+        };
+        save(&mut store, "a", "40", "8", 10);
+        save(&mut store, "b", "40", "8", 11);
+        save(&mut store, "c", "41", "8", 10);
+        assert_eq!(counts(), [("40".into(), 2, true), ("41".into(), 0, false)]);
+        save(&mut store, "d", "40", "7", 12);
+        save(&mut store, "e", "41", "7", 5);
+        assert_eq!(counts(), [("40".into(), 0, true), ("41".into(), 0, false)], "an old answer starts no count");
+        save(&mut store, "f", "40", "8", 13);
+        // An older answer that arrives late reads nothing newer.
+        save(&mut store, "g", "40", "7", 9);
+        assert_eq!(counts()[0].1, 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Run by name in a release build; it prints and asserts no time.
     #[test]
     #[ignore = "timing"]
