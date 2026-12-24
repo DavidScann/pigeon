@@ -66,6 +66,8 @@ pub struct Upload {
     pub bytes: Zeroizing<Vec<u8>>,
     pub width: u32,
     pub height: u32,
+    /// A small JPEG. For audio what it sounds like instead: four bytes of seconds, high first, then a
+    /// byte from 0 to 100 for each bar. Empty states nothing.
     pub thumbnail: Zeroizing<Vec<u8>>,
     /// Marks an MP4 video as a looping GIF (gifPlayback). Set explicitly by the caller, never
     /// inferred from the mime type: the uploaded bytes of a GIF are always H.264 MP4.
@@ -724,7 +726,7 @@ impl Upload {
                     .as_secs(),
             );
         let mut thumb = Writer::new();
-        if !self.thumbnail.is_empty() {
+        if !self.thumbnail.is_empty() && self.kind != MediaKind::Audio {
             thumb.bytes(1, &self.thumbnail);
         }
         let w = self.width.max(1) as u64;
@@ -759,6 +761,14 @@ impl Upload {
                     .boolean(3, self.gif)
                     .uint64(4, h)
                     .uint64(5, w);
+            }
+            MediaKind::Audio => {
+                if let Some((seconds, bars)) = self.thumbnail.split_first_chunk::<4>() {
+                    extra.uint64(1, u32::from_be_bytes(*seconds).into());
+                    if !bars.is_empty() && bars.len() <= MAX_WAVEFORM {
+                        extra.bytes(4, bars);
+                    }
+                }
             }
             _ => {}
         }
@@ -1008,11 +1018,16 @@ mod tests {
             bytes: Zeroizing::new(vec![7; 99]),
             width: 0,
             height: 0,
-            thumbnail: Zeroizing::new(Vec::new()),
+            thumbnail: Zeroizing::new(vec![0, 0, 1, 4, 0, 40, 100]),
             gif: false,
             voice_note: true,
         };
         let stub = stub_of(&file, &[42; 32], &[8; 32], "/v1/audio", None);
+        // What it states of its sound is what a reader of it gets, and is not sent as a picture too.
+        assert_eq!(voice_shape(&stub.transport_payload), Some((260, &[0u8, 40, 100][..])));
+        assert!(thumbnail(&stub.transport_payload).is_none());
+        let silent = Upload { thumbnail: Zeroizing::new(Vec::new()), ..file };
+        assert_eq!(voice_shape(&stub_of(&silent, &[42; 32], &[8; 32], "/v1/audio", None).transport_payload), None);
         assert_eq!(stub.voice_note, Some(true));
         let application = encode_media_application(&stub, &[1; 32], None).unwrap();
         let decoded = decode_message(&encode_transport(&application, 5, None).unwrap()).unwrap();

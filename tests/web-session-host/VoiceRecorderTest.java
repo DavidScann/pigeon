@@ -56,6 +56,17 @@ public final class VoiceRecorderTest {
         check(machine.start(50_000), "a new recording can start after the first ended");
         check(machine.elapsed(53_000) == 3_000, "the new recording counts from its own start");
 
+        // What a sent note states: whole seconds, rounded up, and its loudness as bars.
+        byte[] shape = VoiceRecorder.shape(259_100, new int[] { 0, 8_000, 16_000, 4_000 }, 4);
+        check(shape.length == 4 + VoiceRecorder.BARS && shape[2] == 1 && shape[3] == 4, "260 seconds, high byte first");
+        check(shape[4] == 0 && shape[4 + 16] == 50 && shape[4 + 32] == 100 && shape[4 + 63] == 25, "bars against the loudest");
+        int[] many = new int[3_001];
+        many[3_000] = 32_767;
+        check(VoiceRecorder.shape(300_000, many, 3_001)[4 + 63] == 100, "the last sound is in the last bar");
+        check(VoiceRecorder.shape(1_000, new int[] { 10 }, 1)[4] == 1, "near silence stays low");
+        check(VoiceRecorder.shape(1_000, many, 0).length == 4, "nothing measured, only a length");
+        check(VoicePlayer.Shape.of(shape).millis == 260_000 && VoicePlayer.Shape.of(shape).bars != null, "read back as sent");
+
         System.out.println("VoiceRecorderTest passed");
     }
 }

@@ -37,6 +37,31 @@ final class VoiceRecorder {
         return seconds / 60 + ":" + String.format(java.util.Locale.US, "%02d", seconds % 60);
     }
 
+    /** How often loudness is read, and how many bars a sent voice note states. */
+    static final long SAMPLE_MILLIS = 100;
+    static final int BARS = 64;
+    /** Below this a recording is close to silence, and is not drawn as if it were loud. */
+    private static final int QUIET = 1000;
+
+    /**
+     * What a voice note states about its sound, laid out as {@link NativeWebSession#voiceNative} gives it:
+     * four bytes of seconds, high first, then {@link #BARS} heights from 0 to 100.
+     */
+    static byte[] shape(long millis, int[] loudness, int count) {
+        int seconds = (int) ((cap(millis) + 999) / 1000);
+        byte[] out = new byte[4 + (count > 0 ? BARS : 0)];
+        for (int i = 0; i < 4; i++) out[i] = (byte) (seconds >>> 24 - 8 * i);
+        int loudest = QUIET;
+        for (int i = 0; i < count; i++) loudest = Math.max(loudest, loudness[i]);
+        for (int bar = 4; bar < out.length; bar++) {
+            int from = (int) ((bar - 4L) * count / BARS), to = Math.max(from + 1, (int) ((bar - 3L) * count / BARS));
+            int high = 0;
+            for (int i = from; i < to; i++) high = Math.max(high, loudness[i]);
+            out[bar] = (byte) (high * 100L / loudest);
+        }
+        return out;
+    }
+
     enum Phase { IDLE, RECORDING }
 
     /** The recording state machine, without any Android dependency. */
@@ -69,6 +94,8 @@ final class VoiceRecorder {
     private final Machine machine = new Machine();
     private MediaRecorder recorder;
     private File file;
+    private final int[] loudness = new int[(int) (MAX_MILLIS / SAMPLE_MILLIS) + 1];
+    private int samples;
 
     VoiceRecorder(Context context) { this.context = context.getApplicationContext(); }
 
@@ -98,6 +125,8 @@ final class VoiceRecorder {
             recorder.setOutputFile(file.getAbsolutePath());
             recorder.prepare();
             recorder.start();
+            samples = 0;
+            recorder.getMaxAmplitude(); // The first call only starts the measuring.
             return true;
         } catch (Exception failed) {
             discard();
@@ -107,6 +136,16 @@ final class VoiceRecorder {
 
     /** Elapsed so far, capped at five minutes. */
     long elapsed() { return machine.elapsed(android.os.SystemClock.elapsedRealtime()); }
+
+    /** Notes the loudest sound since the last call. */
+    void sample() {
+        if (recorder == null || samples == loudness.length) return;
+        try { loudness[samples] = Math.max(0, recorder.getMaxAmplitude()); samples++; }
+        catch (RuntimeException failed) { /* The bars are only a picture. */ }
+    }
+
+    /** {@link #shape} of what was recorded. */
+    byte[] shape(long millis) { return shape(millis, loudness, samples); }
 
     /** Stops and keeps the file; the caller reads it and must delete it. False when not recording. */
     boolean stop() {

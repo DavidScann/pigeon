@@ -64,7 +64,9 @@ final class NativeSendFlow {
 
     static final class File {
         final String name, mime, caption;
-        final byte[] bytes, thumbnail;
+        final byte[] bytes;
+        /** A small picture of it, or for a voice note what {@link VoiceRecorder#shape} says of its sound. */
+        final byte[] thumbnail;
         /** Set for one sent from disk, with {@code bytes} empty. Its maker lets go of it. */
         final MediaData large;
         final boolean sticker;

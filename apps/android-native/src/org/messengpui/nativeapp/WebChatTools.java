@@ -125,9 +125,10 @@ final class WebChatTools implements NativeInboxView.Features {
         @Override public void run() {
             if (recorder == null) return;
             long elapsed = recorder.elapsed();
+            recorder.sample();
             if (voiceBar != null) voiceBar.voiceState(true, VoiceRecorder.elapsed(elapsed));
             if (elapsed >= VoiceRecorder.MAX_MILLIS) { stopVoiceNote(); return; }
-            voiceTick.postDelayed(this, 250);
+            voiceTick.postDelayed(this, VoiceRecorder.SAMPLE_MILLIS);
         }
     };
 
@@ -2147,6 +2148,7 @@ final class WebChatTools implements NativeInboxView.Features {
         if (rec == null) return;
         final long opened = voiceGeneration;
         final long duration = rec.elapsed();
+        final byte[] shape = rec.shape(duration);
         final File file = rec.file();
         if (!rec.stop()) { note("Nothing was recorded"); return; }
         if (file == null || !file.isFile() || file.length() == 0) {
@@ -2164,19 +2166,20 @@ final class WebChatTools implements NativeInboxView.Features {
             activity.runOnUiThread(() -> {
                 if (disposed) { if (data != null) Arrays.fill(data, (byte) 0); return; }
                 if (data == null || data.length == 0) { note("The recording could not be read"); return; }
-                confirmVoiceNote(bar, thread, opened, data, duration);
+                confirmVoiceNote(bar, thread, opened, data, duration, shape);
             });
         });
     }
 
-    private void confirmVoiceNote(NativeSendBar bar, String thread, long opened, byte[] bytes, long duration) {
+    private void confirmVoiceNote(NativeSendBar bar, String thread, long opened, byte[] bytes, long duration,
+            byte[] shape) {
         if (!bar.acceptsFile(thread, opened) || activity.isFinishing() || activity.isDestroyed()) {
             Arrays.fill(bytes, (byte) 0);
             return;
         }
         boolean opus = VoiceRecorder.opusForSdk(Build.VERSION.SDK_INT);
         NativeSendFlow.File file = new NativeSendFlow.File(VoiceRecorder.recordingName(opus),
-                VoiceRecorder.mimeForSdk(Build.VERSION.SDK_INT), bytes, false, false, true, 0, 0, new byte[0]);
+                VoiceRecorder.mimeForSdk(Build.VERSION.SDK_INT), bytes, false, false, true, 0, 0, shape);
         // Preview the exact encoded bytes from memory. Playback starts only on Play.
         ChatPlayer player = new ChatPlayer(activity, bytes, false, false);
         AlertDialog choice = new ChatQuestion(activity).setTitle("Send this voice note?")
