@@ -48,6 +48,7 @@ pub mod receive;
 pub mod registration;
 mod resend;
 pub mod outgoing;
+pub mod poll_vote;
 pub mod send;
 pub mod tokens;
 pub mod verifier;

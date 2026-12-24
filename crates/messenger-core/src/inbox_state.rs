@@ -210,6 +210,8 @@ pub struct MessageDetail {
     pub contact: Option<super::StoredContact>,
     /// The question and options of the poll the message is.
     pub poll_text: Option<super::StoredPoll>,
+    /// Its counted votes, when the poll's key was kept.
+    pub poll_votes: Option<super::Poll>,
     /// How many earlier texts are kept for an edited message.
     pub earlier: u32,
     /// 1 to 3 for a quick reaction its sender held to send larger.
@@ -805,6 +807,7 @@ fn details_for(connection: &Connection, account: &str, ids: &[String]) -> Result
     super::cards::fill(connection, ids, &mut found)?;
     super::hot_emoji::fill(connection, ids, &mut found)?;
     super::readable::fill(connection, ids, &mut found)?;
+    super::sealed_votes::fill(connection, account, &mut found)?;
     super::receipts::fill(connection, account, ids, &mut found)?;
     Ok(found)
 }

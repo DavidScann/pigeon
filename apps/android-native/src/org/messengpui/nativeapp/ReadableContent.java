@@ -14,7 +14,7 @@ final class ReadableContent {
     /** A poll card holds no more options than the store does. */
     static final int MAX_OPTIONS = 32;
     static final String SHARED = "Shared location", LIVE = "Live location", OPEN_MAPS = "Open in maps",
-            NO_VOTES = "Votes can’t be shown here.", HISTORY = "Edit history";
+            NO_VOTES = "Votes can’t be shown here.", NO_VOTING = "You can’t vote here yet.", HISTORY = "Edit history";
 
     static final class Place {
         /** Ten-millionths of a degree. */

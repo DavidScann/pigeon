@@ -1256,7 +1256,11 @@ final class NativeInboxAdapter extends BaseAdapter {
                             if (bound == generation && container.bound == message) features.openMap(point);
                         });
             } else if (asked != null) {
-                readable.poll(asked, palette, ground, said);
+                Polls.Poll votes = Polls.parse(message.poll);
+                if (votes != null && votes.choices.size() != asked.options.size()) votes = null;
+                readable.poll(asked, votes, palette, ground, said, features == null ? null : choice -> {
+                    if (bound == generation && container.bound == message) features.pollVoters(choice);
+                });
             } else if (person != null) {
                 readable.contact(person, palette, ground, said, features == null ? null : which -> {
                     if (bound == generation && container.bound == message) features.contact(person, which);

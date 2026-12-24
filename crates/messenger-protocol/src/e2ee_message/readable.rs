@@ -9,7 +9,8 @@
 
 use core::fmt;
 
-use super::wire::{Reader, WireError};
+use super::common::{MessageKey, decode_message_key};
+use super::wire::{Limits, Reader, WireError};
 use crate::link_card::clean;
 
 /// Most options of a poll that are shown. A poll with more is left as a line: part of a
@@ -19,6 +20,10 @@ pub const MAX_QUESTION_CHARS: usize = 300;
 pub const MAX_OPTION_CHARS: usize = 200;
 pub const MAX_PLACE_NAME_CHARS: usize = 200;
 pub const MAX_ADDRESS_CHARS: usize = 300;
+/// Longest key of a poll that is kept. Public clients make 32 bytes.
+pub const MAX_POLL_KEY_BYTES: usize = 64;
+/// Longest sealed vote that is taken: every option chosen is well under this.
+pub const MAX_VOTE_BYTES: usize = 2_048;
 /// Most numbers and addresses of one contact card that are shown.
 pub const MAX_CONTACT_DETAILS: usize = 8;
 pub const MAX_CONTACT_NAME_CHARS: usize = 200;
@@ -100,17 +105,118 @@ fn degrees_text(micro: i32) -> String {
     out
 }
 
-/// A poll's question and choices. Votes are sealed to the poll and are not read.
+/// A poll's question and choices.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PollText {
     pub question: String,
     pub options: Vec<String>,
+    /// What opens its votes, when the poll states a usable key.
+    pub seal: Option<PollSeal>,
 }
 
 impl fmt::Debug for PollText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PollText").field("options", &self.options.len()).finish_non_exhaustive()
     }
+}
+
+/// The secret that a poll's votes are sealed to, and the options as they were written: a vote
+/// names an option by a hash of exactly those bytes. `Debug` shows neither.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PollSeal {
+    pub key: Vec<u8>,
+    pub names: Vec<String>,
+}
+
+impl Drop for PollSeal {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.key);
+    }
+}
+
+impl fmt::Debug for PollSeal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PollSeal(..)")
+    }
+}
+
+/// A vote as it arrives: which poll, and the sealed choice.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PollVote {
+    pub poll: MessageKey,
+    /// AES-GCM ciphertext with its tag.
+    pub payload: Vec<u8>,
+    pub iv: [u8; 12],
+}
+
+impl fmt::Debug for PollVote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PollVote").field("poll", &self.poll).field("payload_len", &self.payload.len()).finish_non_exhaustive()
+    }
+}
+
+/// What an opened vote says.
+#[derive(Clone, PartialEq, Eq)]
+pub struct VoteChoice {
+    /// The hash of each chosen option's name. Empty takes the vote back.
+    pub selected: Vec<[u8; 32]>,
+    /// When the voter made this choice, by their clock.
+    pub at_ms: u64,
+}
+
+impl fmt::Debug for VoteChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VoteChoice").field("selected", &self.selected.len()).finish_non_exhaustive()
+    }
+}
+
+/// `ConsumerApplication.PollUpdateMessage { pollCreationMessageKey = 1, vote = 2 { encPayload = 1,
+/// encIV = 2 }, addOption = 3 }`. An added option is not read. `None` unless there is a key with a
+/// message ID, a 12-byte IV and a payload within its bound.
+pub(super) fn poll_vote(r: &mut Reader<'_>) -> Option<PollVote> {
+    read_poll_vote(r).ok().flatten()
+}
+
+fn read_poll_vote(r: &mut Reader<'_>) -> Result<Option<PollVote>, WireError> {
+    let (mut poll, mut payload, mut iv) = (MessageKey::default(), Vec::new(), None);
+    while let Some(f) = r.next_field()? {
+        match f.number {
+            1 => {
+                let mut key = f.nested(r)?;
+                poll = decode_message_key(&mut key)?;
+            }
+            2 => {
+                let mut sealed = f.nested(r)?;
+                while let Some(s) = sealed.next_field()? {
+                    match s.number {
+                        1 if s.bytes()?.len() <= MAX_VOTE_BYTES => payload = s.bytes()?.to_vec(),
+                        2 => iv = <[u8; 12]>::try_from(s.bytes()?).ok(),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let named = poll.id.as_deref().is_some_and(|id| !id.is_empty());
+    Ok(iv.filter(|_| named && !payload.is_empty()).map(|iv| PollVote { poll, payload, iv }))
+}
+
+/// `ConsumerApplication.PollVoteMessage { selectedOptions = 1, senderTimestampMS = 2 }`, the
+/// plaintext of a vote. `None` when a choice is not a SHA-256, there are more than a poll can
+/// have, or there is no time, without which votes cannot be put in order.
+pub fn decode_vote_choice(plaintext: &[u8]) -> Option<VoteChoice> {
+    let mut r = Reader::new(plaintext, Limits::default()).ok()?;
+    let (mut selected, mut at_ms) = (Vec::new(), 0);
+    while let Some(f) = r.next_field().ok()? {
+        match f.number {
+            1 if selected.len() < MAX_POLL_OPTIONS => selected.push(<[u8; 32]>::try_from(f.bytes().ok()?).ok()?),
+            1 => return None,
+            2 => at_ms = u64::try_from(f.int64().ok()?).ok()?,
+            _ => {}
+        }
+    }
+    (at_ms > 0).then_some(VoteChoice { selected, at_ms })
 }
 
 /// A way to reach the person on a contact card.
@@ -267,37 +373,43 @@ fn read_location(r: &mut Reader<'_>, live: bool) -> Result<Option<Place>, WireEr
 }
 
 /// `ConsumerApplication.PollCreationMessage { encKey = 1, name = 2, options = 3 { optionName = 1 },
-/// selectableOptionsCount = 4 }`. The key is not read. `None` for a poll without a question,
-/// without options, with too many, or with an empty one.
+/// selectableOptionsCount = 4 }`. `None` for a poll without a question, without options, with too
+/// many, or with an empty one.
 pub(super) fn poll(r: &mut Reader<'_>) -> Option<PollText> {
     read_poll(r).ok().flatten()
 }
 
 fn read_poll(r: &mut Reader<'_>) -> Result<Option<PollText>, WireError> {
     let (mut question, mut options) = (String::new(), Vec::new());
+    let (mut key, mut names) = (&[][..], Vec::new());
     while let Some(f) = r.next_field()? {
         match f.number {
+            // A key of the wrong wire type costs the votes, not the poll.
+            1 => key = f.bytes().unwrap_or_default(),
             2 => question = clean(f.string()?, MAX_QUESTION_CHARS),
             3 => {
                 if options.len() == MAX_POLL_OPTIONS {
                     return Ok(None);
                 }
                 let mut option = f.nested(r)?;
-                let mut name = String::new();
+                let mut written = "";
                 while let Some(o) = option.next_field()? {
                     if o.number == 1 {
-                        name = clean(o.string()?, MAX_OPTION_CHARS);
+                        written = o.string()?;
                     }
                 }
+                let name = clean(written, MAX_OPTION_CHARS);
                 if name.is_empty() {
                     return Ok(None);
                 }
                 options.push(name);
+                names.push(written.to_owned());
             }
             _ => {}
         }
     }
-    Ok((!question.is_empty() && !options.is_empty()).then_some(PollText { question, options }))
+    let seal = (1..=MAX_POLL_KEY_BYTES).contains(&key.len()).then(|| PollSeal { key: key.to_vec(), names });
+    Ok((!question.is_empty() && !options.is_empty()).then_some(PollText { question, options, seal }))
 }
 
 /// A decimal number of degrees as an address writes it: a sign, digits and at most one point.
@@ -411,10 +523,12 @@ mod tests {
     }
 
     #[test]
-    fn a_poll_keeps_its_question_and_options_and_nothing_of_its_key() {
+    fn a_poll_keeps_its_question_options_and_key_and_shows_none_of_them() {
         let found = read(&poll_body("Which day?", &["Monday", "Tuesday"]), poll).unwrap();
         assert_eq!((found.question.as_str(), found.options.len()), ("Which day?", 2));
         assert_eq!(found.options, ["Monday", "Tuesday"]);
+        let seal = found.seal.as_ref().unwrap();
+        assert_eq!((seal.key.as_slice(), seal.names.as_slice()), (&b"synthetic-key"[..], &found.options[..]));
         let shown = format!("{found:?}");
         assert!(!shown.contains("Monday") && !shown.contains("day?") && !shown.contains("synthetic"));
     }
@@ -433,6 +547,69 @@ mod tests {
         let mut wrong = Writer::new();
         wrong.uint64(2, 4);
         assert_eq!(read(&wrong, poll), None);
+    }
+
+    #[test]
+    fn options_are_hashed_as_written_and_a_poll_without_a_usable_key_has_no_seal() {
+        let found = read(&poll_body("q", &[" Monday\n"]), poll).unwrap();
+        assert_eq!((found.options[0].as_str(), found.seal.unwrap().names[0].as_str()), ("Monday", " Monday\n"));
+        for key in [0, MAX_POLL_KEY_BYTES + 1] {
+            let mut option = Writer::new();
+            option.string(1, "a");
+            let mut body = Writer::new();
+            body.bytes(1, &vec![7; key]).string(2, "q").message(3, &option);
+            assert_eq!(read(&body, poll).unwrap().seal, None, "{key}");
+        }
+    }
+
+    fn update(key: Option<&str>, payload: &[u8], iv: &[u8]) -> Writer {
+        let mut w = Writer::new();
+        if let Some(id) = key {
+            let mut target = Writer::new();
+            target.string(1, "9@g.us").string(3, id);
+            w.message(1, &target);
+        }
+        let mut sealed = Writer::new();
+        sealed.bytes(1, payload).bytes(2, iv);
+        w.message(2, &sealed);
+        w
+    }
+
+    #[test]
+    fn a_vote_needs_its_poll_a_whole_iv_and_a_bounded_payload() {
+        let found = read(&update(Some("poll-1"), b"sealed", &[3; 12]), poll_vote).unwrap();
+        assert_eq!((found.poll.id.as_deref(), found.payload.as_slice(), found.iv), (Some("poll-1"), &b"sealed"[..], [3; 12]));
+        assert!(!format!("{found:?}").contains("sealed"));
+        for body in [update(None, b"sealed", &[3; 12]), update(Some(""), b"sealed", &[3; 12]),
+            update(Some("poll-1"), b"", &[3; 12]), update(Some("poll-1"), b"sealed", &[3; 11]),
+            update(Some("poll-1"), &vec![0; MAX_VOTE_BYTES + 1], &[3; 12])]
+        {
+            assert_eq!(read(&body, poll_vote), None);
+        }
+    }
+
+    #[test]
+    fn a_vote_choice_is_hashes_and_a_time() {
+        let body = |hashes: &[&[u8]], at: u64| {
+            let mut w = Writer::new();
+            for hash in hashes {
+                w.bytes(1, hash);
+            }
+            if at > 0 {
+                w.uint64(2, at);
+            }
+            w.finish()
+        };
+        let found = decode_vote_choice(&body(&[&[1; 32], &[2; 32]], 5)).unwrap();
+        assert_eq!((found.selected, found.at_ms), (vec![[1; 32], [2; 32]], 5));
+        // Nothing chosen is a vote taken back.
+        assert_eq!(decode_vote_choice(&body(&[], 5)).unwrap().selected, Vec::<[u8; 32]>::new());
+        assert_eq!(decode_vote_choice(&body(&[&[1; 31]], 5)), None);
+        assert_eq!(decode_vote_choice(&body(&[&[1; 32]], 0)), None);
+        assert_eq!(decode_vote_choice(&body(&[&[1; 32]], u64::MAX)), None);
+        let hash = [1u8; 32];
+        assert_eq!(decode_vote_choice(&body(&vec![&hash[..]; MAX_POLL_OPTIONS + 1], 5)), None);
+        assert_eq!(decode_vote_choice(&[0xff]), None);
     }
 
     #[test]

@@ -162,6 +162,8 @@ final class NativeInboxView {
         void openMedia(NativeInbox.Message row);
         /** A card shown under an event line that carries a poll, or null for the line alone. */
         default View pollCard(String thread, String[] poll) { return null; }
+        /** Names who voted for one option of a received poll. */
+        default void pollVoters(Polls.Choice choice) {}
         default void showReactions(NativeInbox.Message row) {}
         /** What the media viewer asks before it offers Reply and React. */
         default void answers(java.util.function.Function<NativeInbox.Message, ViewerAnswer> answers) {}

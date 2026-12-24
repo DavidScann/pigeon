@@ -78,7 +78,7 @@ impl std::fmt::Debug for StoredPlace {
     }
 }
 
-/// A poll's question and choices. No votes: they cannot be read.
+/// A poll's question and choices. Its votes are kept apart (`inbox_sealed_votes`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct StoredPoll {
     pub question: String,
@@ -150,7 +150,7 @@ impl std::fmt::Debug for EarlierText {
     }
 }
 
-fn schema_matches(connection: &Connection, kind: &str, name: &str, expected: &str) -> Result<bool, StorageError> {
+pub(super) fn schema_matches(connection: &Connection, kind: &str, name: &str, expected: &str) -> Result<bool, StorageError> {
     let found: Option<String> = connection
         .prepare_cached("SELECT sql FROM sqlite_schema WHERE name=?1 COLLATE NOCASE AND type=?2")?
         .query_row([name, kind], |r| r.get(0))

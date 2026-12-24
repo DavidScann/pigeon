@@ -1237,6 +1237,10 @@ final class WebChatTools implements NativeInboxView.Features {
         return disposed ? null : polls.card(thread, poll);
     }
 
+    @Override public void pollVoters(Polls.Choice choice) {
+        if (!disposed) polls.showVoters(choice);
+    }
+
     @Override public void details(String thread, Runnable refresh, Runnable search) {
         if (thread == null || disposed || details != null || MessengerSyncState.signingOut) return;
         detailsThread = thread;

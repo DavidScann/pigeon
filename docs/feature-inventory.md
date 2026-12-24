@@ -131,7 +131,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Share current or live location | **partly**: the current one, in encrypted chats; no live one and no map picture | `LocationShare.java`, `e2ee_connector.rs` | live, facts |
 | Share a contact | **yes**: into plain chats | `PeopleScreen.java`, `gateway/share_contact.rs` | facts |
 | Create a poll | **partly**: plain groups | `ChatDetails.java:134` | live, facts |
-| Vote in a poll, see voters | **partly**: plain groups, with adding an option; encrypted polls show their question and options only | `PollCard.java`, `ReadableCard.java` | live, facts |
+| Vote in a poll, see voters | **partly**: plain groups, with adding an option; encrypted group polls that came with their key show counts and voters (unverified live), with no voting | `PollCard.java`, `ReadableCard.java` | live, facts |
 | Create an event or reminder | **partly**: a private reminder on a message, kept on this phone; no shared event | `ReminderPicker.java`, `ReminderReceiver.java`, ref “Create event” | facts |
 | Schedule a message | **no** | ref “Schedule message” | facts |
 | Send silently † | **no** | ref “Silent” | facts |

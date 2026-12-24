@@ -1,17 +1,19 @@
 package org.messengpui.nativeapp;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 
 /**
  * A shared place, a contact card or a received poll under a message. Plain text only: no links are made of it, no map is
- * drawn and nothing is fetched. A place or a contact leaves the app only when a button is tapped. A poll has no
- * vote buttons, since its votes cannot be read here.
+ * drawn and nothing is fetched. A place or a contact leaves the app only when a button is tapped. A received poll
+ * has no vote buttons. It shows counts only where its votes can be opened.
  */
 final class ReadableCard extends LinearLayout {
     static final int WIDTH_DP = 260;
@@ -93,17 +95,47 @@ final class ReadableCard extends LinearLayout {
         button(ReadableContent.ADD_CONTACT, palette, tapped == null ? null : () -> tapped.accept(-1));
     }
 
-    void poll(ReadableContent.Poll poll, Palette palette, int background, String said) {
+    /**
+     * {@code votes} holds the counted votes of a poll whose key is kept, and is null for any other.
+     * {@code voters} is asked who chose an option, and may be null.
+     */
+    void poll(ReadableContent.Poll poll, Polls.Poll votes, Palette palette, int background, String said,
+            java.util.function.Consumer<Polls.Choice> voters) {
         removeAllViews();
         open = null;
         box.setColor(background);
         title(poll.question, palette, said + "Poll. ");
-        for (String option : poll.options) {
-            TextView row = line("• " + option, 14, palette.ink);
-            row.setContentDescription("Option. " + option);
-            row.setPadding(0, dp(4), 0, 0);
+        if (votes == null) {
+            for (String option : poll.options) option("• " + option, "Option. " + option, palette);
+        } else {
+            int most = votes.most();
+            for (Polls.Choice choice : votes.choices) {
+                option(choice.mine ? choice.text + "  ✓ your vote" : choice.text,
+                        "Option. " + choice.text + (choice.mine ? ", your vote" : ""), palette);
+                ProgressBar bar = new ProgressBar(getContext(), null, android.R.attr.progressBarStyleHorizontal);
+                bar.setMax(1000);
+                bar.setProgress(Polls.share(choice.votes, most));
+                bar.setProgressTintList(ColorStateList.valueOf(palette.linkStrong));
+                addView(bar, new LayoutParams(dp(WIDTH_DP - 28), dp(6)));
+                TextView count = line(Polls.count(choice.votes), 12, palette.secondary);
+                if (voters != null && !choice.voters.isEmpty()) {
+                    count.setText(Polls.count(choice.votes) + " · who voted");
+                    count.setMinHeight(dp(48));
+                    count.setGravity(Gravity.CENTER_VERTICAL);
+                    count.setFocusable(true);
+                    count.setContentDescription("Show who voted for " + choice.text + ", " + Polls.count(choice.votes));
+                    count.setOnClickListener(view -> voters.accept(choice));
+                }
+            }
         }
-        TextView note = line(ReadableContent.NO_VOTES, 13, palette.secondary);
+        TextView note = line(votes == null ? ReadableContent.NO_VOTES : ReadableContent.NO_VOTING, 13,
+                palette.secondary);
         note.setPadding(0, dp(8), 0, 0);
+    }
+
+    private void option(String shown, String said, Palette palette) {
+        TextView row = line(shown, 14, palette.ink);
+        row.setContentDescription(said);
+        row.setPadding(0, dp(4), 0, 0);
     }
 }

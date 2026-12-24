@@ -23,7 +23,7 @@ pub const MAX_POLL_OPTIONS: usize = 100;
 /// Longest stored question or option. A longer one is dropped.
 pub const MAX_POLL_TEXT_BYTES: usize = 2_048;
 /// Voter names listed for one option. The count is not limited.
-const MAX_VOTER_NAMES: usize = 100;
+pub(super) const MAX_VOTER_NAMES: usize = 100;
 // Rows kept. One past a cap is dropped, never an error.
 const MAX_POLLS: i64 = 10_000;
 const MAX_OPTION_ROWS: i64 = 100_000;
@@ -78,6 +78,12 @@ pub struct Poll {
     pub question: String,
     /// In creation order.
     pub options: Vec<PollChoice>,
+}
+
+impl std::fmt::Debug for Poll {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Poll").field("options", &self.options.len()).finish_non_exhaustive()
+    }
 }
 
 /// What a vote is checked against.
@@ -146,6 +152,7 @@ pub(super) fn retire_message(tx: &Transaction<'_>, thread: &str, id: &str) -> Re
 
 /// A chat was deleted or cleared. Rows no poll row has claimed go too: they could be its.
 pub(super) fn retire_thread(tx: &Transaction<'_>, thread: &str) -> Result<(), StorageError> {
+    super::sealed_votes::retire_thread(tx, thread)?;
     if !available(tx)? {
         return Ok(());
     }
