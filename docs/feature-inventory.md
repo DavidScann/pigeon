@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows covering 112 implemented, 33 partial and 33 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
+**178 rows covering 113 implemented, 34 partial and 31 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
 
 How to read it:
 
@@ -49,7 +49,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Active-now dot and row of active people | **partly**: built; whether Messenger answers this client is not known | `ActiveRow.java`, `web_connector/presence.rs` | live |
 | Notes row above chats | **no** | ref “Notes” | facts |
 | Stories row or Stories tab | **no** | ref “Add to story” | facts |
-| Bottom tabs and side menu | **no**: one list with compose and Settings | `NativeInboxView.java:347` | owner |
+| Bottom tabs and side menu | **yes**: Chats and Menu tabs with unread and request counts; no Stories or Notifications tab | `MainTabs.java`, `TabRules.java` | — |
 | Pull down to refresh | **yes**: reads the saved list again and retries a lost connection at once | `PullRefresh.java`, `MessengerSyncService.java` (`hurry`) | live |
 | Connection state shown | **yes** | `SettingsRows.java:21` | — |
 
@@ -132,7 +132,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Share a contact | **yes**: into plain chats | `PeopleScreen.java`, `gateway/share_contact.rs` | facts |
 | Create a poll | **partly**: plain groups | `ChatDetails.java:134` | live, facts |
 | Vote in a poll, see voters | **partly**: plain groups, with adding an option; encrypted polls show their question and options only | `PollCard.java`, `ReadableCard.java` | live, facts |
-| Create an event or reminder | **no** | ref “Create event” | facts |
+| Create an event or reminder | **partly**: a private reminder on a message, kept on this phone; no shared event | `ReminderPicker.java`, `ReminderReceiver.java`, ref “Create event” | facts |
 | Schedule a message | **no** | ref “Schedule message” | facts |
 | Send silently † | **no** | ref “Silent” | facts |
 | Word effects and message effects † | **no** | ref “You set %s as the word effect for %s.” | facts |
