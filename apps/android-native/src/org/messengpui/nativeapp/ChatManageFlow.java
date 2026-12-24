@@ -17,7 +17,10 @@ final class ChatManageFlow {
     /** Matches the numbers in {@code web_connector/manage.rs}. */
     static final int RENAME = 1, ADD = 2, REMOVE = 3, LEAVE = 4, DELETE = 5, MUTE = 6, CREATE = 7,
             ACCEPT = 8, BLOCK = 9, UNBLOCK = 10;
-    /** These two actions use the message APIs, never the native chat-management command numbers. */
+    /**
+     * These two actions use the message APIs, never the native chat-management command numbers. The
+     * second is "Remove for you" in an encrypted chat.
+     */
     static final int REMOVE_MESSAGE = 11, REMOVE_LOCAL = 12;
     /** Also a number in {@code web_connector/manage.rs}. */
     static final int NICKNAME = 13, QUICK_EMOJI = 14, THEME = 16;
@@ -40,6 +43,14 @@ final class ChatManageFlow {
     static final int RESET_INVITE = 31;
     /** An encrypted chat's disappearing setting; it has its own native call, like a message's removal. */
     static final int DISAPPEARING = 32;
+    /** "Delete chat" for an encrypted chat, on our own devices. Its own native call too. */
+    static final int DELETE_SEALED = 33;
+    /** The name of a command of the two above whose question said our other devices are told. */
+    private static final String TELL = "tell";
+    static final String REMOVED_UNTOLD = "Removed from this device. Your other devices weren\u2019t told.";
+    static final String REMOVED_UNKNOWN = "Removed from this device. Your other devices may not have been told.";
+    static final String DELETED_UNTOLD = "Deleted from this device. Your other devices weren\u2019t told.";
+    static final String DELETED_UNKNOWN = "Deleted from this device. Your other devices may not have been told.";
     static final String CONTACT_SENT = "Contact sent";
     static final String INVITE_RESET = "Invite link reset. The new link shows here once Messenger sends it.";
     static final int MAX_NICKNAME = 50;
@@ -200,6 +211,9 @@ final class ChatManageFlow {
         /** A one-to-one or group, with or without encryption. */
         boolean known() { return plain() || encrypted && (kind == 15 || kind == 16); }
 
+        /** An encrypted chat this device can name to another: a group, or one whose people are saved. */
+        boolean sealedDeletable() { return encrypted && (kind == 16 || kind == 15 && listed); }
+
         /** The chat's name or the other person's, or empty. A nickname comes first. */
         String shownName() {
             for (Member one : members) if (one.id.equals(peer) && !one.shown().isEmpty()) return one.shown();
@@ -253,8 +267,7 @@ final class ChatManageFlow {
         Option block = chat.peer.isEmpty() ? null : chat.blocked ? Option.UNBLOCK : Option.BLOCK;
         if (chat.held()) {
             if (chat.request()) out.add(Option.ACCEPT);
-            // Deleting an encrypted chat is not supported.
-            if (chat.plain()) out.add(Option.DELETE);
+            if (chat.plain() || chat.sealedDeletable()) out.add(Option.DELETE);
             if (restriction(chat) != null) out.add(restriction(chat));
             if (block != null) out.add(block);
             return out;
@@ -292,7 +305,7 @@ final class ChatManageFlow {
         return out;
     }
 
-    /** An encrypted chat: a group's name, photo and members, and the settings it offers. Never delete. */
+    /** An encrypted chat: a group's name, photo and members, the settings it offers, and delete. */
     private static void sealedOptions(Chat chat, Option block, List<Option> out) {
         if (chat.sealedGroup()) {
             out.add(Option.MEMBERS);
@@ -311,6 +324,7 @@ final class ChatManageFlow {
         if (chat.sealedGroup()) out.add(Option.LEAVE);
         if (restriction(chat) != null) out.add(restriction(chat));
         if (block != null) out.add(block);
+        if (chat.sealedDeletable()) out.add(Option.DELETE);
     }
 
     /** What to send, and the question asked first. A null title sends without asking. */
@@ -352,7 +366,8 @@ final class ChatManageFlow {
 
         /**
          * The command of an option that needs nothing typed or picked, or null for every other option.
-         * Delete is made for {@link Option#DELETE} and for nothing else; there is no fallback.
+         * Delete is made for {@link Option#DELETE} and for nothing else; there is no fallback. An
+         * encrypted chat's delete is {@link #deleteSealed}, which needs more than the chat.
          */
         static Command chosen(Option option, String thread, Chat chat) {
             switch (option) {
@@ -364,7 +379,7 @@ final class ChatManageFlow {
                 case UNBLOCK: return unblock(thread);
                 case RESTRICT: return restrict(thread, chat.who());
                 case UNRESTRICT: return unrestrict(thread, chat.who());
-                case DELETE: return delete(thread, chat.inGroup(), !chat.held());
+                case DELETE: return chat.encrypted ? null : delete(thread, chat.inGroup(), !chat.held());
                 default: return null;
             }
         }
@@ -477,13 +492,47 @@ final class ChatManageFlow {
                     seconds == 0 ? "Turn off" : "Turn on");
         }
 
-        static Command removeMessage(String thread, String id, boolean deviceOnly) {
-            return of(deviceOnly ? REMOVE_LOCAL : REMOVE_MESSAGE, thread, "", new String[]{ id }, 0)
-                    .asking(deviceOnly ? "Remove from this device?" : "Remove for you?",
-                            (deviceOnly ? "This removes the message only from this device. Your other devices keep it."
-                                    : "This removes the message from your account on all your devices.")
-                            + " Other people keep their copy. You can’t undo this.", "Remove");
+        /** A plain chat's message: the server removes it for the account. */
+        static Command removeMessage(String thread, String id) {
+            return of(REMOVE_MESSAGE, thread, "", new String[]{ id }, 0).asking("Remove for you?",
+                    "This removes the message from your account on all your devices. Other people keep their copy. "
+                            + "You can\u2019t undo this.", "Remove");
         }
+
+        /**
+         * An encrypted chat's message. {@code tell} says our other devices are told of it;
+         * {@code others} is 0 when the account is known to have none.
+         */
+        static Command removeSealed(String thread, String id, boolean tell, int others) {
+            return of(REMOVE_LOCAL, thread, tell ? TELL : "", new String[]{ id }, 0).asking(
+                    tell ? "Remove for you?" : "Remove from this device?",
+                    (tell ? "This will remove the message from your devices. Other chat members will still be able "
+                            + "to see it."
+                            : "This removes the message only from this device." + keeps(others)
+                                    + " Other people keep their copy.") + " You can\u2019t undo this.", "Remove");
+        }
+
+        /**
+         * "Delete chat" for an encrypted chat. {@code who} names it; {@code tell} and {@code others} are
+         * as for {@link #removeSealed}.
+         */
+        static Command deleteSealed(String thread, String who, boolean tell, int others, boolean stillInGroup,
+                boolean canLeave) {
+            String message = (who.isEmpty() ? "This chat" : "\u201C" + who + "\u201D")
+                    + (tell ? " will be deleted on your devices, not for others."
+                            : " will be deleted on this device only, not for others." + keeps(others))
+                    + " It cannot be undone.";
+            if (stillInGroup) message += " It does not leave the group: you stay a member and a new message "
+                    + "can bring the chat back.";
+            if (stillInGroup && canLeave) message += " To leave, use Leave group first.";
+            return of(DELETE_SEALED, thread, tell ? TELL : "", new String[0], 0).asking("Delete chat?", message,
+                    "Delete");
+        }
+
+        private static String keeps(int others) { return others == 0 ? "" : " Your other devices keep it."; }
+
+        /** Whether an encrypted removal or deletion is to be told to our other devices. */
+        boolean tells() { return (action == REMOVE_LOCAL || action == DELETE_SEALED) && TELL.equals(name); }
 
         /** {@code canLeave} is false where leaving is not offered, as for a held chat. */
         static Command delete(String thread, boolean stillInGroup, boolean canLeave) {
@@ -557,7 +606,12 @@ final class ChatManageFlow {
         boolean sendingAllowed();
         /** Queues off the main thread, then delivers a request number, or 0 when nothing was queued. */
         void request(Command command, LongConsumer done);
-        void removeLocal(String thread, String id, Consumer<Boolean> done);
+        /**
+         * Removes an encrypted message or chat from this device, and queues word of it to our other
+         * devices when the command {@link Command#tells tells}. Delivers 0 when nothing was removed, a
+         * negative number when nobody is being told, else the request number.
+         */
+        void removeSealed(Command command, LongConsumer done);
         String state(long request);
         String created(long request);
         /** Whether a new group's chat has been saved. */
@@ -567,6 +621,8 @@ final class ChatManageFlow {
     interface Screen {
         /** Ask before sending; exactly one of the two runs, also when the question cannot be shown. */
         void confirm(Command command, Runnable yes, Runnable no);
+        /** An encrypted removal or deletion has happened here; telling the others may still be open. */
+        default void removedHere(Command command) {}
         /** A short notice while nothing has an outcome yet. */
         void status(String text);
         /** {@code opened} is a new group's saved chat, else null. */
@@ -601,6 +657,22 @@ final class ChatManageFlow {
         if (outcome == Outcome.UNKNOWN && command.action == UNARCHIVE) return UNARCHIVE_UNKNOWN;
         if (outcome == Outcome.UNKNOWN && command.action == RESTRICT) return RESTRICT_UNKNOWN;
         return text(outcome);
+    }
+
+    /**
+     * What an encrypted removal or deletion came to. {@code PARTIAL} is one made here that our other
+     * devices were not told, {@code UNKNOWN} one they may not have been.
+     */
+    static String sealedText(Command command, Outcome outcome) {
+        boolean chat = command.action == DELETE_SEALED;
+        switch (outcome) {
+            case DONE:
+                if (chat) return "Chat deleted";
+                return command.tells() ? "Removed for you" : "Removed from this device";
+            case PARTIAL: return chat ? DELETED_UNTOLD : REMOVED_UNTOLD;
+            case UNKNOWN: return chat ? DELETED_UNKNOWN : REMOVED_UNKNOWN;
+            default: return chat ? "Couldn\u2019t delete this chat." : "Couldn\u2019t remove this message.";
+        }
     }
 
     /** What a confirmed restriction or its end says, or null for any other command. */
@@ -686,7 +758,8 @@ final class ChatManageFlow {
             screen.status(BUSY);
             return;
         }
-        if (command.action != REMOVE_LOCAL && !ready()) return;
+        // Removing from this device needs no connection and no switch.
+        if (!sealed(command) && !ready()) return;
         busy = true;
         if (command.title == null) {
             send(command, queued);
@@ -705,9 +778,16 @@ final class ChatManageFlow {
     }
 
     private void send(Command command, Runnable queued) {
-        if (command.action == REMOVE_LOCAL) {
-            port.removeLocal(command.thread, command.ids[0], removed -> {
-                if (!closed) finish(command, removed ? Outcome.DONE : Outcome.FAILED, null);
+        if (sealed(command)) {
+            port.removeSealed(command, request -> {
+                if (closed) return;
+                if (request == 0) {
+                    finish(command, Outcome.FAILED, null);
+                    return;
+                }
+                screen.removedHere(command);
+                if (request < 0) finish(command, command.tells() ? Outcome.PARTIAL : Outcome.DONE, null);
+                else await(command, request, timer.now() + TIMEOUT_MS);
             });
             return;
         }
@@ -727,6 +807,10 @@ final class ChatManageFlow {
             screen.status(SENDING);
             await(command, request, timer.now() + (command.action == PHOTO ? PHOTO_TIMEOUT_MS : TIMEOUT_MS));
         });
+    }
+
+    private static boolean sealed(Command command) {
+        return command.action == REMOVE_LOCAL || command.action == DELETE_SEALED;
     }
 
     /** One removal or disappearing setting in an outbox. A stale snapshot can predate the request. */
@@ -749,6 +833,8 @@ final class ChatManageFlow {
                     : "gone".equals(state) ? Outcome.GONE
                     : "partial".equals(state) ? Outcome.PARTIAL
                     : "failed".equals(state) ? Outcome.FAILED : Outcome.UNKNOWN;
+            // It is gone here whatever became of the word to our other devices.
+            if (sealed(command) && outcome == Outcome.FAILED) outcome = Outcome.PARTIAL;
             String created = outcome == Outcome.DONE && command.action == CREATE ? port.created(request) : null;
             if (created != null) awaitSaved(command, created, timer.now() + SAVED_TIMEOUT_MS);
             else finish(command, outcome, null);

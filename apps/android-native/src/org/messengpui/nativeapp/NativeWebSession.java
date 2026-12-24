@@ -142,8 +142,18 @@ final class NativeWebSession {
     static native int removalKindNative(String inbox, String account, String thread);
     /** Plain chats only. Returns the pending send number or 0 if refused. */
     static native long removeNative(long handle, String thread, String message);
-    /** Encrypted chats only. Writes the local inbox off the main thread and never uses the outbox. */
-    static native boolean removeLocalNative(long handle, String inbox, String account, String thread, String message);
+    /**
+     * Encrypted chats only, both: they delete from the local inbox, off the main thread, and with
+     * {@code tell} queue word of it to our own other devices. 0 when nothing was removed, -1 when
+     * nobody is being told, else the pending send number.
+     */
+    static native long removeSealedNative(long handle, String inbox, String account, String thread, String message,
+            boolean tell);
+    static native long deleteSealedNative(long handle, String inbox, String account, String thread, boolean tell);
+    /** 0 when the account has no other device, 1 when it has, -1 when that is not known. */
+    static native int otherDevicesNative(long handle);
+    /** Worker only. Whether an encrypted chat was deleted and nothing has come since. */
+    static native boolean deletedChatNative(String inbox, String account, String thread);
 
     /** Switches sending on or off for the running session. Off refuses new requests and prevents dispatch of waiting plain sends. */
     static native void setAllowSendNative(long handle, boolean allowed);

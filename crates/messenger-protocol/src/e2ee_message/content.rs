@@ -22,6 +22,7 @@ use super::common::{
 };
 use super::readable::{self, Contact, Place, PollText};
 use super::share::{MAX_PREVIEW_BYTES, Share};
+use super::sync::SyncAction;
 use super::wire::{Reader, WireError};
 use crate::link_card::{self, Card};
 
@@ -38,6 +39,9 @@ pub enum Content {
     Edit(Edit),
     /// `ApplicationData.revoke`: delete for everyone.
     Revoke(Revoke),
+    /// Deletions another device of the account made. Only that device's word counts: see
+    /// [`super::sync`].
+    Sync(Vec<SyncAction>),
     /// Image, video, audio, document or sticker. No download.
     Media(MediaStub),
     /// A shared post, reel, story or link.

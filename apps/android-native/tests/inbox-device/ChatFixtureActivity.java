@@ -13,6 +13,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 /** A separate package with no permissions, real inbox reader and a sender that always refuses. */
 public final class ChatFixtureActivity extends Activity {
@@ -811,8 +812,8 @@ public final class ChatFixtureActivity extends Activity {
                     : "chat-2".equals(thread) ? "failed" : "done";
         }
 
-        @Override public void removeLocal(String thread, String id, Consumer<Boolean> done) {
-            real.removeLocal(thread, id, done);
+        @Override public void removeSealed(ChatManageFlow.Command command, LongConsumer done) {
+            real.removeSealed(command, done);
         }
         @Override public String created(long request) { return real.created(request); }
         @Override public void saved(String thread, Consumer<Boolean> done) { real.saved(thread, done); }

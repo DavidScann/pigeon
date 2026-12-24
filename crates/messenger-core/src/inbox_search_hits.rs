@@ -53,7 +53,8 @@ impl InboxStore {
                         [thread, id],
                         |r| r.get::<_, bool>(0),
                     )?
-                || removals::stale(&tx, thread, timestamp_ms)?;
+                || removals::stale(&tx, thread, timestamp_ms)?
+                || super::sealed::cleared(&tx, thread, id, timestamp_ms)?;
             let saved = !gone
                 && tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM inbox_messages WHERE thread_id=?1 AND id=?2)",

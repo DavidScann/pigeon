@@ -147,7 +147,7 @@ pub(super) fn camera_media<'a>(parent: &Reader<'a>, sub: SubProtocolRef<'a>) -> 
 }
 
 /// The nested message in `field`, the last one winning.
-fn member<'a>(r: &mut Reader<'a>, field: u32) -> Option<Reader<'a>> {
+pub(super) fn member<'a>(r: &mut Reader<'a>, field: u32) -> Option<Reader<'a>> {
     let mut out = None;
     while let Some(f) = r.next_field().ok()? {
         if f.number == field {
@@ -158,7 +158,7 @@ fn member<'a>(r: &mut Reader<'a>, field: u32) -> Option<Reader<'a>> {
 }
 
 /// The nested message in `field` of a oneof: any later field replaces it.
-fn oneof<'a>(r: &mut Reader<'a>, field: u32) -> Option<Reader<'a>> {
+pub(super) fn oneof<'a>(r: &mut Reader<'a>, field: u32) -> Option<Reader<'a>> {
     let mut out = None;
     while let Some(f) = r.next_field().ok()? {
         out = if f.number == field { Some(f.nested(r).ok()?) } else { None };

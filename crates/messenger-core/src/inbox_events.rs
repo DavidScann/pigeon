@@ -133,7 +133,8 @@ impl InboxStore {
                 params![event.thread_id, event.id, event.timestamp_ms as i64],
                 |r| r.get(0),
             )?;
-            if refused || removals::removed_here(&tx, &event.id)? {
+            if refused || removals::removed_here(&tx, &event.id)?
+                || super::sealed::cleared(&tx, &event.thread_id, &event.id, event.timestamp_ms as i64)? {
                 continue;
             }
             let reworded = tx.execute(

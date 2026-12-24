@@ -1869,8 +1869,9 @@ final class NativeInboxAdapter extends BaseAdapter {
                 container.bind(null, null, new SwipeRow.Act[0], new String[0]);
                 return;
             }
-            // An encrypted chat cannot be archived or deleted.
-            SwipeRow.Act[] acts = row.encrypted ? new SwipeRow.Act[] {SwipeRow.Act.MUTE, SwipeRow.Act.MARK}
+            // An encrypted chat cannot be archived.
+            SwipeRow.Act[] acts = row.encrypted
+                    ? new SwipeRow.Act[] {SwipeRow.Act.MUTE, SwipeRow.Act.MARK, SwipeRow.Act.DELETE}
                     : new SwipeRow.Act[] {SwipeRow.Act.MUTE, SwipeRow.Act.MARK,
                             archivedList ? SwipeRow.Act.UNARCHIVE : SwipeRow.Act.ARCHIVE, SwipeRow.Act.DELETE};
             String[] labels = new String[acts.length];

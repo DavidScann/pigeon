@@ -22,8 +22,8 @@ use messenger_protocol::{
     mention::Mention,
     connector::Transport,
     e2ee_message::{
-        Edit, EphemeralSetting, MediaStub, Point, Reaction, Revoke, EncodeError, encode_location_application, encode_mention_application, encode_reply_application, encode::{random_franking_key, random_padding_len}, encode_edit_application,
-        encode_reaction_application, encode_revoke_application, encode_text_application, encode_timer_application, encode_transport,
+        Edit, EphemeralSetting, MediaStub, Point, Reaction, Revoke, SyncAction, EncodeError, encode_location_application, encode_mention_application, encode_reply_application, encode::{random_franking_key, random_padding_len}, encode_edit_application,
+        encode_reaction_application, encode_revoke_application, encode_sync_application, encode_text_application, encode_timer_application, encode_transport,
         encode::{encode_distribution_transport, encode_group_transport},
     },
 };
@@ -99,13 +99,16 @@ enum Outgoing<'a> {
     Revoke(&'a Revoke),
     /// The chat's disappearing setting in seconds, 0 for off. It has no content.
     Timer(u32),
+    /// A deletion, told to our own other devices only.
+    Sync(&'a SyncAction),
 }
 
 impl Outgoing<'_> {
     fn attrs(&self) -> ContentAttrs {
         match self {
             // The web client's stanza type for a message without a payload is "text" too.
-            Self::Text(_) | Self::Reply { .. } | Self::Mention { .. } | Self::Location(_) | Self::Timer(_) => ContentAttrs::TEXT,
+            Self::Text(_) | Self::Reply { .. } | Self::Mention { .. } | Self::Location(_) | Self::Timer(_)
+            | Self::Sync(_) => ContentAttrs::TEXT,
             Self::Media(stub) if stub.voice_note == Some(true) => ContentAttrs::media(Some("ptt")),
             Self::Media(stub) => ContentAttrs::media(stub.kind.map(crate::media::label)),
             Self::Reaction(_) => ContentAttrs::REACTION,
@@ -228,6 +231,33 @@ impl<T: Transport> Client<T> {
     /// is looked up. Same at-most-once contract as [`Client::send_text`].
     pub fn send_timer(&mut self, peer: &str, seconds: u32, timeout: Duration) -> SendReport {
         self.send_payload(peer, Outgoing::Timer(seconds), timeout)
+    }
+
+    /// Tells the account's other devices about a deletion made here. It takes no recipient: the
+    /// message is addressed to ourselves and sealed for our own other devices, so nobody else gets a
+    /// copy, whatever chat `action` names. Without another device it is not sent
+    /// ([`NotSentReason::NoOtherDevice`]). Same at-most-once contract as [`Client::send_text`].
+    pub fn send_sync(&mut self, action: &SyncAction, timeout: Duration) -> SendReport {
+        let own_user = self.device.account_id().to_string();
+        self.send_payload(&own_user, Outgoing::Sync(action), timeout)
+    }
+
+    /// Whether the account has a device besides this one, as far as the last device lookup showed.
+    /// `None` before one, or since a notice that our devices changed.
+    pub fn other_devices(&self) -> Option<bool> {
+        let this = self.device.wa_device_id();
+        self.device_cache
+            .get(&self.device.account_id().to_string())
+            .map(|devices| devices.iter().any(|device| Some(*device) != this))
+    }
+
+    /// [`Client::other_devices`], asking the server when it is not known. Reads only.
+    pub fn look_up_other_devices(&mut self, timeout: Duration) -> Option<bool> {
+        if !self.is_online() { return None; }
+        let own_user = self.device.account_id().to_string();
+        // A failure leaves it unknown.
+        let _ = self.lookup_devices(&[own_user], false, timeout);
+        self.other_devices()
     }
 
     /// Makes the sends inside `send` state `timer` beside their content. Reactions, edits and
@@ -653,6 +683,9 @@ impl<T: Transport> Client<T> {
             Outgoing::Revoke(revoke) => encode_revoke_application(revoke, &franking_key),
             Outgoing::Timer(_) if in_group => return Err(NotSentReason::InvalidRecipient),
             Outgoing::Timer(seconds) => encode_timer_application(seconds, &franking_key),
+            // Never anywhere but to ourselves, however it was asked for.
+            Outgoing::Sync(_) if in_group || chat.user != own_user => return Err(NotSentReason::InvalidRecipient),
+            Outgoing::Sync(action) => encode_sync_application(action, &franking_key),
         }.map_err(|e| match e {
             EncodeError::EmptyText | EncodeError::TextTooLong { .. }
             | EncodeError::EmptyTarget | EncodeError::ReactionTooLong { .. }

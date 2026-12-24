@@ -232,7 +232,7 @@ fn row_of(conn: &Connection, id: &str) -> Result<Option<(String, String)>, Stora
         .optional()?)
 }
 
-fn mark_gone(tx: &Transaction<'_>, id: &str, thread: Option<&str>) -> Result<(), StorageError> {
+pub(super) fn mark_gone(tx: &Transaction<'_>, id: &str, thread: Option<&str>) -> Result<(), StorageError> {
     tx.prepare_cached(
         "INSERT OR REPLACE INTO inbox_expiry(message_id,thread_id,deadline_ms,read_window_ms)
          VALUES(?1,?2,?3,NULL)",

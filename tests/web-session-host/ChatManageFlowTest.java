@@ -32,11 +32,14 @@ public final class ChatManageFlowTest {
         int questions, closed;
         Runnable yes, no;
         LongConsumer pending;
-        final List<String> local = new ArrayList<>();
-        public void removeLocal(String thread, String id, Consumer<Boolean> done) {
-            local.add(thread + "|" + id);
-            done.accept(saved);
+        final List<String> local = new ArrayList<>(), gone = new ArrayList<>();
+        /** What the next encrypted removal comes to: 0 nothing, -1 here only, else a request number. */
+        long removal;
+        public void removeSealed(ChatManageFlow.Command command, LongConsumer done) {
+            local.add(command.thread + "|" + String.join(",", command.ids) + "|" + command.tells());
+            done.accept(removal);
         }
+        @Override public void removedHere(ChatManageFlow.Command command) { gone.add(command.thread); }
         final ChatManageFlow flow = new ChatManageFlow(this, this, this);
 
         public long now() { return now; }
@@ -113,19 +116,23 @@ public final class ChatManageFlowTest {
         for (String kind : new String[]{ "1", "2" })
             check(options("1", kind, "1", "1").isEmpty(), "a plain kind marked encrypted offers nothing");
         check(options("1", "15", "1", "1").equals(Arrays.asList(ChatManageFlow.Option.QUICK_EMOJI,
-                ChatManageFlow.Option.THEME, ChatManageFlow.Option.ARCHIVE)),
+                ChatManageFlow.Option.THEME, ChatManageFlow.Option.ARCHIVE, ChatManageFlow.Option.DELETE)),
                 "an encrypted one-to-one without a peer has no one to name or block");
         check(options("1", "16", "1", "1").equals(Arrays.asList(ChatManageFlow.Option.MEMBERS,
                 ChatManageFlow.Option.RENAME, ChatManageFlow.Option.PHOTO, ChatManageFlow.Option.QUICK_EMOJI,
-                ChatManageFlow.Option.THEME, ChatManageFlow.Option.ARCHIVE, ChatManageFlow.Option.LEAVE)),
-                "an encrypted group offers its settings and never delete");
-        check(options("1", "16", "0", "1").equals(Arrays.asList(ChatManageFlow.Option.ARCHIVE)),
-                "a left encrypted group can only be put away");
+                ChatManageFlow.Option.THEME, ChatManageFlow.Option.ARCHIVE, ChatManageFlow.Option.LEAVE,
+                ChatManageFlow.Option.DELETE)),
+                "an encrypted group offers its settings and delete");
+        check(options("1", "16", "0", "1").equals(Arrays.asList(ChatManageFlow.Option.ARCHIVE,
+                ChatManageFlow.Option.DELETE)), "a left encrypted group can be put away or deleted");
+        check(!options("1", "15", "1", "0").contains(ChatManageFlow.Option.DELETE),
+                "a one-to-one whose people are not saved cannot be named to our other devices");
         for (String folder : new String[]{ "1", "2", "4" }) {
             List<ChatManageFlow.Option> held = ChatManageFlow.options(ChatManageFlow.Chat.parse(new String[]{
                     "1", "16", "1", "1", "Synthetic", "0", folder, "", "0", "0" , "", "", "0", "13 14 16 19 20", "0"}));
-            check(held.equals("4".equals(folder) ? Arrays.<ChatManageFlow.Option>asList()
-                    : Arrays.asList(ChatManageFlow.Option.ACCEPT)), "a held encrypted group");
+            check(held.equals("4".equals(folder) ? Arrays.asList(ChatManageFlow.Option.DELETE)
+                    : Arrays.asList(ChatManageFlow.Option.ACCEPT, ChatManageFlow.Option.DELETE)),
+                    "a held encrypted group");
         }
         check(options("0", "3", "1", "1").isEmpty() && ChatManageFlow.options(null).isEmpty(), "unknown kinds");
         check(options("0", "2", "1", "1").equals(Arrays.asList(ChatManageFlow.Option.MEMBERS,
@@ -163,7 +170,7 @@ public final class ChatManageFlowTest {
             check(ChatManageFlow.options(direct("0", "1", folder, "1"))
                     .equals(Arrays.asList(accept, delete, unblock)), "a blocked request");
             check(ChatManageFlow.options(direct("1", "15", folder, "0"))
-                    .equals(Arrays.asList(accept, block)), "an encrypted request cannot be deleted here");
+                    .equals(Arrays.asList(accept, delete, block)), "an encrypted request");
             ChatManageFlow.Chat group = ChatManageFlow.Chat.parse(new String[]{ "0", "2", "1", "1", "Synthetic",
                     "0", folder, "", "0", "0" , "", "", "0", "13 14 16 19 20", "0"});
             check(ChatManageFlow.options(group).equals(Arrays.asList(accept, delete)), "a group request");
@@ -178,9 +185,9 @@ public final class ChatManageFlowTest {
             check(ChatManageFlow.options(direct("0", "1", folder, "1"))
                     .equals(Arrays.asList(nicknames, mute, away, unblock, delete)), "blocked in chats");
             check(ChatManageFlow.options(direct("1", "15", folder, "0"))
-                    .equals(Arrays.asList(nicknames, emoji, theme, away, restrict, block)), "encrypted one-to-one");
+                    .equals(Arrays.asList(nicknames, emoji, theme, away, restrict, block, delete)), "encrypted one-to-one");
             check(ChatManageFlow.options(direct("1", "15", folder, "1"))
-                    .equals(Arrays.asList(nicknames, away, unblock)), "blocked encrypted one-to-one");
+                    .equals(Arrays.asList(nicknames, away, unblock, delete)), "blocked encrypted one-to-one");
         }
         check(ChatManageFlow.heldOptions(direct("0", "1", "1", "0")).equals(Arrays.asList(accept, delete, block))
                 && ChatManageFlow.heldOptions(direct("0", "1", "0", "1")).equals(Arrays.asList(unblock))
@@ -371,7 +378,7 @@ public final class ChatManageFlowTest {
         List<ChatManageFlow.Option> all = ChatManageFlow.options(direct("1", "15", "0", "0"));
         check(all.equals(Arrays.asList(ChatManageFlow.Option.NICKNAMES, ChatManageFlow.Option.QUICK_EMOJI,
                 ChatManageFlow.Option.THEME, ChatManageFlow.Option.ARCHIVE, ChatManageFlow.Option.RESTRICT,
-                ChatManageFlow.Option.BLOCK)),
+                ChatManageFlow.Option.BLOCK, ChatManageFlow.Option.DELETE)),
                 "an encrypted one-to-one: " + all);
         String[][] without = { {"14 16 19 20", "NICKNAMES"}, {"13 16 19 20", "QUICK_EMOJI"},
                 {"13 14 19 20", "THEME"}, {"13 14 16 20", "ARCHIVE"} };
@@ -384,8 +391,9 @@ public final class ChatManageFlowTest {
         check(ChatManageFlow.options(sealedDirect("3", "13 14 16 19 20")).contains(ChatManageFlow.Option.UNARCHIVE)
                 && !ChatManageFlow.options(sealedDirect("3", "13 14 16 19"))
                         .contains(ChatManageFlow.Option.UNARCHIVE), "unarchive is turned off by its own number");
+        // Deleting is not a setting the session lists.
         check(ChatManageFlow.options(sealedDirect("0", "")).equals(Arrays.asList(ChatManageFlow.Option.RESTRICT,
-                ChatManageFlow.Option.BLOCK)),
+                ChatManageFlow.Option.BLOCK, ChatManageFlow.Option.DELETE)),
                 "nothing listed, nothing offered");
         check(!sealedDirect("0", "113 141").offers(ChatManageFlow.NICKNAME), "a number is matched whole");
     }
@@ -494,11 +502,16 @@ public final class ChatManageFlowTest {
     }
 
     private static void messageRemoval() {
-        ChatManageFlow.Command local = ChatManageFlow.Command.removeMessage("42", "m1", true);
-        ChatManageFlow.Command account = ChatManageFlow.Command.removeMessage("42", "m2", false);
-        check(local.message.contains("only from this device") && account.message.contains("all your devices")
-                && account.message.contains("Other people keep") && local.message.contains("Other people keep"),
-                "confirmation explains exactly which copies are affected");
+        ChatManageFlow.Command local = ChatManageFlow.Command.removeSealed("42", "m1", false, 1);
+        ChatManageFlow.Command everywhere = ChatManageFlow.Command.removeSealed("42", "m1", true, 1);
+        ChatManageFlow.Command account = ChatManageFlow.Command.removeMessage("42", "m2");
+        check(local.message.contains("only from this device") && local.message.contains("other devices keep it")
+                && everywhere.title.equals("Remove for you?") && everywhere.message.contains("from your devices")
+                && everywhere.message.contains("still be able to see it")
+                && account.message.contains("all your devices") && account.message.contains("Other people keep")
+                && local.message.contains("Other people keep"), "confirmation explains exactly which copies are affected");
+        check(!ChatManageFlow.Command.removeSealed("42", "m1", false, 0).message.contains("other devices")
+                && local.title.equals("Remove from this device?"), "no other device to keep it");
         Harness h = new Harness();
         h.online = h.sending = false;
         h.start(account);
@@ -508,16 +521,19 @@ public final class ChatManageFlowTest {
         h.no.run();
         h.yes.run();
         check(h.local.isEmpty(), "canceled confirmation cannot be reused");
-        h.saved = true;
+        h.removal = -1;
         h.start(local);
         h.yes.run();
         h.yes.run();
-        check(h.local.equals(Arrays.asList("42|m1")) && h.sent.isEmpty() && h.tasks.isEmpty()
+        check(h.local.equals(Arrays.asList("42|m1|false")) && h.sent.isEmpty() && h.tasks.isEmpty()
                 && h.outcomes.equals(Arrays.asList(ChatManageFlow.Outcome.DONE)), "one local write, no server request");
-        h.saved = false;
+        check("Removed from this device".equals(ChatManageFlow.sealedText(local, ChatManageFlow.Outcome.DONE)),
+                "says where it went from");
+        h.removal = 0;
         h.start(local);
         h.yes.run();
-        check(h.outcomes.get(1) == ChatManageFlow.Outcome.FAILED, "local failure reported");
+        check(h.outcomes.get(1) == ChatManageFlow.Outcome.FAILED && h.gone.equals(Arrays.asList("42")),
+                "local failure reported, and nothing said to be gone");
         h.online = h.sending = true;
         h.start(account);
         h.sending = false;
@@ -534,6 +550,59 @@ public final class ChatManageFlowTest {
         for (String[] pair : new String[][]{{"queued","sent"},{"sending","sent"},{"confirmed","done"},
                 {"unconfirmed","unknown"},{"not_sent","failed"},{"rejected","failed"}})
             check(ChatManageFlow.removalState(new NativeSendFlow.Outcome(pair[0], null, 0)).equals(pair[1]), pair[0]);
+    }
+
+    private static void encryptedDeletion() {
+        ChatManageFlow.Command told = ChatManageFlow.Command.deleteSealed("42", "Sam", true, 1, false, true);
+        check(told.action == ChatManageFlow.DELETE_SEALED && told.tells() && told.title.equals("Delete chat?")
+                && told.message.contains("\u201CSam\u201D") && told.message.contains("on your devices, not for others")
+                && told.message.contains("cannot be undone"), "names the chat and says whose copies go");
+        ChatManageFlow.Command here = ChatManageFlow.Command.deleteSealed("42", "Sam", false, 1, false, true);
+        check(!here.tells() && here.message.contains("this device only")
+                && here.message.contains("other devices keep it") && here.message.contains("cannot be undone"), "here only");
+        check(!ChatManageFlow.Command.deleteSealed("42", "", false, 0, false, true).message.contains("other devices"),
+                "no other device");
+        check(ChatManageFlow.Command.deleteSealed("42", "Trip", true, 1, true, true).message.contains("does not leave")
+                && ChatManageFlow.Command.deleteSealed("42", "Trip", true, 1, true, false).message.endsWith("back."),
+                "a member stays one");
+        // The plain delete task is never made for an encrypted chat.
+        check(ChatManageFlow.Command.chosen(ChatManageFlow.Option.DELETE, "42", direct("1", "15", "0", "0")) == null,
+                "not the plain task");
+
+        // What the request came to, and what became of the word to our other devices.
+        for (String[] pair : new String[][]{{"done", "DONE"}, {"failed", "PARTIAL"}, {"unknown", "UNKNOWN"},
+                {"absent", "UNKNOWN"}}) {
+            Harness h = new Harness();
+            h.removal = 7;
+            h.start(told);
+            h.yes.run();
+            h.yes.run();
+            check(h.gone.equals(Arrays.asList("42")) && h.outcomes.isEmpty(), "gone here before the answer");
+            h.state = pair[0];
+            h.advance(1_000);
+            check(h.outcomes.equals(Arrays.asList(ChatManageFlow.Outcome.valueOf(pair[1]))) && h.local.size() == 1
+                    && h.sent.isEmpty(), "asked once: " + pair[0]);
+        }
+        Harness h = new Harness();
+        h.removal = -1;
+        h.online = h.sending = false;
+        h.start(here);
+        h.yes.run();
+        h.start(told);
+        h.yes.run();
+        check(h.outcomes.equals(Arrays.asList(ChatManageFlow.Outcome.DONE, ChatManageFlow.Outcome.PARTIAL))
+                && h.local.equals(Arrays.asList("42||false", "42||true")) && h.sent.isEmpty() && h.tasks.isEmpty(),
+                "deleted while offline with sending off; a question that promised word says none went");
+        check("Chat deleted".equals(ChatManageFlow.sealedText(here, ChatManageFlow.Outcome.DONE))
+                && ChatManageFlow.sealedText(told, ChatManageFlow.Outcome.PARTIAL).contains("weren\u2019t told")
+                && ChatManageFlow.sealedText(told, ChatManageFlow.Outcome.UNKNOWN).contains("may not have been")
+                && ChatManageFlow.sealedText(told, ChatManageFlow.Outcome.FAILED).contains("Couldn\u2019t delete"),
+                "said in words");
+        h.removal = 0;
+        h.gone.clear();
+        h.start(told);
+        h.yes.run();
+        check(h.gone.isEmpty() && h.outcomes.get(2) == ChatManageFlow.Outcome.FAILED, "nothing was removed");
     }
 
     private static void nicknames() {
@@ -668,7 +737,8 @@ public final class ChatManageFlowTest {
             for (ChatManageFlow.Option option : ChatManageFlow.Option.values()) {
                 ChatManageFlow.Command command = ChatManageFlow.Command.chosen(option, "42", chat);
                 check((command != null && command.action == ChatManageFlow.DELETE)
-                        == (option == ChatManageFlow.Option.DELETE), "only the delete option deletes: " + option);
+                        == (option == ChatManageFlow.Option.DELETE && !chat.encrypted),
+                        "only the delete option deletes: " + option);
                 if (option == ChatManageFlow.Option.ARCHIVE)
                     check(command != null && command.action == ChatManageFlow.ARCHIVE, "archive archives");
                 if (option == ChatManageFlow.Option.UNARCHIVE)
@@ -949,6 +1019,7 @@ public final class ChatManageFlowTest {
         contactCardsAndUnblocking();
         restrictions();
         messageRemoval();
+        encryptedDeletion();
         whatIsOffered();
         heldChatsOfferOnlyAcceptDeleteAndBlock();
         acceptAndBlock();

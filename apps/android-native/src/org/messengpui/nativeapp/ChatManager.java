@@ -149,11 +149,41 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
 
     void removalKind(String thread, IntConsumer done) {
         background(() -> NativeWebSession.removalKindNative(path, account, thread), 0,
-                kind -> done.accept(kind == NativeWebSession.REMOVE_ACCOUNT && !sendingAllowed() ? 0 : kind));
+                kind -> {
+                    if (kind == NativeWebSession.REMOVE_ACCOUNT && !sendingAllowed()) done.accept(0);
+                    // In an encrypted chat it is "for you" too when our other devices will be told.
+                    else if (kind == NativeWebSession.REMOVE_DEVICE && tells(otherDevices()))
+                        done.accept(NativeWebSession.REMOVE_ACCOUNT);
+                    else done.accept(kind);
+                });
     }
 
-    void removeMessage(String thread, String id, boolean deviceOnly) {
-        if (usable()) flow.start(ChatManageFlow.Command.removeMessage(thread, id, deviceOnly), null);
+    /** The route is read again: a menu's label does not say which kind of chat this is. */
+    void removeMessage(String thread, String id) {
+        if (!usable()) return;
+        background(() -> NativeWebSession.removalKindNative(path, account, thread), 0, kind -> {
+            if (kind == NativeWebSession.REMOVE_ACCOUNT) {
+                flow.start(ChatManageFlow.Command.removeMessage(thread, id), null);
+            } else if (kind == NativeWebSession.REMOVE_DEVICE) {
+                int others = otherDevices();
+                flow.start(ChatManageFlow.Command.removeSealed(thread, id,
+                        tells(others) && !id.startsWith("mid."), others), null);
+            }
+        });
+    }
+
+    /** 0 when the account is known to have no other device, 1 when it has, -1 when not known. */
+    private int otherDevices() {
+        long session = handle();
+        if (session == 0) return -1;
+        try { return NativeWebSession.otherDevicesNative(session); }
+        catch (RuntimeException | LinkageError unavailable) { return -1; }
+    }
+
+    /** Whether a removal made now would be told to our other devices. */
+    private boolean tells(int others) {
+        return others != 0 && sendingAllowed() && handle() != 0
+                && MessengerSyncState.get().canSend(NativeSendFlow.Kind.ENCRYPTED);
     }
 
     void pin(String thread, String id, boolean pin) {
@@ -179,10 +209,15 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
 
     /** The saved chat, or null when it cannot be read. */
     void load(String thread, Consumer<ChatManageFlow.Chat> done) {
-        background(() -> ChatManageFlow.Chat.parse(NativeChatManager.infoNative(path, account, thread)),
-                null, chat -> {
+        boolean[] gone = { false };
+        background(() -> {
+            ChatManageFlow.Chat chat = ChatManageFlow.Chat.parse(NativeChatManager.infoNative(path, account, thread));
+            // An encrypted chat's deletion keeps what the chat is, so that a new message can be filed.
+            gone[0] = chat != null && chat.encrypted && NativeWebSession.deletedChatNative(path, account, thread);
+            return chat;
+        }, null, chat -> {
                     // A deleted chat that a new message brought back is a chat again.
-                    if (chat != null) deleted.remove(thread);
+                    if (chat != null && !gone[0]) deleted.remove(thread);
                     done.accept(chat);
                 });
     }
@@ -390,7 +425,14 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                 mute(thread, chat);
                 break;
             default:
-                ChatManageFlow.Command command = ChatManageFlow.Command.chosen(option, thread, chat);
+                ChatManageFlow.Command command;
+                if (option == ChatManageFlow.Option.DELETE && chat.encrypted) {
+                    int others = otherDevices();
+                    command = ChatManageFlow.Command.deleteSealed(thread, chat.shownName(), tells(others), others,
+                            chat.sealedGroup(), !chat.held());
+                } else {
+                    command = ChatManageFlow.Command.chosen(option, thread, chat);
+                }
                 if (command != null) flow.start(command, null);
         }
     }
@@ -428,7 +470,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         load(thread, chat -> {
             if (chat == null) return;
             LinearLayout row = new LinearLayout(activity);
-            for (ChatManageFlow.Option option : ChatManageFlow.heldOptions(chat)) {
+            List<ChatManageFlow.Option> options = ChatManageFlow.heldOptions(chat);
+            for (ChatManageFlow.Option option : options) {
                 String label = ChatDetails.label(option);
                 boolean harmful = option == ChatManageFlow.Option.DELETE || option == ChatManageFlow.Option.BLOCK;
                 String spoken = option == ChatManageFlow.Option.BLOCK || option == ChatManageFlow.Option.UNBLOCK
@@ -437,7 +480,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                         () -> choose(option, thread, chat, refresh)), new LinearLayout.LayoutParams(0, -2, 1));
             }
             column.addView(row, new LinearLayout.LayoutParams(-1, -2));
-            if (chat.encrypted && chat.held()) {
+            // Its people are not saved yet, so there is nothing here to name to our other devices.
+            if (chat.encrypted && chat.held() && !options.contains(ChatManageFlow.Option.DELETE)) {
                 TextView note = text("Delete encrypted chats in Meta's Messenger.", 14, palette.muted);
                 ScreenParts.inCenter(note);
                 note.setPadding(dp(16), 0, dp(16), dp(12));
@@ -923,9 +967,13 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     @Override public void finished(ChatManageFlow.Command command, ChatManageFlow.Outcome outcome, String opened) {
         if (!usable()) return;
         boolean done = outcome == ChatManageFlow.Outcome.DONE;
-        if (command.action == ChatManageFlow.REMOVE_LOCAL || command.action == ChatManageFlow.REMOVE_MESSAGE) {
+        if (command.action == ChatManageFlow.REMOVE_LOCAL || command.action == ChatManageFlow.DELETE_SEALED) {
+            status(ChatManageFlow.sealedText(command, outcome));
+            return;
+        }
+        if (command.action == ChatManageFlow.REMOVE_MESSAGE) {
             if (done) {
-                status(command.action == ChatManageFlow.REMOVE_LOCAL ? "Removed from this device" : "Removed for you");
+                status("Removed for you");
             } else {
                 status(outcome == ChatManageFlow.Outcome.UNKNOWN ? "Removal wasn’t confirmed. Check the chat."
                         : "Couldn’t remove this message.");
@@ -1030,14 +1078,28 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         }, 0L, done::accept);
     }
 
-    @Override public void removeLocal(String thread, String id, Consumer<Boolean> done) {
+    @Override public void removeSealed(ChatManageFlow.Command command, LongConsumer done) {
         long session = handle();
+        requestedOn = session;
+        requestedSend = true;
         background(() -> {
-            if (MessengerSyncState.signingOut || handle() != session) return false;
-            boolean removed = NativeWebSession.removeLocalNative(session, path, account, thread, id);
-            if (removed) NativeInbox.Changes.publish(path, account);
-            return removed;
-        }, false, done);
+            if (MessengerSyncState.signingOut || handle() != session) return 0L;
+            long result = command.action == ChatManageFlow.DELETE_SEALED
+                    ? NativeWebSession.deleteSealedNative(session, path, account, command.thread, command.tells())
+                    : NativeWebSession.removeSealedNative(session, path, account, command.thread, command.ids[0],
+                            command.tells());
+            if (result != 0) NativeInbox.Changes.publish(path, account);
+            return result;
+        }, 0L, done::accept);
+    }
+
+    @Override public void removedHere(ChatManageFlow.Command command) {
+        if (!usable() || command.action != ChatManageFlow.DELETE_SEALED) return;
+        deleted.add(command.thread);
+        MessageNotifier.cancelThread(activity, command.thread);
+        ChatShortcuts.drop(activity, account, command.thread);
+        reloadMembers(command.thread);
+        if (changed != null) changed.run();
     }
 
     /** Request numbers restart with each session, so a state is only read from the one that was asked. */
