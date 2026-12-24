@@ -337,8 +337,7 @@ fn add_sounds(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// A plain group with event lines around its messages, the newest thing being an event, and one nickname.
-/// A plain chat with quick reactions held to three sizes, one sent at the usual size, and some words.
+/// A plain chat named "Held emoji" with the same thumbs-up held to sizes 1, 2 and 3, once at the usual size, and some words.
 fn add_held(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     const CHAT: &str = "held";
     const START: u64 = 1_766_400_000_000;
@@ -350,7 +349,7 @@ fn add_held(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
         account: ACCOUNT.into(),
         expected_checkpoint: expected,
         next_checkpoint: "held-1".into(),
-        messages: vec![row("h0", "👍", 0), row("h1", "👍", 1), row("h2", "🔥", 2), row("h3", "😂", 3), row("hw", "words", 4)],
+        messages: vec![row("h0", "👍", 0), row("h1", "👍", 1), row("h2", "👍", 2), row("h3", "👍", 3), row("hw", "words", 4)],
     })?;
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
         thread_id: CHAT.into(), name: Some("Held emoji".into()), kind: 1, encrypted: false,
@@ -361,6 +360,7 @@ fn add_held(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// A plain group with event lines around its messages, the newest thing being an event, and one nickname.
 fn add_events(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     const CHAT: &str = "700";
     const START: u64 = 1_766_300_000_000;
