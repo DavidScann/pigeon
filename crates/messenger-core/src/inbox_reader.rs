@@ -1,6 +1,7 @@
 //! Reuse only a successful quick_check of the same local inbox. Each page
-//! gets a fresh SQLite connection and a single read transaction for the
-//! metadata checks, any required integrity scan, and the actual rows.
+//! gets its own read transaction for the metadata checks, any required
+//! integrity scan, and the actual rows. The connection behind it is reused only
+//! while the change watch proves nothing touched the file; otherwise it is new.
 
 use super::{
     InboxPage, InboxStore, MessageKind, PageRequest, StorageError, ThreadList, ThreadMeta, ThreadMetaPage, error,
@@ -13,6 +14,7 @@ use std::{
     fs,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -45,8 +47,13 @@ pub struct ThreadSummaryPage {
 }
 
 /// Worker-local reader for app-private files. Drop it to release its one
-/// optional change watch. No connection, transaction, rows or cursors survive
-/// a call. A failed read also forgets the last successful integrity scan.
+/// optional change watch and its one optional idle connection. No transaction,
+/// statement in progress, rows, cursors or SQLite lock survive a call. The idle
+/// connection is kept only together with a working watch, and only for the file
+/// whose name, device, inode, size, times, link count, header and watch are all
+/// unchanged, so each read still sees the latest commit in its own transaction.
+/// Any other case, and any failed read, closes it and forgets the last successful
+/// integrity scan. Without a usable watch every read opens a new connection.
 ///
 /// Assumes a local filesystem, ordinary SQLite DELETE-mode writers and an
 /// app-owned directory. A raw rewrite via writable mmap, remote filesystem
@@ -63,6 +70,7 @@ pub struct InboxReader {
 
 struct CheckedRead<T> {
     value: T,
+    db: Connection,
     watch: Option<fs::File>,
     header: [u8; 100],
 }
@@ -72,6 +80,8 @@ struct Validated {
     file: DatabaseFile,
     header: [u8; 100],
     watch: fs::File,
+    // Idle: no transaction or lock. Mutex only keeps the reader Sync.
+    db: Mutex<Connection>,
 }
 
 #[derive(PartialEq)]
@@ -123,6 +133,8 @@ impl DatabaseFile {
     }
 
     fn open(&self) -> Result<(Connection, [u8; 100]), StorageError> {
+        #[cfg(test)]
+        OPENS.set(OPENS.get() + 1);
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
@@ -654,6 +666,7 @@ impl InboxReader {
                 attempts += 1;
                 if let Some(CheckedRead {
                     value,
+                    db,
                     watch,
                     header,
                 }) = Self::read_once(path, account, &file, previous.take(), &query)?
@@ -663,6 +676,7 @@ impl InboxReader {
                         file,
                         header,
                         watch,
+                        db: Mutex::new(db),
                     });
                     return Ok(value);
                 }
@@ -691,12 +705,24 @@ impl InboxReader {
         previous: Option<Validated>,
         query: &impl Fn(&rusqlite::Transaction<'_>) -> Result<T, StorageError>,
     ) -> Result<Option<CheckedRead<T>>, StorageError> {
-        let (mut db, header) = file.open()?;
-        let validated = previous.filter(|v| {
-            v.account == account && v.file == *file && v.header == header && unchanged(&v.watch)
+        // Take back the idle connection only if everything the fresh path would
+        // test still holds, and its own header read agrees. Else open a new one.
+        let held = previous.and_then(|v| {
+            if v.account != account || v.file != *file || !unchanged(&v.watch) {
+                return None;
+            }
+            let db = v.db.into_inner().unwrap_or_else(|e| e.into_inner());
+            (rollback_header(&db).ok()? == v.header).then_some((db, v.header, v.watch))
         });
+        let (mut db, header, validated) = match held {
+            Some((db, header, watch)) => (db, header, Some(watch)),
+            None => {
+                let (db, header) = file.open()?;
+                (db, header, None)
+            }
+        };
         let check_integrity = validated.is_none();
-        let watch = validated.map(|v| v.watch).or_else(|| file.watch());
+        let watch = validated.or_else(|| file.watch());
         if !file.is_current(path, &db)? {
             return Ok(None);
         }
@@ -714,6 +740,7 @@ impl InboxReader {
         tx.commit()?;
         Ok(Some(CheckedRead {
             value,
+            db,
             watch,
             header,
         }))
@@ -722,6 +749,7 @@ impl InboxReader {
 
 #[cfg(test)]
 thread_local! {
+    static OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static INTEGRITY_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -873,4 +901,256 @@ fn journal_wait_is_bounded_and_restarts_validation_on_the_same_file_only() {
     }
     assert_eq!(INTEGRITY_SCANS.get(), 2);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+mod reuse_tests {
+    use super::*;
+    use crate::sqlite::inbox::InboxMessage;
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "messenger-reader-reuse-{name}-{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+        fn db(&self) -> PathBuf {
+            self.0.join("inbox.sqlite")
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn seed(path: &Path, account: &str, tag: &str, count: usize) -> InboxStore {
+        let mut store = InboxStore::open(path, account).unwrap();
+        add(&mut store, account, tag, 0, count);
+        store
+    }
+
+    fn add(store: &mut InboxStore, account: &str, tag: &str, from: usize, count: usize) {
+        let messages = (from..from + count)
+            .map(|k| InboxMessage {
+                id: format!("{tag}-{k}"),
+                thread_id: "chat".into(),
+                sender_id: if k % 2 == 0 {
+                    "friend".into()
+                } else {
+                    account.into()
+                },
+                body: format!("{tag} message {k}"),
+                timestamp_ms: if tag == "a" { 1_000 } else { 100_000 } + k as u64,
+            })
+            .collect();
+        let expected_checkpoint = store.checkpoint().unwrap();
+        store
+            .apply_batch(&crate::sqlite::inbox::InboxBatch {
+                account: account.into(),
+                expected_checkpoint,
+                next_checkpoint: format!("{tag}-{from}"),
+                messages,
+            })
+            .unwrap();
+    }
+
+    /// Everything a person reads, or the error code.
+    type Seen = Result<(InboxPage, InboxPage, ThreadMetaPage), &'static str>;
+
+    fn seen(reader: &mut InboxReader, path: &Path, account: &str) -> Seen {
+        let all = (|| {
+            Ok((
+                reader.threads_page(path, account, None, 20)?,
+                reader.history_page(path, account, "chat", None, 20)?,
+                reader.thread_metas_page(path, account, None, 20)?,
+            ))
+        })();
+        all.map_err(|e: StorageError| e.code())
+    }
+
+    /// The reused reader must answer exactly like a reader that has nothing cached.
+    fn assert_fresh_agrees(reader: &mut InboxReader, path: &Path, account: &str) -> Seen {
+        let reused = seen(reader, path, account);
+        let fresh = seen(&mut InboxReader::default(), path, account);
+        assert_eq!(reused, fresh);
+        reused
+    }
+
+    #[test]
+    fn a_reused_connection_is_opened_once_and_agrees_with_fresh_reads() {
+        let dir = Dir::new("agree");
+        let _store = seed(&dir.db(), "owner", "a", 30);
+        let mut reader = InboxReader::default();
+        OPENS.set(0);
+        let first = assert_fresh_agrees(&mut reader, &dir.db(), "owner");
+        let (heads, history, _) = first.unwrap();
+        assert_eq!(history.messages.len(), 20);
+        assert!(!heads.messages.is_empty());
+        let watching = reader.validated.is_some();
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        assert!(watching);
+        OPENS.set(0);
+        for _ in 0..8 {
+            assert_eq!(
+                reader
+                    .history_page(&dir.db(), "owner", "chat", None, 20)
+                    .unwrap(),
+                history
+            );
+            assert_eq!(
+                reader.threads_page(&dir.db(), "owner", None, 20).unwrap(),
+                heads
+            );
+        }
+        // Without a watch nothing is held, so every read still opens its own connection.
+        assert_eq!(OPENS.get(), if watching { 0 } else { 16 });
+        assert_eq!(reader.validated.is_some(), watching);
+    }
+
+    #[test]
+    fn a_reused_connection_sees_every_commit_of_a_separate_writer() {
+        let dir = Dir::new("writer");
+        let mut writer = seed(&dir.db(), "owner", "a", 3);
+        let mut reader = InboxReader::default();
+        assert_fresh_agrees(&mut reader, &dir.db(), "owner").unwrap();
+        for round in 0..5 {
+            OPENS.set(0);
+            add(&mut writer, "owner", "b", round * 2, 2);
+            let (_, history, _) = assert_fresh_agrees(&mut reader, &dir.db(), "owner").unwrap();
+            assert_eq!(history.messages[0].id, format!("b-{}", round * 2 + 1));
+            assert_eq!(history.messages.len(), 3 + (round + 1) * 2);
+            // A write ends the old watch, so the change is read on a new connection.
+            if reader.validated.is_some() {
+                assert!(OPENS.get() >= 1);
+            }
+            // The next unchanged reads reuse it again.
+            OPENS.set(0);
+            assert_fresh_agrees(&mut reader, &dir.db(), "owner").unwrap();
+            assert_fresh_agrees(&mut reader, &dir.db(), "owner").unwrap();
+        }
+    }
+
+    #[test]
+    fn an_active_journal_or_wal_file_still_blocks_a_reused_connection() {
+        let dir = Dir::new("journal");
+        let _store = seed(&dir.db(), "owner", "a", 3);
+        let mut reader = InboxReader::default();
+        assert_fresh_agrees(&mut reader, &dir.db(), "owner").unwrap();
+        for name in [
+            "inbox.sqlite-journal",
+            "inbox.sqlite-wal",
+            "inbox.sqlite-shm",
+        ] {
+            let side = dir.0.join(name);
+            fs::write(&side, b"preserve").unwrap();
+            let blocked = assert_fresh_agrees(&mut reader, &dir.db(), "owner");
+            assert_eq!(blocked.unwrap_err(), "storage_recovery_required");
+            assert_eq!(fs::read(&side).unwrap(), b"preserve");
+            fs::remove_file(&side).unwrap();
+            assert_fresh_agrees(&mut reader, &dir.db(), "owner").unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_replaced_at_the_same_path_is_read_as_the_fresh_path_reads_it() {
+        let dir = Dir::new("replaced");
+        let store = seed(&dir.db(), "owner", "old", 5);
+        let mut reader = InboxReader::default();
+        let (_, before, _) = assert_fresh_agrees(&mut reader, &dir.db(), "owner").unwrap();
+        assert_eq!(before.messages.len(), 5);
+        drop(store);
+        // Another inbox of the same account, renamed over the first.
+        let other_path = dir.0.join("other.sqlite");
+        drop(seed(&other_path, "owner", "new", 9));
+        fs::rename(&other_path, dir.db()).unwrap();
+        let (_, after, _) = assert_fresh_agrees(&mut reader, &dir.db(), "owner").unwrap();
+        assert_eq!(after.messages.len(), 9);
+        assert!(after.messages[0].id.starts_with("new-"));
+        // Another account's inbox is refused exactly as a fresh reader refuses it.
+        let stranger = dir.0.join("stranger.sqlite");
+        drop(seed(&stranger, "stranger", "x", 2));
+        fs::rename(&stranger, dir.db()).unwrap();
+        let refused = assert_fresh_agrees(&mut reader, &dir.db(), "owner");
+        assert_eq!(refused.unwrap_err(), "owner_mismatch");
+        assert!(reader.validated.is_none());
+        // A deleted file is an error, then a new one is read.
+        fs::remove_file(dir.db()).unwrap();
+        assert!(seen(&mut reader, &dir.db(), "owner").is_err());
+        drop(seed(&dir.db(), "owner", "again", 4));
+        let (_, last, _) = assert_fresh_agrees(&mut reader, &dir.db(), "owner").unwrap();
+        assert_eq!(last.messages.len(), 4);
+    }
+
+    #[test]
+    fn another_account_is_refused_on_a_reused_connection() {
+        let dir = Dir::new("account");
+        let _store = seed(&dir.db(), "owner", "a", 3);
+        let mut reader = InboxReader::default();
+        assert_fresh_agrees(&mut reader, &dir.db(), "owner").unwrap();
+        let wrong = assert_fresh_agrees(&mut reader, &dir.db(), "someone");
+        assert_eq!(wrong.unwrap_err(), "owner_mismatch");
+        assert!(reader.validated.is_none());
+        assert_fresh_agrees(&mut reader, &dir.db(), "owner").unwrap();
+    }
+
+    #[test]
+    fn a_schema_change_is_seen_on_the_next_read() {
+        let dir = Dir::new("schema");
+        let _store = seed(&dir.db(), "owner", "a", 4);
+        let mut reader = InboxReader::default();
+        assert_fresh_agrees(&mut reader, &dir.db(), "owner").unwrap();
+        let schema = |db: &Connection| -> i64 {
+            db.pragma_query_value(None, "schema_version", |r| r.get(0))
+                .unwrap()
+        };
+        let raw = Connection::open(dir.db()).unwrap();
+        let version = schema(&raw);
+        // A table the reader's queries use is dropped: the reused statements must be rebuilt.
+        raw.execute_batch("DROP TABLE inbox_message_state").unwrap();
+        assert_ne!(schema(&raw), version);
+        let changed = assert_fresh_agrees(&mut reader, &dir.db(), "owner");
+        assert!(changed.is_ok());
+        // An unsupported thread table definition is refused, as a fresh reader refuses it.
+        raw.execute_batch("DROP TABLE inbox_threads; CREATE TABLE inbox_threads(thread_id TEXT)")
+            .unwrap();
+        let refused = assert_fresh_agrees(&mut reader, &dir.db(), "owner");
+        assert_eq!(refused.unwrap_err(), "schema_unsupported");
+        // A renamed message table is refused as well.
+        raw.execute_batch("ALTER TABLE inbox_messages RENAME TO moved_messages")
+            .unwrap();
+        let refused = assert_fresh_agrees(&mut reader, &dir.db(), "owner");
+        assert!(refused.is_err());
+    }
+
+    #[test]
+    fn corruption_is_found_even_when_a_connection_was_held() {
+        let dir = Dir::new("corrupt");
+        let mut store = seed(&dir.db(), "owner", "a", 200);
+        add(&mut store, "owner", "b", 0, 200);
+        drop(store);
+        let mut reader = InboxReader::default();
+        assert_fresh_agrees(&mut reader, &dir.db(), "owner").unwrap();
+        // A raw in-place write after the header: same size, same change counter.
+        {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut file = fs::OpenOptions::new().write(true).open(dir.db()).unwrap();
+            file.seek(SeekFrom::Start(100)).unwrap();
+            file.write_all(&[0xFF; 100]).unwrap();
+        }
+        let found = assert_fresh_agrees(&mut reader, &dir.db(), "owner");
+        assert!(found.is_err());
+        assert!(reader.validated.is_none());
+    }
 }
