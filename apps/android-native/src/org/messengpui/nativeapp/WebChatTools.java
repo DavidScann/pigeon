@@ -2627,7 +2627,8 @@ final class WebChatTools implements NativeInboxView.Features {
                         clean = read.clean;
                     }
                     // Also tells now, and not in the middle of sending, that a picture or video cannot be read.
-                    Bitmap preview = encode(raw, title, mime, false, false, false).preview;
+                    Encoded source = encode(raw, title, mime, false, false, false);
+                    Bitmap preview = source.preview;
                     if (preview != null) {
                         int edge = Math.max(preview.getWidth(), preview.getHeight());
                         if (edge > 96) preview = Bitmap.createScaledBitmap(preview,
@@ -2635,7 +2636,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     }
                     spool.add(raw);
                     items.add(new BatchConfirm.Item(spool.count() - 1, title, mime, raw.length, clean, preview, null,
-                            note));
+                            note, PhotoQuality.offered(source.file)));
                 } catch (Exception | OutOfMemoryError unreadable) {
                     // Left out, and the confirm says so.
                 } finally {
@@ -2684,7 +2685,7 @@ final class WebChatTools implements NativeInboxView.Features {
             }
             pressed[0] = true;
             choice.dismiss();
-            sendBatch(spool, content.kept(), words, content.captioned(), bar, thread, opened, encrypted);
+            sendBatch(spool, content.kept(), words, content.captioned(), bar, thread, opened, encrypted, content.hd());
         }));
         choice.setOnDismissListener(d -> {
             if (!pressed[0]) later(spool::close);
@@ -2694,7 +2695,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     private void sendBatch(ShareSpool spool, List<BatchConfirm.Item> items, String words, int captioned,
-            NativeSendBar bar, String thread, long opened, boolean encrypted) {
+            NativeSendBar bar, String thread, long opened, boolean encrypted, boolean hd) {
         List<String> names = new ArrayList<>(items.size());
         boolean large = false;
         for (BatchConfirm.Item item : items) {
@@ -2758,7 +2759,8 @@ final class WebChatTools implements NativeInboxView.Features {
                         NativeSendFlow.File made = null;
                         try {
                             raw = spool.read(item.position);
-                            made = encode(raw, item.name, item.mime, encrypted, false, false).file;
+                            made = item.quality && !hd ? standardPhoto(raw, item.name, item.mime, encrypted)
+                                    : encode(raw, item.name, item.mime, encrypted, false, false).file;
                         } catch (Exception | LinkageError | OutOfMemoryError failed) { /* Reported as no file. */ }
                         if (raw != null && (made == null || made.bytes != raw)) Arrays.fill(raw, (byte)0);
                         NativeSendFlow.File ready = made;
@@ -3152,10 +3154,17 @@ final class WebChatTools implements NativeInboxView.Features {
             image.setImageBitmap(made.preview);
             content.addView(image, new LinearLayout.LayoutParams(-1, -2));
         }
+        PhotoQuality quality = new PhotoQuality(file);
+        android.widget.Switch hd = PhotoQuality.offered(file) ? BatchConfirm.qualitySwitch(activity, palette) : null;
+        if (hd != null) content.addView(hd, new LinearLayout.LayoutParams(-1, -2));
         EditText caption = !sticker && NativeSendFlow.File.supportsCaption(file.mime)
                 ? ForwardSheet.captionField(activity, null, draft == null ? "" : draft.caption) : null;
         if (caption != null) content.addView(caption, new LinearLayout.LayoutParams(-1, -2));
-        if (content.getChildCount() > 0) confirm.setView(content);
+        if (hd != null) {
+            android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+            scroll.addView(content);
+            confirm.setView(scroll);
+        } else if (content.getChildCount() > 0) confirm.setView(content);
         boolean editable = !sticker && !gif && PhotoEdit.editable(file.mime, data);
         if (editable) confirm.setNeutralButton("Edit", null);
         // Edits are not thrown away by a touch beside the box, and Cancel asks first.
@@ -3163,10 +3172,34 @@ final class WebChatTools implements NativeInboxView.Features {
         AlertDialog choice = confirm.setNegativeButton("Cancel",null).setPositiveButton("Send", null).create();
         boolean[] kept = {false};
         choice.setOnShowListener(d -> {
+            if (hd != null) {
+                Runnable update = () -> {
+                    NativeSendFlow.File selected = quality.selected();
+                    choice.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(selected != null);
+                    if (selected == null) {
+                        choice.setMessage(quality.busy() ? "Preparing photo…"
+                                : "Couldn’t prepare this photo. Choose HD quality or try again.");
+                    } else {
+                        choice.setMessage(selected.name + " · "
+                                + android.text.format.Formatter.formatFileSize(activity, selected.bytes.length)
+                                + "\n" + selected.width + " × " + selected.height
+                                + (selected == file && scaled != null ? "\n" + scaled : "")
+                                + (selected == file && !opened.clean ? "\n" + METADATA_WARNING : ""));
+                    }
+                };
+                hd.setOnCheckedChangeListener((toggle, high) -> {
+                    if (draft != null) draft.hd = high;
+                    if (quality.choose(high)) prepareStandard(quality, file, encrypted, choice, update);
+                    update.run();
+                });
+                if (draft != null) hd.setChecked(draft.hd);
+                update.run();
+            }
             choice.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                 String words = ForwardSheet.captionText(caption);
-                if (words == null) return;
-                if (!bar.sendFile(thread, generation, file.withCaption(words))) {
+                NativeSendFlow.File selected = quality.selected();
+                if (words == null || selected == null || kept[0]) return;
+                if (!bar.sendFile(thread, generation, selected.withCaption(words))) {
                     note("Attachment was not queued");
                     // An edited photo stays here: Edit and Done makes a confirmation for the chat as it is now.
                     if (edited || bar.acceptsFile(thread, generation)) return;
@@ -3179,6 +3212,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 kept[0] = true;
                 PhotoDraft next = draft != null ? draft
                         : new PhotoDraft(thread, opened.title, opened.mime, opened.clean, data.clone());
+                if (hd != null) next.hd = hd.isChecked();
                 if (caption != null) next.caption = caption.getText().toString();
                 if (photo != next) dropPhoto();
                 photo = next;
@@ -3196,6 +3230,7 @@ final class WebChatTools implements NativeInboxView.Features {
             });
         }
         choice.setOnDismissListener(d -> {
+            quality.close();
             Arrays.fill(data,(byte)0);
             Arrays.fill(file.thumbnail,(byte)0);
             // Sent, cancelled or replaced by another box: the draft goes with it.
@@ -3204,6 +3239,47 @@ final class WebChatTools implements NativeInboxView.Features {
         });
         if (draft != null) draft.editing = false;
         show(choice);
+    }
+
+    /** Convert only on request. Leaving the question releases the result without ever sending it. */
+    private void prepareStandard(PhotoQuality quality, NativeSendFlow.File file, boolean encrypted,
+            AlertDialog choice, Runnable update) {
+        byte[] copy = null;
+        try {
+            copy = file.bytes.clone();
+            byte[] input = copy;
+            files.execute(() -> {
+                NativeSendFlow.File result = null;
+                try { result = standardPhoto(input, file.name, file.mime, encrypted); }
+                catch (Exception | LinkageError | OutOfMemoryError failed) { /* Keep Send disabled. */ }
+                finally { Arrays.fill(input, (byte) 0); }
+                NativeSendFlow.File made = result;
+                activity.runOnUiThread(() -> {
+                    quality.prepared(made);
+                    if (!gone() && choice.isShowing()) update.run();
+                });
+            });
+        } catch (RejectedExecutionException | OutOfMemoryError refused) {
+            if (copy != null) Arrays.fill(copy, (byte) 0);
+            quality.prepared(null);
+        }
+    }
+
+    /** Worker only. Never fall back to sending the full file after the user chose a smaller one. */
+    private NativeSendFlow.File standardPhoto(byte[] raw, String name, String mime, boolean encrypted)
+            throws Exception {
+        PhotoRender.Made scaled = PhotoRender.standard(raw, mime);
+        if (scaled == null) throw new IOException("Photo did not fit");
+        Opened photo = cleaned(PhotoEdit.name(name, scaled.type), scaled.type, scaled.bytes);
+        try {
+            if (!photo.clean) throw new IOException("Photo metadata could not be removed");
+            Encoded encoded = encode(photo.raw, photo.title, photo.mime, encrypted, false, false);
+            if (encoded.preview != null) encoded.preview.recycle();
+            return encoded.file;
+        } catch (Exception | LinkageError | OutOfMemoryError failed) {
+            Arrays.fill(photo.raw, (byte) 0);
+            throw failed;
+        }
     }
 
     /** {@link #confirm} for a file sent from disk. Takes over what {@code file} holds. */

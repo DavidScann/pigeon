@@ -10,6 +10,7 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
@@ -22,7 +23,7 @@ final class BatchConfirm {
         final int position;
         final String name, mime;
         final long size;
-        final boolean clean;
+        final boolean clean, quality;
         /** A small picture, or null. */
         final Bitmap preview;
         /** For a file too large for memory, what is copied when its turn comes; else null. */
@@ -30,14 +31,16 @@ final class BatchConfirm {
         /** Said after the size, or null. */
         final String note;
 
-        Item(int position, String name, String mime, long size, boolean clean, Bitmap preview) {
-            this(position, name, mime, size, clean, preview, null, null);
+        Item(int position, String name, String mime, long size, boolean clean, Bitmap preview, Object later,
+                String note) {
+            this(position, name, mime, size, clean, preview, later, note, false);
         }
 
         Item(int position, String name, String mime, long size, boolean clean, Bitmap preview, Object later,
-                String note) {
+                String note, boolean quality) {
             this.position = position; this.name = name; this.mime = mime; this.size = size;
             this.clean = clean; this.preview = preview; this.later = later; this.note = note;
+            this.quality = quality;
         }
     }
 
@@ -45,6 +48,28 @@ final class BatchConfirm {
     private final ScrollView scroll;
     /** Null when none of the files takes a caption. */
     private final EditText caption;
+    private final Switch quality;
+
+    static Switch qualitySwitch(Activity activity, Palette palette) {
+        Switch choice = new Switch(activity);
+        choice.setText("HD quality");
+        choice.setTextSize(16);
+        choice.setTextColor(palette.ink);
+        choice.setMinHeight(ScreenParts.dp(activity, 48));
+        choice.setSwitchPadding(ScreenParts.dp(activity, 12));
+        choice.setChecked(true);
+        choice.setSaveEnabled(false);
+        return choice;
+    }
+
+    boolean hd() { return quality.isChecked(); }
+
+    private void showQuality() {
+        boolean any = false;
+        for (Item item : kept) any |= item.quality;
+        quality.setVisibility(any ? View.VISIBLE : View.GONE);
+        quality.setText(hd() ? "HD quality for photos" : "HD quality off · photos up to " + PhotoQuality.EDGE + " px");
+    }
 
     /**
      * {@code skipped} files were left out for being unreadable, animated or over {@code limit} bytes.
@@ -58,6 +83,10 @@ final class BatchConfirm {
         LinearLayout column = new LinearLayout(activity);
         column.setOrientation(LinearLayout.VERTICAL);
         column.setPadding(side, 0, side, gap);
+        quality = qualitySwitch(activity, palette);
+        showQuality();
+        quality.setOnCheckedChangeListener((toggle, checked) -> showQuality());
+        column.addView(quality, new LinearLayout.LayoutParams(-1, -2));
         for (Item item : items) {
             LinearLayout row = new LinearLayout(activity);
             row.setGravity(Gravity.CENTER_VERTICAL);
@@ -79,7 +108,8 @@ final class BatchConfirm {
             boolean converted = encrypted && "image/gif".equals(item.mime);
             TextView size = new TextView(activity);
             // A video that is still to be converted has no size yet, and its note says what it was.
-            size.setText((item.size < 0 ? item.note : android.text.format.Formatter.formatFileSize(activity, item.size)
+            size.setText((item.quality ? "Source · " : "")
+                    + (item.size < 0 ? item.note : android.text.format.Formatter.formatFileSize(activity, item.size)
                     + (item.note == null ? "" : " \u00b7 " + item.note))
                     + (converted ? " \u00b7 Sent as a short video" : ""));
             size.setTextSize(13);
@@ -101,6 +131,7 @@ final class BatchConfirm {
             remove.setOnClickListener(v -> {
                 if (!kept.remove(item)) return;
                 column.removeView(row);
+                showQuality();
                 changed.accept(kept.size());
             });
             row.addView(remove, new LinearLayout.LayoutParams(square, square));

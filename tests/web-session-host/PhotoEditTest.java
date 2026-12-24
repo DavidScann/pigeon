@@ -38,7 +38,62 @@ public final class PhotoEditTest {
         bounds();
         files();
         draft();
+        photoQuality();
         System.out.println("PhotoEditTest: " + checks + " assertions passed");
+    }
+
+    private static NativeSendFlow.File photo(String mime, byte[] data, boolean sticker, int width, int height) {
+        return new NativeSendFlow.File("photo", mime, data, sticker, width, height, new byte[] {11});
+    }
+
+    private static void photoQuality() {
+        byte[] jpeg = {(byte) 255, (byte) 216, (byte) 255, 1};
+        NativeSendFlow.File original = photo("image/jpeg", jpeg, false, 4000, 3000);
+        check(PhotoQuality.offered(original), "a high resolution JPEG");
+        check(!PhotoQuality.offered(photo("image/jpeg", jpeg, false, 2048, 200)), "already fits");
+        check(!PhotoQuality.offered(photo("image/jpeg", jpeg, false, 33000, 100)), "oversized");
+        check(!PhotoQuality.offered(photo("image/jpeg", jpeg, true, 2100, 100)), "a sticker");
+        check(!PhotoQuality.offered(photo("image/webp", jpeg, false, 4096, 200)), "incorrect file type");
+        check(!PhotoQuality.offered(photo("image/gif", "GIF89a".getBytes(), false, 4096, 200)), "a GIF");
+        byte[] webp = "RIFF0000WEBPVP8X00000".getBytes();
+        webp[20] = 2;
+        check(!PhotoQuality.offered(photo("image/webp", webp, false, 4096, 200)), "animated WebP");
+        byte[] png = {(byte)137,80,78,71,13,10,26,10,0,0,0,0,97,99,84,76};
+        check(!PhotoQuality.offered(photo("image/png", png, false, 4096, 200)), "animated PNG");
+        check(Arrays.equals(PhotoQuality.fit(3600, 2400), new int[]{2048,1365}), "landscape fits");
+        check(Arrays.equals(PhotoQuality.fit(3000, 4000), new int[]{1536,2048}), "portrait fits");
+        check(Arrays.equals(PhotoQuality.fit(400, 300), new int[]{400,300}), "no enlargement");
+        check(Arrays.equals(PhotoQuality.fit(32768, 1), new int[]{2048,1}), "a panorama keeps a row");
+        for (int width : new int[] {2049, 4000, 5000, 12000, 32768}) {
+            for (int height : new int[] {1, 3000, 8000, 32768}) {
+                int sample = PhotoQuality.sample(width, height);
+                long pixels = ((width + sample - 1L) / sample) * ((height + sample - 1L) / sample);
+                check(pixels <= PhotoEdit.MAX_PIXELS && Integer.bitCount(sample) == 1, "bounded decode");
+            }
+        }
+        PhotoQuality choice = new PhotoQuality(original);
+        check(choice.selected() == original && !choice.busy(), "keeps prepared file by default");
+        check(choice.choose(false) && choice.busy() && choice.selected() == null, "no fallback while preparing");
+        check(!choice.choose(true) && choice.selected() == original && !choice.busy(), "switch back immediately");
+        check(!choice.choose(false) && choice.busy(), "only one conversion");
+        choice.prepared(null);
+        check(!choice.busy() && choice.selected() == null, "a failure cannot send the larger file");
+        check(choice.choose(false), "an explicit retry");
+        NativeSendFlow.File smaller = photo("image/jpeg", jpeg.clone(), false, 2048, 1536);
+        choice.prepared(smaller);
+        check(choice.selected() == smaller && choice.selected().withCaption("text").bytes == smaller.bytes,
+                "caption on the right file");
+        check(!choice.choose(true) && !choice.choose(false) && choice.selected() == smaller, "reuse the copy");
+        choice.close();
+        check(choice.selected() == null && !choice.choose(false), "closed");
+        check(Arrays.equals(smaller.bytes, new byte[4]) && smaller.thumbnail[0] == 0
+                && original.bytes[0] != 0 && original.thumbnail[0] != 0, "only own buffers released");
+        choice = new PhotoQuality(original);
+        choice.choose(false);
+        choice.close();
+        NativeSendFlow.File late = photo("image/jpeg", jpeg.clone(), false, 2048, 1536);
+        choice.prepared(late);
+        check(late.bytes[0] == 0 && late.thumbnail[0] == 0 && choice.selected() == null, "late copy wiped");
     }
 
     /**

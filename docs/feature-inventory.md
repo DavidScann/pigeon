@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows: 111 yes, 34 partly, 33 no.** State was read from our code on 2026-12-24; nothing was run on a device or an account.
+**178 rows covering 112 implemented, 33 partial and 33 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
 
 How to read it:
 
@@ -121,7 +121,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Send a photo or video from the gallery | **yes**: up to 10 at once; photos over 8 MB, and videos over the chat's limit or in another format, are made smaller on the phone | `AttachChoices.java:39`, `VideoMaker.java` | live |
 | Send several at once from the composer | **yes**: up to 10, each its own message | `FileBatch.java` | live |
 | Photo grid inside the attachment sheet † | **yes** | `RecentMedia.java` | live |
-| HD photo toggle | **partly**: the picked file is sent as it is; no choice of quality | `AttachmentInput.java:13`, ref “HD quality” | owner |
+| HD photo toggle | **yes** for eligible still photos, individually or in a batch. Recipient display is unverified. | `PhotoQuality.java`, `BatchConfirm.java`, ref “HD quality” | live |
 | Large files (Meta says up to 100 MB) | **yes**: 100 MB in encrypted chats, 25 MB in plain ones: picked, several at once, recorded, shared in and forwarded | `LargeAttachment.java`, `LargePick.java`, `FileBatch.java` | live |
 | Take a photo or record video | **yes**: through the camera app | `AttachChoices.java:51` | live |
 | In-app camera with effects and drawing | **no** | ref “Face and hand effects” | outside |

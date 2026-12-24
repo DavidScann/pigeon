@@ -180,6 +180,8 @@ public final class ChatFixtureActivity extends Activity {
                 stage = "notifications";
                 // With app lock on, Reply opens the app, which this check does not expect.
                 if (!LockGate.on(this)) checkNotifications(path);
+                stage = "photo quality";
+                checkPhotoQuality();
                 stage = "GIF 128";
                 checkGif(128, 128, 1000);
                 stage = "GIF 640";
@@ -314,6 +316,30 @@ public final class ChatFixtureActivity extends Activity {
                 throw new IllegalStateException();
         }
         android.util.Log.i("OfflineChatCheck","PASS private snapshot and message, ring, missed-call builders");
+    }
+
+    private void checkPhotoQuality() throws Exception {
+        for (String sample : new String[] {"6", "clear"}) {
+            byte[] bytes;
+            try (InputStream in = getAssets().open("sharp-" + sample)) {
+                bytes = AttachmentInput.read(in, -1);
+            }
+            boolean transparent = "clear".equals(sample);
+            String mime = transparent ? "image/png" : "image/jpeg";
+            PhotoRender.Made copy = PhotoRender.standard(bytes, mime);
+            if (copy == null || !mime.equals(copy.type) || copy.width != 2048 || copy.height != 1365
+                    || copy.bytes.length > AttachmentInput.LIMIT || MediaCleaner.turn(copy.bytes) != 1
+                    || !java.util.Arrays.equals(PhotoRender.size(bytes), new int[]{3600, 2400}))
+                throw new IllegalStateException();
+            MediaCleaner.Cleaned clean = MediaCleaner.clean(copy.bytes);
+            if (clean == null || !clean.whole) throw new IllegalStateException();
+            android.graphics.Bitmap shown = WebChatTools.sample(clean.bytes, 256);
+            if (shown == null || shown.hasAlpha() != transparent
+                    || transparent && android.graphics.Color.alpha(shown.getPixel(10, 5)) > 40)
+                throw new IllegalStateException();
+            shown.recycle();
+        }
+        android.util.Log.i("OfflineChatCheck", "PASS photo quality, upright JPEG and transparent PNG");
     }
 
     private void checkGif(int sourceWidth, int expectedWidth, int duration) throws Exception {

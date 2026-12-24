@@ -67,13 +67,22 @@ final class PhotoRender {
         int first = PhotoEdit.sample(size[0], size[1], PhotoEdit.MAX_PIXELS);
         // A picture too large to send even at the lowest quality is halved, at most twice.
         for (int sample = first; sample <= first * 4; sample *= 2) {
-            Made made = render(file, type, edit, sample);
+            Made made = render(file, type, edit, sample, false);
             if (made != null) return made;
         }
         return null;
     }
 
-    private static Made render(byte[] file, String type, PhotoEdit edit, int sample) throws IOException {
+    /** Only for a still the picker has identified. Edits, if any, are already in the pixels. */
+    static Made standard(byte[] file, String type) throws IOException {
+        int[] size = size(file);
+        if (size == null || !type.equals(MediaCleaner.imageType(file)) || !PhotoEdit.editable(type, file))
+            throw new IOException("Not a still photo");
+        PhotoEdit whole = new PhotoEdit(size[0], size[1]);
+        return render(file, type, whole, PhotoQuality.sample(size[0], size[1]), true);
+    }
+
+    private static Made render(byte[] file, String type, PhotoEdit edit, int sample, boolean standard) throws IOException {
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inSampleSize = sample;
         options.inPreferredConfig = Bitmap.Config.ARGB_8888;
@@ -86,7 +95,7 @@ final class PhotoRender {
             int storedWidth = stored.getWidth(), storedHeight = stored.getHeight();
             boolean sideways = ViewerRegion.turned(exif);
             int width = sideways ? storedHeight : storedWidth, height = sideways ? storedWidth : storedHeight;
-            int[] out = edit.size(width, height);
+            int[] out = standard ? PhotoQuality.fit(width, height) : edit.size(width, height);
             boolean clear = "image/png".equals(PhotoEdit.type(type, stored.hasAlpha()));
             drawn = Bitmap.createBitmap(out[0], out[1], Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(drawn);
@@ -106,7 +115,7 @@ final class PhotoRender {
                 written = "image/jpeg";
                 bytes = encode(drawn, Bitmap.CompressFormat.JPEG, QUALITIES[i]);
             }
-            return bytes == null ? null : new Made(bytes, written, out[0], out[1], sample > 1);
+            return bytes == null ? null : new Made(bytes, written, out[0], out[1], standard || sample > 1);
         } finally {
             if (stored != null) stored.recycle();
             if (drawn != null) drawn.recycle();

@@ -23,6 +23,8 @@ final class PhotoDraft {
     private List<PhotoEdit.Step> entry;
     /** Typed under the picture in the confirm. */
     String caption = "";
+    /** The photo quality chosen before opening the editor. */
+    boolean hd = true;
     int tool = NONE, color = 2, width = 1, size = 1, side = PhotoEdit.LEFT;
     /** A cut being framed, in view fractions, or null. */
     float[] frame;
