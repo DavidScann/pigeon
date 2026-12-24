@@ -136,6 +136,12 @@ public final class SettingsTest {
     private static void savePhotos() {
         SettingsRows.Facts facts = facts(Connection.LIVE, false, false);
         facts.canSavePhotos = true;
+        facts.version = "0.1-abcd1234";
+        SettingsRows.Section last = SettingsRows.of(facts).get(SettingsRows.of(facts).size() - 1);
+        SettingsRows.Row build = last.rows.get(last.rows.size() - 1);
+        if (build.id != SettingsRows.Id.VERSION || !build.note.equals("0.1-abcd1234") || build.enabled)
+            throw new AssertionError("the build is the last row, only to be read");
+        facts.version = "";
         expect(facts, PLAIN + " [Data saver off] [Save photos = Save photos you receive off]\nAccount: [Connection = Connected] [Log out]",
                 "off by default");
         facts.savePhotos = true;

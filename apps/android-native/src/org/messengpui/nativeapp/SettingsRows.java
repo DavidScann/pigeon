@@ -17,7 +17,7 @@ import java.util.List;
 final class SettingsRows {
     enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
             CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, RESTRICTED, DELIVERY, OWN_LINK,
-            OWN_ACTIVE, SEE_ACTIVE, SETTINGS }
+            OWN_ACTIVE, SEE_ACTIVE, VERSION, SETTINGS }
 
     /** Also the titles of the screens these two rows open. */
     static final String BLOCKED_ROW = "Blocked", RESTRICTED_ROW = "Restricted profiles",
@@ -82,6 +82,8 @@ final class SettingsRows {
         /** App lock is on, the phone has a screen lock to check, and the chosen delay in words. */
         boolean appLock, screenLock;
         String lockAfter = "";
+        /** The build on this phone, or empty when Android does not say. */
+        String version = "";
         /** Android lets the app post notifications. */
         boolean notifications;
         /** A sign-out has already removed the account from this phone. */
@@ -179,6 +181,7 @@ final class SettingsRows {
         account.add(row(Id.CONNECTION, "Connection", facts.connection.line, open));
         if (!facts.loggedOut)
             account.add(new Row(Id.LOG_OUT, "Log out", "", false, false, open, true));
+        if (!facts.version.isEmpty()) account.add(row(Id.VERSION, "App version", facts.version, false));
         sections.add(new Section(ACCOUNT, account));
         return Collections.unmodifiableList(sections);
     }

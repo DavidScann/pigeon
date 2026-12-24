@@ -116,7 +116,11 @@ def main():
             run(aapt2, "compile", "--dir", resource_dir, "-o", build / "resources")
             resource_args = [str(path) for path in sorted((build / "resources").rglob("*.flat"))]
         base = build / "resources.apk"
-        run(aapt2, "link", "-I", android_jar, "--manifest", tool(app / "AndroidManifest.xml"), "--min-sdk-version", "26", "--target-sdk-version", "35", "--version-code", "1", "--version-name", "0.1-native", "--java", build / "generated", "-o", base, *resource_args)
+        # Settings shows this, so that a phone can say which build it has.
+        head = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], cwd=ROOT, text=True).strip()
+        edited = subprocess.check_output(["git", "status", "--porcelain", "-uno"], cwd=ROOT, text=True).strip()
+        version = "0.1-" + head + ("-edited" if edited else "")
+        run(aapt2, "link", "-I", android_jar, "--manifest", tool(app / "AndroidManifest.xml"), "--min-sdk-version", "26", "--target-sdk-version", "35", "--version-code", "1", "--version-name", version, "--replace-version", "--java", build / "generated", "-o", base, *resource_args)
         sources = sorted((app / "src").rglob("*.java")) + sorted((build / "generated").rglob("*.java"))
         if not sources:
             raise SystemExit("No Android Java sources found")

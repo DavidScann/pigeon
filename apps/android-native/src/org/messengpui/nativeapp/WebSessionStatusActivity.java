@@ -542,6 +542,10 @@ public final class WebSessionStatusActivity extends Activity {
                     getSharedPreferences(MessengerSyncService.PREFERENCES, MODE_PRIVATE)), accountId);
         }
         facts.account = account;
+        try {
+            String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            if (version != null) facts.version = version;
+        } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException unknown) { /* No row. */ }
         facts.appLock = LockGate.on(this);
         facts.screenLock = LockGate.screenLock(this);
         facts.lockAfter = AppLock.label(LockGate.after(this));
