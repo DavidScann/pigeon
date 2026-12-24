@@ -178,10 +178,10 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Details screen with call, mute and search buttons | **yes** | `ChatDetailsScreen.java:25` | — |
 | View a person's profile | **yes**: a page from what is saved here; the public profile opens in the browser | `PersonPage.java`, `PersonScreen.java` | — |
 | Search in the conversation | **partly**: saved messages; server search in plain chats only; on December 24 the server answered a message search with result rows | `NativeInboxView.java:310`, `ServerSearch.java:14` | live, facts |
-| Change theme for everyone | **yes** | `ChatManager.java:361` | live, facts |
+| Change theme for everyone | **yes**: seen working in an encrypted chat on December 24 | `ChatManager.java:361` | live in plain chats |
 | Theme backgrounds and gradients | **yes** | `ThemeScreen.java:103` | live |
 | Chat color on this device only | **yes** | `WebChatTools.java:766` | — |
-| Change quick reaction | **yes** | `ChatDetails.java:123` | live |
+| Change quick reaction | **yes**: Messenger took it in an encrypted chat on December 24 | `ChatDetails.java:123` | live in plain chats |
 | Nicknames | **yes** | `ChatDetails.java:125` | live, facts |
 | Media, files and links | **partly**: saved ones, and in plain chats older ones asked of the server while you scroll; not seen working live | `SharedMediaScreen.java`, `web_connector/shared_media.rs` | live |
 | Pinned messages row | **yes** | `ChatDetails.java` | live |
