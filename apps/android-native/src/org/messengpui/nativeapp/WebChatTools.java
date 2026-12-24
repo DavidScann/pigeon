@@ -1027,8 +1027,19 @@ final class WebChatTools implements NativeInboxView.Features {
     @Override public void call(String thread, boolean video) { CallHandoff.confirm(activity, account, thread, video); }
 
     @Override public void viewed(String thread, String messageId) {
-        long session = handle();
-        if (session != 0 && MessengerSyncState.seen(screen)) NativeWebSession.viewedNative(session, thread, messageId);
+        MessengerSyncState.Snapshot now = MessengerSyncState.get();
+        if (disposed || MessengerSyncState.signingOut || !MessengerSyncState.seen(screen)
+                || now.rejected() || !account.equals(now.account)) return;
+        if (now.live() && now.handle != 0) {
+            NativeWebSession.viewedNative(now.handle, thread, messageId);
+            return;
+        }
+        // A failed network worker may already have exited. Pin the local-only decision
+        // at the time of viewing, even if the session reconnects before the write.
+        String path = inboxPath();
+        try {
+            NativeInbox.execute(() -> NativeWebSession.viewed(path, account, thread, messageId, now));
+        } catch (RejectedExecutionException full) { /* Leave the badge for the next visit. */ }
     }
 
     @Override public boolean connected() {

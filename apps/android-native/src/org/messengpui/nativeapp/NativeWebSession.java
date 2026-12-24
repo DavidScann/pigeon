@@ -147,6 +147,15 @@ final class NativeWebSession {
 
     /** Report an actually visible conversation head. Local read state is independent of sending. */
     static native void viewedNative(long handle, String thread, String messageId);
+    /** Worker only. Save a local read while disconnected. Never queue a receipt for later. */
+    static native boolean viewedLocallyNative(String inbox, String account, String thread, String messageId);
+
+    /** Called on a worker after a list or notification action. */
+    static void viewed(String inbox, String account, String thread, String messageId, MessengerSyncState.Snapshot now) {
+        if (MessengerSyncState.signingOut || now.rejected() || !account.equals(now.account)) return;
+        if (now.live() && now.handle != 0) viewedNative(now.handle, thread, messageId);
+        else if (viewedLocallyNative(inbox, account, thread, messageId)) NativeInbox.Changes.publish(inbox, account);
+    }
 
     /**
      * Who types in one chat now, from memory: null for nobody, the names used in that group (empty
@@ -196,8 +205,7 @@ final class NativeWebSession {
         String newest = markUnreadNative(inbox, account, thread, unread);
         if (newest == null) return false;
         MessengerSyncState.Snapshot now = MessengerSyncState.get();
-        if (!unread && !newest.isEmpty() && now.handle != 0 && account.equals(now.account)
-                && !MessengerSyncState.signingOut) viewedNative(now.handle, thread, newest);
+        if (!unread && !newest.isEmpty()) viewed(inbox, account, thread, newest, now);
         NativeInbox.Changes.publish(inbox, account);
         return true;
     }

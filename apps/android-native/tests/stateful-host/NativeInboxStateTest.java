@@ -250,6 +250,27 @@ public final class NativeInboxStateTest {
                 "calls resolve plain one-to-one");
         check(new org.json.JSONObject(NativeCalls.targetNative(database, account, "missing")).isNull("peer"),
                 "an unresolved call target stays unset");
+        check(!NativeWebSession.viewedLocallyNative(database, "99", thread, "m5")
+                && !NativeWebSession.viewedLocallyNative(database, account, thread, "m4")
+                && !NativeWebSession.viewedLocallyNative(database, account, "other", "m5"),
+                "offline reads require the right owner, chat and current head");
+        MessengerSyncState.Snapshot offline = new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING,
+                11, account, "{\"phase\":\"failed\",\"error\":\"http\"}", false, true);
+        MessengerSyncState.Snapshot rejected = new MessengerSyncState.Snapshot(MessengerSyncState.Phase.RUNNING,
+                11, account, "{\"phase\":\"failed\",\"permanent\":true}", false, true);
+        NativeWebSession.viewed(database, account, thread, "m5", rejected);
+        MessengerSyncState.signingOut = true;
+        try { NativeWebSession.viewed(database, account, thread, "m5", offline); }
+        finally { MessengerSyncState.signingOut = false; }
+        check(await(NativeInbox.readThreadList(database, account, 4, null, 20)).messages.size() == 1,
+                "neither a rejected session nor sign-out changes unread counts");
+        NativeWebSession.viewed(database, account, thread, "m5", offline);
+        check(await(NativeInbox.readThreadList(database, account, 4, null, 20)).messages.isEmpty()
+                && await(NativeInbox.readThreadMetas(database, account, null, 1)).messages.get(0).unread == 0
+                && !NativeWebSession.viewedLocallyNative(database, account, thread, "m5"),
+                "one visible head clears the offline badge once, with no connection");
+        check(new org.json.JSONObject(NativeNotify.activeNative(database, account, ids))
+                .getJSONArray("messages").length() == 0, "an offline read retires this chat’s earlier notices");
         String root = new java.io.File(database).getParent();
         byte[] key = new byte[32], wrong = new byte[32];
         wrong[0] = 1;

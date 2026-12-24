@@ -1771,6 +1771,24 @@ mod jni_boundary {
         }));
     }
 
+    /// No session or network queue. Validate the exact on-screen head under the writer lock.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_viewedLocallyNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, inbox: JString<'_>, account: JString<'_>,
+        thread: JString<'_>, id: JString<'_>,
+    ) -> jboolean {
+        use crate::inbox_jni::{identifier, read_path};
+        catch_unwind(AssertUnwindSafe(|| {
+            let (Ok(path), Ok(account), Ok(thread), Ok(id)) = (read_path(&mut env, &inbox),
+                identifier(&mut env, &account), identifier(&mut env, &thread), identifier(&mut env, &id))
+                else { return false };
+            let _writer = super::inbox_write_lock();
+            super::InboxStore::open_existing(std::path::Path::new(&path), &account)
+                .and_then(|mut store| store.view_head(&account, &thread, &id))
+                .is_ok_and(|head| head.is_some_and(|view| view.changed))
+        })).unwrap_or(false) as jboolean
+    }
+
     /// Null when nobody types in the chat; see [`super::Shared::typing_now`].
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_typingNative(

@@ -177,8 +177,12 @@ A matching persisted change confirms them. Editing uses the server edit
 version to ignore older updates. A transport failure that might have sent a
 message leaves an uncertain outcome and never triggers a retry.
 
-A local read requires the visible head. With **Allow sending (beta)** enabled,
-it can advance a plain read mark through that message’s timestamp. The
+A local read requires the current message at the head of the chat. While the
+gateway is offline, a visible head or **Mark as read** updates this phone's
+badge and notification eligibility without scheduling a receipt on reconnect.
+A stale head cannot mark a later arrival read. On a live connection, with
+**Allow sending (beta)** enabled, a read can advance a plain read mark through
+that message’s timestamp. The
 separate sharing switch controls outgoing typing and encrypted read receipts.
 These are implementation choices tested against synthetic records.
 
