@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows covering 117 implemented, 34 partial and 27 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
+**178 rows covering 118 implemented, 33 partial and 27 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
 
 How to read it:
 
@@ -90,7 +90,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Group event lines (renamed, added, theme) | **partly**: in encrypted groups people, names and admins, not theme, picture or nicknames | `NativeInboxAdapter.java:953`, `e2ee_group_lines.rs` | live, facts |
 | Photo, video and sticker previews inline | **yes** | `ChatMedia.java:47` | live |
 | GIFs animate inline | **yes**: only while on screen | `ChatMotion.java`, `ChatClips.java` | live |
-| Voice messages | **yes**: in the bubble, with place, drag and speed; the bars are not the sound's own shape | `VoiceBubble.java`, `VoicePlayer.java` | live |
+| Voice messages | **yes**: in the bubble, with place, drag and speed; the bars are the sound's own where the message states them, and ours do since December 25 | `VoiceBubble.java`, `VoicePlayer.java` | live |
 | Voice message transcription | **no** | ref “Transcribe” | outside |
 | Files received | **yes**: up to 100 MB; over 8 MB from a private file | `MediaTransfer.java` | live |
 | View-once photos and videos | **partly**: encrypted ones leave a line; the media cannot be opened | `inbox_state.rs` | facts, live |
@@ -115,7 +115,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Recent and favorite stickers | **yes** | `StickerTray.java:106` | live |
 | Sticker store and sticker search | **partly**: plain chats only, the account's packs, one page of search | `StickerShelf.java:218` | live, facts |
 | Avatar stickers | **no** | ref “Open Avatar Sticker tray” | outside |
-| GIF search | **partly**: search and trending work on the live account (December 24); a picked GIF is sent as an ordinary animated attachment, not yet tried live | `GifPicker.java`, `web_session/gif_search.rs` | live |
+| GIF search | **yes**: search and trending; a picked GIF was sent live in the encrypted chat with yourself (December 25), not yet in a plain chat | `GifPicker.java`, `web_session/gif_search.rs` | live |
 | Send a GIF file | **yes**: MP4 in encrypted chats | `GifTranscoder.java:27` | live |
 | GIF, sticker or image from the keyboard or clipboard | **yes** | `PictureInput.java` | live |
 | Send a photo or video from the gallery | **yes**: up to 10 at once; photos over 8 MB, and videos over the chat's limit or in another format, are made smaller on the phone | `AttachChoices.java:39`, `VideoMaker.java` | live |
