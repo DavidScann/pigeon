@@ -28,8 +28,16 @@ final class ChatPresence {
 
     static Presence latest() { return latest; }
 
-    /** On unless turned off. */
-    static boolean shown(Context context) { return preferences(context).getBoolean(KEY, true); }
+    /** On unless turned off here. */
+    static boolean chosen(Context context) { return preferences(context).getBoolean(KEY, true); }
+
+    /**
+     * Whether others' status is asked for and shown: as chosen here, and never while the account's own
+     * Active Status is known to be off, as on Messenger. Not known is as chosen.
+     */
+    static boolean shown(Context context) {
+        return chosen(context) && ActiveStatus.state(MessengerSyncState.get().handle) != ActiveStatus.State.OFF;
+    }
 
     static void choose(Context context, boolean on) {
         preferences(context).edit().putBoolean(KEY, on).apply();

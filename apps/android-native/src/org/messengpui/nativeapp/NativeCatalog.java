@@ -21,6 +21,17 @@ final class NativeCatalog {
     static native String[] blockedNative(long handle);
     /** One line: the kind of the last blocked list failure, or empty. */
     static native String[] blockedWhyNative(long handle);
+    /**
+     * Whether the account shows as active on Messenger: one line, "on" or "off". Null when that could
+     * not be read. A read, up to two requests, made at most once a minute.
+     */
+    static native String[] activeStatusNative(long handle);
+    /**
+     * Turns the account's Active Status on or off: one change, never repeated, then one read. Two lines:
+     * "done", "failed", "refused" or "unavailable", then what the account says now ("on", "off" or empty).
+     * The session refuses it unless Allow sending is on and it is live. Null when it could not be tried.
+     */
+    static native String[] setActiveStatusNative(long handle, boolean on);
     static native byte[] themePictureNative(String address);
     /** Lines of ID and label. Null when the search could not be read. */
     static native String[] searchStickersNative(long handle, String text);

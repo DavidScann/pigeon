@@ -13,6 +13,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -64,11 +65,15 @@ public final class WebSessionStatusActivity extends Activity {
     /** Light or dark to match the system, resolved when the screen is created; a change recreates it. */
     private Palette palette = Palette.LIGHT;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    /** The account's Active Status waits on the network, so it has a thread of its own. */
+    private final ExecutorService activeWorker = Executors.newSingleThreadExecutor();
     private TextView status, detail, openInbox, enableE2ee, connect, notificationSettings, logOut;
     /** This account's switches are offered in Settings. See {@link #showSwitch}. */
     private boolean switchesShown;
     private SettingsScreen settings;
-    private AlertDialog logOutQuestion;
+    private AlertDialog logOutQuestion, activeQuestion;
+    /** A change of the account's Active Status is on its way. */
+    private boolean activeBusy;
     /** Settings led to the connection page, so Back there returns to them. */
     private boolean backToSettings;
     /** The inbox was open before the screen was recreated, so it comes back before the session is live. */
@@ -341,6 +346,8 @@ public final class WebSessionStatusActivity extends Activity {
             backToSettings = false;
             closeSettings();
             if (logOutQuestion != null) logOutQuestion.dismiss();
+            if (activeQuestion != null) activeQuestion.dismiss();
+            ActiveStatus.forget();
             showSwitch(false);
             detail.setText("");
         }
@@ -441,6 +448,74 @@ public final class WebSessionStatusActivity extends Activity {
         if (!signedOut && snapshot.phase == MessengerSyncState.Phase.RUNNING && snapshot.status != null
                 && accountId != null && accountId.equals(snapshot.account)) render(snapshot.status);
         settings.show();
+        readOwnActive();
+    }
+
+    /**
+     * Asks Messenger whether the account shows as active, once Settings opens; the session answers
+     * again from memory when it was asked less than a minute ago. A read, so it needs no switch.
+     */
+    private void readOwnActive() {
+        final long handle = MessengerSyncState.get().handle;
+        final String account = accountId;
+        if (handle == 0 || signedOut || account == null || MessengerSyncState.signingOut) return;
+        activeWorker.execute(() -> {
+            String[] said = null;
+            try { said = NativeCatalog.activeStatusNative(handle); }
+            catch (RuntimeException | LinkageError unreadable) { /* Not known. */ }
+            final ActiveStatus.State state = ActiveStatus.read(said);
+            main.post(() -> {
+                if (isDestroyed() || signedOut || !account.equals(accountId) || handle != MessengerSyncState.get().handle)
+                    return;
+                ActiveStatus.set(handle, state);
+                Log.i(ActiveStatus.LOG_TAG, ActiveStatus.readLine(state));
+                if (settings != null) settings.refresh();
+            });
+        });
+    }
+
+    /** The person moved the Active Status switch. Nothing leaves without Allow sending, and turning off is asked about. */
+    private void changeOwnActive(boolean on) {
+        if (accountId == null || signedOut || MessengerSyncState.signingOut || activeBusy) return;
+        switch (ActiveStatus.choose(sendingOn(), ActiveStatus.state(MessengerSyncState.get().handle), on)) {
+            case NEEDS_SENDING:
+                Toast.makeText(this, ActiveStatus.SENDING_OFF, Toast.LENGTH_SHORT).show();
+                break;
+            case ASK_FIRST:
+                if (activeQuestion != null && activeQuestion.isShowing()) break;
+                activeQuestion = ActiveStatusQuestion.show(new ChatQuestion(this), () -> sendOwnActive(false));
+                break;
+            case CHANGE:
+                sendOwnActive(true);
+                break;
+            default:
+                break;
+        }
+    }
+
+    /** One change, then the read back. The session refuses it again unless Allow sending is on and it is live. */
+    private void sendOwnActive(boolean on) {
+        final long handle = MessengerSyncState.get().handle;
+        final String account = accountId;
+        if (handle == 0 || signedOut || account == null || MessengerSyncState.signingOut || activeBusy || !sendingOn())
+            return;
+        activeBusy = true;
+        if (settings != null) settings.refresh();
+        activeWorker.execute(() -> {
+            String[] said = null;
+            try { said = NativeCatalog.setActiveStatusNative(handle, on); }
+            catch (RuntimeException | LinkageError unreadable) { /* Reads as failed. */ }
+            final ActiveStatus.Result result = ActiveStatus.result(said);
+            main.post(() -> {
+                activeBusy = false;
+                if (isDestroyed() || signedOut || !account.equals(accountId) || handle != MessengerSyncState.get().handle)
+                    return;
+                ActiveStatus.set(handle, ActiveStatus.after(ActiveStatus.state(handle), result));
+                Log.i(ActiveStatus.LOG_TAG, ActiveStatus.changeLine(on, result));
+                Toast.makeText(this, ActiveStatus.message(result.outcome), Toast.LENGTH_SHORT).show();
+                if (settings != null) settings.refresh();
+            });
+        });
     }
 
     private void closeSettings() {
@@ -477,7 +552,9 @@ public final class WebSessionStatusActivity extends Activity {
         facts.savePhotos = SavePhotos.on(this);
         facts.dataSaver = DataSaver.chosen(this);
         facts.androidSaver = DataSaver.androidSaver(this);
-        facts.seeActive = ChatPresence.shown(this);
+        facts.seeActive = ChatPresence.chosen(this);
+        facts.ownActive = ActiveStatus.state(snapshot.handle);
+        facts.ownActiveBusy = activeBusy;
         return facts;
     }
 
@@ -534,6 +611,10 @@ public final class WebSessionStatusActivity extends Activity {
             }
             if (id == SettingsRows.Id.SEE_ACTIVE) {
                 ChatPresence.choose(WebSessionStatusActivity.this, on);
+                return;
+            }
+            if (id == SettingsRows.Id.OWN_ACTIVE) {
+                changeOwnActive(on);
                 return;
             }
             if (!switchesShown || signedOut || accountId == null || MessengerSyncState.signingOut) return;
@@ -612,6 +693,7 @@ public final class WebSessionStatusActivity extends Activity {
     private void hideChats() {
         closeSettings();
         if (logOutQuestion != null) logOutQuestion.dismiss();
+        if (activeQuestion != null) activeQuestion.dismiss();
         dropRetainedViewer();
         dropRetainedPhoto();
         if (inboxView == null) return;
@@ -662,6 +744,7 @@ public final class WebSessionStatusActivity extends Activity {
         retainedDetails = null;
         sends = new NativeSendFlow.Tracking();
         BubbleActivity.forget();
+        ActiveStatus.forget();
         MessengerSyncState.signingOut = true;
         NativeChatDrafts.signingOut();
         // Large attachments on their way or held go first, whoever is showing them.
@@ -930,6 +1013,7 @@ public final class WebSessionStatusActivity extends Activity {
         main.removeCallbacks(signOutWatch);
         gate.destroy();
         if (logOutQuestion != null) logOutQuestion.dismiss();
+        if (activeQuestion != null) activeQuestion.dismiss();
         // Taken down with the window; the saved state already says whether it comes back.
         closeSettings();
         if (!isChangingConfigurations()) {
@@ -939,6 +1023,7 @@ public final class WebSessionStatusActivity extends Activity {
         if (inboxView != null) { inboxView.dispose(); inboxView = null; inboxController = null; }
         MessengerSyncState.leave(seen);
         worker.shutdown();
+        activeWorker.shutdown();
         super.onDestroy();
     }
 

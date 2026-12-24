@@ -34,7 +34,7 @@ def main():
         "ComposerPanel", "ComposerPanelState", "ComposerFold", "AttachChoices", "AttachSheet", "AttachmentInput", "MediaData", "MediaFiles", "MediaTransfer", "MediaCleaner", "LargeAttachment", "FileBatch", "HoldToRecord", "HoldToSize", "PictureInput",
         "EmojiCatalog", "EmojiSearch",
         "VoiceBubble", "VoicePlayer", "VoiceRows", "TypingDots","ChatMotion",
-        "ScreenParts", "PinnedList", "ViewerAnswer", "ReactionSheet", "SettingsRows", "SettingsList", "DarkMode", "LogOutQuestion", "MessengerSyncState",
+        "ScreenParts", "PinnedList", "ViewerAnswer", "ReactionSheet", "SettingsRows", "SettingsList", "DarkMode", "LogOutQuestion", "ActiveStatus", "ActiveStatusQuestion", "MessengerSyncState",
         "ChatDetails", "PersonPage", "DoubleTap", "PullRefresh", "RecentPanel", "SwipeRow", "DataSaver", "PhotoRuns", "PhotoGridRow", "Presence", "PresenceDot", "ActiveRow", "TabRules", "MainTabs",
     )]
     sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")

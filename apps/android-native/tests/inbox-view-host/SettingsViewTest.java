@@ -39,6 +39,8 @@ public final class SettingsViewTest {
         newValuesChangeTheRowsInPlace();
         theNameBlock();
         logOutAsksFirst();
+        theAccountsActiveStatus();
+        turningActiveStatusOffAsksFirst();
         darkModeIsPutOverTheActivity();
         wiring(Paths.get(args[0]));
         System.out.println("PASS " + assertions + " settings view assertions.");
@@ -192,6 +194,64 @@ public final class SettingsViewTest {
         check(signedOut[0] == 1, "Log out signs out once");
     }
 
+    private static void theAccountsActiveStatus() {
+        Screen screen = new Screen();
+        screen.facts.account = true;
+        screen.show("");
+        ViewGroup own = screen.row("Active Status");
+        check(own != null && "android.widget.Switch".contentEquals(own.getAccessibilityClassName()), "a switch row");
+        check(!own.isEnabled() && !screen.toggle("Active Status").isEnabled() && !screen.toggle("Active Status").isChecked(),
+                "disabled and off while loading or failed");
+        check("This app does not show when you are active.".contentEquals(Screen.words(own, 1).getText()),
+                "with the fallback text");
+        own.performClick();
+        check(screen.host.events.isEmpty(), "a switch that is not known is not pressed");
+        check(screen.toggle("See when others are active").isEnabled() && screen.toggle("See when others are active").isChecked(),
+                "seeing others is as it was");
+
+        screen.facts.ownActive = ActiveStatus.State.ON;
+        screen.show("");
+        check(screen.row("Active Status") == own, "the same row, so TalkBack keeps its place");
+        check(own.isEnabled() && screen.toggle("Active Status").isChecked(), "it follows the account");
+        check("Show when you're active or recently active. You'll also see when others are."
+                .contentEquals(Screen.words(own, 1).getText()), "with its subtitle");
+        check(screen.host.events.isEmpty(), "showing the account's value is not a choice");
+        own.performClick();
+        check(screen.host.events.equals(Arrays.asList("set OWN_ACTIVE false")), "a tap reports once, sending on or off");
+        // The row shows the account's value again; what was chosen is only reported.
+        screen.show("");
+        check(screen.toggle("Active Status").isChecked() && screen.host.events.size() == 1, "refused or asked: it stays on");
+
+        screen.facts.ownActive = ActiveStatus.State.OFF;
+        screen.show("");
+        check(!screen.toggle("Active Status").isChecked() && screen.row("Active Status").isEnabled(), "off, and open");
+        check(!screen.toggle("See when others are active").isEnabled() && !screen.toggle("See when others are active").isChecked(),
+                "others' status follows the account when it is known");
+        screen.row("See when others are active").performClick();
+        check(screen.host.events.size() == 1, "and cannot be pressed");
+        screen.row("Active Status").performClick();
+        check(screen.host.events.get(1).equals("set OWN_ACTIVE true"), "turning on");
+
+        screen.facts.ownActiveBusy = true;
+        screen.show("");
+        screen.row("Active Status").performClick();
+        check(screen.host.events.size() == 2, "not again while a change is on its way");
+    }
+
+    private static void turningActiveStatusOffAsksFirst() {
+        int[] asked = {0};
+        AlertDialog question = ActiveStatusQuestion.show(new AlertDialog.Builder(new Context()), () -> asked[0]++);
+        check(question == AlertDialog.last && question.isShowing() && asked[0] == 0, "it asks before anything");
+        check("Turn off Active Status?".contentEquals(question.title) && "Cancel".contentEquals(question.negative)
+                && "Turn off".contentEquals(question.positive), "the question and its two answers");
+        check(question.message.toString().equals("Your friends and contacts won't see when you're active or recently "
+                + "active. You'll still appear active in any other apps where Active Status is on."), "what it says");
+        question.answerForTest(false);
+        check(asked[0] == 0 && !question.isShowing(), "Cancel does nothing");
+        ActiveStatusQuestion.show(new AlertDialog.Builder(new Context()), () -> asked[0]++).answerForTest(true);
+        check(asked[0] == 1, "Turn off changes once");
+    }
+
     private static void darkModeIsPutOverTheActivity() {
         Context device = new Context();
         Context.preferencesForTest.clear();
@@ -213,7 +273,7 @@ public final class SettingsViewTest {
 
     /** Rules of the whole app that no one class shows. */
     private static void wiring(Path source) throws IOException {
-        int signOuts = 0, themed = 0;
+        int signOuts = 0, themed = 0, changes = 0, changeCalls = 0;
         try (DirectoryStream<Path> files = Files.newDirectoryStream(source, "*.java")) {
             for (Path file : files) {
                 String text = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
@@ -225,6 +285,20 @@ public final class SettingsViewTest {
                     check(name.equals("WebSessionStatusActivity.java") && text.substring(0, call.start())
                             .endsWith("LogOutQuestion.show(this, this"), name + " signs out without asking");
                 }
+                // The account's Active Status changes in one place, which turning off reaches only through its question.
+                Matcher change = Pattern.compile("(?<!void )\\bsendOwnActive\\(").matcher(text);
+                while (change.find()) {
+                    changes++;
+                    String before = text.substring(0, change.start());
+                    check(name.equals("WebSessionStatusActivity.java")
+                            && (before.endsWith("ActiveStatusQuestion.show(new ChatQuestion(this), () -> ")
+                                    || before.endsWith("case CHANGE:\n                ")),
+                            name + " changes Active Status without asking");
+                }
+                if (!name.equals("NativeCatalog.java") && text.contains("setActiveStatusNative(")) {
+                    changeCalls++;
+                    check(name.equals("WebSessionStatusActivity.java"), name + " changes Active Status");
+                }
                 if (text.contains("Palette.forUiMode(") && text.contains(" extends Activity")) {
                     themed++;
                     check(text.contains("DarkMode.attach(this, base)"), name + " ignores the Dark mode choice");
@@ -235,6 +309,7 @@ public final class SettingsViewTest {
         String screen = new String(Files.readAllBytes(source.resolve("SettingsScreen.java")), StandardCharsets.UTF_8);
         for (SettingsRows.Id id : SettingsRows.Id.values()) check(screen.contains("case " + id + ":"), id + " has no icon");
         check(signOuts == 1, "one way to sign out, found " + signOuts);
+        check(changes == 2 && changeCalls == 1, "two ways to Active Status's one change, found " + changes + " and " + changeCalls);
         check(themed == 4, "the activities with palette colors, found " + themed);
     }
 }

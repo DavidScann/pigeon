@@ -51,7 +51,7 @@ public final class SettingsTest {
 
     private static final String SAVER = " [Data saver off] [Save photos off disabled]";
 
-    private static final String ACTIVE = "\nActive status: [See when others are active on]";
+    private static final String ACTIVE = "\nActive status: [Active Status off disabled] [See when others are active on]";
 
     private static SettingsRows.Row saver(SettingsRows.Facts facts) {
         for (SettingsRows.Section section : SettingsRows.of(facts))
@@ -169,15 +169,28 @@ public final class SettingsTest {
         check(!layout(facts).contains("App lock"), "not while logging out");
     }
 
-    /** The one switch is about seeing others: nothing here offers to show that the user is active. */
-    private static void activeStatus() {
-        SettingsRows.Facts facts = facts(Connection.LIVE, true, true);
-        facts.account = true;
+    private static List<SettingsRows.Row> activeRows(SettingsRows.Facts facts) {
         List<SettingsRows.Row> found = new java.util.ArrayList<>();
         for (SettingsRows.Section section : SettingsRows.of(facts))
             if (section.heading.equals("Active status")) found.addAll(section.rows);
-        check(found.size() == 1 && found.get(0).id == SettingsRows.Id.SEE_ACTIVE, "one row in its section");
-        SettingsRows.Row row = found.get(0);
+        return found;
+    }
+
+    /**
+     * The account's own switch, then the one about seeing others. Until the account's value is known the
+     * first is off, cannot be pressed and says what this app has always said.
+     */
+    private static void activeStatus() {
+        SettingsRows.Facts facts = facts(Connection.LIVE, true, true);
+        facts.account = true;
+        List<SettingsRows.Row> found = activeRows(facts);
+        check(found.size() == 2 && found.get(0).id == SettingsRows.Id.OWN_ACTIVE
+                && found.get(1).id == SettingsRows.Id.SEE_ACTIVE, "two rows in its section: " + found.size());
+        SettingsRows.Row own = found.get(0);
+        check(own.title.equals("Active Status") && own.toggle && !own.checked && !own.enabled,
+                "off and disabled while loading or failed");
+        check(own.note.equals("This app does not show when you are active."), "the fallback: " + own.note);
+        SettingsRows.Row row = found.get(1);
         check(row.title.equals("See when others are active") && row.toggle && row.checked && row.enabled,
                 "on until turned off");
         check(row.note.equals("This app does not show when you are active. Messenger may hide others\u2019 "
@@ -189,6 +202,46 @@ public final class SettingsTest {
         facts.account = true;
         facts.connection = Connection.SIGNING_OUT;
         check(!layout(facts).contains("Active status"), "not while logging out");
+    }
+
+    private static void ownActiveStatus() {
+        SettingsRows.Facts facts = facts(Connection.LIVE, true, true);
+        facts.account = true;
+        facts.ownActive = ActiveStatus.State.ON;
+        List<SettingsRows.Row> found = activeRows(facts);
+        check(found.get(0).checked && found.get(0).enabled && found.get(0).toggle, "on, and pressable");
+        check(found.get(0).note.equals("Show when you're active or recently active. You'll also see when others are."),
+                "the subtitle: " + found.get(0).note);
+        check(found.get(1).checked && found.get(1).enabled && found.get(1).note.equals(SettingsRows.SEE_ACTIVE_KNOWN_NOTE),
+                "seeing others stays as chosen: " + found.get(1).note);
+        facts.seeActive = false;
+        check(!activeRows(facts).get(1).checked && activeRows(facts).get(1).enabled, "also when chosen off");
+        facts.seeActive = true;
+
+        // Pressable whether or not sending is on: a tap without it says what to turn on.
+        for (boolean sending : new boolean[] {false, true}) {
+            facts.sending = sending;
+            check(activeRows(facts).get(0).enabled, "the switch is open with sending " + sending);
+        }
+
+        facts.ownActive = ActiveStatus.State.OFF;
+        found = activeRows(facts);
+        check(!found.get(0).checked && found.get(0).enabled && found.get(0).note.equals(ActiveStatus.NOTE), "off, and pressable");
+        check(!found.get(1).checked && !found.get(1).enabled && found.get(1).note.equals(SettingsRows.SEE_ACTIVE_HIDDEN_NOTE),
+                "with the account's off, others' status is off and says why: " + found.get(1).note);
+        facts.seeActive = false;
+        check(!activeRows(facts).get(1).checked, "also when chosen off");
+        facts.seeActive = true;
+
+        facts.ownActiveBusy = true;
+        check(!activeRows(facts).get(0).enabled, "not pressed again while a change is on its way");
+        facts.ownActive = ActiveStatus.State.UNKNOWN;
+        facts.ownActiveBusy = false;
+        found = activeRows(facts);
+        check(!found.get(0).checked && !found.get(0).enabled && found.get(0).note.equals(ActiveStatus.FALLBACK_NOTE),
+                "back to the fallback when it cannot be read");
+        check(found.get(1).checked && found.get(1).enabled && found.get(1).note.equals(SettingsRows.SEE_ACTIVE_NOTE),
+                "and seeing others is as it was");
     }
 
     private static void theSendingNotesKeepTheirLimits() {
@@ -279,6 +332,7 @@ public final class SettingsTest {
         dataSaver();
         appLock();
         activeStatus();
+        ownActiveStatus();
         savePhotos();
         peopleRows();
         theSendingNotesKeepTheirLimits();

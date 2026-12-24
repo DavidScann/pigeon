@@ -10,13 +10,14 @@ import java.util.List;
  * what a row asks for; {@link SettingsList} draws it.
  *
  * <p>Implementation choice: the grouping and order are not taken from a capture of Messenger. Labels
- * are the reference app's own where one fits. Active status is about seeing others only: this app
- * never tells anyone that the user is active, so there is nothing of theirs to set.
+ * are the reference app's own where one fits. Messenger has one Active Status switch for the account,
+ * which also decides whether others' status is shown; this app keeps its own choice to look at others'
+ * on top of it, and follows the account's once that is known.
  */
 final class SettingsRows {
     enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
             CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, RESTRICTED, OWN_LINK,
-            SEE_ACTIVE, SETTINGS }
+            OWN_ACTIVE, SEE_ACTIVE, SETTINGS }
 
     /** Also the titles of the screens these two rows open. */
     static final String BLOCKED_ROW = "Blocked", RESTRICTED_ROW = "Restricted profiles",
@@ -37,6 +38,9 @@ final class SettingsRows {
     static final String ACTIVE_STATUS = "Active status", SEE_ACTIVE_ROW = "See when others are active";
     static final String SEE_ACTIVE_NOTE = "This app does not show when you are active. Messenger may hide "
             + "others\u2019 status for that reason.";
+    /** Once the account's own Active Status is known: on, then off. */
+    static final String SEE_ACTIVE_KNOWN_NOTE = "Show when others are active or recently active";
+    static final String SEE_ACTIVE_HIDDEN_NOTE = "Turn on Active Status to see when others are active";
     static final String SENDING_NOTE = "Send messages, attachments and reactions in supported chats. "
             + "Opening a chat without end-to-end encryption also marks it read for others. "
             + "If Messenger doesn't confirm a send, check your phone. The app never retries automatically.";
@@ -66,6 +70,10 @@ final class SettingsRows {
         boolean savePhotos, canSavePhotos;
         /** "See when others are active", on unless turned off. */
         boolean seeActive = true;
+        /** The account's own Active Status, unknown while it loads or when it could not be read. */
+        ActiveStatus.State ownActive = ActiveStatus.State.UNKNOWN;
+        /** A change of it is on its way. */
+        boolean ownActiveBusy;
         /** An account is signed in, so app lock is offered. */
         boolean account;
         /** App lock is on, the phone has a screen lock to check, and the chosen delay in words. */
@@ -128,8 +136,19 @@ final class SettingsRows {
                 facts.canSavePhotos ? SAVE_PHOTOS_NOTE : SAVE_PHOTOS_OLD,
                 facts.canSavePhotos && facts.savePhotos, open && facts.canSavePhotos));
         sections.add(new Section(PREFERENCES, preferences));
-        if (facts.account && open) sections.add(new Section(ACTIVE_STATUS, Collections.singletonList(
-                toggle(Id.SEE_ACTIVE, SEE_ACTIVE_ROW, SEE_ACTIVE_NOTE, facts.seeActive, true))));
+        if (facts.account && open) {
+            // Not known yet, or not readable: off and not to be pressed, with what this app has always said.
+            boolean known = facts.ownActive != ActiveStatus.State.UNKNOWN;
+            // With the account's own switch off Messenger shows no one's status either.
+            boolean hidden = facts.ownActive == ActiveStatus.State.OFF;
+            List<Row> active = new ArrayList<>();
+            active.add(toggle(Id.OWN_ACTIVE, ActiveStatus.TITLE, known ? ActiveStatus.NOTE : ActiveStatus.FALLBACK_NOTE,
+                    facts.ownActive == ActiveStatus.State.ON, known && !facts.ownActiveBusy));
+            active.add(toggle(Id.SEE_ACTIVE, SEE_ACTIVE_ROW,
+                    hidden ? SEE_ACTIVE_HIDDEN_NOTE : known ? SEE_ACTIVE_KNOWN_NOTE : SEE_ACTIVE_NOTE,
+                    !hidden && facts.seeActive, !hidden));
+            sections.add(new Section(ACTIVE_STATUS, active));
+        }
         List<Row> privacy = new ArrayList<>();
         // Both read what is saved, so they are offered where the chat lists are.
         if (facts.account && facts.lists && open) {
