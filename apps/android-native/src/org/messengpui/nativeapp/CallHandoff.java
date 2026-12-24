@@ -87,6 +87,16 @@ final class CallHandoff {
         }
     }
 
+    /** Whether this is the account's encrypted chat with itself, where nobody can be called. Not on the main thread. */
+    static boolean itself(Context context, String account, String thread) {
+        try {
+            File inbox = new File(context.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite");
+            return new JSONObject(NativeCalls.targetNative(inbox.getAbsolutePath(), account, thread)).optBoolean("itself");
+        } catch (Exception | LinkageError unreadable) {
+            return false;
+        }
+    }
+
     /** The header call and video buttons: say what will happen, then open Messenger on this chat. */
     static void confirm(Activity activity, String account, String thread, boolean video) {
         if (thread == null) return;

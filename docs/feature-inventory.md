@@ -46,7 +46,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Pin a chat to the top | **partly**: pinned here and asked of the account; pins made on another device are not known, and the December 24 check found no pinned flag in the thread rows Messenger sends this client | `inbox_pinned_chats.rs`, `web_connector/pinned_chats.rs` | live |
 | Message requests and Spam lists | **yes** | `SettingsRows.java:90`, `SettingsRows.java:91` | live |
 | “Typing…” in a row | **yes** | `NativeInboxAdapter.java:214` | live |
-| Active-now dot and row of active people | **partly**: built; in a read-only check on December 24 Messenger sent this client presence rows, most marked active; the dot was not compared with Messenger | `ActiveRow.java`, `web_connector/presence.rs` | live |
+| Active-now dot and row of active people | **partly**: dots for people match Messenger's list (compared live December 24); a group's dot shows only for members you also have a chat with, as Messenger answers this client about contacts only | `ActiveRow.java`, `web_connector/presence.rs` | live |
 | Notes row above chats | **no** | ref “Notes” | facts |
 | Stories row or Stories tab | **no** | ref “Add to story” | facts |
 | Bottom tabs and side menu | **yes**: Chats and Menu tabs with unread and request counts; no Stories or Notifications tab | `MainTabs.java`, `TabRules.java` | — |
@@ -113,7 +113,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | @mentions in groups, with “everyone” | **yes** | `Mentions.java:17` | live |
 | Emoji picker with search, recents, skin tones | **yes** | `ComposerPanel.java:209` | — |
 | Recent and favorite stickers | **yes** | `StickerTray.java:106` | live |
-| Sticker store and sticker search | **partly**: plain chats only, the account's packs, one page of search | `StickerShelf.java:218` | live, facts |
+| Sticker store and sticker search | **partly**: plain and encrypted chats, the account's packs, one page of search | `StickerShelf.java:218` | live, facts |
 | Avatar stickers | **no** | ref “Open Avatar Sticker tray” | outside |
 | GIF search | **yes**: search and trending; a picked GIF was sent live in the encrypted chat with yourself (December 25), not yet in a plain chat | `GifPicker.java`, `web_session/gif_search.rs` | live |
 | Send a GIF file | **yes**: MP4 in encrypted chats | `GifTranscoder.java:27` | live |

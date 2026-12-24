@@ -2312,7 +2312,7 @@ public final class NativeInboxViewTest {
                 LinearLayout panel=(LinearLayout)((LinearLayout)bar.getChildAt(0)).getChildAt(1);
                 TextView quote=(TextView)panel.getChildAt(0);
                 LinearLayout entry=(LinearLayout)bar.getChildAt(1);
-                EditText input=(EditText)entry.getChildAt(3);
+                EditText input=(EditText)entry.getChildAt(5);
                 input.setText("abcde");
                 input.setSelection(1,4);
                 LinearLayout row=h.row(0,null);
@@ -2348,11 +2348,11 @@ public final class NativeInboxViewTest {
                 check(panel.getVisibility()==View.VISIBLE && quote.getText().toString().contains("earlier")
                         && "abcde".contentEquals(input.getText()) && session.sent.isEmpty(),"incoming swipe keeps text, sends nothing");
                 input.setSelection(1,4);
-                entry.getChildAt(4).performClick();
+                entry.getChildAt(6).performClick();
                 emoji.remove().accept("🚲");
                 check("a🚲e".contentEquals(input.getText()) && input.getSelectionStart()==3,"emoji replaces selection once");
                 h.view.back();
-                entry.getChildAt(4).performClick();
+                entry.getChildAt(6).performClick();
                 body.performLongClick();
                 h.tap("+");
                 touch(row,MotionEvent.ACTION_DOWN,0,0,0);
@@ -2457,6 +2457,7 @@ public final class NativeInboxViewTest {
     /** The picture, name and word on encryption stand above the first message, and only there. */
     private static void aChatOpensWithItsHead() {
         ArrayList<String> pages = new ArrayList<>();
+        ArrayList<Runnable> own = new ArrayList<>();
         featuresForNext = new NativeInboxView.Features() {
             public void avatar(TextView view, String thread) {}
             public void openMedia(NativeInbox.Message row) {}
@@ -2465,6 +2466,7 @@ public final class NativeInboxViewTest {
             public void details(String thread, Runnable refresh, Runnable search) {}
             public void dispose() {}
             public void profile(String thread, Consumer<Runnable> open) { open.accept(() -> pages.add(thread)); }
+            public void ownChat(String thread, Runnable yes) { own.add(yes); }
         };
         senderForNext = new ScriptedSender();
         try (Inbox h = new Inbox()) {
@@ -2473,6 +2475,11 @@ public final class NativeInboxViewTest {
             h.complete(null, null, page(null, chat));
             h.row(0, null).performClick();
             h.complete("9", null, page("older", hello));
+            TextView call = find(h.rootView, "Call"), video = find(h.rootView, "Video");
+            check(call.getVisibility() == View.VISIBLE && h.find.getVisibility() == View.GONE && h.find.isEnabled(),
+                    "calls in the header, search in chat info");
+            own.get(0).run();
+            check(call.getVisibility() == View.GONE && video.getVisibility() == View.GONE, "nobody to call in the chat with yourself");
             check(h.adapter.getItemViewType(0) != 7, "older saved messages come first");
             h.controller.loadMore(NativeInboxController.Screen.HISTORY);
             h.complete("9", "older", page(null, new NativeInbox.Message("b", "9", "8", "first", 10)));
@@ -4167,7 +4174,7 @@ public final class NativeInboxViewTest {
             LinearLayout bar = (LinearLayout) h.rootView.getChildAt(7);
             LinearLayout list = (LinearLayout) ((LinearLayout) bar.getChildAt(0)).getChildAt(2);
             LinearLayout entry = (LinearLayout) bar.getChildAt(1);
-            EditText input = (EditText) entry.getChildAt(3);
+            EditText input = (EditText) entry.getChildAt(5);
             TextView send = (TextView) entry.getChildAt(7);
 
             input.typeForTest("hi");
@@ -4530,7 +4537,7 @@ public final class NativeInboxViewTest {
         EditText input = (EditText) ((LinearLayout) root.getChildAt(1)).getChildAt(0);
         bar.open("100");
         session.checks.remove(0).accept(Kind.ENCRYPTED);
-        check("Write an encrypted message".contentEquals(spoken(input)) && "Message\u2026".contentEquals(input.getHint()),
+        check("Write an encrypted message".contentEquals(spoken(input)) && "Message".contentEquals(input.getHint()),
                 "encrypted composer");
         check(input.isHorizontallyScrollable(), "the hint stays on one line");
         LinearLayout entry = (LinearLayout) root.getChildAt(1);
@@ -4549,7 +4556,7 @@ public final class NativeInboxViewTest {
         check(!bar.visible() && input.getText().length() == 0, "clear immediately while checking");
         session.checks.remove(0).accept(Kind.PLAIN);
         check(bar.visible() && bar.notice().isEmpty()
-                && "Write a message".contentEquals(spoken(input)) && "Message\u2026".contentEquals(input.getHint()),
+                && "Write a message".contentEquals(spoken(input)) && "Message".contentEquals(input.getHint()),
                 "plain composer never promises encryption");
         input.setText("second draft");
         bar.close();
@@ -4720,7 +4727,7 @@ public final class NativeInboxViewTest {
     /** The text box of the send bar, told apart from the search box by its hint. */
     private static EditText sendBox(View view) {
         if (view instanceof EditText && ((EditText) view).getHint() != null
-                && "Message\u2026".contentEquals(((EditText) view).getHint())) return (EditText) view;
+                && "Message".contentEquals(((EditText) view).getHint())) return (EditText) view;
         if (!(view instanceof ViewGroup)) return null;
         ViewGroup group = (ViewGroup) view;
         for (int i = 0; i < group.getChildCount(); i++) {
@@ -4747,7 +4754,7 @@ public final class NativeInboxViewTest {
             LinearLayout root = (LinearLayout) parent.getChildAt(0);
             LinearLayout state = (LinearLayout) root.getChildAt(0);
             LinearLayout row = (LinearLayout) root.getChildAt(1);
-            input = (EditText) row.getChildAt(3);
+            input = (EditText) row.getChildAt(5);
             send = (TextView) row.getChildAt(row.getChildCount()-1);
             status = (TextView) state.getChildAt(0);
             mode = (LinearLayout) state.getChildAt(1);
@@ -5105,7 +5112,7 @@ public final class NativeInboxViewTest {
             check(restrictedAsked.equals(java.util.Collections.singletonList(SECOND.threadId)),
                     "the open chat's restricted line is asked for once, where it can be written in");
             LinearLayout root = (LinearLayout) h.rootView.getChildAt(7);
-            EditText input = (EditText)((LinearLayout) root.getChildAt(1)).getChildAt(3);
+            EditText input = (EditText)((LinearLayout) root.getChildAt(1)).getChildAt(5);
             input.setText("local typing");
             input.setSelection(2,7);
             int reads = h.reads;
@@ -5387,7 +5394,7 @@ public final class NativeInboxViewTest {
             h.complete(SECOND.threadId, null, page(HISTORY, SECOND, OLDER));
             session.checks.remove(0).accept(Kind.ENCRYPTED);
             LinearLayout bar = (LinearLayout) h.rootView.getChildAt(7);
-            ((LinearLayout) bar.getChildAt(1)).getChildAt(4).performClick();
+            ((LinearLayout) bar.getChildAt(1)).getChildAt(6).performClick();
             View panel = bar.getChildAt(2);
             check(panel.getVisibility() == View.VISIBLE, "the panel is open");
             ((TextView) h.row(0, null).getChildAt(4)).performLongClick();

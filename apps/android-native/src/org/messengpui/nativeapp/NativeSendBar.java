@@ -255,17 +255,7 @@ final class NativeSendBar {
             gallery = tool("", "Open photo gallery");
             gallery.setOnClickListener(v -> take(true));
             bar.addView(gallery, touch(gallery, 44));
-        }
-        bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
-        if (features != null) {
-            // The emoji key lies over the end of the box, whose text stops before it.
-            emojis = tool("☺", "Insert emoji");
-            emojis.setOnClickListener(v -> emojiPressed());
-            LinearLayout.LayoutParams inside = touch(emojis, 48);
-            inside.setMarginStart(-dp(48));
-            bar.addView(emojis, inside);
-            input.setPaddingRelative(dp(16), dp(12), dp(48), dp(12));
-            // The mic and its discard control sit between the box and Send. They show only for an
+            // The mic and its discard control stand before the box. They show only for an
             // enabled chat, and only while the box is empty or a recording is in flight.
             micCancel = tool(DISCARD, "Discard the voice note");
             micCancel.setTextSize(22);
@@ -277,6 +267,16 @@ final class NativeSendBar {
             mic.setOnClickListener(v -> { if (features != null && ready() && flow.canSend()) features.voice(thread, NativeSendBar.this); });
             holdable(mic);
             bar.addView(mic, touch(mic, 44));
+        }
+        bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+        if (features != null) {
+            // The emoji key lies over the end of the box, whose text stops before it.
+            emojis = tool("☺", "Insert emoji");
+            emojis.setOnClickListener(v -> emojiPressed());
+            LinearLayout.LayoutParams inside = touch(emojis, 48);
+            inside.setMarginStart(-dp(48));
+            bar.addView(emojis, inside);
+            input.setPaddingRelative(dp(16), dp(12), dp(48), dp(12));
         }
         send = new TextView(context) {
             @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
@@ -1114,7 +1114,7 @@ final class NativeSendBar {
         slot = opened;
         draftKind = flow.kind();
         draftNotice = "Loading draft…";
-        input.setHint("Message…");
+        input.setHint("Message");
         inputLabel = encrypted() ? "Write an encrypted message" : "Write a message";
         opened.read(saved -> {
             if (opened != slot) return;

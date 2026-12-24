@@ -2,20 +2,21 @@
 //! to Meta's Messenger. The reply holds an account id and a name: the caller uses them at once and
 //! keeps neither. Nothing here logs them, places a call or touches the network.
 
-use messenger_core::sqlite::inbox::InboxStore;
+use messenger_core::sqlite::inbox::{InboxStore, ThreadPeer};
 use serde_json::json;
 use std::path::Path;
 
-/// `{"ok":true,"peer":"<id>"|null,"encrypted":bool,"title":"<name>"|null}` or `{"ok":false,"error":"<code>"}`.
-/// `peer` is null when the thread is a group, is not known yet, or does not exist.
+/// `{"ok":true,"peer":"<id>"|null,"encrypted":bool,"title":"<name>"|null,"itself":bool}` or `{"ok":false,"error":"<code>"}`.
+/// `itself` is the encrypted chat with yourself, which has no peer. `peer` is null when the thread is a group, is not known yet, or does not exist.
 #[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
 pub(crate) fn target_json(inbox: &Path, account: &str, thread_id: &str) -> String {
     let Ok(store) = InboxStore::open_read_only(inbox, account) else {
         return json!({"ok": false, "error": "unavailable"}).to_string();
     };
+    let itself = matches!(store.encrypted_peer(account, thread_id), Ok(ThreadPeer::Itself));
     match store.call_target(account, thread_id) {
-        Ok(Some(target)) => json!({"ok": true, "peer": target.peer, "encrypted": target.encrypted, "title": target.title}).to_string(),
-        Ok(None) => json!({"ok": true, "peer": null, "encrypted": false, "title": null}).to_string(),
+        Ok(Some(target)) => json!({"ok": true, "peer": target.peer, "encrypted": target.encrypted, "title": target.title, "itself": itself}).to_string(),
+        Ok(None) => json!({"ok": true, "peer": null, "encrypted": false, "title": null, "itself": itself}).to_string(),
         Err(error) => json!({"ok": false, "error": error.code()}).to_string(),
     }
 }
@@ -61,14 +62,16 @@ mod tests {
         let mut store = InboxStore::open(&path, "100").unwrap();
         let thread = |id: &str| ThreadMeta { thread_id: id.into(), name: Some("Pat".into()), kind: 1, encrypted: false,
             last_activity_ms: 1, unread_count: None, has_messages: false };
-        store.upsert_threads("100", &[thread("one"), thread("group")]).unwrap();
+        store.upsert_threads("100", &[thread("one"), thread("group"), ThreadMeta { kind: 15, encrypted: true, ..thread("mine") }]).unwrap();
         let add = |t: &str, who: &str| ParticipantChange::Add { thread_id: t.into(), contact_id: who.into() };
-        store.apply_participants("100", &[add("one", "100"), add("one", "200"), add("group", "100"), add("group", "200"), add("group", "300")]).unwrap();
+        store.apply_participants("100", &[add("one", "100"), add("one", "200"), add("group", "100"), add("group", "200"), add("group", "300"), add("mine", "100")]).unwrap();
         drop(store);
         let one: serde_json::Value = serde_json::from_str(&target_json(&path, "100", "one")).unwrap();
         assert_eq!((one["ok"].as_bool(), one["peer"].as_str(), one["title"].as_str()), (Some(true), Some("200"), Some("Pat")));
         let group: serde_json::Value = serde_json::from_str(&target_json(&path, "100", "group")).unwrap();
-        assert!(group["ok"] == true && group["peer"].is_null());
+        assert!(group["ok"] == true && group["peer"].is_null() && group["itself"] == false && one["itself"] == false);
+        let mine: serde_json::Value = serde_json::from_str(&target_json(&path, "100", "mine")).unwrap();
+        assert!(mine["peer"].is_null() && mine["itself"] == true);
         let wrong: serde_json::Value = serde_json::from_str(&target_json(&path, "999", "one")).unwrap();
         assert_eq!(wrong["ok"], false);
         let _ = std::fs::remove_dir_all(dir);

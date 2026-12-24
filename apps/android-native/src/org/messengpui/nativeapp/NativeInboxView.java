@@ -91,6 +91,8 @@ final class NativeInboxView {
         default void headerAvatar(TextView title, String thread) {}
         /** Hands over what opens the other person's page, for a chat with one person. */
         default void profile(String thread, java.util.function.Consumer<Runnable> open) {}
+        /** Runs {@code yes} when this is the chat with yourself. */
+        default void ownChat(String thread, Runnable yes) {}
         default void chatHeading(String thread, java.util.function.Consumer<String> ready) {}
         default void invalidateAvatars() {}
         /** Draws the composer's buttons. A button that reads as something else for now is passed as null. */
@@ -354,6 +356,8 @@ final class NativeInboxView {
     /** Null unless the source supports sending. */
     private final NativeSendBar sendBar;
     private String baseBanner = "", sendThread, readOnlyLabel = NativeWebInbox.READ_ONLY_NOTICE;
+    /** The chat with yourself, once known: nobody to call there. */
+    private String ownThread;
     private TextView chatMenu, chatCall, chatVideo, compose;
     private NativeInbox.Message choosing;
     private long optionGeneration, optionRoute, headingGeneration;
@@ -1019,6 +1023,8 @@ final class NativeInboxView {
         }
         showAction(find, history && state.searchThreadId == null && state.selectedMessageId == null
                 && pane.loaded && !pane.rows.isEmpty());
+        // Chat info has "Search", as in Messenger, which leaves the name its room here.
+        if (chatMenu != null) find.setVisibility(View.GONE);
         if (routeChanged) {
             rows.letGo();
             boolean scoped = searching && state.searchThreadId != null;
@@ -1036,8 +1042,18 @@ final class NativeInboxView {
             search.setVisibility(history || folder ? View.GONE : View.VISIBLE);
             if (chatMenu != null) {
                 chatMenu.setVisibility(history ? View.VISIBLE : View.GONE);
-                chatCall.setVisibility(history ? View.VISIBLE : View.GONE);
-                chatVideo.setVisibility(history ? View.VISIBLE : View.GONE);
+                boolean callable = history && !state.selectedThreadId.equals(ownThread);
+                chatCall.setVisibility(callable ? View.VISIBLE : View.GONE);
+                chatVideo.setVisibility(callable ? View.VISIBLE : View.GONE);
+                if (callable) {
+                    String asked = state.selectedThreadId;
+                    features.ownChat(asked, () -> {
+                        ownThread = asked;
+                        if (disposed || displayed.screen != Screen.HISTORY || !asked.equals(displayed.selectedThreadId)) return;
+                        chatCall.setVisibility(View.GONE);
+                        chatVideo.setVisibility(View.GONE);
+                    });
+                }
             }
             heading.setTextSize(history || scoped ? 18 : 21);
             NativeInbox.Message thread = readOnly && (history || scoped) ? threadRow(state) : null;

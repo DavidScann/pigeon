@@ -1554,6 +1554,17 @@ final class WebChatTools implements NativeInboxView.Features {
         } catch (RejectedExecutionException busy) { /* The chat's info has the page as well. */ }
     }
 
+    @Override public void ownChat(String thread, Runnable yes) {
+        if (disposed || thread == null || MessengerSyncState.signingOut) return;
+        try {
+            NativeInbox.execute(() -> {
+                if (CallHandoff.itself(activity, account, thread)) activity.runOnUiThread(() -> {
+                    if (!disposed) yes.run();
+                });
+            });
+        } catch (RejectedExecutionException busy) { /* The call keys stay; they only open Messenger. */ }
+    }
+
     /** Leaves the screens above the chat list, then opens a chat. */
     private void jumpTo(String thread) {
         manager.closeMembers();

@@ -105,8 +105,8 @@ public final class ComposerTest {
             root = (LinearLayout) parent.getChildAt(0);
             entry = (LinearLayout) root.getChildAt(1);
             attach = (TextView) entry.getChildAt(0);
-            emojis = (TextView) entry.getChildAt(4);
-            input = (EditText) entry.getChildAt(3);
+            emojis = (TextView) entry.getChildAt(6);
+            input = (EditText) entry.getChildAt(5);
             chat("100");
         }
 
@@ -468,7 +468,7 @@ public final class ComposerTest {
 
     private static void holdingTheMicrophone() {
         Composer c = new Composer();
-        TextView mic = (TextView) c.entry.getChildAt(6);
+        TextView mic = (TextView) c.entry.getChildAt(4);
         android.widget.TextView hint = (TextView) ((LinearLayout) c.root.getChildAt(0)).getChildAt(3);
         check("Record voice message".contentEquals(mic.getContentDescription()), "this is the microphone");
 
@@ -510,7 +510,7 @@ public final class ComposerTest {
         // Leaving the chat or the screen before the delay: the timer starts nothing.
         for (boolean away : new boolean[] {false, true}) {
             Composer left = new Composer();
-            TextView button = (TextView) left.entry.getChildAt(6);
+            TextView button = (TextView) left.entry.getChildAt(4);
             touch(button, android.view.MotionEvent.ACTION_DOWN, 0, 0);
             if (away) left.bar.pauseTyping();
             else left.chat("200");
@@ -634,7 +634,7 @@ public final class ComposerTest {
         bar.open("100");
         sender.checks.remove(0).accept(Kind.PLAIN);
         LinearLayout root = (LinearLayout) parent.getChildAt(0);
-        ((LinearLayout) root.getChildAt(1)).getChildAt(4).performClick();
+        ((LinearLayout) root.getChildAt(1)).getChildAt(6).performClick();
         check(root.getChildCount() == 2 && popups.size() == 1 && !bar.closePanel(), "a host with no panel keeps the pop-up");
     }
 }
