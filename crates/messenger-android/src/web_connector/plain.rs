@@ -152,55 +152,6 @@ pub(super) fn open_plain_thread(store: &InboxStore, account: &str, thread: &str)
         .is_ok_and(|route| route.held.is_none() && !route.blocked && plain_route(route))
 }
 
-/// Messenger's chat with yourself is a plain one-to-one whose key is the account's own ID, and
-/// the server sends no thread row for it. When its messages arrive (or are already saved) and no
-/// row exists, this is the row to keep, with the account as its only member, so that it is
-/// listed, titled and written to like any plain one-to-one. Nothing is made for a thread that has
-/// a row of any kind, one this batch describes, or one this batch deletes or encrypts.
-pub(super) fn own_thread(
-    store: &InboxStore,
-    account: &str,
-    records: &[Record],
-    threads: &[ThreadMeta],
-) -> Option<(ThreadMeta, ParticipantChange)> {
-    let own = key(account)?;
-    if threads.iter().any(|thread| thread.thread_id == account)
-        || records.iter().any(|record| {
-            matches!(record, Record::ThreadDeleted { thread_key }
-                | Record::ThreadMovedToEncrypted { thread_key } if *thread_key == own)
-        })
-        || !matches!(store.thread_meta(account), Ok(None))
-    {
-        return None;
-    }
-    let arrived = records.iter().filter_map(|record| match record {
-        Record::Message(m) if m.thread_key == own && !m.is_admin_message && !m.is_unsent => {
-            Some(m.timestamp_ms.unwrap_or(0).max(0) as u64)
-        }
-        _ => None,
-    });
-    let saved = || {
-        let page = store.history_page(account, account, None, 1).ok()?;
-        page.messages.first().map(|message| message.timestamp_ms)
-    };
-    let activity = arrived.max().or_else(saved)?;
-    Some((
-        ThreadMeta {
-            thread_id: account.to_owned(),
-            name: None,
-            kind: ThreadType::ONE_TO_ONE.0,
-            encrypted: false,
-            last_activity_ms: activity,
-            unread_count: None,
-            has_messages: false,
-        },
-        ParticipantChange::Add {
-            thread_id: account.to_owned(),
-            contact_id: account.to_owned(),
-        },
-    ))
-}
-
 fn valid_target(store: &InboxStore, thread: &str, id: &str) -> bool {
     valid_id(id)
         && matches!(store.message(id),Ok(Some(m)) if m.thread_id == thread)

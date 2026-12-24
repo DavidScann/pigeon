@@ -263,20 +263,7 @@ impl Incoming {
         mut messages: Vec<InboxMessage>,
         sequence: &mut u64,
     ) -> Result<(usize, usize), (&'static str, &'static str)> {
-        let mut directory = map_directory(records);
-        // The chat with yourself has no thread row from the server. Kept with the rest of the page's
-        // rows so that a watching composer is told.
-        let own = plain::own_thread(store, account, records, threads);
-        let mut with_own;
-        let threads = match own {
-            Some((thread, member)) => {
-                directory.participants.push(member);
-                with_own = threads.to_vec();
-                with_own.push(thread);
-                &with_own[..]
-            }
-            None => threads,
-        };
+        let directory = map_directory(records);
         let mut changes = shared.save_metadata(store, account, &directory, threads)?;
         changes += appearance::renames(store,account,records)?;
         shared.sync_appearance(store, account, records, threads, &directory, changes > 0);
@@ -1256,77 +1243,6 @@ mod tests {
         assert!(f.db.thread_meta("42").unwrap().unwrap().encrypted);
         assert!(f.db.thread_meta("44").unwrap().unwrap().encrypted);
         assert!(f.db.message("prior").unwrap().is_some());
-    }
-
-    #[test]
-    fn messages_in_the_chat_with_yourself_make_it_a_plain_one_to_one_you_can_write_in() {
-        use crate::web_connector::{SEND_PLAIN, SEND_READ_ONLY, send_kind};
-        let mut f = Fixture::new();
-        let path = f.root.join("db");
-        // The account is "7". Nothing is known of its own chat until a message of it arrives.
-        assert!(f.db.thread_meta("7").unwrap().is_none());
-        assert_eq!(send_kind(&path, "7", "7"), SEND_READ_ONLY);
-        // A message of someone else's chat makes nothing.
-        f.apply(&[Record::Message(message("elsewhere", 43, Some("hi")))]);
-        assert!(f.db.thread_meta("7").unwrap().is_none());
-        let mut own = message("mid.self", 7, Some("sample note"));
-        own.sender_id = Some(7);
-        own.timestamp_ms = Some(1_700_000_000_900);
-        f.apply(&[Record::Message(own.clone())]);
-        let row = f.db.thread_meta("7").unwrap().unwrap();
-        assert_eq!((row.kind, row.encrypted, row.name, row.last_activity_ms), (1, false, None, 1_700_000_000_900));
-        assert!(f.db.is_participant("7", "7", "7").unwrap());
-        assert_eq!(f.db.message("mid.self").unwrap().unwrap().thread_id, "7");
-        assert_eq!(send_kind(&path, "7", "7"), SEND_PLAIN);
-        assert!(crate::web_connector::plain::open_plain_thread(&f.db, "7", "7"));
-        // Repeating it changes nothing, and the participant list is not doubled.
-        f.apply(&[Record::Message(own)]);
-        assert_eq!(f.db.thread_meta("7").unwrap().unwrap().last_activity_ms, 1_700_000_000_900);
-        // Its title is the account's own saved name.
-        f.db.upsert_contacts("7", &[ContactName { contact_id: "7".into(), name: Some("Me Synthetic".into()) }]).unwrap();
-        let mut reader = InboxReader::default();
-        let titled = reader.thread_metas_page(&path, "7", None, 20).unwrap().threads;
-        assert_eq!(titled.iter().find(|t| t.thread_id == "7").unwrap().name.as_deref(), Some("Me Synthetic"));
-    }
-
-    #[test]
-    fn the_chat_with_yourself_is_made_for_messages_saved_before_and_never_over_another_row() {
-        let mut f = Fixture::new();
-        // A message saved with no row, as an earlier build left it.
-        let old = InboxMessage { id: "mid.old".into(), thread_id: "7".into(), sender_id: "7".into(),
-            body: "sample note".into(), timestamp_ms: 1_700_000_000_700 };
-        persist(&mut f.db, "7", &[], &[old], &mut 0).unwrap();
-        assert!(f.db.thread_meta("7").unwrap().is_none());
-        f.apply(&[Record::Message(message("elsewhere", 43, Some("hi")))]);
-        let row = f.db.thread_meta("7").unwrap().unwrap();
-        assert_eq!((row.kind, row.encrypted, row.last_activity_ms), (1, false, 1_700_000_000_700));
-        // A row that is already there, here a cutover, is never replaced by a plain one.
-        let mut f = Fixture::new();
-        f.apply(&[Record::ThreadMovedToEncrypted { thread_key: 7 }]);
-        let mut own = message("mid.self", 7, Some("hi"));
-        own.sender_id = Some(7);
-        f.apply(&[Record::Message(own)]);
-        let row = f.db.thread_meta("7").unwrap().unwrap();
-        assert!(row.encrypted);
-        assert!(!f.db.is_participant("7", "7", "7").unwrap());
-        // A page that deletes or encrypts it, or describes it, makes none of its own.
-        let mut f = Fixture::new();
-        let mut own = message("mid.self", 7, Some("hi"));
-        own.sender_id = Some(7);
-        f.apply(&[Record::Message(own.clone()), Record::ThreadDeleted { thread_key: 7 }]);
-        assert!(f.db.thread_meta("7").unwrap().is_none());
-        f.apply(&[thread(7, 2, "Described"), Record::Message(own)]);
-        assert_eq!(f.db.thread_meta("7").unwrap().unwrap().kind, 2);
-        assert!(!f.db.is_participant("7", "7", "7").unwrap());
-    }
-
-    #[test]
-    fn a_one_member_encrypted_chat_stays_read_only() {
-        use crate::web_connector::{SEND_READ_ONLY, send_kind};
-        let mut f = Fixture::new();
-        f.apply(&[thread(1000000000000071, 15, "")]);
-        f.db.apply_participants("7", &[ParticipantChange::Add { thread_id: "1000000000000071".into(), contact_id: "7".into() }]).unwrap();
-        assert_eq!(send_kind(&f.root.join("db"), "7", "1000000000000071"), SEND_READ_ONLY);
     }
 
     #[test]
