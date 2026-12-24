@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows covering 113 implemented, 34 partial and 31 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
+**178 rows covering 114 implemented, 34 partial and 30 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
 
 How to read it:
 
@@ -187,7 +187,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Pinned messages row | **partly**: plain chats | `ChatDetails.java:137` | live |
 | Create a group with this person † | **yes**: from the chat's details | `ChatDetails.java` | live |
 | Read receipts for this chat only | **yes**: on this device | `inbox_receipts_off.rs`, `activity.rs` | live |
-| Verify end-to-end encryption keys | **no** | ref “Verify end-to-end encryption” | facts |
+| Verify end-to-end encryption keys | **yes**: compare keys by eye; no automatic check | `CompareKeysScreen.java`, `compare_keys.rs` | — |
 | Delete chat | **partly**: plain chats | `ChatManageFlow.java:292` | live, facts |
 
 ## Groups
