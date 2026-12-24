@@ -158,7 +158,7 @@ final class ViewerSharpener implements ComponentCallbacks2 {
     }
 
     private static int tag(byte[] data) {
-        if (ViewerRegion.format(data) != ViewerRegion.JPEG) return ExifInterface.ORIENTATION_NORMAL;
+        if (ViewerRegion.format(data) != ViewerRegion.JPEG) return exif(data);
         // There the base is turned by WebChatTools.sample, which asks this.
         if (Build.VERSION.SDK_INT < 28) return MediaCleaner.turn(data);
         try {
@@ -166,6 +166,20 @@ final class ViewerSharpener implements ComponentCallbacks2 {
                     .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
         } catch (IOException | RuntimeException unreadable) {
             return ExifInterface.ORIENTATION_NORMAL;
+        }
+    }
+
+    /**
+     * What ExifInterface reads of a HEIF, or of a PNG or WebP with EXIF data. 0 when it is not asked, as the
+     * file needs no reading, or when it cannot say, which {@link ViewerRegion#orientation} leaves alone.
+     */
+    private static int exif(byte[] data) {
+        if (!ViewerRegion.asks(Build.VERSION.SDK_INT, data)) return 0;
+        try {
+            return new ExifInterface(new ByteArrayInputStream(data))
+                    .getAttributeInt(ExifInterface.TAG_ORIENTATION, 0);
+        } catch (IOException | RuntimeException | LinkageError unreadable) {
+            return 0;
         }
     }
 

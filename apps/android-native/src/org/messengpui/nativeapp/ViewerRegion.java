@@ -152,40 +152,90 @@ final class ViewerRegion {
 
     // ---- which files -----------------------------------------------------------------------------
 
-    static final int OTHER = 0, JPEG = 1, PNG = 2, WEBP = 3;
+    static final int OTHER = 0, JPEG = 1, PNG = 2, WEBP = 3, HEIF = 4;
+    /** The first releases whose region decoder reads a HEIF, and whose ExifInterface reads a PNG or WebP. */
+    static final int HEIF_SDK = 28, EXIF_SDK = 30;
+    /** What {@link #chunks} finds. */
+    private static final int EXIF = 1, MOVING = 2;
 
     static int format(byte[] data) {
         if (at(data, 0, "\u00ff\u00d8\u00ff")) return JPEG;
         if (at(data, 0, "\u0089PNG\r\n\032\n")) return PNG;
         if (at(data, 0, "RIFF") && at(data, 8, "WEBP")) return WEBP;
+        if (still(data)) return HEIF;
         return OTHER;
     }
 
     /**
+     * A single HEIF picture: a {@code ftyp} box naming a HEIC or generic HEIF brand. AVIF, which the region
+     * decoder reads only from API 31, and image sequences, whose first image is all a decoder shows, are left out.
+     */
+    private static boolean still(byte[] data) {
+        if (!at(data, 4, "ftyp") || data.length < 16) return false;
+        long size = (data[0] & 255L) << 24 | (data[1] & 255) << 16 | (data[2] & 255) << 8 | data[3] & 255;
+        int end = (int) Math.min(size < 16 ? 16 : size, data.length);
+        boolean heif = false;
+        // The major brand, then the compatible ones after the minor version.
+        for (int at = 8; at + 4 <= end; at += at == 8 ? 8 : 4) {
+            for (String moving : new String[] {"avif", "avis", "msf1", "hevc", "hevx"})
+                if (at(data, at, moving)) return false;
+            for (String still : new String[] {"heic", "heix", "heim", "heis", "mif1"})
+                heif |= at(data, at, still);
+        }
+        return heif;
+    }
+
+    /**
      * The orientation the base decode applied, which a region has to repeat, or 0 to leave this file alone.
-     * It applies a JPEG's own {@code tag}. From API 28 a PNG or WebP with EXIF data is left alone, as it is not
-     * certain the base applied it; below 28 it never does.
+     * {@code tag} is what the caller read: a JPEG's own, or from API 28 what {@code ExifInterface} says of a
+     * HEIF, PNG or WebP, 0 when it could not say. The base is made by {@code ImageDecoder} from API 28, which
+     * turns a picture as its codec reports, and by {@code BitmapFactory} below, which turns none but a JPEG.
+     * A JPEG is turned by its tag. A plain PNG or WebP is not turned. A HEIF is turned by its rotation, so only
+     * the four orientations that are rotations count, and only from API 28. A PNG or WebP with EXIF data is
+     * turned by what {@code ExifInterface} reads of it, from API 30; before that it is left alone. So is an
+     * animation, and a tag that is not 1 to 8: a part turned another way than its picture is worse than none.
      */
     static int orientation(int sdk, byte[] data, int tag) {
         int format = format(data);
         if (format == OTHER) return 0;
         if (format == JPEG) return tag >= 1 && tag <= 8 ? tag : 1;
-        if (sdk < 28) return 1;
-        return hasChunk(data, format) ? 0 : 1;
+        boolean known = tag >= 1 && tag <= 8;
+        if (format == HEIF) return sdk >= HEIF_SDK && known && !mirrored(tag) ? tag : 0;
+        if (sdk < HEIF_SDK) return 1;
+        int found = chunks(data, format);
+        if ((found & MOVING) != 0) return 0;
+        if ((found & EXIF) == 0) return 1;
+        return sdk >= EXIF_SDK && known ? tag : 0;
     }
 
-    /** Whether a PNG has an {@code eXIf} chunk, or a WebP an {@code EXIF} or animation one. */
-    private static boolean hasChunk(byte[] data, int format) {
+    /** Whether {@code ExifInterface} has to be asked for this file's orientation. */
+    static boolean asks(int sdk, byte[] data) {
+        int format = format(data);
+        if (format == HEIF) return sdk >= HEIF_SDK;
+        return (format == PNG || format == WEBP) && sdk >= EXIF_SDK
+                && (chunks(data, format) & (EXIF | MOVING)) == EXIF;
+    }
+
+    private static boolean mirrored(int orientation) {
+        return orientation == 2 || orientation == 4 || orientation == 5 || orientation == 7;
+    }
+
+    /** Whether a PNG has an {@code eXIf} chunk, or an {@code acTL} one; a WebP an {@code EXIF}, or an animation. */
+    private static int chunks(byte[] data, int format) {
         long at = format == PNG ? 8 : 12;
+        int found = 0;
         while (at + 8 <= data.length) {
             int i = (int) at;
             long size = 0;
             for (int n = 0; n < 4; n++)
                 size = size << 8 | data[i + (format == PNG ? n : 7 - n)] & 255;
-            if (format == PNG ? at(data, i + 4, "eXIf") : at(data, i, "EXIF") || at(data, i, "ANIM")) return true;
+            int name = format == PNG ? i + 4 : i;
+            if (format == PNG ? at(data, name, "eXIf") : at(data, name, "EXIF")) found |= EXIF;
+            if (format == PNG ? at(data, name, "acTL") : at(data, name, "ANIM") || at(data, name, "ANMF"))
+                found |= MOVING;
             at += format == PNG ? size + 12 : size + (size & 1) + 8;
         }
-        return false;
+        return found;
     }
 
     private static boolean at(byte[] data, int start, String text) {

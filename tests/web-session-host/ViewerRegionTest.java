@@ -209,18 +209,33 @@ public final class ViewerRegionTest {
         return type + (char) size + "\0\0\0" + "x".repeat(size + size % 2);
     }
 
+    private static String box(String brands) {
+        return "\0\0\0" + (char) (8 + brands.length()) + "ftyp" + brands;
+    }
+
     private static void files() {
         byte[] jpeg = bytes("\u00ff\u00d8\u00ff\u00e0rest");
         byte[] png = bytes(PNG + chunk("IHDR", 13) + chunk("IDAT", 3));
         byte[] pngExif = bytes(PNG + chunk("IHDR", 13) + chunk("eXIf", 5) + chunk("IDAT", 3));
+        byte[] pngExifLate = bytes(PNG + chunk("IHDR", 13) + chunk("IDAT", 3) + chunk("eXIf", 5) + chunk("IEND", 0));
+        byte[] pngMoving = bytes(PNG + chunk("IHDR", 13) + chunk("acTL", 8) + chunk("eXIf", 5) + chunk("IDAT", 3));
         byte[] webp = bytes("RIFF\0\0\0\0WEBP" + riff("VP8 ", 5));
         byte[] webpExif = bytes("RIFF\0\0\0\0WEBP" + riff("VP8 ", 5) + riff("EXIF", 4));
         byte[] webpMoving = bytes("RIFF\0\0\0\0WEBP" + riff("VP8X", 10) + riff("ANIM", 6));
+        byte[] webpMovingExif = bytes("RIFF\0\0\0\0WEBP" + riff("VP8X", 10) + riff("ANIM", 6) + riff("EXIF", 4));
+        byte[] heic = bytes(box("heic\0\0\0\0mif1heic"));
+        byte[] heif = bytes(box("mif1\0\0\0\0mif1miaf"));
         check(ViewerRegion.format(jpeg) == ViewerRegion.JPEG && ViewerRegion.format(png) == ViewerRegion.PNG
                 && ViewerRegion.format(webp) == ViewerRegion.WEBP, "the three read a part at a time");
-        for (String other : new String[] {"GIF89a......", "\0\0\0\u0018ftypheic....", "BM......", ""}) {
-            check(ViewerRegion.orientation(34, bytes(other), 1) == 0, "others are left alone");
-            check(ViewerRegion.orientation(26, bytes(other), 1) == 0, "on old phones too");
+        check(ViewerRegion.format(heic) == ViewerRegion.HEIF && ViewerRegion.format(heif) == ViewerRegion.HEIF,
+                "a HEIC and a plain HEIF");
+        for (String other : new String[] {"GIF89a......", "BM......", "",
+                box("avif\0\0\0\0mif1avif"), box("mif1\0\0\0\0mif1avif"), box("avis\0\0\0\0avis"),
+                box("heic\0\0\0\0msf1heic"), box("hevc\0\0\0\0hevc"), box("isom\0\0\0\0isommp42"),
+                "\0\0\0\u0018ftyp"}) {
+            check(ViewerRegion.format(bytes(other)) == ViewerRegion.OTHER, "not a still HEIF or the others");
+            for (int sdk : new int[] {26, 28, 34})
+                check(ViewerRegion.orientation(sdk, bytes(other), 1) == 0, "others are left alone");
         }
         for (int o = 1; o <= 8; o++) {
             check(ViewerRegion.orientation(28, jpeg, o) == o, "a JPEG turns as the base did");
@@ -228,11 +243,41 @@ public final class ViewerRegionTest {
         }
         check(ViewerRegion.orientation(34, jpeg, 0) == 1 && ViewerRegion.orientation(34, jpeg, 9) == 1,
                 "no such orientation is none");
-        check(ViewerRegion.orientation(34, png, 1) == 1 && ViewerRegion.orientation(34, webp, 1) == 1, "plain");
-        check(ViewerRegion.orientation(34, pngExif, 1) == 0 && ViewerRegion.orientation(34, webpExif, 1) == 0,
-                "EXIF outside a JPEG is left alone");
-        check(ViewerRegion.orientation(34, webpMoving, 1) == 0, "an animation too");
-        check(ViewerRegion.orientation(27, pngExif, 1) == 1, "which the old base never read");
+        for (int sdk : new int[] {26, 27, 28, 29, 30, 34})
+            check(ViewerRegion.orientation(sdk, png, 0) == 1 && ViewerRegion.orientation(sdk, webp, 0) == 1, "plain");
+        check(!ViewerRegion.asks(34, jpeg) && !ViewerRegion.asks(34, png) && !ViewerRegion.asks(34, webp),
+                "nothing to ask of a JPEG, or of a plain PNG or WebP");
+        check(ViewerRegion.orientation(27, pngExif, 0) == 1, "which the old base never read");
+        check(ViewerRegion.orientation(26, heic, 6) == 0 && ViewerRegion.orientation(27, heic, 1) == 0
+                && !ViewerRegion.asks(27, heic), "a HEIF is no one's before API 28");
+
+        // From API 28 a HEIF is read, from 30 a PNG or WebP with EXIF data. Between, they are left alone.
+        for (byte[] file : new byte[][] {pngExif, pngExifLate, webpExif}) {
+            check(!ViewerRegion.asks(28, file) && !ViewerRegion.asks(29, file) && ViewerRegion.asks(30, file),
+                    "ExifInterface reads them from API 30");
+            for (int o = 0; o <= 9; o++) {
+                int want = o >= 1 && o <= 8 ? o : 0;
+                check(ViewerRegion.orientation(28, file, o) == 0 && ViewerRegion.orientation(29, file, o) == 0,
+                        "not read for sure at 28 and 29");
+                check(ViewerRegion.orientation(30, file, o) == want && ViewerRegion.orientation(34, file, o) == want,
+                        "shown as ExifInterface says: " + o);
+            }
+        }
+        for (int sdk : new int[] {28, 34}) {
+            check(ViewerRegion.asks(sdk, heic) && ViewerRegion.asks(sdk, heif), "a HEIF always asks");
+            for (byte[] file : new byte[][] {heic, heif}) for (int o = 0; o <= 9; o++) {
+                // Only a rotation is a HEIF's own; a mirror, or no answer, is left alone.
+                boolean turn = o == 1 || o == 3 || o == 6 || o == 8;
+                check(ViewerRegion.orientation(sdk, file, o) == (turn ? o : 0), "a HEIF turns by rotation: " + o);
+            }
+        }
+        // Animated stays as it is, with EXIF data or without.
+        check(!ViewerRegion.asks(34, webpMoving) && !ViewerRegion.asks(34, webpMovingExif)
+                && !ViewerRegion.asks(34, pngMoving), "nothing to ask of an animation");
+        for (byte[] file : new byte[][] {webpMoving, webpMovingExif, pngMoving})
+            for (int o = 0; o <= 8; o++) check(ViewerRegion.orientation(34, file, o) == 0, "an animation too");
+        check(ViewerRegion.orientation(28, webpMoving, 1) == 0, "from API 28");
+        check(ViewerRegion.orientation(27, webpMoving, 1) == 1, "below it the base is its first frame, as it was");
         check(ViewerRegion.orientation(34, bytes(PNG + "\u00ff\u00ff\u00ff\u00ffIDAT"), 1) == 1,
                 "a broken length ends the walk");
     }
