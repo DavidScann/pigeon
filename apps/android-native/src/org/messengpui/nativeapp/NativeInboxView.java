@@ -100,6 +100,11 @@ final class NativeInboxView {
         default void styleKeyboardKey(TextView key) {}
         /** What the emoji and sticker panel needs; without it the emoji button opens the pop-up. */
         default ComposerPanel.Host panelHost() { return null; }
+        /**
+         * The panel's GIF key: opens the GIF search for the chat of this composer generation. The host asks again
+         * before anything is sent.
+         */
+        default void gifs(String thread, NativeSendBar bar, long generation) {}
         default void styleHeader(TextView back, TextView find, TextView call, TextView video, TextView menu) {}
         /** Draws the chat list's own button, when there is one. */
         default void styleListHeader(TextView compose) {}

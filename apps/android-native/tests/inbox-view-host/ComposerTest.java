@@ -25,6 +25,7 @@ public final class ComposerTest {
         panelAndKeyboard();
         emojiPage();
         stickerPage();
+        gifKey();
         namingWhoIsAnswered();
         keyboardAfterTheViewer();
         leaving();
@@ -48,6 +49,11 @@ public final class ComposerTest {
             return answered ? new NativeSendFlow.Outcome("confirmed", null, 0) : null;
         }
         @Override public boolean live() { return true; }
+        final List<NativeSendFlow.File> files = new ArrayList<>();
+        @Override public long sendFile(String thread, Kind kind, NativeSendFlow.File file) {
+            files.add(file);
+            return 100 + files.size();
+        }
     }
 
     static final class Screen implements ComposerPanel.Host {
@@ -109,6 +115,9 @@ public final class ComposerTest {
         }
 
         @Override public ComposerPanel.Host panelHost() { return screen; }
+        /** What the GIF key asked of the screen: the chat and the composer generation. */
+        final List<String> gifs = new ArrayList<>();
+        @Override public void gifs(String thread, NativeSendBar from, long generation) { gifs.add(thread + " " + generation); }
         @Override public void avatar(TextView view, String key) {}
         @Override public void openMedia(NativeInbox.Message row) {}
         @Override public void pick(String thread, NativeSendBar from) { picks.add(thread); }
@@ -228,7 +237,7 @@ public final class ComposerTest {
         check(c.text().equals("a" + first + c.cell(1).getText() + "b"), "several in a row");
         check(c.screen.recents.size() == 2 && c.screen.recents.get(1).equals(first), "both are remembered");
 
-        c.key(3).performClick();
+        c.key(4).performClick();
         check(c.text().equals("a" + first + "b"), "delete takes the one before the cursor, got " + c.text());
 
         c.category(0).performClick();
@@ -283,7 +292,8 @@ public final class ComposerTest {
         long generation = c.bar.generation();
         check(c.screen.stickers.size() == 1 && c.screen.stickers.get(0).equals("100 " + generation), "read once");
         check(c.emojiPage().getVisibility() == View.GONE && c.stickerPage().getVisibility() == View.VISIBLE
-                && c.key(2).isSelected() && c.key(3).getVisibility() == View.GONE, "sticker tab, with no delete key");
+                && c.key(2).isSelected() && c.key(4).getVisibility() == View.GONE && c.key(3).getVisibility() == View.VISIBLE,
+                "sticker tab, with no delete key and the GIF key still there");
         c.bar.refresh();
         c.input.setText("typing");
         check(c.screen.stickers.size() == 1 && c.screen.stickersClosed == 0, "not read again for the same chat");
@@ -315,6 +325,36 @@ public final class ComposerTest {
         c.bar.startReply(new NativeInbox.Message("m1", "100", "1", "hello", 1L));
         c.bar.showStickers();
         check(!c.panelShows(), "and does nothing where a sticker could not be sent");
+    }
+
+    /** The GIF key opens the search for this chat, on either tab, and a picked GIF is an ordinary attachment. */
+    private static void gifKey() {
+        Composer c = new Composer();
+        check(c.screen.stickers.isEmpty() && c.gifs.isEmpty(), "nothing is asked before the key is pressed");
+        c.emojis.performClick();
+        check("GIF".contentEquals(c.key(3).getText()) && "GIF".contentEquals(c.key(3).getContentDescription()),
+                "a GIF key stands next to stickers");
+        c.key(3).performClick();
+        long generation = c.bar.generation();
+        check(c.gifs.size() == 1 && c.gifs.get(0).equals("100 " + generation), "the search is for this chat");
+        check(c.panelShows() && !c.key(2).isSelected() && c.screen.stickers.isEmpty(),
+                "the panel stays as it was, and no sticker is read for it");
+        c.key(2).performClick();
+        c.key(3).performClick();
+        check(c.gifs.size() == 2 && c.key(2).isSelected(), "from the sticker tab too");
+
+        // A GIF the search picked goes through the route of any picked video: the composer's own file send.
+        NativeSendFlow.File video = new NativeSendFlow.File("giphy.mp4", "video/mp4", new byte[]{1, 2}, false, true, 2, 2,
+                new byte[]{3});
+        check(!c.bar.sendFile("200", generation, video) && !c.bar.sendFile("100", generation + 1, video)
+                && c.sender.files.isEmpty(), "not into another chat, nor another composer generation");
+        check(c.bar.sendFile("100", generation, video) && c.sender.files.size() == 1 && c.sender.files.get(0).gif,
+                "an encrypted chat takes a video that plays as a GIF");
+        c.sender.answered = true;
+        c.bar.refresh();
+        NativeSendFlow.File raw = new NativeSendFlow.File("giphy.gif", "image/gif", new byte[]{1, 2}, false, 2, 2, new byte[0]);
+        check(!c.bar.sendFile("100", generation, raw) && c.sender.files.size() == 1,
+                "an encrypted chat refuses a raw GIF, which has to be converted first");
     }
 
     /** The words of the one view under {@code root} that start like this, or null. */

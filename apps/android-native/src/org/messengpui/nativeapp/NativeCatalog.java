@@ -35,6 +35,22 @@ final class NativeCatalog {
     static native byte[] themePictureNative(String address);
     /** Lines of ID and label. Null when the search could not be read. */
     static native String[] searchStickersNative(long handle, String text);
+    /**
+     * Lines of number and title: the GIFs for some words, or the trending ones for none. Null when the search
+     * could not be read. A read, one request, and allowed whether or not sending is. No link reaches Java; a
+     * GIF is named by its number.
+     */
+    static native String[] searchGifsNative(long handle, String text);
+    /** One line: the kind of the last GIF search failure, never a value; empty when it did not fail. */
+    static native String[] gifWhyNative(long handle);
+    /** The moving picture of a GIF this session listed (a GIF or WebP file), or null. One download. */
+    static native byte[] gifPreviewNative(long handle, long gif);
+    /**
+     * The file of a GIF this session listed, to send as an ordinary attachment: a GIF or an MP4, by what
+     * its own header says. Null when sending is off, the GIF is not one this session listed, or it could
+     * not be had. One download.
+     */
+    static native byte[] gifFileNative(long handle, long gif, boolean preferVideo);
     /** First "1" when there is more, else "0", then lines of pack ID and name. */
     static native String[] stickerTrayNative(long handle, boolean more);
     static native String[] stickerPackNative(long handle, long pack, boolean more);

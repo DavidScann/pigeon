@@ -637,6 +637,23 @@ public final class NativeSendFlowTest {
                 && !flow.submitFile("100",new NativeSendFlow.File("s.mp4","video/mp4",new byte[]{1},true,true,2,2,new byte[0]))
                 && fake.sent.isEmpty(), "raw GIF bytes and inconsistent flags are refused");
         check(!new NativeSendFlow.File("pic.webp","image/webp",new byte[]{1},true,1,1,new byte[0]).gif, "the old constructor never sets the flag");
+        // A GIF picked from the GIF search is shaped like any picked GIF, and with sending off none goes out.
+        NativeSendFlow.File giphy = new NativeSendFlow.File("giphy.gif","image/gif",new byte[]{1},false,2,2,new byte[0]);
+        fake = new Fake();
+        flow = ready(fake,redraws);
+        fake.allowed = false;
+        check(!flow.submitFile("100",loop) && !flow.submitFile("100",giphy) && fake.sent.isEmpty(),
+                "no picked GIF is accepted while sending is off, encrypted or not");
+        fake.allowed = true;
+        check(flow.submitFile("100",loop) && fake.files.size() == 1 && fake.files.get(0).gif, "and one is, once it is on");
+        fake = new Fake();
+        fake.kind = Kind.PLAIN;
+        flow = ready(fake,redraws);
+        fake.allowed = false;
+        check(!flow.submitFile("100",giphy) && fake.sent.isEmpty(), "a plain chat's GIF waits for sending too");
+        fake.allowed = true;
+        check(flow.submitFile("100",giphy) && fake.sentKind == Kind.PLAIN && "image/gif".equals(fake.files.get(0).mime)
+                && !fake.files.get(0).gif, "a plain chat takes the GIF as it is, with no looping flag");
         // Reactions follow the text rules: one request, one at a time, only for an allowed encrypted chat.
         Fake react = new Fake();
         NativeSendFlow reacting = ready(react, redraws);

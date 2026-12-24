@@ -52,6 +52,8 @@ final class ComposerPanel extends LinearLayout {
         /** One press of the keyboard's delete key in the box. */
         void delete();
         void search();
+        /** The GIF key: the search for a GIF to send. It opens a window of its own and leaves the panel as it is. */
+        default void gifs() {}
         /** The panel opened, changed tab or closed. */
         void changed();
     }
@@ -61,7 +63,7 @@ final class ComposerPanel extends LinearLayout {
     private final Keys keys;
     private final Palette palette;
     private final float density;
-    private TextView emojiTab, stickerTab, search, delete;
+    private TextView emojiTab, stickerTab, gifKey, search, delete;
     private LinearLayout emojiPage, stickerPage, categories;
     private GridView grid;
     private TextView empty;
@@ -216,6 +218,9 @@ final class ComposerPanel extends LinearLayout {
         stickerTab = tool("Stickers", "Stickers");
         stickerTab.setOnClickListener(v -> show(ComposerPanelState.Tab.STICKERS));
         top.addView(stickerTab, new LayoutParams(0, dp(48), 1));
+        gifKey = tool("GIF", "GIF");
+        gifKey.setOnClickListener(v -> keys.gifs());
+        top.addView(gifKey, new LayoutParams(0, dp(48), 1));
         delete = tool("\u232B", "Delete");
         delete.setOnClickListener(v -> keys.delete());
         top.addView(delete, new LayoutParams(dp(56), dp(48)));

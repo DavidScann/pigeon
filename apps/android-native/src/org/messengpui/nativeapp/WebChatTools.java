@@ -103,7 +103,8 @@ final class WebChatTools implements NativeInboxView.Features {
     private StickerTray tray;
     /** The packs under the panel, and the search in its own window with a shelf of its own. */
     private StickerShelf shelf, searchShelf;
-    private Dialog stickerSearch;
+    private Dialog stickerSearch, gifSearch;
+    private GifShelf gifShelf;
     private final DataSaver stickerSaver;
     private final ChatPresence presence;
     /** "Location" in an encrypted chat: nothing of a position is read before that choice. */
@@ -284,6 +285,7 @@ final class WebChatTools implements NativeInboxView.Features {
         polls.dispose();
         closeTray();
         closeStickerSearch();
+        closeGifSearch();
         discardVoiceNote();
         MessageExpiry.offRemoved(voiceRemoved);
         sounding.close();
@@ -2218,6 +2220,95 @@ final class WebChatTools implements NativeInboxView.Features {
                     if (bar.sendListedSticker(thread, opened, sticker)) closeStickerSearch();
                     else note("Sticker was not queued");
                 }).create());
+    }
+
+    private void closeGifSearch() {
+        if (gifSearch != null) gifSearch.dismiss();
+        gifSearch = null;
+        if (gifShelf != null) gifShelf.close();
+        gifShelf = null;
+    }
+
+    /**
+     * The composer's GIF key: the GIF search, in a window of its own. Searching only reads and needs no
+     * permission to send; a GIF goes out only after a question and only where an attachment could be sent.
+     */
+    @Override public void gifs(String thread, NativeSendBar bar, long generation) {
+        if (disposed) return;
+        if (!bar.offersStickers(thread, generation)) {
+            note("GIFs can\u2019t be sent right now");
+            return;
+        }
+        closeGifSearch();
+        GifShelf opened = new GifShelf(activity, palette, new GifShelf.Host() {
+            public long handle() { return WebChatTools.this.handle(); }
+            public void chosen(long gif, byte[] preview) { confirmGif(thread, bar, generation, gif, preview); }
+        });
+        gifShelf = opened;
+        Dialog window = opened.search(() -> {
+            opened.close();
+            if (gifShelf == opened) gifShelf = null;
+        });
+        gifSearch = window;
+        window.show();
+    }
+
+    /** Asks as a sticker does, with the moving preview, and then sends the file as an ordinary attachment. */
+    private void confirmGif(String thread, NativeSendBar bar, long opened, long gif, byte[] preview) {
+        if (disposed || !bar.acceptsFile(thread, opened)) {
+            if (!disposed) note(bar.offersStickers(thread, opened) ? "Wait for the last send to finish"
+                    : "That GIF can\u2019t be sent here now");
+            return;
+        }
+        boolean encrypted = bar.encrypted();
+        ImageView image = new ImageView(activity);
+        image.setAdjustViewBounds(true);
+        image.setMaxHeight(dp(180));
+        Drawable moving = GifShelf.drawable(activity, preview, 480, new DataSaver(activity).sparing());
+        image.setImageDrawable(moving);
+        if (moving instanceof Animatable) ((Animatable) moving).start();
+        AlertDialog choice = new ChatQuestion(activity)
+                .setTitle(encrypted ? "Send this GIF?" : "Send GIF without end-to-end encryption?").setView(image)
+                .setNegativeButton("Cancel", null).setPositiveButton("Send", (d, w) -> sendGif(thread, bar, opened, gif))
+                .create();
+        playback = choice;
+        choice.setOnDismissListener(d -> {
+            if (dialog == choice) dialog = null;
+            if (playback == choice) playback = null;
+        });
+        show(choice);
+    }
+
+    /**
+     * Downloads the chosen GIF on the files worker and sends it through the route a picked photo or video takes:
+     * an encrypted chat gets a video that plays as a GIF (a GIF is converted first), a plain one the GIF as it is.
+     * The chat is checked again where the file is handed over.
+     */
+    private void sendGif(String thread, NativeSendBar bar, long opened, long gif) {
+        long session = handle();
+        boolean encrypted = bar.encrypted();
+        if (session == 0 || !bar.acceptsFile(thread, opened)) {
+            note("GIF was not sent");
+            return;
+        }
+        note("Getting the GIF\u2026");
+        try {
+            files.execute(() -> {
+                GifPicker.Prepared made = GifPicker.prepare(encrypted,
+                        preferVideo -> NativeCatalog.gifFileNative(session, gif, preferVideo),
+                        (raw, mime, name, encrypting) -> {
+                            if (encrypting && "image/gif".equals(mime)) activity.runOnUiThread(() -> note("Converting GIF\u2026"));
+                            return encode(raw, name, mime, encrypting, false, true).file;
+                        });
+                activity.runOnUiThread(() -> {
+                    // The composer checks the chat and the session again where the file is handed over.
+                    GifPicker.Outcome outcome = GifPicker.submit(made, file -> !disposed && bar.sendFile(thread, opened, file));
+                    android.util.Log.i(GifPicker.LOG_TAG, GifPicker.sendLine(encrypted, outcome));
+                    if (outcome == GifPicker.Outcome.QUEUED) closeGifSearch();
+                    else if (!disposed) note("GIF was not sent");
+                });
+            });
+        } catch (RejectedExecutionException closing) { note("GIF was not sent"); }
     }
 
     /**

@@ -470,6 +470,7 @@ final class NativeSendBar {
                 input.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL));
             }
             @Override public void search() { pickEmoji(true); }
+            @Override public void gifs() { if (ready()) features.gifs(thread, NativeSendBar.this, generation()); }
             @Override public void changed() {
                 arrange();
                 styleComposer();
