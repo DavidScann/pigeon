@@ -45,6 +45,20 @@ final class Presence {
         return found[1] > 0 ? ago(now - found[1]) : "";
     }
 
+    /** 0 while active, the minutes since when that is under an hour, else -1. */
+    int minutes(String id, long now) {
+        long[] found = known.get(id);
+        if (found == null) return -1;
+        if (found[0] > now) return 0;
+        long minutes = Math.max(1, (now - found[1]) / 60_000);
+        return found[1] > 0 && minutes < 60 ? (int) minutes : -1;
+    }
+
+    /** What a chat's row adds to the name for {@link #minutes}. */
+    static String spoken(int minutes) {
+        return minutes < 0 ? "" : minutes == 0 ? SPOKEN : ", active " + minutes + (minutes == 1 ? " minute ago" : " minutes ago");
+    }
+
     static String ago(long ms) {
         long minutes = Math.max(1, ms / 60_000);
         if (minutes < 60) return minutes == 1 ? "Active 1 minute ago" : "Active " + minutes + " minutes ago";

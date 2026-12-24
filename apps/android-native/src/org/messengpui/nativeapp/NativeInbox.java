@@ -174,6 +174,9 @@ final class NativeInbox {
     static final int KIND_GIF = 16;
     /** An earlier message brought up again. Its reply is that message. */
     static final int KIND_BUMPED = 17;
+    /** View-once media: openable once, openable twice, and used up. The row holds only these words. */
+    static final int KIND_ONCE_PHOTO = 18, KIND_ONCE_VIDEO = 19, KIND_REPLAY_PHOTO = 20, KIND_REPLAY_VIDEO = 21,
+            KIND_VIEWED_PHOTO = 22, KIND_VIEWED_VIDEO = 23;
 
     /** What stands for a message that was unsent for everyone when its sender has no name. Its text is gone. */
     static final String UNSENT_TEXT = "Message unsent";
@@ -224,6 +227,11 @@ final class NativeInbox {
         boolean chatMuted;
         /** The last message is only a card, and the body its label. Set once by the reader, on a chat list row. */
         boolean cardOnly;
+        /**
+         * When the newest thing in the chat is someone's reaction to a message of ours: the emoji, their name or
+         * empty, and the kind of the message. Set once by the reader, on a chat list row.
+         */
+        String[] reacted;
         /** ID and name pairs of those whose newest read message of ours is this one, or null. Set once by the reader. */
         String[] readers;
         /** How many such people there are beyond {@link #readers}. Set once by the reader. */
@@ -389,6 +397,10 @@ final class NativeInbox {
                 case KIND_INVITE: return "Sent a group invite. Open Messenger to see it.";
                 case KIND_CAMERA: return "Sent a photo or video. Open Messenger to see it.";
                 case KIND_BUMPED: return "Bumped a message.";
+                case KIND_ONCE_PHOTO: case KIND_REPLAY_PHOTO: return "▶\uFE0E View photo";
+                case KIND_ONCE_VIDEO: case KIND_REPLAY_VIDEO: return "▶\uFE0E View video";
+                case KIND_VIEWED_PHOTO: return "View once photo, viewed";
+                case KIND_VIEWED_VIDEO: return "View once video, viewed";
                 default: return null;
             }
         }
@@ -415,7 +427,12 @@ final class NativeInbox {
 
         /** Whether a row of this kind is only a line about what came: nothing in it to copy, send on or open. */
         static boolean unshown(int kind) {
-            return kind >= KIND_VIEW_ONCE && kind <= KIND_CAMERA || kind == KIND_BUMPED;
+            return kind >= KIND_VIEW_ONCE && kind <= KIND_CAMERA || kind >= KIND_BUMPED && kind <= KIND_VIEWED_VIDEO;
+        }
+
+        /** Whether someone else's row of this kind can still be opened. */
+        static boolean opensOnce(int kind) {
+            return kind >= KIND_ONCE_PHOTO && kind <= KIND_REPLAY_VIDEO;
         }
 
         /** The notice in place of a message unsent for everyone. Never names a sender by ID. */
@@ -423,6 +440,24 @@ final class NativeInbox {
             if (mine) return "You unsent a message";
             String name = senderName == null ? "" : senderName.trim();
             return name.isEmpty() ? UNSENT_TEXT : name + " unsent a message";
+        }
+
+        /** "Reacted 😆 to your photo", for a notification and the chat list. */
+        static String reactedWords(String emoji, int kind) {
+            return "Reacted " + emoji + " to your " + reactedTo(kind);
+        }
+
+        private static String reactedTo(int kind) {
+            switch (kind) {
+                case KIND_IMAGE: return "photo";
+                case KIND_VIDEO: return "video";
+                case KIND_GIF: return "GIF";
+                case KIND_VOICE:
+                case KIND_AUDIO: return "audio";
+                case KIND_DOCUMENT: return "file";
+                case KIND_STICKER: return "sticker";
+                default: return "message";
+            }
         }
 
         /**
@@ -434,7 +469,9 @@ final class NativeInbox {
         static String sentLine(int kind, String who) {
             String thing;
             switch (kind) {
+                case KIND_ONCE_PHOTO: case KIND_REPLAY_PHOTO: case KIND_VIEWED_PHOTO:
                 case KIND_IMAGE: thing = "a photo"; break;
+                case KIND_ONCE_VIDEO: case KIND_REPLAY_VIDEO: case KIND_VIEWED_VIDEO:
                 case KIND_VIDEO: thing = "a video"; break;
                 case KIND_GIF: thing = "a GIF"; break;
                 case KIND_VOICE: thing = "a voice message"; break;
@@ -486,6 +523,7 @@ final class NativeInbox {
             copy.chatPinned = chatPinned;
             copy.chatMuted = chatMuted;
             copy.cardOnly = cardOnly;
+            copy.reacted = reacted;
             copy.readers = readers;
             copy.moreReaders = moreReaders;
             return copy;

@@ -173,6 +173,9 @@ fn text_application(text: &str, mentions: &[Mention], quote: Option<&Writer>, fr
 pub fn encode_media_application(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN],
     timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
     use super::MediaKind::*;
+    if media.view_once {
+        return encode_view_once(media, key, timer);
+    }
     let field = match media.kind {
         Some(Image) => 2, Some(Document) => 7, Some(Audio) => 8, Some(Video) => 9, Some(Sticker) => 12,
         None => return Err(EncodeError::EmptyText),
@@ -201,6 +204,51 @@ pub fn encode_media_application(media: &super::MediaStub, key: &[u8; FRANKING_KE
     let mut content = Writer::new();
     content.message(field, &body);
     encode_content(&content, key, timer)
+}
+
+/// A picture or video to be opened once: `ravenMessageMsgr (14)` with `ephemeralType = 1` 0 and
+/// the same transport as an ordinary one. It carries no caption. Unverified against a live account.
+fn encode_view_once(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN], timer: Option<&EphemeralSetting>)
+    -> Result<Vec<u8>, EncodeError> {
+    let field = match media.kind {
+        Some(super::MediaKind::Image) => 2,
+        Some(super::MediaKind::Video) => 3,
+        _ => return Err(EncodeError::EmptyText),
+    };
+    if media.caption.as_ref().is_some_and(|caption| !caption.text.is_empty()) {
+        return Err(EncodeError::UnsupportedCaption);
+    }
+    let mut sub = Writer::new();
+    sub.bytes(1, &media.transport_payload).int32(2, media.transport_version.unwrap_or(1));
+    let mut raven = Writer::new();
+    raven.int32(1, 0).message(field, &sub);
+    Ok(armadillo_content(14, &raven, key, timer))
+}
+
+/// Tells the sender of a view-once picture or video that it was opened:
+/// `ravenActionNotifMessage (6) { key = 1, actionTimestamp = 2, actionType = 3 }`, 0 for played.
+/// Unverified against a live account.
+pub fn encode_played_application(key: &super::common::MessageKey, at_ms: u64,
+    franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+    if key.id.as_deref().is_none_or(str::is_empty) {
+        return Err(EncodeError::EmptyTarget);
+    }
+    let mut notice = Writer::new();
+    notice.message(1, &encode_message_key(key)).uint64(2, at_ms).int32(3, 0);
+    Ok(armadillo_content(6, &notice, franking_key, None))
+}
+
+/// One member of `Armadillo.payload (1).content (1)` in its envelope.
+fn armadillo_content(field: u32, body: &Writer, franking_key: &[u8; FRANKING_KEY_LEN],
+    timer: Option<&EphemeralSetting>) -> Vec<u8> {
+    let mut content = Writer::new();
+    content.message(field, body);
+    let mut payload = Writer::new();
+    payload.message(1, &content);
+    let mut armadillo = Writer::new();
+    armadillo.message(1, &payload);
+    // `SubProtocolPayload.armadillo = 7`.
+    envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, None, timer)
 }
 
 /// Encode a reaction through the same application and franking envelope.
@@ -578,6 +626,29 @@ mod tests {
         photo.kind = Some(Image);
         photo.caption = Some(MessageText::plain("雪".repeat(MAX_TEXT_BYTES / 3 + 1)));
         assert!(matches!(encode_media_application(&photo,&key, None), Err(EncodeError::TextTooLong { .. })));
+    }
+
+    #[test]
+    fn view_once_media_and_its_played_notice_round_trip() {
+        use crate::e2ee_message::{Content, MediaKind, MediaStub, common::MessageKey, decode_message};
+        let decoded = |application: &[u8]| decode_message(&encode_transport(application, 3, None).unwrap()).unwrap();
+        for kind in [MediaKind::Image, MediaKind::Video] {
+            let once = MediaStub { kind: Some(kind), view_once: true, transport_version: Some(1),
+                transport_payload: vec![0x0a, 0x01, 0x09], ..MediaStub::default() };
+            let application = encode_media_application(&once, &[7; 32], None).unwrap();
+            assert_eq!(decoded(&application).content, Content::ViewOnce { media: once.clone(), replay: false });
+            let captioned = MediaStub { caption: Some(crate::e2ee_message::common::MessageText::plain("no")), ..once };
+            assert_eq!(encode_media_application(&captioned, &[7; 32], None), Err(EncodeError::UnsupportedCaption));
+        }
+        let file = MediaStub { kind: Some(MediaKind::Document), view_once: true, ..MediaStub::default() };
+        assert!(encode_media_application(&file, &[7; 32], None).is_err());
+
+        let key = MessageKey { remote_jid: Some("200@msgr".into()), from_me: Some(false), id: Some("m1".into()),
+            participant: None };
+        let application = encode_played_application(&key, 1_700_000_000_000, &[7; 32]).unwrap();
+        assert_eq!(decoded(&application).content, Content::ViewOncePlayed(key.clone()));
+        let nameless = MessageKey { id: None, ..key };
+        assert_eq!(encode_played_application(&nameless, 1, &[7; 32]), Err(EncodeError::EmptyTarget));
     }
 
     #[test]

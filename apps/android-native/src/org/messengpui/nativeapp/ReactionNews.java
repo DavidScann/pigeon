@@ -74,20 +74,5 @@ final class ReactionNews {
         return found;
     }
 
-    static String words(String emoji, int kind) {
-        return "Reacted " + emoji + " to your " + what(kind);
-    }
-
-    private static String what(int kind) {
-        switch (kind) {
-            case NativeInbox.KIND_IMAGE: return "photo";
-            case NativeInbox.KIND_VIDEO: return "video";
-            case NativeInbox.KIND_GIF: return "GIF";
-            case NativeInbox.KIND_VOICE:
-            case NativeInbox.KIND_AUDIO: return "audio";
-            case NativeInbox.KIND_DOCUMENT: return "file";
-            case NativeInbox.KIND_STICKER: return "sticker";
-            default: return "message";
-        }
-    }
+    static String words(String emoji, int kind) { return NativeInbox.Message.reactedWords(emoji, kind); }
 }

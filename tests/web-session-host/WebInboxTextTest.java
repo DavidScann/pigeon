@@ -35,11 +35,23 @@ public final class WebInboxTextTest {
         eq("Facebook user", new NativeInbox.Message("m", "t", "200", "b", 5L, null, null, null, false, -1, "  ").sender());
         eq("Ada Synthetic", named.with(null, NativeInbox.Activity.EMPTY).sender());
         NativeInbox.Message sealed = new NativeInbox.Message("1", "1", "8", "Dinner\n   tonight?", 1_000L,
-                null, null, "Team", true, 2, "Ada", true, NativeInbox.KIND_TEXT, true, false, null);
+                null, null, "Team", true, 1, "Ada", true, NativeInbox.KIND_TEXT, true, false, null);
         eq("Ada: Dinner tonight? · Edited", NativeWebInbox.preview(sealed, false));
         eq("You: Dinner tonight? · Edited", NativeWebInbox.preview(sealed, true));
+        NativeInbox.Message liked = new NativeInbox.Message("1", "1", "7", "Dinner?", 1_000L,
+                null, null, "Ada", true, 0, "Me", true, NativeInbox.KIND_TEXT, false, false, null);
+        liked.reacted = new String[] {"😆", "Ada", "0"};
+        eq("Reacted 😆 to your message", NativeWebInbox.preview(liked, true));
+        liked.reacted = new String[] {"😆", "Bo", Integer.toString(NativeInbox.KIND_IMAGE)};
+        eq("Bo reacted 😆 to your photo", NativeWebInbox.preview(liked.with(null, NativeInbox.Activity.EMPTY), true));
+        for (int unread : new int[] {2, 99, 100}) {
+            NativeInbox.Message many = new NativeInbox.Message("1", "1", "8", "Dinner?", 1_000L,
+                    null, null, "Team", true, unread, "Ada", true, NativeInbox.KIND_TEXT, false, false, null);
+            eq((unread == 100 ? "99+" : unread) + " new messages", NativeWebInbox.preview(many, false));
+            eq("You: Dinner?", NativeWebInbox.preview(many, true));
+        }
         NativeInbox.Message unsent = new NativeInbox.Message("1", "1", "8", "hidden", 1_000L,
-                null, null, "Team", true, 2, "Ada", true, NativeInbox.KIND_TEXT, true, true, null);
+                null, null, "Team", true, 1, "Ada", true, NativeInbox.KIND_TEXT, true, true, null);
         eq("Ada unsent a message", NativeWebInbox.preview(unsent, false));
         eq("You unsent a message", NativeWebInbox.preview(unsent, true));
         eq("Message unsent", new NativeInbox.Message("1", "1", "8", "", 1_000L, null, null, "Team", true, 2, null,
@@ -55,7 +67,7 @@ public final class WebInboxTextTest {
         eq("Ada sent a file.", NativeWebInbox.preview(bare(NativeInbox.KIND_DOCUMENT, "Ada"), false));
         eq("🎵 Audio", NativeWebInbox.preview(bare(NativeInbox.KIND_AUDIO, "Ada"), false));
         NativeInbox.Message photo = new NativeInbox.Message("1", "1", "8", "Day 1", 1_000L,
-                null, null, "Ada", true, 2, "Ada", true, NativeInbox.KIND_IMAGE, false, false, null);
+                null, null, "Ada", true, 1, "Ada", true, NativeInbox.KIND_IMAGE, false, false, null);
         eq("📷 Photo Day 1", NativeWebInbox.preview(photo, false));
         eq("You: 📷 Photo Day 1", NativeWebInbox.preview(photo, true));
         // A message known only by its type says what came, in the list and in the chat.
@@ -93,6 +105,6 @@ public final class WebInboxTextTest {
 
     private static NativeInbox.Message bare(int kind, String title) {
         return new NativeInbox.Message("1", "1", "8", "", 1_000L,
-                null, null, title, true, 2, "Ada", true, kind, false, false, null);
+                null, null, title, true, 1, "Ada", true, kind, false, false, null);
     }
 }

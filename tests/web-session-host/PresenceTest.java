@@ -27,6 +27,11 @@ public final class PresenceTest {
         check(Presence.NONE.line("1", NOW).isEmpty() && Presence.of(null) == Presence.NONE
                 && Presence.of(new String[] {"1", "2"}) == Presence.NONE, "nothing read");
 
+        check(presence.minutes("1", NOW) == 0 && presence.minutes("2", NOW) == 5 && presence.minutes("1", NOW + 10) == -1
+                && presence.minutes("3", NOW) == -1 && presence.minutes("9", NOW) == -1, "only within the hour");
+        check(Presence.spoken(0).equals(Presence.SPOKEN) && Presence.spoken(-1).isEmpty()
+                && Presence.spoken(1).equals(", active 1 minute ago"), "and in words");
+
         String[][] ages = {
                 {"-5000", "Active 1 minute ago"}, {"0", "Active 1 minute ago"}, {"119999", "Active 1 minute ago"},
                 {"120000", "Active 2 minutes ago"}, {Long.toString(59 * MINUTE), "Active 59 minutes ago"},

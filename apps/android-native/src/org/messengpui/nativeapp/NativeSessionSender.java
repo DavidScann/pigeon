@@ -165,7 +165,8 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
                 ? NativeMedia.send(snapshot.handle, route(kind), thread, file,
                         MediaFiles.in(new File(inboxPath).getParentFile()))
                 : NativeWebSession.sendMediaNative(snapshot.handle, route(kind), thread, file.name, file.mime, file.bytes,
-                        file.sticker, file.gif, file.voiceNote, file.width, file.height, file.thumbnail, file.caption);
+                        file.sticker, file.gif, file.voiceNote, file.width, file.height, file.thumbnail, file.caption,
+                        file.once);
         if (request != 0) tracked.sentOn = snapshot.handle;
         return request;
     }

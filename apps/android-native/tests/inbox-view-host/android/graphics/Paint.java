@@ -20,6 +20,8 @@ public class Paint {
     public void setColor(int value) { color = value; }
     public int getColor() { return color; }
     public void setTextSize(float value) {}
+    public float measureText(String text) { return text.length() * 6; }
+    public Typeface setTypeface(Typeface face) { return face; }
     public float ascent() { return -10; }
     public float descent() { return 2; }
     public void setAlpha(int value) {}

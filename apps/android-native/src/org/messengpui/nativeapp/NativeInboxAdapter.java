@@ -1233,6 +1233,8 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (bound != generation || body.hasSelection()) return;
                 if (features != null && features.openLink(body, downX, downY)) return;
                 if (available) features.openMedia(message);
+                else if (features != null && !own && !message.unsent
+                        && NativeInbox.Message.opensOnce(message.kind)) features.openOnce(message);
                 else if (fromOwner == null) actions.accept(message);
                 else tapped(body, message);
             });
@@ -1558,6 +1560,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             case AUDIO: kind = NativeInbox.KIND_AUDIO; break;
             case STICKER: kind = NativeInbox.KIND_STICKER; break;
             case LOCATION: return NativeInbox.Message.shownLine(NativeInbox.KIND_LOCATION);
+            case ONCE_PHOTO: return NativeInbox.Message.placeholder(NativeInbox.KIND_ONCE_PHOTO);
+            case ONCE_VIDEO: return NativeInbox.Message.placeholder(NativeInbox.KIND_ONCE_VIDEO);
             default: kind = NativeInbox.KIND_DOCUMENT;
         }
         String line = NativeInbox.Message.sentLine(kind, "You");
@@ -1814,10 +1818,11 @@ final class NativeInboxAdapter extends BaseAdapter {
         final TextView unread = new TextView(context);
         final View pinSign = new View(context);
         final View muteSign = new View(context);
-        final ReachSign reach = new ReachSign(context, palette, density, NativeInboxAdapter.this::readerFace);
+        final ReachSign reach = new ReachSign(context, density, NativeInboxAdapter.this::readerFace);
         /** Built once: a row turns it on and off. */
         PresenceDot dot;
-        private boolean active;
+        /** As {@link Presence#minutes}. */
+        private int active = -1;
         private int nameEnd;
         final Typeface bold = Typeface.create("sans-serif", Typeface.BOLD);
         final Typeface normal = Typeface.create("sans-serif", Typeface.NORMAL);
@@ -1863,7 +1868,10 @@ final class NativeInboxAdapter extends BaseAdapter {
             stamp.setTextSize(13);
             stamp.setTextColor(palette.subtle);
             stamp.setPaddingRelative(dp(6), 0, 0, 0);
-            detail.addView(stamp, new LinearLayout.LayoutParams(-2, -2));
+            heading.addView(stamp, new LinearLayout.LayoutParams(-2, -2));
+            LinearLayout.LayoutParams reachPlace = new LinearLayout.LayoutParams(-2, -2);
+            reachPlace.setMarginStart(dp(6));
+            detail.addView(reach, reachPlace);
             lines.addView(detail, new LinearLayout.LayoutParams(-1, -2));
             container.addView(lines, new LinearLayout.LayoutParams(0, -2, 1));
             pinSign.setBackground(new MessageActionIcon(MessageActions.Action.PIN, palette.subtle, dp(18)));
@@ -1877,29 +1885,27 @@ final class NativeInboxAdapter extends BaseAdapter {
             LinearLayout.LayoutParams pinPlace = new LinearLayout.LayoutParams(dp(18), dp(18));
             pinPlace.setMarginStart(dp(6));
             container.addView(pinSign, pinPlace);
-            LinearLayout.LayoutParams reachPlace = new LinearLayout.LayoutParams(-2, -2);
-            reachPlace.setMarginStart(dp(6));
-            container.addView(reach, reachPlace);
             container.setTag(this);
         }
 
-        private boolean activeNow() { return features != null && features.activeNow(shown.threadId); }
+        private int activeMinutes() { return features == null ? -1 : features.activeMinutes(shown.threadId); }
 
         private void showDot() {
-            if (active && dot == null) dot = new PresenceDot(palette.background, density,
-                    container.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL);
-            avatar.setForeground(active ? dot : null);
+            boolean rtl = container.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+            if (active == 0 && dot == null) dot = new PresenceDot(palette.background, density, rtl);
+            avatar.setForeground(active < 0 ? null : active == 0 ? dot
+                    : new AgoBadge(active, palette.background, density, rtl));
         }
 
         /** Only the dot and what TalkBack says of it: nothing else of the row is bound again. */
         void presence() {
-            if (shown == null || shownGeneration != generation || activeNow() == active) return;
-            active = !active;
+            if (shown == null || shownGeneration != generation || activeMinutes() == active) return;
+            int before = active;
+            active = activeMinutes();
             showDot();
             String said = container.getContentDescription().toString();
-            container.setContentDescription(active
-                    ? said.substring(0, nameEnd) + Presence.SPOKEN + said.substring(nameEnd)
-                    : said.substring(0, nameEnd) + said.substring(nameEnd + Presence.SPOKEN.length()));
+            container.setContentDescription(said.substring(0, nameEnd) + Presence.spoken(active)
+                    + said.substring(nameEnd + Presence.spoken(before).length()));
         }
 
         private NativeInbox.Message shown;
@@ -1935,16 +1941,16 @@ final class NativeInboxAdapter extends BaseAdapter {
             stamp.setText(when);
             unread.setVisibility(fresh ? View.VISIBLE : View.GONE);
             pinSign.setVisibility(row.chatPinned ? View.VISIBLE : View.GONE);
-            // A chat marked unread has its dot there, and someone writing is news enough.
-            boolean ours = mine(row) && row.hasMessages && !fresh && !writing;
+            // A chat marked unread has its dot, and someone writing or a reaction is news enough.
+            boolean ours = mine(row) && row.hasMessages && !fresh && !writing && row.reacted == null;
             reach.show(row, ours);
             String reached = ReachSign.said(row, ours);
-            active = activeNow();
+            active = activeMinutes();
             nameEnd = title.length();
             showDot();
             String rest = (row.chatPinned ? ". " + ChatDetails.PINNED : "") + (muted ? ". Messages muted" : "") + (row.encrypted ? ". End-to-end encrypted" : "")
                     + (row.unread > 0 ? ". " + row.unread + " unread" : row.marked ? ". Marked unread" : "") + ". ";
-            container.setContentDescription(title + (active ? Presence.SPOKEN : "") + rest + preview
+            container.setContentDescription(title + Presence.spoken(active) + rest + preview
                     + (preview.endsWith(".") ? " " : ". ") + (reached == null ? "" : reached + ". ") + when);
             long bound = generation;
             long mine = ++binding;
@@ -1955,7 +1961,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                     excerpt.setText(label);
                     excerpt.setTextColor(palette.danger);
                     reach.show(row, false);
-                    container.setContentDescription(title + (active ? Presence.SPOKEN : "") + rest + label + ". " + when);
+                    container.setContentDescription(title + Presence.spoken(active) + rest + label + ". " + when);
                 });
             }
             container.setOnClickListener(view -> {

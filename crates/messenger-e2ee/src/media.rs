@@ -25,6 +25,8 @@ pub use transfer::{Received, Counted, MAX_LARGE_BYTES, MAX_LARGE_SEND, Progress,
 /// What is held whole in memory: previews, tiles and whatever loads by itself. Larger files go
 /// through [`Target`], up to [`MAX_LARGE_BYTES`].
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
+/// What a view-once file may weigh: it is only ever held in memory.
+pub const MAX_ONCE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_DESCRIPTOR: usize = 256 * 1024;
 
 pub struct Connection {
@@ -76,6 +78,8 @@ pub struct Upload {
     pub voice_note: bool,
     /// How long a video runs, for the label receivers draw on it. 0 states nothing.
     pub seconds: u32,
+    /// A picture or video to be opened once. Its message is built in that form.
+    pub view_once: bool,
 }
 
 /// Maps a picked file to the attachment kind. `None` refuses it: the Android layer converts every
@@ -408,9 +412,9 @@ fn valid_path(path: &str) -> bool {
         && !path.chars().any(char::is_control)
 }
 
-fn open(info: &str, d: &Descriptor<'_>, mut data: Vec<u8>) -> Option<Vec<u8>> {
+fn open(info: &str, d: &Descriptor<'_>, mut data: Vec<u8>, max: usize) -> Option<Vec<u8>> {
     if data.len() < 26
-        || data.len() > MAX_BYTES + 26
+        || data.len() > max + 26
         || Sha256::digest(&data)[..] != *d.encrypted_hash
     {
         return None;
@@ -425,7 +429,7 @@ fn open(info: &str, d: &Descriptor<'_>, mut data: Vec<u8>) -> Option<Vec<u8>> {
         .ok()?
         .decrypt_padded::<Pkcs7>(&mut data[..len])
         .ok()?;
-    if plain.is_empty() || plain.len() > MAX_BYTES || Sha256::digest(&*plain)[..] != *d.hash {
+    if plain.is_empty() || plain.len() > max || Sha256::digest(&*plain)[..] != *d.hash {
         return None;
     }
     let size = plain.len();
@@ -636,7 +640,7 @@ impl DownloadHost {
     /// The still a video's descriptor points at.
     pub fn poster(&self, payload: &[u8]) -> Option<Vec<u8>> {
         let d = poster(payload)?;
-        open(POSTER_KEYS, &d, bounded(self.ask(POSTER_TYPE, &d)?, MAX_POSTER + 26)?)
+        open(POSTER_KEYS, &d, bounded(self.ask(POSTER_TYPE, &d)?, MAX_POSTER + 26)?, MAX_BYTES)
     }
 
     fn ask(&self, media_type: &str, d: &Descriptor<'_>) -> Option<Response> {
@@ -660,8 +664,13 @@ impl DownloadHost {
     }
 
     pub fn download(&self, kind: MediaKind, payload: &[u8]) -> Option<Vec<u8>> {
+        self.download_up_to(kind, payload, MAX_BYTES)
+    }
+
+    /// [`download`](Self::download) with room for `max` bytes, all of it in memory.
+    pub fn download_up_to(&self, kind: MediaKind, payload: &[u8], max: usize) -> Option<Vec<u8>> {
         let d = descriptor(payload)?;
-        open(key_info(kind), &d, bounded(self.request(kind, &d)?, MAX_BYTES + 26)?)
+        open(key_info(kind), &d, bounded(self.request(kind, &d)?, max + 26)?, max)
     }
 
     /// Like [`download`](Self::download), up to [`MAX_LARGE_BYTES`], through a private file when large.
@@ -925,6 +934,7 @@ impl Upload {
         transport.message(1, &integral).message(2, &extra);
         MediaStub {
             kind: Some(self.kind),
+            view_once: self.view_once,
             voice_note: (self.kind == MediaKind::Audio).then_some(self.voice_note),
             transport_version: Some(1),
             transport_payload: transport.finish(),
@@ -1016,6 +1026,7 @@ mod tests {
                 gif: false,
                 seconds: 0,
                 voice_note: kind == MediaKind::Audio,
+                view_once: false,
             };
             let key = [42; 32];
             let data = seal(key_info(kind), &key, &file.bytes).unwrap();
@@ -1027,16 +1038,16 @@ mod tests {
             };
             assert_eq!(decoded.kind, Some(kind));
             let d = descriptor(&decoded.transport_payload).unwrap();
-            assert_eq!(open(key_info(kind), &d, data.clone()).unwrap(), *file.bytes);
+            assert_eq!(open(key_info(kind), &d, data.clone(), MAX_BYTES).unwrap(), *file.bytes);
             let mut altered = data;
             altered[3] ^= 1;
-            assert!(open(key_info(kind), &d, altered.clone()).is_none());
+            assert!(open(key_info(kind), &d, altered.clone(), MAX_BYTES).is_none());
             let digest = Sha256::digest(&altered);
             let bad = Descriptor {
                 encrypted_hash: &digest,
                 ..d
             };
-            assert!(open(key_info(kind), &bad, altered).is_none());
+            assert!(open(key_info(kind), &bad, altered, MAX_BYTES).is_none());
         }
     }
 
@@ -1085,6 +1096,7 @@ mod tests {
             thumbnail: Zeroizing::new(vec![9; 8]),
             gif,
             voice_note: false,
+            view_once: false,
             seconds: 0,
         }
     }
@@ -1154,9 +1166,9 @@ mod tests {
         assert!(has_poster(payload));
         let d = poster(payload).unwrap();
         assert_eq!(d.path, "/v1/still?sig=fake");
-        assert_eq!(open(POSTER_KEYS, &d, sealed.clone()).unwrap(), picture);
+        assert_eq!(open(POSTER_KEYS, &d, sealed.clone(), MAX_BYTES).unwrap(), picture);
         // Its keys are its own, not the video's.
-        assert!(open(key_info(MediaKind::Video), &d, sealed).is_none());
+        assert!(open(key_info(MediaKind::Video), &d, sealed, MAX_BYTES).is_none());
         // The video itself is found as before, and one without a still names none.
         assert_eq!(descriptor(payload).unwrap().path, "/v1/f");
         assert!(!has_poster(&stub_of(&file, &[1; 32], &[2; 32], "/v1/f", None).transport_payload));
@@ -1252,6 +1264,7 @@ mod tests {
             gif: false,
             seconds: 0,
             voice_note: true,
+            view_once: false,
         };
         let stub = stub_of(&file, &[42; 32], &[8; 32], "/v1/audio", None);
         // What it states of its sound is what a reader of it gets, and is not sent as a picture too.
@@ -1284,6 +1297,7 @@ mod tests {
             gif: false,
             seconds: 0,
             voice_note: false,
+            view_once: false,
         };
         let stub = stub_of(&file, &[1; 32], &[2; 32], "/v1/file", None);
         let (bytes, w, h) = thumbnail(&stub.transport_payload).unwrap();

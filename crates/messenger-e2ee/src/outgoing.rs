@@ -92,6 +92,8 @@ enum Outgoing<'a> {
     /// A group text or reply with "@Name" spans; `reply` is `(target, author)`.
     Mention { text: &'a str, mentions: &'a [Mention], reply: Option<(&'a str, &'a str)> },
     Media(&'a MediaStub),
+    /// Our own word that a view-once picture or video of this chat was opened.
+    Played(&'a messenger_protocol::e2ee_message::common::MessageKey),
     /// Where we are now.
     Location(Point),
     Reaction(&'a Reaction),
@@ -108,7 +110,7 @@ impl Outgoing<'_> {
         match self {
             // The web client's stanza type for a message without a payload is "text" too.
             Self::Text(_) | Self::Reply { .. } | Self::Mention { .. } | Self::Location(_) | Self::Timer(_)
-            | Self::Sync(_) => ContentAttrs::TEXT,
+            | Self::Played(_) | Self::Sync(_) => ContentAttrs::TEXT,
             Self::Media(stub) if stub.voice_note == Some(true) => ContentAttrs::media(Some("ptt")),
             Self::Media(stub) => ContentAttrs::media(stub.kind.map(crate::media::label)),
             Self::Reaction(_) => ContentAttrs::REACTION,
@@ -224,6 +226,15 @@ impl<T: Transport> Client<T> {
         let mut revoke = revoke.clone();
         name_chat(&mut revoke.key, peer);
         self.send_payload(peer, Outgoing::Revoke(&revoke), timeout)
+    }
+
+    /// Says that the view-once message `key` names, in the chat `peer`, was opened. Same
+    /// at-most-once contract as [`Client::send_text`].
+    pub fn send_played(&mut self, peer: &str, key: &messenger_protocol::e2ee_message::common::MessageKey,
+        timeout: Duration) -> SendReport {
+        let mut key = key.clone();
+        name_chat(&mut key, peer);
+        self.send_payload(peer, Outgoing::Played(&key), timeout)
     }
 
     /// Sets the disappearing setting of the one-to-one chat `peer`, `seconds` long or 0 for off:
@@ -677,6 +688,8 @@ impl<T: Transport> Client<T> {
             Outgoing::Mention { .. } if !in_group => return Err(NotSentReason::InvalidRecipient),
             Outgoing::Mention { text, mentions, reply } => encode_mention_application(text, mentions, reply, &franking_key, setting),
             Outgoing::Media(stub) => messenger_protocol::e2ee_message::encode::encode_media_application(stub, &franking_key, setting),
+            Outgoing::Played(key) => messenger_protocol::e2ee_message::encode::encode_played_application(
+                key, unix_millis(), &franking_key),
             Outgoing::Location(point) => encode_location_application(point, &franking_key, setting),
             Outgoing::Reaction(reaction) => encode_reaction_application(reaction, &franking_key),
             Outgoing::Edit(edit) => encode_edit_application(edit, &franking_key),

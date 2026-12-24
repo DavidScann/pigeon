@@ -35,6 +35,7 @@ public final class PresenceViewTest {
     private static final class Seen implements NativeInboxView.Features {
         final Set<String> active = new HashSet<>();
         String line = "";
+        int minutes = -1;
         List<String> asked;
         @Override public void avatar(TextView view, String thread) {}
         @Override public void openMedia(NativeInbox.Message row) {}
@@ -44,6 +45,7 @@ public final class PresenceViewTest {
         @Override public void dispose() {}
         @Override public boolean muted(String thread) { return false; }
         @Override public boolean activeNow(String thread) { return active.contains(thread); }
+        @Override public int activeMinutes(String thread) { return activeNow(thread) ? 0 : minutes; }
         @Override public String lastActive(String thread) { return line; }
         @Override public void statusMoved(java.util.function.Supplier<List<String>> shown) { asked = shown.get(); }
     }
@@ -132,6 +134,19 @@ public final class PresenceViewTest {
             s.seen.active.clear();
             s.h.view.refreshSend();
             check(dot(second) == null && said(second).equals(quiet), "and goes: " + said(second));
+
+            // Within the hour a badge says how long ago, and moves with the minutes.
+            s.seen.minutes = 1;
+            s.h.view.refreshSend();
+            check(((AgoBadge) dot(second)).words.equals("1m") && said(second).contains(name + ", active 1 minute ago"),
+                    "one minute: " + said(second));
+            s.seen.minutes = 25;
+            s.h.view.refreshSend();
+            check(((AgoBadge) dot(second)).words.equals("25m") && said(second).equals(quiet.replaceFirst(
+                    java.util.regex.Pattern.quote(name), name + ", active 25 minutes ago")), "later: " + said(second));
+            s.seen.minutes = -1;
+            s.h.view.refreshSend();
+            check(dot(second) == null && said(second).equals(quiet), "after an hour nothing is said");
 
             // A recycled row takes the state of the chat it now shows.
             s.seen.active.add(ONE.threadId);

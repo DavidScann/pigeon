@@ -115,7 +115,7 @@ fn application_content(mut app_reader: Reader<'_>) -> Result<(ApplicationMeta, C
                 (None, Some(contact)) => Content::Contact(contact),
                 (None, None) => Content::Share(share),
             })
-            .or_else(|| share::camera_media(&app_reader, armadillo).map(Content::Unshown))
+            .or_else(|| share::camera_media(&app_reader, armadillo))
             .or_else(|| share::other(&app_reader, armadillo))
             .unwrap_or(Content::Unsupported("armadillo")),
         ApplicationPayload::Other(kind) => Content::Unsupported(kind),
@@ -128,7 +128,7 @@ fn application_content(mut app_reader: Reader<'_>) -> Result<(ApplicationMeta, C
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::e2ee_message::content::Unshown;
+    use crate::e2ee_message::content::{MediaKind, MediaStub, Unshown};
     use crate::e2ee_message::wire::Writer;
 
     /// Length-delimited field, hand-encoded (independent of `Writer`).
@@ -422,6 +422,63 @@ mod tests {
         assert_eq!(content(&raven(6, 0, 2)), Content::Unsupported("armadillo"));
         let other = decode_message(&armadillo(&raven(5, 0, 2), 2)).unwrap().content;
         assert_eq!(other, Content::Unsupported("armadillo"));
+    }
+
+    #[test]
+    fn readable_camera_media_is_a_picture_a_view_once_one_or_a_line() {
+        // A transport that parses: one field.
+        let transport = [0x0a, 0x01, b'x'];
+        let raven = |ephemeral: Option<i32>, member: u32, payload: &[u8], version: i32| {
+            let mut sub = Writer::new();
+            sub.bytes(1, payload).int32(2, version);
+            let mut raven = Writer::new();
+            if let Some(ephemeral) = ephemeral {
+                raven.int32(1, ephemeral);
+            }
+            raven.message(member, &sub);
+            raven
+        };
+        for member in [5, 14] {
+            for (field, kind) in [(2, MediaKind::Image), (3, MediaKind::Video)] {
+                let read = |ephemeral| content(&wrapped(member, &raven(ephemeral, field, &transport, 1)));
+                let stub = |view_once| MediaStub { kind: Some(kind), view_once, transport_version: Some(1),
+                    transport_payload: transport.to_vec(), ..MediaStub::default() };
+                // Absent is the first value, view once.
+                for ephemeral in [None, Some(0)] {
+                    assert_eq!(read(ephemeral), Content::ViewOnce { media: stub(true), replay: false });
+                }
+                assert_eq!(read(Some(1)), Content::ViewOnce { media: stub(true), replay: true });
+                assert_eq!(read(Some(2)), Content::Media(stub(false)));
+                assert_eq!(read(Some(9)), Content::Unshown(Unshown::Media));
+                // A transport that cannot be read, or another version of it, leaves the line.
+                for (payload, version) in [(&[0xff][..], 1), (&[], 1), (&transport[..], 2)] {
+                    let broken = |ephemeral| content(&wrapped(member, &raven(Some(ephemeral), field, payload, version)));
+                    assert_eq!(broken(0), Content::Unshown(Unshown::ViewOnce));
+                    assert_eq!(broken(2), Content::Unshown(Unshown::Media));
+                }
+            }
+        }
+        only_version_one(&wrapped(14, &raven(Some(0), 2, &transport, 1)));
+    }
+
+    #[test]
+    fn a_played_notice_names_the_message_and_other_actions_are_not_read() {
+        let notice = |id: Option<&str>, action: Option<i32>| written(|body| {
+            if let Some(id) = id {
+                body.message(1, &written(|key| { key.boolean(2, false).string(3, id); }));
+            }
+            body.uint64(2, 1_700_000_000_000);
+            if let Some(action) = action {
+                body.int32(3, action);
+            }
+        });
+        let Content::ViewOncePlayed(key) = content(&wrapped(6, &notice(Some("m1"), Some(0)))) else { panic!() };
+        assert_eq!((key.id.as_deref(), key.from_me), (Some("m1"), Some(false)));
+        for body in [notice(Some("m1"), Some(1)), notice(Some("m1"), Some(2)), notice(Some("m1"), None),
+            notice(Some(""), Some(0)), notice(None, Some(0)), written(|body| { body.bytes(1, &[0xff]).int32(3, 0); })] {
+            refused(6, &body);
+        }
+        only_version_one(&wrapped(6, &notice(Some("m1"), Some(0))));
     }
 
     /// `Armadillo{ payload{ content{ <member> } } }`

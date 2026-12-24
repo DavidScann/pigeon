@@ -9,8 +9,9 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * At the end of a chat's row, when its newest message is ours: a circle with a check once sent, filled once
- * delivered, or small pictures of those who read it. It says nothing to TalkBack; the row says {@link #said}.
+ * Under the time of a chat's row, when its newest message is ours: small pictures of those who read it. As in
+ * Messenger's list, one that was only sent or delivered has no sign (seen December 25). It says nothing to
+ * TalkBack; the row says {@link #said}, which tells all three apart.
  */
 final class ReachSign extends LinearLayout {
     /** Puts a reader's picture into the view; a null ID lets go of it. */
@@ -18,20 +19,15 @@ final class ReachSign extends LinearLayout {
 
     static final int FACE_DP = 16;
     private static final int MOST = 3;
-    private final StateMark mark;
     private final TextView[] faces = new TextView[MOST];
-    private final Palette palette;
     private final Faces pictures;
 
-    ReachSign(Context context, Palette palette, float density, Faces pictures) {
+    ReachSign(Context context, float density, Faces pictures) {
         super(context);
-        this.palette = palette;
         this.pictures = pictures;
         setGravity(Gravity.CENTER_VERTICAL);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        mark = new StateMark(context);
         int size = Math.round(FACE_DP * density);
-        addView(mark, new LayoutParams(size, size));
         for (int i = 0; i < MOST; i++) {
             TextView face = faces[i] = new TextView(context);
             face.setGravity(Gravity.CENTER);
@@ -53,12 +49,8 @@ final class ReachSign extends LinearLayout {
     }
 
     void show(NativeInbox.Message row, boolean own) {
-        boolean shown = said(row, own) != null;
-        setVisibility(shown ? View.VISIBLE : View.GONE);
-        String[] who = shown ? row.readers : null;
-        mark.setVisibility(who == null ? View.VISIBLE : View.GONE);
-        if (shown && who == null)
-            mark.show(row.delivered ? StateMark.DELIVERED : StateMark.SENT, palette.subtle, palette.background);
+        String[] who = said(row, own) == null ? null : row.readers;
+        setVisibility(who == null ? View.GONE : View.VISIBLE);
         for (int i = 0; i < MOST; i++) {
             boolean there = who != null && 2 * i + 1 < who.length;
             if (!there && faces[i].getVisibility() == View.GONE) continue;

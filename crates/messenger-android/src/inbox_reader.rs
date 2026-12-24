@@ -376,6 +376,12 @@ mod android {
             if latest.is_some_and(|p| p.card) {
                 env.set_field(&item, "cardOnly", "Z", JValue::Bool(true.into()))?;
             }
+            // The emoji, who chose it, and the kind of the message.
+            if let Some(reaction) = latest.and_then(|p| p.reaction.as_ref()) {
+                let kind = reaction.kind.code().to_string();
+                let values = [reaction.emoji.as_str(), reaction.sender_name.as_deref().unwrap_or(""), kind.as_str()];
+                set_strings(env, &item, "reacted", values.into_iter())?;
+            }
             if let Some(reached) = latest.and_then(|p| p.reached.as_deref()) {
                 set_reached(env, &item, reached)?;
             }

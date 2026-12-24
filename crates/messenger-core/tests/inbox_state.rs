@@ -900,6 +900,31 @@ fn a_group_reader_is_shown_under_the_last_of_our_messages_they_read() {
 }
 
 #[test]
+fn a_chat_row_tells_a_reaction_to_ours_when_nothing_is_newer() {
+    use messenger_core::sqlite::inbox::ContactName;
+    let db = Database::new();
+    let mut store = db.open();
+    chat(&mut store, 2, &["a", "b"]);
+    store.upsert_contacts(ME, &[ContactName { contact_id: "a".into(), name: Some("Ada".into()) }]).unwrap();
+    add(&mut store, &[message("old", ME, "x", 1000), message("theirs", "a", "x", 2000), message("new", ME, "x", 3000)]);
+    let row = || InboxReader::default().thread_summaries_page(&db.path(), ME, None, 10).unwrap().rows.remove(0)
+        .latest.unwrap().reaction.map(|r| (r.emoji, r.sender_name));
+    // An older one, one to somebody else's message and our own.
+    react(&mut store, "old", "a", "A", 2500);
+    react(&mut store, "theirs", "b", "B", 9000);
+    react(&mut store, "new", ME, "C", 9000);
+    assert_eq!(row(), None);
+    // A synced one to the newest message carries that message's time.
+    react(&mut store, "new", "b", "D", 3000);
+    assert_eq!(row(), Some(("D".into(), None)));
+    // A later one to an older message.
+    react(&mut store, "old", "a", "E", 3500);
+    assert_eq!(row(), Some(("E".into(), Some("Ada".into()))));
+    add(&mut store, &[message("last", "a", "x", 4000)]);
+    assert_eq!(row(), None);
+}
+
+#[test]
 fn a_store_without_the_delivery_tables_is_read_and_then_migrated() {
     let db = Database::new();
     {

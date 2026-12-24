@@ -168,6 +168,8 @@ final class NativeInboxView {
         default boolean reminders() { return false; }
         default void remind(NativeInbox.Message row) {}
         void openMedia(NativeInbox.Message row);
+        /** Opens someone else's view-once photo or video. */
+        default void openOnce(NativeInbox.Message row) {}
         /** A card shown under an event line that carries a poll, or null for the line alone. */
         default View pollCard(String thread, String[] poll) { return null; }
         /** Names who voted for one option of a received poll. */
@@ -286,6 +288,8 @@ final class NativeInboxView {
         default void statusMoved(java.util.function.Supplier<List<String>> shown) {}
         /** Whether the other person of this one-to-one chat is active now. */
         default boolean activeNow(String thread) { return false; }
+        /** 0 while they are active, the minutes since when that is under an hour, else -1. */
+        default int activeMinutes(String thread) { return activeNow(thread) ? 0 : -1; }
         /** "Active now", "Active 5 minutes ago", or empty. */
         default String lastActive(String thread) { return ""; }
         /** Adds what a chat held in requests or spam allows. {@code refresh} runs after a confirmed change. */

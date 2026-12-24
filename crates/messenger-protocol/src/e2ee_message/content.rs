@@ -59,6 +59,10 @@ pub enum Content {
     Screenshot { recording: bool },
     /// A message brought up again; `key.id` is the one meant.
     Bump(MessageKey),
+    /// A picture or video to be opened once, or twice with `replay`.
+    ViewOnce { media: MediaStub, replay: bool },
+    /// Word that a view-once picture or video was opened; `key.id` is the one meant.
+    ViewOncePlayed(MessageKey),
     /// Something a person sent that is named here by its type and otherwise not read.
     Unshown(Unshown),
     /// Anything else, by name.
@@ -220,6 +224,8 @@ pub enum MediaKind {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct MediaStub {
     pub kind: Option<MediaKind>,
+    /// To be opened once: it is sent and read in its own form, never as an ordinary attachment.
+    pub view_once: bool,
     /// `caption` for image and video.
     pub caption: Option<MessageText>,
     /// `DocumentMessage.fileName = 2`.
@@ -235,6 +241,7 @@ pub struct MediaStub {
 impl fmt::Debug for MediaStub {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MediaStub")
+            .field("view_once", &self.view_once)
             .field("kind", &self.kind)
             .field("caption", &self.caption)
             .field("file_name", &Redacted(&self.file_name))

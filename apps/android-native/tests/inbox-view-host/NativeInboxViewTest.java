@@ -2394,11 +2394,11 @@ public final class NativeInboxViewTest {
             check(!h.title.isClickable() && h.title.getContentDescription() == null, "the list title is a title");
 
             // Each row says when, today as the time and long ago as the date.
-            TextView stamp = (TextView) ((LinearLayout) ((LinearLayout) h.row(0, null).getChildAt(1)).getChildAt(1))
-                    .getChildAt(1);
+            TextView stamp = (TextView) ((LinearLayout) ((LinearLayout) h.row(0, null).getChildAt(1)).getChildAt(0))
+                    .getChildAt(2);
             check(stamp.getText().toString().matches("[0-2][0-9]:[0-5][0-9]"), "the time today " + stamp.getText());
             LinearLayout old = h.row(1, null);
-            stamp = (TextView) ((LinearLayout) ((LinearLayout) old.getChildAt(1)).getChildAt(1)).getChildAt(1);
+            stamp = (TextView) ((LinearLayout) ((LinearLayout) old.getChildAt(1)).getChildAt(0)).getChildAt(2);
             check("Jan 1, 1970".contentEquals(stamp.getText())
                     && old.getContentDescription().toString().endsWith("Jan 1, 1970"), "the date with its year");
 
@@ -4358,22 +4358,24 @@ public final class NativeInboxViewTest {
             NativeInbox.Message theirs = new NativeInbox.Message("team", "team", "8", "Yes", 1000,
                     null, null, "Team", true, 0, null, true);
             h.complete(null, null, page(null, sent, delivered, read, fresh, theirs));
-            LinearLayout row = h.row(0, null), sign = (LinearLayout) row.getChildAt(4);
-            StateMark mark = (StateMark) sign.getChildAt(0);
-            check(sign.getVisibility() == View.VISIBLE && mark.state() == StateMark.SENT
-                    && row.getContentDescription().toString().contains(". Sent. "), "sent: " + row.getContentDescription());
+            LinearLayout row = h.row(0, null);
+            LinearLayout sign = (LinearLayout) ((LinearLayout) ((LinearLayout) row.getChildAt(1)).getChildAt(1)).getChildAt(1);
+            check(sign.getVisibility() == View.GONE && row.getContentDescription().toString().contains(". Sent. "),
+                    "sent is said, not drawn: " + row.getContentDescription());
             row = h.row(1, row);
-            check(mark.state() == StateMark.DELIVERED && row.getContentDescription().toString().contains(". Delivered. "),
-                    "delivered");
+            check(sign.getVisibility() == View.GONE && row.getContentDescription().toString().contains(". Delivered. "),
+                    "nor is delivered");
             row = h.row(2, row);
-            check(mark.getVisibility() == View.GONE && "A".contentEquals(((TextView) sign.getChildAt(1)).getText())
-                    && sign.getChildAt(3).getVisibility() == View.VISIBLE && sign.getChildCount() == 4
+            check(sign.getVisibility() == View.VISIBLE && "A".contentEquals(((TextView) sign.getChildAt(0)).getText())
+                    && sign.getChildAt(2).getVisibility() == View.VISIBLE && sign.getChildCount() == 3
                     && row.getContentDescription().toString().contains(". Seen. "), "three readers at most");
             row = h.row(3, row);
             check(sign.getVisibility() == View.GONE && !row.getContentDescription().toString().contains("Sent."),
                     "a chat marked unread shows its dot alone");
-            row = h.row(1, row);
-            check(mark.getVisibility() == View.VISIBLE && sign.getChildAt(1).getVisibility() == View.GONE, "a used row again");
+            read.reacted = new String[] {"😆", "Ada", "2"};
+            row = h.row(2, row);
+            check(sign.getVisibility() == View.GONE && row.getContentDescription().toString().contains("Ada reacted 😆 to your"),
+                    "a reaction is newer than who read it: " + row.getContentDescription());
             h.row(4, row);
             check(sign.getVisibility() == View.GONE, "nothing for someone else's message");
         }

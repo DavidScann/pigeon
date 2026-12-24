@@ -135,7 +135,7 @@ mod jni_boundary {
     use jni::{
         JNIEnv,
         objects::{JByteArray, JClass, JString},
-        sys::{JNI_FALSE, jboolean, jint, jlong, jlongArray, jobject},
+        sys::{JNI_FALSE, jboolean, jbyteArray, jint, jlong, jlongArray, jobject},
     };
     use std::{os::fd::FromRawFd, panic::{AssertUnwindSafe, catch_unwind}};
 
@@ -152,6 +152,7 @@ mod jni_boundary {
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, route: jint, thread: JString<'_>,
         name: JString<'_>, mime: JString<'_>, voice_note: jboolean, descriptor: jint, length: jlong,
         directory: JString<'_>, width: jint, height: jint, thumbnail: JByteArray<'_>, caption: JString<'_>,
+        view_once: jboolean,
     ) -> jlong {
         use messenger_e2ee::media::{Upload, kind_for, mp4_seconds};
         use messenger_protocol::e2ee_message::MediaKind;
@@ -172,6 +173,7 @@ mod jni_boundary {
             let caption = crate::inbox_jni::read_text(&mut env, &caption, super::super::MAX_TEXT_BYTES as i32).ok()?;
             let directory = crate::inbox_jni::read_text(&mut env, &directory, 4096).ok()?;
             let voice_note = voice_note != JNI_FALSE;
+            let view_once = view_once != JNI_FALSE;
             if name.len() > 512 || name.chars().any(char::is_control) || !mime.is_ascii()
                 || !Path::new(&directory).is_absolute()
                 || !caption.is_empty() && (caption.len() > super::super::MAX_TEXT_BYTES
@@ -181,6 +183,10 @@ mod jni_boundary {
                 return None;
             }
             if route == super::super::SEND_PLAIN {
+                // Never sent as an ordinary attachment in its place.
+                if view_once {
+                    return None;
+                }
                 let source = Box::new(FromStart { file, at: 0 });
                 let large = plain::Large { source, length, progress: Arc::default() };
                 let file = plain::File {
@@ -204,7 +210,7 @@ mod jni_boundary {
             let meta = Upload {
                 kind, name, mime, width: width as u32, height: height as u32,
                 thumbnail: Zeroizing::new(env.convert_byte_array(&thumbnail).ok()?),
-                bytes: Zeroizing::new(Vec::new()), gif: false, voice_note, seconds,
+                bytes: Zeroizing::new(Vec::new()), gif: false, voice_note, seconds, view_once,
             };
             let file = crate::e2ee_connector::LargeFile { meta, source, length, directory: directory.into() };
             shared.queue_e2ee_large(&thread, &caption, file)
@@ -309,5 +315,46 @@ mod jni_boundary {
         .ok()
         .flatten()
         .unwrap_or(std::ptr::null_mut())
+    }
+
+    /// The bytes of a view-once picture or video, held in memory only. It uses nothing up.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeMedia_viewOnceNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>,
+    ) -> jbyteArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = crate::web_connector::session(handle as u64)?;
+            let thread = crate::inbox_jni::identifier(&mut env, &thread).ok()?;
+            let id = crate::inbox_jni::identifier(&mut env, &id).ok()?;
+            let bytes = shared.fetch_view_once(thread, id, |host, kind, payload| {
+                host.download_up_to(kind, payload, messenger_e2ee::media::MAX_ONCE_BYTES).map(Zeroizing::new)
+            })?;
+            Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(std::ptr::null_mut())
+    }
+
+    /// Whether what was fetched may be shown now. Uses up one opening and tells the sender.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeMedia_openViewOnceNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>,
+    ) -> jboolean {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = crate::web_connector::session(handle as u64)?;
+            let thread = crate::inbox_jni::identifier(&mut env, &thread).ok()?;
+            let id = crate::inbox_jni::identifier(&mut env, &id).ok()?;
+            let (inbox, account) = shared.inbox.get()?;
+            let mut store = {
+                let _writer = crate::web_connector::inbox_write_lock();
+                messenger_core::sqlite::inbox::InboxStore::open_existing(inbox, account).ok()?
+            };
+            Some(shared.open_view_once(&mut store, account, &thread, &id))
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+        .into()
     }
 }

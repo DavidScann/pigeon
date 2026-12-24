@@ -117,9 +117,10 @@ pub(super) fn decode<'a>(parent: &Reader<'a>, sub: SubProtocolRef<'a>) -> Option
 
 /// Camera media, `Armadillo.payload.content.ravenMessage (5)` or `ravenMessageMsgr (14)`:
 /// `ephemeralType = 1` (0 view once, 1 replay once, 2 keep in chat), `imageMessage = 2` or
-/// `videoMessage = 3`. `None` without a picture or video that parses. Nothing from them is read
-/// further. Unverified against a live account.
-pub(super) fn camera_media<'a>(parent: &Reader<'a>, sub: SubProtocolRef<'a>) -> Option<Unshown> {
+/// `videoMessage = 3`. What is kept in the chat is an ordinary picture or video. A descriptor
+/// that cannot be read leaves only the line naming it. `None` without a picture or video that
+/// parses. Unverified against a live account.
+pub(super) fn camera_media<'a>(parent: &Reader<'a>, sub: SubProtocolRef<'a>) -> Option<Content> {
     if sub.version != Some(ARMADILLO_APPLICATION_VERSION) {
         return None;
     }
@@ -131,18 +132,36 @@ pub(super) fn camera_media<'a>(parent: &Reader<'a>, sub: SubProtocolRef<'a>) -> 
         raven = if matches!(f.number, 5 | 14) { Some(f.nested(&content).ok()?) } else { None };
     }
     let mut raven = raven?;
-    let (mut media, mut ephemeral) = (false, 0);
+    let (mut media, mut ephemeral) = (None, 0);
     while let Some(f) = raven.next_field().ok()? {
         match f.number {
             1 => ephemeral = f.int32().ok()?,
-            2 | 3 => media = well_formed(&mut f.nested(&raven).ok()?),
+            2 => media = Some((MediaKind::Image, f.nested(&raven).ok()?)),
+            3 => media = Some((MediaKind::Video, f.nested(&raven).ok()?)),
             _ => {}
         }
     }
-    media.then_some(match ephemeral {
-        0 | 1 => Unshown::ViewOnce,
-        // Kept in the chat, or a value that says nothing about how long it stays.
-        _ => Unshown::Media,
+    let (kind, mut body) = media?;
+    let mut bytes = body.clone();
+    if !well_formed(&mut bytes) {
+        return None;
+    }
+    let stub = decode_sub_protocol(&mut body).ok()
+        .filter(|sub| sub.version == Some(MEDIA_TRANSPORT_VERSION)
+            && raven.child(sub.payload).is_ok_and(|mut transport| well_formed(&mut transport)))
+        .map(|sub| MediaStub {
+            kind: Some(kind),
+            view_once: matches!(ephemeral, 0 | 1),
+            transport_version: sub.version,
+            transport_payload: sub.payload.to_vec(),
+            ..MediaStub::default()
+        });
+    Some(match (ephemeral, stub) {
+        (0 | 1, Some(media)) => Content::ViewOnce { media, replay: ephemeral == 1 },
+        (0 | 1, None) => Content::Unshown(Unshown::ViewOnce),
+        (2, Some(media)) => Content::Media(media),
+        // Unreadable, or a value that says nothing about how long it stays.
+        _ => Content::Unshown(Unshown::Media),
     })
 }
 
@@ -150,8 +169,8 @@ pub(super) fn camera_media<'a>(parent: &Reader<'a>, sub: SubProtocolRef<'a>) -> 
 const MEDIA_TRANSPORT_VERSION: i32 = 1;
 
 /// The other members of `Armadillo.payload.content` that are shown: `commonSticker (1)`,
-/// `screenshotAction (3)`, `imageGalleryMessage (8)`, `paymentsTransactionMessage (10)`,
-/// `bumpExistingMessage (11)` and `noteReplyMessage (13)`. `None` for the rest, another version
+/// `screenshotAction (3)`, `ravenActionNotifMessage (6)`, `imageGalleryMessage (8)`,
+/// `paymentsTransactionMessage (10)`, `bumpExistingMessage (11)` and `noteReplyMessage (13)`. `None` for the rest, another version
 /// and bytes that do not parse. Unverified against a live account.
 pub(super) fn other<'a>(parent: &Reader<'a>, sub: SubProtocolRef<'a>) -> Option<Content> {
     if sub.version != Some(ARMADILLO_APPLICATION_VERSION) {
@@ -174,6 +193,7 @@ pub(super) fn other<'a>(parent: &Reader<'a>, sub: SubProtocolRef<'a>) -> Option<
             2 => Some(Content::Screenshot { recording: true }),
             _ => None,
         },
+        6 => played(&mut body),
         8 => gallery(&mut body),
         // `extendedContentMessage = 5`: only a share that gives a card.
         10 => {
@@ -201,6 +221,20 @@ pub(super) fn other<'a>(parent: &Reader<'a>, sub: SubProtocolRef<'a>) -> Option<
         }
         _ => None,
     }
+}
+
+/// `key = 1`, `actionType = 3`: only that it was played (0). The other actions are not read.
+fn played(body: &mut Reader<'_>) -> Option<Content> {
+    let (mut key, mut action) = (None, None);
+    while let Some(f) = body.next_field().ok()? {
+        match f.number {
+            1 => key = Some(decode_message_key(&mut f.nested(body).ok()?).ok()?),
+            3 => action = Some(f.int32().ok()?),
+            _ => {}
+        }
+    }
+    let key = key.filter(|key| key.id.as_deref().is_some_and(|id| !id.is_empty()))?;
+    (action == Some(0)).then_some(Content::ViewOncePlayed(key))
 }
 
 /// `images = 1`, repeated. One picture that can be read is that picture; anything else that was

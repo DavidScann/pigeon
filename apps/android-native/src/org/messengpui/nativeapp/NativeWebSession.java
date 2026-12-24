@@ -66,7 +66,7 @@ final class NativeWebSession {
      * A plain upload sends the original bytes. A zero result means nothing was queued.
      */
     static native long sendMediaNative(long handle, int route, String thread, String name, String mime, byte[] bytes, boolean sticker,
-            boolean gif, boolean voiceNote, int width, int height, byte[] thumbnail, String caption);
+            boolean gif, boolean voiceNote, int width, int height, byte[] thumbnail, String caption, boolean viewOnce);
 
     /** One text with mentions; {@code target} is the message replied to, or null. */
     static native long sendMentionNative(long handle, int route, String thread, String target, String text,

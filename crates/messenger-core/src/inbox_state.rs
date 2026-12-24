@@ -81,6 +81,15 @@ pub enum MessageKind {
     Gif,
     /// An earlier message brought up again. Its reply link names that message.
     Bumped,
+    // A picture or video to be opened once. The kind says how often it may still be opened; its
+    // keys are the app's sealed file and are never stored here. A replay one becomes a once one
+    // when first opened, and a once one a viewed one.
+    OncePhoto,
+    OnceVideo,
+    ReplayPhoto,
+    ReplayVideo,
+    ViewedPhoto,
+    ViewedVideo,
 }
 
 impl MessageKind {
@@ -103,7 +112,24 @@ impl MessageKind {
             Self::Camera => 15,
             Self::Gif => 16,
             Self::Bumped => 17,
+            Self::OncePhoto => 18,
+            Self::OnceVideo => 19,
+            Self::ReplayPhoto => 20,
+            Self::ReplayVideo => 21,
+            Self::ViewedPhoto => 22,
+            Self::ViewedVideo => 23,
         }
+    }
+
+    /// What an opening leaves of a view-once message, or None where there is nothing to open.
+    pub fn after_opening(self) -> Option<Self> {
+        Some(match self {
+            Self::ReplayPhoto => Self::OncePhoto,
+            Self::ReplayVideo => Self::OnceVideo,
+            Self::OncePhoto => Self::ViewedPhoto,
+            Self::OnceVideo => Self::ViewedVideo,
+            _ => return None,
+        })
     }
 
     /// The line shown for a message of which only the type is known, or None. Android's
@@ -118,6 +144,10 @@ impl MessageKind {
             Self::Invite => "Sent a group invite. Open Messenger to see it.",
             Self::Camera => "Sent a photo or video. Open Messenger to see it.",
             Self::Bumped => "Bumped a message.",
+            Self::OncePhoto | Self::ReplayPhoto => "▶\u{fe0e} View photo",
+            Self::OnceVideo | Self::ReplayVideo => "▶\u{fe0e} View video",
+            Self::ViewedPhoto => "View once photo, viewed",
+            Self::ViewedVideo => "View once video, viewed",
             _ => return None,
         })
     }
@@ -148,7 +178,8 @@ impl MessageKind {
             Self::Sticker => "Sticker",
             Self::Other => "📎 Attachment",
             Self::ViewOnce | Self::Location | Self::LiveLocation | Self::Contact | Self::Poll
-                | Self::Invite | Self::Camera | Self::Bumped => shown.or_else(|| self.unshown_line()).unwrap_or_default(),
+                | Self::Invite | Self::Camera | Self::Bumped | Self::OncePhoto | Self::OnceVideo | Self::ReplayPhoto
+                | Self::ReplayVideo | Self::ViewedPhoto | Self::ViewedVideo => shown.or_else(|| self.unshown_line()).unwrap_or_default(),
         };
         if body.is_empty() { return label.into(); }
         super::compose::excerpt(&format!("{label}\n{body}"))
@@ -173,6 +204,12 @@ impl MessageKind {
             15 => Self::Camera,
             16 => Self::Gif,
             17 => Self::Bumped,
+            18 => Self::OncePhoto,
+            19 => Self::OnceVideo,
+            20 => Self::ReplayPhoto,
+            21 => Self::ReplayVideo,
+            22 => Self::ViewedPhoto,
+            23 => Self::ViewedVideo,
             _ => return None,
         })
     }
@@ -479,6 +516,15 @@ fn apply_one(tx: &Transaction<'_>, change: &InboxChange) -> Result<ChangeOutcome
     }
 }
 
+fn openable(connection: &Connection, account: &str, thread: &str, id: &str)
+    -> Result<Option<MessageKind>, StorageError> {
+    let code: Option<i64> = connection.query_row(
+        "SELECT s.kind FROM inbox_messages m JOIN inbox_message_state s ON s.message_id=m.id
+         WHERE m.id=?1 AND m.thread_id=?2 AND m.sender_id<>?3 AND s.unsent=0",
+        [id, thread, account], |r| r.get(0)).optional()?;
+    Ok(code.and_then(MessageKind::from_code).filter(|kind| kind.after_opening().is_some()))
+}
+
 fn sender_of(connection: &Connection, id: &str) -> Result<Option<String>, StorageError> {
     Ok(connection.query_row("SELECT sender_id FROM inbox_messages WHERE id=?1", [id], |r| r.get(0)).optional()?)
 }
@@ -711,6 +757,60 @@ impl InboxStore {
         )
     }
 
+    /// The kind of a view-once message of this chat that may be opened now: someone else's, still
+    /// here and not used up.
+    pub fn view_once(&self, account: &str, thread: &str, id: &str) -> Result<Option<MessageKind>, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        valid_id(thread)?;
+        valid_id(id)?;
+        if !available(&self.connection)? { return Ok(None); }
+        openable(&self.connection, account, thread, id)
+    }
+
+    /// Uses up one opening. `erase` drops the keys once none is left; it runs before the change is
+    /// committed, and where it fails nothing changes. False where there was nothing to open.
+    pub fn spend_view_once(&mut self, account: &str, thread: &str, id: &str, erase: impl FnOnce() -> bool)
+        -> Result<bool, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        valid_id(thread)?;
+        valid_id(id)?;
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        read_progress(&tx, account)?;
+        if !available(&tx)? { return Ok(false); }
+        let Some(next) = openable(&tx, account, thread, id)?.and_then(MessageKind::after_opening) else {
+            return Ok(false);
+        };
+        tx.execute("UPDATE inbox_message_state SET kind=?2 WHERE message_id=?1", params![id, next.code()])?;
+        if next.after_opening().is_none() && !erase() { return Ok(false); }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// `viewer`, in the chat its notice came under, opened our view-once message `id`. It reads as
+    /// viewed from then on. False for anything else, and where it already does.
+    pub fn view_once_played(&mut self, account: &str, chat: &str, viewer: &str, id: &str)
+        -> Result<bool, StorageError> {
+        if account != self.account { return Err(error("owner_mismatch", "Inbox belongs to another account")); }
+        valid_id(chat)?;
+        valid_id(viewer)?;
+        valid_id(id)?;
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        read_progress(&tx, account)?;
+        if !available(&tx)? || super::threads_schema(&tx)?.is_none() { return Ok(false); }
+        // Ours is filed under the thread; the notice may name the other person's account instead.
+        let changed = tx.execute(
+            "UPDATE inbox_message_state SET kind=CASE WHEN kind IN (?5,?7) THEN ?9 ELSE ?10 END
+             WHERE message_id=?1 AND unsent=0 AND kind IN (?5,?6,?7,?8) AND EXISTS(
+                 SELECT 1 FROM inbox_messages m WHERE m.id=?1 AND m.sender_id=?2 AND (m.thread_id IN (?3,?4)
+                     OR EXISTS(SELECT 1 FROM inbox_participants p WHERE p.thread_id=m.thread_id AND p.contact_id=?4)))",
+            params![id, account, chat, viewer, MessageKind::OncePhoto.code(), MessageKind::OnceVideo.code(),
+                MessageKind::ReplayPhoto.code(), MessageKind::ReplayVideo.code(), MessageKind::ViewedPhoto.code(),
+                MessageKind::ViewedVideo.code()],
+        )?;
+        tx.commit()?;
+        Ok(changed > 0)
+    }
+
     /// The detail of one stored or not-yet-stored message; the default for an untouched one.
     pub fn message_detail(&self, id: &str) -> Result<MessageDetail, StorageError> {
         valid_id(id)?;
@@ -835,19 +935,20 @@ mod tests {
         let kinds = [MessageKind::Text, MessageKind::Image, MessageKind::Video, MessageKind::Voice, MessageKind::Audio,
             MessageKind::Document, MessageKind::Sticker, MessageKind::Other, MessageKind::ViewOnce, MessageKind::Location,
             MessageKind::LiveLocation, MessageKind::Contact, MessageKind::Poll, MessageKind::Invite, MessageKind::Camera,
-            MessageKind::Gif, MessageKind::Bumped];
+            MessageKind::Gif, MessageKind::Bumped, MessageKind::OncePhoto, MessageKind::OnceVideo, MessageKind::ReplayPhoto,
+            MessageKind::ReplayVideo, MessageKind::ViewedPhoto, MessageKind::ViewedVideo];
         for kind in kinds {
             assert_eq!(MessageKind::from_code(kind.code()), Some(kind));
-            // A line is for the kinds from past the event line's code to the camera's, and a bump.
-            assert_eq!(kind.unshown_line().is_some(), (9..16).contains(&kind.code()) || kind == MessageKind::Bumped, "{kind:?}");
+            // A line is for the kinds from past the event line's code to the camera's, a bump and view once.
+            assert_eq!(kind.unshown_line().is_some(), (9..16).contains(&kind.code()) || kind.code() >= 17, "{kind:?}");
             if let Some(line) = kind.unshown_line() {
                 assert_eq!(kind.reply_text("", None), line);
             }
-            if let Some(line) = kind.unshown_line().filter(|_| kind != MessageKind::Bumped) {
+            if let Some(line) = kind.unshown_line().filter(|_| kind.code() < 16) {
                 assert!(line.ends_with("Open Messenger to see it.") || line.ends_with("Open Messenger to see them."));
             }
         }
-        for code in [-1, 8, 18, 31] {
+        for code in [-1, 8, 24, 31] {
             assert_eq!(MessageKind::from_code(code), None);
         }
     }
@@ -888,6 +989,50 @@ mod tests {
         assert_eq!(store.message_detail("place").unwrap().kind, MessageKind::Text);
         drop(store);
         InboxStore::open(&path, "100").unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_view_once_is_spent_only_when_its_keys_are_dropped_and_a_replay_takes_two() {
+        let dir = std::env::temp_dir().join(format!("messenger-inbox-once-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.sqlite");
+        let _ = std::fs::remove_file(&path);
+        let mut store = InboxStore::open(&path, "100").unwrap();
+        store.insert_attachment("100", &message("once", 1), MessageKind::OncePhoto).unwrap();
+        store.insert_attachment("100", &message("twice", 2), MessageKind::ReplayVideo).unwrap();
+        let row = |store: &InboxStore, id: &str| -> (i64, String) {
+            store.connection.query_row("SELECT s.kind,m.body FROM inbox_messages m JOIN inbox_message_state s ON
+                s.message_id=m.id WHERE m.id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        };
+
+        assert_eq!(store.view_once("100", "7", "once").unwrap(), Some(MessageKind::OncePhoto));
+        assert_eq!(store.view_once("100", "8", "once").unwrap(), None);
+        // Keys that cannot be dropped leave it unused.
+        assert!(!store.spend_view_once("100", "7", "once", || false).unwrap());
+        assert_eq!(row(&store, "once").0, MessageKind::OncePhoto.code());
+        let mut erased = 0;
+        assert!(store.spend_view_once("100", "7", "once", || { erased += 1; true }).unwrap());
+        assert!(!store.spend_view_once("100", "7", "once", || { erased += 1; true }).unwrap());
+        assert_eq!((erased, row(&store, "once")), (1, (MessageKind::ViewedPhoto.code(), String::new())));
+        assert_eq!(store.view_once("100", "7", "once").unwrap(), None);
+
+        // The first of two openings keeps the keys.
+        assert!(store.spend_view_once("100", "7", "twice", || panic!("one opening is left")).unwrap());
+        assert_eq!(row(&store, "twice").0, MessageKind::OnceVideo.code());
+        assert!(store.spend_view_once("100", "7", "twice", || true).unwrap());
+        assert_eq!(row(&store, "twice").0, MessageKind::ViewedVideo.code());
+        assert!(!store.spend_view_once("100", "7", "twice", || true).unwrap());
+
+        // Ours is not ours to open, and only a chat that holds it may say it was viewed.
+        let ours = InboxMessage { sender_id: "100".into(), ..message("mine", 3) };
+        store.insert_attachment("100", &ours, MessageKind::OncePhoto).unwrap();
+        assert_eq!(store.view_once("100", "7", "mine").unwrap(), None);
+        assert!(!store.view_once_played("100", "9", "9", "mine").unwrap());
+        assert!(!store.view_once_played("100", "7", "100", "once").unwrap());
+        assert!(store.view_once_played("100", "7", "2", "mine").unwrap());
+        assert_eq!(row(&store, "mine").0, MessageKind::ViewedPhoto.code());
+        drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

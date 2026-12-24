@@ -296,7 +296,7 @@ fn receiving_holds_the_same_memory_for_any_size() {
 #[test]
 fn the_small_path_is_the_old_decryption() {
     let sent = Sent::new(4096);
-    assert_eq!(open(key_info(MediaKind::Video), &sent.descriptor(), sent.data.clone()).unwrap(), sent.plain);
+    assert_eq!(open(key_info(MediaKind::Video), &sent.descriptor(), sent.data.clone(), MAX_BYTES).unwrap(), sent.plain);
 }
 
 /// `length` bytes of [`pattern`] without holding them.

@@ -63,6 +63,9 @@ const MAX_ID_BYTES: usize = 512;
 const MAX_PENDING_SENDS: usize = 4;
 const MAX_PENDING_DOWNLOADS: usize = 4;
 const DOWNLOAD_WAIT: Duration = Duration::from_secs(12);
+/// Before a view-once descriptor, as it is kept: a field number of 0, which no reader of
+/// descriptors accepts.
+const ONCE_MARK: &[u8] = &[0];
 /// Sends kept in the status: the newest ones.
 const MAX_TRACKED_SENDS: usize = 32;
 /// How long the client waits for each answer a send needs.
@@ -333,7 +336,8 @@ pub(crate) enum Command {
     /// whatever happens to it, never put back: a send is never retried.
     SendText(SendJob),
     Activity(ActivityJob),
-    Download { thread: String, id: String, reply: mpsc::Sender<Download>, expires: std::time::Instant },
+    /// `once` for a view-once message, which nothing else fetches.
+    Download { thread: String, id: String, once: bool, reply: mpsc::Sender<Download>, expires: std::time::Instant },
     /// Where an upload may go, for a worker that uploads off the client thread.
     MediaConnection { reply: mpsc::Sender<Option<media::Connection>>, expires: std::time::Instant },
 }
@@ -403,6 +407,8 @@ impl Shared {
 
 /// One accepted request. A target can never be both an edit and a reply.
 enum SendAction {
+    /// Word to the sender that this view-once message of theirs was opened.
+    Played(String),
     Text,
     Reply(String),
     Reaction(String),
@@ -513,6 +519,10 @@ impl Shared {
         self.queue_job(thread, text, SendAction::Edit(message.into()))
     }
 
+    pub(crate) fn queue_e2ee_played(&self, thread: &str, message: &str) -> Option<u64> {
+        self.queue_job(thread, "", SendAction::Played(message.into()))
+    }
+
     pub(crate) fn queue_e2ee_unsend(&self, thread: &str, message: &str) -> Option<u64> {
         self.queue_job(thread, "", SendAction::Unsend(message.into()))
     }
@@ -539,11 +549,13 @@ impl Shared {
             SendAction::Text => valid_text(),
             SendAction::Reply(id) | SendAction::Edit(id) => usable_id(id) && valid_text(),
             SendAction::Unsend(id) => usable_id(id),
+            SendAction::Played(id) => usable_id(id) && text.is_empty(),
             SendAction::Location(_) | SendAction::Sync(_) => text.is_empty(),
             SendAction::Timer(seconds) => text.is_empty() && *seconds <= MAX_LIFETIME_SECS,
             SendAction::Reaction(id) => usable_id(id) && usable_emoji(text),
             SendAction::File(file) => (1..=media::MAX_BYTES).contains(&file.bytes.len())
-                && (text.is_empty() || valid_text() && matches!(file.kind, MediaKind::Image | MediaKind::Video)),
+                && (text.is_empty() || valid_text() && matches!(file.kind, MediaKind::Image | MediaKind::Video))
+                && (!file.view_once || text.is_empty() && may_be_once(file)),
             SendAction::Mention { reply, .. } => reply.as_deref().is_none_or(usable_id) && valid_text(),
             // Only an upload that finished makes one.
             SendAction::Uploaded(_) => false,
@@ -583,7 +595,8 @@ impl Shared {
         if !self.sending_allowed() || stopping(self) || !usable_id(thread)
             || !(1..=media::MAX_LARGE_SEND).contains(&file.length)
             || captioned && (caption.trim().is_empty() || caption.len() > web_connector::MAX_TEXT_BYTES
-                || !matches!(file.meta.kind, MediaKind::Image | MediaKind::Video)) {
+                || !matches!(file.meta.kind, MediaKind::Image | MediaKind::Video))
+            || file.meta.view_once && (captioned || !may_be_once(&file.meta)) {
             return None;
         }
         let progress = std::sync::Arc::new(media::Progress::default());
@@ -643,6 +656,11 @@ impl Shared {
     }
 
     fn queue_download(&self, thread: String, id: String, now: std::time::Instant) -> Option<mpsc::Receiver<Download>> {
+        self.queue_fetch(thread, id, false, now)
+    }
+
+    fn queue_fetch(&self, thread: String, id: String, once: bool, now: std::time::Instant)
+        -> Option<mpsc::Receiver<Download>> {
         if !usable_id(&thread) || !usable_id(&id) { return None; }
         let status = lock(&self.status);
         if stopping(self) || self.e2ee.finished.load(Ordering::Acquire) || status.e2ee.phase != E2eePhase::Online {
@@ -654,7 +672,7 @@ impl Shared {
             return None;
         }
         let (reply, rx) = mpsc::channel();
-        queue.push_back(Command::Download { thread, id, reply, expires: now + DOWNLOAD_WAIT });
+        queue.push_back(Command::Download { thread, id, once, reply, expires: now + DOWNLOAD_WAIT });
         Some(rx)
     }
 
@@ -681,6 +699,43 @@ impl Shared {
             return None;
         }
         self.while_kept(&id, &payload, || fetch(&conn, kind, &payload))
+    }
+
+    /// A view-once picture or video of someone else's, fetched like any other but only while sending
+    /// is on. It uses nothing up: [`open_view_once`](Self::open_view_once) does that.
+    pub(crate) fn fetch_view_once<T>(
+        &self,
+        thread: String,
+        id: String,
+        fetch: impl FnOnce(&media::DownloadHost, MediaKind, &[u8]) -> Option<T>,
+    ) -> Option<T> {
+        if !self.sending_allowed() { return None; }
+        let rx = self.queue_fetch(thread, id.clone(), true, std::time::Instant::now())?;
+        let (conn, kind, payload) = rx.recv_timeout(DOWNLOAD_WAIT).ok()?;
+        if stopping(self) { return None; }
+        let sealed = Zeroizing::new([ONCE_MARK, &payload].concat());
+        self.while_kept(&id, &sealed, || fetch(&conn, kind, &payload))
+    }
+
+    /// Says whether the fetched picture or video may be shown now, and if so uses up one opening.
+    /// The sender is told first, as a queued send: without that nothing is shown or used up. The
+    /// last opening erases the keys with the same change that marks the message viewed.
+    pub(crate) fn open_view_once(&self, store: &mut InboxStore, account: &str, thread: &str, id: &str) -> bool {
+        if !matches!(store.view_once(account, thread, id), Ok(Some(_))) { return false; }
+        // What the send would refuse is not queued at all.
+        let open = {
+            let _writer = web_connector::inbox_write_lock();
+            store.thread_route(account, thread).is_ok_and(|route| route.held.is_none() && !route.blocked
+                && matches!(route.peer, ThreadPeer::Peer(_) | ThreadPeer::Group))
+        };
+        if !open || self.queue_e2ee_played(thread, id).is_none() { return false; }
+        let spent = {
+            let _writer = web_connector::inbox_write_lock();
+            store.spend_view_once(account, thread, id, || self.descriptor(id).is_some_and(|file| file.erase().is_ok()))
+        };
+        if !matches!(spent, Ok(true)) { return false; }
+        lock(&self.status).redraw();
+        true
     }
 
     /// What `transfer` gives, unless the message's descriptor was erased or replaced while it ran.
@@ -941,6 +996,9 @@ pub(crate) trait TextSender {
     fn send_sync(&mut self, _action: &SyncAction, _timeout: Duration) -> SendReport {
         SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidRecipient) }
     }
+    fn send_played(&mut self, _peer: &str, _key: &MessageKey, _timeout: Duration) -> SendReport {
+        SendReport { message_id: String::new(), outcome: SendOutcome::NotSent(NotSentReason::InvalidRecipient) }
+    }
     /// Content-free lines on why the last send stopped short, when it did.
     fn last_send_detail(&self) -> &[String] { &[] }
 }
@@ -975,6 +1033,7 @@ impl<T: Transport> TextSender for Client<T> {
     fn send_unsend(&mut self, peer: &str, revoke: &Revoke, timeout: Duration) -> SendReport { Client::send_unsend(self, peer, revoke, timeout) }
     fn send_timer(&mut self, peer: &str, seconds: u32, timeout: Duration) -> SendReport { Client::send_timer(self, peer, seconds, timeout) }
     fn send_sync(&mut self, action: &SyncAction, timeout: Duration) -> SendReport { Client::send_sync(self, action, timeout) }
+    fn send_played(&mut self, peer: &str, key: &MessageKey, timeout: Duration) -> SendReport { Client::send_played(self, peer, key, timeout) }
     fn last_send_detail(&self) -> &[String] { Client::last_send_detail(self) }
 }
 
@@ -1072,6 +1131,7 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         SendAction::Edit(target) => return finish(execute_edit(sender, store, shared, account, chat.address(), thread_id, target, text)),
         SendAction::Unsend(target) => return finish(execute_unsend(sender, store, shared, account, chat.address(), thread_id, target)),
         SendAction::Timer(seconds) => return finish(execute_timer(sender, store, shared, account, &chat, thread_id, *seconds)),
+        SendAction::Played(target) => return finish(execute_played(sender, store, shared, account, &chat, thread_id, target)),
         // Told above.
         SendAction::Sync(_) => return finish(E2eeSend::not_sent(UNKNOWN_THREAD)),
         SendAction::File(file) => match sender.send_file(chat.address(), file, text, timer, SEND_TIMEOUT) {
@@ -1133,13 +1193,14 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         }
         if let Some(stub) = media {
             let mut message = message;
+            // Our own view-once picture or video is neither kept nor openable.
             message.body = attachment_text(&stub).to_owned();
             let id = message.id.clone();
             let timers: Vec<MessageTimer> = deadline(&message).into_iter().collect();
             let change = InboxChange::Attachment { message, kind: attachment_kind(&stub) };
             match persist_changes_expiring(store, account, &[change], (&timers, now_ms())) {
                 Ok(_) => {
-                    let _ = shared.save_descriptor(store, &id, &stub.transport_payload);
+                    if !stub.view_once { let _ = shared.save_descriptor(store, &id, &stub.transport_payload); }
                     lock(&shared.status).e2ee.sent += 1;
                 }
                 Err(_) => lock(&shared.status).e2ee.note_detail("storage: sent attachment unavailable"),
@@ -1299,6 +1360,30 @@ fn execute_reaction(sender: &mut impl TextSender, store: &mut InboxStore, shared
     E2eeSend::from_outcome(&report.outcome)
 }
 
+/// Tells the sender of a view-once message that it was opened. The message must be someone else's
+/// in this thread. Nothing here changes: opening used it up already.
+fn execute_played(sender: &mut impl TextSender, store: &mut InboxStore, shared: &Shared, account: &str, chat: &Chat,
+    thread_id: &str, target: &str) -> E2eeSend {
+    let key = match store.message(target) {
+        Ok(Some(message)) if message.thread_id == thread_id && message.sender_id != account
+            && chat.has(account, &message.sender_id) => chat.key(account, &message.sender_id, target),
+        Ok(_) => return E2eeSend::not_sent(UNKNOWN_MESSAGE),
+        Err(_) => return E2eeSend::not_sent(INBOX_UNAVAILABLE),
+    };
+    if stopping(shared) || !shared.sending_allowed() { return E2eeSend::not_sent(NOT_CONNECTED); }
+    let report = sender.send_played(chat.address(), &key, SEND_TIMEOUT);
+    if matches!(report.outcome, SendOutcome::NotSent(_)) && !sender.last_send_detail().is_empty() {
+        let mut status = lock(&shared.status);
+        for line in sender.last_send_detail() { status.e2ee.note_detail(line); }
+    }
+    E2eeSend::from_outcome(&report.outcome)
+}
+
+/// Only a picture or a video can be sent to be opened once.
+fn may_be_once(file: &Upload) -> bool {
+    matches!(file.kind, MediaKind::Image | MediaKind::Video) && !file.gif
+}
+
 /// Edits one of the account's own messages. The target must be stored in this thread and written by
 /// this account; anything else is refused before the client is involved. Only a confirmed edit is
 /// recorded as the account's own, so the inbox shows the new text at once.
@@ -1409,6 +1494,7 @@ fn usable_emoji(emoji: &str) -> bool { emoji.len() <= MAX_EMOJI_BYTES && !emoji.
 
 /// The attachment kind the reader draws a placeholder for. A voice note is audio flagged push-to-talk.
 fn attachment_kind(stub: &MediaStub) -> MessageKind {
+    if stub.view_once { return once_kind(stub); }
     match stub.kind {
         Some(MediaKind::Image) => MessageKind::Image,
         Some(MediaKind::Video) if media::gif_playback(&stub.transport_payload) => MessageKind::Gif,
@@ -1557,9 +1643,26 @@ pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
                 body: String::new(), timestamp_ms: stanza_ms };
             Mapped::Change(InboxChange::Attachment { message, kind: MessageKind::Bumped })
         }
+        // A row that says only that one came. Replay is not offered on our own copy from
+        // another device, which cannot be opened here.
+        Content::ViewOnce { media, replay } => {
+            if !usable_id(&message.message_id) { return Mapped::Other; }
+            let kind = match once_kind(media) {
+                MessageKind::OncePhoto if *replay && !message.from_me => MessageKind::ReplayPhoto,
+                MessageKind::OnceVideo if *replay && !message.from_me => MessageKind::ReplayVideo,
+                kind => kind,
+            };
+            let message = InboxMessage { id: message.message_id.clone(), thread_id: thread.to_owned(), sender_id: sender.to_owned(),
+                body: String::new(), timestamp_ms: stanza_ms };
+            Mapped::Change(InboxChange::Attachment { message, kind })
+        }
         // Taken by `absorb`, which knows who it came from. None of them is ever a row.
-        Content::Sync(_) | Content::PollVote(_) | Content::Screenshot { .. } | Content::Unsupported(_) => Mapped::Other,
+        Content::ViewOncePlayed(_) | Content::Sync(_) | Content::PollVote(_) | Content::Screenshot { .. } | Content::Unsupported(_) => Mapped::Other,
     }
+}
+
+fn once_kind(media: &MediaStub) -> MessageKind {
+    if media.kind == Some(MediaKind::Video) { MessageKind::OnceVideo } else { MessageKind::OncePhoto }
 }
 
 fn unshown_kind(unshown: Unshown) -> MessageKind {
@@ -1590,12 +1693,21 @@ pub(crate) struct Incoming {
     groups: Vec<GroupNotice>,
     /// Screenshots whose lines are to be saved.
     captures: Vec<Capture>,
+    /// Notices that someone opened a view-once message of ours.
+    played: Vec<Played>,
     pub(crate) changes: Vec<InboxChange>,
     /// Deadlines of the messages above, and each chat's newly stated setting.
     timers: Vec<MessageTimer>,
     chat_timers: Vec<(String, ChatTimer, Ephemeral)>,
     /// Deletions another device of this account made.
     deletions: Vec<Deletion>,
+}
+
+/// That `viewer`, in `chat`, opened message `id`.
+struct Played {
+    chat: String,
+    viewer: String,
+    id: String,
 }
 
 /// One deletion as it came: who sent it, when, and what it names.
@@ -1618,7 +1730,7 @@ impl std::fmt::Debug for Incoming {
 impl Incoming {
     fn is_empty(&self) -> bool {
         self.messages.is_empty() && self.changes.is_empty() && self.chat_timers.is_empty() && self.groups.is_empty()
-            && self.deletions.is_empty() && self.votes.is_empty()
+            && self.deletions.is_empty() && self.votes.is_empty() && self.played.is_empty()
     }
 }
 
@@ -1670,6 +1782,17 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
             let sent_ms = message.timestamp.map_or(now_ms, |seconds| seconds.saturating_mul(1000));
             let sender = message.sender.user;
             out.deletions.extend(actions.into_iter().map(|action| Deletion { sender: sender.clone(), sent_ms, action }));
+        }
+        // Not a message: it only changes how ours reads. Our other devices' notices are about
+        // other people's, and are not followed.
+        ClientEvent::Message(message) if matches!(message.content, Content::ViewOncePlayed(_)) => {
+            note_timer(&message, &Mapped::Other, now_ms, out);
+            let Content::ViewOncePlayed(key) = message.content else { return };
+            match (message.thread_key.filter(|key| usable_id(key)), key.id.filter(|id| usable_id(id))) {
+                (Some(chat), Some(id)) if !message.from_me && usable_id(&message.sender.user) =>
+                    out.played.push(Played { chat, viewer: message.sender.user, id }),
+                _ => status.other += 1,
+            }
         }
         // An event line and no message: never unread or notified.
         ClientEvent::Message(message) if matches!(message.content, Content::Screenshot { .. }) => {
@@ -1873,6 +1996,14 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
         let _writer = web_connector::inbox_write_lock();
         match crate::e2ee_group_lines::save_captures(store, account, &incoming.captures) {
             Ok(changed) => lined |= changed > 0,
+            Err(_) => unlined = true,
+        }
+    }
+    // After the changes, so a notice that came with its message finds it.
+    for played in &incoming.played {
+        let _writer = web_connector::inbox_write_lock();
+        match store.view_once_played(account, &played.chat, &played.viewer, &played.id) {
+            Ok(changed) => lined |= changed,
             Err(_) => unlined = true,
         }
     }
@@ -2180,6 +2311,31 @@ fn resolve_media(shared: &Shared, store: &InboxStore, thread: &str, id: &str) ->
     Some((kind, shared.descriptor(id)?.read().ok()??))
 }
 
+/// The descriptor of a view-once picture or video behind the mark that only opening takes off.
+fn resolve_once(shared: &Shared, store: &InboxStore, account: &str, thread: &str, id: &str)
+    -> Option<(MediaKind, Zeroizing<Vec<u8>>)> {
+    let kind = match store.view_once(account, thread, id).ok()?? {
+        MessageKind::OncePhoto | MessageKind::ReplayPhoto => MediaKind::Image,
+        _ => MediaKind::Video,
+    };
+    let sealed = shared.descriptor(id)?.read().ok()??;
+    Some((kind, Zeroizing::new(sealed.strip_prefix(ONCE_MARK)?.to_vec())))
+}
+
+/// The descriptor to keep for a received attachment. A view-once one is marked, with a byte no
+/// descriptor can begin with, so that nothing else that reads descriptors can use it: no
+/// thumbnail, size or download. Our own view-once messages keep none.
+fn descriptor_of(message: &IncomingMessage) -> Option<Zeroizing<Vec<u8>>> {
+    let (media, mark): (_, &[u8]) = match &message.content {
+        Content::Media(media) => (media, &[]),
+        Content::ViewOnce { media, .. } if !message.from_me => (media, ONCE_MARK),
+        _ => return None,
+    };
+    let payload = &media.transport_payload;
+    (usable_id(&message.message_id) && !payload.is_empty() && payload.len() <= media::MAX_DESCRIPTOR)
+        .then(|| Zeroizing::new([mark, payload].concat()))
+}
+
 /// Pumps one connection until it closes, saving what arrives.
 fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeWebSocket>, sink: &mut Sink,
     inbox: &std::path::Path, account: &str) -> Ended {
@@ -2211,9 +2367,11 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
         lock(&shared.status).e2ee.other_devices = client.other_devices();
         let command = lock(&shared.e2ee.commands).pop_front();
         let (command, command_send) = match command {
-            Some(Command::Download { thread, id, reply, expires }) => {
+            Some(Command::Download { thread, id, once, reply, expires }) => {
                 if std::time::Instant::now() < expires
-                    && let Some((kind, payload)) = sink.store.as_ref().and_then(|s| resolve_media(shared,s,&thread,&id))
+                    && let Some((kind, payload)) = sink.store.as_ref().and_then(|s| if once {
+                        resolve_once(shared,s,account,&thread,&id)
+                    } else { resolve_media(shared,s,&thread,&id) })
                     && let Some(left) = expires.checked_duration_since(std::time::Instant::now())
                     && !left.is_zero()
                     && let Some(conn) = hosts.get(std::time::Instant::now(), || client.media_connection(left.min(Duration::from_secs(8)))) {
@@ -2274,16 +2432,13 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                     ClientEvent::ChatActivity(activity) => activities.push(activity),
                     other => {
                         if let ClientEvent::Message(msg) = &other {
-                            if !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_) | Content::Share(_) | Content::Unshown(_) | Content::Place(_) | Content::Poll(_) | Content::Contact(_) | Content::Bump(_)) {
+                            if !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_) | Content::Share(_) | Content::Unshown(_) | Content::Place(_) | Content::Poll(_) | Content::Contact(_) | Content::Bump(_) | Content::ViewOnce { .. }) {
                                 activities.push(ChatActivity::Typing {
                                     chat: if msg.is_group { msg.chat.to_string() } else { msg.sender.user.clone() },
                                     member: msg.is_group.then(|| msg.sender.user.clone()), active:false});
                             }
-                            if let Content::Media(media) = &msg.content {
-                                if usable_id(&msg.message_id) && !media.transport_payload.is_empty()
-                                        && media.transport_payload.len() <= media::MAX_DESCRIPTOR {
-                                    descriptors.insert(msg.message_id.clone(), Zeroizing::new(media.transport_payload.clone()));
-                                }
+                            if let Some(descriptor) = descriptor_of(msg) {
+                                descriptors.insert(msg.message_id.clone(), descriptor);
                             }
                             if usable_id(&msg.message_id) && let Some((_, Some(preview))) = web_connector::cards::sealed(&msg.content) {
                                 descriptors.insert(msg.message_id.clone(), Zeroizing::new(preview.to_vec()));
@@ -3159,11 +3314,12 @@ mod tests {
     struct Scripted { outcome: SendOutcome, calls: Vec<(String, usize)>, detail: Vec<String>, reactions: Vec<(String, Reaction)>,
         replies: Vec<(String,String,String)>, edits: Vec<(String, Edit)>, unsends: Vec<(String, Revoke)>,
         mentions: Vec<(String, Vec<Mention>, Option<(String,String)>)>, timers: Vec<Option<Disappearing>>,
-        places: Vec<(String, Point)>, timer_changes: Vec<(String, u32)>, syncs: Vec<SyncAction> }
+        places: Vec<(String, Point)>, timer_changes: Vec<(String, u32)>, syncs: Vec<SyncAction>,
+        plays: Vec<(String, MessageKey)> }
 
     impl Scripted {
         fn new(outcome: SendOutcome) -> Self {
-            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new(), places: Vec::new(), timer_changes: Vec::new(), syncs: Vec::new() }
+            Self { outcome, calls: Vec::new(), detail: Vec::new(), reactions: Vec::new(), replies: Vec::new(), edits: Vec::new(), unsends: Vec::new(), mentions: Vec::new(), timers: Vec::new(), places: Vec::new(), timer_changes: Vec::new(), syncs: Vec::new(), plays: Vec::new() }
         }
     }
 
@@ -3172,6 +3328,8 @@ mod tests {
             -> Option<(SendReport, MediaStub)> {
             let media = MediaStub {
                 kind: Some(file.kind),
+                view_once: file.view_once,
+                transport_payload: file.view_once.then(|| vec![0x0a, 0x00]).unwrap_or_default(),
                 caption: (!caption.is_empty()).then(|| MessageText::plain(caption)),
                 ..MediaStub::default()
             };
@@ -3181,6 +3339,10 @@ mod tests {
             -> SendReport {
             let caption = media.caption.as_ref().map_or("", |c| c.text.as_str()).to_owned();
             self.send_text(peer, &caption, timer, timeout)
+        }
+        fn send_played(&mut self, peer: &str, key: &MessageKey, _timeout: Duration) -> SendReport {
+            self.plays.push((peer.to_owned(), key.clone()));
+            SendReport { message_id: "7000000000000000043".into(), outcome: self.outcome.clone() }
         }
         fn send_text(&mut self, peer: &str, text: &str, timer: Option<Disappearing>, _timeout: Duration) -> SendReport {
             self.timers.push(timer);
@@ -3673,7 +3835,8 @@ mod tests {
 
     fn upload(kind: MediaKind) -> Upload {
         Upload { kind, name: "synthetic.bin".into(), mime: "application/octet-stream".into(), bytes: Zeroizing::new(vec![1; 8]),
-            width: 1, height: 1, thumbnail: Zeroizing::new(Vec::new()), gif: false, voice_note: kind == MediaKind::Audio, seconds: 0 }
+            width: 1, height: 1, thumbnail: Zeroizing::new(Vec::new()), gif: false, voice_note: kind == MediaKind::Audio, seconds: 0,
+            view_once: false }
     }
 
     fn confirmed_now() -> SendOutcome {
@@ -3814,6 +3977,183 @@ mod tests {
         assert!(store.message_even_if_due(SENT).unwrap().is_none());
         assert_eq!(store.expired_files().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A descriptor with a preview picture inside, which ordinary attachments show without a request.
+    fn pictured_descriptor() -> Vec<u8> {
+        use messenger_protocol::e2ee_message::wire::Writer;
+        // SOI, SOF0 (30 high, 40 wide, one component), EOI.
+        let jpeg = [0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x1e, 0x00, 0x28, 0x01, 0x01, 0x11, 0x00, 0xff, 0xd9];
+        let wrap = |field: u32, body: &[u8]| {
+            let mut out = Writer::new();
+            out.bytes(field, body);
+            out.finish()
+        };
+        wrap(1, &wrap(1, &wrap(2, &wrap(3, &wrap(1, &jpeg)))))
+    }
+
+    fn once(id: &str, replay: bool) -> IncomingMessage {
+        let media = MediaStub { view_once: true, transport_version: Some(1), transport_payload: pictured_descriptor(),
+            ..media(Some(MediaKind::Image)) };
+        let mut message = incoming(Some(PEER), Content::ViewOnce { media, replay });
+        message.sender = Jid::messenger(PEER, 3);
+        message.message_id = id.into();
+        message
+    }
+
+    /// What the pump does with a batch: saved, the descriptor of each new row kept, then adopted.
+    fn deliver(shared: &Shared, store: &mut InboxStore, message: IncomingMessage) -> Saved {
+        let descriptor = descriptor_of(&message);
+        let saved = pump(store, &mut 0, vec![message]);
+        for (change, outcome) in saved.changes.iter().zip(&saved.outcomes) {
+            if let (InboxChange::Attachment { message, .. }, ChangeOutcome::Applied, Some(data)) = (change, outcome, &descriptor) {
+                shared.save_descriptor(store, &message.id, data).unwrap();
+            }
+        }
+        adopt(store, &ACCOUNT.to_string()).unwrap();
+        saved
+    }
+
+    fn viewer(dir: &std::path::Path) -> (Shared, InboxStore) {
+        let shared = Shared::new(true);
+        *lock(&shared.e2ee.store) = Some(EncryptedFileStore::new(dir, &ACCOUNT.to_string(), &[7; 32]).unwrap());
+        lock(&shared.status).e2ee.phase = E2eePhase::Online;
+        (shared, inbox_for_sends(dir))
+    }
+
+    fn kept(shared: &Shared, id: &str) -> bool {
+        let file = shared.descriptor(id).unwrap();
+        file.read().unwrap().is_some() || file.path().exists()
+    }
+
+    fn queued(shared: &Shared) -> Vec<SendJob> {
+        lock(&shared.e2ee.commands).drain(..).map(|command| match command {
+            Command::SendText(job) => job,
+            _ => panic!("only sends are expected"),
+        }).collect()
+    }
+
+    #[test]
+    fn a_view_once_under_the_persons_id_is_opened_once_and_nothing_of_it_is_left() {
+        let dir = scratch("view-once");
+        let account = ACCOUNT.to_string();
+        let (shared, mut store) = viewer(&dir);
+        deliver(&shared, &mut store, once("v1", false));
+        assert_eq!(store.message("v1").unwrap().unwrap().thread_id, THREAD);
+        assert_eq!(store.message_detail("v1").unwrap().kind, MessageKind::OncePhoto);
+        // Nothing that reads descriptors can use it: no preview, size or ordinary download.
+        assert!(media::thumbnail(&pictured_descriptor()).is_some());
+        assert!(shared.thumbnail("v1").is_none() && shared.media_size("v1").is_none());
+        assert!(resolve_media(&shared, &store, THREAD, "v1").is_none());
+        let (kind, payload) = resolve_once(&shared, &store, &account, THREAD, "v1").unwrap();
+        assert_eq!((kind, payload.as_slice()), (MediaKind::Image, pictured_descriptor().as_slice()));
+
+        // A download that fails uses nothing up and tells nobody.
+        let failed = std::thread::scope(|scope| {
+            let fetch = scope.spawn(|| shared.fetch_view_once(THREAD.into(), "v1".into(), |_, _, _| Some(())));
+            let command = loop {
+                if let Some(command) = lock(&shared.e2ee.commands).pop_front() { break command; }
+                std::thread::yield_now();
+            };
+            assert!(matches!(command, Command::Download { once: true, .. }));
+            drop(command);
+            fetch.join().unwrap()
+        });
+        assert!(failed.is_none() && kept(&shared, "v1") && queued(&shared).is_empty());
+
+        // With sending off it is neither fetched nor opened.
+        shared.set_sending_allowed(false);
+        assert!(shared.fetch_view_once(THREAD.into(), "v1".into(), |_, _, _| Some(())).is_none());
+        assert!(!shared.open_view_once(&mut store, &account, THREAD, "v1"));
+        assert!(queued(&shared).is_empty() && kept(&shared, "v1"));
+        shared.set_sending_allowed(true);
+        // Nor where the notice cannot be queued.
+        lock(&shared.status).e2ee.phase = E2eePhase::Connecting;
+        assert!(!shared.open_view_once(&mut store, &account, THREAD, "v1"));
+        assert_eq!(store.message_detail("v1").unwrap().kind, MessageKind::OncePhoto);
+        lock(&shared.status).e2ee.phase = E2eePhase::Online;
+
+        assert!(shared.open_view_once(&mut store, &account, THREAD, "v1"));
+        assert_eq!(store.message_detail("v1").unwrap().kind, MessageKind::ViewedPhoto);
+        assert!(!kept(&shared, "v1") && resolve_once(&shared, &store, &account, THREAD, "v1").is_none());
+        let database = std::fs::read(dir.join("inbox.sqlite")).unwrap();
+        assert!(!database.windows(8).any(|bytes| pictured_descriptor().windows(8).any(|part| part == bytes)));
+        let jobs = queued(&shared);
+        assert_eq!(jobs.len(), 1);
+        let mut sender = Scripted::new(confirmed_now());
+        assert!(matches!(execute_send(&mut sender, &mut store, &shared, &account, &mut 0, &jobs[0]), E2eeSend::Confirmed));
+        let (peer, key) = &sender.plays[0];
+        assert_eq!((peer.as_str(), key.from_me, key.id.as_deref(), key.participant.as_deref()),
+            (PEER, Some(false), Some("v1"), None));
+
+        // Never again: not by another tap, nor by the message arriving a second time.
+        assert!(!shared.open_view_once(&mut store, &account, THREAD, "v1"));
+        deliver(&shared, &mut store, once("v1", false));
+        assert!(!kept(&shared, "v1") && queued(&shared).is_empty());
+        assert_eq!(store.message_detail("v1").unwrap().kind, MessageKind::ViewedPhoto);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_replay_opens_twice_and_an_unsent_one_loses_its_keys() {
+        let dir = scratch("view-replay");
+        let account = ACCOUNT.to_string();
+        let (shared, mut store) = viewer(&dir);
+        deliver(&shared, &mut store, once("v2", true));
+        assert_eq!(store.message_detail("v2").unwrap().kind, MessageKind::ReplayPhoto);
+        assert!(shared.open_view_once(&mut store, &account, THREAD, "v2") && kept(&shared, "v2"));
+        assert_eq!(store.message_detail("v2").unwrap().kind, MessageKind::OncePhoto);
+        assert!(shared.open_view_once(&mut store, &account, THREAD, "v2") && !kept(&shared, "v2"));
+        assert!(!shared.open_view_once(&mut store, &account, THREAD, "v2"));
+        assert_eq!(queued(&shared).len(), 2);
+
+        deliver(&shared, &mut store, once("v3", false));
+        confirmed_change(&shared, &mut store, &account,
+            InboxChange::Unsend { message_id: "v3".into(), sender_id: PEER.into() });
+        assert!(!kept(&shared, "v3") && !shared.open_view_once(&mut store, &account, THREAD, "v3"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn our_own_view_once_is_not_kept_and_reads_viewed_once_the_other_opens_it() {
+        let dir = scratch("view-own");
+        let account = ACCOUNT.to_string();
+        let (shared, mut store) = viewer(&dir);
+        // Echoed from another of our devices: a line, whatever it allows.
+        let mut echo = once("echo", true);
+        echo.from_me = true;
+        echo.sender = Jid::messenger(&account, 2);
+        assert!(descriptor_of(&echo).is_none());
+        deliver(&shared, &mut store, echo);
+        assert_eq!(store.message_detail("echo").unwrap().kind, MessageKind::OncePhoto);
+        assert!(!shared.open_view_once(&mut store, &account, THREAD, "echo") && queued(&shared).is_empty());
+
+        // Sent here. A caption and anything but a picture or video are refused.
+        let file = |kind| Upload { view_once: true, ..upload(kind) };
+        assert!(shared.enqueue(THREAD, "words", Some(file(MediaKind::Image))).is_none());
+        assert!(shared.enqueue(THREAD, "", Some(file(MediaKind::Document))).is_none());
+        assert!(shared.enqueue(THREAD, "", Some(file(MediaKind::Image))).is_some());
+        let mut sender = Scripted::new(confirmed_now());
+        for job in queued(&shared) {
+            execute_send(&mut sender, &mut store, &shared, &account, &mut 0, &job);
+        }
+        assert_eq!(store.message_detail(SENT).unwrap().kind, MessageKind::OncePhoto);
+        assert!(!kept(&shared, SENT) && !shared.open_view_once(&mut store, &account, THREAD, SENT));
+
+        // The other person's notice comes under their ID.
+        let notice = |id: &str, from_me| {
+            let mut message = incoming(Some(PEER), Content::ViewOncePlayed(target(id)));
+            message.sender = Jid::messenger(PEER, 3);
+            message.message_id = "notice".into();
+            message.from_me = from_me;
+            message
+        };
+        assert!(!pump(&mut store, &mut 0, vec![notice(SENT, true)]).lined);
+        assert!(pump(&mut store, &mut 0, vec![notice(SENT, false)]).lined);
+        assert_eq!(store.message_detail(SENT).unwrap().kind, MessageKind::ViewedPhoto);
+        assert!(!pump(&mut store, &mut 0, vec![notice(SENT, false)]).lined);
+        assert!(store.message("notice").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An inbox with an encrypted one-to-one thread, a plain one, a group and a half-known one.
@@ -4008,6 +4348,7 @@ mod tests {
         let upload = |kind| Upload {
             kind, name: "lake.png".into(), mime: "image/png".into(), bytes: Zeroizing::new(vec![9, 7]),
             width: 1, height: 1, thumbnail: Zeroizing::new(Vec::new()), gif: false, voice_note: false, seconds: 0,
+            view_once: false,
         };
         let caption = "synthetic caption 🎿\n雪";
         for kind in [MediaKind::Sticker, MediaKind::Document, MediaKind::Audio] {

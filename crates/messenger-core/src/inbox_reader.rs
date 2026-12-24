@@ -11,6 +11,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, ffi};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::{
+    collections::HashMap,
     fs,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
@@ -33,6 +34,25 @@ pub struct ThreadPreview {
     /// How far our own newest message has got: the receipts of its [`MessageDetail`], nothing else.
     /// None for someone else's, an unsent one, or one without a receipt.
     pub reached: Option<Box<MessageDetail>>,
+    /// Someone's reaction to a message of ours, when nothing in the chat is newer.
+    pub reaction: Option<NewestReaction>,
+}
+
+/// The newest thing in a chat, when that is a reaction to a message of ours.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewestReaction {
+    pub emoji: String,
+    pub sender_name: Option<String>,
+    /// What the message reacted to is.
+    pub kind: MessageKind,
+}
+
+/// The newest message of a listed chat, by the row it stands in.
+struct Head {
+    id: String,
+    thread: String,
+    at: i64,
+    row: usize,
 }
 
 pub struct ThreadSummary {
@@ -73,6 +93,43 @@ pub struct ThreadSummaryPage {
 #[derive(Default)]
 pub struct InboxReader {
     validated: Option<Validated>,
+}
+
+/// By row, the newest reaction of someone else to a message of ours in the chats that have nothing
+/// newer. A synced plain reaction carries its message's time, so one to the newest message always counts.
+fn newest_reactions(tx: &rusqlite::Transaction<'_>, account: &str, heads: &[Head])
+    -> Result<HashMap<usize, NewestReaction>, StorageError> {
+    let mut found = HashMap::new();
+    let Some(oldest) = heads.iter().map(|head| head.at).min() else { return Ok(found) };
+    if !super::state::available(tx)? {
+        return Ok(found);
+    }
+    let (name, names) = match (super::directory::available(tx)?, super::nicknames::available(tx)?) {
+        (true, true) => ("coalesce(n.name,c.name)", "LEFT JOIN inbox_contacts c ON c.contact_id=r.sender_id
+            LEFT JOIN inbox_nicknames n ON n.thread_id=m.thread_id AND n.contact_id=r.sender_id"),
+        (true, false) => ("c.name", "LEFT JOIN inbox_contacts c ON c.contact_id=r.sender_id"),
+        _ => ("NULL", ""),
+    };
+    let by_thread: HashMap<&str, &Head> = heads.iter().map(|head| (head.thread.as_str(), head)).collect();
+    let mut query = tx.prepare(&format!(
+        "SELECT m.thread_id,m.id,r.timestamp_ms,r.emoji,{name},coalesce(s.kind,0)
+         FROM inbox_reactions r JOIN inbox_messages m ON m.id=r.message_id
+         LEFT JOIN inbox_message_state s ON s.message_id=m.id {names}
+         WHERE r.timestamp_ms>=?2 AND m.sender_id=?1 AND r.sender_id<>?1 AND r.emoji<>'' AND coalesce(s.unsent,0)=0
+         ORDER BY r.timestamp_ms,r.sender_id"))?;
+    let mut rows = query.query(rusqlite::params![account, oldest])?;
+    while let Some(row) = rows.next()? {
+        let Some(head) = by_thread.get(row.get::<_, String>(0)?.as_str()) else { continue };
+        if row.get::<_, String>(1)? != head.id && row.get::<_, i64>(2)? <= head.at {
+            continue;
+        }
+        found.insert(head.row, NewestReaction {
+            emoji: row.get(3)?,
+            sender_name: row.get::<_, Option<String>>(4)?.filter(|s| !s.is_empty() && s.len() <= super::MAX_NAME_BYTES),
+            kind: MessageKind::from_code(row.get(5)?).unwrap_or_default(),
+        });
+    }
+    Ok(found)
 }
 
 struct CheckedRead<T> {
@@ -360,7 +417,7 @@ impl InboxReader {
             ("NULL", "")
         };
         let mut head = tx.prepare(&format!(
-            "SELECT m.sender_id,substr(m.body,1,161),{fields},{name},m.id FROM inbox_messages m {join} {contacts}
+            "SELECT m.sender_id,substr(m.body,1,161),{fields},{name},m.id,m.timestamp_ms FROM inbox_messages m {join} {contacts}
              WHERE m.thread_id=?1 ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT 1"
         ))?;
         let mut members = if directory && filter.is_some() {
@@ -378,8 +435,7 @@ impl InboxReader {
         } else { None };
         let mut rows = Vec::with_capacity(limit.min(100));
         let now_ms = super::expiry::now_ms() as i64;
-        // Our own newest messages, by the row each stands in.
-        let mut own: Vec<(String, usize)> = Vec::new();
+        let mut heads: Vec<Head> = Vec::new();
         let marked = super::marks::all(tx)?;
         let pinned = super::pinned_chats::all(tx)?;
         let mut incoming = if super::threads_schema(tx)?.is_some() && super::marks::incoming_available(tx)? {
@@ -395,12 +451,12 @@ impl InboxReader {
                 ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT 1 OFFSET ?3")?)
         } else { None };
         let next_cursor = InboxStore::visit_thread_metas(tx, account, list, cursor, limit, true, filter, true, |mut thread| {
-            let mut newest_own = None;
+            let mut newest = None;
             let latest = if thread.has_messages {
                 let latest = head.query_row([&thread.thread_id], |row| {
                     let unsent = row.get(4)?;
                     let excerpt = if unsent { String::new() } else { row.get(1)? };
-                    Ok((row.get::<_, String>(6)?, ThreadPreview {
+                    Ok((row.get::<_, String>(6)?, row.get::<_, i64>(7)?, ThreadPreview {
                         sender_id: row.get(0)?,
                         sender_name: row.get::<_, Option<String>>(5)?
                             .filter(|s| !s.is_empty() && s.len() <= super::MAX_NAME_BYTES),
@@ -411,10 +467,11 @@ impl InboxReader {
                         shown: false,
                         card: false,
                         reached: None,
+                        reaction: None,
                     }))
                 }).optional()?;
                 match latest {
-                    Some((id, mut latest)) => {
+                    Some((id, at, mut latest)) => {
                         latest.shown = !latest.unsent
                             && super::readable::line(tx, &id, latest.kind)?.is_some();
                         // A message that is only a card shows the card's label.
@@ -426,9 +483,7 @@ impl InboxReader {
                         }
                         latest.excerpt = super::compose::excerpt(&super::mentions::named(
                             tx, account, &thread.thread_id, &id, latest.excerpt)?);
-                        if latest.sender_id == account && !latest.unsent {
-                            newest_own = Some(id);
-                        }
+                        newest = Some((id, at));
                         Some(latest)
                     }
                     None => None,
@@ -475,17 +530,21 @@ impl InboxReader {
                     _ => None,
                 };
                 let muted = super::manage::muted_at(super::manage::mute_of(tx, &thread.thread_id)?, now_ms);
-                own.extend(newest_own.map(|id| (id, rows.len())));
+                heads.extend(newest.map(|(id, at)| Head { id, thread: thread.thread_id.clone(), at, row: rows.len() }));
                 rows.push(ThreadSummary { thread, latest, first_unread, marked, pinned, muted });
             }
             Ok(true)
         })?;
-        let ids: Vec<String> = own.iter().map(|(id, _)| id.clone()).collect();
-        let mut found = std::collections::HashMap::new();
+        let ids: Vec<String> = heads.iter()
+            .filter(|head| rows[head.row].latest.as_ref().is_some_and(|p| p.sender_id == account && !p.unsent))
+            .map(|head| head.id.clone()).collect();
+        let mut found = HashMap::new();
         super::receipts::fill(tx, account, &ids, &mut found)?;
-        for (id, row) in own {
-            if let Some(latest) = rows[row].latest.as_mut() {
-                latest.reached = found.remove(&id).map(Box::new);
+        let mut reactions = newest_reactions(tx, account, &heads)?;
+        for head in &heads {
+            if let Some(latest) = rows[head.row].latest.as_mut() {
+                latest.reached = found.remove(&head.id).map(Box::new);
+                latest.reaction = reactions.remove(&head.row);
             }
         }
         Ok(ThreadSummaryPage { rows, next_cursor })

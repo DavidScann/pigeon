@@ -37,6 +37,11 @@ final class NativeWebInbox {
     static String preview(NativeInbox.Message row, boolean mine) {
         if (!row.hasMessages) return EMPTY;
         if (row.unread > 1 && !mine) return row.unread > MOST_NEW ? MOST_NEW + "+ new messages" : row.unread + " new messages";
+        if (row.reacted != null) {
+            String who = row.reacted[1].trim();
+            String words = NativeInbox.Message.reactedWords(row.reacted[0], Integer.parseInt(row.reacted[2]));
+            return who.isEmpty() || who.equals(title(row)) ? words : who + " r" + words.substring(1);
+        }
         if (row.unsent) return row.unsentNotice(mine);
         String text = SPACING.matcher(row.display()).replaceAll(" ").trim();
         if (text.isEmpty()) return "Message";
