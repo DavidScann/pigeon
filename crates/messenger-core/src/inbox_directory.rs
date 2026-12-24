@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 pub(super) const CONTACTS_TABLE: &str = "CREATE TABLE inbox_contacts(contact_id TEXT PRIMARY KEY,name TEXT CHECK(name IS NULL OR length(name)>0)) STRICT";
 pub(super) const PARTICIPANTS_TABLE: &str = "CREATE TABLE inbox_participants(thread_id TEXT NOT NULL,contact_id TEXT NOT NULL,PRIMARY KEY(thread_id,contact_id)) STRICT";
+const PARTICIPANTS_BY_CONTACT: &str = "CREATE INDEX IF NOT EXISTS inbox_participants_contact ON inbox_participants(contact_id,thread_id)";
 
 // A bare moveThreadToE2EECutoverFolder marker blocks plain sends on the old
 // key. Keep it in the database even when the encrypted chat owns the history.
@@ -163,6 +164,9 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), StorageError> {
     for (name, ddl) in [("inbox_contacts", CONTACTS_TABLE), ("inbox_participants", PARTICIPANTS_TABLE)] {
         if !exact(tx, name, ddl)? { tx.execute_batch(ddl)?; }
     }
+    // The chats of a person, which the primary key (thread, person) cannot find. Additive like the
+    // tables: readers and builds that do not know it only read slower.
+    tx.execute_batch(PARTICIPANTS_BY_CONTACT)?;
     Ok(())
 }
 

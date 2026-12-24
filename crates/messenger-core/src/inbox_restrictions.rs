@@ -73,6 +73,23 @@ pub(super) fn shown(thread: &str) -> String {
     )
 }
 
+/// [`shown`] for a column of a list query, as one set built once for the whole statement rather than
+/// a lookup for every row: the chats of the unblocked restricted people, and the one-to-one chats they
+/// are in. It starts from the few restricted people and finds their chats in `inbox_participants_contact`,
+/// so it costs the same however many chats are listed. `thread` may be any column of the outer query; it
+/// stays outside the set, so no alias in it can capture one of its own. Use only where [`available`] is
+/// true.
+pub(super) fn shown_among(thread: &str) -> String {
+    format!(
+        "{thread} IN (SELECT x.contact_id FROM inbox_restricted x
+           WHERE NOT EXISTS(SELECT 1 FROM inbox_blocked b WHERE b.contact_id=x.contact_id)
+           UNION SELECT pp.thread_id FROM inbox_restricted x
+           CROSS JOIN inbox_participants pp ON pp.contact_id=x.contact_id
+           CROSS JOIN inbox_threads hh ON hh.thread_id=pp.thread_id AND hh.kind IN (1,15)
+           WHERE NOT EXISTS(SELECT 1 FROM inbox_blocked b WHERE b.contact_id=x.contact_id))"
+    )
+}
+
 /// Whether the restriction of this chat shows.
 pub(super) fn is_shown(connection: &Connection, thread: &str) -> Result<bool, StorageError> {
     if !available(connection)? {

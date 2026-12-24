@@ -662,13 +662,14 @@ impl InboxStore {
         if has_threads || with_messages {
             let searching = filter.is_some();
             let markers = (derive_titles && has_threads && filed).then(directory::resolved_markers);
-            let within = |thread: &str| {
+            let within_as = |thread: &str, shown: fn(&str) -> String| {
                 let mut condition = list.condition(thread, searching, filed);
                 if let Some(keys) = &markers {
                     condition.push_str(&format!(" AND {thread} NOT IN ({keys})"));
                 }
-                if restricting { format!("{condition} AND NOT {}", restrictions::shown(thread)) } else { condition }
+                if restricting { format!("{condition} AND NOT ({})", shown(thread)) } else { condition }
             };
+            let within = |thread: &str| within_as(thread, restrictions::shown_among);
             let sql = if list == ThreadList::Unread {
                 // Include a push that advanced a chat beyond its last known read position.
                 let marked = if marks::available(tx)? { "UNION SELECT thread_id FROM inbox_unread_marks" } else { "" };
@@ -733,7 +734,7 @@ impl InboxStore {
             let scan_limit = if filter.is_some() { -1 } else { (limit + 1) as i64 };
             // Pinned chats, then the rest. A cursor past the pins reads the rest alone.
             let pins = (lifted && (after.is_none() || among_pins))
-                .then(|| pinned_chats::section_sql(&within("p.thread_id")));
+                .then(|| pinned_chats::section_sql(&within_as("p.thread_id", restrictions::shown)));
             let sections = [
                 pins.map(|sql| (sql, after.as_ref(), true)),
                 Some((sql, if among_pins { None } else { after.as_ref() }, false)),

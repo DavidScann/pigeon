@@ -260,6 +260,34 @@ fn an_inbox_from_before_restrictions_gains_the_table_and_loses_nothing() {
 }
 
 #[test]
+fn an_inbox_from_before_the_people_index_lists_the_same_and_gains_it_on_open() {
+    let dir = Dir::new("people-index");
+    let mut store = chats(&dir);
+    // 500 is found through its member list, 12 by its own ID.
+    for person in ["9", "12"] {
+        store.set_restricted("1", person, true).unwrap();
+    }
+    drop(store);
+    let indexes = || -> i64 {
+        rusqlite::Connection::open(dir.db())
+            .unwrap()
+            .query_row("SELECT count(*) FROM sqlite_schema WHERE name='inbox_participants_contact'", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(indexes(), 1);
+    let with = list(&dir, ThreadList::Chats);
+    assert_eq!(with, ["8", "600", "700"]);
+    rusqlite::Connection::open(dir.db()).unwrap().execute_batch("DROP INDEX inbox_participants_contact").unwrap();
+    assert_eq!(indexes(), 0);
+    assert_eq!(list(&dir, ThreadList::Chats), with, "a reader of the old file lists the same");
+    assert_eq!(list(&dir, ThreadList::Unread), with);
+    drop(InboxStore::open_existing(&dir.db(), "1").unwrap());
+    assert_eq!(indexes(), 1);
+    assert_eq!(list(&dir, ThreadList::Chats), with);
+    assert_eq!(list(&dir, ThreadList::Unread), with);
+}
+
+#[test]
 fn a_foreign_restricted_table_is_refused() {
     let dir = Dir::new("foreign");
     drop(InboxStore::open(&dir.db(), "1").unwrap());
