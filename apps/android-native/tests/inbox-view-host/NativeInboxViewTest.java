@@ -4232,6 +4232,35 @@ public final class NativeInboxViewTest {
         }
     }
 
+    /** The chat with yourself, plain or encrypted, is listed and headed with the account's own name. */
+    private static void chatWithYourselfIsNamedAfterYou() {
+        String encryptedKey = "1000000000000071", own = "local-owner";
+        for (boolean encrypted : new boolean[] {true, false}) {
+            ScriptedSender session = new ScriptedSender();
+            senderForNext = session;
+            try (Inbox h = new Inbox()) {
+                senderForNext = null;
+                String thread = encrypted ? encryptedKey : own;
+                NativeInbox.Message mine = encrypted
+                        ? new NativeInbox.Message("empty", thread, "", "", 1000, null, null, "Me Synthetic", true, 0, null, false)
+                        : new NativeInbox.Message("mid.self", thread, own, "sample note", 1000, null, null,
+                                "Me Synthetic", false, 0, "Me Synthetic", true);
+                check("Me Synthetic".equals(NativeWebInbox.title(mine)), "the chat's own name is its title");
+                h.complete(null, null, page(null, mine));
+                String described = h.row(0, null).getContentDescription().toString();
+                check(described.startsWith("Me Synthetic. ") && !described.contains(thread),
+                        "listed under your name, not the number: " + described);
+                check(encrypted || described.contains("You: sample note"), "your own words are yours: " + described);
+                h.row(0, null).performClick();
+                h.drain();
+                h.complete(thread, null, page(null, mine));
+                check("Me Synthetic".contentEquals(h.title.getText()), "headed with your name: " + h.title.getText());
+            }
+        }
+        check("1000000000000071".equals(NativeWebInbox.title(new NativeInbox.Message("empty", "1000000000000071", "", "",
+                1000, null, null, null, true, 0, null, false))), "without any saved name the number is all there is");
+    }
+
     private static void signedInRows() {
         ScriptedSender session = new ScriptedSender();
         senderForNext = session;
@@ -5102,6 +5131,7 @@ public final class NativeInboxViewTest {
         latestConversationHeadingWins();
         attachmentPreviews();
         signedInRows();
+        chatWithYourselfIsNamedAfterYou();
         chatHeaderShowsInitialAndStatus();
         draftsStayInTheirChat();
         twoScreensOneDraft();
