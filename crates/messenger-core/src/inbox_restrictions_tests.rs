@@ -287,6 +287,40 @@ fn an_inbox_from_before_the_people_index_lists_the_same_and_gains_it_on_open() {
     assert_eq!(list(&dir, ThreadList::Unread), with);
 }
 
+/// The pinned section's condition is the one `shown` has always been there, however the people
+/// are restricted and blocked.
+#[test]
+fn the_pinned_section_keeps_the_condition_it_always_had() {
+    let dir = Dir::new("pinned-condition");
+    let mut store = chats(&dir);
+    for (n, chat) in ["8", "500", "600", "700", "12"].into_iter().enumerate() {
+        store.set_chat_pin("1", chat, Some(10 + n as i64)).unwrap();
+    }
+    let kept = |condition: &str| -> Vec<String> {
+        let raw = rusqlite::Connection::open(dir.db()).unwrap();
+        let mut statement = raw
+            .prepare(&format!("SELECT p.thread_id FROM inbox_pinned_chats p WHERE NOT {condition} ORDER BY 1"))
+            .unwrap();
+        statement.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    let same = |label: &str| {
+        let was = kept(&shown("p.thread_id"));
+        assert_eq!(kept(&shown_pinned()), was, "{label}");
+        was
+    };
+    assert_eq!(same("nobody").len(), 5);
+    store.set_restricted("1", "12", true).unwrap();
+    assert_eq!(same("a person with their own chat ID").len(), 4);
+    store.set_blocked("1", &[("12".into(), true)]).unwrap();
+    assert_eq!(same("the same person blocked").len(), 5);
+    store.set_restricted("1", "9", true).unwrap();
+    same("a person in an encrypted one-to-one");
+    store.set_restricted("1", "8", true).unwrap();
+    same("a person in a group and a plain one-to-one");
+    store.set_blocked("1", &[("12".into(), false), ("9".into(), true)]).unwrap();
+    same("blocks moved");
+}
+
 #[test]
 fn a_foreign_restricted_table_is_refused() {
     let dir = Dir::new("foreign");

@@ -78,7 +78,7 @@ pub(super) fn shown(thread: &str) -> String {
 /// are in. It starts from the few restricted people and finds their chats in `inbox_participants_contact`,
 /// so it costs the same however many chats are listed. `thread` may be any column of the outer query; it
 /// stays outside the set, so no alias in it can capture one of its own. Use only where [`available`] is
-/// true.
+/// true. The pinned section does not use it: see [`shown_pinned`].
 pub(super) fn shown_among(thread: &str) -> String {
     format!(
         "{thread} IN (SELECT x.contact_id FROM inbox_restricted x
@@ -88,6 +88,20 @@ pub(super) fn shown_among(thread: &str) -> String {
            CROSS JOIN inbox_threads hh ON hh.thread_id=pp.thread_id AND hh.kind IN (1,15)
            WHERE NOT EXISTS(SELECT 1 FROM inbox_blocked b WHERE b.contact_id=x.contact_id))"
     )
+}
+
+/// What [`shown`] has always meant for the pinned section of the main list, whose chat column is
+/// `p.thread_id`. There the `p` of `inbox_participants` inside `shown` takes the place of the pinned
+/// chat's `p`, so the one-to-one test never looks at the chat: a restricted person who is in any
+/// one-to-one chat counts for every pinned chat. This keeps exactly that reading. It looks each
+/// restricted person up in `inbox_participants_contact` instead of listing every participant of every
+/// one-to-one chat first.
+pub(super) fn shown_pinned() -> String {
+    "EXISTS(SELECT 1 FROM inbox_restricted x WHERE (x.contact_id=p.thread_id OR EXISTS(
+           SELECT 1 FROM inbox_participants pp CROSS JOIN inbox_threads hh ON hh.thread_id=pp.thread_id
+            WHERE pp.contact_id=x.contact_id AND hh.kind IN (1,15)))
+        AND NOT EXISTS(SELECT 1 FROM inbox_blocked b WHERE b.contact_id=x.contact_id))"
+        .to_owned()
 }
 
 /// Whether the restriction of this chat shows.
