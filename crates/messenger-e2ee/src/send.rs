@@ -50,7 +50,7 @@ pub fn otid(unix_ms: u64, counter: u32) -> u64 {
 pub enum NotSentReason {
     /// The client is not online.
     NotOnline,
-    /// The recipient is not a decimal account id, or is ourselves.
+    /// The recipient is not a decimal account id.
     InvalidRecipient,
     /// The text is empty or too long for the encoder.
     InvalidText,
@@ -60,6 +60,8 @@ pub enum NotSentReason {
     DeviceLookupTimedOut,
     /// The recipient has no devices to send to.
     NoDevices,
+    /// The chat with ourselves, and no other device of ours to deliver to.
+    NoOtherDevice,
     /// The server had no usable prekey bundle for a device, or the prekey
     /// query was answered with an error.
     BundleUnavailable,
@@ -107,6 +109,7 @@ impl NotSentReason {
             Self::GroupLookupFailed { .. } => "group_lookup_failed",
             Self::GroupLookupTimedOut => "group_lookup_timed_out",
             Self::NotInGroup => "not_in_group",
+            Self::NoOtherDevice => "no_other_device",
         }
     }
 
@@ -130,6 +133,7 @@ impl NotSentReason {
             Self::GroupLookupFailed { .. } => 15,
             Self::GroupLookupTimedOut => 16,
             Self::NotInGroup => 17,
+            Self::NoOtherDevice => 18,
         }
     }
 }
@@ -741,9 +745,10 @@ mod tests {
             NotSentReason::GroupLookupFailed { code: None },
             NotSentReason::GroupLookupTimedOut,
             NotSentReason::NotInGroup,
+            NotSentReason::NoOtherDevice,
         ];
         let codes: Vec<u32> = all.iter().map(|r| r.code()).collect();
-        assert_eq!(codes, (1..=17).collect::<Vec<u32>>());
+        assert_eq!(codes, (1..=18).collect::<Vec<u32>>());
         let names: std::collections::BTreeSet<_> = all.iter().map(|r| r.name()).collect();
         assert_eq!(names.len(), all.len(), "names are distinct too");
     }

@@ -547,7 +547,7 @@ fn a_changed_identity_on_our_own_other_device_is_reported_as_such() {
 #[test]
 fn not_sent_for_invalid_requests_and_an_offline_client() {
     let mut h = online_with(server_with(&[0], &[]));
-    for peer in ["", "abc", "12 3", &own()] {
+    for peer in ["", "abc", "12 3"] {
         let report = h.client.send_text(peer, "x", WAIT);
         assert_eq!(not_sent(&report.outcome), NotSentReason::InvalidRecipient, "{peer:?}");
     }
@@ -878,4 +878,35 @@ fn a_timer_is_stated_on_content_only_and_only_for_the_send_it_was_given_to() {
     assert_eq!(stated(&h), both(None), "unsend");
     confirmed(&h.client.send_text(PEER, "plain", WAIT).outcome);
     assert_eq!(stated(&h), both(None), "the next send");
+}
+
+// --- the chat with ourselves ----------------------------------------------------
+
+#[test]
+fn a_message_to_ourselves_goes_to_our_other_devices_only_as_a_device_sent_copy() {
+    let mut h = online_with(server_with(&[0, 3], &[2, 4]));
+    h.server().store_probe = Some(h.store.clone());
+    let report = h.client.send_text(&own(), "note to self", WAIT);
+    confirmed(&report.outcome);
+    let sent = sent_messages(&h);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].attr_string("to"), Some(format!("{ACCOUNT}@msgr")));
+    let opened = open_all(&h, &sent[0]);
+    let mut targets: Vec<String> = opened.iter().map(|o| o.device.to_string()).collect();
+    targets.sort();
+    let mut expected = [format!("{ACCOUNT}:2@msgr"), format!("{ACCOUNT}:4@msgr")];
+    expected.sort();
+    assert_eq!(targets, expected, "our own other devices, never another user or this device");
+    for o in &opened {
+        assert_eq!(o.decoded.content.plain_text(), Some("note to self"));
+        assert_eq!(o.decoded.transport.dsm.as_ref().unwrap().destination_jid, Some(format!("{ACCOUNT}@msgr")));
+    }
+}
+
+#[test]
+fn a_message_to_ourselves_with_no_other_device_is_refused_before_anything_leaves() {
+    let mut h = online_with(server_with(&[0], &[]));
+    let report = h.client.send_text(&own(), "x", WAIT);
+    assert_eq!(not_sent(&report.outcome), NotSentReason::NoOtherDevice);
+    assert_nothing_transmitted(&h, &report);
 }

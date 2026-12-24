@@ -500,7 +500,10 @@ impl<T: Transport> Client<T> {
             }
             members
         } else {
-            vec![chat.user.clone(), own_user.to_owned()]
+            // The chat with ourselves: our own other devices and nobody else.
+            let mut users = vec![chat.user.clone()];
+            if chat.user != own_user { users.push(own_user.to_owned()); }
+            users
         };
         self.lookup_devices(&users, in_group, timeout)?;
         let this = Jid::messenger(own_user, own_device);
@@ -512,7 +515,13 @@ impl<T: Transport> Client<T> {
             })
             .filter(|jid| *jid != this)
             .collect();
-        if targets.iter().all(|jid| jid.user == own_user) {
+        // Our own devices alone are no audience for anyone else's chat; for the chat with
+        // ourselves they are the whole audience, and none of them is a clear refusal.
+        let to_self = !in_group && chat.user == own_user;
+        if to_self && targets.is_empty() {
+            return Err(NotSentReason::NoOtherDevice);
+        }
+        if !to_self && targets.iter().all(|jid| jid.user == own_user) {
             return Err(NotSentReason::NoDevices);
         }
         // The server's view of the participants includes our own device.
@@ -607,7 +616,7 @@ impl<T: Transport> Client<T> {
         let own_user = self.device.account_id().to_string();
         let (Some(own_device), Some(chat)) = (
             self.device.wa_device_id(),
-            group::chat(peer).filter(|chat| chat.user != own_user),
+            group::chat(peer),
         ) else {
             return Err(NotSentReason::InvalidRecipient);
         };
