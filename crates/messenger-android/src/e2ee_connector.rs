@@ -10,6 +10,7 @@
 //! short error details. Message text never leaves this module except into the inbox database.
 
 use crate::{
+    e2ee_group_lines::Capture,
     e2ee_poll_votes,
     e2ee_store::{EncryptedFileStore, KEY_BYTES, StoreFailure},
     web_connector::{self, Shared, lock},
@@ -1549,8 +1550,15 @@ pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
                 body: String::new(), timestamp_ms: stanza_ms };
             Mapped::Change(InboxChange::Attachment { message, kind: unshown_kind(*unshown) })
         }
-        // Taken by `absorb`, which knows who it came from. Neither is ever a row.
-        Content::Sync(_) | Content::PollVote(_) | Content::Unsupported(_) => Mapped::Other,
+        // A row that says it was done. `absorb` links it to the message it names.
+        Content::Bump(key) => {
+            if !usable_id(&message.message_id) || !key.id.as_deref().is_some_and(usable_id) { return Mapped::Other; }
+            let message = InboxMessage { id: message.message_id.clone(), thread_id: thread.to_owned(), sender_id: sender.to_owned(),
+                body: String::new(), timestamp_ms: stanza_ms };
+            Mapped::Change(InboxChange::Attachment { message, kind: MessageKind::Bumped })
+        }
+        // Taken by `absorb`, which knows who it came from. None of them is ever a row.
+        Content::Sync(_) | Content::PollVote(_) | Content::Screenshot { .. } | Content::Unsupported(_) => Mapped::Other,
     }
 }
 
@@ -1580,6 +1588,8 @@ pub(crate) struct Incoming {
     votes: Vec<HeldVote>,
     /// Group notices whose lines are to be saved.
     groups: Vec<GroupNotice>,
+    /// Screenshots whose lines are to be saved.
+    captures: Vec<Capture>,
     pub(crate) changes: Vec<InboxChange>,
     /// Deadlines of the messages above, and each chat's newly stated setting.
     timers: Vec<MessageTimer>,
@@ -1661,10 +1671,27 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
             let sender = message.sender.user;
             out.deletions.extend(actions.into_iter().map(|action| Deletion { sender: sender.clone(), sent_ms, action }));
         }
+        // An event line and no message: never unread or notified.
+        ClientEvent::Message(message) if matches!(message.content, Content::Screenshot { .. }) => {
+            let Content::Screenshot { recording } = message.content else { return };
+            note_timer(&message, &Mapped::Other, now_ms, out);
+            let Some(thread) = message.thread_key.as_deref().filter(|key| usable_id(key)) else {
+                status.unmapped += 1;
+                return;
+            };
+            if !usable_id(&message.message_id) || !usable_id(&message.sender.user) {
+                status.other += 1;
+                return;
+            }
+            out.captures.push(Capture { thread: thread.to_owned(), id: message.message_id.clone(),
+                sender: message.sender.user.clone(), recording,
+                timestamp_ms: message.timestamp.map_or(now_ms, |seconds| seconds.saturating_mul(1000)) });
+        }
         ClientEvent::Message(message) => {
             let mapped = map_message(&message, now_ms);
             note_timer(&message, &mapped, now_ms, out);
-            if let Some(target) = message.reply_to.as_ref().filter(|s|usable_id(s)) {
+            let answered = match &message.content { Content::Bump(key) => &key.id, _ => &message.reply_to };
+            if let Some(target) = answered.as_ref().filter(|s|usable_id(s)) {
                 let row = match &mapped {
                     Mapped::Save(row) | Mapped::Change(InboxChange::Attachment {message:row,..}) => Some(row),
                     _ => None,
@@ -1839,6 +1866,13 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
         let _writer = web_connector::inbox_write_lock();
         match crate::e2ee_group_lines::save(store, account, &incoming.groups) {
             Ok(changed) => lined = changed > 0,
+            Err(_) => unlined = true,
+        }
+    }
+    if !incoming.captures.is_empty() {
+        let _writer = web_connector::inbox_write_lock();
+        match crate::e2ee_group_lines::save_captures(store, account, &incoming.captures) {
+            Ok(changed) => lined |= changed > 0,
             Err(_) => unlined = true,
         }
     }
@@ -2240,7 +2274,7 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                     ClientEvent::ChatActivity(activity) => activities.push(activity),
                     other => {
                         if let ClientEvent::Message(msg) = &other {
-                            if !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_) | Content::Share(_) | Content::Unshown(_) | Content::Place(_) | Content::Poll(_) | Content::Contact(_)) {
+                            if !msg.from_me && matches!(msg.content, Content::Text(_) | Content::ExtendedText(_) | Content::Media(_) | Content::Share(_) | Content::Unshown(_) | Content::Place(_) | Content::Poll(_) | Content::Contact(_) | Content::Bump(_)) {
                                 activities.push(ChatActivity::Typing {
                                     chat: if msg.is_group { msg.chat.to_string() } else { msg.sender.user.clone() },
                                     member: msg.is_group.then(|| msg.sender.user.clone()), active:false});
@@ -2706,6 +2740,20 @@ mod tests {
             let mut no_id = incoming(Some("200"), Content::Unshown(unshown));
             no_id.message_id.clear();
             assert_eq!(map_message(&no_id, 0), Mapped::Other);
+        }
+    }
+
+    #[test]
+    fn a_bump_is_a_row_and_a_screenshot_is_no_message() {
+        assert_eq!(map_message(&incoming(Some("200"), Content::Bump(target("m1"))), 5),
+            Mapped::Change(InboxChange::Attachment { kind: MessageKind::Bumped,
+                message: InboxMessage { id: "3EB0SYNTHETIC".into(), thread_id: "200".into(),
+                    sender_id: "100000000000002".into(), body: String::new(), timestamp_ms: 1_700_000_000_000 } }));
+        assert_eq!(map_message(&incoming(None, Content::Bump(target("m1"))), 5), Mapped::Unmapped);
+        for unusable in [Content::Bump(target("")), Content::Bump(MessageKey::default()),
+            Content::Screenshot { recording: false }]
+        {
+            assert_eq!(map_message(&incoming(Some("200"), unusable), 5), Mapped::Other);
         }
     }
 
@@ -3336,6 +3384,45 @@ mod tests {
         let revoke = stating("where", Content::Revoke(Revoke { key: target("where") }), 0, None);
         pump(&mut store, &mut sequence, vec![revoke]);
         assert!(store.message_detail("where").unwrap().unsent);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_like_a_bump_a_picture_and_a_screenshot_are_each_stored() {
+        use messenger_core::sqlite::inbox::{InboxReader, PageRequest};
+        let dir = scratch("armadillo-kinds");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        let mut sequence = 0;
+        let delivered = [
+            stating("like", Content::Text(messenger_protocol::e2ee_message::common::MessageText::plain("\u{1f44d}")), 40, None),
+            stating("bump", Content::Bump(target("like")), 30, None),
+            stating("picture", Content::Media(media(Some(MediaKind::Image))), 20, None),
+            stating("shot", Content::Screenshot { recording: false }, 10, None),
+        ];
+        let saved = pump(&mut store, &mut sequence, delivered.to_vec());
+        assert!(saved.lined && !saved.unlined);
+        assert_eq!(store.message("like").unwrap().unwrap().body, "\u{1f44d}");
+        assert_eq!(store.message_detail("picture").unwrap().kind, MessageKind::Image);
+        let bump = store.message_detail("bump").unwrap();
+        assert_eq!(bump.kind, MessageKind::Bumped);
+        assert_eq!(bump.reply.map(|reply| (reply.message_id, reply.excerpt)), Some(("like".into(), "\u{1f44d}".into())));
+        assert!(store.message("shot").unwrap().is_none(), "a screenshot is no message");
+        let page = InboxReader::default()
+            .conversation_page(&dir.join("inbox.sqlite"), &account, PageRequest::History(THREAD), None, 10).unwrap();
+        let line = page.page.received.messages.iter().find(|m| m.id == "shot").unwrap();
+        assert!(page.details["shot"].event);
+        assert!(line.body.ends_with("took a screenshot.") || line.body == "A screenshot was taken.");
+        // Delivered again: nothing new.
+        assert!(!pump(&mut store, &mut sequence, delivered.to_vec()).lined);
+        // As it comes in a chat with one person: under their ID, until it is moved into the chat.
+        let mut shot = stating("direct", Content::Screenshot { recording: false }, 5, None);
+        shot.thread_key = Some(PEER.into());
+        assert!(pump(&mut store, &mut sequence, vec![shot]).lined);
+        store.adopt_orphan_messages(&account).unwrap();
+        let page = InboxReader::default()
+            .conversation_page(&dir.join("inbox.sqlite"), &account, PageRequest::History(THREAD), None, 10).unwrap();
+        assert!(page.page.received.messages.iter().any(|m| m.id == "direct"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -116,6 +116,7 @@ fn application_content(mut app_reader: Reader<'_>) -> Result<(ApplicationMeta, C
                 (None, None) => Content::Share(share),
             })
             .or_else(|| share::camera_media(&app_reader, armadillo).map(Content::Unshown))
+            .or_else(|| share::other(&app_reader, armadillo))
             .unwrap_or(Content::Unsupported("armadillo")),
         ApplicationPayload::Other(kind) => Content::Unsupported(kind),
         ApplicationPayload::Missing => Content::Unsupported("empty"),
@@ -421,6 +422,134 @@ mod tests {
         assert_eq!(content(&raven(6, 0, 2)), Content::Unsupported("armadillo"));
         let other = decode_message(&armadillo(&raven(5, 0, 2), 2)).unwrap().content;
         assert_eq!(other, Content::Unsupported("armadillo"));
+    }
+
+    /// `Armadillo{ payload{ content{ <member> } } }`
+    fn wrapped(member: u32, body: &Writer) -> Vec<u8> {
+        let mut content = Writer::new();
+        content.message(member, body);
+        let mut payload = Writer::new();
+        payload.message(1, &content);
+        let mut root = Writer::new();
+        root.message(1, &payload);
+        root.finish()
+    }
+
+    fn written(fill: impl Fn(&mut Writer)) -> Writer {
+        let mut out = Writer::new();
+        fill(&mut out);
+        out
+    }
+
+    /// The member decodes to nothing: unsupported, also at another version and when cut short.
+    fn refused(member: u32, body: &Writer) {
+        assert_eq!(content(&wrapped(member, body)), Content::Unsupported("armadillo"), "{member}");
+    }
+
+    fn only_version_one(body: &[u8]) {
+        for version in [0, 2] {
+            assert_eq!(decode_message(&armadillo(body, version)).unwrap().content, Content::Unsupported("armadillo"));
+        }
+        for cut in 0..body.len() {
+            let _ = content(&body[..cut]);
+        }
+    }
+
+    #[test]
+    fn a_like_sticker_is_a_thumbs_up_message() {
+        for size in 1..=3 {
+            let body = wrapped(1, &written(|w| { w.int32(1, size); }));
+            assert_eq!(content(&body).plain_text(), Some("\u{1f44d}"));
+            only_version_one(&body);
+        }
+        refused(1, &Writer::new());
+        refused(1, &written(|w| { w.int32(1, 4); }));
+        refused(1, &written(|w| { w.string(1, "1"); }));
+    }
+
+    #[test]
+    fn a_screenshot_and_a_recording_are_told_apart() {
+        for (kind, recording) in [(1, false), (2, true)] {
+            let body = wrapped(3, &written(|w| { w.int32(1, kind); }));
+            assert_eq!(content(&body), Content::Screenshot { recording });
+            only_version_one(&body);
+        }
+        refused(3, &Writer::new());
+        refused(3, &written(|w| { w.int32(1, 3); }));
+    }
+
+    #[test]
+    fn a_gallery_of_one_picture_is_that_picture() {
+        let image = |version: i32, payload: &[u8]| written(|w| { w.bytes(1, payload).int32(2, version); });
+        let gallery = |images: &[Writer]| written(|w| for image in images { w.message(1, image); });
+        let good = image(1, &[0x08, 0x01]);
+        let body = wrapped(8, &gallery(&[image(1, &[0x08, 0x01])]));
+        let Content::Media(stub) = content(&body) else { panic!() };
+        assert_eq!((stub.kind, stub.transport_version, stub.transport_payload.as_slice()),
+            (Some(crate::e2ee_message::MediaKind::Image), Some(1), &[0x08, 0x01][..]));
+        only_version_one(&body);
+        for images in [vec![good, image(1, &[0x08, 0x02])], vec![image(2, &[0x08, 0x01])], vec![image(1, &[])],
+            vec![image(1, &[0xff])]]
+        {
+            assert_eq!(content(&wrapped(8, &gallery(&images))), Content::Unshown(Unshown::Media));
+        }
+        refused(8, &Writer::new());
+        refused(8, &written(|w| { w.bytes(1, &[0xff]); }));
+    }
+
+    #[test]
+    fn a_payment_is_shown_only_as_the_card_it_carries() {
+        let payment = |target: i32, title: &str| written(|w| {
+            let share = written(|share| {
+                share.int32(2, target);
+                if !title.is_empty() {
+                    share.string(9, title);
+                }
+            });
+            w.int32(1, 7).message(5, &share);
+        });
+        let body = wrapped(10, &payment(1000, "Synthetic payment"));
+        assert!(matches!(content(&body), Content::Share(share) if share.card().is_some()));
+        only_version_one(&body);
+        refused(10, &payment(1000, ""));
+        refused(10, &payment(3000, "Call"));
+        refused(10, &written(|w| { w.int32(1, 7); }));
+        refused(10, &written(|w| { w.bytes(5, &[0xff]); }));
+    }
+
+    #[test]
+    fn a_bump_names_the_message_it_brings_up() {
+        let bump = |id: &str| written(|w| { w.message(1, &written(|key| { key.string(3, id); })); });
+        let body = wrapped(11, &bump("synthetic-target"));
+        let Content::Bump(key) = content(&body) else { panic!() };
+        assert_eq!(key.id.as_deref(), Some("synthetic-target"));
+        only_version_one(&body);
+        refused(11, &bump(""));
+        refused(11, &Writer::new());
+        refused(11, &written(|w| { w.bytes(1, &[0xff]); }));
+    }
+
+    #[test]
+    fn a_reply_to_a_note_is_its_text() {
+        let words = |text: &str| written(|w| { w.string(1, text); });
+        let body = wrapped(13, &written(|w| {
+            w.string(1, "note").message(2, &words("Secret note")).message(4, &words("Secret reply"));
+        }));
+        let found = content(&body);
+        assert_eq!(found.plain_text(), Some("Secret reply"));
+        assert!(!format!("{found:?}").contains("Secret"));
+        only_version_one(&body);
+        // No reply text, or a sticker or video that replaced it in the oneof.
+        refused(13, &written(|w| { w.message(2, &words("note")); }));
+        refused(13, &written(|w| { w.message(4, &words("")); }));
+        for later in [5, 6] {
+            refused(13, &written(|w| { w.message(4, &words("x")).message(later, &Writer::new()); }));
+        }
+        refused(13, &written(|w| { w.bytes(4, &[0xff]); }));
+        // The members nothing is read from.
+        for member in [6, 7, 15, 18] {
+            refused(member, &written(|w| { w.int32(1, 1); }));
+        }
     }
 
     #[test]

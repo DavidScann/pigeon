@@ -55,6 +55,10 @@ pub enum Content {
     Poll(PollText),
     /// A sealed vote on a poll. It is not a message of its own.
     PollVote(PollVote),
+    /// Someone took a screenshot of the chat, or recorded the screen. A line, not a message.
+    Screenshot { recording: bool },
+    /// A message brought up again; `key.id` is the one meant.
+    Bump(MessageKey),
     /// Something a person sent that is named here by its type and otherwise not read.
     Unshown(Unshown),
     /// Anything else, by name.

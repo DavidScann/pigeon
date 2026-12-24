@@ -10,8 +10,8 @@
 
 use core::fmt;
 
-use super::common::{SubProtocolRef, decode_sub_protocol};
-use super::content::{Unshown, well_formed};
+use super::common::{MessageText, SubProtocolRef, decode_message_key, decode_message_text, decode_sub_protocol};
+use super::content::{Content, MediaKind, MediaStub, Unshown, well_formed};
 use super::readable::{self, Contact, Place};
 use super::wire::{Reader, WireError};
 use crate::link_card::{self, Card};
@@ -144,6 +144,102 @@ pub(super) fn camera_media<'a>(parent: &Reader<'a>, sub: SubProtocolRef<'a>) -> 
         // Kept in the chat, or a value that says nothing about how long it stays.
         _ => Unshown::Media,
     })
+}
+
+/// The version a picture's transport sub-protocol states.
+const MEDIA_TRANSPORT_VERSION: i32 = 1;
+
+/// The other members of `Armadillo.payload.content` that are shown: `commonSticker (1)`,
+/// `screenshotAction (3)`, `imageGalleryMessage (8)`, `paymentsTransactionMessage (10)`,
+/// `bumpExistingMessage (11)` and `noteReplyMessage (13)`. `None` for the rest, another version
+/// and bytes that do not parse. Unverified against a live account.
+pub(super) fn other<'a>(parent: &Reader<'a>, sub: SubProtocolRef<'a>) -> Option<Content> {
+    if sub.version != Some(ARMADILLO_APPLICATION_VERSION) {
+        return None;
+    }
+    let mut root = parent.child(sub.payload).ok()?;
+    let mut payload = member(&mut root, 1)?;
+    let mut content = oneof(&mut payload, 1)?;
+    let mut last = None;
+    while let Some(f) = content.next_field().ok()? {
+        last = Some((f.number, f.nested(&content).ok()?));
+    }
+    let (number, mut body) = last?;
+    match number {
+        // `stickerType = 1`: the small, medium and large like.
+        1 => matches!(int_field(&mut body, 1)?, 1..=3).then(|| Content::Text(MessageText::plain("\u{1f44d}"))),
+        // `screenshotType = 1`: a picture or a recording.
+        3 => match int_field(&mut body, 1)? {
+            1 => Some(Content::Screenshot { recording: false }),
+            2 => Some(Content::Screenshot { recording: true }),
+            _ => None,
+        },
+        8 => gallery(&mut body),
+        // `extendedContentMessage = 5`: only a share that gives a card.
+        10 => {
+            let share = decode_share(&mut member(&mut body, 5)?).ok()?;
+            (!CALLS.contains(&share.target_type) && share.card().is_some()).then_some(Content::Share(share))
+        }
+        // `key = 1`.
+        11 => {
+            let key = decode_message_key(&mut member(&mut body, 1)?).ok()?;
+            key.id.as_deref().is_some_and(|id| !id.is_empty()).then_some(Content::Bump(key))
+        }
+        // `textContent = 4`, in a oneof with a sticker (5) and a video (6). The note's own words
+        // (`noteText = 2`) are not read.
+        13 => {
+            let mut text = None;
+            while let Some(f) = body.next_field().ok()? {
+                match f.number {
+                    4 => text = Some(f.nested(&body).ok()?),
+                    5 | 6 => text = None,
+                    _ => {}
+                }
+            }
+            let text = decode_message_text(&mut text?).ok()?;
+            (!text.text.is_empty()).then_some(Content::Text(text))
+        }
+        _ => None,
+    }
+}
+
+/// `images = 1`, repeated. One picture that can be read is that picture; anything else that was
+/// sent is named as camera media. `None` without any picture.
+fn gallery(body: &mut Reader<'_>) -> Option<Content> {
+    let (mut count, mut picture) = (0, None);
+    while let Some(f) = body.next_field().ok()? {
+        if f.number != 1 {
+            continue;
+        }
+        body.check_repeated(1, count).ok()?;
+        count += 1;
+        let mut image = f.nested(body).ok()?;
+        let sub = decode_sub_protocol(&mut image).ok()?;
+        let readable = sub.version == Some(MEDIA_TRANSPORT_VERSION)
+            && body.child(sub.payload).is_ok_and(|mut transport| well_formed(&mut transport));
+        picture = readable.then(|| MediaStub {
+            kind: Some(MediaKind::Image),
+            transport_version: sub.version,
+            transport_payload: sub.payload.to_vec(),
+            ..MediaStub::default()
+        });
+    }
+    match (count, picture) {
+        (0, _) => None,
+        (1, Some(picture)) => Some(Content::Media(picture)),
+        _ => Some(Content::Unshown(Unshown::Media)),
+    }
+}
+
+/// The last integer in `field`, or 0. `None` when the bytes do not parse.
+fn int_field(r: &mut Reader<'_>, field: u32) -> Option<i32> {
+    let mut out = 0;
+    while let Some(f) = r.next_field().ok()? {
+        if f.number == field {
+            out = f.int32().ok()?;
+        }
+    }
+    Some(out)
 }
 
 /// The nested message in `field`, the last one winning.

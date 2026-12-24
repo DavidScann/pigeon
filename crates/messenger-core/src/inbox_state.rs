@@ -79,6 +79,8 @@ pub enum MessageKind {
     Camera,
     /// An encrypted video that plays as a GIF. Its file is a video like any other.
     Gif,
+    /// An earlier message brought up again. Its reply link names that message.
+    Bumped,
 }
 
 impl MessageKind {
@@ -100,6 +102,7 @@ impl MessageKind {
             Self::Invite => 14,
             Self::Camera => 15,
             Self::Gif => 16,
+            Self::Bumped => 17,
         }
     }
 
@@ -114,6 +117,7 @@ impl MessageKind {
             Self::Poll => "Created a poll. Open Messenger to see it.",
             Self::Invite => "Sent a group invite. Open Messenger to see it.",
             Self::Camera => "Sent a photo or video. Open Messenger to see it.",
+            Self::Bumped => "Bumped a message.",
             _ => return None,
         })
     }
@@ -144,7 +148,7 @@ impl MessageKind {
             Self::Sticker => "Sticker",
             Self::Other => "📎 Attachment",
             Self::ViewOnce | Self::Location | Self::LiveLocation | Self::Contact | Self::Poll
-                | Self::Invite | Self::Camera => shown.or_else(|| self.unshown_line()).unwrap_or_default(),
+                | Self::Invite | Self::Camera | Self::Bumped => shown.or_else(|| self.unshown_line()).unwrap_or_default(),
         };
         if body.is_empty() { return label.into(); }
         super::compose::excerpt(&format!("{label}\n{body}"))
@@ -168,6 +172,7 @@ impl MessageKind {
             14 => Self::Invite,
             15 => Self::Camera,
             16 => Self::Gif,
+            17 => Self::Bumped,
             _ => return None,
         })
     }
@@ -830,17 +835,19 @@ mod tests {
         let kinds = [MessageKind::Text, MessageKind::Image, MessageKind::Video, MessageKind::Voice, MessageKind::Audio,
             MessageKind::Document, MessageKind::Sticker, MessageKind::Other, MessageKind::ViewOnce, MessageKind::Location,
             MessageKind::LiveLocation, MessageKind::Contact, MessageKind::Poll, MessageKind::Invite, MessageKind::Camera,
-            MessageKind::Gif];
+            MessageKind::Gif, MessageKind::Bumped];
         for kind in kinds {
             assert_eq!(MessageKind::from_code(kind.code()), Some(kind));
-            // A line is for exactly the kinds from past the event line's code to the camera's.
-            assert_eq!(kind.unshown_line().is_some(), (9..16).contains(&kind.code()), "{kind:?}");
+            // A line is for the kinds from past the event line's code to the camera's, and a bump.
+            assert_eq!(kind.unshown_line().is_some(), (9..16).contains(&kind.code()) || kind == MessageKind::Bumped, "{kind:?}");
             if let Some(line) = kind.unshown_line() {
-                assert!(line.ends_with("Open Messenger to see it.") || line.ends_with("Open Messenger to see them."));
                 assert_eq!(kind.reply_text("", None), line);
             }
+            if let Some(line) = kind.unshown_line().filter(|_| kind != MessageKind::Bumped) {
+                assert!(line.ends_with("Open Messenger to see it.") || line.ends_with("Open Messenger to see them."));
+            }
         }
-        for code in [-1, 8, 17, 31] {
+        for code in [-1, 8, 18, 31] {
             assert_eq!(MessageKind::from_code(code), None);
         }
     }

@@ -1,4 +1,5 @@
-//! The lines an encrypted group shows for what its notices say changed.
+//! The lines an encrypted group shows for what its notices say changed, and the line any
+//! encrypted chat shows for a screenshot.
 //!
 //! The words are the reference app's where it has them; lists, counts and "someone" for a person
 //! without a stored name are our own. A line is saved with the chat's events (`inbox_events`),
@@ -125,6 +126,40 @@ pub(crate) fn line(change: &GroupEvent, actor: &Who, people: &[Who]) -> String {
     }
 }
 
+/// A screenshot or screen recording of one chat, as its message stated it.
+pub(crate) struct Capture {
+    pub(crate) thread: String,
+    pub(crate) id: String,
+    pub(crate) sender: String,
+    pub(crate) timestamp_ms: u64,
+    pub(crate) recording: bool,
+}
+
+fn capture_line(actor: &Who, recording: bool) -> String {
+    match (actor, recording) {
+        (Who::You, false) => "You took a screenshot.".to_owned(),
+        (Who::Named(name), false) => format!("{name} took a screenshot."),
+        (Who::Unnamed, false) => "A screenshot was taken.".to_owned(),
+        (Who::You, true) => "You recorded the screen.".to_owned(),
+        (Who::Named(name), true) => format!("{name} recorded the screen."),
+        (Who::Unnamed, true) => "Facebook user recorded the screen.".to_owned(),
+    }
+}
+
+/// Saves each screenshot's line, once. Returns how many rows were added or changed.
+pub(crate) fn save_captures(store: &mut InboxStore, account: &str, captures: &[Capture]) -> Result<usize, StorageError> {
+    let rows: Vec<InboxMessage> = captures.iter()
+        .map(|capture| InboxMessage {
+            id: capture.id.clone(),
+            thread_id: capture.thread.clone(),
+            sender_id: capture.sender.clone(),
+            body: capture_line(&who(store, account, &capture.sender), capture.recording),
+            timestamp_ms: capture.timestamp_ms,
+        })
+        .collect();
+    store.store_events(account, &rows)
+}
+
 /// The account ids a change names.
 fn named(change: &GroupEvent) -> &[String] {
     match change {
@@ -245,6 +280,17 @@ mod tests {
         ];
         for (change, actor, people, expected) in cases {
             assert_eq!(line(change, actor, &people), expected);
+        }
+    }
+
+    #[test]
+    fn a_screenshot_is_said_in_the_reference_words() {
+        let ann = named_("Ann");
+        let cases = [(Who::You, false, "You took a screenshot."), (ann.clone(), false, "Ann took a screenshot."),
+            (Who::Unnamed, false, "A screenshot was taken."), (Who::You, true, "You recorded the screen."),
+            (ann, true, "Ann recorded the screen."), (Who::Unnamed, true, "Facebook user recorded the screen.")];
+        for (actor, recording, expected) in cases {
+            assert_eq!(capture_line(&actor, recording), expected);
         }
     }
 
