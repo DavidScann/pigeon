@@ -17,7 +17,7 @@ final class ChatDetails {
     enum Id {
         AUDIO_CALL, VIDEO_CALL, MUTE, SEARCH, THEME, QUICK_REACTION, NICKNAMES, MEMBERS, NAME, PHOTO, POLL,
         MEDIA, PINNED, PIN, ACCEPT, MESSENGER, BLOCK, ARCHIVE, DELETE, LEAVE, DETAILS, MARK, GROUP, READ_RECEIPTS, MENTIONS,
-        PERSON, INVITE_COPY, INVITE_SHARE, INVITE_QR, INVITE_RESET, APPROVAL, RESTRICT
+        PERSON, INVITE_COPY, INVITE_SHARE, INVITE_QR, INVITE_RESET, APPROVAL, RESTRICT, KEYS
     }
 
     /**
@@ -27,7 +27,7 @@ final class ChatDetails {
     enum Action {
         AUDIO_CALL, VIDEO_CALL, SEARCH, MEDIA, PINNED, POLL, MESSENGER, DETAILS,
         DEVICE_MUTE, DEVICE_COLOR, DEVICE_EMOJI, MARK_READ, MARK_UNREAD, NEW_GROUP, MANAGE, DEVICE_RECEIPTS, DEVICE_MENTIONS,
-        PERSON, COPY_LINK, SHARE_LINK, QR_CODE, PIN_CHAT, UNPIN_CHAT
+        PERSON, COPY_LINK, SHARE_LINK, QR_CODE, PIN_CHAT, UNPIN_CHAT, KEYS
     }
 
     static final String COPY_INVITE = "Copy invite link", SHARE_INVITE = "Share link", QR = "QR code",
@@ -241,6 +241,8 @@ final class ChatDetails {
             info.add(Item.of(Id.PINNED, "Pinned messages", Action.PINNED));
 
         List<Item> support = new ArrayList<>();
+        if (chat != null && chat.encrypted && chat.known() && !chat.held()) support.add(new Item(Id.KEYS,
+                CompareKeys.ENTRY, CompareKeys.ENTRY_NOTE, false, Action.KEYS, null, Collections.<Item>emptyList()));
         // Only a group has messages meant for one of several people.
         if (local != null && chat != null && (chat.inGroup() || chat.sealedGroup()) && !chat.held())
             support.add(Item.toggle(Id.MENTIONS, MENTIONS, MENTIONS_NOTE, Action.DEVICE_MENTIONS, local.mentions, true));

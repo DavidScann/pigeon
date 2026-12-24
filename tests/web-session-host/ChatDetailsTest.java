@@ -51,6 +51,7 @@ public final class ChatDetailsTest {
     private static final String LOOK = "\nCustomization: Theme | Quick reaction";
     private static final String MEDIA = "View media, files & links";
     private static final String PINNED = MEDIA + " | Pinned messages";
+    private static final String KEYS = "Verify end-to-end encryption";
     private static final String CALLS = "Open Meta\u2019s Messenger for calls";
     private static final String GROUPED = "Profile | Create group chat with Sam Sample | ";
 
@@ -76,7 +77,7 @@ public final class ChatDetailsTest {
             if (kind.equals("15")) own = GROUPED;
             expect(chat("1", kind, "1", "1", "0", peer, "0", "0"), BUTTONS + LOOK
                     + (peer.isEmpty() ? "" : " | Nicknames") + "\nChat info: " + own + MEDIA
-                    + "\nPrivacy & support: " + CALLS + " | Archive" + (peer.isEmpty() ? " | Leave group" : " | Restrict | Block"),
+                    + "\nPrivacy & support: " + KEYS + " | " + CALLS + " | Archive" + (peer.isEmpty() ? " | Leave group" : " | Restrict | Block"),
                     "encrypted " + kind);
         }
         expect(chat("0", "1", "1", "1", "1", "8", "0", "0"), BUTTONS + LOOK + "\nChat info: " + MEDIA
@@ -192,6 +193,7 @@ public final class ChatDetailsTest {
                     ChatDetails.Action.DEVICE_COLOR, ChatDetails.Action.DEVICE_EMOJI}) expected.put(action, 1);
             if (chat.inGroup() && !chat.held()) expected.put(ChatDetails.Action.POLL, 1);
             if (chat.plain() && !chat.held()) expected.put(ChatDetails.Action.PINNED, 1);
+            if (chat.encrypted && chat.known() && !chat.held()) expected.put(ChatDetails.Action.KEYS, 1);
             // A group with this person: only from a one-to-one that is neither held nor blocked.
             if (chat.known() && (kind.equals("1") || kind.equals("15")) && peer.equals("8") && !chat.held()
                     && !chat.blocked) expected.put(ChatDetails.Action.NEW_GROUP, 1);

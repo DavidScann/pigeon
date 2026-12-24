@@ -524,6 +524,20 @@ impl DeviceState {
         self.identities.get(&address.to_string()).copied()
     }
 
+    /// The raw public identity key of every remembered device of `user`, by device id.
+    pub fn remote_identities(&self, user: &str) -> Vec<(u32, [u8; 32])> {
+        let mut found: Vec<(u32, [u8; 32])> = self
+            .identities
+            .iter()
+            .filter_map(|(address, key)| {
+                let (name, device) = address.rsplit_once('.')?;
+                (name == user).then_some((device.parse().ok()?, *key.raw()))
+            })
+            .collect();
+        found.sort_by_key(|(device, _)| *device);
+        found
+    }
+
     /// A one-time prekey that has not been consumed.
     pub fn one_time_prekey(&self, id: u32) -> Option<&KeyPair> {
         self.one_time_prekeys.get(&id)
