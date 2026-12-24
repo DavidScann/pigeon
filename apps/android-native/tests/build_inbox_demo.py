@@ -157,9 +157,12 @@ def build(production, work, packets=False, updates=False, chat=False):
     prod_dex.mkdir()
     run(*dex_args, prod_dex, *classes)
     prod_res = work / "production-resources.apk"
+    # The build names the commit it was made from in the version.
+    badging = subprocess.run([str(aapt), "dump", "badging", str(original)], check=True, capture_output=True, text=True)
+    version = badging.stdout.split("versionName='", 1)[1].split("'", 1)[0]
     run(aapt, "link", "-I", platform, "--manifest", TESTS.parent / "AndroidManifest.xml",
         "--min-sdk-version", "26", "--target-sdk-version", "35", "--version-code", "1",
-        "--version-name", "0.1-native", "-o", prod_res, *resources)
+        "--version-name", version, "--replace-version", "-o", prod_res, *resources)
     with zipfile.ZipFile(original) as apk, zipfile.ZipFile(prod_res) as linked:
         require(sorted(p.name for p in prod_dex.glob("*.dex")) == ["classes.dex"]
                 and (prod_dex / "classes.dex").read_bytes() == apk.read("classes.dex"),
