@@ -168,8 +168,6 @@ final class NativeInboxView {
         default boolean reminders() { return false; }
         default void remind(NativeInbox.Message row) {}
         void openMedia(NativeInbox.Message row);
-        /** Opens someone else's view-once photo or video. */
-        default void openOnce(NativeInbox.Message row) {}
         /** A card shown under an event line that carries a poll, or null for the line alone. */
         default View pollCard(String thread, String[] poll) { return null; }
         /** Names who voted for one option of a received poll. */

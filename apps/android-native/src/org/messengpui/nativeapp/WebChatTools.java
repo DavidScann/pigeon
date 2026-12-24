@@ -55,8 +55,6 @@ final class WebChatTools implements NativeInboxView.Features {
     private volatile boolean disposed;
     private AlertDialog dialog;
     private AlertDialog playback;
-    /** The view-once photo or video on screen. Leaving closes it. */
-    private android.app.Dialog viewingOnce;
     /** The progress of a large file on its way out. */
     private AlertDialog uploadDialog;
     /** The list of an edited message's earlier texts, the message it is of and what it shows. */
@@ -266,7 +264,6 @@ final class WebChatTools implements NativeInboxView.Features {
         sounding.pause();
         media.rest();
         if (playback != null) playback.dismiss();
-        if (viewingOnce != null) viewingOnce.dismiss();
         closeReactions();
         closeHistory();
         if (viewer != null) viewer.pause();
@@ -284,7 +281,6 @@ final class WebChatTools implements NativeInboxView.Features {
         if (batchReport != null) batchReport.dismiss();
         person.dismiss();
         if (dialog != null) dialog.dismiss();
-        if (viewingOnce != null) viewingOnce.dismiss();
         closeSheet();
         closeReactions();
         closeHistory();
@@ -3438,7 +3434,6 @@ final class WebChatTools implements NativeInboxView.Features {
         EditText caption = !sticker && NativeSendFlow.File.supportsCaption(file.mime)
                 ? ForwardSheet.captionField(activity, null, draft == null ? "" : draft.caption) : null;
         if (caption != null) content.addView(caption, new LinearLayout.LayoutParams(-1, -2));
-        android.widget.Switch once = onceSwitch(file, encrypted, draft != null && draft.once, content, caption);
         if (hd != null) {
             android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
             scroll.addView(content);
@@ -3478,8 +3473,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 String words = ForwardSheet.captionText(caption);
                 NativeSendFlow.File selected = quality.selected();
                 if (words == null || selected == null || kept[0]) return;
-                if (!bar.sendFile(thread, generation,
-                        once != null && once.isChecked() ? selected.once() : selected.withCaption(words))) {
+                if (!bar.sendFile(thread, generation, selected.withCaption(words))) {
                     note("Attachment was not queued");
                     // An edited photo stays here: Edit and Done makes a confirmation for the chat as it is now.
                     if (edited || bar.acceptsFile(thread, generation)) return;
@@ -3494,7 +3488,6 @@ final class WebChatTools implements NativeInboxView.Features {
                         : new PhotoDraft(thread, opened.title, opened.mime, opened.clean, data.clone());
                 if (hd != null) next.hd = hd.isChecked();
                 if (caption != null) next.caption = caption.getText().toString();
-                if (once != null) next.once = once.isChecked();
                 if (photo != next) dropPhoto();
                 photo = next;
                 next.enter();
@@ -3520,29 +3513,6 @@ final class WebChatTools implements NativeInboxView.Features {
         });
         if (draft != null) draft.editing = false;
         show(choice);
-    }
-
-    /**
-     * The "View once" switch of a question about one photo or video for an encrypted chat, or null where it
-     * is not offered. While it is on there is no caption.
-     */
-    private android.widget.Switch onceSwitch(NativeSendFlow.File file, boolean encrypted, boolean on,
-            LinearLayout content, EditText caption) {
-        if (!encrypted || !file.mayBeOnce()) return null;
-        android.widget.Switch choice = new android.widget.Switch(activity);
-        choice.setText("View once");
-        choice.setTextSize(16);
-        choice.setTextColor(palette.ink);
-        choice.setMinHeight(dp(48));
-        choice.setSaveEnabled(false);
-        choice.setChecked(on);
-        if (caption != null) {
-            caption.setVisibility(on ? View.GONE : View.VISIBLE);
-            choice.setOnCheckedChangeListener((toggle, checked) ->
-                    caption.setVisibility(checked ? View.GONE : View.VISIBLE));
-        }
-        content.addView(choice, new LinearLayout.LayoutParams(-1, -2));
-        return choice;
     }
 
     /** Convert only on request. Leaving the question releases the result without ever sending it. */
@@ -3622,15 +3592,13 @@ final class WebChatTools implements NativeInboxView.Features {
         EditText caption = NativeSendFlow.File.supportsCaption(file.mime)
                 ? ForwardSheet.captionField(activity, null, "") : null;
         if (caption != null) content.addView(caption, new LinearLayout.LayoutParams(-1, -2));
-        android.widget.Switch once = onceSwitch(file, encrypted, false, content, caption);
         if (content.getChildCount() > 0) confirm.setView(content);
         AlertDialog choice = confirm.setNegativeButton("Cancel", null).setPositiveButton("Send", null).create();
         choice.setOnShowListener(d -> choice.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String words = ForwardSheet.captionText(caption);
             if (words == null) return;
             long session = handle();
-            long request = bar.sendNumbered(thread, generation,
-                    once != null && once.isChecked() ? file.once() : file.withCaption(words));
+            long request = bar.sendNumbered(thread, generation, file.withCaption(words));
             if (request == 0) {
                 note("Attachment was not queued");
                 if (bar.acceptsFile(thread, generation)) return;
@@ -3962,10 +3930,6 @@ final class WebChatTools implements NativeInboxView.Features {
         }
         /** Whether the saved chat still lists the message in {@code tab} of {@link SharedMedia}. */
         default boolean listed(NativeInbox.Message row, int tab) { return true; }
-        /** A view-once photo or video in memory, or null. Worker only; uses nothing up. */
-        default byte[] viewOnce(long session, NativeInbox.Message row) { return null; }
-        /** Whether it may be shown now, which uses up one opening. Worker only. */
-        default boolean openViewOnce(long session, NativeInbox.Message row) { return false; }
         /** The preview picture of the message's card, or null. */
         default byte[] cardPicture(long session, NativeInbox.Message row) { return null; }
         boolean loop(long session, NativeInbox.Message row);
@@ -4027,12 +3991,6 @@ final class WebChatTools implements NativeInboxView.Features {
             return token == 0 ? NativeWebSession.thumbnailNative(s, row.threadId, row.id)
                     : NativeWebSession.plainPreviewNative(s, row.threadId, row.id, token);
         }
-        @Override public byte[] viewOnce(long s, NativeInbox.Message row) {
-            return NativeMedia.viewOnceNative(s, row.threadId, row.id);
-        }
-        @Override public boolean openViewOnce(long s, NativeInbox.Message row) {
-            return NativeMedia.openViewOnceNative(s, row.threadId, row.id);
-        }
         @Override public byte[] cardPicture(long s, NativeInbox.Message row) {
             return NativeWebSession.cardPictureNative(s, row.threadId, row.id);
         }
@@ -4064,56 +4022,6 @@ final class WebChatTools implements NativeInboxView.Features {
         long session = source.session();
         if (session == 0 || row.unsent) { note("Reconnect to open this attachment"); return; }
         openPart(session, row, null, false);
-    }
-
-    /**
-     * Fetches a view-once photo or video into memory and shows it. An opening is used up only once the bytes
-     * are here, can be read and are still wanted; a failure or leaving before that uses nothing.
-     */
-    @Override public void openOnce(NativeInbox.Message row) {
-        long session = source.session();
-        if (session == 0 || row.unsent) { note("Reconnect to open this attachment"); return; }
-        // The sender is told of an opening, so it is a send.
-        if (!senders.get().allowed()) { note("Turn on Allow sending to open this."); return; }
-        if (viewingOnce != null || playback != null) return;
-        sounding.pause();
-        AlertDialog waiting = new ChatQuestion(activity).setMessage("Opening attachment…")
-                .setNegativeButton("Cancel", null).create();
-        long opened = ++mediaGeneration;
-        playback = waiting;
-        waiting.setOnDismissListener(d -> {
-            if (playback == waiting) { ++mediaGeneration; playback = null; }
-            if (dialog == waiting) dialog = null;
-        });
-        show(waiting);
-        boolean video = row.kind == NativeInbox.KIND_ONCE_VIDEO || row.kind == NativeInbox.KIND_REPLAY_VIDEO;
-        bulk.execute(() -> {
-            byte[] got = null;
-            Drawable picture = null;
-            boolean allowed = false;
-            try {
-                if (session == source.session() && opened == mediaGeneration) got = source.viewOnce(session, row);
-                if (got != null && !video) picture = picture(got, ViewerMath.DECODE_LIMIT);
-                allowed = got != null && (video || picture != null) && opened == mediaGeneration
-                        && session == source.session() && source.openViewOnce(session, row);
-            } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) {
-                allowed = false;
-            }
-            byte[] data = got;
-            Drawable shown = picture;
-            boolean show = allowed;
-            activity.runOnUiThread(() -> {
-                boolean wanted = !disposed && opened == mediaGeneration && playback == waiting && waiting.isShowing()
-                        && !activity.isFinishing() && !activity.isDestroyed();
-                waiting.dismiss();
-                if (wanted && show) {
-                    viewingOnce = ViewOnceScreen.show(activity, data, shown, () -> viewingOnce = null);
-                    return;
-                }
-                if (data != null) Arrays.fill(data, (byte) 0);
-                if (wanted) note("Couldn\u2019t open this. Try again.");
-            });
-        });
     }
 
     private void choosePart(long session, NativeInbox.Message row, NativeWebSession.Part[] choices, boolean forward) {

@@ -25,8 +25,6 @@ final class PhotoDraft {
     String caption = "";
     /** The photo quality chosen before opening the editor. */
     boolean hd = true;
-    /** "View once" as it was left, for the question after editing. A new pick starts off. */
-    boolean once;
     int tool = NONE, color = 2, width = 1, size = 1, side = PhotoEdit.LEFT;
     /** A cut being framed, in view fractions, or null. */
     float[] frame;

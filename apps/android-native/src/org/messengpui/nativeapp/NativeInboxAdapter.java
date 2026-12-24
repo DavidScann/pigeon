@@ -1233,8 +1233,6 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (bound != generation || body.hasSelection()) return;
                 if (features != null && features.openLink(body, downX, downY)) return;
                 if (available) features.openMedia(message);
-                else if (features != null && !own && !message.unsent
-                        && NativeInbox.Message.opensOnce(message.kind)) features.openOnce(message);
                 else if (fromOwner == null) actions.accept(message);
                 else tapped(body, message);
             });
@@ -1560,8 +1558,6 @@ final class NativeInboxAdapter extends BaseAdapter {
             case AUDIO: kind = NativeInbox.KIND_AUDIO; break;
             case STICKER: kind = NativeInbox.KIND_STICKER; break;
             case LOCATION: return NativeInbox.Message.shownLine(NativeInbox.KIND_LOCATION);
-            case ONCE_PHOTO: return NativeInbox.Message.placeholder(NativeInbox.KIND_ONCE_PHOTO);
-            case ONCE_VIDEO: return NativeInbox.Message.placeholder(NativeInbox.KIND_ONCE_VIDEO);
             default: kind = NativeInbox.KIND_DOCUMENT;
         }
         String line = NativeInbox.Message.sentLine(kind, "You");
