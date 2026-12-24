@@ -271,15 +271,26 @@ fn an_inbox_from_before_the_people_index_lists_the_same_and_gains_it_on_open() {
     let indexes = || -> i64 {
         rusqlite::Connection::open(dir.db())
             .unwrap()
-            .query_row("SELECT count(*) FROM sqlite_schema WHERE name='inbox_participants_contact'", [], |r| r.get(0))
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name='inbox_participants_contact'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap()
     };
     assert_eq!(indexes(), 1);
     let with = list(&dir, ThreadList::Chats);
     assert_eq!(with, ["8", "600", "700"]);
-    rusqlite::Connection::open(dir.db()).unwrap().execute_batch("DROP INDEX inbox_participants_contact").unwrap();
+    rusqlite::Connection::open(dir.db())
+        .unwrap()
+        .execute_batch("DROP INDEX inbox_participants_contact")
+        .unwrap();
     assert_eq!(indexes(), 0);
-    assert_eq!(list(&dir, ThreadList::Chats), with, "a reader of the old file lists the same");
+    assert_eq!(
+        list(&dir, ThreadList::Chats),
+        with,
+        "a reader of the old file lists the same"
+    );
     assert_eq!(list(&dir, ThreadList::Unread), with);
     drop(InboxStore::open_existing(&dir.db(), "1").unwrap());
     assert_eq!(indexes(), 1);
@@ -299,9 +310,15 @@ fn the_pinned_section_keeps_the_condition_it_always_had() {
     let kept = |condition: &str| -> Vec<String> {
         let raw = rusqlite::Connection::open(dir.db()).unwrap();
         let mut statement = raw
-            .prepare(&format!("SELECT p.thread_id FROM inbox_pinned_chats p WHERE NOT {condition} ORDER BY 1"))
+            .prepare(&format!(
+                "SELECT p.thread_id FROM inbox_pinned_chats p WHERE NOT {condition} ORDER BY 1"
+            ))
             .unwrap();
-        statement.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+        statement
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
     };
     let same = |label: &str| {
         let was = kept(&shown("p.thread_id"));
@@ -317,7 +334,9 @@ fn the_pinned_section_keeps_the_condition_it_always_had() {
     same("a person in an encrypted one-to-one");
     store.set_restricted("1", "8", true).unwrap();
     same("a person in a group and a plain one-to-one");
-    store.set_blocked("1", &[("12".into(), false), ("9".into(), true)]).unwrap();
+    store
+        .set_blocked("1", &[("12".into(), false), ("9".into(), true)])
+        .unwrap();
     same("blocks moved");
 }
 
