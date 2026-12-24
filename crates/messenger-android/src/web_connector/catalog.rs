@@ -15,6 +15,7 @@ use messenger_protocol::{
     connector::HttpResponse,
     web_session::{
         GraphqlRequest, GraphqlSession,
+        active_status,
         catalog::{self, Query, Sticker, Theme, ThemeColors},
     },
 };
@@ -35,6 +36,8 @@ const MAX_PACKS_KNOWN: usize = 500;
 /// The blocked list is asked for at most this often; a screen opened sooner is
 /// given the answer of the last ask, or its failure.
 const BLOCKED_EVERY: Duration = Duration::from_secs(60);
+/// The account's own Active Status is read at most this often, bar the read after a change.
+const ACTIVE_STATUS_EVERY: Duration = Duration::from_secs(60);
 
 /// The session's way of asking: its page's fields and a client of its own.
 /// One POST, once.
@@ -70,6 +73,14 @@ pub(super) struct Memory {
     blocked: Option<(Instant, Option<Vec<String>>)>,
     /// Why the last blocked list failed, as a kind; empty after a whole list.
     blocked_why: &'static str,
+    /// When the account's own Active Status was last read, and what that gave: on or off, or nothing
+    /// when it failed. In memory only.
+    own_active: Option<(Instant, Option<bool>)>,
+    /// The account's online policy as its settings page last named it. Sent back, as the web client
+    /// does, when Active Status is turned on.
+    own_policy: Option<String>,
+    /// A change of Active Status is on its way; no second one starts meanwhile.
+    changing: bool,
 }
 
 impl Memory {
@@ -420,6 +431,96 @@ impl Shared {
         })
     }
 
+    /// Whether the account shows as active on Messenger. `None` when that could not be read. A read:
+    /// the visibility, then the settings page that names the online policy, so that turning Active
+    /// Status on can send it back. At most once in [`ACTIVE_STATUS_EVERY`]: in between, the last
+    /// answer, or its failure, is given again without a request.
+    pub(super) fn fetch_active_status(&self) -> Option<bool> {
+        self.fetch_active_status_at(Instant::now(), false)
+    }
+
+    /// `after_change` reads the visibility alone, whenever asked, for the read after a change.
+    fn fetch_active_status_at(&self, now: Instant, after_change: bool) -> Option<bool> {
+        if self.stop.load(Ordering::Acquire) || self.reads.get().is_none() {
+            return None;
+        }
+        if !after_change
+            && let Some((at, last)) = &lock(&self.catalog).own_active
+            && now.saturating_duration_since(*at) < ACTIVE_STATUS_EVERY
+        {
+            return *last;
+        }
+        let found = self
+            .ask(&active_status::visibility())
+            .and_then(|body| active_status::parse_visibility(&body));
+        // Only a read that gave the visibility goes on to ask for the policy.
+        let policy = (found.is_some() && !after_change)
+            .then(|| self.ask(&active_status::settings()))
+            .flatten()
+            .and_then(|body| active_status::parse_settings(&body))
+            .and_then(|settings| settings.policy);
+        // A session that ended meanwhile keeps nothing of the answer.
+        if self.stop.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut memory = lock(&self.catalog);
+        memory.own_active = Some((now, found));
+        if policy.is_some() {
+            memory.own_policy = policy;
+        }
+        found
+    }
+
+    /// Turns the account's Active Status on or off, as the web client does, and reads it back. One
+    /// change, never repeated, and only while "Allow sending" is on and the session is live. Gives
+    /// the outcome, then the state that was read back ("on", "off" or empty):
+    /// - `refused`: nothing was asked, as sending is off, the session is not live or a change is on its way;
+    /// - `unavailable`: nothing was asked, as turning on needs a policy that no read has named yet;
+    /// - `failed`: the server did not confirm the change;
+    /// - `done`: the server confirmed it and the read back did not say otherwise.
+    pub(super) fn set_active_status(&self, on: bool) -> Vec<String> {
+        self.set_active_status_at(on, Instant::now())
+    }
+
+    fn set_active_status_at(&self, on: bool, now: Instant) -> Vec<String> {
+        let said = |outcome: &str, state: Option<bool>| {
+            let state = state.map_or("", |on| if on { "on" } else { "off" });
+            vec![outcome.to_owned(), state.to_owned()]
+        };
+        if !self.sending_allowed() || !self.live() || self.reads.get().is_none() {
+            return said("refused", None);
+        }
+        let query = {
+            let mut memory = lock(&self.catalog);
+            if memory.changing {
+                return said("refused", None);
+            }
+            let Some(query) = active_status::update(on, memory.own_policy.as_deref()) else {
+                return said("unavailable", None);
+            };
+            memory.changing = true;
+            query
+        };
+        struct Done<'a>(&'a Mutex<Memory>);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                lock(self.0).changing = false;
+            }
+        }
+        let _done = Done(&self.catalog);
+        // One request, once. Whatever it gave, the account's own answer is read next.
+        let answered = self
+            .ask(&query)
+            .and_then(|body| active_status::parse_update(&body));
+        let read = self.fetch_active_status_at(now, true);
+        if read.is_none() {
+            // What the account says now is not known: the next read asks again.
+            lock(&self.catalog).own_active = None;
+        }
+        let confirmed = answered == Some(on) && read.is_none_or(|read| read == on);
+        said(if confirmed { "done" } else { "failed" }, read.or(answered))
+    }
+
     pub(super) fn sticker_address(&self, sticker: i64) -> Option<String> {
         lock(&self.catalog).pictures.get(&sticker).cloned()
     }
@@ -515,6 +616,33 @@ mod jni_boundary {
         handle: jlong,
     ) -> jobjectArray {
         lines(env, |_| session(handle)?.fetch_blocked())
+    }
+
+    /// Worker only. Up to two requests, at most once a minute: whether the account shows as active
+    /// on Messenger, as one line, "on" or "off"; null when that could not be read.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_activeStatusNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+    ) -> jobjectArray {
+        lines(env, |_| {
+            let on = session(handle)?.fetch_active_status()?;
+            Some(vec![String::from(if on { "on" } else { "off" })])
+        })
+    }
+
+    /// Worker only. At most one change and then one read, and only while sending is allowed: the
+    /// outcome (`refused`, `unavailable`, `failed` or `done`), then the state read back ("on",
+    /// "off" or empty).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_setActiveStatusNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        on: jboolean,
+    ) -> jobjectArray {
+        lines(env, |_| Some(session(handle)?.set_active_status(on != JNI_FALSE)))
     }
 
     /// Why the last blocked list failed, as one kind and never a value; empty when it did not.

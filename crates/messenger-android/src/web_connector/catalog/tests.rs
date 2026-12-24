@@ -374,3 +374,292 @@ fn a_failed_blocked_list_says_only_what_kind_of_failure() {
         assert_eq!(shared.blocked_why(), "status 5xx");
     });
 }
+
+/// One field of a form body as the server got it.
+fn form_field(body: &str, name: &str) -> String {
+    let raw = body
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+        .unwrap_or_else(|| panic!("no {name} in {body}"));
+    let bytes = raw.as_bytes();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'%' => {
+                out.push(u8::from_str_radix(&raw[at + 1..at + 3], 16).unwrap());
+                at += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                at += 1;
+            }
+            byte => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+fn visible(on: bool) -> Value {
+    json!({"viewer": {"chat_visibility": on, "chat_visibility_on_facebook": on,
+        "chat_visibility_on_messenger": on}})
+}
+
+fn presence_page(on: bool, policy: &str) -> Value {
+    json!({"viewer": {"chat_online_policy": policy, "chat_visibility_on_messenger": on,
+        "chat_allowlist": [], "chat_blocklist": []}})
+}
+
+fn changed(on: bool) -> Value {
+    json!({"update_presence_settings": {"viewer": {"chat_visibility": on}}})
+}
+
+fn live(shared: &Shared) {
+    shared.set_phase(Phase::Live);
+}
+
+fn says(outcome: &str, state: &str) -> Vec<String> {
+    vec![outcome.to_owned(), state.to_owned()]
+}
+
+#[test]
+fn active_status_is_read_from_the_visibility_and_the_policy_once() {
+    fixture(|shared, server, _| {
+        server.answer(visible(true));
+        server.answer(presence_page(true, "BLOCKLIST"));
+        assert_eq!(shared.fetch_active_status(), Some(true));
+        let asked = server.asked();
+        assert_eq!(asked.len(), 2);
+        assert!(asked[0].contains("doc_id=29103741732595267"), "{}", asked[0]);
+        assert_eq!(form_field(&asked[0], "variables"), "{}");
+        assert!(asked[1].contains("doc_id=26468865619408173"), "{}", asked[1]);
+        // Nothing here is a change.
+        assert!(asked.iter().all(|body| !body.contains("9444355898946246")));
+        assert_eq!(lock(&shared.catalog).own_policy.as_deref(), Some("BLOCKLIST"));
+    });
+}
+
+#[test]
+fn active_status_is_asked_at_most_once_a_minute() {
+    fixture(|shared, server, _| {
+        let start = Instant::now();
+        server.answer(visible(false));
+        server.answer(presence_page(false, "ALLOWLIST"));
+        assert_eq!(shared.fetch_active_status_at(start, false), Some(false));
+        // Sooner than a minute: the same answer, no request.
+        assert_eq!(shared.fetch_active_status_at(start + Duration::from_secs(59), false), Some(false));
+        assert_eq!(server.asked().len(), 2);
+        server.answer(visible(true));
+        server.answer(presence_page(true, "ALLOWLIST"));
+        assert_eq!(shared.fetch_active_status_at(start + Duration::from_secs(60), false), Some(true));
+        assert_eq!(server.asked().len(), 4);
+    });
+}
+
+#[test]
+fn a_failed_active_status_read_is_not_retried_within_the_minute() {
+    fixture(|shared, server, _| {
+        let start = Instant::now();
+        lock(&server.answers).push_back((200, json!({"errors": [{"message": "secret words"}]})));
+        assert_eq!(shared.fetch_active_status_at(start, false), None);
+        assert_eq!(shared.fetch_active_status_at(start + Duration::from_secs(30), false), None);
+        // The failed visibility read does not go on to the settings page.
+        assert_eq!(server.asked().len(), 1);
+        lock(&server.answers).push_back((500, json!({})));
+        assert_eq!(shared.fetch_active_status_at(start + Duration::from_secs(61), false), None);
+        assert_eq!(server.asked().len(), 2);
+        // A transport failure too.
+        assert_eq!(shared.fetch_active_status_at(start + Duration::from_secs(122), false), None);
+        assert_eq!(server.asked().len(), 3);
+    });
+}
+
+#[test]
+fn a_settings_page_that_fails_keeps_the_visibility_and_the_policy_known_before() {
+    fixture(|shared, server, _| {
+        let start = Instant::now();
+        server.answer(visible(false));
+        server.answer(presence_page(false, "BLOCKLIST"));
+        assert_eq!(shared.fetch_active_status_at(start, false), Some(false));
+        server.answer(visible(true));
+        server.answer(json!({"viewer": {}}));
+        assert_eq!(shared.fetch_active_status_at(start + Duration::from_secs(61), false), Some(true));
+        assert_eq!(lock(&shared.catalog).own_policy.as_deref(), Some("BLOCKLIST"));
+    });
+}
+
+#[test]
+fn a_stopped_session_does_not_ask_for_active_status() {
+    fixture(|shared, server, _| {
+        live(shared);
+        server.answer(visible(true));
+        shared.stop.store(true, Ordering::Release);
+        assert_eq!(shared.fetch_active_status(), None);
+        assert_eq!(shared.set_active_status(false), says("refused", ""));
+        assert!(server.asked().is_empty());
+    });
+}
+
+#[test]
+fn turning_active_status_off_is_one_change_and_a_read_back() {
+    fixture(|shared, server, _| {
+        live(shared);
+        server.answer(changed(false));
+        server.answer(visible(false));
+        assert_eq!(shared.set_active_status(false), says("done", "off"));
+        let asked = server.asked();
+        assert_eq!(asked.len(), 2, "one change, one read back");
+        assert!(asked[0].contains("doc_id=9444355898946246"), "{}", asked[0]);
+        assert!(asked[0].contains("fb_api_req_friendly_name=UpdatePresenceSettingsMutation"));
+        let input: Value = serde_json::from_str(&form_field(&asked[0], "variables")).unwrap();
+        assert_eq!(
+            input,
+            json!({"input": {"online_policy": "ALLOWLIST", "web_allowlist": [],
+                "web_visibility": false, "platform": "MESSENGER"}})
+        );
+        assert!(asked[1].contains("doc_id=29103741732595267"), "{}", asked[1]);
+        // The read back is what the screen is told next, with no further request.
+        assert_eq!(shared.fetch_active_status(), Some(false));
+        assert_eq!(server.asked().len(), 2);
+        assert!(!lock(&shared.catalog).changing);
+    });
+}
+
+#[test]
+fn turning_active_status_on_sends_the_policy_the_page_named() {
+    fixture(|shared, server, _| {
+        live(shared);
+        let start = Instant::now();
+        server.answer(visible(false));
+        server.answer(presence_page(false, "BLOCKLIST"));
+        assert_eq!(shared.fetch_active_status_at(start, false), Some(false));
+        server.answer(changed(true));
+        server.answer(visible(true));
+        assert_eq!(shared.set_active_status_at(true, start + Duration::from_secs(5)), says("done", "on"));
+        let asked = server.asked();
+        assert_eq!(asked.len(), 4);
+        let input: Value = serde_json::from_str(&form_field(&asked[2], "variables")).unwrap();
+        assert_eq!(
+            input,
+            json!({"input": {"online_policy": "BLOCKLIST", "web_allowlist": null,
+                "web_blocklist": null, "web_visibility": true, "platform": "MESSENGER"}})
+        );
+    });
+}
+
+#[test]
+fn turning_on_without_a_known_policy_asks_nothing() {
+    fixture(|shared, server, _| {
+        live(shared);
+        server.answer(changed(true));
+        assert_eq!(shared.set_active_status(true), says("unavailable", ""));
+        assert!(server.asked().is_empty());
+        assert!(!lock(&shared.catalog).changing);
+    });
+}
+
+#[test]
+fn nothing_changes_while_sending_is_off_or_the_session_is_not_live() {
+    fixture(|shared, server, _| {
+        // Not live yet.
+        assert_eq!(shared.set_active_status(false), says("refused", ""));
+        live(shared);
+        shared.set_sending_allowed(false);
+        assert_eq!(shared.set_active_status(false), says("refused", ""));
+        assert_eq!(shared.set_active_status(true), says("refused", ""));
+        shared.set_sending_allowed(true);
+        shared.set_phase(Phase::Disconnected);
+        assert_eq!(shared.set_active_status(false), says("refused", ""));
+        assert!(server.asked().is_empty());
+        // Reading is open to a session that may not send.
+        shared.set_sending_allowed(false);
+        server.answer(visible(true));
+        server.answer(presence_page(true, "ALLOWLIST"));
+        assert_eq!(shared.fetch_active_status(), Some(true));
+        assert_eq!(server.asked().len(), 2);
+    });
+}
+
+#[test]
+fn a_change_that_is_on_its_way_is_not_joined_by_another() {
+    fixture(|shared, server, _| {
+        live(shared);
+        lock(&shared.catalog).changing = true;
+        assert_eq!(shared.set_active_status(false), says("refused", ""));
+        assert!(server.asked().is_empty());
+    });
+}
+
+#[test]
+fn a_change_the_server_refuses_is_not_repeated_and_shows_what_is_true() {
+    fixture(|shared, server, _| {
+        live(shared);
+        lock(&server.answers).push_back((200, json!({"errors": [{"message": "secret words", "code": 1}],
+            "data": null})));
+        server.answer(visible(true));
+        assert_eq!(shared.set_active_status(false), says("failed", "on"));
+        // One change and one read back, and no more.
+        let asked = server.asked();
+        assert_eq!(asked.len(), 2);
+        assert!(asked[0].contains("doc_id=9444355898946246"));
+        assert!(asked[1].contains("doc_id=29103741732595267"));
+        assert!(!lock(&shared.catalog).changing);
+    });
+}
+
+#[test]
+fn a_change_whose_read_back_disagrees_is_not_done() {
+    fixture(|shared, server, _| {
+        live(shared);
+        server.answer(changed(false));
+        server.answer(visible(true));
+        assert_eq!(shared.set_active_status(false), says("failed", "on"));
+        assert_eq!(server.asked().len(), 2);
+    });
+}
+
+#[test]
+fn a_change_whose_read_back_fails_says_no_state_and_the_next_read_asks_again() {
+    fixture(|shared, server, _| {
+        live(shared);
+        server.answer(changed(false));
+        lock(&server.answers).push_back((500, json!({})));
+        // The server's own answer is all there is to go on; it is not kept as a read.
+        assert_eq!(shared.set_active_status(false), says("done", "off"));
+        assert!(lock(&shared.catalog).own_active.is_none());
+        server.answer(visible(false));
+        server.answer(presence_page(false, "ALLOWLIST"));
+        assert_eq!(shared.fetch_active_status(), Some(false));
+        assert_eq!(server.asked().len(), 4);
+    });
+}
+
+#[test]
+fn a_change_that_gets_no_answer_at_all_is_not_retried() {
+    fixture(|shared, server, _| {
+        live(shared);
+        // The server answers nothing: neither the change nor the read back.
+        assert_eq!(shared.set_active_status(false), says("failed", ""));
+        assert_eq!(server.asked().len(), 2);
+    });
+}
+
+#[test]
+fn the_read_back_is_not_held_back_by_the_minute() {
+    fixture(|shared, server, _| {
+        live(shared);
+        let start = Instant::now();
+        server.answer(visible(true));
+        server.answer(presence_page(true, "ALLOWLIST"));
+        assert_eq!(shared.fetch_active_status_at(start, false), Some(true));
+        server.answer(changed(false));
+        server.answer(visible(false));
+        assert_eq!(shared.set_active_status_at(false, start + Duration::from_secs(1)), says("done", "off"));
+        assert_eq!(server.asked().len(), 4);
+        assert_eq!(shared.fetch_active_status_at(start + Duration::from_secs(2), false), Some(false));
+        assert_eq!(server.asked().len(), 4);
+    });
+}
