@@ -302,7 +302,7 @@ public final class ChatDetailsTest {
         check(of(chat("0", "1", "1", "1", "0", "8", "0", "0")).notices.isEmpty(), "quiet by default");
     }
 
-    private static void resetLinkIsForAnAdminWithSendingOn() {
+    private static void resetLinkIsForAnAdmin() {
         String link = "https://example.org/j/abc";
         ChatDetails.Local on = new ChatDetails.Local(false, true, false, false);
         ChatDetails.Local off = new ChatDetails.Local(false, false, false, false);
@@ -321,9 +321,9 @@ public final class ChatDetailsTest {
                     "right under the link rows");
         }
         check(row(ChatDetails.of(facts("2", "1", "0", "1", link, "0", "0"), false, THUMB, NOW, off),
-                ChatDetails.Id.INVITE_RESET) == null, "hidden with sending off");
-        check(row(of(facts("2", "1", "0", "1", link, "0", "0")), ChatDetails.Id.INVITE_RESET) == null,
-                "hidden when the switch is not known");
+                ChatDetails.Id.INVITE_RESET) != null, "shown with sending off, as the other admin rows");
+        check(row(of(facts("2", "1", "0", "1", link, "0", "0")), ChatDetails.Id.INVITE_RESET) != null,
+                "shown when the switch is not known");
         ChatManageFlow.Chat[] none = {facts("2", "1", "0", "0", link, "0", "0"), facts("2", "1", "0", "1", "", "0", "0"),
                 facts("2", "0", "0", "1", link, "0", "0"), facts("2", "1", "1", "1", link, "0", "0"),
                 facts("1", "1", "0", "1", link, "0", "0"), facts("16", "1", "0", "1", link, "0", "0")};
@@ -536,7 +536,7 @@ public final class ChatDetailsTest {
         mentionRows();
         everyChatKeepsItsOptions();
         factsAreShownOnlyWhereTheyHold();
-        resetLinkIsForAnAdminWithSendingOn();
+        resetLinkIsForAnAdmin();
         twoVersionsSayWhomTheyAffect();
         muteSaysWhereItIsOn();
         theLineUnderTheName();

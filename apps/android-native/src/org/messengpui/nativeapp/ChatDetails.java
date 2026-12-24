@@ -232,8 +232,8 @@ final class ChatDetails {
             info.add(copy);
             info.add(Item.of(Id.INVITE_SHARE, SHARE_INVITE, Action.SHARE_LINK));
             info.add(Item.of(Id.INVITE_QR, QR, Action.QR_CODE));
-            // For an admin, and only with sending on: the tap asks first, then replaces the link.
-            if (options.contains(ChatManageFlow.Option.RESET_INVITE) && local != null && local.sending)
+            // For an admin, like the other admin rows: with sending off a tap asks to turn it on; else it asks first.
+            if (options.contains(ChatManageFlow.Option.RESET_INVITE))
                 info.add(Item.manage(Id.INVITE_RESET, RESET_LINK, ChatManageFlow.Option.RESET_INVITE, false));
         }
         info.add(Item.of(Id.MEDIA, "View media, files & links", Action.MEDIA));
