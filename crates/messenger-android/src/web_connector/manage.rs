@@ -1047,7 +1047,7 @@ impl Shared {
                 .blocked_people(path, account)
                 .is_ok_and(|people| people.iter().any(|(id, _)| *id == contact.to_string()))
         };
-        if !listed || contact.to_string() == *account {
+        if !(listed || self.messenger_blocked(contact)) || contact.to_string() == *account {
             return None;
         }
         self.queue(Target::Unblock(contact), false, Vec::new(), Stage::Queued, None)
@@ -1310,8 +1310,9 @@ impl Shared {
                     }
                 }
             }
-            // Only someone the saved rows still list as blocked.
-            Target::Unblock(contact) => blocked_listed(store, account, *contact)
+            // Only someone the saved rows or Messenger's last list still show as blocked.
+            Target::Unblock(contact) => (blocked_listed(store, account, *contact)
+                || self.messenger_blocked(*contact))
                 .then(|| gateway.block(*contact, false))
                 .flatten(),
             // Only someone still saved as restricted.

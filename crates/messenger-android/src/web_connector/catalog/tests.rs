@@ -346,3 +346,16 @@ fn a_stopped_session_does_not_ask_for_the_blocked_list() {
         assert!(server.asked().is_empty());
     });
 }
+
+#[test]
+fn only_ids_of_the_last_answered_blocked_list_count() {
+    fixture(|shared, server, _| {
+        assert!(!shared.messenger_blocked(11));
+        server.answer(blocked_page(&[11, 12], None));
+        shared.fetch_blocked().unwrap();
+        assert!(shared.messenger_blocked(11) && shared.messenger_blocked(12));
+        assert!(!shared.messenger_blocked(13));
+        // A name is never taken for an id.
+        assert!(!shared.messenger_blocked(0));
+    });
+}

@@ -304,6 +304,15 @@ impl Shared {
         found
     }
 
+    /// Whether Messenger's last answered blocked list, of this session, has this person.
+    pub(super) fn messenger_blocked(&self, contact: i64) -> bool {
+        let id = contact.to_string();
+        lock(&self.catalog).blocked.as_ref().and_then(|(_, last)| last.as_ref()).is_some_and(|last| {
+            // Ids and names alternate; only ids are compared.
+            last.iter().step_by(2).any(|listed| *listed == id)
+        })
+    }
+
     pub(super) fn sticker_address(&self, sticker: i64) -> Option<String> {
         lock(&self.catalog).pictures.get(&sticker).cloned()
     }
