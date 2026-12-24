@@ -115,7 +115,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Recent and favorite stickers | **yes** | `StickerTray.java:106` | live |
 | Sticker store and sticker search | **partly**: plain chats only, the account's packs, one page of search | `StickerShelf.java:218` | live, facts |
 | Avatar stickers | **no** | ref “Open Avatar Sticker tray” | outside |
-| GIF search | **no** | ref “Search GIPHY and Klipy” | facts, owner |
+| GIF search | **partly**: search and trending work on the live account (December 24); a picked GIF is sent as an ordinary animated attachment, not yet tried live | `GifPicker.java`, `web_session/gif_search.rs` | live |
 | Send a GIF file | **yes**: MP4 in encrypted chats | `GifTranscoder.java:27` | live |
 | GIF, sticker or image from the keyboard or clipboard | **yes** | `PictureInput.java` | live |
 | Send a photo or video from the gallery | **yes**: up to 10 at once; photos over 8 MB, and videos over the chat's limit or in another format, are made smaller on the phone | `AttachChoices.java:39`, `VideoMaker.java` | live |
@@ -236,7 +236,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Feature | State here | Proof | Needs |
 | --- | --- | --- | --- |
 | Dark mode | **yes** | `SettingsScreen.java:119` | — |
-| Turn Active Status on or off, appear offline | **partly**: this app never shows you as active, and a switch hides others; the account's own setting is not changed | `ChatPresence.java`, `SettingsRows.java` | facts |
+| Turn Active Status on or off, appear offline | **partly**: the account's own setting is read live (December 24) and can be changed with Allow sending on; the change is not yet tried live | `ActiveStatus.java`, `web_session/active_status.rs` | live |
 | Turn read receipts and typing off | **yes** | `SettingsRows.java:106` | live |
 | Block and unblock | **yes**: from a chat | `ChatDetails.java:189` | live |
 | List of blocked people | **partly**: only people this app has seen; the app's list query is built, but on December 24 the web endpoint answered it with errors, so Messenger's list is not shown | `PeopleScreen.java` | facts |
