@@ -1394,6 +1394,7 @@ fn usable_emoji(emoji: &str) -> bool { emoji.len() <= MAX_EMOJI_BYTES && !emoji.
 fn attachment_kind(stub: &MediaStub) -> MessageKind {
     match stub.kind {
         Some(MediaKind::Image) => MessageKind::Image,
+        Some(MediaKind::Video) if media::gif_playback(&stub.transport_payload) => MessageKind::Gif,
         Some(MediaKind::Video) => MessageKind::Video,
         Some(MediaKind::Audio) if stub.voice_note == Some(true) => MessageKind::Voice,
         Some(MediaKind::Audio) => MessageKind::Audio,
@@ -2119,7 +2120,7 @@ fn resolve_media(shared: &Shared, store: &InboxStore, thread: &str, id: &str) ->
     let detail = store.message_detail(id).ok()?;
     if detail.unsent {return None;}
     let kind = match detail.kind {
-        MessageKind::Image => MediaKind::Image, MessageKind::Video => MediaKind::Video,
+        MessageKind::Image => MediaKind::Image, MessageKind::Video | MessageKind::Gif => MediaKind::Video,
         MessageKind::Voice | MessageKind::Audio => MediaKind::Audio,
         MessageKind::Document => MediaKind::Document, MessageKind::Sticker => MediaKind::Sticker,
         // A card's preview picture.
@@ -2825,6 +2826,10 @@ mod tests {
         let voice = MediaStub { voice_note: Some(true), ..media(Some(MediaKind::Audio)) };
         assert!(matches!(map_message(&incoming(Some("200"), Content::Media(voice)), 0),
             Mapped::Change(InboxChange::Attachment { kind: MessageKind::Voice, .. })));
+        // Field 3 of the descriptor's second field says that a video plays as a GIF.
+        let gif = MediaStub { transport_payload: vec![0x12, 2, 0x18, 1], ..media(Some(MediaKind::Video)) };
+        assert!(matches!(map_message(&incoming(Some("200"), Content::Media(gif)), 0),
+            Mapped::Change(InboxChange::Attachment { kind: MessageKind::Gif, .. })));
         let captioned = MediaStub { caption: Some(MessageText { text: "synthetic caption".into(), ..Default::default() }), ..media(Some(MediaKind::Image)) };
         match map_message(&incoming(Some("200"), Content::Media(captioned)), 0) {
             Mapped::Change(InboxChange::Attachment { message, .. }) => assert_eq!(message.body, "synthetic caption"),

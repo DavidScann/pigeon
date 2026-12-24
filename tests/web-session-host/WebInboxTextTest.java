@@ -47,6 +47,11 @@ public final class WebInboxTextTest {
         eq("Ada sent a photo.", NativeWebInbox.preview(bare(NativeInbox.KIND_IMAGE, "Team"), false));
         eq("You sent a voice message.", NativeWebInbox.preview(bare(NativeInbox.KIND_VOICE, "Team"), true));
         eq("Sent a sticker.", NativeWebInbox.preview(bare(NativeInbox.KIND_STICKER, "Ada"), false));
+        eq("You sent a GIF.", NativeWebInbox.preview(bare(NativeInbox.KIND_GIF, "Team"), true));
+        eq("Ada sent a GIF.", NativeWebInbox.preview(
+                bare(NativeInbox.KIND_GIF, "Team").with(null, NativeInbox.Activity.EMPTY), false));
+        // Everything but its words treats it as the video it is.
+        if (bare(NativeInbox.KIND_GIF, "Team").kind != NativeInbox.KIND_VIDEO) throw new AssertionError("a GIF is a video");
         eq("Ada sent a file.", NativeWebInbox.preview(bare(NativeInbox.KIND_DOCUMENT, "Ada"), false));
         eq("🎵 Audio", NativeWebInbox.preview(bare(NativeInbox.KIND_AUDIO, "Ada"), false));
         NativeInbox.Message photo = new NativeInbox.Message("1", "1", "8", "Day 1", 1_000L,

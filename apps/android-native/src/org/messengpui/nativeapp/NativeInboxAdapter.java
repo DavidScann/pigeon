@@ -1129,7 +1129,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             String told = reached == null ? "" : ". " + reached;
             body.setContentDescription(showName ? null : author + ". " + shown + told);
             bindVoice(message, voiced, blue, selected, showName ? "" : author + ". ", told);
-            String pictured = previewed ? (showName ? "" : author + ". ") + kindLabel(message.kind)
+            String pictured = previewed ? (showName ? "" : author + ". ") + kindLabel(message.wordKind())
                     + (caption.isEmpty() ? "" : ". " + caption) + ". " : "";
             preview.setContentDescription(previewed ? pictured + (waits ? "Tap to load" : action) + told : null);
             if (previewed) {
@@ -1499,6 +1499,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         switch (row.thing) {
             case PHOTO: kind = NativeInbox.KIND_IMAGE; break;
             case VIDEO: kind = NativeInbox.KIND_VIDEO; break;
+            case GIF: kind = NativeInbox.KIND_GIF; break;
             case VOICE: kind = NativeInbox.KIND_VOICE; break;
             case AUDIO: kind = NativeInbox.KIND_AUDIO; break;
             case STICKER: kind = NativeInbox.KIND_STICKER; break;
@@ -1698,7 +1699,7 @@ final class NativeInboxAdapter extends BaseAdapter {
     }
 
     private static String kindLabel(int kind) {
-        return kind == NativeInbox.KIND_STICKER ? "Sticker" : kind == NativeInbox.KIND_VIDEO ? "Video or GIF" : "Photo";
+        return kind == NativeInbox.KIND_STICKER ? "Sticker" : kind == NativeInbox.KIND_GIF ? "GIF" : kind == NativeInbox.KIND_VIDEO ? "Video or GIF" : "Photo";
     }
 
     /**

@@ -1231,7 +1231,9 @@ mod jni_boundary {
             let shared = super::session(handle as u64)?;
             let thread = crate::inbox_jni::identifier(&mut env,&thread).ok()?;
             let id = crate::inbox_jni::identifier(&mut env,&id).ok()?;
-            if shared.attachment_kind(&thread, &id)? != (messenger_core::sqlite::inbox::MessageKind::Video, true) {
+            use messenger_core::sqlite::inbox::MessageKind;
+            // A GIF saved before its kind was kept is stored as a video.
+            if !matches!(shared.attachment_kind(&thread, &id)?, (MessageKind::Video | MessageKind::Gif, true)) {
                 return None;
             }
             Some(shared.gif_playback(&id))

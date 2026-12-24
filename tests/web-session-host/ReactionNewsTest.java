@@ -50,9 +50,9 @@ public final class ReactionNewsTest {
                 && notice.timestampMs == 42 && "Name".equals(notice.senderName) && "Title".equals(notice.title),
                 "the line stands for one person's reaction to one message");
         check("Reacted x to your message".equals(notice.body), "reference wording");
-        int[] kinds = {NativeInbox.KIND_IMAGE, NativeInbox.KIND_VIDEO, NativeInbox.KIND_VOICE, NativeInbox.KIND_AUDIO,
+        int[] kinds = {NativeInbox.KIND_IMAGE, NativeInbox.KIND_VIDEO, NativeInbox.KIND_GIF, NativeInbox.KIND_VOICE, NativeInbox.KIND_AUDIO,
                 NativeInbox.KIND_DOCUMENT, NativeInbox.KIND_STICKER, NativeInbox.KIND_LOCATION};
-        String[] words = {"photo", "video", "audio", "audio", "file", "sticker", "message"};
+        String[] words = {"photo", "video", "GIF", "audio", "audio", "file", "sticker", "message"};
         for (int i = 0; i < kinds.length; i++)
             check(ReactionNews.words("x", kinds[i]).equals("Reacted x to your " + words[i]), words[i]);
         System.out.println("ReactionNewsTest passed " + checks + " checks");

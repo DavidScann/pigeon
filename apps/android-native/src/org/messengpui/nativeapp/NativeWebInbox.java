@@ -39,7 +39,7 @@ final class NativeWebInbox {
         String name = row.senderName == null ? "" : row.senderName.trim();
         boolean titled = name.isEmpty() || name.equals(title(row));
         String sent = row.body.trim().isEmpty()
-                ? NativeInbox.Message.sentLine(row.kind, mine ? "You" : titled ? null : name) : null;
+                ? NativeInbox.Message.sentLine(row.wordKind(), mine ? "You" : titled ? null : name) : null;
         // There is no "Sent a file." in the reference, so a named chat keeps the name.
         if (sent != null && !mine && titled && row.kind == NativeInbox.KIND_DOCUMENT)
             sent = name.isEmpty() ? null : NativeInbox.Message.sentLine(row.kind, name);

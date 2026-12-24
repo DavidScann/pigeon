@@ -44,7 +44,7 @@ impl GalleryTab {
 
     fn holds(self, kind: MessageKind, body: &str) -> bool {
         match self {
-            Self::Media => matches!(kind, MessageKind::Image | MessageKind::Video),
+            Self::Media => matches!(kind, MessageKind::Image | MessageKind::Video | MessageKind::Gif),
             Self::Files => matches!(kind, MessageKind::Voice | MessageKind::Audio | MessageKind::Document),
             // A document's saved text is usually its file name, such as `notes.zip`.
             Self::Links => has_web_address(body) && (kind != MessageKind::Document || body.contains("://")),

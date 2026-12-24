@@ -147,7 +147,7 @@ fn entries(found: &attachments::Listed) -> impl Iterator<Item = (usize, Item)> +
     let file = found.parts.first().and_then(|first| {
         let kind = MessageKind::from_code(first.kind?)?;
         let list = match kind {
-            MessageKind::Image | MessageKind::Video => 0,
+            MessageKind::Image | MessageKind::Video | MessageKind::Gif => 0,
             MessageKind::Voice | MessageKind::Audio | MessageKind::Document => 1,
             _ => return None,
         };

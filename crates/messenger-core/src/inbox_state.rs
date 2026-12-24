@@ -77,6 +77,8 @@ pub enum MessageKind {
     Invite,
     /// Camera media that stays in the chat.
     Camera,
+    /// An encrypted video that plays as a GIF. Its file is a video like any other.
+    Gif,
 }
 
 impl MessageKind {
@@ -97,6 +99,7 @@ impl MessageKind {
             Self::Poll => 13,
             Self::Invite => 14,
             Self::Camera => 15,
+            Self::Gif => 16,
         }
     }
 
@@ -134,6 +137,7 @@ impl MessageKind {
             Self::Text => return super::compose::excerpt(body),
             Self::Image => "📷 Photo",
             Self::Video => "🎥 Video",
+            Self::Gif => "GIF",
             Self::Voice => "🎤 Voice message",
             Self::Audio => "🎵 Audio",
             Self::Document => "📄 File",
@@ -163,6 +167,7 @@ impl MessageKind {
             13 => Self::Poll,
             14 => Self::Invite,
             15 => Self::Camera,
+            16 => Self::Gif,
             _ => return None,
         })
     }
@@ -824,17 +829,18 @@ mod tests {
     fn every_code_round_trips_and_an_unknown_one_stays_unknown() {
         let kinds = [MessageKind::Text, MessageKind::Image, MessageKind::Video, MessageKind::Voice, MessageKind::Audio,
             MessageKind::Document, MessageKind::Sticker, MessageKind::Other, MessageKind::ViewOnce, MessageKind::Location,
-            MessageKind::LiveLocation, MessageKind::Contact, MessageKind::Poll, MessageKind::Invite, MessageKind::Camera];
+            MessageKind::LiveLocation, MessageKind::Contact, MessageKind::Poll, MessageKind::Invite, MessageKind::Camera,
+            MessageKind::Gif];
         for kind in kinds {
             assert_eq!(MessageKind::from_code(kind.code()), Some(kind));
-            // A line is for exactly the kinds past the event line's code.
-            assert_eq!(kind.unshown_line().is_some(), kind.code() > 8, "{kind:?}");
+            // A line is for exactly the kinds from past the event line's code to the camera's.
+            assert_eq!(kind.unshown_line().is_some(), (9..16).contains(&kind.code()), "{kind:?}");
             if let Some(line) = kind.unshown_line() {
                 assert!(line.ends_with("Open Messenger to see it.") || line.ends_with("Open Messenger to see them."));
                 assert_eq!(kind.reply_text("", None), line);
             }
         }
-        for code in [-1, 8, 16, 31] {
+        for code in [-1, 8, 17, 31] {
             assert_eq!(MessageKind::from_code(code), None);
         }
     }

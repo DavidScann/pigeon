@@ -82,6 +82,7 @@ final class ReactionNews {
         switch (kind) {
             case NativeInbox.KIND_IMAGE: return "photo";
             case NativeInbox.KIND_VIDEO: return "video";
+            case NativeInbox.KIND_GIF: return "GIF";
             case NativeInbox.KIND_VOICE:
             case NativeInbox.KIND_AUDIO: return "audio";
             case NativeInbox.KIND_DOCUMENT: return "file";

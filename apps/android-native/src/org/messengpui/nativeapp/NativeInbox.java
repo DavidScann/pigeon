@@ -170,6 +170,8 @@ final class NativeInbox {
     /** Messages this client knows only by their type: a line stands in for what they carry. Codes match Rust. */
     static final int KIND_VIEW_ONCE = 9, KIND_LOCATION = 10, KIND_LIVE_LOCATION = 11, KIND_CONTACT = 12,
             KIND_POLL = 13, KIND_INVITE = 14, KIND_CAMERA = 15;
+    /** An encrypted video that plays as a GIF, for the words about it. A {@link Message} of it is a video. */
+    static final int KIND_GIF = 16;
 
     /** What stands for a message that was unsent for everyone when its sender has no name. Its text is gone. */
     static final String UNSENT_TEXT = "Message unsent";
@@ -204,6 +206,8 @@ final class NativeInbox {
         /** Saved reactions as a compact summary such as "❤️ 2  😂 1", or null for none. */
         final String reactions, myReaction;
         final NativeInboxCompose.Reply reply;
+        /** A video that plays as a GIF, where its saved kind says so. */
+        final boolean gif;
         /** Someone else has read this message of ours. */
         final boolean seen;
         /** Who read this message of ours in a group, as one line. Null anywhere else. */
@@ -313,7 +317,8 @@ final class NativeInbox {
             this.reply = unsent ? null : reply;
             this.seen = seen && !unsent;
             this.hasMessages = hasMessages;
-            this.kind = kind;
+            this.gif = kind == KIND_GIF;
+            this.kind = gif ? KIND_VIDEO : kind;
             this.edited = edited;
             this.unsent = unsent;
             this.reactions = reactions == null || reactions.isEmpty() ? null : reactions;
@@ -363,6 +368,7 @@ final class NativeInbox {
             switch (kind) {
                 case KIND_IMAGE: return "📷 Photo";
                 case KIND_VIDEO: return "🎥 Video";
+                case KIND_GIF: return "GIF";
                 case KIND_VOICE: return "🎤 Voice message";
                 case KIND_AUDIO: return "🎵 Audio";
                 case KIND_DOCUMENT: return "📄 File";
@@ -423,6 +429,7 @@ final class NativeInbox {
             switch (kind) {
                 case KIND_IMAGE: thing = "a photo"; break;
                 case KIND_VIDEO: thing = "a video"; break;
+                case KIND_GIF: thing = "a GIF"; break;
                 case KIND_VOICE: thing = "a voice message"; break;
                 case KIND_DOCUMENT: thing = "a file"; break;
                 case KIND_STICKER: thing = "a sticker"; break;
@@ -438,16 +445,19 @@ final class NativeInbox {
          */
         String display() {
             if (unsent) return UNSENT_TEXT;
-            String label = placeholder(kind);
+            String label = placeholder(wordKind());
             if ((shownHere || place != null || pollText != null || contact != null) && shownLine(kind) != null) label = shownLine(kind);
             if (label == null) return body.isEmpty() && card != null ? card.label() : body;
             return body.isEmpty() ? label : label + "\n" + body;
         }
 
+        /** The kind its words go by. */
+        int wordKind() { return gif ? KIND_GIF : kind; }
+
         /** Same row with different local state; thread metadata and the sender name are kept. */
         Message with(Preview newPreview, Activity newActivity) {
             Message copy = new Message(id, threadId, senderId, body, timestampMs, newPreview, newActivity,
-                    title, encrypted, unread, senderName, hasMessages, kind, edited, unsent, reactions, reply, seen, myReaction,
+                    title, encrypted, unread, senderName, hasMessages, wordKind(), edited, unsent, reactions, reply, seen, myReaction,
                     seenBy);
             copy.mentions = mentions;
             copy.poll = poll;

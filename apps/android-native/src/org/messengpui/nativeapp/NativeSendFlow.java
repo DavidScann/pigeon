@@ -24,7 +24,7 @@ final class NativeSendFlow {
     private static final int MAX_WAITING = 16;
 
     /** What can be sent besides text and has a row of its own. */
-    enum Thing { PHOTO, VIDEO, VOICE, AUDIO, FILE, STICKER, LOCATION }
+    enum Thing { PHOTO, VIDEO, GIF, VOICE, AUDIO, FILE, STICKER, LOCATION }
 
     /**
      * A new message of ours that its chat draws at the end until the saved row is on screen. In memory
@@ -540,7 +540,7 @@ final class NativeSendFlow {
     }
 
     private static Thing thing(File file) {
-        return file.sticker ? Thing.STICKER : file.voiceNote ? Thing.VOICE
+        return file.sticker ? Thing.STICKER : file.voiceNote ? Thing.VOICE : file.gif ? Thing.GIF
                 : file.mime.startsWith("image/") ? Thing.PHOTO
                 : file.mime.startsWith("video/") ? Thing.VIDEO
                 : file.mime.startsWith("audio/") ? Thing.AUDIO : Thing.FILE;
