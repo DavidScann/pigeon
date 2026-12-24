@@ -74,6 +74,8 @@ pub struct Upload {
     pub gif: bool,
     /// Marks an audio upload as a push-to-talk voice note. Set explicitly by the caller.
     pub voice_note: bool,
+    /// How long a video runs, for the label receivers draw on it. 0 states nothing.
+    pub seconds: u32,
 }
 
 /// Maps a picked file to the attachment kind. `None` refuses it: the Android layer converts every
@@ -110,20 +112,30 @@ pub fn label(kind: MediaKind) -> &'static str {
     }
 }
 
-fn keys(kind: MediaKind, key: &[u8]) -> Option<Zeroizing<[u8; 112]>> {
-    let info = match kind {
+/// What the keys of a video's still are derived for, whatever the still belongs to.
+const POSTER_KEYS: &str = "Messenger Preview Keys";
+
+fn key_info(kind: MediaKind) -> &'static str {
+    match kind {
         MediaKind::Image | MediaKind::Sticker => "WhatsApp Image Keys",
         MediaKind::Audio => "WhatsApp Audio Keys",
         MediaKind::Video => "WhatsApp Video Keys",
         MediaKind::Document => "WhatsApp Document Keys",
-    };
+    }
+}
+
+fn keys(kind: MediaKind, key: &[u8]) -> Option<Zeroizing<[u8; 112]>> {
+    derived(key_info(kind), key)
+}
+
+fn derived(info: &str, key: &[u8]) -> Option<Zeroizing<[u8; 112]>> {
     let mut out = Zeroizing::new([0; 112]);
     hkdf_sha256(None, key, info.as_bytes(), &mut out[..]).ok()?;
     Some(out)
 }
 
-fn seal(kind: MediaKind, key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
-    let k = keys(kind, key)?;
+fn seal(info: &str, key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    let k = derived(info, key)?;
     let mut encrypted = cbc::Encryptor::<Aes256>::new_from_slices(&k[16..48], &k[..16])
         .ok()?
         .encrypt_padded_vec::<Pkcs7>(data);
@@ -151,6 +163,25 @@ fn field(data: &[u8], number: u32) -> Option<&[u8]> {
         }
     }
     found
+}
+
+/// The still of a video, which Messenger uploads as a file of its own: the thumbnail's field 2.
+fn poster(payload: &[u8]) -> Option<Descriptor<'_>> {
+    if payload.len() > MAX_DESCRIPTOR {
+        return None;
+    }
+    let still = field(field(field(field(field(payload, 1)?, 1)?, 2)?, 3)?, 2)?;
+    let (hash, encrypted_hash, key) = (field(still, 1)?, field(still, 2)?, field(still, 4)?);
+    let path = std::str::from_utf8(field(still, 3)?).ok()?;
+    if [hash, key, encrypted_hash].iter().any(|v| v.len() != 32) || !valid_path(path) {
+        return None;
+    }
+    Some(Descriptor { key, hash, encrypted_hash, path })
+}
+
+/// Whether a saved video descriptor points at a still that can be fetched.
+pub fn has_poster(payload: &[u8]) -> bool {
+    poster(payload).is_some()
 }
 
 fn descriptor(payload: &[u8]) -> Option<Descriptor<'_>> {
@@ -209,6 +240,76 @@ pub fn file_length(payload: &[u8]) -> Option<u64> {
         }
     }
     length.filter(|n| (1..=MAX_LARGE_BYTES as u64).contains(n))
+}
+
+/// The length a saved video descriptor states: `VideoTransport.Ancillary` field 1. The caller must first
+/// establish that this is a video.
+pub fn video_seconds(payload: &[u8]) -> Option<u32> {
+    if payload.len() > MAX_DESCRIPTOR {
+        return None;
+    }
+    let mut fields = Reader::new(field(payload, 2)?, Limits::default()).ok()?;
+    let mut seconds = None;
+    while let Some(f) = fields.next_field().ok()? {
+        if f.number == 1 {
+            if seconds.is_some() {
+                return None;
+            }
+            seconds = Some(u32::try_from(f.uint64().ok()?).ok()?);
+        }
+    }
+    seconds.filter(|n| (1..=24 * 60 * 60).contains(n))
+}
+
+/// How long an MP4 of `length` bytes says it runs, in whole seconds and at least one; 0 when it does not say.
+/// `read` fills the buffer from a position. Only box headers and the movie header are read.
+pub fn mp4_seconds(length: u64, mut read: impl FnMut(u64, &mut [u8]) -> bool) -> u32 {
+    fn number(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0, |n, b| n << 8 | u64::from(*b))
+    }
+    let (mut at, mut end) = (0, length);
+    // A file we would send has a handful of boxes here; more is not worth following.
+    for _ in 0..256 {
+        let mut head = [0; 16];
+        if end.saturating_sub(at) < 8 || !read(at, &mut head[..8]) {
+            return 0;
+        }
+        let (mut size, mut start) = (number(&head[..4]), 8);
+        if size == 1 {
+            if end - at < 16 || !read(at + 8, &mut head[8..]) {
+                return 0;
+            }
+            (size, start) = (number(&head[8..]), 16);
+        } else if size == 0 {
+            size = end - at;
+        }
+        if size < start || size > end - at {
+            return 0;
+        }
+        match &head[4..8] {
+            b"moov" => (at, end) = (at + start, at + size),
+            b"mvhd" => {
+                let mut body = [0; 32];
+                let room = (size - start).min(32) as usize;
+                if room < 20 || !read(at + start, &mut body[..room]) {
+                    return 0;
+                }
+                let (scale, ticks) = match body[0] {
+                    0 => (number(&body[12..16]), number(&body[16..20])),
+                    1 if room == 32 => (number(&body[20..24]), number(&body[24..32])),
+                    _ => return 0,
+                };
+                // All ones means the length is not known.
+                if scale == 0 || ticks == 0 || ticks == u64::from(u32::MAX) || ticks == u64::MAX {
+                    return 0;
+                }
+                let seconds = (ticks / scale).saturating_add(u64::from(ticks % scale * 2 >= scale)).max(1);
+                return u32::try_from(seconds).ok().filter(|n| *n <= 24 * 60 * 60).unwrap_or(0);
+            }
+            _ => at += size,
+        }
+    }
+    0
 }
 
 /// Bars kept of a voice note's shape. Senders are seen to state a few dozen.
@@ -307,14 +408,14 @@ fn valid_path(path: &str) -> bool {
         && !path.chars().any(char::is_control)
 }
 
-fn open(kind: MediaKind, d: &Descriptor<'_>, mut data: Vec<u8>) -> Option<Vec<u8>> {
+fn open(info: &str, d: &Descriptor<'_>, mut data: Vec<u8>) -> Option<Vec<u8>> {
     if data.len() < 26
         || data.len() > MAX_BYTES + 26
         || Sha256::digest(&data)[..] != *d.encrypted_hash
     {
         return None;
     }
-    let k = keys(kind, d.key)?;
+    let k = derived(info, d.key)?;
     let len = data.len() - 10;
     let tag = hmac_sha256(&k[48..80], &[&k[..16], &data[..len]]);
     if !bool::from(tag[..10].ct_eq(&data[len..])) {
@@ -529,13 +630,18 @@ pub(crate) fn cdn(host: &str) -> bool {
 
 impl DownloadHost {
     fn request(&self, kind: MediaKind, d: &Descriptor<'_>) -> Option<Response> {
+        self.ask(if kind == MediaKind::Sticker { "image" } else { label(kind) }, d)
+    }
+
+    /// The still a video's descriptor points at.
+    pub fn poster(&self, payload: &[u8]) -> Option<Vec<u8>> {
+        let d = poster(payload)?;
+        open(POSTER_KEYS, &d, bounded(self.ask(POSTER_TYPE, &d)?, MAX_POSTER + 26)?)
+    }
+
+    fn ask(&self, media_type: &str, d: &Descriptor<'_>) -> Option<Response> {
         let host = &self.0;
         let sep = if d.path.contains('?') { '&' } else { '?' };
-        let media_type = if kind == MediaKind::Sticker {
-            "image"
-        } else {
-            label(kind)
-        };
         let url = Url::parse(&format!(
             "https://{host}{}{sep}hash={}&mms-type={media_type}&__wa-mms=",
             d.path,
@@ -555,7 +661,7 @@ impl DownloadHost {
 
     pub fn download(&self, kind: MediaKind, payload: &[u8]) -> Option<Vec<u8>> {
         let d = descriptor(payload)?;
-        open(kind, &d, bounded(self.request(kind, &d)?, MAX_BYTES + 26)?)
+        open(key_info(kind), &d, bounded(self.request(kind, &d)?, MAX_BYTES + 26)?)
     }
 
     /// Like [`download`](Self::download), up to [`MAX_LARGE_BYTES`], through a private file when large.
@@ -574,6 +680,24 @@ impl DownloadHost {
 /// download hosts that say they take uploads and answer them with a web page and status 400.
 const UPLOAD_HOST: &str = "rupload.facebook.com";
 
+/// The server's name for the still of a video.
+const POSTER_TYPE: &str = "preview";
+/// A still is a small picture; more than this is not one.
+const MAX_POSTER: usize = 1024 * 1024;
+
+/// Where the still of a video was put, for the message that names it.
+struct Poster {
+    hash: [u8; 32],
+    encrypted_hash: [u8; 32],
+    key: Zeroizing<[u8; 32]>,
+    path: String,
+    object_id: Option<String>,
+}
+
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
 /// The server's name for what is uploaded. A GIF and a sticker have their own, as the web client sends them.
 fn upload_kind(file: &Upload) -> &'static str {
     match file.kind {
@@ -584,8 +708,7 @@ fn upload_kind(file: &Upload) -> &'static str {
 }
 
 /// Where one upload goes, as the web client writes it: the hash and the token without padding.
-fn upload_url(file: &Upload, hash: &[u8], token: &[u8], auth: &str) -> Option<Url> {
-    let kind = upload_kind(file);
+fn upload_url(kind: &str, hash: &[u8], token: &[u8], auth: &str) -> Option<Url> {
     let mut url = Url::parse(&format!("https://{UPLOAD_HOST}/wa-msgr/mms/{kind}/{}", URL_SAFE_NO_PAD.encode(hash))).ok()?;
     url.query_pairs_mut().append_pair("auth", auth).append_pair("token", &URL_SAFE_NO_PAD.encode(token));
     Some(url)
@@ -606,9 +729,9 @@ impl Connection {
         }
         let mut key = Zeroizing::new([0; 32]);
         OsRng.fill_bytes(&mut key[..]);
-        let data = seal(file.kind, &key[..], &file.bytes)?;
+        let data = seal(key_info(file.kind), &key[..], &file.bytes)?;
         let hash = Sha256::digest(&data);
-        let (path, object_id) = self.post(file, &hash, data.into(), None)?;
+        let (path, object_id) = self.post(upload_kind(file), &hash, data.into(), None)?;
         Some(file.stub(
             &Sha256::digest(&*file.bytes),
             file.bytes.len() as u64,
@@ -616,6 +739,7 @@ impl Connection {
             &hash,
             &path,
             object_id.as_deref(),
+            self.put_poster(file).as_ref(),
         ))
     }
 
@@ -645,7 +769,7 @@ impl Connection {
         let body = Body::sized(Counted::new(cipher, Arc::clone(progress)), sealed.length);
         // A slow line must be able to finish: at least 50 kB a second.
         let wait = Duration::from_secs(60 + sealed.length / 50_000);
-        let (path, object_id) = self.post(meta, &sealed.hash, body, Some(wait))?;
+        let (path, object_id) = self.post(upload_kind(meta), &sealed.hash, body, Some(wait))?;
         Some(meta.stub(
             &sealed.plain_hash,
             length,
@@ -653,13 +777,28 @@ impl Connection {
             &sealed.hash,
             &path,
             object_id.as_deref(),
+            self.put_poster(meta).as_ref(),
         ))
+    }
+
+    /// Uploads the still of a video for receivers that take none from the message itself. The video is sent
+    /// without it when this fails.
+    fn put_poster(&self, file: &Upload) -> Option<Poster> {
+        if file.kind != MediaKind::Video || file.gif || file.thumbnail.is_empty() {
+            return None;
+        }
+        let mut key = Zeroizing::new([0; 32]);
+        OsRng.fill_bytes(&mut key[..]);
+        let data = seal(POSTER_KEYS, &key[..], &file.thumbnail)?;
+        let encrypted_hash: [u8; 32] = Sha256::digest(&data).into();
+        let (path, object_id) = self.post(POSTER_TYPE, &encrypted_hash, data.into(), None)?;
+        Some(Poster { hash: Sha256::digest(&*file.thumbnail).into(), encrypted_hash, key, path, object_id })
     }
 
     /// One upload of cipher text to the media host. Gives where it was put.
     fn post(
         &self,
-        file: &Upload,
+        kind: &str,
         hash: &[u8],
         body: Body,
         wait: Option<Duration>,
@@ -670,7 +809,7 @@ impl Connection {
         // A value of its own for each upload, not the hash.
         let mut token = [0; 32];
         OsRng.fill_bytes(&mut token);
-        let url = upload_url(file, hash, &token, &self.auth)?;
+        let url = upload_url(kind, hash, &token, &self.auth)?;
         let mut request = network()?
             .post(url)
             .header("Origin", "https://www.facebook.com")
@@ -711,6 +850,7 @@ impl Upload {
         enc_hash: &[u8],
         path: &str,
         object_id: Option<&str>,
+        poster: Option<&Poster>,
     ) -> MediaStub {
         let mut inner = Writer::new();
         inner
@@ -718,16 +858,23 @@ impl Upload {
             .bytes(2, key)
             .bytes(3, enc_hash)
             .string(4, path)
-            .uint64(
-                5,
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
-            );
+            .uint64(5, now_seconds());
         let mut thumb = Writer::new();
         if !self.thumbnail.is_empty() && self.kind != MediaKind::Audio {
             thumb.bytes(1, &self.thumbnail);
+        }
+        if let Some(poster) = poster {
+            let mut still = Writer::new();
+            still
+                .bytes(1, &poster.hash)
+                .bytes(2, &poster.encrypted_hash)
+                .string(3, &poster.path)
+                .bytes(4, &poster.key[..])
+                .uint64(5, now_seconds());
+            if let Some(id) = poster.object_id.as_deref().filter(|id| id.len() <= 512) {
+                still.string(6, id);
+            }
+            thumb.message(2, &still);
         }
         let w = self.width.max(1) as u64;
         let h = self.height.max(1) as u64;
@@ -757,6 +904,9 @@ impl Upload {
                 extra.uint64(2, h).uint64(3, w);
             }
             MediaKind::Video => {
+                if self.seconds > 0 {
+                    extra.uint64(1, self.seconds.into());
+                }
                 extra
                     .boolean(3, self.gif)
                     .uint64(4, h)
@@ -802,7 +952,7 @@ mod tests {
     #[test]
     fn an_upload_goes_where_the_web_client_puts_it() {
         let to = |file: &Upload| {
-            let url = upload_url(file, &[0xff; 32], &[0xfb; 32], "a+b/c=&d").unwrap();
+            let url = upload_url(upload_kind(file), &[0xff; 32], &[0xfb; 32], "a+b/c=&d").unwrap();
             assert_eq!(url.host_str(), Some("rupload.facebook.com"));
             let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
             assert_eq!(pairs.len(), 2);
@@ -864,10 +1014,11 @@ mod tests {
                 height: 300,
                 thumbnail: Zeroizing::new(Vec::new()),
                 gif: false,
+                seconds: 0,
                 voice_note: kind == MediaKind::Audio,
             };
             let key = [42; 32];
-            let data = seal(kind, &key, &file.bytes).unwrap();
+            let data = seal(key_info(kind), &key, &file.bytes).unwrap();
             let stub = stub_of(&file, &key, &Sha256::digest(&data), "/v1/file?sig=fake", None);
             let app = encode_media_application(&stub, &[1; 32], None).unwrap();
             let msg = decode_message(&encode_transport(&app, 5, None).unwrap()).unwrap();
@@ -876,16 +1027,16 @@ mod tests {
             };
             assert_eq!(decoded.kind, Some(kind));
             let d = descriptor(&decoded.transport_payload).unwrap();
-            assert_eq!(open(kind, &d, data.clone()).unwrap(), *file.bytes);
+            assert_eq!(open(key_info(kind), &d, data.clone()).unwrap(), *file.bytes);
             let mut altered = data;
             altered[3] ^= 1;
-            assert!(open(kind, &d, altered.clone()).is_none());
+            assert!(open(key_info(kind), &d, altered.clone()).is_none());
             let digest = Sha256::digest(&altered);
             let bad = Descriptor {
                 encrypted_hash: &digest,
                 ..d
             };
-            assert!(open(kind, &bad, altered).is_none());
+            assert!(open(key_info(kind), &bad, altered).is_none());
         }
     }
 
@@ -900,7 +1051,7 @@ mod tests {
             (MediaKind::Audio, 16, 42, "648d1c60ec6578126bee3700f75e43235516c34ff51ae0179164fe134e82a81b"),
         ] {
             let plain: Vec<u8> = (0..size).map(|i| (i * 31 % 251) as u8).collect();
-            let data = seal(kind, &[42; 32], &plain).unwrap();
+            let data = seal(key_info(kind), &[42; 32], &plain).unwrap();
             assert_eq!(data.len(), sealed);
             let digest: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
             assert_eq!(digest, hash, "{size}");
@@ -910,7 +1061,7 @@ mod tests {
     /// The stub of an upload whose bytes are in memory.
     fn stub_of(file: &Upload, key: &[u8], hash: &[u8], path: &str, object: Option<&str>) -> MediaStub {
         let plain = Sha256::digest(&*file.bytes);
-        file.stub(&plain, file.bytes.len() as u64, key, hash, path, object)
+        file.stub(&plain, file.bytes.len() as u64, key, hash, path, object, None)
     }
 
     fn varint(data: &[u8], number: u32) -> Option<u64> {
@@ -934,7 +1085,86 @@ mod tests {
             thumbnail: Zeroizing::new(vec![9; 8]),
             gif,
             voice_note: false,
+            seconds: 0,
         }
+    }
+
+    fn boxed(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        [&(body.len() as u32 + 8).to_be_bytes()[..], name, body].concat()
+    }
+
+    fn runs(file: &[u8]) -> u32 {
+        mp4_seconds(file.len() as u64, |at, buffer| {
+            file.get(at as usize..at as usize + buffer.len()).map(|part| buffer.copy_from_slice(part)).is_some()
+        })
+    }
+
+    #[test]
+    fn a_video_states_how_long_it_runs() {
+        let header = |scale: u32, ticks: u32| {
+            [&[0; 12][..], &scale.to_be_bytes(), &ticks.to_be_bytes(), &[0; 80]].concat()
+        };
+        let file = |body: &[u8]| {
+            [boxed(b"ftyp", b"isom"), boxed(b"mdat", &[7; 900]), boxed(b"moov", &[boxed(b"free", b""), boxed(b"mvhd", body)].concat())]
+                .concat()
+        };
+        assert_eq!(runs(&file(&header(1000, 4010))), 4);
+        assert_eq!(runs(&file(&header(600, 900))), 2);
+        assert_eq!(runs(&file(&header(1000, 20))), 1, "a moment is not nothing");
+        // Version 1 has longer numbers.
+        let long = [&[1, 0, 0, 0][..], &[0; 16], &1000u32.to_be_bytes(), &61_000u64.to_be_bytes(), &[0; 80]].concat();
+        assert_eq!(runs(&file(&long)), 61);
+        // A box with a 64-bit size before it.
+        let wide = [&1u32.to_be_bytes()[..], b"mdat", &24u64.to_be_bytes(), &[7; 8]].concat();
+        assert_eq!(runs(&[wide, boxed(b"moov", &boxed(b"mvhd", &header(10, 50)))].concat()), 5);
+        for wrong in [header(0, 9), header(9, 0), header(1, u32::MAX), header(1, 90_000), vec![2; 100], vec![0; 12]] {
+            assert_eq!(runs(&file(&wrong)), 0);
+        }
+        // Damaged files end the search without a panic.
+        let whole = file(&header(1000, 4010));
+        for cut in 0..whole.len() {
+            assert!(matches!(runs(&whole[..cut]), 0 | 4));
+        }
+        assert_eq!(runs(&[&3u32.to_be_bytes()[..], b"moov"].concat()), 0);
+        assert_eq!(runs(b""), 0);
+
+        let stated = |seconds| stub_of(&Upload { seconds, ..gif_upload("video/mp4", false, 480, 270) }, &[1; 32], &[2; 32], "/v1/f", None);
+        assert_eq!(video_seconds(&stated(4).transport_payload), Some(4));
+        assert_eq!(varint(field(&stated(4).transport_payload, 2).unwrap(), 4), Some(270));
+        assert_eq!(video_seconds(&stated(0).transport_payload), None);
+        assert_eq!(video_seconds(&stated(90_000).transport_payload), None);
+        assert_eq!(video_seconds(&[0x12, 4, 0x08, 1, 0x08, 2]), None);
+        assert_eq!(video_seconds(&[]), None);
+    }
+
+    #[test]
+    fn a_video_names_its_still() {
+        let file = gif_upload("video/mp4", false, 640, 360);
+        let picture = b"a still";
+        let sealed = seal(POSTER_KEYS, &[5; 32], picture).unwrap();
+        let still = Poster {
+            hash: Sha256::digest(picture).into(),
+            encrypted_hash: Sha256::digest(&sealed).into(),
+            key: Zeroizing::new([5; 32]),
+            path: "/v1/still?sig=fake".into(),
+            object_id: Some("synthetic".into()),
+        };
+        let stub = file.stub(&[1; 32], 64, &[2; 32], &[3; 32], "/v1/f", None, Some(&still));
+        let payload = &stub.transport_payload;
+        assert!(has_poster(payload));
+        let d = poster(payload).unwrap();
+        assert_eq!(d.path, "/v1/still?sig=fake");
+        assert_eq!(open(POSTER_KEYS, &d, sealed.clone()).unwrap(), picture);
+        // Its keys are its own, not the video's.
+        assert!(open(key_info(MediaKind::Video), &d, sealed).is_none());
+        // The video itself is found as before, and one without a still names none.
+        assert_eq!(descriptor(payload).unwrap().path, "/v1/f");
+        assert!(!has_poster(&stub_of(&file, &[1; 32], &[2; 32], "/v1/f", None).transport_payload));
+        assert!(!has_poster(b""));
+        let odd = Poster { path: "https://example.org/x".into(), ..still };
+        assert!(!has_poster(&file.stub(&[1; 32], 64, &[2; 32], &[3; 32], "/v1/f", None, Some(&odd)).transport_payload));
+        let url = upload_url(POSTER_TYPE, &[0xff; 32], &[1; 32], "a").unwrap();
+        assert!(url.path().starts_with("/wa-msgr/mms/preview/"));
     }
 
     #[test]
@@ -1020,6 +1250,7 @@ mod tests {
             height: 0,
             thumbnail: Zeroizing::new(vec![0, 0, 1, 4, 0, 40, 100]),
             gif: false,
+            seconds: 0,
             voice_note: true,
         };
         let stub = stub_of(&file, &[42; 32], &[8; 32], "/v1/audio", None);
@@ -1051,6 +1282,7 @@ mod tests {
             height: 30,
             thumbnail: Zeroizing::new(jpeg.to_vec()),
             gif: false,
+            seconds: 0,
             voice_note: false,
         };
         let stub = stub_of(&file, &[1; 32], &[2; 32], "/v1/file", None);

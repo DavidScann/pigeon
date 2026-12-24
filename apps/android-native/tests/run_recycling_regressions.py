@@ -12,7 +12,7 @@ SHIMS = {
     "android/graphics/Color.java": """package android.graphics; public final class Color {public static final int WHITE=0xffffffff; public static int rgb(int r,int g,int b){return 0xff000000|r<<16|g<<8|b;}}""",
     "android/graphics/Typeface.java": """package android.graphics; public final class Typeface {public static final int NORMAL=0,BOLD=1; private final int style; private Typeface(int style){this.style=style;} public static Typeface create(String family,int style){return new Typeface(style);} public int getStyle(){return style;}}""",
     "android/graphics/drawable/Drawable.java": """package android.graphics.drawable; public class Drawable {public final int color,radius; public Drawable(int color,int radius){this.color=color;this.radius=radius;}}""",
-    "android/text/TextUtils.java": """package android.text; public final class TextUtils {public enum TruncateAt {START,END}}""",
+    "android/text/TextUtils.java": """package android.text; public final class TextUtils {public enum TruncateAt {START,MIDDLE,END}}""",
     "android/view/Gravity.java": """package android.view; public final class Gravity {public static final int CENTER_VERTICAL=16,CENTER=17,RIGHT=5,LEFT=3;}""",
     "android/view/View.java": """package android.view;
 import android.content.Context;import android.graphics.drawable.Drawable;

@@ -342,7 +342,7 @@ pub(super) fn sealed(
     // some of them a few bytes under it, take the file path.
     if let Some(length) = stated.filter(|length| *length <= (MAX_BYTES + TAG) as u64) {
         let mut data = memory(body, length, MAX_BYTES + TAG, target)?;
-        return open(kind, descriptor, std::mem::take(&mut *data))
+        return open(super::key_info(kind), descriptor, std::mem::take(&mut *data))
             .map(|plain| Received::Memory(Zeroizing::new(plain)))
             .ok_or(Refusal::Failed);
     }

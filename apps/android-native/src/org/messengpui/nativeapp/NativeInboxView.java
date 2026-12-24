@@ -132,6 +132,12 @@ final class NativeInboxView {
         default void loadNow(NativeInbox.Message row) {}
         /** Whether older rows are asked for only once the reader is at the end of what is saved. */
         default boolean sparingData() { return false; }
+        /** Whether a file is shown as a card with its name and size. */
+        default boolean namesFiles() { return false; }
+        /** What is known of a file or video now, or null; then {@code later} is told once it was read. */
+        default MediaFacts.Fact fact(NativeInbox.Message row, java.util.function.Consumer<MediaFacts.Fact> later) {
+            return null;
+        }
         /** Whether voice messages and audio files play in their own bubble. */
         default boolean playsVoice() { return false; }
         /**

@@ -29,7 +29,29 @@ public final class ReadableRowsViewTest {
         @Override public void openMap(String geoUri) { mapped.add(geoUri); }
         @Override public void avatar(TextView view, String key) {}
         @Override public void earlierTexts(NativeInbox.Message row) { listed.add(row); }
-        @Override public void openMedia(NativeInbox.Message row) {}
+        final List<NativeInbox.Message> opened = new ArrayList<>();
+        final List<Runnable> work = new ArrayList<>();
+        String plainName;
+        long session = 1, size = 24;
+        int reads;
+        final MediaFacts facts = new MediaFacts(new MediaFacts.Files() {
+            @Override public long session() { return session; }
+            @Override public String name(long s, NativeInbox.Message row) { reads++; return plainName; }
+            @Override public long size(long s, NativeInbox.Message row) { return size; }
+            @Override public int seconds(long s, NativeInbox.Message row) { reads++; return 4; }
+        }, work::add, Runnable::run);
+
+        void read() {
+            List<Runnable> now = new ArrayList<>(work);
+            work.clear();
+            for (Runnable one : now) one.run();
+        }
+
+        @Override public boolean namesFiles() { return true; }
+        @Override public long mediaStamp(NativeInbox.Message row) { return 1; }
+        @Override public MediaFacts.Fact fact(NativeInbox.Message row,
+                java.util.function.Consumer<MediaFacts.Fact> later) { return facts.of(row, later); }
+        @Override public void openMedia(NativeInbox.Message row) { opened.add(row); }
         @Override public void pick(String thread, NativeSendBar bar) {}
         @Override public int accent(String thread) { return Palette.LIGHT.outgoing; }
         @Override public void details(String thread, Runnable refresh, Runnable search) {}
@@ -114,6 +136,70 @@ public final class ReadableRowsViewTest {
         look.mapped.clear();
         old.performClick();
         check(look.mapped.isEmpty(), "a button of an earlier binding opens nothing");
+    }
+
+    private static void aFileIsACardWithItsNameAndSize() {
+        NativeInbox.Message sealed = message("77", NativeInbox.KIND_DOCUMENT, "notes.txt", false, false);
+        LinearLayout row = (LinearLayout) adapter(sealed).getView(0, null, null);
+        ReadableCard card = card(row);
+        check(card != null && texts(card).equals(Arrays.asList("notes.txt")), "the name before the size is read");
+        check(row.getChildAt(4).getVisibility() == View.GONE, "the name is not said twice");
+        look.read();
+        check(texts(card).equals(Arrays.asList("notes.txt", "24 B")), texts(card).toString());
+        check(card.performClick() && look.opened.equals(Collections.singletonList(sealed)), "a tap opens it");
+        int before = look.reads;
+        check(texts(card((LinearLayout) adapter(sealed).getView(0, null, null))).size() == 2 && look.reads == before,
+                "known at once the second time");
+
+        // A plain one keeps its caption in the bubble, and its name comes with the attachment.
+        look.plainName = "plan.pdf";
+        look.size = 0;
+        NativeInbox.Message plain = message("mid.$a", NativeInbox.KIND_DOCUMENT, "sample words", false, false);
+        row = (LinearLayout) adapter(plain).getView(0, null, null);
+        check(texts(card(row)).equals(Arrays.asList("File")), texts(card(row)).toString());
+        look.read();
+        check(texts(card(row)).equals(Arrays.asList("plan.pdf")), texts(card(row)).toString());
+        check(row.getChildAt(4).getVisibility() == View.VISIBLE
+                && "sample words".contentEquals(((TextView) row.getChildAt(4)).getText()), "the caption stays");
+
+        // A row reused before its facts arrive is not written over.
+        NativeInbox.Message slow = message("78", NativeInbox.KIND_DOCUMENT, "slow.txt", false, false);
+        NativeInboxAdapter both = adapter(slow, message("t", NativeInbox.KIND_TEXT, "sample", false, false));
+        row = (LinearLayout) both.getView(1, null, null);
+        both.getView(0, row, null);
+        look.read();
+        check(card(row).getVisibility() == View.GONE, "the card of an earlier binding stays away");
+
+        // An unsent file has no card.
+        check(card((LinearLayout) adapter(message("79", NativeInbox.KIND_DOCUMENT, "gone.txt", false, true))
+                .getView(0, null, null)) == null, "unsent");
+    }
+
+    private static void lengthsRead() {
+        NativeInbox.Message video = message("80", NativeInbox.KIND_VIDEO, "", false, false);
+        List<Integer> told = new ArrayList<>();
+        int before = look.reads;
+        check(look.facts.of(video, fact -> told.add(fact.seconds)) == null
+                && look.facts.of(video, fact -> told.add(fact.seconds)) == null, "not known yet");
+        look.read();
+        check(told.equals(Arrays.asList(4, 4)) && look.reads == before + 1, "one read tells both");
+        check(look.facts.of(video, null).seconds == 4, "then it is known");
+        check(MediaFacts.length(0).isEmpty() && "0:04".equals(MediaFacts.length(4))
+                && "12:30".equals(MediaFacts.length(750)) && "1:02:03".equals(MediaFacts.length(3723)), "lengths");
+        // Nothing is asked without a session, nor told after it changed.
+        look.session = 0;
+        NativeInbox.Message other = message("81", NativeInbox.KIND_VIDEO, "", false, false);
+        check(look.facts.of(other, null) == null && look.work.isEmpty(), "no session, no read");
+        look.session = 1;
+        look.facts.of(other, fact -> told.add(9));
+        look.session = 2;
+        look.read();
+        check(told.size() == 2, "another session's answer is dropped");
+        look.session = 1;
+        // A failed read is asked again.
+        look.facts.of(other, fact -> told.add(fact.seconds));
+        look.read();
+        check(told.size() == 3, "asked again");
     }
 
     private static void typedWordsStayAndALiveOneIsNeverCurrent() {
@@ -209,6 +295,8 @@ public final class ReadableRowsViewTest {
 
     public static void main(String[] args) {
         aPlaceIsACardThatOpensOnlyOnATap();
+        aFileIsACardWithItsNameAndSize();
+        lengthsRead();
         typedWordsStayAndALiveOneIsNeverCurrent();
         anUnsentOrUnreadOneHasNoCard();
         aPollShowsItsWordsAndNoVoteButtons();

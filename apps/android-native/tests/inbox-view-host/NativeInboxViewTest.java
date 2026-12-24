@@ -1792,7 +1792,7 @@ public final class NativeInboxViewTest {
 
     private static void groupedMessages() {
         NativeInbox.Message[] messages = new NativeInbox.Message[5];
-        long[] times = {0, 299999, 599999, 1499999, 1500000};
+        long[] times = {0, 299999, 599999, 1199999, 1200000};
         for (int i = 0; i < times.length; i++) {
             messages[4 - i] = new NativeInbox.Message("i" + i, "friends", i == 4 ? "Jade" : "Arun",
                     "message " + i, times[i]);
@@ -1809,7 +1809,7 @@ public final class NativeInboxViewTest {
                 TextView body = (TextView) row.getChildAt(4);
                 boolean stamp = i == 0 || i == 3;
                 check((date.getVisibility() == View.VISIBLE) == stamp && (date.getText().length() > 0) == stamp,
-                        "timestamp on first row and after 15 minutes");
+                        "timestamp on first row and after 10 minutes");
                 check((sender.getVisibility() == View.VISIBLE) == (i != 1)
                         && (i == 1 ? "" : i == 4 ? "Jade" : "Arun").contentEquals(sender.getText()),
                         "new sender or five minute gap starts a group");

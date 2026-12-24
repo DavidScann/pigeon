@@ -1293,6 +1293,40 @@ mod jni_boundary {
         })).ok().flatten().unwrap_or(0) as jlong
     }
 
+    /// The still a received encrypted video points at, fetched from Meta's media host, or null.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeGallery_posterNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>,
+    ) -> jni::sys::jbyteArray {
+        catch_unwind(AssertUnwindSafe(|| {
+            use messenger_core::sqlite::inbox::MessageKind;
+            let shared = super::session(handle as u64)?;
+            let thread = crate::inbox_jni::identifier(&mut env, &thread).ok()?;
+            let id = crate::inbox_jni::identifier(&mut env, &id).ok()?;
+            if !matches!(shared.attachment_kind(&thread, &id)?, (MessageKind::Video | MessageKind::Gif, true)) {
+                return None;
+            }
+            let bytes = shared.poster(thread, id)?;
+            super::session(handle as u64)?;
+            Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
+        })).ok().flatten().unwrap_or(std::ptr::null_mut())
+    }
+
+    /// The stated length in seconds of a received encrypted video, or 0 when unknown. No network request.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeGallery_secondsNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread: JString<'_>, id: JString<'_>,
+    ) -> jint {
+        catch_unwind(AssertUnwindSafe(|| {
+            use messenger_core::sqlite::inbox::MessageKind;
+            let shared = super::session(handle as u64)?;
+            let thread = crate::inbox_jni::identifier(&mut env, &thread).ok()?;
+            let id = crate::inbox_jni::identifier(&mut env, &id).ok()?;
+            if shared.attachment_kind(&thread, &id)? != (MessageKind::Video, true) { return None; }
+            shared.video_seconds(&id)
+        })).ok().flatten().unwrap_or(0) as jint
+    }
+
     /// An in-memory hint for the already checked sticker list. A send still
     /// validates this catalog ID and its exact source against current history.
     #[unsafe(no_mangle)]
@@ -1339,7 +1373,8 @@ mod jni_boundary {
         mime: JString<'_>, bytes: JByteArray<'_>, sticker: jboolean, gif: jboolean, voice_note: jboolean,
         width: jint, height: jint, thumbnail: JByteArray<'_>, caption: JString<'_>,
     ) -> jlong {
-        use messenger_e2ee::media::{kind_for, Upload, MAX_BYTES};
+        use messenger_e2ee::media::{kind_for, mp4_seconds, Upload, MAX_BYTES};
+        use messenger_protocol::e2ee_message::MediaKind;
         catch_unwind(AssertUnwindSafe(|| {
             let shared = super::session(handle as u64)?;
             if !shared.sending_allowed() || !(1..=MAX_BYTES).contains(&(env.get_array_length(&bytes).ok()? as usize)) {return None;}
@@ -1362,8 +1397,14 @@ mod jni_boundary {
             if route != super::SEND_ENCRYPTED { return None; }
             let kind = kind_for(&mime, sticker!=JNI_FALSE, gif!=JNI_FALSE, voice_note!=JNI_FALSE)?;
             if !(0..=32768).contains(&width) || !(0..=32768).contains(&height) || env.get_array_length(&thumbnail).ok()? > 32768 {return None;}
+            let bytes = Zeroizing::new(env.convert_byte_array(&bytes).ok()?);
+            let seconds = if kind == MediaKind::Video {
+                mp4_seconds(bytes.len() as u64, |at, buffer| {
+                    bytes.get(at as usize..at as usize + buffer.len()).map(|part| buffer.copy_from_slice(part)).is_some()
+                })
+            } else { 0 };
             let file = Upload {kind, name, mime, width:width as u32, height:height as u32,
-                thumbnail: Zeroizing::new(env.convert_byte_array(&thumbnail).ok()?), bytes:Zeroizing::new(env.convert_byte_array(&bytes).ok()?),
+                thumbnail: Zeroizing::new(env.convert_byte_array(&thumbnail).ok()?), bytes, seconds,
                 gif: gif!=JNI_FALSE, voice_note: voice_note!=JNI_FALSE};
             shared.enqueue(&thread, &caption, Some(file)).map(|v| v as jlong)
         })).ok().flatten().unwrap_or(0)

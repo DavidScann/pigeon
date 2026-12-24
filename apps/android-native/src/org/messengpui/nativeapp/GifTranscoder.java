@@ -245,8 +245,16 @@ final class GifTranscoder {
     }
 
     /** Shared with photos and picked videos. The JNI upload limit is 32 KiB. */
-    static byte[] jpeg(Bitmap frame) {
-        float factor = Math.min(1f, 160f / Math.max(frame.getWidth(), frame.getHeight()));
+    static byte[] jpeg(Bitmap frame) { return jpeg(frame, 160f); }
+
+    /** The still of a video, which receivers show at the width of a bubble until it is played. */
+    static byte[] still(Bitmap frame) {
+        byte[] large = jpeg(frame, 320f);
+        return large.length > 0 ? large : jpeg(frame);
+    }
+
+    private static byte[] jpeg(Bitmap frame, float edge) {
+        float factor = Math.min(1f, edge / Math.max(frame.getWidth(), frame.getHeight()));
         Bitmap small = Bitmap.createScaledBitmap(frame, Math.max(1, Math.round(frame.getWidth() * factor)),
                 Math.max(1, Math.round(frame.getHeight() * factor)), true);
         ByteArrayOutputStream out = new ByteArrayOutputStream();

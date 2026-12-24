@@ -697,6 +697,16 @@ impl Shared {
         media::thumbnail(&payload).map(|(bytes, _, _)| Zeroizing::new(bytes))
     }
 
+    /// The still a video's descriptor points at, fetched like the video itself. Senders other than this app
+    /// put none inside the descriptor.
+    pub(crate) fn poster(&self, thread: String, id: String) -> Option<Zeroizing<Vec<u8>>> {
+        let named = media::has_poster(&self.descriptor(&id)?.read().ok()??);
+        if !named { return None; }
+        self.fetch_sealed(thread, id, |host, kind, payload| {
+            if kind == MediaKind::Video { host.poster(payload).map(Zeroizing::new) } else { None }
+        })
+    }
+
     /// The size the saved descriptor states. One local read, like the thumbnail.
     pub(crate) fn media_size(&self, id: &str) -> Option<u64> {
         if stopping(self) { return None; }
@@ -712,6 +722,12 @@ impl Shared {
         let mut out = Zeroizing::new(seconds.to_be_bytes().to_vec());
         out.extend_from_slice(bars);
         Some(out)
+    }
+
+    /// The length a saved video descriptor states, in seconds. One local read, like the thumbnail.
+    pub(crate) fn video_seconds(&self, id: &str) -> Option<u32> {
+        if stopping(self) { return None; }
+        media::video_seconds(&self.descriptor(id)?.read().ok()??)
     }
 
     pub(crate) fn gif_playback(&self, id: &str) -> bool {
@@ -3570,7 +3586,7 @@ mod tests {
 
     fn upload(kind: MediaKind) -> Upload {
         Upload { kind, name: "synthetic.bin".into(), mime: "application/octet-stream".into(), bytes: Zeroizing::new(vec![1; 8]),
-            width: 1, height: 1, thumbnail: Zeroizing::new(Vec::new()), gif: false, voice_note: kind == MediaKind::Audio }
+            width: 1, height: 1, thumbnail: Zeroizing::new(Vec::new()), gif: false, voice_note: kind == MediaKind::Audio, seconds: 0 }
     }
 
     fn confirmed_now() -> SendOutcome {
@@ -3904,7 +3920,7 @@ mod tests {
         registered(&shared, E2eePhase::Online, None);
         let upload = |kind| Upload {
             kind, name: "lake.png".into(), mime: "image/png".into(), bytes: Zeroizing::new(vec![9, 7]),
-            width: 1, height: 1, thumbnail: Zeroizing::new(Vec::new()), gif: false, voice_note: false,
+            width: 1, height: 1, thumbnail: Zeroizing::new(Vec::new()), gif: false, voice_note: false, seconds: 0,
         };
         let caption = "synthetic caption 🎿\n雪";
         for kind in [MediaKind::Sticker, MediaKind::Document, MediaKind::Audio] {

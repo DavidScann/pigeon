@@ -33,7 +33,7 @@ def main():
         "MessageActions", "MessageActionIcon", "MessageOverlay", "MessageOverlayPlacement",
         "ComposerPanel", "ComposerPanelState", "ComposerFold", "AttachChoices", "AttachSheet", "AttachmentInput", "MediaData", "MediaFiles", "MediaTransfer", "MediaCleaner", "LargeAttachment", "FileBatch", "HoldToRecord", "HoldToSize", "PictureInput",
         "EmojiCatalog", "EmojiSearch",
-        "VoiceBubble", "VoicePlayer", "VoiceRows", "TypingDots","ChatMotion",
+        "VoiceBubble", "VoicePlayer", "VoiceRows", "MediaFacts", "TypingDots","ChatMotion",
         "ScreenParts", "PinnedList", "ViewerAnswer", "ReactionSheet", "SettingsRows", "SettingsList", "DarkMode", "LogOutQuestion", "ActiveStatus", "ActiveStatusQuestion", "MessengerSyncState",
         "ChatDetails", "CompareKeys", "ExpiryRules", "PersonPage", "DoubleTap", "PullRefresh", "RecentPanel", "SwipeRow", "DataSaver", "PhotoRuns", "PhotoGridRow", "Presence", "PresenceDot", "ActiveRow", "TabRules", "MainTabs",
     )]

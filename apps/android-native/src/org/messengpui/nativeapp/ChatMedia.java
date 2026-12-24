@@ -83,6 +83,18 @@ final class ChatMedia {
         return kind == NativeInbox.KIND_IMAGE || kind == NativeInbox.KIND_STICKER;
     }
 
+    /**
+     * Whether a larger picture follows the still inside the message. An encrypted video from Messenger holds none
+     * and points at one instead, which is fetched like a photo but never in place of the video.
+     */
+    private static boolean fetches(int kind, long token, boolean still) {
+        return loadsFull(kind) || kind == NativeInbox.KIND_VIDEO && token == 0 && !still;
+    }
+
+    private byte[] fetch(long handle, NativeInbox.Message row, long token) {
+        return loadsFull(row.kind) ? source.load(handle, row, token) : source.poster(handle, row);
+    }
+
     /** Directory name for one account's profile pictures. Account ids are decimal; anything else is flattened. */
     static String avatarDirectory(String account) {
         StringBuilder name = new StringBuilder("avatars-");
@@ -188,6 +200,7 @@ final class ChatMedia {
         }
     }
     private final WebChatTools.MediaSource source;
+    private final MediaFacts facts;
     private final DataSaver saver;
     /** Attachments the person tapped to load while the network was spared, by thread and message. */
     private final Set<String> asked = new HashSet<>();
@@ -247,7 +260,8 @@ final class ChatMedia {
         previews.evictAll();
     };
 
-    ChatMedia(Activity activity, String account, WebChatTools.MediaSource source) {
+    ChatMedia(Activity activity, String account, WebChatTools.MediaSource source, MediaFacts facts) {
+        this.facts = facts;
         this.source = source;
         saver = new DataSaver(activity);
         this.activity = activity;
@@ -311,7 +325,7 @@ final class ChatMedia {
         view.setTag(key);
         shown.put(view, key);
         visible.add(key);
-        view.setForeground(row.kind == NativeInbox.KIND_VIDEO ? new PlayMark() : null);
+        view.setForeground(row.kind == NativeInbox.KIND_VIDEO ? playMark(row) : null);
         if (cached != null) {
             view.setImageBitmap(cached.bitmap);
             return true;
@@ -322,7 +336,8 @@ final class ChatMedia {
                 || !retryAllowed(failedAt.get(job), System.currentTimeMillis()) || !loadingPreviews.add(job))
             return true;
         try {
-            (token == 0 ? local : loader).execute(() -> {
+            boolean clip = token == 0 && row.kind == NativeInbox.KIND_VIDEO && !saver.sparing();
+            (token == 0 && !clip ? local : loader).execute(() -> {
                 Bitmap decoded = null;
                 byte[] jpeg = null;
                 boolean tried = false;
@@ -330,6 +345,7 @@ final class ChatMedia {
                     if (current(handle, key)) {
                         tried = true;
                         jpeg = source.preview(handle, row, token);
+                        if (jpeg == null && clip) jpeg = source.poster(handle, row);
                         if (jpeg != null) decoded = WebChatTools.sample(jpeg, THUMBNAIL_EDGE);
                     }
                 } catch (RuntimeException | UnsatisfiedLinkError | OutOfMemoryError ignored) {
@@ -447,7 +463,7 @@ final class ChatMedia {
         visible.add(key);
         // A row bound again while it moves keeps moving: its still and play mark stay away.
         if (!motion.moving(view, key)) {
-            style(view, row.kind, cached, maxWidthPx);
+            style(view, row, cached, maxWidthPx);
             if (cached == null) view.setImageDrawable(new PictureMark(palette.muted));
             else view.setImageBitmap(cached.bitmap);
         }
@@ -502,7 +518,7 @@ final class ChatMedia {
         shown.put(view, job);
         visible.add(job);
         boolean held = held(row);
-        view.setForeground(row.kind == NativeInbox.KIND_VIDEO ? new PlayMark()
+        view.setForeground(row.kind == NativeInbox.KIND_VIDEO ? playMark(row)
                 : held && !whole && loadsFull(row.kind) ? new LoadMark() : null);
         if (cached != null) view.setImageBitmap(cached.bitmap);
         else view.setImageDrawable(new PictureMark(palette.muted));
@@ -553,10 +569,10 @@ final class ChatMedia {
                     if (data != null) decoded = square(data, edge, token == 0 ? THUMBNAIL_EDGE : PREVIEW_EDGE);
                 }
                 // A plain photo whose preview cannot be had is loaded whole, as in a row of its own.
-                if (decoded == null && loadsFull(row.kind) && (!still || token != 0)) {
+                if (decoded == null && (still ? token != 0 && loadsFull(row.kind) : fetches(row.kind, token, false))) {
                     if (data != null) Arrays.fill(data, (byte)0);
                     full = true;
-                    data = source.load(handle, row, token);
+                    data = fetch(handle, row, token);
                     if (data != null) decoded = square(data, edge, PREVIEW_EDGE);
                 }
             }
@@ -581,14 +597,14 @@ final class ChatMedia {
                 view.setImageBitmap(result);
                 if ((full || token != 0) && waits(view)) view.setForeground(null);
             }
-        } else if (asked && (full || !loadsFull(row.kind))) {
+        } else if (asked && (full || !fetches(row.kind, token, false))) {
             failedAt.put(job, System.currentTimeMillis());
             return;
         }
         // What asks the network waits while that is spared; the still came with the message.
         if (held(row) && (asked || !still || token != 0)) return;
         // Now the full photo behind an embedded still, or a request skipped while scrolled away.
-        if (still && token == 0 && asked && loadsFull(row.kind) && loadingPreviews.add(job)) {
+        if (still && token == 0 && asked && fetches(row.kind, token, result != null) && loadingPreviews.add(job)) {
             askCell(loader, handle, row, key, job, token, edge, false);
         } else if (!asked && loadingPreviews.add(job)) {
             askCell(loader, handle, row, key, job, token, edge, still);
@@ -712,7 +728,7 @@ final class ChatMedia {
                     if (!current(handle, key)) { loadingPreviews.remove(key); return; }
                     if (result != null) deliverPreview(row, key, result, token != 0);
                     boolean held = held(row);
-                    if (loadsFull(row.kind) && (token == 0 || result == null) && !held)
+                    if (fetches(row.kind, token, result != null) && (token == 0 || result == null) && !held)
                         requestFull(handle, row, key, token);
                     // Held for a tap is not a failure, also where no small version came with the message.
                     else finishLoad(handle, row, key, result != null || held);
@@ -735,7 +751,7 @@ final class ChatMedia {
                 if (!motion.moving(view, key)) {
                     view.setImageBitmap(bitmap);
                     if (!(view instanceof Tile)) {
-                        style(view, row.kind, sized, dp(PHOTO_WIDTH_DP));
+                        style(view, row, sized, dp(PHOTO_WIDTH_DP));
                         if (!full && loadsFull(row.kind) && held(row)) view.setForeground(new LoadMark());
                     }
                 }
@@ -770,7 +786,8 @@ final class ChatMedia {
         }
     }
 
-    private void style(ImageView view, int kind, Sized known, int maxWidthPx) {
+    private void style(ImageView view, NativeInbox.Message row, Sized known, int maxWidthPx) {
+        int kind = row.kind;
         boolean sticker = kind == NativeInbox.KIND_STICKER;
         int screen = activity.getResources().getDisplayMetrics().widthPixels;
         int maxWidth = sticker ? dp(STICKER_DP) : Math.max(dp(MIN_SIDE_DP), Math.min(Math.min(maxWidthPx, dp(PHOTO_WIDTH_DP)), screen * 7 / 10));
@@ -793,7 +810,7 @@ final class ChatMedia {
             }
         });
         view.setClipToOutline(!sticker);
-        view.setForeground(kind == NativeInbox.KIND_VIDEO ? new PlayMark() : null);
+        view.setForeground(row.kind == NativeInbox.KIND_VIDEO ? playMark(row) : null);
     }
 
     /** The media token a preview key was made with: 0 for an encrypted attachment. */
@@ -811,7 +828,7 @@ final class ChatMedia {
                 int era = moving.era();
                 try {
                     if (current(handle, key)) {
-                        data = source.load(handle, row, token);
+                        data = fetch(handle, row, token);
                         if (data != null) decoded = WebChatTools.sample(data, PREVIEW_EDGE);
                         moves = canMove && decoded != null && data.length <= ChatMotion.MAX_FILE
                                 && ChatMotion.animated(data);
@@ -1103,8 +1120,27 @@ final class ChatMedia {
         @Override @SuppressWarnings("deprecation") public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 
-    /** A dark disc with a white arrow, drawn over the thumbnail of a video. */
+    /** The mark of a video, which gets its length once that was read. A GIF has none. */
+    private PlayMark playMark(NativeInbox.Message row) {
+        PlayMark mark = new PlayMark(dp(1));
+        if (row.gif) return mark;
+        MediaFacts.Fact fact = facts.of(row, read -> mark.runs(read.seconds));
+        if (fact != null) mark.runs(fact.seconds);
+        return mark;
+    }
+
+    /** A dark disc with a white arrow, drawn over the thumbnail of a video, and its length in the corner. */
     private static final class PlayMark extends Drawable {
+        private final float dp;
+        private String length = "";
+
+        PlayMark(float dp) { this.dp = dp; }
+
+        void runs(int seconds) {
+            length = MediaFacts.length(seconds);
+            invalidateSelf();
+        }
+
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path arrow = new Path();
 
@@ -1121,6 +1157,16 @@ final class ChatMedia {
             arrow.close();
             paint.setColor(PLAY_ARROW);
             canvas.drawPath(arrow, paint);
+            if (length.isEmpty()) return;
+            paint.setTextSize(12 * dp);
+            float wide = paint.measureText(length) + 12 * dp, high = 20 * dp, gap = 8 * dp;
+            // A small tile keeps only its arrow.
+            if (b.width() < wide + 2 * gap || b.height() < 4 * high) return;
+            float left = b.right - gap - wide, top = b.bottom - gap - high;
+            paint.setColor(PLAY_DISC);
+            canvas.drawRoundRect(left, top, left + wide, top + high, high / 2, high / 2, paint);
+            paint.setColor(PLAY_ARROW);
+            canvas.drawText(length, left + 6 * dp, top + high / 2 - (paint.ascent() + paint.descent()) / 2, paint);
         }
 
         @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }

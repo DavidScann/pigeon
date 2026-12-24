@@ -78,6 +78,7 @@ final class WebChatTools implements NativeInboxView.Features {
     private volatile long mediaGeneration;
     private final MediaSource source;
     private final VoiceRows sounding;
+    private final MediaFacts facts;
     private final Runnable voiceRemoved;
     /** Two, so that a second message does not wait behind the download of the first. */
     private final ThreadPoolExecutor sounds = new ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS,
@@ -198,7 +199,17 @@ final class WebChatTools implements NativeInboxView.Features {
             public String read() { return stickerPrefs == null ? null : stickerPrefs.getString("favorites", null); }
             public void write(String value) { if (stickerPrefs != null) stickerPrefs.edit().putString("favorites", value).apply(); }
         });
-        media = new ChatMedia(activity, account, source);
+        facts = new MediaFacts(new MediaFacts.Files() {
+            @Override public long session() { return source.session(); }
+            @Override public String name(long session, NativeInbox.Message row) {
+                NativeWebSession.Part[] parts = source.parts(session, row);
+                if (parts == null || parts.length != 1) return null;
+                return parts[0].token == 0 ? row.body : parts[0].filename;
+            }
+            @Override public long size(long session, NativeInbox.Message row) { return source.size(session, row); }
+            @Override public int seconds(long session, NativeInbox.Message row) { return source.seconds(session, row); }
+        }, sounds, activity::runOnUiThread);
+        media = new ChatMedia(activity, account, source, facts);
         videos = new VideoSends(activity, this);
         stickerSaver = new DataSaver(activity);
         presence = new ChatPresence(activity);
@@ -291,6 +302,7 @@ final class WebChatTools implements NativeInboxView.Features {
         discardVoiceNote();
         MessageExpiry.offRemoved(voiceRemoved);
         sounding.close();
+        facts.close();
         sounds.shutdown();
         media.dispose();
         drafts.dispose();
@@ -1864,6 +1876,12 @@ final class WebChatTools implements NativeInboxView.Features {
         sounding.bind(view, row, said, told);
     }
 
+    @Override public boolean namesFiles() { return true; }
+
+    @Override public MediaFacts.Fact fact(NativeInbox.Message row, Consumer<MediaFacts.Fact> later) {
+        return facts.of(row, later);
+    }
+
     @Override public void leftChat() {
         location.end();
         closeHistory();
@@ -3061,7 +3079,7 @@ final class WebChatTools implements NativeInboxView.Features {
         try {
             Movie movie = "video/mp4".equals(mime) ? movie(ChatPlayer.source(data)) : null;
             byte[] thumbnail = encrypted && movie != null && movie.preview != null
-                    ? GifTranscoder.jpeg(movie.preview) : new byte[0];
+                    ? GifTranscoder.still(movie.preview) : new byte[0];
             NativeSendFlow.File file = new NativeSendFlow.File(name, mime, data,
                     movie == null ? 0 : movie.width, movie == null ? 0 : movie.height, thumbnail);
             if (preview != null && movie != null) preview[0] = movie.preview;
@@ -3213,7 +3231,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 Encoded encoded = made;
                 Movie shown = movie;
                 byte[] thumbnail = failure == null && encrypted && shown != null && shown.preview != null
-                        ? GifTranscoder.jpeg(shown.preview) : new byte[0];
+                        ? GifTranscoder.still(shown.preview) : new byte[0];
                 String refusal = failure == null ? null : LargePick.refusal(failure, limit);
                 boolean failed = failure != null;
                 activity.runOnUiThread(() -> {
@@ -3806,7 +3824,8 @@ final class WebChatTools implements NativeInboxView.Features {
             bounds.outHeight = movie.height;
             picture = movie.preview;
         }
-        byte[] thumbnail = encrypted && picture != null ? GifTranscoder.jpeg(picture) : new byte[0];
+        byte[] thumbnail = !encrypted || picture == null ? new byte[0]
+                : "video/mp4".equals(mime) ? GifTranscoder.still(picture) : GifTranscoder.jpeg(picture);
         return new Encoded(new NativeSendFlow.File(title,mime,raw,sticker,encrypted && loop && "video/mp4".equals(mime),
                 Math.max(0,bounds.outWidth),Math.max(0,bounds.outHeight),thumbnail), picture);
     }
@@ -3878,6 +3897,10 @@ final class WebChatTools implements NativeInboxView.Features {
         boolean loop(long session, NativeInbox.Message row);
         /** The stated size of the attachment, or 0 when unknown. */
         default long size(long session, NativeInbox.Message row) { return 0; }
+        /** The still an encrypted video points at, fetched on a worker, or null. */
+        default byte[] poster(long session, NativeInbox.Message row) { return null; }
+        /** The stated length of a video in seconds, or 0 when unknown. */
+        default int seconds(long session, NativeInbox.Message row) { return 0; }
         /** A voice note's stated length and bars, as {@link NativeWebSession#voiceNative} gives them, or null. */
         default byte[] voice(long session, NativeInbox.Message row) { return null; }
     }
@@ -3941,6 +3964,12 @@ final class WebChatTools implements NativeInboxView.Features {
         }
         @Override public long size(long s, NativeInbox.Message row) {
             return NativeGallery.sizeNative(s, row.threadId, row.id);
+        }
+        @Override public byte[] poster(long s, NativeInbox.Message row) {
+            return NativeGallery.posterNative(s, row.threadId, row.id);
+        }
+        @Override public int seconds(long s, NativeInbox.Message row) {
+            return NativeGallery.secondsNative(s, row.threadId, row.id);
         }
     }
 

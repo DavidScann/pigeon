@@ -36,7 +36,7 @@ struct Sent {
 impl Sent {
     fn new(size: usize) -> Self {
         let plain = pattern(size);
-        let data = seal(MediaKind::Video, &KEY, &plain).unwrap();
+        let data = seal(key_info(MediaKind::Video), &KEY, &plain).unwrap();
         let hash = Sha256::digest(&plain).into();
         let encrypted_hash = Sha256::digest(&data).into();
         Self { plain, data, hash, encrypted_hash }
@@ -296,7 +296,7 @@ fn receiving_holds_the_same_memory_for_any_size() {
 #[test]
 fn the_small_path_is_the_old_decryption() {
     let sent = Sent::new(4096);
-    assert_eq!(open(MediaKind::Video, &sent.descriptor(), sent.data.clone()).unwrap(), sent.plain);
+    assert_eq!(open(key_info(MediaKind::Video), &sent.descriptor(), sent.data.clone()).unwrap(), sent.plain);
 }
 
 /// `length` bytes of [`pattern`] without holding them.

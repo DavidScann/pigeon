@@ -45,7 +45,7 @@ import org.messengpui.nativeapp.NativeInboxController.HistoryPosition;
 /** Displays immutable inbox snapshots. List positions never stand in for opaque IDs. */
 final class NativeInboxAdapter extends BaseAdapter {
     private static final long GROUP_GAP_MS = 5 * 60 * 1000;
-    private static final long TIME_GAP_MS = 15 * 60 * 1000;
+    private static final long TIME_GAP_MS = 10 * 60 * 1000;
     /** A sender's picture beside their run of messages, and the room kept for it beside the others. */
     private static final int PICTURE_DP = 28, GUTTER_DP = 36;
     /** The room at the end of our own rows for the state mark, and what is left between it and the edge. */
@@ -1068,7 +1068,12 @@ final class NativeInboxAdapter extends BaseAdapter {
             preview.fallback = null;
             boolean previewed = features != null && features.preview(preview, message, dp(260), mediaStamp) && attachment;
             if (!previewed) { preview.setTag(null); preview.setVisibility(View.GONE); }
-            String caption = message.body == null ? "" : message.body;
+            // A file is a card with its name. An encrypted one keeps that name as its text; a plain one keeps a
+            // caption there.
+            boolean filed = attachment && message.kind == NativeInbox.KIND_DOCUMENT && count <= 1
+                    && features.namesFiles();
+            boolean named = filed && message.body != null && !message.id.startsWith("mid.");
+            String caption = named || message.body == null ? "" : message.body;
             // Keep the file count visible even when the first photo replaces its label.
             // One sound plays in its own bubble. Several attachments are still chosen from a list.
             boolean voiced = attachment && count <= 1 && features.playsVoice()
@@ -1085,10 +1090,10 @@ final class NativeInboxAdapter extends BaseAdapter {
             ReadableContent.Contact person = message.kind == NativeInbox.KIND_CONTACT && !message.unsent
                     ? ReadableContent.Contact.parse(message.contact) : null;
             // A card says what came; the bubble then holds only words the sender typed with it.
-            boolean carded = shared != null || asked != null || person != null;
+            boolean carded = shared != null || asked != null || person != null || filed;
             String shown = previewed || voiced || carded ? caption
                     : message.unsent ? message.unsentNotice(own) : message.display();
-            if (attachment && !voiced && (!previewed || count > 1)) shown += (shown.isEmpty() ? "" : "\n") + action;
+            if (attachment && !voiced && !filed && (!previewed || count > 1)) shown += (shown.isEmpty() ? "" : "\n") + action;
             // A card stands in for text that is not there: no bubble with its label above it.
             boolean onlyCard = (message.card != null && !message.unsent && !attachment || carded) && caption.isEmpty();
             body.setVisibility((previewed || voiced) && shown.isEmpty() || onlyCard ? View.GONE : View.VISIBLE);
@@ -1221,7 +1226,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             });
             reaction.setClickable(emoji != 0);
             bindCard(message, own, selected, showName ? "" : author + ". ", told);
-            bindReadable(message, shared, asked, person, selected, showName ? "" : author + ". ");
+            bindReadable(message, shared, asked, person, filed ? named ? message.body.trim() : "" : null, available, selected,
+                    showName ? "" : author + ". ", told);
         }
 
         /** "Edited" opens the earlier texts where this phone has any. A recycled label is reset either way. */
@@ -1238,8 +1244,9 @@ final class NativeInboxAdapter extends BaseAdapter {
         }
 
         private void bindReadable(NativeInbox.Message message, ReadableContent.Place shared,
-                ReadableContent.Poll asked, ReadableContent.Contact person, boolean selected, String said) {
-            boolean on = shared != null || asked != null || person != null;
+                ReadableContent.Poll asked, ReadableContent.Contact person, String file, boolean opens, boolean selected,
+                String said, String told) {
+            boolean on = shared != null || asked != null || person != null || file != null;
             if (readable == null) {
                 if (!on) return;
                 readable = new ReadableCard(context, density);
@@ -1266,18 +1273,29 @@ final class NativeInboxAdapter extends BaseAdapter {
                 readable.contact(person, palette, ground, said, features == null ? null : which -> {
                     if (bound == generation && container.bound == message) features.contact(person, which);
                 });
+            } else if (file != null) {
+                String then = (opens ? ". Tap to open" : ". Preview unavailable") + told;
+                MediaFacts.Fact fact = features.fact(message, read -> {
+                    if (bound == generation && container.bound == message)
+                        readable.file(file.isEmpty() ? read.name : file, read.size, palette, ground, said, then);
+                });
+                readable.file(!file.isEmpty() || fact == null ? file : fact.name, fact == null ? 0 : fact.size,
+                        palette, ground, said, then);
             } else {
                 readable.removeAllViews();
             }
-            readable.setOnClickListener(!on || fromOwner == null ? null : view -> {
-                if (bound == generation) toggleDetail(message.id);
+            readable.setContentDescription(null);
+            readable.setOnClickListener(!on || fromOwner == null && file == null ? null : view -> {
+                if (bound != generation) return;
+                if (file != null && opens) features.openMedia(message);
+                else if (fromOwner != null) toggleDetail(message.id);
             });
             readable.setOnLongClickListener(!on ? null : view -> {
                 if (bound != generation) return false;
                 actions.accept(message);
                 return true;
             });
-            readable.setClickable(on && fromOwner != null);
+            readable.setClickable(on && (fromOwner != null || file != null));
             readable.setLongClickable(on);
         }
 

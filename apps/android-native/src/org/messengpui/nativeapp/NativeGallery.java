@@ -33,4 +33,8 @@ final class NativeGallery {
     static native boolean savableNative(String inbox, String account, String thread, String messageId, long sinceMs);
     /** The stated size of a received encrypted attachment, or 0 when unknown. No network request. */
     static native long sizeNative(long handle, String thread, String messageId);
+    /** Worker only. The still a received encrypted video points at, from Meta's media host, or null. */
+    static native byte[] posterNative(long handle, String thread, String messageId);
+    /** The stated length in seconds of a received encrypted video, or 0 when unknown. No network request. */
+    static native int secondsNative(long handle, String thread, String messageId);
 }

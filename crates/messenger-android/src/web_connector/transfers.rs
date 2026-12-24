@@ -153,7 +153,8 @@ mod jni_boundary {
         name: JString<'_>, mime: JString<'_>, voice_note: jboolean, descriptor: jint, length: jlong,
         directory: JString<'_>, width: jint, height: jint, thumbnail: JByteArray<'_>, caption: JString<'_>,
     ) -> jlong {
-        use messenger_e2ee::media::{Upload, kind_for};
+        use messenger_e2ee::media::{Upload, kind_for, mp4_seconds};
+        use messenger_protocol::e2ee_message::MediaKind;
         if descriptor < 0 {
             return 0;
         }
@@ -179,8 +180,8 @@ mod jni_boundary {
             {
                 return None;
             }
-            let source = Box::new(FromStart { file, at: 0 });
             if route == super::super::SEND_PLAIN {
+                let source = Box::new(FromStart { file, at: 0 });
                 let large = plain::Large { source, length, progress: Arc::default() };
                 let file = plain::File {
                     name, mime, caption, voice_note, bytes: Zeroizing::new(Vec::new()), large: Some(large),
@@ -196,10 +197,14 @@ mod jni_boundary {
             {
                 return None;
             }
+            let seconds = if kind == MediaKind::Video {
+                mp4_seconds(length, |at, buffer| std::os::unix::fs::FileExt::read_exact_at(&file, buffer, at).is_ok())
+            } else { 0 };
+            let source = Box::new(FromStart { file, at: 0 });
             let meta = Upload {
                 kind, name, mime, width: width as u32, height: height as u32,
                 thumbnail: Zeroizing::new(env.convert_byte_array(&thumbnail).ok()?),
-                bytes: Zeroizing::new(Vec::new()), gif: false, voice_note,
+                bytes: Zeroizing::new(Vec::new()), gif: false, voice_note, seconds,
             };
             let file = crate::e2ee_connector::LargeFile { meta, source, length, directory: directory.into() };
             shared.queue_e2ee_large(&thread, &caption, file)
