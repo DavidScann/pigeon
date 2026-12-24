@@ -234,7 +234,7 @@ pub(super) fn listed_themes(inbox: &Path, account: &str) -> HashSet<i64> {
 impl Shared {
     /// One query, once. `None` when there is no session to ask through, the
     /// session ended, or the answer is not a plain success.
-    fn ask(&self, query: &Query) -> Option<Zeroizing<Vec<u8>>> {
+    pub(super) fn ask(&self, query: &Query) -> Option<Zeroizing<Vec<u8>>> {
         self.ask_why(query).ok()
     }
 

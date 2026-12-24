@@ -232,7 +232,7 @@ final class NativeInbox {
         boolean unsaved;
         /** The chat's title on a match from the search of all chats, or null. Set once by the reader. */
         String chat;
-        /** Pinned in a chat without end-to-end encryption. Set once by the reader. */
+        /** Pinned in its chat for everyone. Set once by the reader. */
         boolean pinned;
         /** 1 to {@link HoldToSize#LARGEST} for a quick reaction its sender held to send larger, else 0. Set once by the reader. */
         int hotEmoji;

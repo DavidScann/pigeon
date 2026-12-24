@@ -16,6 +16,9 @@ final class NativeChatManager {
      */
     static native String[] infoNative(String inboxPath, String account, String thread);
 
+    /** Whether an encrypted chat would take a pin or unpin of this message now. Reads the inbox. */
+    static native boolean sealedPinNative(String inboxPath, String account, String thread, String message);
+
     /** Whether the account-wide mute applies now. Reads the inbox. */
     static native boolean mutedNative(String inboxPath, String account, String thread);
 

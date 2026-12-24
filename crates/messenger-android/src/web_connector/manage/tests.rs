@@ -257,6 +257,7 @@ fn every_action() -> Vec<Action> {
 
 mod chat_state;
 mod restrict;
+mod sealed_pins;
 
 fn emoji(value: &str) -> Action {
     Action::QuickEmoji(value.into())

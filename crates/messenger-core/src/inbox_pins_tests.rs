@@ -158,6 +158,7 @@ fn encrypted_chats_other_chats_messages_and_bad_rows_are_not_kept() {
     let long = "m".repeat(5_000);
     assert_eq!(
         put(&mut store, &[
+            // Encrypted chat 6 takes no plain ID.
             set("6", "sealed", 1),
             set("4", "other", 1),
             set("4", "", 1),
@@ -171,6 +172,111 @@ fn encrypted_chats_other_chats_messages_and_bad_rows_are_not_kept() {
         assert!(dir.ids(thread).is_empty());
     }
     assert!(store.store_pins("7", &vec![clear("4"); MAX_PIN_UPDATES + 1]).is_err());
+}
+
+#[test]
+fn an_encrypted_chat_keeps_only_pins_of_its_encrypted_messages() {
+    let dir = Dir::new();
+    let mut store = dir.store();
+    insert(
+        &mut store,
+        &[("7001", "6", 5), ("7002", "6", 6), ("mid.old", "6", 7), ("9001", "4", 8)],
+        "1",
+    );
+    // A plain ID, another chat's message and an ID of no shape are refused; an encrypted message
+    // that has not arrived yet is kept.
+    assert_eq!(
+        put(&mut store, &[
+            set("6", "mid.old", 1),
+            set("6", "mid.gone", 1),
+            set("6", "9001", 1),
+            set("6", "7a", 1),
+            set("6", &"1".repeat(33), 1),
+        ]),
+        0
+    );
+    assert!(dir.ids("6").is_empty());
+    assert_eq!(put(&mut store, &[set("6", "7001", 1), set("6", "7009", 2)]), 1);
+    let pins = dir.pins("6");
+    assert_eq!(dir.ids("6"), ["7009", "7001"]);
+    assert!(pins[0].message.is_none());
+    assert_eq!(pins[1].message.as_ref().unwrap().body, "sample 7001");
+    // The rows that clear a plain chat's list say nothing about these.
+    assert_eq!(put(&mut store, &[clear("6")]), 0);
+    assert_eq!(dir.ids("6").len(), 2);
+    // Each is taken back by its own row.
+    assert_eq!(put(&mut store, &[PinUpdate::Remove { thread_id: "6".into(), message_id: "7009".into() }]), 1);
+    assert_eq!(dir.ids("6"), ["7001"]);
+    // Unsent and removed messages take their pins, as anywhere.
+    store
+        .apply_changes("7", &[InboxChange::Unsend { message_id: "7001".into(), sender_id: "8".into() }])
+        .unwrap();
+    assert!(dir.ids("6").is_empty());
+    assert_eq!(put(&mut store, &[set("6", "7001", 3)]), 0);
+    put(&mut store, &[set("6", "7002", 3)]);
+    assert!(store.remove_local("7", "6", "7002").unwrap());
+    assert!(dir.ids("6").is_empty());
+    assert_eq!(put(&mut store, &[set("6", "7002", 4)]), 0);
+}
+
+#[test]
+fn a_chat_that_became_encrypted_does_not_list_its_plain_pins() {
+    let dir = Dir::new();
+    let mut store = dir.store();
+    assert_eq!(put(&mut store, &[set("4", "a", 1), set("4", "7001", 2)]), 1);
+    let meta = ThreadMeta {
+        thread_id: "4".into(),
+        name: None,
+        kind: 15,
+        encrypted: true,
+        last_activity_ms: 11,
+        unread_count: None,
+        has_messages: false,
+    };
+    store.upsert_threads("7", &[meta]).unwrap();
+    assert_eq!(dir.ids("4"), ["7001"]);
+    // A late clear of the plain list takes the plain pin alone.
+    assert_eq!(put(&mut store, &[clear("4")]), 1);
+    assert_eq!(store.pin_state("7", "4", "a").unwrap(), (false, false));
+    assert_eq!(store.pin_state("7", "4", "7001").unwrap(), (false, true));
+}
+
+#[test]
+fn a_message_set_to_disappear_cannot_be_pinned() {
+    let dir = Dir::new();
+    let mut store = dir.store();
+    store
+        .apply_batch_expiring(
+            &InboxBatch {
+                account: "7".into(),
+                expected_checkpoint: store.checkpoint().unwrap(),
+                next_checkpoint: "1".into(),
+                messages: vec![message("7001", "6", 9), message("7002", "6", 9), message("7003", "6", 9)],
+            },
+            &[
+                MessageTimer {
+                    message_id: "7001".into(),
+                    sender_id: "8".into(),
+                    deadline_ms: Some(5_000_000_000_000),
+                    read_window_ms: None,
+                },
+                // Waiting to be read.
+                MessageTimer {
+                    message_id: "7002".into(),
+                    sender_id: "8".into(),
+                    deadline_ms: None,
+                    read_window_ms: Some(1_000),
+                },
+            ],
+            1,
+        )
+        .unwrap();
+    for (id, pinnable) in [("7001", false), ("7002", false), ("7003", true)] {
+        assert_eq!(store.pin_state("7", "6", id).unwrap(), (pinnable, false), "{id}");
+    }
+    // A pin that is already there can still be taken back.
+    put(&mut store, &[set("6", "7001", 1)]);
+    assert_eq!(store.pin_state("7", "6", "7001").unwrap(), (false, true));
 }
 
 #[test]

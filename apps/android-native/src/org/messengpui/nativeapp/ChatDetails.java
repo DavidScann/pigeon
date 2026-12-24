@@ -263,7 +263,7 @@ final class ChatDetails {
                 info.add(Item.manage(Id.INVITE_RESET, RESET_LINK, ChatManageFlow.Option.RESET_INVITE, false));
         }
         info.add(Item.of(Id.MEDIA, "View media, files & links", Action.MEDIA));
-        if (chat != null && chat.plain() && !chat.held())
+        if (chat != null && chat.known() && !chat.held())
             info.add(Item.of(Id.PINNED, "Pinned messages", Action.PINNED));
 
         List<Item> support = new ArrayList<>();

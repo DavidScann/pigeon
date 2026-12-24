@@ -28,6 +28,7 @@ public final class PinsAndReactionsViewTest {
         takingBackFromTheSheet();
         pagesAndLateAnswers();
         pinningFromTheChat();
+        pinningInAnEncryptedChat();
         theRemoverChecksAgain();
         answersFromTheViewer();
         replyingFromTheViewer();
@@ -269,6 +270,11 @@ public final class PinsAndReactionsViewTest {
         final List<String> did = new ArrayList<>();
         Function<NativeInbox.Message, BooleanSupplier> remover;
         Function<NativeInbox.Message, ViewerAnswer> answers;
+        /** How the chat forgets a message: 1 for the account, as a plain chat does. */
+        int removal = 1;
+        /** Who asked whether an encrypted chat takes a pin, and how to answer. */
+        final List<String> asked = new ArrayList<>();
+        java.util.function.Consumer<Boolean> sealed;
         String picked;
         final NativeInboxViewTest.Inbox h;
 
@@ -282,7 +288,11 @@ public final class PinsAndReactionsViewTest {
                 public void details(String thread, Runnable refresh, Runnable search) {}
                 public void dispose() {}
                 public boolean supportsRemoval() { return true; }
-                public void removalKind(String thread, java.util.function.IntConsumer ready) { ready.accept(1); }
+                public void removalKind(String thread, java.util.function.IntConsumer ready) { ready.accept(removal); }
+                public void sealedPin(NativeInbox.Message row, java.util.function.Consumer<Boolean> ready) {
+                    asked.add(row.id);
+                    sealed = ready;
+                }
                 public void pinMessage(NativeInbox.Message row, boolean pin) { did.add(row.id + " " + pin); }
                 public void unreacts(Function<NativeInbox.Message, BooleanSupplier> value) { remover = value; }
                 public void answers(Function<NativeInbox.Message, ViewerAnswer> value) { answers = value; }
@@ -348,6 +358,29 @@ public final class PinsAndReactionsViewTest {
             chat.h.tap("Pin");
             check("[kept false, other true]".equals(chat.did.toString()) && chat.session.sent.isEmpty(),
                     "asked once each: " + chat.did);
+        }
+    }
+
+    private static void pinningInAnEncryptedChat() {
+        try (Chat chat = new Chat(row("7001", "sealed words", 2, null), row("7002", "more words", 1, null))) {
+            // Removal there is for this device only, so the pin is asked about for the held message.
+            chat.removal = 2;
+            chat.mark(0);
+            chat.mark(1);
+            check(chat.asked.isEmpty(), "no read for a row on screen: " + chat.asked);
+            chat.hold(0);
+            check("[7002]".equals(chat.asked.toString()), "the held message only: " + chat.asked);
+            check(chat.h.button("Pin") == null && chat.h.button("Unpin") == null, "nothing before the answer");
+            chat.sealed.accept(false);
+            check(chat.h.button("Pin") == null, "nothing where the chat would not take it");
+            chat.sealed.accept(true);
+            check(chat.h.button("Pin") != null, "offered once the chat says so");
+            chat.h.tap("Pin");
+            check("[7002 true]".equals(chat.did.toString()) && chat.session.sent.isEmpty(), "asked once: " + chat.did);
+            java.util.function.Consumer<Boolean> late = chat.sealed;
+            chat.hold(1);
+            late.accept(true);
+            check(chat.h.button("Pin") == null, "an answer about another message is dropped");
         }
     }
 

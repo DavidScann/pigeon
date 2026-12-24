@@ -154,7 +154,7 @@ pub use readable::{EarlierText, MAX_CONTACT_DETAILS, MAX_EARLIER_PER_MESSAGE, Re
 #[path = "inbox_usernames.rs"]
 mod usernames;
 pub use usernames::MAX_USERNAME_BYTES;
-pub use pins::{MAX_PIN_UPDATES, MAX_PINS_PER_CHAT, Pin, PinUpdate, PinnedMessage};
+pub use pins::{MAX_PIN_UPDATES, MAX_PINS_PER_CHAT, Pin, PinUpdate, PinnedMessage, is_sealed_pin_id};
 pub use themes::{MAX_THEME_ROWS, MAX_THEME_UPDATES, ThemeUpdate};
 
 #[path = "inbox_notify.rs"]

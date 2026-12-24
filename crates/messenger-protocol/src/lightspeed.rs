@@ -61,7 +61,7 @@ pub use decode::{
 pub use records::{
     AttachmentCta, AttachmentKind, AttachmentRef, Contact, ContactSource, DeletedMessage, Message, MessageEdit, MessageRange,
     MessageRangeLimit,
-    MessageSource, PinnedMessage, RangeSource, ReactionAction, ReactionUpdate, TypingIndicator, ReadReceipt, DeliveryReceipt, Record, RecordError, SendConfirmation, SendFailure,
+    MessageSource, PinnedMessage, SealedPin, RangeSource, ReactionAction, ReactionUpdate, TypingIndicator, ReadReceipt, DeliveryReceipt, Record, RecordError, SendConfirmation, SendFailure,
     SyncFailure, SyncTransactionEnd, SyncTransactionStart, TaskError, TaskFailure, TaskSignal,
     Thread, ThreadEncryption, ThreadIdentity, ThreadMute, ThreadParticipant, ThreadRead, ThreadSnippet,
     ThreadSource, ThreadType, ThreadUpdate,

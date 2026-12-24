@@ -635,6 +635,10 @@ fn sync_push_decodes_records_acks_and_skips_encrypted_content() {
                 "setPinnedMessage",
                 row(3, &[(0, int(ENCRYPTED_THREAD)), (1, json!("mid.$secret")), (2, int(1))]),
             ),
+            call(
+                "setOrUnsetPinnedMessage",
+                row(4, &[(0, json!("7000000000000000001")), (1, int(1)), (2, int(1)), (3, int(ENCRYPTED_THREAD))]),
+            ),
         ],
     );
     h.wire.push(&[establish_ok(s), data(s, 5, true, &push)]);
@@ -665,6 +669,8 @@ fn sync_push_decodes_records_acks_and_skips_encrypted_content() {
         })
         .collect();
     assert_eq!(pins, [THREAD, THREAD]);
+    // An encrypted chat's own pin row names no content and is kept.
+    assert!(records.iter().any(|r| matches!(r, Record::SealedPin(pin) if pin.thread_key == ENCRYPTED_THREAD)));
     assert_eq!(
         records
             .iter()
