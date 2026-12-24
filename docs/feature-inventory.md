@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows covering 114 implemented, 34 partial and 30 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
+**178 rows covering 114 implemented, 35 partial and 29 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
 
 How to read it:
 
@@ -98,7 +98,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Received contact card | **partly**: one of the two forms in encrypted chats, with call, email and Add to contacts; the other keeps a line | `ReadableContent.java`, `readable.rs` | live, facts |
 | Several photos sent together in one bubble | **yes**: photos and videos of one sender within two minutes | `PhotoRuns.java`, `PhotoGridRow.java` | — |
 | Disappearing messages honoured | **partly**: encrypted chats; only timers learned from received messages | `NativeInboxView.java:2320` | live |
-| Turn disappearing messages on or off † | **no** | ref “View Once Off” | facts |
+| Turn disappearing messages on or off † | **partly**: encrypted one-to-one chats, off or 24 hours | `ChatManager.java`, `e2ee_message/encode.rs` | facts |
 | Vanish mode † | **no** | ref “Vanish Mode” | facts |
 | Translate a message | **no** | ref “Translate” | outside |
 
