@@ -93,14 +93,22 @@ pub(super) fn cleared(db: &Connection, thread: &str, id: &str, at_ms: i64) -> Re
         .query_row(params![thread, id, at_ms], |r| r.get(0))?)
 }
 
+/// What makes a deleted chat gone: `d` is its row, and nothing has come since.
+const EMPTY: &str = "d.alias=0
+         AND NOT EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=d.thread_id)
+         AND NOT EXISTS(SELECT 1 FROM inbox_events e WHERE e.thread_id=d.thread_id)";
+
 /// SQL that is true for a thread that was deleted and has had nothing since. Only where
 /// [`available`].
 pub(super) fn gone(thread: &str) -> String {
-    format!(
-        "EXISTS(SELECT 1 FROM inbox_deleted_chats d WHERE d.thread_id={thread} AND d.alias=0
-         AND NOT EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=d.thread_id)
-         AND NOT EXISTS(SELECT 1 FROM inbox_events e WHERE e.thread_id=d.thread_id))"
-    )
+    format!("EXISTS(SELECT 1 FROM inbox_deleted_chats d WHERE d.thread_id={thread} AND {EMPTY})")
+}
+
+/// Whether any chat is [`gone`]. Asked once, it spares a list the check on every row.
+pub(super) fn any_gone(db: &Connection) -> Result<bool, StorageError> {
+    Ok(db
+        .prepare_cached(&format!("SELECT EXISTS(SELECT 1 FROM inbox_deleted_chats d WHERE {EMPTY})"))?
+        .query_row([], |r| r.get(0))?)
 }
 
 /// The members of a thread, at most three.

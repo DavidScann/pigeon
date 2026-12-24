@@ -671,7 +671,8 @@ impl InboxStore {
         if has_threads || with_messages {
             let searching = filter.is_some();
             let markers = (derive_titles && has_threads && filed).then(directory::resolved_markers);
-            let deletions = has_threads && sealed::available(tx)? && events::available(tx)?;
+            let deletions = has_threads && sealed::available(tx)? && events::available(tx)?
+                && sealed::any_gone(tx)?;
             let within_as = |thread: &str, shown: fn(&str) -> String| {
                 let mut condition = list.condition(thread, searching, filed);
                 if let Some(keys) = &markers {
