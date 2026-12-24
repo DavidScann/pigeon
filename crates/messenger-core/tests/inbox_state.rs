@@ -392,8 +392,12 @@ fn a_push_without_thread_metadata_lights_the_badge_until_that_head_is_seen() {
         assert_eq!(list(ThreadList::Chats), [Some(2)], "pinned badge counts a received attachment");
         let hit = InboxReader::default().search_chats(&db.path(), ME, "Team", None, 1).unwrap();
         assert_eq!(hit.rows[0].thread.unread_count, Some(2));
+        assert_eq!(hit.rows[0].first_unread.as_deref(), Some("new"), "skip our intervening message");
         store.apply_unsend(ME, "new", "alice").unwrap();
         assert_eq!(list(ThreadList::Unread), [Some(1)]);
+        let first = || InboxReader::default().thread_summaries_page(&db.path(), ME, None, 1).unwrap()
+            .rows.remove(0).first_unread;
+        assert_eq!(first().as_deref(), Some("image"), "skip withdrawals");
         assert!(store.view_head(ME, THREAD, "mine").unwrap().is_none());
         assert_eq!(list(ThreadList::Unread), [Some(1)]);
         store.view_head(ME, THREAD, "image").unwrap().unwrap();
@@ -403,10 +407,12 @@ fn a_push_without_thread_metadata_lights_the_badge_until_that_head_is_seen() {
         assert_eq!(list(ThreadList::Unread), [Some(1)], "known watermark, missing counter");
         store.upsert_threads(ME, &[meta(1010, Some(3))]).unwrap();
         assert_eq!(list(ThreadList::Chats), [Some(3)], "do not double count a server update");
+        assert_eq!(first(), None, "never point to a read row to fill an incomplete history");
         store.sync_read(ME, THREAD, 1010).unwrap();
         assert!(list(ThreadList::Unread).is_empty());
         store.set_unread_mark(ME, THREAD, true).unwrap();
         assert_eq!(list(ThreadList::Unread), [Some(0)], "manual mark is separate");
+        assert_eq!(first(), None, "a manual mark does not name an incoming message");
         store.set_unread_mark(ME, THREAD, false).unwrap();
         store.set_thread_folders(ME, &[(THREAD.into(), ThreadFolder::Spam)]).unwrap();
         store.insert_attachment(ME, &message("spam", "alice", "", 1011), MessageKind::Voice).unwrap();

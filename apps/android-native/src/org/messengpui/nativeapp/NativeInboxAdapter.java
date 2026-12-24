@@ -202,6 +202,9 @@ final class NativeInboxAdapter extends BaseAdapter {
     private boolean followsEnd;
     /** The message last jumped to, which no "+N" may hide. */
     private String jumped;
+    /** Stable ID from the list tap, kept when the badge changes during this visit. */
+    String firstUnread;
+    private static final String UNREAD = "Unread messages";
 
     /** What the reader sees as the next rows are submitted: those rows keep their shape. */
     void reading(Set<String> ids, boolean atEnd) {
@@ -249,7 +252,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         Set<String> wanted = new HashSet<>();
         if (anchor != null) wanted.add(anchor);
         if (jumped != null) wanted.add(jumped);
-        lines = PhotoRuns.arrange(messages, picture, same ? lines : Collections.emptyList(), held, wanted);
+        lines = PhotoRuns.arrange(messages, picture, same ? lines : Collections.emptyList(), held, wanted, firstUnread);
         arrangedThread = thread;
         arrangedNewest = messages.get(0).timestampMs;
         rowOf = new HashMap<>();
@@ -293,6 +296,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         info.end = info.own ? dp(STATE_GUTTER_DP) : dp(14);
         info.date = previous == null || first.timestampMs - previous.timestampMs >= TIME_GAP_MS
                 ? time.format(new Date(first.timestampMs)) : null;
+        if (first.id.equals(firstUnread)) info.date = unreadLine(info.date);
         info.name = line.top && theirs && info.start && !first.threadId.equals(first.senderId) ? first.sender() : null;
         info.said = info.own ? "You" : first.sender();
         info.face = theirs && (next == null || next.event() || startsRun(next, messages.get(newest))) ? first : null;
@@ -1026,8 +1030,11 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean detailed = message.id.equals(detail);
             boolean stamp = detailed || gap >= TIME_GAP_MS;
             boolean start = selected || startsRun(message, previous);
-            date.setVisibility(stamp ? View.VISIBLE : View.GONE);
-            date.setText(stamp ? time.format(new Date(message.timestampMs)) : "");
+            boolean boundary = message.id.equals(firstUnread);
+            String when = stamp ? time.format(new Date(message.timestampMs)) : null;
+            date.setVisibility(stamp || boundary ? View.VISIBLE : View.GONE);
+            date.setText(boundary ? unreadLine(when) : stamp ? when : "");
+            date.setTextColor(boundary ? palette.linkStrong : palette.subtle);
             boolean own = mine(message);
             boolean showName = selected || !own && start && !message.threadId.equals(message.senderId);
             String author = own ? "You" : message.sender();
@@ -1656,8 +1663,10 @@ final class NativeInboxAdapter extends BaseAdapter {
     }
 
     /** A run is one person's messages without a long pause or an event line between them. */
-    private static boolean startsRun(NativeInbox.Message message, NativeInbox.Message previous) {
-        return previous == null || previous.event() || message.timestampMs - previous.timestampMs >= GROUP_GAP_MS
+    private static String unreadLine(String date) { return date == null ? UNREAD : date + "\n" + UNREAD; }
+
+    private boolean startsRun(NativeInbox.Message message, NativeInbox.Message previous) {
+        return message.id.equals(firstUnread) || previous == null || previous.event() || message.timestampMs - previous.timestampMs >= GROUP_GAP_MS
                 || !previous.senderId.equals(message.senderId);
     }
 

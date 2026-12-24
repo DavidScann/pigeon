@@ -34,7 +34,20 @@ public final class PhotoGridTest {
         aReactionArrivesOnAPicture();
         jumpingAcrossASplitRun();
         everyPictureIsItsOwnMessage();
+        firstUnreadSplitsAPhotoRun();
         System.out.println("PASS " + assertions + " photo grid assertions.");
+    }
+
+    private static void firstUnreadSplitsAPhotoRun() {
+        List<NativeInbox.Message> photos = run("p", "peer", 16, 100);
+        List<PhotoRuns.Line> lines = PhotoRuns.arrange(photos, m -> true, java.util.Collections.emptyList(),
+                java.util.Collections.emptySet(), java.util.Collections.emptySet(), "p12");
+        int boundary = -1;
+        for (int i = 0; i < lines.size(); i++) if ("p12".equals(lines.get(i).ids[0])) boundary = i;
+        check(boundary > 0 && lines.get(boundary).top && lines.get(boundary - 1).bottom,
+                "a divider starts its own grid, even behind +N");
+        check(lines.get(boundary).of == 5 && lines.get(boundary - 1).of == 11,
+                "read and unread pictures are grouped separately");
     }
 
     // ---- messages -------------------------------------------------------------------------------

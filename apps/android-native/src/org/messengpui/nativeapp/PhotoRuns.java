@@ -80,6 +80,12 @@ final class PhotoRuns {
      */
     static List<Line> arrange(List<NativeInbox.Message> newestFirst, Predicate<NativeInbox.Message> picture,
             List<Line> before, Set<String> held, Set<String> wanted) {
+        return arrange(newestFirst, picture, before, held, wanted, null);
+    }
+
+    /** The first unread tile starts a fresh grid so that its divider cannot be hidden by a stack. */
+    static List<Line> arrange(List<NativeInbox.Message> newestFirst, Predicate<NativeInbox.Message> picture,
+            List<Line> before, Set<String> held, Set<String> wanted, String firstUnread) {
         int count = newestFirst.size();
         Map<String, Integer> at = new HashMap<>();
         for (int i = 0; i < count; i++) at.put(newestFirst.get(count - 1 - i).id, i);
@@ -95,6 +101,7 @@ final class PhotoRuns {
             int end = i + 1;
             if (picture.test(message)) {
                 while (end < count && !taken[end] && picture.test(message(newestFirst, end))
+                        && !message(newestFirst, end).id.equals(firstUnread)
                         && joins(message(newestFirst, end - 1), message(newestFirst, end))) end++;
             }
             fresh(newestFirst, i, end, wanted, starting);
@@ -102,7 +109,7 @@ final class PhotoRuns {
         }
         List<Line> lines = new ArrayList<>();
         for (int i = 0; i < count; i += starting[i].size()) lines.add(starting[i]);
-        bubbles(lines, newestFirst);
+        bubbles(lines, newestFirst, firstUnread);
         return lines;
     }
 
@@ -209,11 +216,12 @@ final class PhotoRuns {
     }
 
     /** Marks where each bubble starts and ends, and numbers its pictures. */
-    private static void bubbles(List<Line> lines, List<NativeInbox.Message> newestFirst) {
+    private static void bubbles(List<Line> lines, List<NativeInbox.Message> newestFirst, String firstUnread) {
         for (int start = 0; start < lines.size(); ) {
             Line first = lines.get(start);
             int end = start + 1, of = first.size();
             while (first.columns > 0 && end < lines.size() && lines.get(end).columns > 0
+                    && !lines.get(end).ids[0].equals(firstUnread)
                     && joins(message(newestFirst, lines.get(end).from - 1),
                             message(newestFirst, lines.get(end).from))) {
                 of += lines.get(end++).size();

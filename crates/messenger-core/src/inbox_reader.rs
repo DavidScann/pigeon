@@ -31,6 +31,8 @@ pub struct ThreadPreview {
 pub struct ThreadSummary {
     pub thread: ThreadMeta,
     pub latest: Option<ThreadPreview>,
+    /// Absent if the server count exceeds the incoming messages saved here.
+    pub first_unread: Option<String>,
     /// Marked unread on this device, whatever the server's count says.
     pub marked: bool,
     /// Pinned to the top of the main list.
@@ -361,6 +363,15 @@ impl InboxReader {
         let mut incoming = if super::threads_schema(tx)?.is_some() && super::marks::incoming_available(tx)? {
             Some(tx.prepare(&super::marks::count_sql())?)
         } else { None };
+        // Resolve the opening position in the same snapshot as the badge. Do not
+        // walk back past a read watermark, count our own messages or use events.
+        let mut boundary = if incoming.is_some() {
+            Some(tx.prepare("SELECT m.id FROM inbox_messages m WHERE m.thread_id=?1
+                AND m.timestamp_ms>coalesce((SELECT local_ms FROM inbox_read_state WHERE thread_id=?1),0)
+                AND m.sender_id<>?2
+                AND NOT EXISTS(SELECT 1 FROM inbox_message_state s WHERE s.message_id=m.id AND s.unsent=1)
+                ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT 1 OFFSET ?3")?)
+        } else { None };
         let next_cursor = InboxStore::visit_thread_metas(tx, account, list, cursor, limit, true, filter, true, |mut thread| {
             let latest = if thread.has_messages {
                 let latest = head.query_row([&thread.thread_id], |row| {
@@ -423,7 +434,15 @@ impl InboxReader {
                 }
                 let marked = marked.contains(&thread.thread_id);
                 let pinned = pinned.contains(&thread.thread_id);
-                rows.push(ThreadSummary { thread, latest, marked, pinned });
+                let first_unread = match (&mut boundary, thread.unread_count) {
+                    (Some(find), Some(n)) if n > 0 && thread.has_messages => {
+                        let id: Option<String> = find.query_row(
+                            rusqlite::params![thread.thread_id, account, n - 1], |r| r.get(0)).optional()?;
+                        id.filter(|id| valid_id(id).is_ok())
+                    }
+                    _ => None,
+                };
+                rows.push(ThreadSummary { thread, latest, first_unread, marked, pinned });
             }
             Ok(true)
         })?;

@@ -273,6 +273,8 @@ final class NativeInboxController implements AutoCloseable {
         final String query, messageQuery;
         final boolean submitted, returnToSearch;
         final String selectedThreadId, selectedMessageId, searchThreadId;
+        /** Stable throughout one visit, even if seeing the head clears the badge. */
+        final String firstUnread;
         final Pane threads, results, history;
         /** The server part of the conversation search, or null. {@link #results} already includes it. */
         final ServerSearch server;
@@ -293,6 +295,7 @@ final class NativeInboxController implements AutoCloseable {
             returnToSearch = screen == Screen.HISTORY && owner.returnToSearch;
             selectedThreadId = screen == Screen.HISTORY ? owner.historyThreadId : null;
             selectedMessageId = screen == Screen.HISTORY ? owner.historyMessageId : null;
+            firstUnread = owner.firstUnread;
             viewingReply = owner.replyOrigin != null;
             searchThreadId = owner.origin == null ? null : owner.origin.thread;
             threads = owner.threads;
@@ -416,6 +419,7 @@ final class NativeInboxController implements AutoCloseable {
     private String query = "", messageQuery = "";
     private boolean submitted, returnToSearch;
     private String historyThreadId, historyMessageId;
+    private String firstUnread;
     private SearchOrigin origin;
     // The same editor and its position stay attached to the original history.
     // The quoted source is read-only and can never open a nested quote.
@@ -701,6 +705,7 @@ final class NativeInboxController implements AutoCloseable {
             query = messageQuery = "";
             submitted = returnToSearch = false;
             historyThreadId = historyMessageId = null;
+            firstUnread = null;
             origin = null;
             replyOrigin = null;
             list = ThreadList.CHATS;
@@ -878,9 +883,27 @@ final class NativeInboxController implements AutoCloseable {
         return false;
     }
 
+    /** A list tap may start at the first unread message. Notification and direct opens stay at the end. */
+    void openChat(NativeInbox.Message row) {
+        if (!reader.readOnly() || row.firstUnread == null || row.unread <= 0) {
+            openThread(row.threadId);
+            return;
+        }
+        change(() -> {
+            if (screen != Screen.THREADS || !threads.rows.contains(row)) return Change.IGNORE;
+            // A cached history from a prior visit can predate an unread arrival.
+            history = Pane.EMPTY;
+            position = null;
+            Change next = openLocked(row.threadId, row.unread > pageSize ? row.firstUnread : null, false);
+            firstUnread = row.firstUnread;
+            return next;
+        });
+    }
+
     void openThread(String threadId) {
         change(() -> {
             if (threadId == null) return Change.IGNORE;
+            if (historyMessageId != null) firstUnread = null;
             boolean fromReply = replyOrigin != null;
             if (fromReply) restoreReplyLocked();
             if (origin != null) {
@@ -935,6 +958,7 @@ final class NativeInboxController implements AutoCloseable {
         change(() -> {
             if (screen != Screen.HISTORY) return Change.IGNORE;
             position = null;
+            if (historyMessageId != null) firstUnread = null;
             if (replyOrigin != null) {
                 restoreReplyLocked();
                 return navigateLocked(Screen.HISTORY);
@@ -993,6 +1017,7 @@ final class NativeInboxController implements AutoCloseable {
 
     private Change openLocked(String threadId, String messageId, boolean fromSearch) {
         if (threadId == null) return Change.IGNORE;
+        if (!threadId.equals(historyThreadId)) firstUnread = null;
         if (!threadId.equals(historyThreadId) || !Objects.equals(messageId, historyMessageId)) {
             retireEditorLocked();
             position = null;
@@ -1041,6 +1066,7 @@ final class NativeInboxController implements AutoCloseable {
         if (next != Screen.HISTORY && replyOrigin != null) restoreReplyLocked();
         if (next == Screen.THREADS && origin != null) restoreOriginLocked();
         screen = next;
+        if (next == Screen.THREADS) firstUnread = null;
         if (next != Screen.HISTORY) retireEditorLocked();
         Pane pane = activeLocked();
         if (pane.loaded || pane.error != NativeInbox.Error.NONE
@@ -1150,6 +1176,7 @@ final class NativeInboxController implements AutoCloseable {
             returnToSearch = previous.returnToSearch;
             historyThreadId = saved.historyThreadId;
             historyMessageId = saved.historyMessageId;
+            firstUnread = previous.firstUnread;
             threads = previous.threads;
             results = saved.results;
             server = saved.server;
@@ -1373,9 +1400,28 @@ final class NativeInboxController implements AutoCloseable {
                 Pane result = source;
                 if (page.isSuccess()) {
                     for (NativeInbox.Page each : pages) result = result.merge(each, filter, pending.newer, pending.generation);
+                    if (screen == Screen.HISTORY && !source.loaded && !pending.refresh && firstUnread != null
+                            && historyMessageId == null) {
+                        int first = result.indexOf(firstUnread);
+                        if (first >= 0) {
+                            position = new HistoryPosition(null, first, 0);
+                        } else if (result.nextCursor != null) {
+                            // Own messages and group events can put even a small unread count off the first page.
+                            historyMessageId = firstUnread;
+                            history = Pane.EMPTY;
+                            return Change.READ;
+                        } else firstUnread = null;
+                    }
                     if (pending.refresh && screen == Screen.HISTORY && historyMessageId != null) {
                         result = result.anchoredAt(Math.max(0, result.indexOf(historyMessageId)));
                     }
+                } else if (screen == Screen.HISTORY && firstUnread != null && firstUnread.equals(historyMessageId)
+                        && !pending.newer && pending.cursor == null && page.error == NativeInbox.Error.READ_FAILED) {
+                    // A deleted or expired entry must not strand the reader in a missing window.
+                    historyMessageId = firstUnread = null;
+                    position = null;
+                    history = Pane.EMPTY;
+                    return Change.READ;
                 } else result = activeLocked().withError(page.error, pending.newer, pending.refresh);
                 setPaneLocked(screen, result);
                 return Change.RENDER;

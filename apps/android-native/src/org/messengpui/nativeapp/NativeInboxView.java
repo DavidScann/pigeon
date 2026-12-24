@@ -581,7 +581,7 @@ final class NativeInboxView {
             saveViewport();
             rememberIfSearched(message.threadId);
             if (displayed.screen == Screen.SEARCH) controller.openResult(message);
-            else controller.openThread(message.threadId);
+            else controller.openChat(message);
         }, item -> {
             if (composer != null) composer.confirmRemoval(item);
         }, this::showOptions, this::openReply);
@@ -1082,6 +1082,7 @@ final class NativeInboxView {
         }
         if (history) adapter.reading(onScreen(), end);
         adapter.archivedList = state.screen == Screen.THREADS && state.list == ThreadList.ARCHIVED;
+        adapter.firstUnread = history ? state.firstUnread : null;
         boolean waited = adapter.submit(state.screen, pane.rows, state.selectedMessageId, pending, state.viewingReply,
                 waiting(state));
         if (!history) showTypingRows();
@@ -1106,7 +1107,7 @@ final class NativeInboxView {
         else if (readOnly && history && pane.loaded && !state.selectedMessageId.equals(litWindow)
                 && adapter.find(state.selectedMessageId) >= 0) {
             litWindow = state.selectedMessageId;
-            highlight(litWindow);
+            if (!litWindow.equals(state.firstUnread)) highlight(litWindow);
             // Opened at the bottom edge for want of later rows. They move it up unless a finger comes first.
             if (pane.newerCount == 0 && pane.newerCursor != null) jumping = litWindow;
             focusMessage(litWindow);

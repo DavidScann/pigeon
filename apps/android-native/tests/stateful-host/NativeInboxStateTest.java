@@ -38,6 +38,7 @@ public final class NativeInboxStateTest {
         NativeInbox.Message top = chats.messages.get(0);
         check(thread.equals(top.id) && thread.equals(top.threadId) && top.encrypted && top.hasMessages
                 && top.unread == 2 && "Team".equals(top.title) && top.timestampMs == 5000, "stable thread and metadata");
+        check("m4".equals(top.firstUnread), "the older of two unread messages is the voice note");
         check("8".equals(top.senderId) && "Ada".equals(top.senderName) && "synthetic plain".equals(top.body),
                 "most recent author and text");
         NativeInbox.Page more = await(NativeInbox.readThreadMetas(database, account, chats.nextCursor, 1));
@@ -60,7 +61,8 @@ public final class NativeInboxStateTest {
         check(unread.isSuccess() && unread.messages.size() == 2 && thread.equals(unread.messages.get(0).threadId)
                 && !unread.messages.get(0).marked && unread.messages.get(0).unread == 2
                 && "other".equals(unread.messages.get(1).threadId) && unread.messages.get(1).marked
-                && unread.messages.get(1).unread == 0, "a count and a mark both list a chat");
+                && unread.messages.get(1).unread == 0 && unread.messages.get(1).firstUnread == null,
+                "a count and a mark both list a chat, only a count gives a starting message");
         check(NativeWebSession.openedNative(database, account, "other")
                 && !NativeWebSession.openedNative(database, account, "other"), "opening removes the mark once");
         check(await(NativeInbox.readThreadList(database, account, 4, null, 20)).messages.size() == 1, "mark gone");
@@ -267,6 +269,7 @@ public final class NativeInboxStateTest {
         NativeWebSession.viewed(database, account, thread, "m5", offline);
         check(await(NativeInbox.readThreadList(database, account, 4, null, 20)).messages.isEmpty()
                 && await(NativeInbox.readThreadMetas(database, account, null, 1)).messages.get(0).unread == 0
+                && await(NativeInbox.readThreadMetas(database, account, null, 1)).messages.get(0).firstUnread == null
                 && !NativeWebSession.viewedLocallyNative(database, account, thread, "m5"),
                 "one visible head clears the offline badge once, with no connection");
         check(new org.json.JSONObject(NativeNotify.activeNative(database, account, ids))

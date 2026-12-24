@@ -37,6 +37,7 @@ public final class GesturesTest {
         aPullReadsTheListAgain();
         aPullWithoutAConnectionTriesItAgain();
         savedChatsStayOnScreenAsTheConnectionChanges();
+        unreadChatsOpenAtTheirFirstUnreadMessage();
         aPullNeedsTheTopOfTheChatList();
         aChatOpenedFromASearchIsKept();
         theRecentSearchesStandWhereTheListIs();
@@ -474,6 +475,57 @@ public final class GesturesTest {
         try (Screen s = new Screen(CHAT).open(text("m1", false, null))) {
             pull(s, 260);
             check(s.sign().getVisibility() == View.GONE, "a chat has no pull");
+        }
+    }
+
+    private static NativeInbox.Message unreadChat(int count) {
+        NativeInbox.Message chat = new NativeInbox.Message(THREAD, THREAD, "peer", "words", 1000,
+                null, null, "Chat", false, count, "Peer", true);
+        chat.firstUnread = "begin";
+        return chat;
+    }
+
+    private static void unreadChatsOpenAtTheirFirstUnreadMessage() {
+        NativeInbox.Message first = text("begin", false, null), last = text("last", false, null);
+        try (Screen s = new Screen(unreadChat(2))) {
+            s.h.row(0, null).performClick();
+            s.h.drain();
+            s.h.complete(THREAD, null, NativeInboxViewTest.page(null, last, first, text("old", false, null)));
+            s.h.anchor(s.h.adapter.find("begin"), 0);
+            LinearLayout row = s.row("begin", null);
+            check("Unread messages".contentEquals(((TextView) row.getChildAt(0)).getText()),
+                    "unread boundary within a run");
+            check(((TextView) s.row("last", row).getChildAt(0)).getVisibility() == View.GONE,
+                    "recycling cannot move the boundary");
+            s.h.view.back();
+            s.h.drain();
+            check(s.h.controller.state().firstUnread == null, "leaving the chat retires its divider");
+            s.h.view.openAtNewest(THREAD);
+            s.h.drain();
+            check(s.h.controller.state().firstUnread == null, "a notification opens at the newest");
+        }
+        try (Screen s = new Screen(unreadChat(10))) {
+            s.h.row(0, null).performClick();
+            s.h.drain();
+            s.h.complete(THREAD, null, new NativeInbox.Page(new NativeInbox.Message[]{first}, null, "more", 0));
+            check("begin".equals(s.h.requestedMessage), "jump directly past a page of unread messages");
+            check(((TextView) s.row("begin", null).getChildAt(0)).getText().toString().endsWith("\nUnread messages"),
+                    "a date and the boundary can share the line");
+            s.h.view.openAtNewest(THREAD);
+            s.h.drain();
+            s.h.complete(THREAD, null, NativeInboxViewTest.page("older", last));
+            check(s.h.requestedMessage == null && s.h.worker.isEmpty()
+                    && s.h.controller.state().selectedMessageId == null, "going to the end never reopens the boundary");
+        }
+        try (Screen s = new Screen(unreadChat(2))) {
+            s.h.row(0, null).performClick();
+            s.h.drain();
+            s.h.complete(THREAD, null, NativeInboxViewTest.page("older", last));
+            check("begin".equals(s.h.controller.state().selectedMessageId), "intervening messages can push it off the page");
+            s.h.complete(THREAD, null, NativeInbox.Page.failure(NativeInbox.Error.READ_FAILED));
+            s.h.complete(THREAD, null, NativeInboxViewTest.page("older", last));
+            check(s.h.worker.isEmpty() && s.h.controller.state().firstUnread == null
+                    && s.h.retry.getVisibility() == View.GONE, "an expired boundary falls back once");
         }
     }
 

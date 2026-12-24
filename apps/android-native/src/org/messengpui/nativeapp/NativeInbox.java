@@ -189,6 +189,8 @@ final class NativeInbox {
         final boolean encrypted;
         /** Unread count including saved arrivals since a known read, or -1 when unknown. */
         final int unread;
+        /** First incoming unread message ID, only on a chat row with enough saved history. */
+        String firstUnread;
         /** The sender's saved contact name for a history row or thread preview, or null when unknown. */
         final String senderName;
         /** True for a thread row whose messages are saved here. An encrypted thread with saved messages is readable. */
@@ -459,6 +461,7 @@ final class NativeInbox {
             copy.shownHere = shownHere;
             copy.delivered = delivered;
             copy.marked = marked;
+            copy.firstUnread = firstUnread;
             copy.chatPinned = chatPinned;
             copy.readers = readers;
             copy.moreReaders = moreReaders;

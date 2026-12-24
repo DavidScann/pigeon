@@ -355,6 +355,10 @@ mod android {
             if summary.marked {
                 env.set_field(&item, "marked", "Z", JValue::Bool(true.into()))?;
             }
+            if let Some(first) = &summary.first_unread {
+                let first = env.auto_local(env.new_string(first)?);
+                env.set_field(&item, "firstUnread", "Ljava/lang/String;", JValue::Object(&first))?;
+            }
             if summary.pinned {
                 env.set_field(&item, "chatPinned", "Z", JValue::Bool(true.into()))?;
             }
