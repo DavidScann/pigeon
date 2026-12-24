@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows covering 114 implemented, 35 partial and 29 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
+**178 rows covering 116 implemented, 33 partial and 29 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
 
 How to read it:
 
@@ -154,7 +154,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | See earlier versions of an edited message † | **yes**: the texts this phone had before each edit, at most ten | `inbox_readable.rs`, `WebChatTools.java` | live |
 | Unsend for everyone | **yes** | `MessageOverlay.java:68` | live |
 | Remove for you | **yes**: encrypted chats remove on this device only | `MessageActions.java:18` | live |
-| Pin a message and list pins | **partly**: plain chats | `MessageActions.java:17`, `PinnedMessagesScreen.java:22` | live, facts |
+| Pin a message and list pins | **yes** | `MessageActions.java:17`, `PinnedMessagesScreen.java:22` | live, facts |
 | Share a message out to other apps | **yes** | `MessageActions.java:17` | — |
 | Bump a message † | **no** | ref “%s bumped your message” | facts |
 | Report a message | **no** | ref “Report” | facts |
@@ -184,7 +184,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Change quick reaction | **yes** | `ChatDetails.java:123` | live |
 | Nicknames | **yes** | `ChatDetails.java:125` | live, facts |
 | Media, files and links | **partly**: saved ones, and in plain chats older ones asked of the server while you scroll; not seen working live | `SharedMediaScreen.java`, `web_connector/shared_media.rs` | live |
-| Pinned messages row | **partly**: plain chats | `ChatDetails.java:137` | live |
+| Pinned messages row | **yes** | `ChatDetails.java` | live |
 | Create a group with this person † | **yes**: from the chat's details | `ChatDetails.java` | live |
 | Read receipts for this chat only | **yes**: on this device | `inbox_receipts_off.rs`, `activity.rs` | live |
 | Verify end-to-end encryption keys | **yes**: compare keys by eye; no automatic check | `CompareKeysScreen.java`, `compare_keys.rs` | — |
