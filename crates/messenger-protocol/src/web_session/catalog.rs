@@ -240,6 +240,28 @@ fn data(body: &[u8]) -> Option<Scrubbed> {
     data.is_object().then(|| Scrubbed(data))
 }
 
+/// What kind of answer a read got, for a log line: never a value of it.
+pub fn answer_kind(body: &[u8]) -> &'static str {
+    if body.len() > MAX_ANSWER_BYTES {
+        return "too large";
+    }
+    let text = body.trim_ascii_start();
+    let text = text.strip_prefix(ANTI_JSON_PREFIX).unwrap_or(text).trim_ascii();
+    let document = decode_bounded(text, ANSWER_DEPTH).ok().or_else(|| {
+        let end = text.iter().position(|byte| *byte == b'\n')?;
+        decode_bounded(text[..end].trim_ascii(), ANSWER_DEPTH).ok()
+    });
+    let Some(document) = document.map(Scrubbed) else {
+        return "not json";
+    };
+    match (document.0.get("data"), document.0.get("errors")) {
+        (Some(data), _) if data.is_object() => "data",
+        (_, Some(_)) => "errors",
+        (Some(_), None) => "empty data",
+        (None, None) => "no data",
+    }
+}
+
 /// A positive number written as a string or a number.
 fn id(value: Option<&Value>) -> Option<i64> {
     match value? {

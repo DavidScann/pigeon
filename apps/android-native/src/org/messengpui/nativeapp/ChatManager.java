@@ -215,7 +215,14 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     /** One read on the worker, which the native side keeps to once a minute. */
     private void askMessengerForBlocked(PeopleScreen screen) {
         long session = handle();
-        background(() -> session == 0 ? null : NativeCatalog.blockedNative(session), null, answer -> {
+        final String[] why = {""};
+        background(() -> {
+            if (session == 0) return null;
+            String[] found = NativeCatalog.blockedNative(session);
+            String[] kind = found == null ? NativeCatalog.blockedWhyNative(session) : null;
+            if (kind != null && kind.length == 1) why[0] = kind[0];
+            return found;
+        }, null, answer -> {
             if (screen != blockedScreen || !screen.showing()) return;
             messengerBlocked = answer;
             messengerAnswered = true;
@@ -223,7 +230,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                 if (screen != blockedScreen) return;
                 SavedPeople.Blocked blocked = SavedPeople.mergeBlocked(people, answer);
                 screen.loaded(blocked);
-                Log.i("MessengerBlocked", SavedPeople.blockedCounts(people.size(), blocked));
+                Log.i("MessengerBlocked", SavedPeople.blockedCounts(people.size(), blocked)
+                        + (why[0].isEmpty() ? "" : " why=" + why[0]));
             });
         });
     }

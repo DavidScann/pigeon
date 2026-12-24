@@ -19,6 +19,8 @@ final class NativeCatalog {
      * could not be read whole. A read, up to fifty requests, made at most once a minute.
      */
     static native String[] blockedNative(long handle);
+    /** One line: the kind of the last blocked list failure, or empty. */
+    static native String[] blockedWhyNative(long handle);
     static native byte[] themePictureNative(String address);
     /** Lines of ID and label. Null when the search could not be read. */
     static native String[] searchStickersNative(long handle, String text);

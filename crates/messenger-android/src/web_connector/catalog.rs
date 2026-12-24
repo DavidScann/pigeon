@@ -68,6 +68,8 @@ pub(super) struct Memory {
     /// When the blocked list was last asked for, and what that gave: an ID and a
     /// name for each person, or nothing when it failed. In memory only.
     blocked: Option<(Instant, Option<Vec<String>>)>,
+    /// Why the last blocked list failed, as a kind; empty after a whole list.
+    blocked_why: &'static str,
 }
 
 impl Memory {
@@ -175,21 +177,35 @@ impl Shared {
     /// One query, once. `None` when there is no session to ask through, the
     /// session ended, or the answer is not a plain success.
     fn ask(&self, query: &Query) -> Option<Zeroizing<Vec<u8>>> {
+        self.ask_why(query).ok()
+    }
+
+    /// As [`Self::ask`], with the kind of failure, for a log line.
+    fn ask_why(&self, query: &Query) -> Result<Zeroizing<Vec<u8>>, &'static str> {
         if self.stop.load(Ordering::Acquire) {
-            return None;
+            return Err("stopped");
         }
-        let reads = self.reads.get()?;
+        let reads = self.reads.get().ok_or("no session")?;
         let request = reads
             .session
             .request(reads.counter.fetch_add(1, Ordering::Relaxed), &query.operation())
-            .ok()?;
-        let response = (reads.post)(&request)?;
+            .map_err(|_| "request")?;
+        let response = (reads.post)(&request).ok_or("transport")?;
         let body = Zeroizing::new(response.body);
         // A session that ended meanwhile keeps nothing of the answer.
-        (response.status == 200
-            && response.final_url == request.url()
-            && !self.stop.load(Ordering::Acquire))
-        .then_some(body)
+        if self.stop.load(Ordering::Acquire) {
+            return Err("stopped");
+        }
+        if response.final_url != request.url() {
+            return Err("redirected");
+        }
+        match response.status {
+            200 => Ok(body),
+            300..=399 => Err("status 3xx"),
+            400..=499 => Err("status 4xx"),
+            500..=599 => Err("status 5xx"),
+            _ => Err("status other"),
+        }
     }
 
     /// The server's theme list, which is also kept. `None` keeps what was kept
@@ -290,7 +306,21 @@ impl Shared {
         {
             return last.clone();
         }
-        let found = catalog::collect_blocked(|query| self.ask(query)).map(|people| {
+        let mut why = "";
+        let found = catalog::collect_blocked(|query| match self.ask_why(query) {
+            Ok(body) => {
+                why = match catalog::answer_kind(&body) {
+                    "data" => "no list in the answer",
+                    other => other,
+                };
+                Some(body)
+            }
+            Err(kind) => {
+                why = kind;
+                None
+            }
+        })
+        .map(|people| {
             people
                 .into_iter()
                 .flat_map(|person| [person.id, person.name])
@@ -300,8 +330,16 @@ impl Shared {
         if self.stop.load(Ordering::Acquire) {
             return None;
         }
-        lock(&self.catalog).blocked = Some((now, found.clone()));
+        let mut memory = lock(&self.catalog);
+        memory.blocked_why = if found.is_some() { "" } else { why };
+        memory.blocked = Some((now, found.clone()));
+        drop(memory);
         found
+    }
+
+    /// The kind of the last blocked list failure, or empty.
+    pub(super) fn blocked_why(&self) -> &'static str {
+        lock(&self.catalog).blocked_why
     }
 
     /// Whether Messenger's last answered blocked list, of this session, has this person.
@@ -408,6 +446,16 @@ mod jni_boundary {
         handle: jlong,
     ) -> jobjectArray {
         lines(env, |_| session(handle)?.fetch_blocked())
+    }
+
+    /// Why the last blocked list failed, as one kind and never a value; empty when it did not.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_blockedWhyNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+    ) -> jobjectArray {
+        lines(env, |_| Some(vec![session(handle)?.blocked_why().to_owned()]))
     }
 
     /// Worker only. A theme's background, under the rules of every other picture.

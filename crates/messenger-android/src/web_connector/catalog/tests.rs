@@ -359,3 +359,18 @@ fn only_ids_of_the_last_answered_blocked_list_count() {
         assert!(!shared.messenger_blocked(0));
     });
 }
+
+#[test]
+fn a_failed_blocked_list_says_only_what_kind_of_failure() {
+    fixture(|shared, server, _| {
+        lock(&server.answers).push_back((200, json!({"errors": [{"message": "secret words", "code": 1675030}]})));
+        assert!(shared.fetch_blocked().is_none());
+        assert_eq!(shared.blocked_why(), "errors");
+        server.answer(json!({"someone_else": {}}));
+        assert!(shared.fetch_blocked_at(Instant::now() + Duration::from_secs(61)).is_none());
+        assert_eq!(shared.blocked_why(), "no list in the answer");
+        lock(&server.answers).push_back((500, json!({})));
+        assert!(shared.fetch_blocked_at(Instant::now() + Duration::from_secs(122)).is_none());
+        assert_eq!(shared.blocked_why(), "status 5xx");
+    });
+}
