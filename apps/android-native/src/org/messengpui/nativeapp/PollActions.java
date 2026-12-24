@@ -56,7 +56,7 @@ final class PollActions implements PollFlow.Port, PollFlow.Screen {
         return card;
     }
 
-    private void showVoters(Polls.Choice choice) {
+    void showVoters(Polls.Choice choice) {
         if (usable()) ask(new ChatQuestion(activity).setTitle(choice.text)
                 .setMessage(Polls.voters(choice)).setPositiveButton("Close", null).create());
     }

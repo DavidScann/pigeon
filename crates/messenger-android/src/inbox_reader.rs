@@ -183,6 +183,10 @@ mod android {
                     .flat_map(|(email, value)| [if *email { "e" } else { "p" }, value.as_str()]));
                 set_strings(env, &item, "contact", values)?;
             }
+            // Its counted votes, in the form of a plain chat's poll.
+            if let Some(votes) = detail.and_then(|d| d.poll_votes.as_ref()) {
+                attach_poll(env, &item, votes)?;
+            }
             // A received poll's words: the question, then each option.
             if let Some(poll) = detail.and_then(|d| d.poll_text.as_ref()) {
                 let values = std::iter::once(&poll.question).chain(&poll.options);

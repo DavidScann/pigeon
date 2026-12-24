@@ -28,6 +28,7 @@ mod chat_drafts;
 mod compare_keys;
 mod e2ee_connector;
 mod e2ee_group_lines;
+mod e2ee_poll_votes;
 
 /// Compatibility exports of shared protocol code, independent of local JSON/JNI commands.
 pub use messenger_protocol::{auth_codec, auth_form, auth_request};

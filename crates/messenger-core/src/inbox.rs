@@ -155,6 +155,9 @@ mod autosave;
 mod readable;
 pub use readable::{EarlierText, MAX_CONTACT_DETAILS, MAX_EARLIER_PER_MESSAGE, Readable, StoredContact, StoredPlace,
     StoredPoll};
+#[path = "inbox_sealed_votes.rs"]
+mod sealed_votes;
+pub use sealed_votes::{HeldVote, MAX_HELD_PER_VOTER, MAX_HELD_VOTES, SealedPoll};
 #[path = "inbox_usernames.rs"]
 mod usernames;
 pub use usernames::MAX_USERNAME_BYTES;
@@ -427,6 +430,7 @@ impl InboxStore {
             receipts_off::migrate(&tx)?;
             reaction_news::migrate(&tx)?;
             readable::migrate(&tx)?;
+            sealed_votes::migrate(&tx)?;
             usernames::migrate(&tx)?;
             pinned_chats::migrate(&tx)?;
             tx.execute("INSERT INTO inbox_meta VALUES(1,?1,NULL,0,NULL,'[]')", [account])?;
@@ -521,6 +525,7 @@ impl InboxStore {
         receipts_off::migrate(&tx)?;
         reaction_news::migrate(&tx)?;
         readable::migrate(&tx)?;
+        sealed_votes::migrate(&tx)?;
         usernames::migrate(&tx)?;
         pinned_chats::migrate(&tx)?;
         tx.commit()?;

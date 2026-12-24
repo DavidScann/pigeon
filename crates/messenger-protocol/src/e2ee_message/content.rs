@@ -5,9 +5,10 @@
 //!   `applicationData (2)`, `signal (3)` and `subProtocol (4)`.
 //! - `Content` oneof: `messageText (1)`, `imageMessage (2)`, `extendedTextMessage (5)`,
 //!   `documentMessage (7)`, `audioMessage (8)`, `videoMessage (9)`, `stickerMessage (12)`,
-//!   `reactionMessage (16)`, `editMessage (19)`. Locations `(4, 11)` and polls `(17)` are read
-//!   by [`super::readable`]; where that refuses, and for contacts `(3, 10)`, invites `(13)` and
-//!   view-once media `(14)`, the message is reported by type only. The rest are unsupported.
+//!   `reactionMessage (16)`, `editMessage (19)`. Locations `(4, 11)`, polls `(17)` and votes on
+//!   them `(18)` are read by [`super::readable`]; where that refuses a location or poll, and for
+//!   contacts `(3, 10)`, invites `(13)` and view-once media `(14)`, the message is reported by type
+//!   only. The rest are unsupported.
 //! - `ApplicationData.revoke (1)`: `RevokeMessage { key (1) }`.
 //!
 //! Media messages are stubs: the kind, caption or file name, and the opaque
@@ -20,7 +21,7 @@ use core::fmt;
 use super::common::{
     MessageKey, MessageText, Redacted, decode_message_key, decode_message_text, decode_sub_protocol,
 };
-use super::readable::{self, Contact, Place, PollText};
+use super::readable::{self, Contact, Place, PollText, PollVote};
 use super::share::{MAX_PREVIEW_BYTES, Share};
 use super::sync::SyncAction;
 use super::wire::{Reader, WireError};
@@ -50,8 +51,10 @@ pub enum Content {
     Place(Place),
     /// A contact card that states a number or an address.
     Contact(Contact),
-    /// A poll whose question and options could be read. Its votes are not.
+    /// A poll whose question and options could be read.
     Poll(PollText),
+    /// A sealed vote on a poll. It is not a message of its own.
+    PollVote(PollVote),
     /// Something a person sent that is named here by its type and otherwise not read.
     Unshown(Unshown),
     /// Anything else, by name.
@@ -318,8 +321,7 @@ fn decode_content(r: &mut Reader<'_>) -> Result<Content, WireError> {
             14 => unshown(&mut body, Unshown::ViewOnce, "viewOnceMessage"),
             17 => readable::poll(&mut body.clone()).map_or_else(
                 || unshown(&mut body, Unshown::Poll, "pollCreationMessage"), Content::Poll),
-            // A vote on a poll is not a message of its own.
-            _ => Content::Unsupported("pollUpdateMessage"),
+            _ => readable::poll_vote(&mut body).map_or(Content::Unsupported("pollUpdateMessage"), Content::PollVote),
         };
     }
     Ok(out)

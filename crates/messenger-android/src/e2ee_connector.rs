@@ -10,10 +10,11 @@
 //! short error details. Message text never leaves this module except into the inbox database.
 
 use crate::{
+    e2ee_poll_votes,
     e2ee_store::{EncryptedFileStore, KEY_BYTES, StoreFailure},
     web_connector::{self, Shared, lock},
 };
-use messenger_core::sqlite::inbox::{ChangeOutcome, ChatTimer, Ephemeral, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MAX_LIFETIME_SECS, MAX_MENTIONS, MentionSpan, MessageKind, MessageMentions,
+use messenger_core::sqlite::inbox::{ChangeOutcome, ChatTimer, Ephemeral, HeldVote, InboxChange, InboxMessage, InboxStore, MAX_CHANGES, MAX_EMOJI_BYTES, MAX_LIFETIME_SECS, MAX_MENTIONS, MentionSpan, MessageKind, MessageMentions,
     MessageTimer, Readable, ReplyLink, StoredContact, StoredPlace, StoredPoll, ThreadPeer};
 use messenger_e2ee::{
     activity::ChatActivity,
@@ -711,13 +712,13 @@ impl Shared {
             .is_some_and(|data| media::gif_playback(&data))
     }
 
-    fn descriptor(&self, id: &str) -> Option<EncryptedFileStore> {
+    pub(crate) fn descriptor(&self, id: &str) -> Option<EncryptedFileStore> {
         lock(&self.e2ee.store).as_ref().map(|s| s.media(id))
     }
 
     /// A local removal may finish between the message commit and this file write.
     /// Check again after the rename so the last operation in either order is an erase.
-    fn save_descriptor(&self, store: &InboxStore, id: &str, payload: &[u8]) -> Result<(), StoreFailure> {
+    pub(crate) fn save_descriptor(&self, store: &InboxStore, id: &str, payload: &[u8]) -> Result<(), StoreFailure> {
         let Some(file) = self.descriptor(id) else { return Ok(()) };
         file.write(payload)?;
         if matches!(store.message(id), Ok(None)) || store.message_detail(id).is_ok_and(|d| d.unsent) {
@@ -1521,8 +1522,8 @@ pub(crate) fn map_message(message: &IncomingMessage, now_ms: u64) -> Mapped {
                 body: String::new(), timestamp_ms: stanza_ms };
             Mapped::Change(InboxChange::Attachment { message, kind: unshown_kind(*unshown) })
         }
-        // Taken by `absorb`, which knows who it came from. It is never a row.
-        Content::Sync(_) | Content::Unsupported(_) => Mapped::Other,
+        // Taken by `absorb`, which knows who it came from. Neither is ever a row.
+        Content::Sync(_) | Content::PollVote(_) | Content::Unsupported(_) => Mapped::Other,
     }
 }
 
@@ -1547,6 +1548,9 @@ pub(crate) struct Incoming {
     mentions: Vec<MessageMentions>,
     cards: Vec<web_connector::cards::Received>,
     read: Vec<Read>,
+    /// Polls whose votes can be opened, and votes to count.
+    polls: Vec<e2ee_poll_votes::NewPoll>,
+    votes: Vec<HeldVote>,
     /// Group notices whose lines are to be saved.
     groups: Vec<GroupNotice>,
     pub(crate) changes: Vec<InboxChange>,
@@ -1577,7 +1581,7 @@ impl std::fmt::Debug for Incoming {
 impl Incoming {
     fn is_empty(&self) -> bool {
         self.messages.is_empty() && self.changes.is_empty() && self.chat_timers.is_empty() && self.groups.is_empty()
-            && self.deletions.is_empty()
+            && self.deletions.is_empty() && self.votes.is_empty()
     }
 }
 
@@ -1655,6 +1659,10 @@ pub(crate) fn absorb(status: &mut E2eeStatus, event: ClientEvent, now_ms: u64, o
                 && let Some(content) = read_content(&message.content) {
                 out.read.push(Read { thread: row.thread_id.clone(), id: row.id.clone(), sender: row.sender_id.clone(), content });
             }
+            if matches!(mapped, Mapped::Change(InboxChange::Attachment { .. })) {
+                out.polls.extend(e2ee_poll_votes::new_poll(&message));
+            }
+            out.votes.extend(e2ee_poll_votes::vote(&message));
             match mapped {
                 Mapped::Save(saved) => out.messages.push(saved),
                 Mapped::Change(change) => out.changes.push(change),
@@ -1690,7 +1698,7 @@ fn note_timer(message: &IncomingMessage, mapped: &Mapped, now_ms: u64, out: &mut
     let chat = setting.chat_timer(sent_ms, now_ms);
     // A change arrives with no body, and may only say "off". A message that states nothing but
     // carries content says nothing about the chat.
-    let body_less = matches!(message.content, Content::Unsupported(_));
+    let body_less = matches!(message.content, Content::Unsupported(_) | Content::PollVote(_));
     if chat.lifetime_secs > 0 || stated.setting_timestamp.is_some() || body_less {
         out.chat_timers.push((thread.to_owned(), chat, setting));
     }
@@ -1774,6 +1782,9 @@ pub(crate) struct Saved {
     pub(crate) unlined: bool,
     /// Messages whose card preview descriptor is to be kept.
     pub(crate) pictured: Vec<String>,
+    /// Polls whose keys are to be kept, and votes to count after them.
+    polls: Vec<e2ee_poll_votes::NewPoll>,
+    votes: Vec<HeldVote>,
     /// What deletions from our other devices took.
     pub(crate) deleted: Vec<web_connector::removals::Deleted>,
     /// One of them could not be applied.
@@ -1823,7 +1834,8 @@ pub(crate) fn save_incoming(store: &mut InboxStore, account: &str, sequence: &mu
             Err(_) => undeleted = true,
         }
     }
-    Ok(Saved { inserted, changes, outcomes, retimed, pictured, lined, unlined, deleted, undeleted })
+    let (polls, votes) = (incoming.polls, incoming.votes);
+    Ok(Saved { inserted, changes, outcomes, retimed, pictured, lined, unlined, deleted, undeleted, polls, votes })
 }
 
 /// Applies changes under the write lock, in arrival order, and reports each outcome. A step and a
@@ -2255,6 +2267,10 @@ fn session(shared: &Shared, client: &mut Client<messenger_e2ee::websocket::E2eeW
                         }
                         _ => {}
                     }
+                }
+                if let Some(store) = sink.store.as_mut() && e2ee_poll_votes::count(shared, store, account, &saved.polls,
+                        &saved.votes, &saved.changes, &saved.outcomes) {
+                    lock(&shared.status).redraw();
                 }
                 // After the descriptors above, so that none outlives its message.
                 web_connector::removals::erase_after(Some(shared), inbox, account, &saved.deleted);
@@ -3300,7 +3316,7 @@ mod tests {
         let mut sequence = 0;
         let place = |live, typed: Option<&str>| Content::Place(Place { latitude_e7: 515_000_000, longitude_e7: -1_250_000,
             name: "Sample park".into(), address: "1 Sample Road".into(), live, typed: typed.map(Into::into) });
-        let poll = Content::Poll(PollText { question: "Which day?".into(), options: vec!["Friday".into()] });
+        let poll = Content::Poll(PollText { question: "Which day?".into(), options: vec!["Friday".into()], seal: None });
         let delivered = [
             stating("where", place(false, Some("sample words")), 30, None),
             stating("live", place(true, None), 20, None),
@@ -3325,6 +3341,162 @@ mod tests {
         // Delivered again after the unsend: still nothing.
         pump(&mut store, &mut sequence, delivered.to_vec());
         assert_eq!((detail(&store, "where").place, detail(&store, "vote").poll_text), (None, None));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const ROOM_ID: &str = "2234567890123456";
+    const VOTER: &str = "100000000000002";
+    const MAKER: &str = "100000000000003";
+
+    fn in_room(id: &str, sender: &str, content: Content) -> IncomingMessage {
+        let mut message = incoming(Some(ROOM_ID), content);
+        message.sender = Jid::messenger(sender, 3);
+        message.message_id = id.into();
+        message.is_group = true;
+        message.timestamp = Some(now_ms() / 1000);
+        message
+    }
+
+    fn keyed_poll(id: &str, sender: &str, key: u8) -> IncomingMessage {
+        use messenger_protocol::e2ee_message::{PollSeal, PollText};
+        let options = vec!["Friday".to_owned(), "Sunday".to_owned()];
+        in_room(id, sender, Content::Poll(PollText { question: "Which day?".into(), options: options.clone(),
+            seal: Some(PollSeal { key: vec![key; 32], names: options }) }))
+    }
+
+    /// A vote as another client would seal it: `voter` in the derivation, `sender` on the wire.
+    fn sealed_vote(id: &str, sender: &str, voter: &str, poll: &str, chosen: &[&str], at: u64) -> IncomingMessage {
+        use aes_gcm::{Aes256Gcm, Nonce, aead::{Aead, KeyInit, Payload}};
+        use messenger_e2ee::poll_vote::{VoteBinding, option_id};
+        use messenger_protocol::e2ee_message::{PollVote, wire::Writer};
+        let mut plain = Writer::new();
+        for name in chosen {
+            plain.bytes(1, &option_id(name));
+        }
+        plain.uint64(2, at);
+        let binding = VoteBinding { poll_id: poll, author: MAKER, voter, vote_id: id };
+        let aad = binding.additional_data();
+        let payload = Aes256Gcm::new_from_slice(&binding.key(&[9; 32])[..]).unwrap()
+            .encrypt(Nonce::from_slice(&[5; 12]), Payload { msg: &plain.finish(), aad: &aad }).unwrap();
+        let target = MessageKey { remote_jid: Some(format!("{ROOM_ID}@g.us")), id: Some(poll.into()), ..Default::default() };
+        in_room(id, sender, Content::PollVote(PollVote { poll: target, payload, iv: [5; 12] }))
+    }
+
+    /// Saves a batch and counts its votes, as the connection loop does.
+    fn count(shared: &Shared, store: &mut InboxStore, sequence: &mut u64, messages: Vec<IncomingMessage>) -> bool {
+        let saved = pump(store, sequence, messages);
+        e2ee_poll_votes::count(shared, store, &ACCOUNT.to_string(), &saved.polls, &saved.votes, &saved.changes,
+            &saved.outcomes)
+    }
+
+    fn votes_of(store: &InboxStore, id: &str) -> Option<Vec<(String, usize, Vec<String>)>> {
+        store.message_detail(id).unwrap().poll_votes.map(|poll| poll.options.into_iter()
+            .map(|option| (option.text, option.votes, option.voters)).collect())
+    }
+
+    #[test]
+    fn a_group_poll_counts_the_votes_that_open_and_only_those() {
+        use messenger_core::sqlite::inbox::{ContactName, ParticipantChange, ThreadMeta};
+        let dir = scratch("votes");
+        let account = ACCOUNT.to_string();
+        let path = dir.join("inbox.sqlite");
+        let mut store = inbox_for_sends(&dir);
+        store.upsert_threads(&account, &[ThreadMeta { thread_id: ROOM_ID.into(), name: None, kind: 16, encrypted: true,
+            last_activity_ms: 1, unread_count: None, has_messages: false }]).unwrap();
+        store.upsert_contacts(&account, &[ContactName { contact_id: VOTER.into(), name: Some("Ada".into()) }]).unwrap();
+        store.apply_participants(&account, &[&account, VOTER, MAKER].map(|id| ParticipantChange::Add {
+            thread_id: ROOM_ID.into(), contact_id: id.to_string() })).unwrap();
+        let shared = Shared::new(false);
+        let keys = EncryptedFileStore::new(&dir, &account, &[7; 32]).unwrap();
+        *lock(&shared.e2ee.store) = Some(keys.clone());
+        shared.inbox.set((path.clone(), account.clone())).unwrap();
+        let mut sequence = 0;
+        let friday = |votes: usize, names: &[&str]| Some(vec![
+            ("Friday".to_owned(), votes, names.iter().map(|name| name.to_string()).collect()),
+            ("Sunday".to_owned(), 0, vec![])]);
+
+        // A vote before its poll waits, and counts when the poll comes.
+        let early = sealed_vote("v1", VOTER, VOTER, "poll", &["Friday"], 1_000);
+        assert!(!count(&shared, &mut store, &mut sequence, vec![early.clone()]));
+        assert!(store.message("v1").unwrap().is_none());
+        let poll = keyed_poll("poll", MAKER, 9);
+        assert!(count(&shared, &mut store, &mut sequence, vec![poll.clone()]));
+        assert_eq!(votes_of(&store, "poll"), friday(1, &["Ada"]));
+        // The key is in a sealed file named for the message, and nowhere in the clear.
+        let kept = keys.media("poll").read().unwrap().unwrap();
+        assert_eq!(&kept[2..34], [9; 32]);
+        for file in [path.clone(), keys.media("poll").path().to_owned()] {
+            assert!(!std::fs::read(file).unwrap().windows(32).any(|w| w == [9; 32]));
+        }
+        // Delivered again with another key, the message is not stored again and its key stays.
+        let mut again = poll.clone();
+        let Content::Poll(text) = &mut again.content else { panic!() };
+        text.seal.as_mut().unwrap().key = vec![1; 32];
+        assert!(!count(&shared, &mut store, &mut sequence, vec![again]));
+        assert_eq!(&keys.media("poll").read().unwrap().unwrap()[2..34], [9; 32]);
+
+        // Each of these is dropped, and the poll stays as it was.
+        let another_person = {
+            let mut vote = sealed_vote("d1", VOTER, VOTER, "poll", &["Sunday"], 2_000);
+            let Content::PollVote(inner) = &mut vote.content else { panic!() };
+            inner.poll.remote_jid = Some(format!("{MAKER}@msgr"));
+            vote
+        };
+        let another_group = {
+            let mut vote = sealed_vote("d2", VOTER, VOTER, "poll", &["Sunday"], 2_000);
+            let Content::PollVote(inner) = &mut vote.content else { panic!() };
+            inner.poll.remote_jid = Some("999@g.us".into());
+            vote
+        };
+        let outside_a_group = {
+            let mut vote = sealed_vote("d3", VOTER, VOTER, "poll", &["Sunday"], 2_000);
+            vote.is_group = false;
+            vote
+        };
+        let damaged = {
+            let mut vote = sealed_vote("d4", VOTER, VOTER, "poll", &["Sunday"], 2_000);
+            let Content::PollVote(inner) = &mut vote.content else { panic!() };
+            inner.payload[0] ^= 1;
+            vote
+        };
+        for dropped in [another_person, another_group, outside_a_group, damaged,
+            // Sealed as someone else than who sent it.
+            sealed_vote("d5", VOTER, &account, "poll", &["Sunday"], 2_000),
+            // One option the poll does not have spoils the whole vote.
+            sealed_vote("d6", VOTER, VOTER, "poll", &["Sunday", "Monday"], 2_000)]
+        {
+            assert!(!count(&shared, &mut store, &mut sequence, vec![dropped]));
+            assert_eq!(votes_of(&store, "poll"), friday(1, &["Ada"]));
+        }
+
+        // The key may name the voter instead. Our own other device votes like anyone.
+        let mut own = sealed_vote("v2", &account, &account, "poll", &["Friday"], 1_500);
+        let Content::PollVote(inner) = &mut own.content else { panic!() };
+        inner.poll.remote_jid = Some(format!("{account}@msgr"));
+        own.from_me = true;
+        assert!(count(&shared, &mut store, &mut sequence, vec![own]));
+        assert_eq!(votes_of(&store, "poll"), friday(2, &["You", "Ada"]));
+        // By the vote's own time, not the order of arrival; an empty vote takes it back.
+        assert!(count(&shared, &mut store, &mut sequence, vec![sealed_vote("v3", VOTER, VOTER, "poll", &[], 3_000)]));
+        assert!(!count(&shared, &mut store, &mut sequence,
+            vec![sealed_vote("v4", VOTER, VOTER, "poll", &["Sunday"], 2_500), early]));
+        assert_eq!(votes_of(&store, "poll"), friday(1, &["You"]));
+
+        // A poll that states no key, as those saved before, counts nothing.
+        let mut old = keyed_poll("old", MAKER, 9);
+        let Content::Poll(text) = &mut old.content else { panic!() };
+        text.seal = None;
+        assert!(!count(&shared, &mut store, &mut sequence, vec![old, sealed_vote("v5", VOTER, VOTER, "old", &["Friday"], 1)]));
+        assert_eq!(votes_of(&store, "old"), None);
+        assert!(store.message_detail("old").unwrap().poll_text.is_some());
+
+        // Removing the poll takes its key and votes.
+        assert!(web_connector::removals::remove_from_device(Some(&shared), &path, &account, ROOM_ID, "poll"));
+        assert!(keys.media("poll").read().unwrap().is_none());
+        assert_eq!(votes_of(&store, "poll"), None);
+        assert!(!count(&shared, &mut store, &mut sequence,
+            vec![poll, sealed_vote("v6", VOTER, VOTER, "poll", &["Friday"], 4_000)]));
+        assert!(keys.media("poll").read().unwrap().is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
