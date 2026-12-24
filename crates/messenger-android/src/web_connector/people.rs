@@ -36,6 +36,8 @@ struct Search {
     id: u64,
     /// Present until the socket thread takes it.
     query: Option<Zeroizing<String>>,
+    /// The typed words, kept until the answer, to tell whether to offer the account itself.
+    words: Zeroizing<String>,
     task: Option<(i64, Instant)>,
     results: Results,
 }
@@ -131,6 +133,7 @@ impl Shared {
         lock(&self.people).search = Some(Search {
             id,
             query: Some(Zeroizing::new(query.to_owned())),
+            words: Zeroizing::new(query.to_owned()),
             task: None,
             results: Results::Pending,
         });
@@ -284,6 +287,15 @@ impl Shared {
         store: &InboxStore,
         account: &str,
     ) {
+        let query = lock(&self.people).search.as_ref()
+            .filter(|s| s.task.is_some_and(|(id, _)| id == task))
+            .map(|s| Zeroizing::new(s.words.to_string()));
+        let found = found.map(|mut found| {
+            if let Some(me) = yourself(store, account, query.as_ref().map(|q| q.as_str()), &found) {
+                found.insert(0, me);
+            }
+            found
+        });
         let results = match found {
             Some(found) => Results::Done(
                 found
@@ -584,6 +596,32 @@ mod tests {
     }
 
     #[test]
+    fn the_account_is_offered_first_when_its_name_is_typed() {
+        fixture(|store, shared| {
+            store.upsert_contacts(OWNER, &[messenger_core::sqlite::inbox::ContactName {
+                contact_id: OWNER.into(), name: Some("Synthetic Owner".into()) }]).unwrap();
+            let mut gateway = Mock::default();
+            let id = searched(shared, store, &mut gateway, vec![person(202, false)]);
+            assert_eq!(shared.search_result(id).unwrap(),
+                ["done", OWNER, "Synthetic Owner", "You", "", "202", "Synthetic Person", "", ""]);
+            // It can then be asked for, as a plain one-to-one chat.
+            shared.queue_create(id, OWNER.parse().unwrap()).unwrap();
+            shared.dispatch_people(&mut gateway, Instant::now());
+            assert_eq!(gateway.sent.last().unwrap(), &("create", OWNER.to_owned()));
+            // Not offered for words its name does not start with, or twice.
+            let other = shared.queue_search("owl").unwrap();
+            shared.dispatch_people(&mut gateway, Instant::now());
+            shared.people_found(gateway.sent.len() as i64, Some(vec![]), store, OWNER);
+            assert_eq!(shared.search_result(other).unwrap(), ["done"]);
+            let again = shared.queue_search("owner").unwrap();
+            shared.dispatch_people(&mut gateway, Instant::now());
+            let me = Person { user_id: 101, name: "Synthetic Owner".into(), context: None, default_e2ee: false };
+            shared.people_found(gateway.sent.len() as i64, Some(vec![me]), store, OWNER);
+            assert_eq!(shared.search_result(again).unwrap().len(), 5);
+        });
+    }
+
+    #[test]
     fn an_answer_to_an_older_search_is_dropped() {
         fixture(|store, shared| {
             let mut gateway = Mock::default();
@@ -773,4 +811,19 @@ mod tests {
             assert_eq!(shared.create_state(create), "unknown");
         });
     }
+}
+
+/// Messenger's people search leaves the account out. As in Messenger, the account can still
+/// message itself: it is offered first, as "You", when every typed word starts a word of its
+/// saved name.
+fn yourself(store: &InboxStore, account: &str, query: Option<&str>, found: &[Person]) -> Option<Person> {
+    let own: i64 = account.parse().ok().filter(|id| *id > 0)?;
+    if found.iter().any(|p| p.user_id == own) {
+        return None;
+    }
+    let name = store.contact_name(account).ok().flatten().filter(|n| !n.trim().is_empty())?;
+    let words: Vec<String> = query?.split_whitespace().map(str::to_lowercase).collect();
+    let names: Vec<String> = name.split_whitespace().map(str::to_lowercase).collect();
+    let fits = !words.is_empty() && words.iter().all(|w| names.iter().any(|n| n.starts_with(w.as_str())));
+    fits.then(|| Person { user_id: own, name, context: Some("You".into()), default_e2ee: false })
 }
