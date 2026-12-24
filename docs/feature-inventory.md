@@ -1,6 +1,6 @@
 # Feature inventory: Messenger 589 for Android against this app
 
-**178 rows covering 116 implemented, 33 partial and 29 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
+**178 rows covering 117 implemented, 32 partial and 29 missing features.** Inventory based on the code on 2026-12-24. Device observations are recorded separately in the Android notes.
 
 How to read it:
 
@@ -153,7 +153,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Edit your message | **yes** | `MessageActions.java:16` | live |
 | See earlier versions of an edited message † | **yes**: the texts this phone had before each edit, at most ten | `inbox_readable.rs`, `WebChatTools.java` | live |
 | Unsend for everyone | **yes** | `MessageOverlay.java:68` | live |
-| Remove for you | **yes**: encrypted chats remove on this device only | `MessageActions.java:18` | live |
+| Remove for you | **yes**: in encrypted chats our other devices are told | `MessageActions.java:18`, `web_connector/removals.rs` | live |
 | Pin a message and list pins | **yes** | `MessageActions.java:17`, `PinnedMessagesScreen.java:22` | live, facts |
 | Share a message out to other apps | **yes** | `MessageActions.java:17` | — |
 | Bump a message † | **no** | ref “%s bumped your message” | facts |
@@ -188,7 +188,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Create a group with this person † | **yes**: from the chat's details | `ChatDetails.java` | live |
 | Read receipts for this chat only | **yes**: on this device | `inbox_receipts_off.rs`, `activity.rs` | live |
 | Verify end-to-end encryption keys | **yes**: compare keys by eye; no automatic check | `CompareKeysScreen.java`, `compare_keys.rs` | — |
-| Delete chat | **partly**: plain chats | `ChatManageFlow.java:292` | live, facts |
+| Delete chat | **yes**: in encrypted chats on this device, and our other devices are told | `ChatManageFlow.java`, `inbox_sealed.rs` | live |
 
 ## Groups
 
