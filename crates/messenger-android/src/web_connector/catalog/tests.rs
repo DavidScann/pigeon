@@ -278,3 +278,71 @@ fn a_chats_theme_is_the_one_its_latest_row_named() {
     assert_eq!(known.theme_id(42), -1);
     assert!(known.ids_changed);
 }
+
+fn blocked_page(ids: &[i64], next: Option<&str>) -> Value {
+    json!({"blocked_messenger_contacts": {
+        "edges": ids.iter().map(|id| json!({"node": {"id": id.to_string(), "name": format!("Person {id}")}})).collect::<Vec<_>>(),
+        "page_info": {"has_next_page": next.is_some(), "end_cursor": next}}})
+}
+
+#[test]
+fn the_blocked_list_is_read_in_pages_with_one_read_each() {
+    fixture(|shared, server, _| {
+        server.answer(blocked_page(&[11, 12], Some("c1")));
+        server.answer(blocked_page(&[13], None));
+        let found = shared.fetch_blocked().unwrap();
+        assert_eq!(found, ["11", "Person 11", "12", "Person 12", "13", "Person 13"]);
+        let asked = server.asked();
+        assert_eq!(asked.len(), 2);
+        assert!(asked[0].contains("doc_id=2539302297"));
+        assert!(asked[0].contains("fb_api_req_friendly_name=FetchBlockedMessengerContactsQuery"));
+        assert!(asked[0].contains("variables=%7B%22after%22%3Anull%2C%22first%22%3A100%7D"), "{}", asked[0]);
+        assert!(asked[1].contains("%22after%22%3A%22c1%22"), "{}", asked[1]);
+        // Nothing the server was asked is a change: no mutation document is named.
+        assert!(asked.iter().all(|body| !body.contains("mutation")));
+    });
+}
+
+#[test]
+fn the_blocked_list_is_asked_at_most_once_a_minute() {
+    fixture(|shared, server, _| {
+        let start = Instant::now();
+        server.answer(blocked_page(&[11], None));
+        let first = shared.fetch_blocked_at(start).unwrap();
+        // Sooner than a minute: the same answer, no request.
+        assert_eq!(shared.fetch_blocked_at(start + Duration::from_secs(59)), Some(first.clone()));
+        assert_eq!(server.asked().len(), 1);
+        server.answer(blocked_page(&[11, 12], None));
+        let later = shared.fetch_blocked_at(start + Duration::from_secs(60)).unwrap();
+        assert_eq!(later.len(), 4);
+        assert_eq!(server.asked().len(), 2);
+    });
+}
+
+#[test]
+fn a_failed_blocked_list_is_not_retried_within_the_minute() {
+    fixture(|shared, server, _| {
+        let start = Instant::now();
+        server.answer(blocked_page(&[11], Some("c1")));
+        server.answer(json!({"something_else": []}));
+        // The second page is not a page: no half list.
+        assert!(shared.fetch_blocked_at(start).is_none());
+        assert!(shared.fetch_blocked_at(start + Duration::from_secs(30)).is_none());
+        assert_eq!(server.asked().len(), 2);
+        server.answer(blocked_page(&[11], None));
+        assert_eq!(shared.fetch_blocked_at(start + Duration::from_secs(61)).unwrap().len(), 2);
+        // An error status.
+        lock(&server.answers).push_back((500, json!({"data": blocked_page(&[99], None)})));
+        assert!(shared.fetch_blocked_at(start + Duration::from_secs(200)).is_none());
+    });
+}
+
+#[test]
+fn a_stopped_session_does_not_ask_for_the_blocked_list() {
+    fixture(|shared, server, _| {
+        server.answer(blocked_page(&[11], None));
+        shared.stop.store(true, Ordering::Release);
+        assert!(shared.fetch_blocked().is_none());
+        assert!(server.asked().is_empty());
+    });
+}

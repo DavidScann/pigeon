@@ -23,6 +23,7 @@ use std::{
     io::Read,
     path::Path,
     sync::atomic::AtomicU32,
+    time::{Duration, Instant},
 };
 
 /// Largest kept theme list.
@@ -31,6 +32,9 @@ const MAX_CACHE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_STICKERS_KNOWN: usize = 4_000;
 /// Most packs whose next page is remembered.
 const MAX_PACKS_KNOWN: usize = 500;
+/// The blocked list is asked for at most this often; a screen opened sooner is
+/// given the answer of the last ask, or its failure.
+const BLOCKED_EVERY: Duration = Duration::from_secs(60);
 
 /// The session's way of asking: its page's fields and a client of its own.
 /// One POST, once.
@@ -61,6 +65,9 @@ pub(super) struct Memory {
     /// The tray's store and where its next page starts.
     tray: Option<(i64, String)>,
     packs: HashMap<i64, String>,
+    /// When the blocked list was last asked for, and what that gave: an ID and a
+    /// name for each person, or nothing when it failed. In memory only.
+    blocked: Option<(Instant, Option<Vec<String>>)>,
 }
 
 impl Memory {
@@ -266,6 +273,37 @@ impl Shared {
         Some(page(has_more, lines))
     }
 
+    /// The people the account blocked on Messenger, as an ID and a name (or
+    /// empty) each; `None` when the list could not be read whole. Reads only.
+    /// Asked for at most once in [`BLOCKED_EVERY`]: in between, the last answer,
+    /// or its failure, is given again without a request.
+    pub(super) fn fetch_blocked(&self) -> Option<Vec<String>> {
+        self.fetch_blocked_at(Instant::now())
+    }
+
+    fn fetch_blocked_at(&self, now: Instant) -> Option<Vec<String>> {
+        if self.stop.load(Ordering::Acquire) || self.reads.get().is_none() {
+            return None;
+        }
+        if let Some((at, last)) = &lock(&self.catalog).blocked
+            && now.saturating_duration_since(*at) < BLOCKED_EVERY
+        {
+            return last.clone();
+        }
+        let found = catalog::collect_blocked(|query| self.ask(query)).map(|people| {
+            people
+                .into_iter()
+                .flat_map(|person| [person.id, person.name])
+                .collect::<Vec<String>>()
+        });
+        // A session that ended meanwhile keeps nothing of the answer.
+        if self.stop.load(Ordering::Acquire) {
+            return None;
+        }
+        lock(&self.catalog).blocked = Some((now, found.clone()));
+        found
+    }
+
     pub(super) fn sticker_address(&self, sticker: i64) -> Option<String> {
         lock(&self.catalog).pictures.get(&sticker).cloned()
     }
@@ -349,6 +387,18 @@ mod jni_boundary {
         handle: jlong,
     ) -> jobjectArray {
         lines(env, |_| session(handle)?.fetch_themes())
+    }
+
+    /// Worker only. Up to fifty requests, at most once a minute: the people the
+    /// account blocked on Messenger, as an ID and a name each; null when the
+    /// list could not be read whole.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_blockedNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+    ) -> jobjectArray {
+        lines(env, |_| session(handle)?.fetch_blocked())
     }
 
     /// Worker only. A theme's background, under the rules of every other picture.

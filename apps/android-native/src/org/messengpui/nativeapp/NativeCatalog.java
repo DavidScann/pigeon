@@ -14,6 +14,11 @@ final class NativeCatalog {
     static native String[] cachedThemesNative(String inbox, String account);
     /** The server's theme list, which is also kept. Null when it could not be read. */
     static native String[] themesNative(long handle);
+    /**
+     * The people the account blocked on Messenger, as an ID and a name (or empty) each. Null when the list
+     * could not be read whole. A read, up to fifty requests, made at most once a minute.
+     */
+    static native String[] blockedNative(long handle);
     static native byte[] themePictureNative(String address);
     /** Lines of ID and label. Null when the search could not be read. */
     static native String[] searchStickersNative(long handle, String text);

@@ -25,8 +25,12 @@ import java.util.function.Consumer;
  */
 final class PeopleScreen {
     static final String BLOCKED = SettingsRows.BLOCKED_ROW, UNBLOCK = "Unblock", EMPTY = "You haven't blocked anyone";
-    /** Said above the list, since only people this app has seen can be on it. */
+    /** Said above the list until Messenger's own list is in, and when it cannot be had. */
     static final String BLOCKED_NOTE = "Only people this app has seen are listed. Meta\u2019s Messenger may show more.";
+    /** Said above the list once Messenger's own list is in. */
+    static final String BLOCKED_LISTED_NOTE = "People you blocked on Messenger, and people this app has seen.";
+    /** Under a person that Messenger itself listed. */
+    static final String ON_MESSENGER = "Blocked on Messenger";
     static final String CARD = "Share contact", NOBODY = "No people found", SEARCH = "Search";
     static final String RESTRICTED = SettingsRows.RESTRICTED_ROW, UNRESTRICT = "Unrestrict",
             NONE_RESTRICTED = "You haven't restricted anyone";
@@ -45,7 +49,7 @@ final class PeopleScreen {
     /** On the restricted list, a tap on a person's name opens their chat. */
     private final Consumer<SavedPeople.Person> opened;
     private Dialog dialog;
-    private TextView empty;
+    private TextView empty, note, quiet;
     /** Everyone, and those the typed text finds. A list, so that only the rows on the screen are made. */
     private List<SavedPeople.Person> people = java.util.Collections.emptyList(), shown = people;
     private final BaseAdapter adapter = new BaseAdapter() {
@@ -74,6 +78,16 @@ final class PeopleScreen {
         this.opened = opened;
     }
 
+    /** The name, and under it a small muted line when Messenger itself listed the person. */
+    private CharSequence label(SavedPeople.Person person) {
+        if (kind != Kind.BLOCKED || !person.fromMessenger) return person.shown();
+        android.text.SpannableString text = new android.text.SpannableString(person.shown() + "\n" + ON_MESSENGER);
+        int from = person.shown().length() + 1;
+        text.setSpan(new android.text.style.RelativeSizeSpan(0.8f), from, text.length(), 0);
+        text.setSpan(new android.text.style.ForegroundColorSpan(palette.muted), from, text.length(), 0);
+        return text;
+    }
+
     private String buttonLabel() { return kind == Kind.RESTRICTED ? UNRESTRICT : UNBLOCK; }
 
     private int dp(int n) { return ScreenParts.dp(activity, n); }
@@ -99,10 +113,18 @@ final class PeopleScreen {
         ChatHeaderIcon.apply(back, ChatHeaderIcon.Icon.BACK, dp(48));
         typed = "";
         if (kind != Kind.CARD) {
-            TextView note = ScreenParts.text(context, kind == Kind.BLOCKED ? BLOCKED_NOTE : RESTRICTED_NOTE, 14,
+            note = ScreenParts.text(context, kind == Kind.BLOCKED ? BLOCKED_NOTE : RESTRICTED_NOTE, 14,
                     palette.muted);
             note.setPadding(dp(16), dp(8), dp(16), dp(8));
             content.addView(note, new LinearLayout.LayoutParams(-1, -2));
+            quiet = null;
+            if (kind == Kind.BLOCKED) {
+                // Only when Messenger's own list could not be had.
+                quiet = ScreenParts.text(context, SavedPeople.BLOCKED_FAILED, 13, palette.muted);
+                quiet.setPadding(dp(16), 0, dp(16), dp(8));
+                quiet.setVisibility(View.GONE);
+                content.addView(quiet, new LinearLayout.LayoutParams(-1, -2));
+            }
         } else {
             EditText search = new EditText(context);
             search.setSingleLine(true);
@@ -142,6 +164,18 @@ final class PeopleScreen {
     void update(List<SavedPeople.Person> found) {
         if (!showing()) return;
         people = found;
+        draw();
+    }
+
+    /** The blocked list once Messenger has answered, or failed to: its people, the note and the quiet line. */
+    void loaded(SavedPeople.Blocked blocked) {
+        if (!showing() || kind != Kind.BLOCKED) return;
+        people = blocked.people;
+        if (note != null) note.setText(blocked.full() ? BLOCKED_LISTED_NOTE : BLOCKED_NOTE);
+        if (quiet != null) {
+            quiet.setText(blocked.line);
+            quiet.setVisibility(blocked.full() ? View.GONE : View.VISIBLE);
+        }
         draw();
     }
 
@@ -210,9 +244,10 @@ final class PeopleScreen {
         }
 
         void show(SavedPeople.Person now) {
-            if (person == null || !person.id.equals(now.id) || !person.name.equals(now.name)) {
+            if (person == null || !person.id.equals(now.id) || !person.name.equals(now.name)
+                    || person.fromMessenger != now.fromMessenger) {
                 InitialDrawable.fill(circle, now.id, now.name);
-                name.setText(now.shown());
+                name.setText(label(now));
                 if (button != null) button.setContentDescription(buttonLabel() + " " + now.shown());
             }
             person = now;

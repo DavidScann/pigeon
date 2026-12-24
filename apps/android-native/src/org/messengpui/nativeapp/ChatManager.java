@@ -22,6 +22,7 @@ import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -89,6 +90,9 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private boolean requestedRemoval;
     private boolean disposed;
     private PeopleScreen blockedScreen, restrictedScreen, cardScreen;
+    /** Messenger's own blocked list as pairs of ID and name, once it has answered; null when that failed. */
+    private String[] messengerBlocked;
+    private boolean messengerAnswered;
     private Dialog linkScreen;
     /** The group whose photo is being picked. */
     private String photoThread;
@@ -189,9 +193,14 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         next.show();
     }
 
-    /** The saved people the rows say the account blocked, each with Unblock. */
+    /**
+     * The people the account blocked, each with Unblock: the saved ones at once, then Messenger's own list when
+     * that arrives. Asking Messenger only reads, so it needs no switch.
+     */
     void showBlocked() {
         if (!usable()) return;
+        messengerBlocked = null;
+        messengerAnswered = false;
         blockedPeople(people -> {
             if (blockedScreen != null) blockedScreen.dismiss();
             blockedScreen = new PeopleScreen(activity, palette, avatar, PeopleScreen.Kind.BLOCKED, person -> {
@@ -199,6 +208,32 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                         person.name.isEmpty() ? "this person" : person.name), null);
             }, null);
             blockedScreen.show(people);
+            askMessengerForBlocked(blockedScreen);
+        });
+    }
+
+    /** One read on the worker, which the native side keeps to once a minute. */
+    private void askMessengerForBlocked(PeopleScreen screen) {
+        long session = handle();
+        background(() -> session == 0 ? null : NativeCatalog.blockedNative(session), null, answer -> {
+            if (screen != blockedScreen || !screen.showing()) return;
+            messengerBlocked = answer;
+            messengerAnswered = true;
+            blockedPeople(people -> {
+                if (screen != blockedScreen) return;
+                SavedPeople.Blocked blocked = SavedPeople.mergeBlocked(people, answer);
+                screen.loaded(blocked);
+                Log.i("MessengerBlocked", SavedPeople.blockedCounts(people.size(), blocked));
+            });
+        });
+    }
+
+    /** The saved people again, joined with Messenger's list once it has answered. */
+    private void refreshBlocked(PeopleScreen screen) {
+        blockedPeople(people -> {
+            if (screen != blockedScreen) return;
+            if (messengerAnswered) screen.loaded(SavedPeople.mergeBlocked(people, messengerBlocked));
+            else screen.update(people);
         });
     }
 
@@ -909,8 +944,11 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             MessageNotifier.cancelThread(activity, command.thread);
         if (command.action == ChatManageFlow.UNRESTRICT_PERSON && restrictedScreen != null
                 && restrictedScreen.showing()) restrictedPeople(restrictedScreen::update);
-        if (command.action == ChatManageFlow.UNBLOCK_PERSON && blockedScreen != null && blockedScreen.showing())
-            blockedPeople(blockedScreen::update);
+        if (command.action == ChatManageFlow.UNBLOCK_PERSON && blockedScreen != null && blockedScreen.showing()) {
+            // Someone just unblocked is no longer on Messenger's list either.
+            if (done && command.ids.length == 1) messengerBlocked = SavedPeople.withoutPerson(messengerBlocked, command.ids[0]);
+            refreshBlocked(blockedScreen);
+        }
         reloadMembers(command.thread);
         if (done && changed != null) changed.run();
     }

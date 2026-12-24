@@ -27,6 +27,15 @@ pub const MAX_THEMES: usize = 300;
 pub const MAX_STOPS: usize = 16;
 pub const MAX_STICKERS: usize = 200;
 pub const MAX_PACKS: usize = 100;
+/// The 589 app's query ID for the blocked list. Unverified here.
+pub const BLOCKED_DOC_ID: &str = "2539302297";
+/// People asked for in one page of the blocked list.
+pub const BLOCKED_PAGE_SIZE: u32 = 100;
+/// Most pages of the blocked list read.
+pub const MAX_BLOCKED_PAGES: usize = 50;
+/// Most people one page may hold, and most the whole list may hold.
+pub const MAX_BLOCKED_PER_PAGE: usize = 500;
+pub const MAX_BLOCKED: usize = MAX_BLOCKED_PAGES * BLOCKED_PAGE_SIZE as usize;
 const MAX_LABEL_CHARS: usize = 80;
 const MAX_URL_BYTES: usize = 2048;
 const MAX_CURSOR_BYTES: usize = 1024;
@@ -142,6 +151,24 @@ pub fn sticker_pack_page(pack: i64, cursor: &str) -> Query {
             "sticker_width": STICKER_EDGE,
         }),
     )
+}
+
+/// The query the 589 app makes for the people the account blocked on Messenger:
+/// `first` is the page size and `after` the cursor of the page before, or null.
+/// `None` for a cursor that could not have come from an answer.
+pub fn blocked_contacts(cursor: Option<&str>) -> Option<Query> {
+    if cursor.is_some_and(|c| !cursor_fits(c)) {
+        return None;
+    }
+    Some(Query::new(
+        BLOCKED_DOC_ID,
+        "FetchBlockedMessengerContactsQuery",
+        json!({"first": BLOCKED_PAGE_SIZE, "after": cursor}),
+    ))
+}
+
+fn cursor_fits(cursor: &str) -> bool {
+    !cursor.is_empty() && cursor.len() <= MAX_CURSOR_BYTES && !cursor.chars().any(char::is_control)
 }
 
 /// The colors and picture of a theme in one of light and dark. Colors are
@@ -451,6 +478,94 @@ pub fn parse_sticker_pack_page(body: &[u8], pack: i64) -> Option<PackPage> {
     pack_page(data(body)?.0.get("node")?, pack)
 }
 
+/// A person the account blocked on Messenger. The ID is plain decimal; the name
+/// may be empty. No picture address is kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockedPerson {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockedPage {
+    pub people: Vec<BlockedPerson>,
+    /// Where the next page starts, when there is one.
+    pub next: Option<String>,
+}
+
+/// The first non-empty one-line name of `names`.
+fn first_label<'a>(names: impl IntoIterator<Item = Option<&'a Value>>) -> String {
+    names
+        .into_iter()
+        .map(label)
+        .find(|name| !name.is_empty())
+        .unwrap_or_default()
+}
+
+fn blocked_person(node: &Value) -> Option<BlockedPerson> {
+    let profile = node.get("messaging_profile");
+    let id = id(node.get("id")).or_else(|| id(profile.and_then(|p| p.get("id"))))?;
+    Some(BlockedPerson {
+        id: id.to_string(),
+        name: first_label([node.get("name"), profile.and_then(|p| p.get("name"))]),
+    })
+}
+
+/// One page of the blocked list. The people are under
+/// `blocked_messenger_contacts` as `edges[].node` or `nodes[]`; a node that has
+/// no plain decimal ID (its own or its `messaging_profile`'s) is left out. `None`
+/// when the answer is not a page of the list, an error answer among them.
+pub fn parse_blocked_page(body: &[u8]) -> Option<BlockedPage> {
+    let data = data(body)?;
+    let connection = data.0.get("blocked_messenger_contacts")?;
+    let edges = connection.get("edges").and_then(Value::as_array);
+    let listed = connection.get("nodes").and_then(Value::as_array);
+    if edges.is_none() && listed.is_none() {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let people = edges
+        .into_iter()
+        .flatten()
+        .filter_map(|edge| edge.get("node"))
+        .chain(listed.into_iter().flatten())
+        .filter_map(blocked_person)
+        .filter(|person| seen.insert(person.id.clone()))
+        .take(MAX_BLOCKED_PER_PAGE)
+        .collect();
+    Some(BlockedPage {
+        people,
+        next: next(connection),
+    })
+}
+
+/// The whole blocked list: `fetch` answers one query with its body, and is
+/// asked for at most [`MAX_BLOCKED_PAGES`] pages, each after the cursor the page
+/// before named. Each person once, in order. `None` when any page could not be
+/// had or read, so that a caller never mistakes half a list for the whole.
+pub fn collect_blocked<B: AsRef<[u8]>>(
+    mut fetch: impl FnMut(&Query) -> Option<B>,
+) -> Option<Vec<BlockedPerson>> {
+    let mut people: Vec<BlockedPerson> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..MAX_BLOCKED_PAGES {
+        let body = fetch(&blocked_contacts(cursor.as_deref())?)?;
+        let page = parse_blocked_page(body.as_ref())?;
+        for person in page.people {
+            if people.len() < MAX_BLOCKED && seen.insert(person.id.clone()) {
+                people.push(person);
+            }
+        }
+        match page.next {
+            // The same cursor again would list the same page for ever.
+            Some(next) if cursor.as_ref() != Some(&next) => cursor = Some(next),
+            _ => break,
+        }
+    }
+    Some(people)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -586,5 +701,231 @@ mod tests {
         let page = answer(json!({"node": {"id": "21", "stickers": stickers}}));
         assert_eq!(parse_sticker_pack_page(&page, 21).unwrap().stickers.len(), 1);
         assert!(parse_sticker_pack_page(&page, 22).is_none());
+    }
+
+    fn blocked_answer(connection: Value) -> Vec<u8> {
+        answer(json!({"blocked_messenger_contacts": connection}))
+    }
+
+    fn person(id: &str, name: &str) -> BlockedPerson {
+        BlockedPerson { id: id.into(), name: name.into() }
+    }
+
+    #[test]
+    fn the_blocked_query_names_the_apps_document() {
+        let first = blocked_contacts(None).unwrap();
+        assert_eq!(first.doc_id, "2539302297");
+        assert_eq!(first.friendly_name, "FetchBlockedMessengerContactsQuery");
+        assert_eq!(variables(&first), json!({"first": 100, "after": null}));
+        let later = blocked_contacts(Some("cur1")).unwrap();
+        assert_eq!(variables(&later), json!({"first": 100, "after": "cur1"}));
+        for refused in ["", "a\nb", &"c".repeat(MAX_CURSOR_BYTES + 1)] {
+            assert!(blocked_contacts(Some(refused)).is_none());
+        }
+    }
+
+    #[test]
+    fn blocked_people_are_read_from_edges_or_from_nodes() {
+        let edges = parse_blocked_page(&blocked_answer(json!({
+            "edges": [
+                {"node": {"id": "101", "name": "Sam Sample", "blocked_by_viewer_status": "BLOCKED"}},
+                {"node": {"id": 102, "name": "Alex\nSample"}},
+                {"cursor": "no node here"},
+            ],
+            "page_info": {"has_next_page": true, "end_cursor": "c1"},
+        })))
+        .unwrap();
+        assert_eq!(edges.people, [person("101", "Sam Sample"), person("102", "Alex Sample")]);
+        assert_eq!(edges.next.as_deref(), Some("c1"));
+        let nodes = parse_blocked_page(&blocked_answer(json!({
+            "nodes": [{"id": "201", "name": "Kim Sample"}, {"id": "202"}],
+            "page_info": {"has_next_page": false, "end_cursor": "c2"},
+        })))
+        .unwrap();
+        assert_eq!(nodes.people, [person("201", "Kim Sample"), person("202", "")]);
+        assert_eq!(nodes.next, None);
+        // Both together, a person once.
+        let both = parse_blocked_page(&blocked_answer(json!({
+            "edges": [{"node": {"id": "301", "name": "A"}}],
+            "nodes": [{"id": "301", "name": "B"}, {"id": "302", "name": "C"}],
+        })))
+        .unwrap();
+        assert_eq!(both.people, [person("301", "A"), person("302", "C")]);
+    }
+
+    #[test]
+    fn the_id_and_name_may_sit_in_the_messaging_profile() {
+        let page = parse_blocked_page(&blocked_answer(json!({"edges": [
+            {"node": {"messaging_profile": {"id": "401", "name": "Profile Sample"}}},
+            {"node": {"id": "402", "name": "", "messaging_profile": {"name": "Named By Profile"}}},
+            // An ID that is not plain decimal falls back to the profile's.
+            {"node": {"id": "Y29udGFjdDo0", "messaging_profile": {"id": "403", "name": "Fallback"}}},
+            {"node": {"id": "404", "name": "Own", "messaging_profile": {"id": "999", "name": "Other"}}},
+        ]})))
+        .unwrap();
+        assert_eq!(
+            page.people,
+            [
+                person("401", "Profile Sample"),
+                person("402", "Named By Profile"),
+                person("403", "Fallback"),
+                person("404", "Own"),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_plain_decimal_ids_are_kept() {
+        let bad = [
+            json!({"id": ""}),
+            json!({"id": "0"}),
+            json!({"id": "-5"}),
+            json!({"id": "+5"}),
+            json!({"id": "007"}),
+            json!({"id": " 8"}),
+            json!({"id": "1e3"}),
+            json!({"id": "12a"}),
+            json!({"id": "\u{0663}"}),
+            json!({"id": "99999999999999999999"}),
+            json!({"id": 1.5}),
+            json!({"id": null}),
+            json!({"id": {"id": "5"}}),
+            json!({"id": ["5"]}),
+            json!({"name": "No id at all"}),
+            json!({"messaging_profile": "5"}),
+            json!(null),
+            json!("501"),
+        ];
+        let mut edges: Vec<Value> = bad.iter().map(|node| json!({"node": node})).collect();
+        edges.push(json!({"node": {"id": "500", "name": "Only One"}}));
+        let page = parse_blocked_page(&blocked_answer(json!({"edges": edges}))).unwrap();
+        assert_eq!(page.people, [person("500", "Only One")]);
+    }
+
+    #[test]
+    fn a_page_says_where_the_next_one_starts() {
+        let page = |info: Value| {
+            parse_blocked_page(&blocked_answer(json!({"edges": [], "page_info": info}))).unwrap()
+        };
+        assert_eq!(page(json!({"has_next_page": true, "end_cursor": "n"})).next.as_deref(), Some("n"));
+        for none in [
+            json!({"has_next_page": false, "end_cursor": "n"}),
+            json!({"has_next_page": true, "end_cursor": ""}),
+            json!({"has_next_page": true, "end_cursor": null}),
+            json!({"has_next_page": true}),
+            json!({"has_next_page": "true", "end_cursor": "n"}),
+            json!(null),
+        ] {
+            assert_eq!(page(none).next, None);
+        }
+        // An empty list is a list: nobody is blocked.
+        let empty = parse_blocked_page(&blocked_answer(json!({"edges": []}))).unwrap();
+        assert!(empty.people.is_empty());
+        let many: Vec<Value> = (1..=MAX_BLOCKED_PER_PAGE + 5)
+            .map(|n| json!({"node": {"id": n.to_string()}}))
+            .collect();
+        let capped = parse_blocked_page(&blocked_answer(json!({"edges": many}))).unwrap();
+        assert_eq!(capped.people.len(), MAX_BLOCKED_PER_PAGE);
+    }
+
+    #[test]
+    fn a_blocked_answer_of_another_shape_reads_as_nothing() {
+        for body in [
+            blocked_answer(json!({})),
+            blocked_answer(json!(null)),
+            blocked_answer(json!([])),
+            blocked_answer(json!({"page_info": {"has_next_page": false}})),
+            blocked_answer(json!({"edges": "x"})),
+            blocked_answer(json!({"edges": null, "nodes": {"id": "1"}})),
+            answer(json!({"blocked_contacts": {"edges": []}})),
+            answer(json!({"viewer": {"blocked_messenger_contacts": {"edges": []}}})),
+            answer(json!(null)),
+            b"<html>".to_vec(),
+            Vec::new(),
+            json!({"errors": [{"message": "Rate limit", "code": 1675004}]}).to_string().into_bytes(),
+            format!("for (;;);{}", json!({"error": 1357001, "errorSummary": "Not logged in"})).into_bytes(),
+            json!({"data": null, "errors": [{"message": "no"}]}).to_string().into_bytes(),
+        ] {
+            assert!(parse_blocked_page(&body).is_none(), "{}", String::from_utf8_lossy(&body));
+        }
+        assert!(parse_blocked_page(&vec![b' '; MAX_ANSWER_BYTES + 1]).is_none());
+    }
+
+    /// Pages of a made-up list: page `n` holds the people `n*10+1..=n*10+10`.
+    fn page_of(n: usize, last: usize) -> Vec<u8> {
+        let edges: Vec<Value> = (1..=10)
+            .map(|k| json!({"node": {"id": (n * 10 + k).to_string(), "name": format!("Person {}", n * 10 + k)}}))
+            .collect();
+        blocked_answer(json!({
+            "edges": edges,
+            "page_info": {"has_next_page": n < last, "end_cursor": format!("page-{}", n + 1)},
+        }))
+    }
+
+    #[test]
+    fn the_whole_list_is_read_page_by_page() {
+        let mut asked = Vec::new();
+        let people = collect_blocked(|query| {
+            let after = variables(query)["after"].as_str().map(str::to_owned);
+            let n = after.as_deref().map_or(0, |c| c.trim_start_matches("page-").parse().unwrap());
+            asked.push(after);
+            Some(page_of(n, 2))
+        })
+        .unwrap();
+        assert_eq!(asked, [None, Some("page-1".to_string()), Some("page-2".to_string())]);
+        assert_eq!(people.len(), 30);
+        assert_eq!(people[0], person("1", "Person 1"));
+        assert_eq!(people[29], person("30", "Person 30"));
+    }
+
+    #[test]
+    fn at_most_fifty_pages_are_read() {
+        let mut calls = 0;
+        let people = collect_blocked(|_| {
+            calls += 1;
+            // Always another page, each with a cursor of its own and new people.
+            Some(page_of(calls - 1, usize::MAX))
+        })
+        .unwrap();
+        assert_eq!(calls, MAX_BLOCKED_PAGES);
+        assert_eq!(people.len(), MAX_BLOCKED_PAGES * 10);
+    }
+
+    #[test]
+    fn a_cursor_that_repeats_ends_the_list() {
+        let mut calls = 0;
+        let people = collect_blocked(|_| {
+            calls += 1;
+            Some(blocked_answer(json!({
+                "edges": [{"node": {"id": "7", "name": "Same"}}],
+                "page_info": {"has_next_page": true, "end_cursor": "stuck"},
+            })))
+        })
+        .unwrap();
+        // The first page names "stuck"; the second names it again.
+        assert_eq!(calls, 2);
+        assert_eq!(people, [person("7", "Same")]);
+    }
+
+    #[test]
+    fn a_page_that_fails_loses_the_list_rather_than_half_of_it() {
+        let mut calls = 0;
+        assert!(collect_blocked(|_| {
+            calls += 1;
+            (calls == 1).then(|| page_of(0, 5))
+        })
+        .is_none());
+        assert_eq!(calls, 2);
+        let mut calls = 0;
+        assert!(collect_blocked(|_| {
+            calls += 1;
+            Some(if calls == 1 {
+                page_of(0, 5)
+            } else {
+                json!({"errors": [{"message": "no"}]}).to_string().into_bytes()
+            })
+        })
+        .is_none());
+        assert!(collect_blocked(|_| None::<Vec<u8>>).is_none());
     }
 }
