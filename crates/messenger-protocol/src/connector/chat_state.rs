@@ -11,7 +11,7 @@
 
 use super::core::{Connector, ConnectorError, PendingKind};
 use crate::gateway::{
-    admin::{SetAdmin, SetApproval},
+    admin::{ResetInviteLink, SetAdmin, SetApproval},
     archive::{ArchiveThread, UnarchiveThread},
     share_contact::ShareContact,
     unread::MarkThreadUnread,
@@ -91,5 +91,12 @@ impl Connector {
     pub fn set_thread_approval(&mut self, thread_key: i64, on: bool) -> Result<i64, ConnectorError> {
         self.check_plain(thread_key)?;
         self.open_task(&SetApproval { thread_key, on }, PendingKind::Manage { thread_key })
+    }
+
+    /// Replace a group's invite link. Has a server effect. The caller checks that the account
+    /// is an admin. The new link is not in the answer; it arrives in the thread rows.
+    pub fn reset_thread_invite_link(&mut self, thread_key: i64) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        self.open_task(&ResetInviteLink { thread_key }, PendingKind::Manage { thread_key })
     }
 }

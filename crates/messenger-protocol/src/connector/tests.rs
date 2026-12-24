@@ -1941,12 +1941,13 @@ fn history_is_not_asked_for_without_a_reference_or_a_plain_chat() {
 fn connector_manage_requests_send_one_task_and_report_the_answer() {
     const GROUP: i64 = 300_000_000_000_001;
     type Send = fn(&mut Connector) -> Result<i64, ConnectorError>;
-    let sends: [(&str, Send); 5] = [
+    let sends: [(&str, Send); 6] = [
         ("32", |c| c.rename_thread(GROUP, "Synthetic", false)),
         ("23", |c| c.add_participants(GROUP, &[PERSON])),
         ("140", |c| c.remove_participant(GROUP, PERSON)),
         ("146", |c| c.delete_thread(GROUP)),
         ("144", |c| c.mute_thread(GROUP, -1)),
+        ("427", |c| c.reset_thread_invite_link(GROUP)),
     ];
     let completion = |success: bool| {
         call(
@@ -2007,6 +2008,8 @@ fn connector_manage_requests_refuse_encrypted_threads_and_bad_input() {
     assert!(h.connector.remove_participant(GROUP, PERSON).is_err());
     assert!(h.connector.delete_thread(GROUP).is_err());
     assert!(h.connector.mute_thread(GROUP, 0).is_err());
+    assert!(h.connector.reset_thread_invite_link(GROUP).is_err());
+    assert!(h.connector.reset_thread_invite_link(0).is_err());
     assert!(h.connector.rename_thread(1, " ", false).is_err());
     assert!(h.connector.create_group(&[PERSON]).is_err());
     assert!(h.wire.take_sent().is_empty());

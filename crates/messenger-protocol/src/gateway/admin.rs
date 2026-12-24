@@ -9,6 +9,9 @@ use std::fmt;
 pub const LABEL_SET_ADMIN: &str = "25";
 /// Whether an admin must approve new members. One public source. Unverified live.
 pub const LABEL_SET_APPROVAL: &str = "28";
+/// Replace a group's invite link with a new one. One public source, confidence 2. Unverified live.
+pub const LABEL_RESET_INVITE_LINK: &str = "427";
+const RESET_INVITE_QUEUE: &str = "reset_thread_invite_link";
 const APPROVAL_QUEUE: &str = "set_needs_admin_approval_for_new_participant";
 const ADMIN_QUEUE: &str = "admin_status";
 
@@ -81,6 +84,38 @@ impl Task for SetApproval {
     }
 }
 
+/// Make the group's current invite link stop working. The new link is not in the answer: it
+/// comes back in the thread rows, as any other change of the link does. Unlike the tasks above,
+/// the payload carries no `sync_group`.
+pub struct ResetInviteLink {
+    pub thread_key: i64,
+}
+
+impl fmt::Debug for ResetInviteLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResetInviteLink").finish_non_exhaustive()
+    }
+}
+
+impl Task for ResetInviteLink {
+    fn label(&self) -> &'static str {
+        LABEL_RESET_INVITE_LINK
+    }
+
+    fn queue_name(&self) -> String {
+        RESET_INVITE_QUEUE.to_owned()
+    }
+
+    fn payload(&self) -> Result<String, RequestError> {
+        if self.thread_key <= 0 {
+            return Err(RequestError::InvalidThreadKey);
+        }
+        Ok(JsonObject::new()
+            .int("thread_key", self.thread_key)
+            .finish())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,6 +140,23 @@ mod tests {
         }
         for thread_key in [0, -1] {
             assert!(SetApproval { thread_key, on: true }.payload().is_err());
+        }
+    }
+
+    #[test]
+    fn reset_invite_link_exact_bytes_and_bounds() {
+        let sent = ResetInviteLink { thread_key: THREAD };
+        assert_eq!(
+            (sent.label(), sent.queue_name(), sent.payload().unwrap()),
+            (
+                "427",
+                "reset_thread_invite_link".into(),
+                r#"{"thread_key":800000000000001}"#.into()
+            )
+        );
+        assert!(!format!("{sent:?}").contains("8000000"));
+        for thread_key in [0, -1] {
+            assert!(ResetInviteLink { thread_key }.payload().is_err());
         }
     }
 
