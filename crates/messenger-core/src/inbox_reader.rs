@@ -4,7 +4,7 @@
 //! while the change watch proves nothing touched the file; otherwise it is new.
 
 use super::{
-    InboxPage, InboxStore, MessageKind, PageRequest, StorageError, ThreadList, ThreadMeta, ThreadMetaPage, error,
+    InboxPage, InboxStore, MessageDetail, MessageKind, PageRequest, StorageError, ThreadList, ThreadMeta, ThreadMetaPage, error,
     recovery_required, resolve_existing_path, rollback_pending, valid_id,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, ffi};
@@ -30,6 +30,9 @@ pub struct ThreadPreview {
     pub shown: bool,
     /// Only a card: a shared post, reel or link without words.
     pub card: bool,
+    /// How far our own newest message has got: the receipts of its [`MessageDetail`], nothing else.
+    /// None for someone else's, an unsent one, or one without a receipt.
+    pub reached: Option<Box<MessageDetail>>,
 }
 
 pub struct ThreadSummary {
@@ -375,6 +378,8 @@ impl InboxReader {
         } else { None };
         let mut rows = Vec::with_capacity(limit.min(100));
         let now_ms = super::expiry::now_ms() as i64;
+        // Our own newest messages, by the row each stands in.
+        let mut own: Vec<(String, usize)> = Vec::new();
         let marked = super::marks::all(tx)?;
         let pinned = super::pinned_chats::all(tx)?;
         let mut incoming = if super::threads_schema(tx)?.is_some() && super::marks::incoming_available(tx)? {
@@ -390,6 +395,7 @@ impl InboxReader {
                 ORDER BY m.timestamp_ms DESC,m.id DESC LIMIT 1 OFFSET ?3")?)
         } else { None };
         let next_cursor = InboxStore::visit_thread_metas(tx, account, list, cursor, limit, true, filter, true, |mut thread| {
+            let mut newest_own = None;
             let latest = if thread.has_messages {
                 let latest = head.query_row([&thread.thread_id], |row| {
                     let unsent = row.get(4)?;
@@ -404,6 +410,7 @@ impl InboxReader {
                         unsent,
                         shown: false,
                         card: false,
+                        reached: None,
                     }))
                 }).optional()?;
                 match latest {
@@ -419,6 +426,9 @@ impl InboxReader {
                         }
                         latest.excerpt = super::compose::excerpt(&super::mentions::named(
                             tx, account, &thread.thread_id, &id, latest.excerpt)?);
+                        if latest.sender_id == account && !latest.unsent {
+                            newest_own = Some(id);
+                        }
                         Some(latest)
                     }
                     None => None,
@@ -465,10 +475,19 @@ impl InboxReader {
                     _ => None,
                 };
                 let muted = super::manage::muted_at(super::manage::mute_of(tx, &thread.thread_id)?, now_ms);
+                own.extend(newest_own.map(|id| (id, rows.len())));
                 rows.push(ThreadSummary { thread, latest, first_unread, marked, pinned, muted });
             }
             Ok(true)
         })?;
+        let ids: Vec<String> = own.iter().map(|(id, _)| id.clone()).collect();
+        let mut found = std::collections::HashMap::new();
+        super::receipts::fill(tx, account, &ids, &mut found)?;
+        for (id, row) in own {
+            if let Some(latest) = rows[row].latest.as_mut() {
+                latest.reached = found.remove(&id).map(Box::new);
+            }
+        }
         Ok(ThreadSummaryPage { rows, next_cursor })
     }
 

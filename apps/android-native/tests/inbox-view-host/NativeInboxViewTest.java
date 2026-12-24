@@ -4343,6 +4343,42 @@ public final class NativeInboxViewTest {
                 1000, null, null, null, true, 0, null, false))), "without any saved name the number is all there is");
     }
 
+    private static void howFarOurNewestMessageGot() {
+        ScriptedSender session = new ScriptedSender();
+        senderForNext = session;
+        try (Inbox h = new Inbox()) {
+            senderForNext = null;
+            java.util.function.Supplier<NativeInbox.Message> ours = () -> new NativeInbox.Message("team", "team",
+                    "local-owner", "Dinner?", 1000, null, null, "Team", true, 0, null, true);
+            NativeInbox.Message sent = ours.get(), delivered = ours.get(), read = ours.get(), fresh = ours.get();
+            delivered.delivered = true;
+            read.delivered = true;
+            read.readers = new String[] {"8", "Ada", "9", "", "10", "Bo", "11", "Cy"};
+            fresh.marked = true;
+            NativeInbox.Message theirs = new NativeInbox.Message("team", "team", "8", "Yes", 1000,
+                    null, null, "Team", true, 0, null, true);
+            h.complete(null, null, page(null, sent, delivered, read, fresh, theirs));
+            LinearLayout row = h.row(0, null), sign = (LinearLayout) row.getChildAt(4);
+            StateMark mark = (StateMark) sign.getChildAt(0);
+            check(sign.getVisibility() == View.VISIBLE && mark.state() == StateMark.SENT
+                    && row.getContentDescription().toString().contains(". Sent. "), "sent: " + row.getContentDescription());
+            row = h.row(1, row);
+            check(mark.state() == StateMark.DELIVERED && row.getContentDescription().toString().contains(". Delivered. "),
+                    "delivered");
+            row = h.row(2, row);
+            check(mark.getVisibility() == View.GONE && "A".contentEquals(((TextView) sign.getChildAt(1)).getText())
+                    && sign.getChildAt(3).getVisibility() == View.VISIBLE && sign.getChildCount() == 4
+                    && row.getContentDescription().toString().contains(". Seen. "), "three readers at most");
+            row = h.row(3, row);
+            check(sign.getVisibility() == View.GONE && !row.getContentDescription().toString().contains("Sent."),
+                    "a chat marked unread shows its dot alone");
+            row = h.row(1, row);
+            check(mark.getVisibility() == View.VISIBLE && sign.getChildAt(1).getVisibility() == View.GONE, "a used row again");
+            h.row(4, row);
+            check(sign.getVisibility() == View.GONE, "nothing for someone else's message");
+        }
+    }
+
     private static void signedInRows() {
         ScriptedSender session = new ScriptedSender();
         senderForNext = session;
@@ -5218,6 +5254,7 @@ public final class NativeInboxViewTest {
         latestConversationHeadingWins();
         attachmentPreviews();
         signedInRows();
+        howFarOurNewestMessageGot();
         chatWithYourselfIsNamedAfterYou();
         chatHeaderShowsInitialAndStatus();
         draftsStayInTheirChat();

@@ -202,22 +202,8 @@ mod android {
             if let Some(size) = detail.and_then(|d| d.hot_emoji_size) {
                 env.set_field(&item, "hotEmoji", "I", JValue::Int(jint::from(size)))?;
             }
-            if detail.is_some_and(|d| d.delivered) {
-                env.set_field(&item, "delivered", "Z", JValue::Bool(true.into()))?;
-            }
-            // Only the message that carries readers' pictures: ID and name pairs.
-            if let Some(detail) = detail.filter(|d| !d.readers.is_empty()) {
-                let array = env.new_object_array(detail.readers.len() as i32 * 2, "java/lang/String", JObject::null())?;
-                let array = env.auto_local(array);
-                for (at, reader) in detail.readers.iter().enumerate() {
-                    for (offset, value) in [&reader.contact_id, reader.name.as_deref().unwrap_or("")].into_iter().enumerate() {
-                        let text = env.new_string(value)?;
-                        let text = env.auto_local(text);
-                        env.set_object_array_element(&array, (at * 2 + offset) as i32, &text)?;
-                    }
-                }
-                env.set_field(&item, "readers", "[Ljava/lang/String;", JValue::Object(&array))?;
-                env.set_field(&item, "moreReaders", "I", JValue::Int(detail.more_readers as jint))?;
+            if let Some(detail) = detail {
+                set_reached(env, &item, detail)?;
             }
             // Likewise only a message with a card. The picture's address stays in native code.
             if let Some(card) = detail.and_then(|d| d.card.as_ref()) {
@@ -272,6 +258,20 @@ mod android {
             ],
         )?;
         Ok(page.into_raw())
+    }
+
+    /// Whether our message was delivered, and the pictures of those who read up to it: ID and name pairs.
+    fn set_reached(env: &mut JNIEnv<'_>, item: &JObject<'_>, detail: &MessageDetail) -> jni::errors::Result<()> {
+        if detail.delivered {
+            env.set_field(item, "delivered", "Z", JValue::Bool(true.into()))?;
+        }
+        if !detail.readers.is_empty() {
+            let values = detail.readers.iter()
+                .flat_map(|reader| [reader.contact_id.as_str(), reader.name.as_deref().unwrap_or("")]);
+            set_strings(env, item, "readers", values)?;
+            env.set_field(item, "moreReaders", "I", JValue::Int(detail.more_readers as jint))?;
+        }
+        Ok(())
     }
 
     /// Set a `String[]` field of the row.
@@ -375,6 +375,9 @@ mod android {
             }
             if latest.is_some_and(|p| p.card) {
                 env.set_field(&item, "cardOnly", "Z", JValue::Bool(true.into()))?;
+            }
+            if let Some(reached) = latest.and_then(|p| p.reached.as_deref()) {
+                set_reached(env, &item, reached)?;
             }
             if latest.is_some_and(|p| p.shown) {
                 env.set_field(&item, "shownHere", "Z", JValue::Bool(true.into()))?;

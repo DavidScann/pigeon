@@ -24,7 +24,7 @@ final class NativeSendFlow {
     private static final int MAX_WAITING = 16;
 
     /** What can be sent besides text and has a row of its own. */
-    enum Thing { PHOTO, VIDEO, GIF, VOICE, AUDIO, FILE, STICKER, LOCATION }
+    enum Thing { PHOTO, VIDEO, GIF, VOICE, AUDIO, FILE, STICKER, LOCATION, ONCE_PHOTO, ONCE_VIDEO }
 
     /**
      * A new message of ours that its chat draws at the end until the saved row is on screen. In memory
@@ -74,6 +74,8 @@ final class NativeSendFlow {
         final boolean gif;
         /** An audio upload marked as push-to-talk in its encrypted message. */
         final boolean voiceNote;
+        /** To be opened once by the receiver: an encrypted photo or video without a caption. */
+        final boolean once;
         final int width, height;
         File(String name, String mime, byte[] bytes, boolean sticker, int width, int height, byte[] thumbnail) {
             this(name, mime, bytes, sticker, false, false, width, height, thumbnail);
@@ -83,14 +85,15 @@ final class NativeSendFlow {
         }
         File(String name, String mime, byte[] bytes, boolean sticker, boolean gif, boolean voiceNote,
                 int width, int height, byte[] thumbnail) {
-            this(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, "", null);
+            this(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, "", null, false);
         }
         /** One sent from disk. */
         File(String name, String mime, MediaData large, int width, int height, byte[] thumbnail) {
-            this(name, mime, new byte[0], false, false, false, width, height, thumbnail, "", large);
+            this(name, mime, new byte[0], false, false, false, width, height, thumbnail, "", large, false);
         }
         private File(String name, String mime, byte[] bytes, boolean sticker, boolean gif, boolean voiceNote,
-                int width, int height, byte[] thumbnail, String caption, MediaData large) {
+                int width, int height, byte[] thumbnail, String caption, MediaData large, boolean once) {
+            this.once = once;
             this.name = name; this.mime = mime; this.bytes = bytes; this.sticker = sticker;
             this.large = large;
             this.caption = caption;
@@ -107,7 +110,19 @@ final class NativeSendFlow {
         File withCaption(String words) {
             if (words == null || words.isEmpty()) return this;
             if (sticker || voiceNote || !supportsCaption(mime)) return null;
-            return new File(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, words, large);
+            return new File(name, mime, bytes, sticker, gif, voiceNote, width, height, thumbnail, words, large, once);
+        }
+
+        /** Whether "View once" can be asked for this one. */
+        boolean mayBeOnce() {
+            return !sticker && !gif && !voiceNote && ("image/jpeg".equals(mime) || "image/png".equals(mime)
+                    || "image/webp".equals(mime) || "video/mp4".equals(mime));
+        }
+
+        /** The same buffers, to be opened once and with no caption; null where that cannot be asked. */
+        File once() {
+            return mayBeOnce()
+                    ? new File(name, mime, bytes, false, false, false, width, height, thumbnail, "", large, true) : null;
         }
     }
 
@@ -518,7 +533,8 @@ final class NativeSendFlow {
                 || file.sticker && !"image/webp".equals(file.mime)
                 || file.gif && (kind != Kind.ENCRYPTED || file.sticker || !"video/mp4".equals(file.mime))
                 || file.voiceNote && (file.sticker || file.gif || !("audio/ogg; codecs=opus".equals(file.mime) || "audio/mp4".equals(file.mime)))
-                || kind == Kind.ENCRYPTED && "image/gif".equals(file.mime)) return false;
+                || kind == Kind.ENCRYPTED && "image/gif".equals(file.mime)
+                || file.once && (kind != Kind.ENCRYPTED || !file.mayBeOnce() || !file.caption.isEmpty())) return false;
         return accepted(sender.sendFile(target, kind, file), null, null, thing(file), file.caption);
     }
 
@@ -540,6 +556,7 @@ final class NativeSendFlow {
     }
 
     private static Thing thing(File file) {
+        if (file.once) return file.mime.startsWith("video/") ? Thing.ONCE_VIDEO : Thing.ONCE_PHOTO;
         return file.sticker ? Thing.STICKER : file.voiceNote ? Thing.VOICE : file.gif ? Thing.GIF
                 : file.mime.startsWith("image/") ? Thing.PHOTO
                 : file.mime.startsWith("video/") ? Thing.VIDEO

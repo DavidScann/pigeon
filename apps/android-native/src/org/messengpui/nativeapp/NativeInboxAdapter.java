@@ -332,18 +332,21 @@ final class NativeInboxAdapter extends BaseAdapter {
             features.avatar(view, pictureKey(message.senderId, message.threadId));
         }
         @Override public void reader(TextView view, String id, String name, String thread) {
-            if (id == null) {
-                features.avatar(view, null);
-                return;
-            }
+            readerFace(view, id, name, thread);
+        }
+    };
+
+    /** The round picture of someone who read a message, over their initial; a null ID lets go of it. */
+    private void readerFace(TextView view, String id, String name, String thread) {
+        if (id != null) {
             GradientDrawable ground = new GradientDrawable();
-            ground.setCornerRadius(dp(READER_DP / 2));
+            ground.setCornerRadius(dp(ReachSign.FACE_DP));
             ground.setColor(avatarColor(id));
             view.setBackground(ground);
             view.setText(initial(NativeInbox.Message.personName(name, id)));
-            features.avatar(view, pictureKey(id, thread));
         }
-    };
+        if (features != null) features.avatar(view, id == null ? null : pictureKey(id, thread));
+    }
 
     /** Runs a change to the height of a row, so that the list can keep a reader at its end there. */
     void onResize(Consumer<Runnable> around) { resizing = around; }
@@ -1230,6 +1233,8 @@ final class NativeInboxAdapter extends BaseAdapter {
                 if (bound != generation || body.hasSelection()) return;
                 if (features != null && features.openLink(body, downX, downY)) return;
                 if (available) features.openMedia(message);
+                else if (features != null && !own && !message.unsent
+                        && NativeInbox.Message.opensOnce(message.kind)) features.openOnce(message);
                 else if (fromOwner == null) actions.accept(message);
                 else tapped(body, message);
             });
@@ -1555,6 +1560,8 @@ final class NativeInboxAdapter extends BaseAdapter {
             case AUDIO: kind = NativeInbox.KIND_AUDIO; break;
             case STICKER: kind = NativeInbox.KIND_STICKER; break;
             case LOCATION: return NativeInbox.Message.shownLine(NativeInbox.KIND_LOCATION);
+            case ONCE_PHOTO: return NativeInbox.Message.placeholder(NativeInbox.KIND_ONCE_PHOTO);
+            case ONCE_VIDEO: return NativeInbox.Message.placeholder(NativeInbox.KIND_ONCE_VIDEO);
             default: kind = NativeInbox.KIND_DOCUMENT;
         }
         String line = NativeInbox.Message.sentLine(kind, "You");
@@ -1811,6 +1818,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         final TextView unread = new TextView(context);
         final View pinSign = new View(context);
         final View muteSign = new View(context);
+        final ReachSign reach = new ReachSign(context, palette, density, NativeInboxAdapter.this::readerFace);
         /** Built once: a row turns it on and off. */
         PresenceDot dot;
         private boolean active;
@@ -1873,6 +1881,9 @@ final class NativeInboxAdapter extends BaseAdapter {
             LinearLayout.LayoutParams pinPlace = new LinearLayout.LayoutParams(dp(18), dp(18));
             pinPlace.setMarginStart(dp(6));
             container.addView(pinSign, pinPlace);
+            LinearLayout.LayoutParams reachPlace = new LinearLayout.LayoutParams(-2, -2);
+            reachPlace.setMarginStart(dp(6));
+            container.addView(reach, reachPlace);
             container.setTag(this);
         }
 
@@ -1928,13 +1939,17 @@ final class NativeInboxAdapter extends BaseAdapter {
             stamp.setText(when);
             unread.setVisibility(fresh ? View.VISIBLE : View.GONE);
             pinSign.setVisibility(row.chatPinned ? View.VISIBLE : View.GONE);
+            // A chat marked unread has its dot there, and someone writing is news enough.
+            boolean ours = mine(row) && row.hasMessages && !fresh && !writing;
+            reach.show(row, ours);
+            String reached = ReachSign.said(row, ours);
             active = activeNow();
             nameEnd = title.length();
             showDot();
             String rest = (row.chatPinned ? ". " + ChatDetails.PINNED : "") + (muted ? ". Messages muted" : "") + (row.encrypted ? ". End-to-end encrypted" : "")
                     + (row.unread > 0 ? ". " + row.unread + " unread" : row.marked ? ". Marked unread" : "") + ". ";
             container.setContentDescription(title + (active ? Presence.SPOKEN : "") + rest + preview
-                    + (preview.endsWith(".") ? " " : ". ") + when);
+                    + (preview.endsWith(".") ? " " : ". ") + (reached == null ? "" : reached + ". ") + when);
             long bound = generation;
             long mine = ++binding;
             if (!writing && drafts != null && showDraft.getAsBoolean()) {
@@ -1943,6 +1958,7 @@ final class NativeInboxAdapter extends BaseAdapter {
                     String label = ChatDrafts.label(text);
                     excerpt.setText(label);
                     excerpt.setTextColor(palette.danger);
+                    reach.show(row, false);
                     container.setContentDescription(title + (active ? Presence.SPOKEN : "") + rest + label + ". " + when);
                 });
             }

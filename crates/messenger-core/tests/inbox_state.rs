@@ -885,10 +885,17 @@ fn a_group_reader_is_shown_under_the_last_of_our_messages_they_read() {
         store.note_group_reads(ME, &[read("b", 3000), read("c", 3100), read("d", 3200), read("e", 3300), read("a", 3400)]).unwrap();
         assert_eq!(who(&store, "three"), (vec!["b".to_string(), "c".into(), "d".into()], 2));
         assert_eq!((who(&store, "two").0.len(), who(&store, "one").0.len()), (0, 0));
+        // The chat's row says the same of our newest message, and nothing once another's is newest.
+        let row = || InboxReader::default().thread_summaries_page(&db.path(), ME, None, 10).unwrap().rows.remove(0)
+            .latest.unwrap().reached.map(|d| (d.seen, d.readers.len(), d.more_readers));
+        assert_eq!(row(), Some((true, 3, 2)));
         // A withdrawn message carries nobody; they go back to the one before it.
         store.apply_unsend(ME, "three", ME).unwrap();
         assert_eq!(who(&store, "two").0.len(), 3);
         assert_eq!(who(&store, "three"), (vec![], 0));
+        assert_eq!(row(), None);
+        add(&mut store, &[message("four", "a", "x", 4000)]);
+        assert_eq!(row(), None);
     }
 }
 
