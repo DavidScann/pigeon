@@ -31,6 +31,7 @@
 //! | `deleteMessage` | [`DeletedMessage`] | 0 thread, 1 message ID |
 //! | `setPinnedMessage` | [`PinnedMessage`] | 0 thread, 1 message ID, 2 pinned time; 3 (authority) is not read |
 //! | `clearPinnedMessages` | `PinsCleared` | 0 thread |
+//! | `setOrUnsetPinnedMessage` | [`SealedPin`] | encrypted chats: 0 offline threading ID, 1 time, 2 state (1 or 2 pinned), 3 thread |
 //! | `insertAttachment` | [`AttachmentRef`] | 32 thread, 37 message ID |
 //! | `insertBlobAttachment` | [`AttachmentRef`] | 27 thread, 32 message ID |
 //! | `insertStickerAttachment` | [`AttachmentRef`] | 14 thread, 18 message ID |
@@ -109,6 +110,8 @@ pub mod procedure {
     pub const DELETE_MESSAGE: &str = "deleteMessage";
     pub const SET_PINNED_MESSAGE: &str = "setPinnedMessage";
     pub const CLEAR_PINNED_MESSAGES: &str = "clearPinnedMessages";
+    /// The same for an encrypted chat: web module `LSSetOrUnsetPinnedMessage`.
+    pub const SET_OR_UNSET_PINNED_MESSAGE: &str = "setOrUnsetPinnedMessage";
     pub const INSERT_ATTACHMENT: &str = "insertAttachment";
     pub const INSERT_BLOB_ATTACHMENT: &str = "insertBlobAttachment";
     pub const INSERT_STICKER_ATTACHMENT: &str = "insertStickerAttachment";
@@ -428,6 +431,16 @@ pub struct PinnedMessage {
     pub pinned_at: i64,
 }
 
+/// `setOrUnsetPinnedMessage`: a message of an encrypted chat was pinned or unpinned for everyone.
+/// It is named by its offline threading ID, which is the encrypted message's own ID.
+#[derive(Clone, PartialEq)]
+pub struct SealedPin {
+    pub thread_key: i64,
+    pub message_id: String,
+    pub pinned_at: i64,
+    pub pinned: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttachmentKind {
     Generic,
@@ -460,6 +473,8 @@ pub struct AttachmentRef {
 const MAX_CARD_FIELD_BYTES: usize = 8_192;
 /// Longest message ID a pinned message row may carry.
 const MAX_PINNED_ID: usize = 512;
+/// The longest offline threading ID read from an encrypted pin row.
+const MAX_OFFLINE_ID: usize = 32;
 
 /// The card columns of a shared link or post, as sent. See [`crate::link_card`] for what of it
 /// may be shown or opened. The claimed source column is not read: the shown host comes from the
@@ -845,6 +860,8 @@ pub enum Record {
     PinsCleared {
         thread_key: i64,
     },
+    /// One pin of an encrypted chat. `PinsCleared` says nothing about these.
+    SealedPin(SealedPin),
     Attachment(AttachmentRef),
     /// A button of an attachment. It can hold the address a card opens.
     AttachmentCta(AttachmentCta),
@@ -1271,6 +1288,22 @@ impl Record {
                 if matches!(values.first(), Some(Value::I64(thread)) if *thread > 0) =>
             {
                 Record::PinsCleared { thread_key: Args::new(p::CLEAR_PINNED_MESSAGES, values, 1)?.i64(0)? }
+            }
+            // Lenient as well.
+            p::SET_OR_UNSET_PINNED_MESSAGE
+                if matches!((values.first(), values.get(1), values.get(2), values.get(3)),
+                    (Some(Value::String(id)), Some(Value::I64(at)), Some(Value::I64(_)), Some(Value::I64(thread)))
+                        if *thread > 0 && *at >= 0 && !id.is_empty() && id.len() <= MAX_OFFLINE_ID
+                            && id.bytes().all(|byte| byte.is_ascii_digit())) =>
+            {
+                let a = Args::new(p::SET_OR_UNSET_PINNED_MESSAGE, values, 4)?;
+                Record::SealedPin(SealedPin {
+                    thread_key: a.i64(3)?,
+                    message_id: a.string(0)?,
+                    pinned_at: a.i64(1)?,
+                    // As the web client reads it: any other state is an unpin.
+                    pinned: matches!(a.i64(2)?, 1 | 2),
+                })
             }
             // Lenient as well: a card without its button is still a card.
             p::INSERT_ATTACHMENT_CTA
@@ -1734,6 +1767,12 @@ impl fmt::Debug for UnsentMessage {
             .field("message_id", &id(&self.message_id))
             .field("unsent_at_ms", &self.unsent_at_ms)
             .finish()
+    }
+}
+
+impl fmt::Debug for SealedPin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SealedPin").field("pinned", &self.pinned).finish_non_exhaustive()
     }
 }
 

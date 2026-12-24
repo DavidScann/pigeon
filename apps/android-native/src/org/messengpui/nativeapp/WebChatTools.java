@@ -539,6 +539,10 @@ final class WebChatTools implements NativeInboxView.Features {
         manager.removalKind(thread, ready);
     }
 
+    @Override public void sealedPin(NativeInbox.Message row, java.util.function.Consumer<Boolean> ready) {
+        manager.sealedPin(row.threadId, row.id, ready);
+    }
+
     @Override public void removeMessage(NativeInbox.Message row, boolean deviceOnly) {
         if (!row.unsent) manager.removeMessage(row.threadId, row.id, deviceOnly);
     }

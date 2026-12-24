@@ -284,6 +284,7 @@ fn kind_name(record: &Record) -> &'static str {
         Record::MessageDeleted(_) => "message_deleted",
         Record::MessagePinned(_) => "message_pinned",
         Record::PinsCleared { .. } => "pins_cleared",
+        Record::SealedPin(_) => "sealed_pin",
         Record::Attachment(_) => "attachment",
         Record::AttachmentCta(_) => "attachment_cta",
         Record::SendConfirmed(_) => "send_confirmed",

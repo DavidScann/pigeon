@@ -76,7 +76,7 @@ public final class ChatDetailsTest {
             String own = kind.equals("16") ? "Members | Edit group name | Change group photo | " : "";
             if (kind.equals("15")) own = GROUPED;
             expect(chat("1", kind, "1", "1", "0", peer, "0", "0"), BUTTONS + LOOK
-                    + (peer.isEmpty() ? "" : " | Nicknames") + "\nChat info: " + own + MEDIA
+                    + (peer.isEmpty() ? "" : " | Nicknames") + "\nChat info: " + own + PINNED
                     + "\nPrivacy & support: " + KEYS + " | " + CALLS + " | Archive" + (peer.isEmpty() ? " | Leave group" : " | Restrict | Block"),
                     "encrypted " + kind);
         }
@@ -192,7 +192,7 @@ public final class ChatDetailsTest {
                     ChatDetails.Action.MESSENGER, ChatDetails.Action.DEVICE_MUTE,
                     ChatDetails.Action.DEVICE_COLOR, ChatDetails.Action.DEVICE_EMOJI}) expected.put(action, 1);
             if (chat.inGroup() && !chat.held()) expected.put(ChatDetails.Action.POLL, 1);
-            if (chat.plain() && !chat.held()) expected.put(ChatDetails.Action.PINNED, 1);
+            if (chat.known() && !chat.held()) expected.put(ChatDetails.Action.PINNED, 1);
             if (chat.encrypted && chat.known() && !chat.held()) expected.put(ChatDetails.Action.KEYS, 1);
             // A group with this person: only from a one-to-one that is neither held nor blocked.
             if (chat.known() && (kind.equals("1") || kind.equals("15")) && peer.equals("8") && !chat.held()

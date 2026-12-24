@@ -156,6 +156,12 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         if (usable()) flow.start(ChatManageFlow.Command.removeMessage(thread, id, deviceOnly), null);
     }
 
+    /** Whether an encrypted chat offers Pin or Unpin for this message now. */
+    void sealedPin(String thread, String id, Consumer<Boolean> done) {
+        background(() -> NativeChatManager.sealedPinNative(path, account, thread, id), false,
+                may -> done.accept(may && sendingAllowed()));
+    }
+
     void pin(String thread, String id, boolean pin) {
         if (usable()) flow.start(ChatManageFlow.Command.pin(thread, id, pin), null);
     }

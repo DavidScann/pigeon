@@ -1,7 +1,7 @@
 //! Chat management on the running session: rename, nicknames, quick emoji, group photo,
 //! theme, members, admins, leave, archive, unarchive, delete, mark unread on the account,
 //! account-wide mute, pinned messages and new groups for unencrypted chats; rename, group photo, members and leave for encrypted groups; marking unread on the account, accepting a message
-//! request and blocking or restricting a person for either kind.
+//! request, blocking or restricting a person and pinning a message for either kind.
 //!
 //! **Unverified on a live account.** Java queues one command here. The socket thread sends
 //! it, except a change to who is in an encrypted group, which only the encrypted client
@@ -27,6 +27,8 @@
 //! - One command is in flight at a time. It leaves at most once and is never
 //!   retried. It ends `done`, `partial` (some of the people were not added),
 //!   `failed`, `gone` (see archive below) or `unknown`; `unknown` means it may have happened.
+//! - An encrypted chat's pin is not a task: it is one GraphQL change, asked on a thread of its
+//!   own, and its answer alone says `done`, `failed` or, when none can be read, `unknown`.
 //! - A change to who is in an encrypted group needs the encrypted client online and
 //!   is dropped when that connection is lost.
 //! - Nothing is changed locally on the strength of a request. The inbox moves
@@ -47,13 +49,14 @@
 use super::*;
 use messenger_core::sqlite::inbox::{
     AdminUpdate, ChatInfo, FactUpdate, InboxReader, MAX_MUTE_UPDATES, PinUpdate, ThreadFolder, ThreadPeer,
+    is_sealed_pin_id,
 };
 use messenger_e2ee::group::{GroupChange, GroupChanged};
 use messenger_protocol::{
     connector::{ChatOutcome, replaced_thread},
     lightspeed::{AdminChange, ChatFact, admin_changes, admin_status, chat_facts},
     gateway::manage::{MIN_GROUP_OTHERS, valid_group_name, valid_members, valid_mute, valid_nickname},
-    web_session::upload::valid_file,
+    web_session::{message_pin, upload::valid_file},
 };
 use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -217,6 +220,13 @@ fn restriction(target: &Target) -> Option<(i64, bool)> {
     }
 }
 
+/// One encrypted chat's pin or unpin that passed every check and has not been asked for yet.
+struct SealedPin {
+    key: i64,
+    message: String,
+    pinned: bool,
+}
+
 struct Command {
     id: u64,
     target: Target,
@@ -245,6 +255,8 @@ struct Command {
     listed: Option<bool>,
     /// This request alone put the restriction in doubt.
     doubted: bool,
+    /// An encrypted chat's pin on its way to the thread that asks for it.
+    ask: Option<SealedPin>,
 }
 
 #[derive(Default)]
@@ -368,6 +380,7 @@ impl ManageGateway for Connector {
 /// hidden) allows only accept (requests and spam), delete, block or unblock and unrestrict.
 /// Accept, block, restrict and mark unread also apply to an encrypted chat, and an encrypted group the
 /// account is in also allows [`sealed_permitted`], and an encrypted chat the [`SEALED_SETTINGS`].
+/// A pin is the one change to a message that either kind offers.
 /// Deleting does not require membership, so a group can be deleted after it
 /// was left.
 fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
@@ -378,6 +391,10 @@ fn permitted(info: &ChatInfo, account: &str, action: &Action) -> bool {
                     (info.encrypted, info.kind),
                     (false, 1 | 2) | (true, 15 | 16)
                 );
+        }
+        // As in a plain chat: open, not blocked, and the account in it.
+        Action::Pin { .. } if info.encrypted => {
+            return matches!(info.kind, 15 | 16) && settings_permitted(info, account, action);
         }
         // Only a one-to-one chat has a peer.
         Action::Block { contact, .. } => {
@@ -724,8 +741,12 @@ fn confirmed_by(command: &mut Command, account: i64, records: &[Record]) -> bool
         Action::Pin { message, pinned } => {
             for record in records {
                 match record {
-                    Record::PinsCleared { thread_key } if *thread_key == key => {
+                    // A plain chat's list being cleared says nothing about an encrypted pin.
+                    Record::PinsCleared { thread_key } if *thread_key == key && !is_sealed_pin_id(message) => {
                         command.listed = Some(false);
+                    }
+                    Record::SealedPin(row) if row.thread_key == key && row.message_id == *message => {
+                        command.listed = Some(row.pinned);
                     }
                     Record::MessagePinned(row)
                         if row.thread_key == key && row.message_id == *message =>
@@ -795,6 +816,12 @@ pub(super) fn apply_pins(
             Record::PinsCleared { thread_key } => Some(PinUpdate::Clear {
                 thread_id: thread_key.to_string(),
             }),
+            Record::SealedPin(pin) => Some(pin_update(
+                pin.thread_key,
+                pin.message_id.clone(),
+                pin.pinned,
+                pin.pinned_at,
+            )),
             _ => None,
         })
         .collect();
@@ -805,6 +832,40 @@ pub(super) fn apply_pins(
     store
         .store_pins(account, &updates)
         .map_err(|e| ("pins", e.code()))
+}
+
+fn pin_update(key: i64, message_id: String, pinned: bool, pinned_at: i64) -> PinUpdate {
+    let thread_id = key.to_string();
+    if pinned {
+        PinUpdate::Set { thread_id, message_id, pinned_at }
+    } else {
+        PinUpdate::Remove { thread_id, message_id }
+    }
+}
+
+/// This device's time, which only orders a pin whose server time is not known.
+fn pinned_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Whether an encrypted chat would take a pin or unpin of this saved message now, which is when
+/// its menu offers one. Sending being on is the caller's to check, as for a plain chat.
+#[cfg_attr(not(any(target_os = "android", feature = "host-jni", test)), allow(dead_code))]
+pub(crate) fn sealed_pin_offered(path: &std::path::Path, account: &str, thread: &str, message: &str) -> bool {
+    let action = Action::Pin { message: message.to_owned(), pinned: true };
+    is_sealed_pin_id(message)
+        && saved_chat(path, account, thread)
+            .is_some_and(|info| info.encrypted && permitted(&info, account, &action))
+        && {
+            let _writer = inbox_write_lock();
+            InboxReader::default()
+                .pin_state(path, account, thread, message)
+                .is_ok_and(|(pinnable, listed)| pinnable || listed)
+        }
 }
 
 /// Keep a page's admin rows, in record order and in one transaction.
@@ -1004,6 +1065,10 @@ impl Shared {
             return None;
         }
         if let Action::Pin { message, pinned } = &action {
+            // An encrypted chat's is a GraphQL change and names an encrypted message.
+            if info.encrypted && (!is_sealed_pin_id(message) || self.reads.get().is_none()) {
+                return None;
+            }
             let _writer = inbox_write_lock();
             let state = InboxReader::default()
                 .pin_state(path, account, thread, message)
@@ -1139,6 +1204,7 @@ impl Shared {
             accepted: false,
             listed: None,
             doubted: false,
+            ask: None,
         });
         Some(id)
     }
@@ -1180,6 +1246,18 @@ impl Shared {
         let plain = |connector: &Connector, key| connector.allows_plain(key);
         let start = start_upload(Arc::clone(self), upload);
         self.dispatch_manage(connector, plain, store, account, start, Instant::now());
+        if let Some((id, pin)) = self.take_sealed_pin() {
+            let shared = Arc::clone(self);
+            let asking = std::thread::Builder::new()
+                .name("sealed-pin".into())
+                .spawn(move || shared.ask_sealed_pin(id, &pin));
+            // Nothing left.
+            if asking.is_err()
+                && let Some(command) = lock(&self.manage).command.as_mut().filter(|c| c.id == id)
+            {
+                command.stage = Stage::Failed;
+            }
+        }
     }
 
     fn dispatch_manage<G: ManageGateway>(
@@ -1238,6 +1316,7 @@ impl Shared {
         let allowed = self.sending_allowed() && self.live();
         let mut temporary = None;
         let mut upload = None;
+        let mut ask = None;
         let mut doubted = false;
         let task = match &target {
             _ if !allowed => None,
@@ -1289,6 +1368,14 @@ impl Shared {
                     Action::Theme(theme) => gateway.theme(key, *theme, sealed),
                     Action::Archive => gateway.archive(key, sealed),
                     Action::Unarchive => gateway.unarchive(key, sealed),
+                    // Not a task: `drain_manage` hands it to a thread that asks over GraphQL.
+                    Action::Pin { message, pinned } if sealed => {
+                        ask = store
+                            .pin_state(account, &key.to_string(), message)
+                            .is_ok_and(|state| pin_fits(state, *pinned))
+                            .then(|| SealedPin { key, message: message.clone(), pinned: *pinned });
+                        None
+                    }
                     _ if sealed => None,
                     Action::ShareContact { contact } => gateway.share_contact(key, *contact),
                     Action::Add(ids) => gateway.add(key, ids),
@@ -1334,8 +1421,10 @@ impl Shared {
             command.stage = match (task, &upload) {
                 (Some(_), _) => Stage::Sent(now + MAX_WAIT),
                 (None, Some(_)) => Stage::Uploading(now + UPLOAD_WAIT),
+                (None, None) if ask.is_some() => Stage::Sent(now + MAX_WAIT),
                 (None, None) => Stage::Failed,
             };
+            command.ask = ask;
             command.upload = upload;
         }
     }
@@ -1574,23 +1663,68 @@ impl Shared {
         else {
             return None;
         };
-        let (thread_id, message_id) = (key.to_string(), message.clone());
-        Some(if *pinned {
-            PinUpdate::Set {
-                thread_id,
-                message_id,
-                pinned_at: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()
-                    .and_then(|since| i64::try_from(since.as_millis()).ok())
-                    .unwrap_or(0),
-            }
-        } else {
-            PinUpdate::Remove {
-                thread_id,
-                message_id,
-            }
-        })
+        Some(pin_update(*key, message.clone(), *pinned, pinned_now()))
+    }
+
+    /// The checked pin of an encrypted chat that is still to be asked for, taken once.
+    fn take_sealed_pin(&self) -> Option<(u64, SealedPin)> {
+        let mut requests = lock(&self.manage);
+        let command = requests.command.as_mut()?;
+        Some((command.id, command.ask.take()?))
+    }
+
+    /// Ask for one pin or unpin of an encrypted chat: one request, never repeated. Blocks, so it
+    /// runs on a thread of its own. The pin is saved on a confirmed answer alone, and then before
+    /// the command says `done`.
+    fn ask_sealed_pin(&self, id: u64, pin: &SealedPin) {
+        // Checked again on this side of the thread start: the switch governs the request itself.
+        let query = self
+            .sending_allowed()
+            .then(|| message_pin::change(pin.key, &pin.message, pin.pinned))
+            .flatten();
+        let stage = match query {
+            None => Stage::Failed,
+            Some(query) => match self
+                .ask(&query)
+                .and_then(|body| message_pin::parse_change(&body, pin.pinned))
+            {
+                Some(true) => Stage::Done,
+                Some(false) => Stage::Failed,
+                None => Stage::Unknown,
+            },
+        };
+        // A row that already said how it stands wins over the answer.
+        let row_read = lock(&self.manage)
+            .command
+            .as_ref()
+            .is_some_and(|c| c.id == id && c.listed.is_some());
+        if stage == Stage::Done && !row_read {
+            self.save_sealed_pin(pin);
+        }
+        let mut requests = lock(&self.manage);
+        if let Some(command) = requests.command.as_mut()
+            && command.id == id
+            && matches!(command.stage, Stage::Sent(_))
+        {
+            command.stage = stage;
+        }
+    }
+
+    /// The server has done it. A failure here only leaves the list as it was until a row comes.
+    fn save_sealed_pin(&self, pin: &SealedPin) {
+        let Some((path, account)) = self.inbox.get() else {
+            return;
+        };
+        let update = pin_update(pin.key, pin.message.clone(), pin.pinned, pinned_now());
+        let changed = {
+            let _writer = inbox_write_lock();
+            InboxStore::open_existing(path, account)
+                .and_then(|mut store| store.store_pins(account, &[update]))
+        };
+        match changed {
+            Ok(changed) => lock(&self.status).changes += changed as u64,
+            Err(_) => lock(&self.status).note_error("storage: pinned messages unavailable"),
+        }
     }
 
     fn manage_answered(&self, task: i64, outcome: ChatOutcome, created: Option<i64>, now: Instant) {
@@ -1738,6 +1872,29 @@ mod jni_boundary {
         env.new_string(value)
             .map(|value| value.into_raw())
             .unwrap_or(ptr::null_mut())
+    }
+
+    /// Whether an encrypted chat would take a pin or unpin of this message now. Reads the inbox;
+    /// call off the main thread.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeChatManager_sealedPinNative(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        inbox: JString<'_>,
+        account: JString<'_>,
+        thread: JString<'_>,
+        message: JString<'_>,
+    ) -> jboolean {
+        catch_unwind(AssertUnwindSafe(|| {
+            let path = read_path(&mut env, &inbox).ok()?;
+            let account = identifier(&mut env, &account).ok()?;
+            let thread = identifier(&mut env, &thread).ok()?;
+            let message = identifier(&mut env, &message).ok()?;
+            Some(super::sealed_pin_offered(Path::new(&path), &account, &thread, &message))
+        }))
+        .ok()
+        .flatten()
+        .map_or(0, u8::from)
     }
 
     /// The saved chat: encrypted, kind, member, listed, name, mute, folder, the

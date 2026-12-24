@@ -154,6 +154,16 @@ public final class MessageActionsTest {
             String offered = names(MessageActions.available(pinned));
             same(false, offered.contains("PIN"), "no pin without a plain chat: " + offered);
         }
+        // An encrypted chat says for each message whether it takes a pin.
+        MessageActions.Facts sealed = facts(NativeInbox.KIND_TEXT, "words", null, false);
+        sealed.removal = MessageActions.FROM_DEVICE;
+        sealed.sealedPin = true;
+        same("REPLY,COPY,FORWARD,SHARE,PIN,REMOVE_FROM_DEVICE", names(MessageActions.available(sealed)), "sealed");
+        sealed.pinned = true;
+        same("REPLY,COPY,FORWARD,SHARE,UNPIN,REMOVE_FROM_DEVICE", names(MessageActions.available(sealed)),
+                "sealed pinned");
+        sealed.unsent = true;
+        same("", names(MessageActions.available(sealed)), "sealed unsent");
         same("Pin", MessageActions.Action.PIN.label, "label");
         same("Unpin", MessageActions.Action.UNPIN.label, "label");
         same(false, MessageActions.Action.PIN.primary() || MessageActions.Action.UNPIN.primary(), "under More");

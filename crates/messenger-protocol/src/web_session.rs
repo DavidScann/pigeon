@@ -10,6 +10,7 @@ pub mod gif_search;
 pub mod graphql;
 pub mod icdc;
 mod json;
+pub mod message_pin;
 pub mod page;
 pub mod request;
 pub mod response;

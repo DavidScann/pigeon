@@ -1,4 +1,6 @@
-//! Pinned messages of unencrypted chats, as the server's rows say.
+//! Pinned messages, as the server's rows say. An unencrypted chat's pin names a plain message ID;
+//! an encrypted chat's names the encrypted message's offline threading ID, and only such a pin is
+//! kept or listed there.
 //!
 //! One additive table. A pin names a message and nothing more: the sender and the words are read
 //! from the saved message when the list is shown, and a message that is not saved here stays on
@@ -6,8 +8,8 @@
 //! account or expires, and with its chat.
 
 use super::{
-    InboxReader, InboxStore, MessageKind, StorageError, error, read_progress, read_thread, removals,
-    state, valid_id,
+    InboxReader, InboxStore, MessageKind, StorageError, error, expiry, read_progress, read_thread,
+    removals, state, valid_id,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::{BTreeMap, HashSet};
@@ -28,8 +30,14 @@ pub enum PinUpdate {
     /// `pinned_at` only orders the list.
     Set { thread_id: String, message_id: String, pinned_at: i64 },
     Remove { thread_id: String, message_id: String },
-    /// Every pin of the chat. The ones that stay are set again after it.
+    /// Every plain pin of the chat. The ones that stay are set again after it. An encrypted
+    /// chat's pins are only taken back one by one.
     Clear { thread_id: String },
+}
+
+/// Whether `id` can be an offline threading ID, the only kind an encrypted chat's pin names.
+pub fn is_sealed_pin_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// The saved message a pin names.
@@ -114,11 +122,11 @@ fn saved(db: &Connection, id: &str) -> Result<Option<(String, bool)>, StorageErr
         .optional()?)
 }
 
-/// Whether a pin of this message must not be kept: the chat is encrypted or deleted, or the
-/// message is gone, taken back, or another chat's.
+/// Whether a pin of this message must not be kept: the chat is deleted, the message is gone,
+/// taken back, or another chat's, or the chat is encrypted and the ID is not an encrypted one.
 fn refused(tx: &Transaction<'_>, thread: &str, id: &str) -> Result<bool, StorageError> {
     let meta = read_thread(tx, thread)?;
-    if meta.as_ref().is_some_and(|meta| meta.encrypted)
+    if meta.as_ref().is_some_and(|meta| meta.encrypted) && !is_sealed_pin_id(id)
         || meta.is_none() && removals::stale(tx, thread, 0)?
         || super::polls::withdrawn(tx, thread, id)?
     {
@@ -138,8 +146,8 @@ fn snapshot(tx: &Transaction<'_>, thread: &str) -> Result<Vec<(String, i64)>, St
 }
 
 impl InboxStore {
-    /// Apply pin rows in order, all or nothing. Rows of an encrypted or deleted chat and of a
-    /// message that is gone are ignored. Returns how many chats' lists now differ, so a clear
+    /// Apply pin rows in order, all or nothing. Rows of a deleted chat, of a message that is gone
+    /// and, in an encrypted chat, of anything but an encrypted message are ignored. Returns how many chats' lists now differ, so a clear
     /// followed by the same pins reports nothing.
     pub fn store_pins(&mut self, account: &str, updates: &[PinUpdate]) -> Result<usize, StorageError> {
         if account != self.account {
@@ -169,7 +177,11 @@ impl InboxStore {
             }
             match update {
                 PinUpdate::Clear { .. } => {
-                    rows -= tx.execute("DELETE FROM inbox_pins WHERE thread_id=?1", [thread])? as i64;
+                    // Not the offline threading IDs of an encrypted chat: see `is_sealed_pin_id`.
+                    rows -= tx.execute(
+                        "DELETE FROM inbox_pins WHERE thread_id=?1 AND message_id GLOB '*[^0-9]*'",
+                        [thread],
+                    )? as i64;
                 }
                 PinUpdate::Remove { message_id, .. } => {
                     rows -= forget(&tx, thread, message_id)? as i64;
@@ -204,8 +216,10 @@ impl InboxStore {
         Ok(changed)
     }
 
-    /// Whether `id` is a saved message of this chat that was not taken back, and whether it is
-    /// pinned: what a request to pin or unpin it is checked against.
+    /// Whether `id` is a saved message of this chat that can be pinned, and whether it is
+    /// pinned: what a request to pin or unpin it is checked against. A message that was taken back
+    /// or is set to disappear cannot be pinned, nor in an encrypted chat one without an offline
+    /// threading ID.
     pub fn pin_state(&self, account: &str, thread: &str, id: &str) -> Result<(bool, bool), StorageError> {
         if account != self.account {
             return Err(error("owner_mismatch", "Inbox belongs to another account"));
@@ -220,7 +234,13 @@ impl InboxStore {
 }
 
 fn pin_state(db: &Connection, thread: &str, id: &str) -> Result<(bool, bool), StorageError> {
-    let pinnable = saved(db, id)?.is_some_and(|(chat, unsent)| chat == thread && !unsent);
+    let sealed = read_thread(db, thread)?.is_some_and(|meta| meta.encrypted);
+    let pinnable = saved(db, id)?.is_some_and(|(chat, unsent)| chat == thread && !unsent)
+        && (!sealed || is_sealed_pin_id(id))
+        && !(expiry::available(db)?
+            && db
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM inbox_expiry WHERE message_id=?1)")?
+                .query_row([id], |r| r.get::<_, bool>(0))?);
     let pinned = db
         .prepare_cached("SELECT EXISTS(SELECT 1 FROM inbox_pins WHERE thread_id=?1 AND message_id=?2)")?
         .query_row([thread, id], |r| r.get(0))?;
@@ -242,21 +262,24 @@ impl InboxReader {
         })
     }
 
-    /// The pinned messages of an unencrypted chat, the latest pinned first. Bounded by
-    /// [`MAX_PINS_PER_CHAT`].
+    /// The pinned messages of a chat, the latest pinned first. Bounded by
+    /// [`MAX_PINS_PER_CHAT`]. An encrypted chat lists its encrypted messages alone, not what was
+    /// pinned before it was encrypted.
     pub fn pins(&mut self, path: &Path, account: &str, thread: &str) -> Result<Vec<Pin>, StorageError> {
         valid_id(thread)?;
         self.read_checked(path, account, |tx| {
             read_progress(tx, account)?;
-            if !available(tx)? || read_thread(tx, thread)?.is_some_and(|meta| meta.encrypted) {
+            if !available(tx)? {
                 return Ok(Vec::new());
             }
+            let sealed = read_thread(tx, thread)?.is_some_and(|meta| meta.encrypted);
             let ids: Vec<String> = tx
                 .prepare(
                     "SELECT message_id FROM inbox_pins WHERE thread_id=?1
+                     AND (?3=0 OR message_id NOT GLOB '*[^0-9]*')
                      ORDER BY pinned_at DESC,message_id LIMIT ?2",
                 )?
-                .query_map(params![thread, MAX_PINS_PER_CHAT as i64], |r| r.get(0))?
+                .query_map(params![thread, MAX_PINS_PER_CHAT as i64, sealed], |r| r.get(0))?
                 .collect::<Result<_, _>>()?;
             let mut row = tx.prepare(
                 "SELECT m.sender_id,substr(m.body,1,161),m.timestamp_ms,coalesce(s.kind,0),coalesce(s.unsent,0)

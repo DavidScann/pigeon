@@ -173,6 +173,8 @@ final class NativeInboxView {
                 remover) {}
         /** Pins or unpins one message for everyone in the chat, after a question. */
         default void pinMessage(NativeInbox.Message row, boolean pin) {}
+        /** Whether an encrypted chat offers Pin or Unpin for this message now; asked when it is held. */
+        default void sealedPin(NativeInbox.Message row, java.util.function.Consumer<Boolean> ready) {}
         /** The text with its web and mail addresses marked. */
         default CharSequence links(String text) { return text; }
         /**
@@ -329,7 +331,7 @@ final class NativeInboxView {
     /** The newest message when the overlay opened, and what the chat can forget of the held one. */
     private String heldNewest;
     private int heldRemoval, screenAccessibility;
-    private boolean removalPending, composerCovered;
+    private boolean removalPending, composerCovered, heldSealedPin;
     /** Null unless the source supports sending. */
     private final NativeSendBar sendBar;
     private String baseBanner = "", sendThread, readOnlyLabel = NativeWebInbox.READ_ONLY_NOTICE;
@@ -1896,6 +1898,7 @@ final class NativeInboxView {
         heldNewest = displayed.active().rows.get(0).id;
         heldRemoval = MessageActions.NO_REMOVAL;
         removalPending = removable;
+        heldSealedPin = false;
         long generation = ++optionGeneration;
         overlay = new MessageOverlay(context, palette, density, screen, () -> heldRow(generation),
                 new MessageOverlay.Listener() {
@@ -1922,6 +1925,7 @@ final class NativeInboxView {
         overlay.requestFocus();
         overlay.focusMessage();
         if (removable) features.removalKind(message.threadId, scope -> removalAnswered(generation, scope));
+        if (removable) features.sealedPin(message, may -> sealedPinAnswered(generation, may));
     }
 
     private MessageActions.Facts facts(NativeInbox.Message message, int removal) {
@@ -1940,6 +1944,8 @@ final class NativeInboxView {
         facts.tools = features != null;
         facts.reminders = features != null && features.reminders() && !message.unsaved && !stale();
         facts.removal = removal;
+        // Of the held message only: nothing else asks.
+        facts.sealedPin = message == choosing && heldSealedPin;
         return facts;
     }
 
@@ -1969,6 +1975,12 @@ final class NativeInboxView {
         removalPending = false;
         heldRemoval = scope == MessageActions.FOR_YOU || scope == MessageActions.FROM_DEVICE
                 ? scope : MessageActions.NO_REMOVAL;
+        fillOverlay();
+    }
+
+    private void sealedPinAnswered(long generation, boolean may) {
+        if (!may || generation != optionGeneration || overlay == null || !current() || confirmingUnsend) return;
+        heldSealedPin = true;
         fillOverlay();
     }
 

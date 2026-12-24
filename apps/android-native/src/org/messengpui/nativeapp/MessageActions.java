@@ -45,6 +45,8 @@ final class MessageActions {
         boolean reminders;
         /** {@link #NO_REMOVAL}, or how the chat can forget a message. */
         int removal;
+        /** An encrypted chat would take a pin or unpin of this message. */
+        boolean sealedPin;
     }
 
     /** As {@code NativeInboxView.Features.removalKind} answers. */
@@ -86,8 +88,9 @@ final class MessageActions {
         if (f.own && f.modifiable) out.add(Action.UNSEND);
         if (f.tools && NativeInboxController.hasQueryText(shareText(f.body, f.card))) out.add(Action.SHARE);
         if (f.tools && linked) out.add(Action.COPY_LINK);
-        // Removing for the account is offered in exactly the chats a pin is: unencrypted, open, sending on.
-        if (f.tools && f.removal == FOR_YOU) out.add(f.pinned ? Action.UNPIN : Action.PIN);
+        // Removing for the account is offered in exactly the unencrypted chats a pin is: open, sending on.
+        // An encrypted chat says so for each message.
+        if (f.tools && (f.removal == FOR_YOU || f.sealedPin)) out.add(f.pinned ? Action.UNPIN : Action.PIN);
         if (f.tools && f.reminders && f.kind != NativeInbox.KIND_VIEW_ONCE) out.add(Action.REMIND);
         if (f.tools && f.removal == FOR_YOU) out.add(Action.REMOVE_FOR_YOU);
         if (f.tools && f.removal == FROM_DEVICE) out.add(Action.REMOVE_FROM_DEVICE);

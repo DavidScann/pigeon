@@ -548,6 +548,35 @@ fn pinned_message_rows_are_strict_and_bounded() {
 }
 
 #[test]
+fn encrypted_pin_rows_name_an_offline_threading_id_and_a_state() {
+    let row = |id: Json, state: i64| {
+        one("setOrUnsetPinnedMessage", vec![id, int(1_700), int(state), int(THREAD)]).unwrap()
+    };
+    for (state, expected) in [(1, true), (2, true), (0, false), (3, false)] {
+        let Record::SealedPin(pin) = row(json!("7000000000000000001"), state) else { panic!() };
+        assert_eq!(
+            (pin.thread_key, pin.message_id.as_str(), pin.pinned_at, pin.pinned),
+            (THREAD, "7000000000000000001", 1_700, expected)
+        );
+        assert!(!format!("{pin:?}").contains("7000000000000000001"));
+    }
+    let digits = "1".repeat(33);
+    for id in [json!(""), json!("mid.$plain"), json!("12a"), json!(digits), int(7)] {
+        assert!(matches!(row(id, 1), Record::Unhandled { .. }));
+    }
+    for args in [
+        vec![json!("5"), int(-1), int(1), int(THREAD)],
+        vec![json!("5"), int(1), json!("1"), int(THREAD)],
+        vec![json!("5"), int(1), int(1), int(0)],
+        vec![json!("5"), int(1), int(1), json!(THREAD.to_string())],
+        vec![json!("5"), int(1), int(1)],
+        vec![],
+    ] {
+        assert!(matches!(one("setOrUnsetPinnedMessage", args).unwrap(), Record::Unhandled { .. }));
+    }
+}
+
+#[test]
 fn delete_message_names_thread_and_message() {
     let Record::MessageDeleted(deleted) =
         one("deleteMessage", vec![int(THREAD), json!(MID)]).unwrap()
