@@ -43,10 +43,10 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Unread filter | **yes** | `NativeInboxView.java:417` | — |
 | Archive a chat | **yes**: plain and encrypted, with unarchive | `ChatManageFlow.java`, `gateway/archive.rs` | live, facts |
 | Archived chats list | **yes** | `SettingsRows.java:92` | live |
-| Pin a chat to the top | **partly**: pinned here and asked of the account; pins made on another device are not known | `inbox_pinned_chats.rs`, `web_connector/pinned_chats.rs` | live |
+| Pin a chat to the top | **partly**: pinned here and asked of the account; pins made on another device are not known, and the December 24 check found no pinned flag in the thread rows Messenger sends this client | `inbox_pinned_chats.rs`, `web_connector/pinned_chats.rs` | live |
 | Message requests and Spam lists | **yes** | `SettingsRows.java:90`, `SettingsRows.java:91` | live |
 | “Typing…” in a row | **yes** | `NativeInboxAdapter.java:214` | live |
-| Active-now dot and row of active people | **partly**: built; whether Messenger answers this client is not known | `ActiveRow.java`, `web_connector/presence.rs` | live |
+| Active-now dot and row of active people | **partly**: built; in a read-only check on December 24 Messenger sent this client presence rows, most marked active; the dot was not compared with Messenger | `ActiveRow.java`, `web_connector/presence.rs` | live |
 | Notes row above chats | **no** | ref “Notes” | facts |
 | Stories row or Stories tab | **no** | ref “Add to story” | facts |
 | Bottom tabs and side menu | **yes**: Chats and Menu tabs with unread and request counts; no Stories or Notifications tab | `MainTabs.java`, `TabRules.java` | — |
@@ -177,7 +177,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | --- | --- | --- | --- |
 | Details screen with call, mute and search buttons | **yes** | `ChatDetailsScreen.java:25` | — |
 | View a person's profile | **yes**: a page from what is saved here; the public profile opens in the browser | `PersonPage.java`, `PersonScreen.java` | — |
-| Search in the conversation | **partly**: saved messages; server search in plain chats only | `NativeInboxView.java:310`, `ServerSearch.java:14` | live, facts |
+| Search in the conversation | **partly**: saved messages; server search in plain chats only; on December 24 the server answered a message search with result rows | `NativeInboxView.java:310`, `ServerSearch.java:14` | live, facts |
 | Change theme for everyone | **yes** | `ChatManager.java:361` | live, facts |
 | Theme backgrounds and gradients | **yes** | `ThemeScreen.java:103` | live |
 | Chat color on this device only | **yes** | `WebChatTools.java:766` | — |
