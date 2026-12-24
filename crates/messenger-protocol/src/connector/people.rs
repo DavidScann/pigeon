@@ -21,6 +21,9 @@ const MAX_FOLLOWUPS: usize = 8;
 pub enum ChatOutcome {
     /// The task completed, or the chat's row came back.
     Confirmed,
+    /// The server took the task off the queue and reported no failure, nor said it succeeded. Only
+    /// for a chat management task.
+    Dequeued,
     /// A readable answer that reports neither success nor failure.
     Answered,
     /// The server said the task failed.

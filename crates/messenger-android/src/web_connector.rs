@@ -348,8 +348,33 @@ struct Themes {
     ids_changed: bool,
 }
 
+/// A look the server accepted for a chat without sending the chat's row again.
+pub(crate) enum Look { Emoji(String), Theme(i64) }
+
 impl Themes {
     const LIMIT: usize = 2000;
+
+    /// Shows an accepted look until a row says otherwise. A theme whose color is not known here loses
+    /// the old theme's color.
+    fn settle(&mut self, key: i64, look: &Look) {
+        let room = |len: usize, held: bool| len < Self::LIMIT || held;
+        match look {
+            Look::Emoji(emoji) => if room(self.emoji.len(), self.emoji.contains_key(&key)) {
+                self.emoji.insert(key, emoji.clone());
+                self.pending_emoji.insert(key, Some(emoji.clone()));
+            },
+            Look::Theme(theme) => {
+                if room(self.ids.len(), self.ids.contains_key(&key)) { self.ids.insert(key, *theme); }
+                let color = self.choices.get(theme).copied()
+                    .filter(|_| room(self.bubbles.len(), self.bubbles.contains_key(&key)));
+                match color {
+                    Some(color) => { self.bubbles.insert(key, color); }
+                    None => { self.bubbles.remove(&key); }
+                }
+                self.pending.insert(key, color);
+            }
+        }
+    }
 
     /// Implementation choice: only an opaque ARGB value counts. Anything else (an unset column, a small
     /// number that may be a theme ID, a transparent color) reads as "no color" instead of being guessed at.

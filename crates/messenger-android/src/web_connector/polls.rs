@@ -357,7 +357,7 @@ impl Shared {
             return;
         };
         command.stage = match outcome {
-            ChatOutcome::Confirmed | ChatOutcome::Answered => Stage::Sent(until.min(now + ANSWERED_WAIT)),
+            ChatOutcome::Confirmed | ChatOutcome::Answered | ChatOutcome::Dequeued => Stage::Sent(until.min(now + ANSWERED_WAIT)),
             ChatOutcome::Rejected => Stage::Failed,
             ChatOutcome::Unanswered => Stage::Unknown,
         };

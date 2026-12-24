@@ -860,7 +860,7 @@ impl Outbox {
         let failed = match outcome {
             ChatOutcome::Rejected => "rejected",
             ChatOutcome::Unanswered => "unconfirmed",
-            ChatOutcome::Answered => {
+            ChatOutcome::Answered | ChatOutcome::Dequeued => {
                 pending.expires = pending.expires.min(now + ANSWERED_WAIT);
                 return Ok(());
             }

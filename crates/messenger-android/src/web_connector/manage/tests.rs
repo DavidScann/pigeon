@@ -1152,6 +1152,52 @@ fn only_a_thread_row_with_that_value_confirms_an_emoji_or_theme() {
     }
 }
 
+/// The server answers these for an encrypted chat without sending the chat's row again.
+#[test]
+fn leaving_the_queue_confirms_an_emoji_or_theme_of_an_encrypted_chat_and_shows_it() {
+    let mut f = Fixture::new();
+    let looks = |f: &Fixture| {
+        let themes = lock(&f.shared.themes);
+        (themes.emoji.get(&SECRET).cloned(), themes.theme_id(SECRET), themes.bubble(SECRET))
+    };
+    // A theme whose color was seen, one whose was not, and the chat's old color.
+    lock(&f.shared.themes).choices.insert(SEEN_THEME, 0xFF11_2233_u32 as i32);
+    let old = lock(&f.shared.status).appearance;
+    for (outcome, state) in [(ChatOutcome::Rejected, "failed"), (ChatOutcome::Unanswered, "unknown"), (ChatOutcome::Answered, "sent")] {
+        f.store.apply_theme_choices(OWN, &[(SEEN_THEME, -1)]).unwrap();
+        for action in [emoji("🌻"), Action::Theme(SEEN_THEME)] {
+            let request = f.sent(SECRET, action);
+            f.settle(outcome);
+            assert_eq!(f.state(request), state);
+            f.dispatch(100);
+            assert_eq!(looks(&f), (None, 0, 0));
+        }
+    }
+    assert_eq!(lock(&f.shared.status).appearance, old);
+    for (action, shown) in [
+        (emoji("🌻"), (Some("🌻".to_owned()), 0, 0)),
+        (Action::Theme(SEEN_THEME), (Some("🌻".to_owned()), SEEN_THEME, 0xFF11_2233_u32 as i32)),
+        (Action::Theme(DEFAULT_THEME.0), (Some("🌻".to_owned()), DEFAULT_THEME.0, 0)),
+    ] {
+        let request = f.sent(SECRET, action);
+        f.settle(ChatOutcome::Dequeued);
+        assert_eq!((f.state(request), looks(&f)), ("done", shown));
+    }
+    assert_eq!(lock(&f.shared.status).appearance, old + 3);
+    assert_eq!(f.store.stored_themes(OWN).unwrap(), []);
+    // Nothing else is done by that alone.
+    for (chat, action) in [(GROUP, emoji("🌻")), (GROUP, Action::Theme(SEEN_THEME)), (SECRET, Action::Rename("New".to_owned().into()))] {
+        let request = f.sent(chat, action);
+        f.settle(ChatOutcome::Dequeued);
+        assert_eq!(f.state(request), "sent");
+        f.dispatch(100);
+        assert_eq!(f.state(request), "unknown");
+    }
+    // A later row is newer.
+    lock(&f.shared.themes).update(&[row(SECRET, Some(Some("🌵")), Some(SEEN_THEME), None)]);
+    assert_eq!((looks(&f).0.as_deref(), looks(&f).1), (Some("🌵"), SEEN_THEME));
+}
+
 #[test]
 fn a_group_photo_is_for_a_group_the_account_is_in() {
     let mut f = Fixture::new();

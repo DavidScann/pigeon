@@ -32,15 +32,18 @@
 //! - A change to who is in an encrypted group needs the encrypted client online and
 //!   is dropped when that connection is lost.
 //! - Nothing is changed locally on the strength of a request. The inbox moves
-//!   when the server's own rows arrive, with three exceptions: a confirmed accept
+//!   when the server's own rows arrive, with four exceptions: a confirmed accept
 //!   moves the chat to Chats unless a later folder row says otherwise, a
-//!   confirmed pin or unpin is kept unless a later pin row says otherwise, and a
-//!   confirmed restrict or unrestrict is kept, since no row is known that says it.
+//!   confirmed pin or unpin is kept unless a later pin row says otherwise, a
+//!   confirmed restrict or unrestrict is kept, since no row is known that says it,
+//!   and an encrypted chat's confirmed quick emoji or theme shows until a row says otherwise.
 //! - While a restriction is being asked for, and after one that got no clear
 //!   answer, no read mark or typing signal goes to that person: it may have
 //!   happened. See [`Shared::restriction_pending`].
-//! - A quick emoji or theme is `done` only when a thread row for the chat
-//!   carries that value; a task answer alone is not enough. A group photo row
+//! - A plain chat's quick emoji or theme is `done` only when a thread row for the chat
+//!   carries that value; a task answer alone is not enough. For an encrypted chat the
+//!   server sends no such row. It only takes the task off the queue without a failure, and the
+//!   change did take each time (seen live on December 24), so there that says `done`. A group photo row
 //!   carries a link and no image ID, so it cannot be matched to the upload:
 //!   it needs both a successful task answer and a new picture row for the chat.
 //! - A group photo is uploaded off the socket thread first. The permission,
@@ -1542,6 +1545,12 @@ impl Shared {
         created: Option<i64>,
         now: Instant,
     ) -> Result<(), (&'static str, &'static str)> {
+        // Only for these is leaving the queue known to mean that it was done.
+        let outcome = if outcome == ChatOutcome::Dequeued && self.unshown_look(task).is_some() {
+            ChatOutcome::Confirmed
+        } else {
+            outcome
+        };
         if outcome == ChatOutcome::Confirmed
             && let Some(thread) = self.unmoved_accept(task)
         {
@@ -1574,6 +1583,13 @@ impl Shared {
                     .map_err(|e| ("pins", e.code()))?
             };
             lock(&self.status).changes += changed as u64;
+        }
+        if outcome == ChatOutcome::Confirmed
+            && let Some((key, look)) = self.unshown_look(task)
+        {
+            lock(&self.themes).settle(key, &look);
+            lock(&self.status).appearance += 1;
+            super::save_themes(self, store, account);
         }
         if outcome == ChatOutcome::Rejected
             && let Some(contact) = self.refused_restriction(task)
@@ -1625,6 +1641,18 @@ impl Shared {
             Target::Chat { key, action: Action::Approval { on } } => {
                 Some(FactUpdate::Approval { thread_id: key.to_string(), on: *on })
             }
+            _ => None,
+        }
+    }
+
+    /// The quick emoji or theme of an encrypted chat that a task still waited on stands for.
+    fn unshown_look(&self, task: i64) -> Option<(i64, super::Look)> {
+        let requests = lock(&self.manage);
+        let command = requests.command.as_ref()
+            .filter(|c| c.sealed && c.task == Some(task) && matches!(c.stage, Stage::Sent(_)))?;
+        match &command.target {
+            Target::Chat { key, action: Action::QuickEmoji(emoji) } => Some((*key, super::Look::Emoji(emoji.clone()))),
+            Target::Chat { key, action: Action::Theme(theme) } => Some((*key, super::Look::Theme(*theme))),
             _ => None,
         }
     }
@@ -1738,6 +1766,7 @@ impl Shared {
         };
         // For these a successful answer is not enough on its own.
         let outcome = match &command.target {
+            Target::Chat { action: Action::QuickEmoji(_) | Action::Theme(_), .. } if command.sealed => outcome,
             Target::Chat {
                 action:
                     Action::QuickEmoji(_) | Action::Theme(_) | Action::Archive | Action::Unarchive,
@@ -1759,7 +1788,7 @@ impl Shared {
         command.stage = match outcome {
             ChatOutcome::Confirmed => Stage::Done,
             ChatOutcome::Rejected => Stage::Failed,
-            ChatOutcome::Answered => Stage::Sent(until.min(now + ANSWERED_WAIT)),
+            ChatOutcome::Answered | ChatOutcome::Dequeued => Stage::Sent(until.min(now + ANSWERED_WAIT)),
             ChatOutcome::Unanswered => Stage::Unknown,
         };
         if command.stage == Stage::Unknown

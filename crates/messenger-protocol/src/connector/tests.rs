@@ -1967,7 +1967,7 @@ fn connector_manage_requests_send_one_task_and_report_the_answer() {
             (vec![completion(false)], ChatOutcome::Rejected),
             (
                 vec![call("removeTask", vec![int(0)])],
-                ChatOutcome::Answered,
+                ChatOutcome::Dequeued,
             ),
         ] {
             let mut h = harness();

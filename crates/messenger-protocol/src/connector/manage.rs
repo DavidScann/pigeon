@@ -345,8 +345,13 @@ pub(super) fn answered(
                     matches!(record, Record::Task(TaskSignal::Completed { task_id: id, success })
                         if *id == task_id && *success)
                 });
+            let removed = |record: &Record| {
+                matches!(record, Record::Task(TaskSignal::Removed { task_id: id }) if *id == task_id)
+            };
             if done {
                 ChatOutcome::Confirmed
+            } else if records.iter().any(removed) {
+                ChatOutcome::Dequeued
             } else {
                 ChatOutcome::Answered
             }

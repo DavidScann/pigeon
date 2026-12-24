@@ -243,7 +243,7 @@ impl Shared {
         command.stage = match outcome {
             ChatOutcome::Rejected => Stage::Failed,
             ChatOutcome::Unanswered => Stage::Unknown,
-            ChatOutcome::Confirmed | ChatOutcome::Answered => {
+            ChatOutcome::Confirmed | ChatOutcome::Answered | ChatOutcome::Dequeued => {
                 command.answered = true;
                 command.named = named;
                 joined(command, store, account)
