@@ -61,7 +61,7 @@ impl Query {
         }
     }
 
-    fn new(doc_id: &'static str, friendly_name: &'static str, variables: Value) -> Self {
+    pub(super) fn new(doc_id: &'static str, friendly_name: &'static str, variables: Value) -> Self {
         Self {
             doc_id,
             friendly_name,
@@ -225,7 +225,7 @@ pub struct PackPage {
 
 /// The `data` member of an answer. A streamed answer is one document a line;
 /// the first one holds what was asked for.
-fn data(body: &[u8]) -> Option<Scrubbed> {
+pub(super) fn data(body: &[u8]) -> Option<Scrubbed> {
     if body.len() > MAX_ANSWER_BYTES {
         return None;
     }
