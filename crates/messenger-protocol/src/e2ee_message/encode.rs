@@ -35,6 +35,8 @@ pub const FRANKING_KEY_LEN: usize = 32;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 /// Largest reaction emoji this encoder accepts, in UTF-8 bytes.
 pub const MAX_REACTION_BYTES: usize = 64;
+/// Longest disappearing setting the web client sends: 90 days.
+pub const MAX_TIMER_SECS: u32 = 90 * 24 * 60 * 60;
 /// Padding length bounds (inclusive).
 pub const MIN_PADDING_LEN: usize = 1;
 pub const MAX_PADDING_LEN: usize = 15;
@@ -53,6 +55,8 @@ pub enum EncodeError {
     UnsupportedCaption,
     /// A mention span does not fit the text, or names no one person.
     InvalidMention,
+    /// A disappearing setting longer than [`MAX_TIMER_SECS`].
+    TimerTooLong { secs: u32 },
 }
 
 impl fmt::Display for EncodeError {
@@ -66,6 +70,7 @@ impl fmt::Display for EncodeError {
             Self::ReactionTooLong { len, max } => write!(f, "reaction of {len} bytes exceeds {max}"),
             Self::UnsupportedCaption => write!(f, "this attachment does not support a caption"),
             Self::InvalidMention => write!(f, "a mention does not match the text"),
+            Self::TimerTooLong { secs } => write!(f, "disappearing setting of {secs} seconds is too long"),
         }
     }
 }
@@ -265,6 +270,24 @@ pub fn encode_revoke_application(revoke: &super::Revoke, franking_key: &[u8; FRA
     let mut payload = Writer::new();
     payload.message(2, &app_data);
     encode_payload(&payload, franking_key, None, None)
+}
+
+/// A change of the chat's disappearing setting, 0 for off: `MessageApplication` with metadata and
+/// no payload at all, in the form the web client sends (`SendMsgArgsToProtobuf`):
+/// `chatEphemeralSetting { ephemeralExpiration = 2, isEphemeralSettingReset = 4 (false) }` without
+/// a time of its own, `forwardingScore = 5` (0), `frankingKey = 8`, `frankingVersion = 9` (0).
+/// Only for a one-to-one chat. Unverified against a live account.
+pub fn encode_timer_application(expiration_secs: u32, franking_key: &[u8; FRANKING_KEY_LEN]) -> Result<Vec<u8>, EncodeError> {
+    if expiration_secs > MAX_TIMER_SECS {
+        return Err(EncodeError::TimerTooLong { secs: expiration_secs });
+    }
+    let mut setting = Writer::new();
+    setting.uint64(2, u64::from(expiration_secs)).boolean(4, false);
+    let mut metadata = Writer::new();
+    metadata.message(1, &setting).uint64(5, 0).bytes(8, franking_key).int32(9, 0);
+    let mut app = Writer::new();
+    app.message(2, &metadata);
+    Ok(app.finish())
 }
 
 /// `WACommon.MessageKey`, the target reference shared by reactions, edits and revokes.
@@ -709,6 +732,40 @@ mod tests {
         expected.extend([0u8; 32]);
         expected.extend([0x48, 0x00]);
         assert_eq!(app, expected);
+    }
+
+    #[test]
+    fn a_timer_change_is_metadata_alone_in_exact_bytes() {
+        let key = [7u8; FRANKING_KEY_LEN];
+        let expected = |setting: &[u8]| {
+            // metadata(2){ chatEphemeralSetting(1), forwardingScore(5)=0, frankingKey(8), frankingVersion(9)=0 }
+            let mut metadata = vec![0x0a, setting.len() as u8];
+            metadata.extend_from_slice(setting);
+            metadata.extend([0x28, 0x00, 0x42, 0x20]);
+            metadata.extend(key);
+            metadata.extend([0x48, 0x00]);
+            let mut app = vec![0x12, metadata.len() as u8];
+            app.extend(metadata);
+            app
+        };
+        // ephemeralExpiration(2), isEphemeralSettingReset(4)=false; no time (3) and no kind (5).
+        assert_eq!(encode_timer_application(86_400, &key).unwrap(), expected(&[0x10, 0x80, 0xa3, 0x05, 0x20, 0x00]));
+        // Off is stated, not left out.
+        assert_eq!(encode_timer_application(0, &key).unwrap(), expected(&[0x10, 0x00, 0x20, 0x00]));
+
+        // Our own decoder reads it back: a setting, and no content at all.
+        for secs in [0, 86_400, MAX_TIMER_SECS] {
+            let transport = encode_transport(&encode_timer_application(secs, &key).unwrap(), 3, None).unwrap();
+            let decoded = decode_message(&transport).unwrap();
+            assert_eq!(decoded.content, Content::Unsupported("empty"));
+            assert_eq!(decoded.application.ephemeral,
+                Some(EphemeralSetting { expiration_secs: secs, setting_timestamp: None, reset: Some(false), kind: 0 }));
+            assert_eq!(decoded.application.forwarding_score, Some(0));
+            assert_eq!(decoded.application.franking_key.as_deref(), Some(&key[..]));
+            assert_eq!(decoded.application.franking_version, Some(0));
+        }
+        assert_eq!(encode_timer_application(MAX_TIMER_SECS + 1, &key),
+            Err(EncodeError::TimerTooLong { secs: MAX_TIMER_SECS + 1 }));
     }
 
     fn reaction(id: &str, emoji: &str) -> crate::e2ee_message::Reaction {

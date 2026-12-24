@@ -19,7 +19,8 @@ use crate::{
     },
 };
 use messenger_protocol::e2ee_message::{
-    DecodedMessage, decode_message, encode_text_application,
+    Content, DecodedMessage, EphemeralSetting, decode_message, encode_text_application, encode_timer_application,
+    encode_transport,
 };
 use messenger_signal::store::ProtocolAddress;
 use rand::rngs::OsRng;
@@ -909,4 +910,68 @@ fn a_message_to_ourselves_with_no_other_device_is_refused_before_anything_leaves
     let report = h.client.send_text(&own(), "x", WAIT);
     assert_eq!(not_sent(&report.outcome), NotSentReason::NoOtherDevice);
     assert_nothing_transmitted(&h, &report);
+}
+
+// --- the disappearing setting ---------------------------------------------------
+
+#[test]
+fn a_timer_change_is_one_text_stanza_of_metadata_alone_to_every_device() {
+    let mut h = online_with(server_with(&[2], &[3]));
+    for seconds in [86_400, 0] {
+        confirmed(&h.client.send_timer(PEER, seconds, WAIT).outcome);
+        let sent = sent_messages(&h);
+        let stanza = sent.last().unwrap();
+        assert_eq!(stanza.attr_string("type").as_deref(), Some("text"));
+        assert_eq!(stanza.attr_string("edit"), None);
+        assert!(stanza.child("meta").is_none(), "nothing asks a recipient to hide it");
+        let opened = open_all(&h, stanza);
+        assert_eq!(opened.len(), 2);
+        for copy in &opened {
+            let decoded = &copy.decoded;
+            assert_eq!(decoded.content, Content::Unsupported("empty"), "no payload");
+            assert_eq!(decoded.application.ephemeral,
+                Some(EphemeralSetting { expiration_secs: seconds, setting_timestamp: None, reset: Some(false), kind: 0 }));
+            assert_eq!(decoded.transport.dsm.is_some(), copy.device.user == own());
+        }
+        // The exact bytes, franking key aside.
+        let key: [u8; 32] = opened[0].decoded.application.franking_key.clone().unwrap().try_into().unwrap();
+        let application = encode_timer_application(seconds, &key).unwrap();
+        for copy in &opened {
+            let dsm = (copy.device.user == own()).then(|| format!("{PEER}@msgr"));
+            let padding = copy.decoded.transport.padding_len;
+            assert_eq!(copy.plaintext, encode_transport(&application, padding, dsm.as_deref()).unwrap());
+        }
+    }
+    assert_eq!(sent_messages(&h).len(), 2);
+}
+
+#[test]
+fn a_timer_change_in_the_chat_with_ourselves_goes_to_our_other_devices_only() {
+    let mut h = online_with(server_with(&[0, 3], &[2, 4]));
+    confirmed(&h.client.send_timer(&own(), 86_400, WAIT).outcome);
+    let sent = sent_messages(&h);
+    assert_eq!(sent.len(), 1);
+    let opened = open_all(&h, &sent[0]);
+    assert_eq!(opened.len(), 2);
+    for copy in &opened {
+        assert_eq!(copy.device.user, own());
+        assert_eq!(copy.decoded.transport.dsm.as_ref().unwrap().destination_jid, Some(format!("{ACCOUNT}@msgr")));
+    }
+    let mut alone = online_with(server_with(&[0], &[]));
+    let report = alone.client.send_timer(&own(), 86_400, WAIT);
+    assert_eq!(not_sent(&report.outcome), NotSentReason::NoOtherDevice);
+    assert_nothing_transmitted(&alone, &report);
+}
+
+#[test]
+fn a_timer_change_is_refused_for_a_group_or_a_length_past_ninety_days() {
+    let group = crate::group::address("2234567890123456");
+    for (peer, seconds, reason) in [(group.as_str(), 86_400, NotSentReason::InvalidRecipient),
+        (PEER, 90 * 86_400 + 1, NotSentReason::InvalidText)] {
+        let mut h = online_with(server_with(&[2], &[3]));
+        let report = h.client.send_timer(peer, seconds, WAIT);
+        assert_eq!(not_sent(&report.outcome), reason);
+        assert_nothing_transmitted(&h, &report);
+        assert_eq!(iq_count(&h, "fbid:devices"), 0);
+    }
 }

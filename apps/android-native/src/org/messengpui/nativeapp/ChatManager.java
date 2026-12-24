@@ -87,7 +87,8 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     private BiConsumer<String, String> openPerson;
     private Runnable changed;
     private long requestedOn;
-    private boolean requestedRemoval;
+    /** The last request's outcome is in the session status, not with the chat commands. */
+    private boolean requestedSend;
     private boolean disposed;
     private PeopleScreen blockedScreen, restrictedScreen, cardScreen;
     /** Messenger's own blocked list as pairs of ID and name, once it has answered; null when that failed. */
@@ -392,6 +393,29 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                 ChatManageFlow.Command command = ChatManageFlow.Command.chosen(option, thread, chat);
                 if (command != null) flow.start(command, null);
         }
+    }
+
+    /** Offers the chat's disappearing setting as saved now; a changed one is asked about once, then sent. */
+    void disappearing(String thread, Runnable refresh) {
+        if (!usable()) return;
+        changed = refresh;
+        if (!flow.offer()) return;
+        background(() -> NativeExpiry.settingNative(path, account, thread), -1L, setting -> {
+            long[] offered = ChatDetails.timers(setting);
+            String[] labels = new String[offered.length];
+            int found = 0;
+            for (int i = 0; i < offered.length; i++) {
+                labels[i] = ChatDetails.timer(offered[i]);
+                if (offered[i] == setting) found = i;
+            }
+            int present = found;
+            ask(new ChatQuestion(activity).setTitle(ChatDetails.DISAPPEARING)
+                    .setSingleChoiceItems(labels, present, (d, index) -> {
+                        d.dismiss();
+                        if (index != present) flow.start(ChatManageFlow.Command.disappearing(thread,
+                                offered[index] < 0 ? 0 : (int) (offered[index] >> 1)), null);
+                    }).setNegativeButton("Cancel", null).create());
+        });
     }
 
     /** After this device's mark was set. */
@@ -981,14 +1005,16 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     @Override public void request(ChatManageFlow.Command command, LongConsumer done) {
         long session = handle();
         requestedOn = session;
-        requestedRemoval = command.action == ChatManageFlow.REMOVE_MESSAGE;
+        boolean timer = command.action == ChatManageFlow.DISAPPEARING;
+        requestedSend = timer || command.action == ChatManageFlow.REMOVE_MESSAGE;
         if (session == 0) {
             done.accept(0);
             return;
         }
-        if (requestedRemoval) {
-            background(() -> handle() == session && sendingAllowed()
-                    ? NativeWebSession.removeNative(session, command.thread, command.ids[0]) : 0L, 0L, done::accept);
+        if (requestedSend) {
+            background(() -> handle() != session || !sendingAllowed() ? 0L
+                    : timer ? NativeWebSession.sendE2eeTimerNative(session, command.thread, Integer.parseInt(command.name))
+                    : NativeWebSession.removeNative(session, command.thread, command.ids[0]), 0L, done::accept);
             return;
         }
         background(() -> {
@@ -1017,7 +1043,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
     /** Request numbers restart with each session, so a state is only read from the one that was asked. */
     @Override public String state(long request) {
         if (requestedOn == 0 || handle() != requestedOn) return "absent";
-        if (requestedRemoval) {
+        if (requestedSend) {
             MessengerSyncState.Snapshot now = MessengerSyncState.get();
             if (now.handle != requestedOn || !account.equals(now.account)) return "absent";
             return ChatManageFlow.removalState(NativeSendStatus.find(now.status, request));

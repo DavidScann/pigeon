@@ -38,7 +38,7 @@ final class ExpiryRules {
         return "Messages disappear " + when;
     }
 
-    private static String length(long seconds) {
+    static String length(long seconds) {
         // A day is offered as "24 hours".
         if (seconds % 86_400 == 0 && seconds > 86_400) return count(seconds / 86_400, "day");
         if (seconds % 3_600 == 0) return count(seconds / 3_600, "hour");

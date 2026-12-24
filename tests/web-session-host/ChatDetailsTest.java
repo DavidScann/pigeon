@@ -529,7 +529,49 @@ public final class ChatDetailsTest {
         check(!menu(null, false).contains("Pin"), "an unknown chat");
     }
 
+    private static ChatDetails.Item timerRow(ChatManageFlow.Chat chat, Long setting) {
+        ChatDetails details = ChatDetails.of(chat, false, THUMB, NOW,
+                new ChatDetails.Local(null, false, false, false, null, setting));
+        ChatDetails.Item found = null;
+        for (ChatDetails.Section section : details.sections)
+            for (ChatDetails.Item item : section.rows)
+                if (item.id == ChatDetails.Id.DISAPPEARING) {
+                    check(found == null && ChatDetails.SUPPORT.equals(section.heading), "one row, under support");
+                    found = item;
+                }
+        return found;
+    }
+
+    private static void disappearingMessages() {
+        long off = -1, day = 86_400L << 1, week = 7 * 86_400L << 1, seen = 300L << 1 | 1;
+        // With one other person, and the chat with yourself, which names no one else.
+        for (String peer : new String[] {"8", ""}) {
+            ChatManageFlow.Chat sealed = chat("1", "15", "1", "1", "0", peer, "0", "0");
+            ChatDetails.Item row = timerRow(sealed, off);
+            check(row != null && "Disappearing messages".equals(row.label) && "Off".equals(row.note)
+                    && row.action == ChatDetails.Action.DISAPPEARING && row.checked == null && !row.danger, "off");
+            check("24 hours".equals(timerRow(sealed, day).note), "a day");
+            check("7 days".equals(timerRow(sealed, week).note), "a week");
+            check("After being seen".equals(timerRow(sealed, seen).note), "seen once");
+            check(timerRow(sealed, null) == null, "no row while the setting cannot be asked for");
+            for (ChatDetails.Item item : ChatDetails.menu(sealed, false, false, NOW, true, false))
+                check(item.action != ChatDetails.Action.DISAPPEARING, "not in the short menu");
+        }
+        check(timerRow(chat("1", "15", "1", "1", "3", "8", "0", "0"), day) != null, "an archived chat");
+        // Never a group, a plain chat, a request, spam or hidden chat, a blocked person or an unread one.
+        for (ChatManageFlow.Chat chat : new ChatManageFlow.Chat[] {direct(), group(),
+                chat("1", "16", "1", "1", "0", "", "0", "0"), chat("1", "15", "1", "1", "1", "8", "0", "0"),
+                chat("1", "15", "1", "1", "2", "8", "0", "0"), chat("1", "15", "1", "1", "4", "8", "0", "0"),
+                chat("1", "15", "1", "1", "0", "8", "1", "0"), null})
+            check(timerRow(chat, day) == null && timerRow(chat, off) == null, "no row");
+        check(Arrays.equals(ChatDetails.timers(off), new long[] {off, day}), "off and a day");
+        check(Arrays.equals(ChatDetails.timers(day), new long[] {off, day}), "a day is already offered");
+        check(Arrays.equals(ChatDetails.timers(week), new long[] {off, day, week}), "and the present one");
+        check(Arrays.equals(ChatDetails.timers(seen), new long[] {off, day, seen}), "and seen once");
+    }
+
     public static void main(String[] args) {
+        disappearingMessages();
         restrictedChats();
         eachKindInOrder();
         readReceipts();
