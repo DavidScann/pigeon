@@ -408,6 +408,13 @@ public final class NativeSendFlowTest {
             if (took) {
                 check(fake.sent.get(0).equals("100|large|2|\uD83D\uDC4D"), "the size and the symbol");
                 check(!flow.submitLarge("100", "\uD83D\uDC4D", 2) && fake.sent.size() == 1, "one at a time");
+                // The row on its way carries the size, so it is drawn at the saved message's size from the start.
+                check(flow.waiting(NOTHING).size() == 1 && flow.waiting(NOTHING).get(0).heldSize == 2,
+                        "the row on its way has the held size");
+                fake.outcomes.put(1L, out("confirmed", null, 0));
+                flow.refresh();
+                check(flow.waiting(NOTHING).size() == 1 && flow.waiting(NOTHING).get(0).confirmed()
+                        && flow.waiting(NOTHING).get(0).heldSize == 2, "confirming keeps the size");
             }
         }
         Fake fake = new Fake();
@@ -426,8 +433,34 @@ public final class NativeSendFlowTest {
         check(!flow.submitLarge("100", "\uD83D\uDC4D", 1) && flow.line().startsWith("Not sent."), "refused");
     }
 
+    /** Each held size waits as that size, an ordinary send of the same symbol as none, and confirming keeps it. */
+    private static void heldSizeWaits() {
+        Fake fake = new Fake();
+        fake.kind = Kind.PLAIN;
+        NativeSendFlow flow = new NativeSendFlow(fake, null);
+        flow.open("100");
+        fake.answerCheck();
+        check(flow.submit("\uD83D\uDC4D") && flow.waiting(NOTHING).get(0).heldSize == 0,
+                "an ordinary send of the same symbol has no size");
+        fake.outcomes.put(1L, out("confirmed", null, 0));
+        flow.refresh();
+        for (int size = 1; size <= HoldToSize.LARGEST; size++) {
+            check(flow.submitLarge("100", "\uD83D\uDC4D", size), "size " + size + " sent");
+            List<NativeSendFlow.Waiting> rows = flow.waiting(NOTHING);
+            check(rows.get(rows.size() - 1).heldSize == size && rows.get(rows.size() - 1).words.equals("\uD83D\uDC4D"),
+                    "size " + size + " waits as size " + size);
+            fake.outcomes.put((long) size + 1, out("confirmed", null, 0));
+            flow.refresh();
+            rows = flow.waiting(NOTHING);
+            check(rows.get(rows.size() - 1).heldSize == size && rows.get(rows.size() - 1).confirmed(),
+                    "size " + size + " kept when confirmed");
+            check(rows.get(0).heldSize == 0, "the ordinary row is still no size");
+        }
+    }
+
     public static void main(String[] args) {
         largeFiles();
+        heldSizeWaits();
         int[] redraws = { 0 };
         waitingRows();
         location();

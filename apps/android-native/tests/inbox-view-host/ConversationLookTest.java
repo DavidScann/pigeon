@@ -406,6 +406,7 @@ public final class ConversationLookTest {
             @Override public long sendFile(String thread, NativeSendFlow.Kind kind, NativeSendFlow.File file) {
                 return next++;
             }
+            @Override public long large(String thread, NativeSendFlow.Kind kind, String emoji, int size) { return next++; }
             @Override public NativeSendFlow.Outcome outcome(long request) { return outcomes.get(request); }
             @Override public boolean live() { return true; }
         }, null);
@@ -662,6 +663,44 @@ public final class ConversationLookTest {
         for (int bad : new int[] {-1, 0, 4, 99}) check(EmojiText.bigScale(bad) == EmojiText.BIG_SCALE, "no size for " + bad);
     }
 
+    /** A held quick reaction on its way is drawn at the size its saved message has, before and after the echo. */
+    private static void aHeldEmojiOnItsWayKeepsItsSizeWhenSaved() {
+        final String thumbs = new String(Character.toChars(0x1F44D));
+        float usual = 16 * EmojiText.BIG_SCALE, last = usual;
+        for (int size = 0; size <= HoldToSize.LARGEST; size++) {
+            Map<Long, NativeSendFlow.Outcome> outcomes = new HashMap<>();
+            NativeSendFlow flow = accepting(outcomes);
+            check(size == 0 ? flow.submit(thumbs) : flow.submitLarge("thread", thumbs, size), "sent at size " + size);
+            Chat chat = new Chat(ours("a", 1, true, false));
+            chat.adapter.waiting(flow.waiting(id -> false));
+            float waiting = ((TextView) chat.row(1).getChildAt(3)).getTextSize();
+            check(waiting == usual * (size == 0 ? 1 : HoldToSize.scale(size)) && (size == 0 || waiting > last),
+                    "on its way at size " + size + ": " + waiting);
+            last = waiting;
+            // Confirmed, still waiting for its saved row: the same size.
+            outcomes.put(1L, new NativeSendFlow.Outcome("confirmed", null, 0));
+            flow.refresh();
+            chat.adapter.waiting(flow.waiting(id -> false));
+            check(((TextView) chat.row(1).getChildAt(3)).getTextSize() == waiting, "confirmed keeps size " + size);
+            // The echo: the saved message, with the size the reader returns, takes its place.
+            NativeInbox.Message echo = new NativeInbox.Message("b", GROUP, OWNER, thumbs, 2, null, null, null,
+                    false, -1, null, false, NativeInbox.KIND_TEXT, false, false, null, null, false);
+            echo.hotEmoji = size;
+            chat.adapter.submit(NativeInboxController.Screen.HISTORY, Arrays.asList(echo, ours("a", 1, true, false)), null,
+                    Collections.<NativeInboxCompose.Pending>emptyList());
+            chat.adapter.waiting(Collections.<NativeSendFlow.Waiting>emptyList());
+            check(chat.adapter.getCount() == 2, "the row on its way is gone");
+            check(body(chat.row(1)).getTextSize() == waiting, "the saved message is the size of size " + size + ": "
+                    + body(chat.row(1)).getTextSize() + " after " + waiting);
+        }
+        // Words are never drawn large, whatever a row says.
+        NativeSendFlow flow = accepting(new HashMap<Long, NativeSendFlow.Outcome>());
+        check(flow.submitLarge("thread", "hello", 3), "words sent as held");
+        Chat chat = new Chat(ours("a", 1, true, false));
+        chat.adapter.waiting(flow.waiting(id -> false));
+        check(((TextView) chat.row(1).getChildAt(3)).getTextSize() == 16, "words stay small");
+    }
+
     public static void main(String[] args) {
         theMarkSaysNoMoreThanIsKnown();
         theMarkIsDrawnInTheChatsColorBesideTheBubble();
@@ -678,6 +717,7 @@ public final class ConversationLookTest {
         rightToLeftMovesTheWholeReply();
         pollCardFitsLargeTextAndWideScreens();
         aHeldEmojiIsDrawnLargerThanAnOrdinaryOne();
+        aHeldEmojiOnItsWayKeepsItsSizeWhenSaved();
         System.out.println("ConversationLookTest: " + assertions + " assertions passed");
     }
 }

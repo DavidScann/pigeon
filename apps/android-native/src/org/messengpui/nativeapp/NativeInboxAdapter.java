@@ -1589,7 +1589,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean big = row.thing == null && EmojiText.isBig(said);
             bubble.setColor(big ? 0 : accent);
             bubble.shade(big || look == null ? null : ownShade);
-            body.setTextSize(big ? 16 * EmojiText.BIG_SCALE : 16);
+            body.setTextSize(big ? 16 * EmojiText.bigScale(row.heldSize) : 16);
             body.setTextColor(look == null || big ? inkOnAccent() : look.own.ink);
             body.setText(said);
             body.setContentDescription("You. " + said + (row.confirmed() ? ". Sent" : ". Sending"));

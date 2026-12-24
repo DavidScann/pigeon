@@ -39,6 +39,8 @@ final class NativeSendFlow {
         final Thing thing;
         /** Wall-clock time of the press, for the row's time heading. */
         final long sentAtMs;
+        /** 1 to {@link HoldToSize#LARGEST} for a quick reaction held to send larger, else 0: the size its saved message will have. */
+        final int heldSize;
         private final long request, session, confirmedAt;
         private final String thread;
         private String savedAs;
@@ -46,14 +48,15 @@ final class NativeSendFlow {
         private boolean saved;
 
         private Waiting(String thread, long session, long request, String words, Thing thing, String reply,
-                long sentAtMs, long confirmedAt, String savedAs) {
+                long sentAtMs, long confirmedAt, String savedAs, int heldSize) {
             this.thread = thread; this.session = session; this.request = request;
             this.words = words; this.thing = thing; this.reply = reply;
             this.sentAtMs = sentAtMs; this.confirmedAt = confirmedAt; this.savedAs = savedAs;
+            this.heldSize = heldSize;
         }
 
         private Waiting confirmedAt(long now) {
-            return new Waiting(thread, session, request, words, thing, reply, sentAtMs, now, savedAs);
+            return new Waiting(thread, session, request, words, thing, reply, sentAtMs, now, savedAs, heldSize);
         }
 
         boolean confirmed() { return confirmedAt >= 0; }
@@ -467,7 +470,7 @@ final class NativeSendFlow {
     boolean submitLarge(String target, String emoji, int size) {
         if (!canSend() || !threadId.equals(target) || kind != Kind.PLAIN || !sender.allowed() || size < 1
                 || size > HoldToSize.LARGEST || emoji == null || emoji.isEmpty()) return false;
-        return accepted(sender.large(target, kind, emoji, size), emoji);
+        return accepted(sender.large(target, kind, emoji, size), emoji, null, null, null, size);
     }
 
     /**
@@ -593,6 +596,11 @@ final class NativeSendFlow {
 
     /** {@code text} goes back to the box if it never left. {@code thing} is what has a row and no text. */
     private boolean accepted(long id, String text, String reply, Thing thing, String caption) {
+        return accepted(id, text, reply, thing, caption, 0);
+    }
+
+    /** {@code heldSize} is the size of a held quick reaction, which its row is drawn at from the start. */
+    private boolean accepted(long id, String text, String reply, Thing thing, String caption, int heldSize) {
         tracked.thread = threadId;
         tracked.unknown = tracked.confirmed = tracked.progress = false;
         tracked.row = null;
@@ -616,7 +624,7 @@ final class NativeSendFlow {
         String words = text != null ? text : caption;
         if (words != null) {
             tracked.row = new Waiting(threadId, checkedConnection, id, words, thing, reply,
-                    System.currentTimeMillis(), -1, null);
+                    System.currentTimeMillis(), -1, null, heldSize);
             tracked.waiting.add(tracked.row);
             if (tracked.waiting.size() > MAX_WAITING) tracked.waiting.remove(0);
         }
