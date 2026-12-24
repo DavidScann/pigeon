@@ -119,6 +119,8 @@ fn route_in_transaction(tx: &Transaction<'_>, account: &str, id: &str) -> Result
                 [] => ThreadPeer::Unknown,
                 [a, b] if a == account && b != account => ThreadPeer::Peer(b.clone()),
                 [a, b] if b == account && a != account => ThreadPeer::Peer(a.clone()),
+                // Includes the chat with yourself (the account alone): the encrypted client refuses
+                // a chat with our own user, so it is read-only. See `messenger_e2ee` `prepare_send`.
                 _ => ThreadPeer::NotOneToOne,
             }
         }
@@ -397,7 +399,7 @@ impl InboxStore {
     /// a group. A thread with no known participant name falls back to a
     /// contact whose ID is the thread's (a private chat before any participant
     /// row arrived). None when nothing is known.
-    pub(super) fn derived_thread_name(tx: &Transaction<'_>, account: &str, thread_id: &str) -> Result<Option<String>, StorageError> {
+    pub(super) fn derived_thread_name(tx: &Transaction<'_>, account: &str, thread_id: &str, kind: i64) -> Result<Option<String>, StorageError> {
         let nicknamed = nicknames::available(tx)?;
         let mut statement = tx.prepare_cached(if nicknamed {
             "SELECT coalesce(n.name,c.name) FROM inbox_participants p
@@ -414,7 +416,13 @@ impl InboxStore {
             let name: String = row.get(0)?;
             if !names.contains(&name) && names.len() < TITLE_NAMES { names.push(name); }
         }
-        if names.is_empty() { return Self::name_in_thread(tx, thread_id, thread_id); }
+        if names.is_empty() {
+            // Messenger calls the chat with yourself by your own name.
+            if self_chat(tx, account, thread_id, kind)? && let Some(own) = Self::name_in_thread(tx, thread_id, account)? {
+                return Ok(Some(own));
+            }
+            return Self::name_in_thread(tx, thread_id, thread_id);
+        }
         Ok(Some(names.join(", ")))
     }
 
@@ -427,7 +435,7 @@ impl InboxStore {
         }
         match saved.filter(|name| !name.trim().is_empty()) {
             Some(name) => Ok(Some(name)),
-            None if available(tx)? => Self::derived_thread_name(tx, account, thread_id),
+            None if available(tx)? => Self::derived_thread_name(tx, account, thread_id, kind),
             None => Ok(None),
         }
     }
@@ -452,6 +460,16 @@ impl InboxStore {
         }
         Ok(found)
     }
+}
+
+/// The chat with yourself: a plain thread keyed by the account's own ID (saved with or without a
+/// row), or a one-to-one chat, plain or encrypted, whose only member is the account.
+pub(super) fn self_chat(tx: &Transaction<'_>, account: &str, thread_id: &str, kind: i64) -> Result<bool, StorageError> {
+    if thread_id == account { return Ok(matches!(kind, 0 | 1)); }
+    if !matches!(kind, 1 | 15) { return Ok(false); }
+    let mut statement = tx.prepare_cached("SELECT contact_id FROM inbox_participants WHERE thread_id=?1 LIMIT 2")?;
+    let members = statement.query_map([thread_id], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(matches!(members.as_slice(), [only] if only == account))
 }
 
 pub(super) fn name_of(connection: &Connection, contact_id: &str) -> Result<Option<String>, StorageError> {
@@ -501,7 +519,10 @@ impl InboxReader {
         self.read_checked(path,account,|tx|{
             read_progress(tx,account)?;
             if super::threads_schema(tx)?.is_none() {return Ok(None);}
-            let Some(meta)=super::read_thread(tx,thread)? else {return Ok(None);};
+            let Some(meta)=super::read_thread(tx,thread)? else {
+                // Messages of the chat with yourself can arrive before any row for it.
+                return if thread==account {InboxStore::thread_title(tx,account,thread,0,None)} else {Ok(None)};
+            };
             InboxStore::thread_title(tx,account,thread,meta.kind,meta.name)
         })
     }

@@ -309,6 +309,45 @@ fn a_private_thread_without_participant_rows_uses_the_contact_with_its_id() {
 }
 
 #[test]
+fn a_chat_with_yourself_is_titled_with_your_own_name() {
+    let db = Database::new();
+    let mut store = db.open();
+    store.upsert_contacts(ME, &[contact(ME, Some("Me Synthetic")), contact("ann", Some("Ann Synthetic"))]).unwrap();
+    // Encrypted and plain one-to-one chats whose only member is the account.
+    store.upsert_threads(ME, &[thread("1000000000000071", None, 15, true, 9), thread("1000000000000072", None, 1, false, 8)]).unwrap();
+    store.apply_participants(ME, &[add("1000000000000071", ME), add("1000000000000072", ME)]).unwrap();
+    // A plain thread keyed by the account's own ID, with a row and without one.
+    store.upsert_threads(ME, &[thread(ME, None, 1, false, 7)]).unwrap();
+    assert_eq!(title(&db, "1000000000000071").as_deref(), Some("Me Synthetic"));
+    assert_eq!(title(&db, "1000000000000072").as_deref(), Some("Me Synthetic"));
+    assert_eq!(title(&db, ME).as_deref(), Some("Me Synthetic"));
+    // A named chat keeps the server's name, and other chats are untouched.
+    store.upsert_threads(ME, &[thread("1000000000000073", Some("Notes"), 15, true, 6), thread("1000000000000074", None, 15, true, 5)]).unwrap();
+    store.apply_participants(ME, &[add("1000000000000073", ME), add("1000000000000074", ME), add("1000000000000074", "ann")]).unwrap();
+    assert_eq!(title(&db, "1000000000000073").as_deref(), Some("Notes"));
+    assert_eq!(title(&db, "1000000000000074").as_deref(), Some("Ann Synthetic"));
+    // A group with only the account in it is not a chat with yourself.
+    store.upsert_threads(ME, &[thread("1000000000000075", None, 2, false, 4)]).unwrap();
+    store.apply_participants(ME, &[add("1000000000000075", ME)]).unwrap();
+    assert_eq!(title(&db, "1000000000000075"), None);
+}
+
+#[test]
+fn a_chat_with_yourself_without_a_row_is_titled_when_opened_too() {
+    let db = Database::new();
+    let mut store = db.open();
+    store.upsert_contacts(ME, &[contact(ME, Some("Me Synthetic")), contact("bob", Some("Bob Synthetic"))]).unwrap();
+    let raw = Connection::open(db.path()).unwrap();
+    raw.execute_batch("INSERT INTO inbox_messages VALUES('m1','account-a','account-a','sample note',9)").unwrap();
+    drop(raw);
+    let mut reader = InboxReader::default();
+    assert_eq!(title(&db, ME).as_deref(), Some("Me Synthetic"));
+    assert_eq!(reader.chat_heading(&db.path(), ME, ME).unwrap().as_deref(), Some("Me Synthetic"));
+    // Only the account's own ID gets that: another unknown thread has no heading.
+    assert_eq!(reader.chat_heading(&db.path(), ME, "bob").unwrap(), None);
+}
+
+#[test]
 fn paging_with_derived_titles_keeps_cursors_stable() {
     let db = Database::new();
     let mut store = db.open();
