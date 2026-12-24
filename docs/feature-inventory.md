@@ -109,7 +109,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Send text | **yes**: behind “Allow sending (beta)” | `NativeSendBar.java:225` | live, owner |
 | Drafts kept per chat | **yes** | `NativeSendBar.java:784` | — |
 | Quick reaction button on an empty box | **yes** | `NativeSendBar.java:648` | live |
-| Hold the quick reaction to send it larger † | **partly**: sent in plain chats; a received one is not drawn larger | `HoldToSize.java`, `gateway/task.rs` | live, facts |
+| Hold the quick reaction to send it larger † | **partly**: sent in plain chats; a received one is drawn larger from an inferred position (R56), not yet seen on a device | `HoldToSize.java`, `gateway/task.rs` | live, facts |
 | @mentions in groups, with “everyone” | **yes** | `Mentions.java:17` | live |
 | Emoji picker with search, recents, skin tones | **yes** | `ComposerPanel.java:209` | — |
 | Recent and favorite stickers | **yes** | `StickerTray.java:106` | live |
@@ -201,7 +201,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Leave group | **yes** | `ChatDetails.java:191` | live |
 | Make or remove admins | **partly**: plain groups; roles show once the server resends them | `ChatManager.java`, `gateway/admin.rs` | live, facts |
 | Approve people who ask to join | **partly**: an admin sees and switches the setting; no list of requests | `ChatDetails.java`, `gateway/admin.rs` | live, facts |
-| Invite link and QR code for a group | **partly**: shown, copied, shared and drawn as a code; a link joins its group after a question; not created or reset | `InviteLink.java`, `JoinFlow.java`, `QrCode.java` | live, facts |
+| Invite link and QR code for a group | **partly**: shown, copied, shared and drawn as a code; a link joins its group after a question; an admin can reset it (task 427, not tried live); not created | `InviteLink.java`, `JoinFlow.java`, `QrCode.java` | live, facts |
 | Send messages in encrypted groups | **yes**: tried only on synthetic data | `NativeSendBar.java:33` | live |
 | Mute @mention and reply notifications separately † | **yes**: a muted group can still tell of them; not of @everyone | `NotificationPlanner.java`, `inbox_notify.rs` | live |
 | Communities and channels | **no** | ref “Suggested channel” | facts, owner |
@@ -239,7 +239,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Turn Active Status on or off, appear offline | **partly**: this app never shows you as active, and a switch hides others; the account's own setting is not changed | `ChatPresence.java`, `SettingsRows.java` | facts |
 | Turn read receipts and typing off | **yes** | `SettingsRows.java:106` | live |
 | Block and unblock | **yes**: from a chat | `ChatDetails.java:189` | live |
-| List of blocked people | **partly**: only people this app has seen; the list is not asked of Messenger | `PeopleScreen.java` | facts |
+| List of blocked people | **partly**: only people this app has seen; the app's list query is built, but on December 24 the web endpoint answered it with errors, so Messenger's list is not shown | `PeopleScreen.java` | facts |
 | Restrict or ignore a person | **yes**: restrict and unrestrict from details, the long press menu and Settings; restrictions made elsewhere are not seen | `inbox_restrictions.rs`, `ChatManageFlow.java` | live |
 | Report a person or chat, report a problem | **no** | ref “Report a problem” | facts |
 | Who can message you (delivery settings) † | **no** | ref “Choose who can share your contact info” | facts |
