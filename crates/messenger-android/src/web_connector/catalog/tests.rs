@@ -663,3 +663,155 @@ fn the_read_back_is_not_held_back_by_the_minute() {
         assert_eq!(server.asked().len(), 4);
     });
 }
+
+fn gif_result(id: &str, title: &str, links: &[(&str, &str)]) -> Value {
+    json!({"app_fbid": "1", "result_id": id, "result_type": "ANIMATION",
+        "source": {"title": title}, "result_next_cursor": "c",
+        "media": links.iter().map(|(format, url)| json!({"format": format, "width": 200, "height": 100,
+            "size_bytes": 5000, "url": url})).collect::<Vec<_>>()})
+}
+
+fn gifs(results: Vec<Value>) -> Value {
+    json!({"comet_external_media": {"result_group": [{"results": results}]}})
+}
+
+fn cats() -> Value {
+    gifs(vec![
+        gif_result("a", "Cat loaf", &[
+            ("GIF", "https://media2.giphy.com/a/200.gif"),
+            ("MP4", "https://media2.giphy.com/a/200.mp4"),
+        ]),
+        gif_result("b", "", &[("GIF", "https://scontent.xx.fbcdn.net/b.gif")]),
+        // Nowhere this app downloads from.
+        gif_result("c", "Elsewhere", &[("GIF", "https://example.invalid/c.gif")]),
+        gif_result("d", "Plain link", &[("GIF", "http://media2.giphy.com/d.gif")]),
+    ])
+}
+
+#[test]
+fn a_gif_search_lists_numbers_and_titles_and_no_link_crosses() {
+    fixture(|shared, server, _| {
+        server.answer(cats());
+        let lines = shared.search_gifs(" cat ").unwrap();
+        assert_eq!(lines, ["1\tCat loaf", "2\t"]);
+        let asked = &server.asked()[0];
+        assert!(asked.contains("doc_id=23910503388569859"));
+        assert!(asked.contains("search_query%22%3A%22cat%22"));
+        assert!(asked.contains("query_type%22%3A%22SEARCH"));
+        assert_eq!(shared.gif_why(), "");
+        // What the person sees is the smallest moving file; what is sent depends on the route.
+        assert_eq!(shared.gif_preview_file(1).unwrap().url, "https://media2.giphy.com/a/200.gif");
+        assert_eq!(shared.gif_send_file(1, true).unwrap().kind, GifKind::Mp4);
+        assert_eq!(shared.gif_send_file(1, false).unwrap().kind, GifKind::Gif);
+        assert_eq!(shared.gif_send_file(2, true).unwrap().url, "https://scontent.xx.fbcdn.net/b.gif");
+        // Only a number this session was given names a GIF.
+        for unknown in [0, 3, 4, -1, 99] {
+            assert!(shared.gif_preview_file(unknown).is_none() && shared.gif_send_file(unknown, false).is_none());
+            assert!(shared.gif_preview(unknown).is_none() && shared.gif_file(unknown, false).is_none());
+        }
+        // A new search gives new numbers.
+        server.answer(cats());
+        assert_eq!(shared.search_gifs("cat").unwrap(), ["3\tCat loaf", "4\t"]);
+    });
+}
+
+#[test]
+fn no_words_ask_for_the_trending_gifs_and_bad_words_ask_nothing() {
+    fixture(|shared, server, _| {
+        server.answer(cats());
+        assert_eq!(shared.search_gifs("   ").unwrap().len(), 2);
+        let asked = &server.asked()[0];
+        assert!(asked.contains("query_type%22%3A%22TRENDING"));
+        assert!(asked.contains("search_query%22%3A%22%22"));
+        assert!(shared.search_gifs("two\nlines").is_none());
+        assert_eq!(shared.gif_why(), "words refused");
+        assert!(shared.search_gifs(&"x".repeat(101)).is_none());
+        assert_eq!(server.asked().len(), 1);
+    });
+}
+
+#[test]
+fn a_search_may_be_made_with_sending_off_and_a_gif_may_not_be_sent() {
+    fixture(|shared, server, _| {
+        shared.set_sending_allowed(false);
+        server.answer(cats());
+        assert_eq!(shared.search_gifs("cat").unwrap().len(), 2);
+        assert!(shared.gif_preview_file(1).is_some());
+        // Nothing is chosen for sending, and so nothing is downloaded for it.
+        assert!(shared.gif_send_file(1, true).is_none() && shared.gif_send_file(1, false).is_none());
+        assert!(shared.gif_file(1, true).is_none());
+        shared.set_sending_allowed(true);
+        assert!(shared.gif_send_file(1, true).is_some());
+        shared.set_sending_allowed(false);
+        assert!(shared.gif_send_file(1, true).is_none());
+        assert!(lock(&shared.outgoing).is_empty());
+    });
+}
+
+#[test]
+fn a_failed_gif_search_says_why_in_a_kind_and_keeps_the_list() {
+    fixture(|shared, server, _| {
+        server.answer(cats());
+        shared.search_gifs("cat").unwrap();
+        server.answer(json!({"something_else": []}));
+        assert!(shared.search_gifs("dog").is_none());
+        assert_eq!(shared.gif_why(), "no list in the answer");
+        lock(&server.answers).push_back((500, json!({"data": cats()})));
+        assert!(shared.search_gifs("dog").is_none());
+        assert_eq!(shared.gif_why(), "status 5xx");
+        lock(&server.answers).push_back((200, json!({"errors": [{"message": "secret words"}]})));
+        assert!(shared.search_gifs("dog").is_none());
+        assert_eq!(shared.gif_why(), "errors");
+        // No answer at all.
+        assert!(shared.search_gifs("dog").is_none());
+        assert_eq!(shared.gif_why(), "transport");
+        // The earlier list still names its GIFs, and a good answer clears the kind.
+        assert!(shared.gif_preview_file(1).is_some());
+        server.answer(gifs(Vec::new()));
+        assert_eq!(shared.search_gifs("dog").unwrap(), Vec::<String>::new());
+        assert_eq!(shared.gif_why(), "");
+        assert_eq!(server.asked().len(), 6);
+    });
+}
+
+#[test]
+fn a_stopped_session_asks_for_no_gifs() {
+    fixture(|shared, server, _| {
+        server.answer(cats());
+        shared.stop.store(true, Ordering::Release);
+        assert!(shared.search_gifs("cat").is_none());
+        assert!(server.asked().is_empty());
+    });
+}
+
+#[test]
+fn gifs_remembered_are_bounded_and_only_from_hosts_the_downloader_takes() {
+    let mut memory = Memory::default();
+    let many: Vec<Gif> = (0..MAX_GIFS_KNOWN + 50)
+        .map(|n| Gif {
+            id: n.to_string(),
+            title: String::new(),
+            files: vec![GifFile { kind: GifKind::Gif, url: format!("https://i.giphy.com/{n}.gif"), width: 1, height: 1, bytes: 1 }],
+        })
+        .collect();
+    assert_eq!(memory.learn_gifs(many).len(), MAX_GIFS_KNOWN + 50);
+    assert_eq!(memory.gifs.len(), MAX_GIFS_KNOWN);
+    assert!(!memory.gifs.contains_key(&1) && memory.gifs.contains_key(&(MAX_GIFS_KNOWN as i64 + 50)));
+    let elsewhere = Gif {
+        id: "x".into(),
+        title: "x".into(),
+        files: vec![GifFile { kind: GifKind::Gif, url: "https://i.giphy.com.evil.test/x.gif".into(), width: 1, height: 1, bytes: 1 }],
+    };
+    assert!(memory.learn_gifs(vec![elsewhere]).is_empty());
+}
+
+#[test]
+fn a_file_is_what_its_own_header_says() {
+    assert_eq!(sniff(b"GIF89a\x01\x00\x01\x00"), Some(GifKind::Gif));
+    assert_eq!(sniff(b"GIF87a\x01\x00\x01\x00"), Some(GifKind::Gif));
+    assert_eq!(sniff(b"RIFF\x10\x00\x00\x00WEBPVP8 "), Some(GifKind::Webp));
+    assert_eq!(sniff(b"\x00\x00\x00\x18ftypmp42\x00\x00"), Some(GifKind::Mp4));
+    for other in [&b"<html>not a gif</html>"[..], b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0d", b"GIF", b"", b"\xff\xd8\xff\xe0JFIF\x00\x01"] {
+        assert_eq!(sniff(other), None, "{other:?}");
+    }
+}

@@ -17,6 +17,7 @@ use messenger_protocol::{
         GraphqlRequest, GraphqlSession,
         active_status,
         catalog::{self, Query, Sticker, Theme, ThemeColors},
+        gif_search::{self, Gif, GifFile, GifKind},
     },
 };
 use std::{
@@ -31,6 +32,8 @@ use std::{
 const MAX_CACHE_BYTES: usize = 2 * 1024 * 1024;
 /// Most sticker pictures remembered in one session; the oldest are let go.
 const MAX_STICKERS_KNOWN: usize = 4_000;
+/// Most GIFs remembered in one session; the oldest are let go.
+const MAX_GIFS_KNOWN: usize = 600;
 /// Most packs whose next page is remembered.
 const MAX_PACKS_KNOWN: usize = 500;
 /// The blocked list is asked for at most this often; a screen opened sooner is
@@ -81,6 +84,12 @@ pub(super) struct Memory {
     own_policy: Option<String>,
     /// A change of Active Status is on its way; no second one starts meanwhile.
     changing: bool,
+    /// The GIFs a search listed, by the number Java was given for each; no link crosses into Java.
+    gifs: HashMap<i64, Gif>,
+    gif_order: VecDeque<i64>,
+    next_gif: i64,
+    /// Why the last GIF search failed, as a kind; empty after one that was read.
+    gif_why: &'static str,
 }
 
 impl Memory {
@@ -100,6 +109,44 @@ impl Memory {
                 format!("{}\t{}", sticker.id, sticker.label)
             })
             .collect()
+    }
+}
+
+impl Memory {
+    /// Remembers what can be shown and sent, and says it as a line each: a number, then the title.
+    /// Links the GIF downloader would refuse are left out first.
+    pub(super) fn learn_gifs(&mut self, found: Vec<Gif>) -> Vec<String> {
+        let mut lines = Vec::new();
+        for mut gif in found {
+            gif.files.retain(|file| messenger_e2ee::media::gif_url(&file.url).is_some());
+            if gif.preview().is_none() || gif.for_sending(true).is_none() {
+                continue;
+            }
+            self.next_gif += 1;
+            let token = self.next_gif;
+            lines.push(format!("{token}\t{}", gif.title));
+            self.gifs.insert(token, gif);
+            self.gif_order.push_back(token);
+            while self.gif_order.len() > MAX_GIFS_KNOWN {
+                if let Some(old) = self.gif_order.pop_front() {
+                    self.gifs.remove(&old);
+                }
+            }
+        }
+        lines
+    }
+}
+
+/// What a downloaded file is, by its own bytes and not by what was said of it.
+pub(super) fn sniff(bytes: &[u8]) -> Option<GifKind> {
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(GifKind::Gif)
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(GifKind::Webp)
+    } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        Some(GifKind::Mp4)
+    } else {
+        None
     }
 }
 
@@ -232,6 +279,77 @@ impl Shared {
     pub(super) fn search_stickers(&self, text: &str) -> Option<Vec<String>> {
         let found = catalog::parse_sticker_search(&self.ask(&catalog::sticker_search(text)?)?)?;
         Some(lock(&self.catalog).learn(&found))
+    }
+
+    /// The GIFs for some words, or the trending ones for none: a number and a title each. A read,
+    /// allowed whether or not sending is. Only a number this session was given can be asked for.
+    pub(super) fn search_gifs(&self, text: &str) -> Option<Vec<String>> {
+        let Some(query) = gif_search::gif_search(text) else {
+            lock(&self.catalog).gif_why = "words refused";
+            return None;
+        };
+        let mut why = "";
+        let found = match self.ask_why(&query) {
+            Ok(body) => gif_search::parse_gif_search(&body).or_else(|| {
+                why = match catalog::answer_kind(&body) {
+                    "data" => "no list in the answer",
+                    other => other,
+                };
+                None
+            }),
+            Err(kind) => {
+                why = kind;
+                None
+            }
+        };
+        // A session that ended meanwhile keeps nothing of the answer.
+        if self.stop.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut memory = lock(&self.catalog);
+        memory.gif_why = why;
+        Some(memory.learn_gifs(found?))
+    }
+
+    /// Why the last GIF search failed, as one kind and never a value; empty when it did not.
+    pub(super) fn gif_why(&self) -> &'static str {
+        lock(&self.catalog).gif_why
+    }
+
+    /// The moving picture to show for a listed GIF: its smallest file an image view plays.
+    pub(super) fn gif_preview_file(&self, token: i64) -> Option<GifFile> {
+        lock(&self.catalog).gifs.get(&token)?.preview().cloned()
+    }
+
+    /// The file to send for a listed GIF, and only while sending is allowed: an encrypted chat
+    /// prefers a video that plays as a GIF, a plain one a GIF.
+    pub(super) fn gif_send_file(&self, token: i64, prefer_video: bool) -> Option<GifFile> {
+        if !self.sending_allowed() {
+            return None;
+        }
+        lock(&self.catalog).gifs.get(&token)?.for_sending(prefer_video).cloned()
+    }
+
+    /// Worker only. One download, once, under the GIF host rules.
+    pub(super) fn gif_preview(&self, token: i64) -> Option<Vec<u8>> {
+        let file = self.gif_preview_file(token)?;
+        if self.stop.load(Ordering::Acquire) {
+            return None;
+        }
+        let bytes = messenger_e2ee::media::gif_attachment(&file.url, gif_search::MAX_PREVIEW_BYTES as usize)?;
+        sniff(&bytes).filter(|kind| kind.plays_as_picture())?;
+        Some(bytes)
+    }
+
+    /// Worker only. One download, once, of the GIF's file for sending; nothing is asked while sending
+    /// is off. The bytes are what they are named only if their own header says so.
+    pub(super) fn gif_file(&self, token: i64, prefer_video: bool) -> Option<Vec<u8>> {
+        let file = self.gif_send_file(token, prefer_video)?;
+        if self.stop.load(Ordering::Acquire) {
+            return None;
+        }
+        let bytes = messenger_e2ee::media::gif_attachment(&file.url, gif_search::MAX_GIF_BYTES as usize)?;
+        (sniff(&bytes)? == file.kind && file.kind.sendable()).then_some(bytes)
     }
 
     /// The first page of the tray's packs, or the one after the last given.
@@ -678,6 +796,54 @@ mod jni_boundary {
             let text: String = env.get_string(&text).ok()?.into();
             session(handle)?.search_stickers(&text)
         })
+    }
+
+    /// Worker only. One request: the GIFs for some words, or the trending ones for none.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_searchGifsNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        text: JString<'_>,
+    ) -> jobjectArray {
+        lines(env, |env| {
+            let text: String = env.get_string(&text).ok()?.into();
+            session(handle)?.search_gifs(&text)
+        })
+    }
+
+    /// Why the last GIF search failed, as one kind and never a value; empty when it did not.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_gifWhyNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+    ) -> jobjectArray {
+        lines(env, |_| Some(vec![session(handle)?.gif_why().to_owned()]))
+    }
+
+    /// Worker only. One download: the moving picture of a GIF this session listed.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_gifPreviewNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        gif: jlong,
+    ) -> jbyteArray {
+        bytes(env, || session(handle)?.gif_preview(gif))
+    }
+
+    /// Worker only. One download, and only while sending is allowed: the file of a GIF this session
+    /// listed, to send as an ordinary attachment. Null when it was refused or could not be had.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeCatalog_gifFileNative(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        handle: jlong,
+        gif: jlong,
+        prefer_video: jboolean,
+    ) -> jbyteArray {
+        bytes(env, || session(handle)?.gif_file(gif, prefer_video != JNI_FALSE))
     }
 
     /// Worker only. One request.
