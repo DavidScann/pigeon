@@ -843,7 +843,7 @@ final class WebChatTools implements NativeInboxView.Features {
                             if (one.held != null) last[0] = heldForm(one.as, one.held, encrypted);
                             else {
                                 raw = spool.read(one.spooled);
-                                last[0] = forwardForm(ShareInput.kind(one.as.mime), one.as, raw, false, encrypted);
+                                last[0] = forwardForm(ShareInput.kind(one.as.mime), one.as, raw, false, encrypted, null);
                             }
                         } catch (Exception | LinkageError | OutOfMemoryError failed) { /* Reported as no file. */ }
                         NativeSendFlow.File ready = last[0];
@@ -924,14 +924,18 @@ final class WebChatTools implements NativeInboxView.Features {
     /** The chat the next {@link #share} lists first. */
     void shareTo(NativeInbox.Message chat) { shareFirst = chat; }
 
-    /** Takes {@code data} over. What fits in memory goes from there, a larger file from the one it is in. */
-    private void forwardFile(NativeWebSession.Part part, String body, MediaData data, boolean loop) {
+    /**
+     * Takes {@code data} over. What fits in memory goes from there, a larger file from the one it is in.
+     *
+     * @param heard what a voice message states about its sound, or null
+     */
+    private void forwardFile(NativeWebSession.Part part, String body, MediaData data, boolean loop, byte[] heard) {
         byte[] held = data.bytes();
         if (held != null) {
             byte[] raw = held.clone();
             data.release();
             AttachmentExport as = AttachmentExport.suggest(part.kind, AttachmentExport.filename(part, body), raw, loop);
-            offerFile("Forward", part.kind, as, raw, loop, null, null, () -> {}, () -> {}, raw.length, as.name);
+            offerFile("Forward", part.kind, as, raw, loop, null, null, () -> {}, () -> {}, raw.length, as.name, heard);
             return;
         }
         AttachmentExport as = AttachmentExport.suggest(part.kind, AttachmentExport.filename(part, body), data.head(),
@@ -1013,6 +1017,11 @@ final class WebChatTools implements NativeInboxView.Features {
      */
     private void offerFile(String title, int kind, AttachmentExport as, byte[] raw, boolean loop, String caption,
             String warning, Runnable closed, Runnable released, long original, String label) {
+        offerFile(title, kind, as, raw, loop, caption, warning, closed, released, original, label, null);
+    }
+
+    private void offerFile(String title, int kind, AttachmentExport as, byte[] raw, boolean loop, String caption,
+            String warning, Runnable closed, Runnable released, long original, String label, byte[] heard) {
         NativeSendFlow.File[] made = new NativeSendFlow.File[2];
         Runnable wipe = () -> {
             Arrays.fill(raw, (byte)0);
@@ -1026,7 +1035,7 @@ final class WebChatTools implements NativeInboxView.Features {
             int slot = route == NativeSendFlow.Kind.ENCRYPTED ? 1 : 0;
             try {
                 files.execute(() -> {
-                    try { if (made[slot] == null) made[slot] = forwardForm(kind, as, raw, loop, slot == 1); }
+                    try { if (made[slot] == null) made[slot] = forwardForm(kind, as, raw, loop, slot == 1, heard); }
                     catch (Exception | LinkageError | OutOfMemoryError failed) { /* Reported as no file. */ }
                     activity.runOnUiThread(() -> done.accept(made[slot]));
                 });
@@ -1075,17 +1084,33 @@ final class WebChatTools implements NativeInboxView.Features {
         return diskForm(as.name, mime, mine, encrypted);
     }
 
-    private NativeSendFlow.File forwardForm(int kind, AttachmentExport as, byte[] raw, boolean loop, boolean encrypted)
+    private NativeSendFlow.File forwardForm(int kind, AttachmentExport as, byte[] raw, boolean loop, boolean encrypted,
+            byte[] heard)
             throws Exception {
         if (as.mime.startsWith("audio/")) {
             String mime = ForwardFlow.audioMime(as.mime, raw, encrypted);
             boolean voice = !"application/octet-stream".equals(mime)
                     && (encrypted || kind == NativeInbox.KIND_VOICE && !"audio/ogg".equals(mime)
                         && !"audio/mpeg".equals(mime) && !"audio/wav".equals(mime));
-            return new NativeSendFlow.File(as.name, mime, raw, false, false, voice, 0, 0, new byte[0]);
+            return new NativeSendFlow.File(as.name, mime, raw, false, false, voice, 0, 0,
+                    voice && encrypted ? VoiceRecorder.shapeOf(heard, () -> soundLength(raw)) : new byte[0]);
         }
         boolean sticker = kind == NativeInbox.KIND_STICKER && "image/webp".equals(as.mime);
         return encode(raw, as.name, as.mime, encrypted, sticker, loop).file;
+    }
+
+    /** How long a sound file plays, in milliseconds, or 0 when Android cannot tell. Worker only. */
+    private static long soundLength(byte[] raw) {
+        android.media.MediaMetadataRetriever reader = new android.media.MediaMetadataRetriever();
+        try {
+            reader.setDataSource(ChatPlayer.source(raw));
+            String millis = reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+            return millis == null ? 0 : Long.parseLong(millis);
+        } catch (RuntimeException unreadable) {
+            return 0;
+        } finally {
+            try { reader.release(); } catch (IOException | RuntimeException ignored) { /* Nothing is left open. */ }
+        }
     }
 
     @Override public void call(String thread, boolean video) { CallHandoff.confirm(activity, account, thread, video); }
@@ -3969,6 +3994,7 @@ final class WebChatTools implements NativeInboxView.Features {
             NativeWebSession.Part part = selection;
             MediaData got = null;
             boolean loop = false;
+            byte[] heard = null;
             try {
                 if (part == null && session == source.session() && opened == mediaGeneration) {
                     NativeWebSession.Part[] choices = source.parts(session, row);
@@ -3999,6 +4025,8 @@ final class WebChatTools implements NativeInboxView.Features {
                     got = source.open(session, row, part.token, transfer);
                     loop = got != null && part.kind == NativeInbox.KIND_VIDEO && part.token == 0
                             && source.loop(session, row);
+                    if (forward && got != null && part.kind == NativeInbox.KIND_VOICE && part.token == 0)
+                        heard = source.voice(session, row);
                 }
             } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) {
                 if (got != null) got.release();
@@ -4007,6 +4035,7 @@ final class WebChatTools implements NativeInboxView.Features {
             final MediaData data = got;
             final NativeWebSession.Part selected = part;
             final boolean animate = loop;
+            final byte[] sound = heard;
             boolean still = !forward && data != null && (selected.kind == NativeInbox.KIND_STICKER
                     || GifTranscoder.isGif(data.head()));
             Drawable result = still ? picture(data, ViewerMath.DECODE_LIMIT) : null;
@@ -4023,7 +4052,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     note(MediaProgress.refusal(transfer.failure()));
                     return;
                 }
-                if (forward) forwardFile(selected, row.body, data, animate);
+                if (forward) forwardFile(selected, row.body, data, animate, sound);
                 else present(row, selected, data, result, animate);
             });
         });
@@ -4302,7 +4331,7 @@ final class WebChatTools implements NativeInboxView.Features {
         public boolean canForward(NativeInbox.Message row) { return WebChatTools.this.canForward(row); }
         public void forward(NativeWebSession.Part part, String body, MediaData data, boolean loop) {
             MediaData mine = data.share();
-            if (mine != null) forwardFile(part, body, mine, loop);
+            if (mine != null) forwardFile(part, body, mine, loop, null);
         }
         public void share(NativeInbox.Message row, NativeWebSession.Part part, MediaData data,
                 AttachmentExport copy) { shareFile(row, part, data, copy); }

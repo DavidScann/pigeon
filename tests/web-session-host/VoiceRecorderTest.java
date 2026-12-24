@@ -67,6 +67,12 @@ public final class VoiceRecorderTest {
         check(VoiceRecorder.shape(1_000, many, 0).length == 4, "nothing measured, only a length");
         check(VoicePlayer.Shape.of(shape).millis == 260_000 && VoicePlayer.Shape.of(shape).bars != null, "read back as sent");
 
+        byte[] same = VoiceRecorder.shapeOf(shape, () -> { throw new AssertionError("not needed"); });
+        check(same != shape && java.util.Arrays.equals(same, shape), "sent on with what it stated, in a copy");
+        check(java.util.Arrays.equals(VoiceRecorder.shapeOf(null, () -> 400_500), new byte[] {0, 0, 1, (byte) 145}),
+                "else its length, past our own limit too");
+        check(VoiceRecorder.shapeOf(new byte[4], () -> 0).length == 0, "nothing known, nothing stated");
+
         System.out.println("VoiceRecorderTest passed");
     }
 }

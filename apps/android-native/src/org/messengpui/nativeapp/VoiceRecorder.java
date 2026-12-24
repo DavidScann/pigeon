@@ -62,6 +62,20 @@ final class VoiceRecorder {
         return out;
     }
 
+    /**
+     * What a voice message that is sent on states: a copy of what it stated itself, else only its length.
+     * Empty when neither is known.
+     */
+    static byte[] shapeOf(byte[] stated, java.util.function.LongSupplier millis) {
+        if (stated != null && stated.length >= 4 && (stated[0] | stated[1] | stated[2] | stated[3]) != 0)
+            return stated.clone();
+        long length = millis.getAsLong();
+        if (length <= 0) return new byte[0];
+        // Not a recording of ours, so not held to our five minutes.
+        int seconds = (int) Math.min((length + 999) / 1000, 24 * 60 * 60);
+        return new byte[] {(byte) (seconds >>> 24), (byte) (seconds >>> 16), (byte) (seconds >>> 8), (byte) seconds};
+    }
+
     enum Phase { IDLE, RECORDING }
 
     /** The recording state machine, without any Android dependency. */
