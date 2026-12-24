@@ -21,6 +21,16 @@ final class EmojiText {
     /** Text size multiplier for a big-emoji message. */
     static final float BIG_SCALE = 2.5f;
 
+    /**
+     * Text size multiplier of a big-emoji message whose sender held the quick reaction to send it larger,
+     * {@code heldSize} 1 to {@link HoldToSize#LARGEST}: the usual one times the held look's
+     * ({@link HoldToSize#scale}), so a size reads the same on the button and in the chat. Anything else
+     * is the usual one.
+     */
+    static float bigScale(int heldSize) {
+        return heldSize >= 1 && heldSize <= HoldToSize.LARGEST ? BIG_SCALE * HoldToSize.scale(heldSize) : BIG_SCALE;
+    }
+
     private static final int ZWJ = 0x200D, VS16 = 0xFE0F, KEYCAP = 0x20E3;
 
     private EmojiText() { }

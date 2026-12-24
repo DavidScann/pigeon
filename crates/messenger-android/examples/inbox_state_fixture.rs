@@ -1,6 +1,6 @@
 //! Synthetic, offline fixture for the Java/JNI test of edited, unsent, attachment and reacted messages.
 
-use messenger_core::sqlite::inbox::{AdminUpdate, ChatTimer, ContactName, FactUpdate, GroupRead, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PinUpdate, PlainCard, PollChange, PollUpdate, Readable, Receipt, ReplyLink, StoredContact, StoredPlace, StoredPoll, ThreadFolder, ThreadMeta};
+use messenger_core::sqlite::inbox::{AdminUpdate, ChatTimer, ContactName, FactUpdate, GroupRead, HotEmoji, InboxBatch, InboxMessage, InboxStore, MentionSpan, MessageCard, MessageKind, MessageMentions, MessageTimer, ParticipantChange, PinUpdate, PlainCard, PollChange, PollUpdate, Readable, Receipt, ReplyLink, StoredContact, StoredPlace, StoredPoll, ThreadFolder, ThreadMeta};
 use std::error::Error;
 
 const ACCOUNT: &str = "7";
@@ -89,6 +89,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         add_readable(&mut store)?;
         add_sounds(&mut store)?;
         add_photo_runs(&mut store)?;
+        add_held(&mut store)?;
     }
     store.upsert_threads(ACCOUNT, &[ThreadMeta {
         thread_id: "group".into(), name: Some("Group".into()), kind: 16, encrypted: true,
@@ -337,6 +338,29 @@ fn add_sounds(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
 }
 
 /// A plain group with event lines around its messages, the newest thing being an event, and one nickname.
+/// A plain chat with quick reactions held to three sizes, one sent at the usual size, and some words.
+fn add_held(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
+    const CHAT: &str = "held";
+    const START: u64 = 1_766_400_000_000;
+    let row = |id: &str, body: &str, minute: u64| InboxMessage {
+        id: id.into(), thread_id: CHAT.into(), sender_id: "8".into(), body: body.into(), timestamp_ms: START + minute * 60_000,
+    };
+    let expected = store.checkpoint()?;
+    store.apply_batch(&InboxBatch {
+        account: ACCOUNT.into(),
+        expected_checkpoint: expected,
+        next_checkpoint: "held-1".into(),
+        messages: vec![row("h0", "👍", 0), row("h1", "👍", 1), row("h2", "🔥", 2), row("h3", "😂", 3), row("hw", "words", 4)],
+    })?;
+    store.upsert_threads(ACCOUNT, &[ThreadMeta {
+        thread_id: CHAT.into(), name: Some("Held emoji".into()), kind: 1, encrypted: false,
+        last_activity_ms: START + 240_000, unread_count: Some(0), has_messages: false,
+    }])?;
+    let held = |id: &str, size| HotEmoji { thread_id: CHAT.into(), message_id: id.into(), size };
+    store.store_hot_emoji(ACCOUNT, &[held("h1", 1), held("h2", 2), held("h3", 3)])?;
+    Ok(())
+}
+
 fn add_events(store: &mut InboxStore) -> Result<(), Box<dyn Error>> {
     const CHAT: &str = "700";
     const START: u64 = 1_766_300_000_000;

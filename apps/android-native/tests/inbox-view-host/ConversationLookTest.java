@@ -620,6 +620,48 @@ public final class ConversationLookTest {
         check(chat.adapter.getCount() == 1, "the chat list has no such row");
     }
 
+    /** A held quick reaction is drawn by the held look's scale; every other message keeps its usual size. */
+    private static void aHeldEmojiIsDrawnLargerThanAnOrdinaryOne() {
+        final String thumbs = new String(Character.toChars(0x1F44D));
+        NativeInbox.Message plain = said("p", "ada", "Ada", 0, thumbs);
+        NativeInbox.Message words = said("w", "ada", "Ada", MINUTE, "hello");
+        NativeInbox.Message[] held = new NativeInbox.Message[4];
+        for (int size = 1; size <= 3; size++) {
+            held[size] = said("h" + size, "ada", "Ada", (size + 1) * MINUTE, thumbs);
+            held[size].hotEmoji = size;
+        }
+        NativeInbox.Message wordy = said("x", "ada", "Ada", 5 * MINUTE, "hello");
+        wordy.hotEmoji = 3;
+        NativeInbox.Message unsent = message("u", "ada", "Ada", 6 * MINUTE, thumbs, true, null, null, null);
+        unsent.hotEmoji = 3;
+        NativeInbox.Message copied = said("c", "ada", "Ada", 7 * MINUTE, thumbs);
+        copied.hotEmoji = 2;
+        copied = copied.with(null, null);
+        check(copied.hotEmoji == 2, "a copy for local state keeps the size");
+        Chat chat = new Chat(plain, words, held[1], held[2], held[3], wordy, unsent, copied);
+        float usual = 16 * EmojiText.BIG_SCALE;
+        check(body(chat.row(0)).getTextSize() == usual, "an ordinary emoji is the usual big size");
+        check(body(chat.row(1)).getTextSize() == 16, "words stay small");
+        float last = usual;
+        for (int size = 1; size <= 3; size++) {
+            float shown = body(chat.row(size + 1)).getTextSize();
+            check(shown == usual * HoldToSize.scale(size) && shown > last, "size " + size + " follows the held look: " + shown);
+            last = shown;
+        }
+        check(body(chat.row(5)).getTextSize() == 16, "a size on words changes nothing");
+        check(body(chat.row(6)).getTextSize() == 16, "an unsent message is no emoji");
+        check(body(chat.row(7)).getTextSize() == usual * HoldToSize.scale(2), "the copy is drawn as the original");
+        // TalkBack says what it said before.
+        TextView said = body(chat.row(4));
+        check(said.getContentDescription() == null || said.getContentDescription().toString().endsWith(thumbs),
+                "the spoken text is the emoji itself");
+        // A recycled row does not keep a size for the next message.
+        LinearLayout row = chat.row(4);
+        chat.row(0, row);
+        check(body(row).getTextSize() == usual, "a recycled row starts from the usual size");
+        for (int bad : new int[] {-1, 0, 4, 99}) check(EmojiText.bigScale(bad) == EmojiText.BIG_SCALE, "no size for " + bad);
+    }
+
     public static void main(String[] args) {
         theMarkSaysNoMoreThanIsKnown();
         theMarkIsDrawnInTheChatsColorBesideTheBubble();
@@ -635,6 +677,7 @@ public final class ConversationLookTest {
         darkModeUsesDarkColors();
         rightToLeftMovesTheWholeReply();
         pollCardFitsLargeTextAndWideScreens();
+        aHeldEmojiIsDrawnLargerThanAnOrdinaryOne();
         System.out.println("ConversationLookTest: " + assertions + " assertions passed");
     }
 }

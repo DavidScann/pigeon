@@ -359,8 +359,8 @@ final class NativeSendBar {
                 // Up and inward: the button sits in the corner of the screen.
                 button.setPivotX(button.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? 0 : button.getWidth());
                 button.setPivotY(button.getHeight());
-                button.setScaleX(1 + size * 0.3f);
-                button.setScaleY(1 + size * 0.3f);
+                button.setScaleX(HoldToSize.scale(size));
+                button.setScaleY(HoldToSize.scale(size));
                 return true;
             }
             @Override public void send(int size) { press(size); }

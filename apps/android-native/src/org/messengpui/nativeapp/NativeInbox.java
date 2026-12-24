@@ -234,6 +234,8 @@ final class NativeInbox {
         String chat;
         /** Pinned in a chat without end-to-end encryption. Set once by the reader. */
         boolean pinned;
+        /** 1 to {@link HoldToSize#LARGEST} for a quick reaction its sender held to send larger, else 0. Set once by the reader. */
+        int hotEmoji;
         /** A shared place and a received poll's words, as {@link ReadableContent} reads them; else null. */
         String[] place, pollText;
         /** A received contact card, as {@link ReadableContent.Contact} reads it; else null. */
@@ -458,6 +460,7 @@ final class NativeInbox {
             copy.pollText = pollText;
             copy.contact = contact;
             copy.earlier = earlier;
+            copy.hotEmoji = hotEmoji;
             copy.shownHere = shownHere;
             copy.delivered = delivered;
             copy.marked = marked;

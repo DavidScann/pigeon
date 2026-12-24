@@ -1112,7 +1112,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             if (message.unsent) bubble.setStroke(dp(1), palette.divider);
             paint();
             body.setTypeface(message.unsent ? italic : plain);
-            body.setTextSize(big ? 16 * EmojiText.BIG_SCALE : 16);
+            body.setTextSize(big ? 16 * EmojiText.bigScale(message.hotEmoji) : 16);
             CharSequence text = features == null || message.unsent ? shown : features.links(shown);
             if (message.mentions != null && !message.unsent && shown.startsWith(caption)) {
                 text = MentionStyle.marked(text, caption.length(), message.mentions);

@@ -194,6 +194,10 @@ mod android {
             if detail.is_some_and(|d| d.pinned) {
                 env.set_field(&item, "pinned", "Z", JValue::Bool(true.into()))?;
             }
+            // A quick reaction its sender held to send larger: 1 to 3.
+            if let Some(size) = detail.and_then(|d| d.hot_emoji_size) {
+                env.set_field(&item, "hotEmoji", "I", JValue::Int(jint::from(size)))?;
+            }
             if detail.is_some_and(|d| d.delivered) {
                 env.set_field(&item, "delivered", "Z", JValue::Bool(true.into()))?;
             }

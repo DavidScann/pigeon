@@ -114,6 +114,12 @@ public final class NativeInboxStateTest {
         String[] both = group.messages.get(0).readers;
         check(both.length == 4 && java.util.Arrays.asList(both).containsAll(
                 java.util.Arrays.asList("9", "Morgan", "10", "Sam")), "who to picture under it");
+        NativeInbox.Page held = await(NativeInbox.readHistory(new java.io.File(args[1]).getPath(), account, "held", null, 20));
+        // Newest first: words, then the sizes 3, 2 and 1, then the usual size.
+        check(held.isSuccess() && held.messages.size() == 5 && held.messages.get(0).hotEmoji == 0
+                && held.messages.get(1).hotEmoji == 3 && held.messages.get(2).hotEmoji == 2 && held.messages.get(3).hotEmoji == 1
+                && held.messages.get(4).hotEmoji == 0 && held.messages.get(2).with(null, null).hotEmoji == 2,
+                "a held quick reaction's size through JNI");
         NativeInbox.Page states = await(NativeInbox.readHistory(new java.io.File(args[1]).getPath(), account, "look", null, 20));
         // Newest first: k19, k18, k17, k16.
         NativeInbox.Message sent = states.messages.get(0), arrived = states.messages.get(1),

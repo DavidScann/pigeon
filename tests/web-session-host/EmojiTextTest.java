@@ -50,6 +50,18 @@ public final class EmojiTextTest {
         check(EmojiText.count("\u00A9\uFE0F") == 1 && EmojiText.count("\u2122\uFE0F") == 1, "a text symbol counts with the picture selector");
         check(EmojiText.count(keycap + keycap) == 2 && EmojiText.count("7\uFE0F") == -1, "a keycap needs its closing mark");
 
+        // A held quick reaction: the usual big size times the held look's, in order; anything else is the usual one.
+        check(EmojiText.bigScale(0) == EmojiText.BIG_SCALE && EmojiText.bigScale(-1) == EmojiText.BIG_SCALE
+                && EmojiText.bigScale(4) == EmojiText.BIG_SCALE, "no size is the usual big size");
+        float before = EmojiText.BIG_SCALE;
+        for (int size = 1; size <= HoldToSize.LARGEST; size++) {
+            check(EmojiText.bigScale(size) == EmojiText.BIG_SCALE * HoldToSize.scale(size) && EmojiText.bigScale(size) > before,
+                    "held size " + size + " is larger than the one before");
+            before = EmojiText.bigScale(size);
+        }
+        check(EmojiText.bigScale(1) == 3.25f && EmojiText.bigScale(2) == 4.0f && EmojiText.bigScale(3) == 4.75f,
+                "3.25, 4 and 4.75 times the text size");
+
         // The recent list: newest first, no repeats, at most 32, bad input ignored.
         String stored = "";
         for (int i = 0; i < 40; i++) stored = EmojiText.pushRecent(stored, cp(0x1F600 + i));

@@ -4,7 +4,7 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use super::*;
-use messenger_core::sqlite::inbox::{MAX_EMOJI_BYTES, MessageKind, PlainEdit, ThreadPeer, ThreadRoute};
+use messenger_core::sqlite::inbox::{HotEmoji, MAX_EMOJI_BYTES, MessageKind, PlainEdit, ThreadPeer, ThreadRoute};
 use messenger_protocol::{
     connector::{ChatOutcome, ReactionOutcome},
     lightspeed::{DeletedMessage, ReactionAction, ThreadType},
@@ -989,6 +989,7 @@ pub(super) fn incoming(
     records: &[Record],
 ) -> Result<usize, (&'static str, &'static str)> {
     let mut links = Vec::new();
+    let mut held = Vec::new();
     let mut changes = Vec::new();
     let mut checked = HashMap::new();
     for record in records {
@@ -1006,6 +1007,24 @@ pub(super) fn incoming(
                 thread_id: m.thread_key.to_string(),
                 message_id: m.message_id.clone(),
                 target_id: target.clone(),
+            });
+        }
+        // A quick reaction held to send it larger. An edited row says nothing of its size.
+        if let Record::Message(m) = record
+            && let Some(size) = m.hot_emoji_size
+            && m.edit_count.is_none()
+            && !m.is_admin_message
+            && !m.is_unsent
+            && valid_id(&m.message_id)
+            && m.thread_key > 0
+            && *checked
+                .entry(m.thread_key)
+                .or_insert_with(|| plain_thread(store, account, &m.thread_key.to_string()))
+        {
+            held.push(HotEmoji {
+                thread_id: m.thread_key.to_string(),
+                message_id: m.message_id.clone(),
+                size,
             });
         }
         let Record::Reaction(r) = record else {
@@ -1040,6 +1059,14 @@ pub(super) fn incoming(
         });
     }
     let mut count = save_links(store, account, &links)?;
+    if !held.is_empty() {
+        let _writer = inbox_write_lock();
+        for chunk in held.chunks(messenger_core::sqlite::inbox::MAX_HOT_EMOJI_UPDATES) {
+            count += store
+                .store_hot_emoji(account, chunk)
+                .map_err(|e| ("held_emoji", e.code()))?;
+        }
+    }
     if !changes.is_empty() {
         let _writer = inbox_write_lock();
         for chunk in changes.chunks(messenger_core::sqlite::inbox::MAX_CHANGES) {
@@ -1957,6 +1984,44 @@ mod tests {
             assert!(!shared.status_json().contains("synthetic-target-id"));
             assert!(!shared.status_json().contains("👍"));
             assert_eq!(lock(&shared.status).changes, 2);
+        });
+    }
+
+    #[test]
+    fn a_received_held_emoji_keeps_its_size_only_in_a_plain_chat_and_goes_with_the_message() {
+        use super::super::tests::message;
+        fixture(|store, _| {
+            let row = |id: &str, thread, size: Option<u8>, edits: Option<i64>| {
+                let mut row = message(id, thread, Some("\u{1F44D}"));
+                row.hot_emoji_size = size;
+                row.edit_count = edits;
+                Record::Message(row)
+            };
+            let size = |store: &InboxStore, id: &str| store.message_detail(id).unwrap().hot_emoji_size;
+            let rows = [
+                row("synthetic-target-id", 11, Some(3), None),
+                // Another chat that is plain, an encrypted one, an unknown message and an edited row.
+                row("other", 12, Some(1), None),
+                row("private", 13, Some(2), None),
+                row("unknown", 11, Some(2), None),
+                row("removed", 11, Some(2), None),
+            ];
+            assert_eq!(incoming(store, OWNER, &rows).unwrap(), 2);
+            assert_eq!(size(store, "synthetic-target-id"), Some(3));
+            assert_eq!(size(store, "other"), Some(1));
+            for none in ["private", "unknown", "removed"] {
+                assert_eq!(size(store, none), None, "{none}");
+            }
+            // A repeat changes nothing; no size on a later row leaves the saved one alone.
+            assert_eq!(incoming(store, OWNER, &rows[..1]).unwrap(), 0);
+            assert_eq!(incoming(store, OWNER, &[row("synthetic-target-id", 11, None, None)]).unwrap(), 0);
+            assert_eq!(size(store, "synthetic-target-id"), Some(3));
+            // An edited row, and a row of another chat than the stored message, add nothing.
+            assert_eq!(incoming(store, OWNER, &[row("other", 12, Some(2), Some(1))]).unwrap(), 0);
+            assert_eq!(incoming(store, OWNER, &[row("other", 11, Some(2), None)]).unwrap(), 0);
+            assert_eq!(size(store, "other"), Some(1));
+            store.apply_unsend(OWNER, "other", "202").unwrap();
+            assert_eq!(size(store, "other"), None);
         });
     }
 

@@ -11,6 +11,11 @@ final class HoldToSize {
     /** How long the finger rests before the next size. */
     static final long STEP_MILLIS = 600;
 
+    /** How much larger the held look is at {@code size}, 1 to {@link #LARGEST}. A received held emoji is drawn by it too. */
+    static float scale(int size) {
+        return 1 + size * 0.3f;
+    }
+
     interface Holder {
         /** The hold reached this size. False when holding is not possible, which ends the press. */
         boolean show(int size);
