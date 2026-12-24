@@ -306,6 +306,8 @@ impl Shared {
         {
             return last.clone();
         }
+        #[cfg(feature = "shape-recorder")]
+        self.probe();
         let mut why = "";
         let found = catalog::collect_blocked(|query| match self.ask_why(query) {
             Ok(body) => {
@@ -335,6 +337,67 @@ impl Shared {
         memory.blocked = Some((now, found.clone()));
         drop(memory);
         found
+    }
+
+    /// Recorder builds only: a few read-only queries of the web client, run when Blocked opens.
+    /// `probe.txt` beside the inbox gets, per query, the failure kind or the answer's field
+    /// names two levels deep and the first error's code and summary. No value is written.
+    #[cfg(feature = "shape-recorder")]
+    fn probe(&self) {
+        use serde_json::{Value, json};
+        let Some((inbox, _)) = self.inbox.get() else { return };
+        let gif = json!({"request": {"media_params": [{"animation_type": "PREVIEW", "type": ["GIF"]},
+            {"animation_type": "FULL", "type": ["GIF"]}], "num": 40, "query": "cat", "query_type": "SEARCH",
+            "result_types": ["ANIMATION"], "search_interface": "MESSENGER_INTERFACE"}});
+        let queries = [
+            ("28861422180223553", "MWPAnimatedImageFlyoutRootGiphyProxyResultsQuery", gif),
+            ("29103741732595267", "useFBChatVisibility_PresenceStatusChatVisibilityQuery", json!({})),
+            ("26468865619408173", "MWInboxSettingsPresenceMainPushPageQuery", json!({})),
+        ];
+        fn names(value: &Value, depth: usize, out: &mut String) {
+            if let Some(map) = value.as_object() {
+                out.push('{');
+                for (key, inner) in map.iter().take(30) {
+                    out.push_str(key);
+                    if depth > 0 { names(inner, depth - 1, out); }
+                    out.push(',');
+                }
+                out.push('}');
+            } else if let Some(list) = value.as_array() {
+                out.push_str(&format!("[{}", list.len()));
+                if let Some(first) = list.first() { if depth > 0 { names(first, depth - 1, out); } }
+                out.push(']');
+            }
+        }
+        let mut text = String::new();
+        for (doc_id, name, variables) in queries {
+            let query = Query { doc_id, friendly_name: name, variables: variables.to_string() };
+            text.push_str(name);
+            text.push('\t');
+            match self.ask_why(&query) {
+                Err(kind) => text.push_str(kind),
+                Ok(body) => {
+                    let body = body.strip_prefix(b"for (;;);").unwrap_or(&body);
+                    let first = body.split(|b| *b == b'\n').next().unwrap_or(&[]);
+                    match serde_json::from_slice::<Value>(first) {
+                        Err(_) => text.push_str("not json"),
+                        Ok(document) => {
+                            names(&document.get("data").cloned().unwrap_or(Value::Null), 5, &mut text);
+                            if let Some(error) = document.get("errors").and_then(|e| e.get(0)) {
+                                let code = error.get("code").map(Value::to_string).unwrap_or_default();
+                                let summary: String = error.get("summary").or(error.get("message"))
+                                    .and_then(Value::as_str).unwrap_or("").chars().take(160).collect();
+                                text.push_str(&format!(" error {code} {summary}"));
+                            }
+                        }
+                    }
+                }
+            }
+            text.push('\n');
+        }
+        if let Some(directory) = Path::new(inbox).parent() {
+            let _ = std::fs::write(directory.join("probe.txt"), text);
+        }
     }
 
     /// The kind of the last blocked list failure, or empty.
