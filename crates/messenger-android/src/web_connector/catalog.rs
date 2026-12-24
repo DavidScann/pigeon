@@ -306,7 +306,7 @@ impl Shared {
         {
             return last.clone();
         }
-        #[cfg(feature = "shape-recorder")]
+        #[cfg(all(feature = "shape-recorder", not(test)))]
         self.probe();
         let mut why = "";
         let found = catalog::collect_blocked(|query| match self.ask_why(query) {
@@ -342,7 +342,7 @@ impl Shared {
     /// Recorder builds only: a few read-only queries of the web client, run when Blocked opens.
     /// `probe.txt` beside the inbox gets, per query, the failure kind or the answer's field
     /// names two levels deep and the first error's code and summary. No value is written.
-    #[cfg(feature = "shape-recorder")]
+    #[cfg(all(feature = "shape-recorder", not(test)))]
     fn probe(&self) {
         use serde_json::{Value, json};
         let Some((inbox, _)) = self.inbox.get() else { return };
