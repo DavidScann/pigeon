@@ -87,12 +87,12 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Link preview cards received | **yes** | `LinkCardView.java:16` | live |
 | Link preview on links we send | **partly**: plain chats ask the server for one; the web client sends none in encrypted chats (R70) | `gateway/task.rs` `SEND_LINK_PREVIEWS` | live |
 | Shared posts and reels as cards | **partly**: card opens a browser; no in-app playback | `LinkCard.java:10` | live |
-| Group event lines (renamed, added, theme) | **partly**: in encrypted groups people, names and admins, not theme, picture or nicknames | `NativeInboxAdapter.java:953`, `e2ee_group_lines.rs` | live, facts |
-| Photo, video and sticker previews inline | **yes** | `ChatMedia.java:47` | live |
+| Group event lines (renamed, added, theme) | **partly**: in encrypted groups people, names and admins, not theme, picture or nicknames; the server sends this session nothing for a theme or quick reaction in an encrypted chat | `NativeInboxAdapter.java:953`, `e2ee_group_lines.rs` | live, facts |
+| Photo, video and sticker previews inline | **yes**: encrypted videos with their length | `ChatMedia.java`, `MediaFacts.java` | live |
 | GIFs animate inline | **yes**: only while on screen | `ChatMotion.java`, `ChatClips.java` | live |
 | Voice messages | **yes**: in the bubble, with place, drag and speed; the bars are the sound's own where the message states them, and ours do since December 25 | `VoiceBubble.java`, `VoicePlayer.java` | live |
 | Voice message transcription | **no** | ref “Transcribe” | outside |
-| Files received | **yes**: up to 100 MB; over 8 MB from a private file | `MediaTransfer.java` | live |
+| Files received | **yes**: a card with name and size; up to 100 MB; over 8 MB from a private file | `MediaTransfer.java` | live |
 | View-once photos and videos | **partly**: encrypted ones leave a line; the media cannot be opened | `inbox_state.rs` | facts, live |
 | Received location and live location | **partly**: a card with “Open in maps”, in plain chats only when the address is in the one known form; no map picture, and a live one is not followed | `ReadableCard.java`, `inbox_readable.rs`, `incoming.rs` | live, facts |
 | Received contact card | **partly**: one of the two forms in encrypted chats, with call, email and Add to contacts; the other keeps a line | `ReadableContent.java`, `readable.rs` | live, facts |
