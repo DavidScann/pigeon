@@ -333,6 +333,9 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
             case APPROVAL:
                 approval(thread, chat.approval);
                 break;
+            case RESET_INVITE:
+                resetInvite(thread, chat.invite);
+                break;
             case QUICK_EMOJI:
                 quickEmoji(thread);
                 break;
@@ -387,6 +390,20 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
                 return;
             }
             flow.start(ChatManageFlow.Command.approval(thread, !shown), null);
+        });
+    }
+
+    /** Reads the chat again and asks only if the link is still the one the row drew. */
+    private void resetInvite(String thread, String shown) {
+        if (!flow.offer()) return;
+        load(thread, now -> {
+            String stale = ChatManageFlow.staleInvite(now, shown);
+            if (stale != null) {
+                status(stale);
+                if (changed != null) changed.run();
+                return;
+            }
+            flow.start(ChatManageFlow.Command.resetInvite(thread), null);
         });
     }
 
@@ -857,6 +874,7 @@ final class ChatManager implements ChatManageFlow.Port, ChatManageFlow.Screen {
         if (done) {
             String restriction = ChatManageFlow.restrictionDone(command);
             status(restriction != null ? restriction : command.action == ChatManageFlow.SHARE_CONTACT ? ChatManageFlow.CONTACT_SENT
+                    : command.action == ChatManageFlow.RESET_INVITE ? ChatManageFlow.INVITE_RESET
                     : command.action == ChatManageFlow.ARCHIVE ? ChatManageFlow.ARCHIVED
                     : command.action == ChatManageFlow.UNARCHIVE ? ChatManageFlow.UNARCHIVED : ChatManageFlow.DONE);
         } else {

@@ -17,7 +17,7 @@ final class ChatDetails {
     enum Id {
         AUDIO_CALL, VIDEO_CALL, MUTE, SEARCH, THEME, QUICK_REACTION, NICKNAMES, MEMBERS, NAME, PHOTO, POLL,
         MEDIA, PINNED, PIN, ACCEPT, MESSENGER, BLOCK, ARCHIVE, DELETE, LEAVE, DETAILS, MARK, GROUP, READ_RECEIPTS, MENTIONS,
-        PERSON, INVITE_COPY, INVITE_SHARE, INVITE_QR, APPROVAL, RESTRICT
+        PERSON, INVITE_COPY, INVITE_SHARE, INVITE_QR, INVITE_RESET, APPROVAL, RESTRICT
     }
 
     /**
@@ -31,7 +31,7 @@ final class ChatDetails {
     }
 
     static final String COPY_INVITE = "Copy invite link", SHARE_INVITE = "Share link", QR = "QR code",
-            COPIED = "Invite link copied", APPROVAL = "Admin approval";
+            COPIED = "Invite link copied", APPROVAL = "Admin approval", RESET_LINK = "Reset link";
     static final String APPROVAL_ON = "New people need to be approved by group admins listed under Members.";
     static final String DISAPPEARING_ON = "Disappearing messages are on for this chat.";
 
@@ -225,13 +225,16 @@ final class ChatDetails {
         if (options.contains(ChatManageFlow.Option.APPROVAL))
             info.add(Item.manageToggle(Id.APPROVAL, APPROVAL, ChatManageFlow.Option.APPROVAL,
                     Boolean.TRUE.equals(chat.approval)));
-        // Only Messenger's own link, and only while it says the link is on. Nothing makes or resets one.
+        // Only Messenger's own link, and only while it says the link is on. Nothing here makes one.
         if (chat != null && chat.inGroup() && !chat.held() && !chat.invite.isEmpty()) {
             Item copy = new Item(Id.INVITE_COPY, COPY_INVITE, chat.invite, false, Action.COPY_LINK, null,
                     Collections.<Item>emptyList());
             info.add(copy);
             info.add(Item.of(Id.INVITE_SHARE, SHARE_INVITE, Action.SHARE_LINK));
             info.add(Item.of(Id.INVITE_QR, QR, Action.QR_CODE));
+            // For an admin, and only with sending on: the tap asks first, then replaces the link.
+            if (options.contains(ChatManageFlow.Option.RESET_INVITE) && local != null && local.sending)
+                info.add(Item.manage(Id.INVITE_RESET, RESET_LINK, ChatManageFlow.Option.RESET_INVITE, false));
         }
         info.add(Item.of(Id.MEDIA, "View media, files & links", Action.MEDIA));
         if (chat != null && chat.plain() && !chat.held())
@@ -362,6 +365,7 @@ final class ChatDetails {
             case UNARCHIVE: return "Unarchive";
             case LEAVE: return "Leave group";
             case DELETE: return "Delete chat";
+            case RESET_INVITE: return RESET_LINK;
             default: throw new IllegalArgumentException("Not a chat action: " + option);
         }
     }

@@ -148,6 +148,7 @@ public final class ChatDetailsTest {
             case UNARCHIVE: return ChatManageFlow.Command.unarchive("42");
             case ACCEPT: return ChatManageFlow.Command.accept("42");
             case APPROVAL: return ChatManageFlow.Command.approval("42", true);
+            case RESET_INVITE: return ChatManageFlow.Command.resetInvite("42");
             case BLOCK: return ChatManageFlow.Command.block("42", "Sam");
             default: return ChatManageFlow.Command.unblock("42");
         }
@@ -299,6 +300,47 @@ public final class ChatDetailsTest {
         check(of(facts("2", "1", "0", "0", "", "1", "1")).notices
                 .equals(Arrays.asList(ChatDetails.APPROVAL_ON, ChatDetails.DISAPPEARING_ON)), "both");
         check(of(chat("0", "1", "1", "1", "0", "8", "0", "0")).notices.isEmpty(), "quiet by default");
+    }
+
+    private static void resetLinkIsForAnAdminWithSendingOn() {
+        String link = "https://example.org/j/abc";
+        ChatDetails.Local on = new ChatDetails.Local(false, true, false, false);
+        ChatDetails.Local off = new ChatDetails.Local(false, false, false, false);
+        ChatDetails.Item reset = row(ChatDetails.of(facts("2", "1", "0", "1", link, "0", "0"), false, THUMB, NOW, on),
+                ChatDetails.Id.INVITE_RESET);
+        check(reset != null && ChatDetails.RESET_LINK.equals(reset.label) && "Reset link".equals(reset.label)
+                && reset.action == ChatDetails.Action.MANAGE && reset.option == ChatManageFlow.Option.RESET_INVITE
+                && !reset.danger && reset.checked == null, "a row that asks first");
+        // Under the link and its other rows, in the same section.
+        for (ChatDetails.Section section : ChatDetails.of(facts("2", "1", "0", "1", link, "0", "0"), false, THUMB,
+                NOW, on).sections) {
+            List<ChatDetails.Id> ids = new ArrayList<>();
+            for (ChatDetails.Item item : section.rows) ids.add(item.id);
+            if (!ids.contains(ChatDetails.Id.INVITE_RESET)) continue;
+            check(ids.indexOf(ChatDetails.Id.INVITE_RESET) == ids.indexOf(ChatDetails.Id.INVITE_QR) + 1,
+                    "right under the link rows");
+        }
+        check(row(ChatDetails.of(facts("2", "1", "0", "1", link, "0", "0"), false, THUMB, NOW, off),
+                ChatDetails.Id.INVITE_RESET) == null, "hidden with sending off");
+        check(row(of(facts("2", "1", "0", "1", link, "0", "0")), ChatDetails.Id.INVITE_RESET) == null,
+                "hidden when the switch is not known");
+        ChatManageFlow.Chat[] none = {facts("2", "1", "0", "0", link, "0", "0"), facts("2", "1", "0", "1", "", "0", "0"),
+                facts("2", "0", "0", "1", link, "0", "0"), facts("2", "1", "1", "1", link, "0", "0"),
+                facts("1", "1", "0", "1", link, "0", "0"), facts("16", "1", "0", "1", link, "0", "0")};
+        for (ChatManageFlow.Chat chat : none)
+            check(row(ChatDetails.of(chat, false, THUMB, NOW, on), ChatDetails.Id.INVITE_RESET) == null,
+                    "only an admin of a plain group that has a link");
+        // The link rows themselves are unchanged by it.
+        ChatDetails.Item copy = row(ChatDetails.of(facts("2", "1", "0", "1", link, "0", "0"), false, THUMB, NOW, on),
+                ChatDetails.Id.INVITE_COPY);
+        check(copy != null && link.equals(copy.note) && copy.option == null, "the link is still shown and copied");
+        // Tapping it sends only while the switch is on, and only after the question.
+        for (boolean sending : new boolean[] {false, true}) {
+            Port port = new Port();
+            port.sending = sending;
+            new ChatManageFlow(port, port, port).start(command(ChatManageFlow.Option.RESET_INVITE), null);
+            check(port.sent == (sending ? 1 : 0), "sending " + sending + " for the reset");
+        }
     }
 
     private static ChatDetails.Item row(ChatDetails details, ChatDetails.Id id) {
@@ -494,6 +536,7 @@ public final class ChatDetailsTest {
         mentionRows();
         everyChatKeepsItsOptions();
         factsAreShownOnlyWhereTheyHold();
+        resetLinkIsForAnAdminWithSendingOn();
         twoVersionsSayWhomTheyAffect();
         muteSaysWhereItIsOn();
         theLineUnderTheName();

@@ -805,6 +805,67 @@ public final class ChatManageFlowTest {
             check(ChatManageFlow.SETTING_STALE.equals(stale), "changed since it was drawn");
     }
 
+    private static ChatManageFlow.Chat linked(String kind, String encrypted, String admin, String link) {
+        return ChatManageFlow.Chat.parse(new String[]{ encrypted, kind, "1", "1", "Synthetic", "0", "0", "", "0",
+                admin, link, "0", "0", "13 14 16 19 20", "0", "7", "Me", "", admin });
+    }
+
+    private static void resettingTheInviteLinkIsAskedFirstAndNeverSentTwice() {
+        String link = "https://example.org/j/abc";
+        List<ChatManageFlow.Option> offered = ChatManageFlow.options(linked("2", "0", "1", link));
+        check(offered.contains(ChatManageFlow.Option.RESET_INVITE), "offered to an admin of a plain group with a link");
+        for (ChatManageFlow.Chat without : new ChatManageFlow.Chat[]{ linked("2", "0", "0", link),
+                linked("2", "0", "1", ""), linked("1", "0", "1", link), linked("16", "1", "1", link),
+                linked("15", "1", "1", link) })
+            check(!ChatManageFlow.options(without).contains(ChatManageFlow.Option.RESET_INVITE),
+                    "not without the right, a link, a group, or a plain chat");
+        ChatManageFlow.Command reset = ChatManageFlow.Command.resetInvite("42");
+        check(reset.action == 31 && reset.action == ChatManageFlow.RESET_INVITE && reset.ids.length == 0
+                && reset.name.isEmpty() && reset.thread.equals("42"), "the native number and nothing else");
+        check("Reset invite link?".equals(reset.title) && "Reset".equals(reset.button)
+                && ("The current link will stop working. People who already joined stay in the group.")
+                        .equals(reset.message), "the question");
+        Harness h = new Harness();
+        h.start(reset);
+        check(h.questions == 1 && h.sent.isEmpty(), "asks first");
+        h.no.run();
+        h.yes.run();
+        check(h.sent.isEmpty(), "cancel changes nothing");
+        h.start(reset);
+        h.accept();
+        check(h.sent.size() == 1 && h.sent.get(0).action == ChatManageFlow.RESET_INVITE, "one request");
+        h.state = "unknown";
+        h.advance(ChatManageFlow.POLL_MS);
+        h.advance(ChatManageFlow.TIMEOUT_MS);
+        check(h.sent.size() == 1 && h.outcomes.equals(Arrays.asList(ChatManageFlow.Outcome.UNKNOWN)),
+                "an unknown result is said and not sent again");
+        for (boolean sending : new boolean[]{ false, true }) {
+            Harness gate = new Harness();
+            gate.sending = sending;
+            gate.start(reset);
+            check(gate.sent.isEmpty() && gate.questions == (sending ? 1 : 0)
+                    && (sending || ChatManageFlow.SENDING_OFF.equals(gate.last())), "nothing is asked or sent with sending off");
+        }
+        Harness offline = new Harness();
+        offline.online = false;
+        offline.start(reset);
+        check(offline.sent.isEmpty() && ChatManageFlow.OFFLINE.equals(offline.last()), "nothing is sent offline");
+        for (ChatManageFlow.Outcome ended : new ChatManageFlow.Outcome[]{ ChatManageFlow.Outcome.FAILED,
+                ChatManageFlow.Outcome.UNKNOWN })
+            check(ChatManageFlow.text(reset, ended).equals(ChatManageFlow.text(ended)), "said as any other change");
+
+        check(ChatManageFlow.staleInvite(linked("2", "0", "1", link), link) == null, "a current link");
+        for (String stale : new String[]{
+                ChatManageFlow.staleInvite(linked("2", "0", "1", "https://example.org/j/new"), link),
+                ChatManageFlow.staleInvite(linked("2", "0", "1", ""), link),
+                ChatManageFlow.staleInvite(linked("2", "0", "0", link), link),
+                ChatManageFlow.staleInvite(linked("16", "1", "1", link), link),
+                ChatManageFlow.staleInvite(linked("2", "0", "1", link), null),
+                ChatManageFlow.staleInvite(linked("2", "0", "1", link), ""),
+                ChatManageFlow.staleInvite(null, link)})
+            check(ChatManageFlow.SETTING_STALE.equals(stale), "changed since it was drawn");
+    }
+
     private static void adminsAreAskedForByName() {
         ChatManageFlow.Chat mine = group("0", "1", "1", "0");
         check(mine.admin && mine.runsGroup() && !mine.member("8").admin && mine.member("7").admin, "who runs it");
@@ -846,6 +907,7 @@ public final class ChatManageFlowTest {
         unreadOnTheAccount();
         adminsAreAskedForByName();
         approvalIsAskedFirstAndNeverSentTwice();
+        resettingTheInviteLinkIsAskedFirstAndNeverSentTwice();
         changesForEveryone();
         photoShapes();
         nicknames();

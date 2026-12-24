@@ -36,7 +36,10 @@ final class ChatManageFlow {
     static final int SHARE_CONTACT = 26, UNBLOCK_PERSON = 27;
     /** Also numbers in {@code web_connector/manage.rs}; the last names no chat. */
     static final int RESTRICT = 28, UNRESTRICT = 29, UNRESTRICT_PERSON = 30;
+    /** Also a number in {@code web_connector/manage.rs}: replaces the group's invite link. */
+    static final int RESET_INVITE = 31;
     static final String CONTACT_SENT = "Contact sent";
+    static final String INVITE_RESET = "Invite link reset. The new link shows here once Messenger sends it.";
     static final int MAX_NICKNAME = 50;
     static final long POLL_MS = 300, TIMEOUT_MS = 60_000, SAVED_TIMEOUT_MS = 15_000;
     /** Longer than the upload and the task together, so a late task is never reported early. */
@@ -216,7 +219,7 @@ final class ChatManageFlow {
 
     enum Option {
         MEMBERS, RENAME, PHOTO, NICKNAMES, QUICK_EMOJI, THEME, MUTE, ARCHIVE, UNARCHIVE, LEAVE, DELETE, ACCEPT, BLOCK,
-        UNBLOCK, APPROVAL, RESTRICT, UNRESTRICT
+        UNBLOCK, APPROVAL, RESTRICT, UNRESTRICT, RESET_INVITE
     }
 
     /** What to offer in place of the composer. A blocked person's chat elsewhere needs only the way back. */
@@ -264,6 +267,8 @@ final class ChatManageFlow {
             out.add(Option.PHOTO);
             // Offered as a change of admin is, and only when the setting is known.
             if (chat.admin && chat.approval != null) out.add(Option.APPROVAL);
+            // Only an admin, and only a link the saved rows show: nothing here makes a first one.
+            if (chat.runsGroup() && !chat.invite.isEmpty()) out.add(Option.RESET_INVITE);
         }
         // A group sets nicknames from its member list.
         if (chat.kind == 1 && !chat.peer.isEmpty() && (chat.member || !chat.listed)) out.add(Option.NICKNAMES);
@@ -396,6 +401,12 @@ final class ChatManageFlow {
                             : "New people can join this group without an admin approving them. Everyone in the "
                                     + "group can see this change.",
                     on ? "Require approval" : "Turn off");
+        }
+
+        /** Replaces the group's invite link. The new one is not asked for here: Messenger sends it back. */
+        static Command resetInvite(String thread) {
+            return of(RESET_INVITE, thread, "", new String[0], 0).asking("Reset invite link?",
+                    "The current link will stop working. People who already joined stay in the group.", "Reset");
         }
 
         static Command quickEmoji(String thread, String emoji) {
@@ -627,6 +638,16 @@ final class ChatManageFlow {
      */
     static String staleApproval(Chat now, Boolean shown) {
         if (now == null || !now.runsGroup() || shown == null || !shown.equals(now.approval)) return SETTING_STALE;
+        return null;
+    }
+
+    /**
+     * As {@link #staleApproval}, for the invite link: {@code shown} is the link the screen drew. Null
+     * when it may be reset; else what to say.
+     */
+    static String staleInvite(Chat now, String shown) {
+        if (now == null || !now.runsGroup() || shown == null || shown.isEmpty() || !shown.equals(now.invite))
+            return SETTING_STALE;
         return null;
     }
 
