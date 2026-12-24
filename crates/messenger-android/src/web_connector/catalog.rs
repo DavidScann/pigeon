@@ -353,6 +353,12 @@ impl Shared {
             ("28861422180223553", "MWPAnimatedImageFlyoutRootGiphyProxyResultsQuery", gif),
             ("29103741732595267", "useFBChatVisibility_PresenceStatusChatVisibilityQuery", json!({})),
             ("26468865619408173", "MWInboxSettingsPresenceMainPushPageQuery", json!({})),
+            ("23910503388569859", "CometAnimatedImagePickerSearchResultsRootQuery", json!({"media_height": 200,
+                "media_width": 200, "query_type": "SEARCH", "result_types": ["ANIMATION"], "scale": 1,
+                "search_interface": "MESSENGER_INTERFACE", "search_query": "cat"})),
+            ("23910503388569859", "CometAnimatedImagePickerSearchResultsRootQuery", json!({"media_height": 200,
+                "media_width": 200, "query_type": "TRENDING", "result_types": ["ANIMATION"], "scale": 1,
+                "search_interface": "COMMENTS_INTERFACE", "search_query": ""})),
         ];
         fn names(value: &Value, depth: usize, out: &mut String) {
             if let Some(map) = value.as_object() {
