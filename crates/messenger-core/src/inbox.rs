@@ -132,6 +132,9 @@ mod events;
 #[path = "inbox_mentions.rs"]
 mod mentions;
 pub use mentions::{MAX_MENTION_UPDATES, MAX_MENTIONS, MentionSpan, MessageMentions};
+#[path = "inbox_hot_emoji.rs"]
+mod hot_emoji;
+pub use hot_emoji::{HotEmoji, MAX_HOT_EMOJI_BYTES, MAX_HOT_EMOJI_SIZE, MAX_HOT_EMOJI_UPDATES};
 #[path = "inbox_cards.rs"]
 mod cards;
 pub use cards::{MAX_CARDS_PER_MESSAGE, MessageCard, PlainCard};
@@ -412,6 +415,7 @@ impl InboxStore {
             expiry::migrate(&tx)?;
             polls::migrate(&tx)?;
             cards::migrate(&tx)?;
+            hot_emoji::migrate(&tx)?;
             pins::migrate(&tx)?;
             marks::migrate(&tx)?;
             admins::migrate(&tx)?;
@@ -505,6 +509,7 @@ impl InboxStore {
         expiry::migrate(&tx)?;
         polls::migrate(&tx)?;
         cards::migrate(&tx)?;
+        hot_emoji::migrate(&tx)?;
         pins::migrate(&tx)?;
         marks::migrate(&tx)?;
         admins::migrate(&tx)?;

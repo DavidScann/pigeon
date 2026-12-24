@@ -71,6 +71,7 @@ fn retire_message(tx: &Transaction<'_>, thread: &str, id: &str) -> Result<usize,
     super::mentions::forget(tx, id)?;
     super::reaction_news::forget(tx, id)?;
     super::cards::forget(tx, id)?;
+    super::hot_emoji::forget(tx, id)?;
     super::pins::forget(tx, thread, id)?;
     tx.execute(
         "UPDATE inbox_read_state SET seen_id=NULL,seen_by=NULL WHERE thread_id=?1 AND seen_id=?2",
@@ -285,6 +286,7 @@ impl InboxStore {
                 super::reaction_news::forget_thread(&tx, thread)?;
                 polls::retire_thread(&tx, thread)?;
                 super::cards::forget_thread(&tx, thread)?;
+                super::hot_emoji::forget_thread(&tx, thread)?;
                 super::pins::forget_thread(&tx, thread)?;
                 super::pinned_chats::forget(&tx, thread)?;
                 for sql in [

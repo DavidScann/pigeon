@@ -212,6 +212,8 @@ pub struct MessageDetail {
     pub poll_text: Option<super::StoredPoll>,
     /// How many earlier texts are kept for an edited message.
     pub earlier: u32,
+    /// 1 to 3 for a quick reaction its sender held to send larger.
+    pub hot_emoji_size: Option<u8>,
 }
 
 impl MessageDetail {
@@ -394,6 +396,7 @@ fn apply_one(tx: &Transaction<'_>, change: &InboxChange) -> Result<ChangeOutcome
                 return Ok(ChangeOutcome::Unchanged);
             }
             super::cards::edited(tx, message_id, text)?;
+            super::hot_emoji::forget(tx, message_id)?;
             super::readable::keep(tx, message_id, text, *edited_at_ms)?;
             tx.execute("UPDATE inbox_messages SET body=?2 WHERE id=?1", params![message_id, text])?;
             tx.execute(
@@ -413,6 +416,7 @@ fn apply_one(tx: &Transaction<'_>, change: &InboxChange) -> Result<ChangeOutcome
             }
             // The row stays so the conversation keeps its place; only the text goes.
             super::cards::forget(tx, message_id)?;
+            super::hot_emoji::forget(tx, message_id)?;
             super::pins::forget_message(tx, message_id)?;
             tx.execute("UPDATE inbox_messages SET body='' WHERE id=?1", [message_id])?;
             tx.execute(
@@ -542,6 +546,7 @@ impl InboxStore {
                 let (thread,sender)=edit.original.unzip();
                 if advance.execute(params![edit.message_id,edit.version,thread,sender])?==0 {continue;}
                 super::cards::edited(&tx,edit.message_id,edit.text)?;
+                super::hot_emoji::forget(&tx,edit.message_id)?;
                 // The server's edit count says nothing about when.
                 super::readable::keep(&tx,edit.message_id,edit.text,0)?;
                 body.execute([edit.message_id,edit.text])?;
@@ -798,6 +803,7 @@ fn details_for(connection: &Connection, account: &str, ids: &[String]) -> Result
         }
     }
     super::cards::fill(connection, ids, &mut found)?;
+    super::hot_emoji::fill(connection, ids, &mut found)?;
     super::readable::fill(connection, ids, &mut found)?;
     super::receipts::fill(connection, account, ids, &mut found)?;
     Ok(found)
