@@ -275,7 +275,7 @@ fn id(value: Option<&Value>) -> Option<i64> {
 }
 
 /// One line of plain text, or empty.
-fn label(value: Option<&Value>) -> String {
+pub(super) fn label(value: Option<&Value>) -> String {
     let text: String = value
         .and_then(Value::as_str)
         .unwrap_or_default()

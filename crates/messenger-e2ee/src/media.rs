@@ -428,6 +428,52 @@ pub fn plain_attachment(raw: &str) -> Option<Vec<u8>> {
     bounded(network()?.get(avatar_url(raw)?).send().ok()?, MAX_BYTES)
 }
 
+/// GIPHY's own hosts: `i.giphy.com`, `media.giphy.com` and the numbered `media0` to `media99`.
+fn giphy_host(host: &str) -> bool {
+    let Some(name) = host.strip_suffix(".giphy.com") else { return false };
+    name == "i"
+        || name == "media"
+        || name
+            .strip_prefix("media")
+            .is_some_and(|n| (1..=2).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Where a GIF may be fetched from: the picture hosts of [`avatar_url`], and GIPHY's hosts, which
+/// Messenger's GIF search points at. Nothing else uses the wider rule; every picture but a GIF
+/// still goes through [`avatar_url`].
+pub fn gif_url(raw: &str) -> Option<Url> {
+    if let Some(url) = avatar_url(raw) {
+        return Some(url);
+    }
+    if raw.len() > 8192 {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    (url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str().is_some_and(giphy_host))
+    .then_some(url)
+}
+
+/// One GIF file of at most `max` bytes (and never more than [`MAX_BYTES`]). Every redirect target
+/// passes the same host check as the first link, and no cookie is sent.
+pub fn gif_attachment(raw: &str, max: usize) -> Option<Vec<u8>> {
+    let mut url = gif_url(raw)?;
+    let client = network()?;
+    for _ in 0..=MAX_AVATAR_HOPS {
+        let response = client.get(url.clone()).send().ok()?;
+        if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            let location = response.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
+            url = gif_url(url.join(location).ok()?.as_str())?;
+            continue;
+        }
+        return bounded(response, max.min(MAX_BYTES));
+    }
+    None
+}
+
 /// A plain attachment of any size up to [`MAX_LARGE_BYTES`], for one the person asked for.
 pub fn plain_fetch(raw: &str, target: &Target<'_>) -> Result<Received, Refusal> {
     let response = network()
@@ -964,6 +1010,46 @@ mod tests {
             assert!(redirect_target(&from, bad).is_none(), "{bad}");
         }
         assert_eq!(avatar_fetch("https://evil.test/a"), Fetched::Expired);
+    }
+
+    #[test]
+    fn gifs_may_come_from_giphy_and_nothing_else_widens() {
+        for ok in [
+            "https://i.giphy.com/abc/200.gif",
+            "https://media.giphy.com/media/abc/200.gif",
+            "https://media0.giphy.com/media/abc/200.mp4?cid=1",
+            "https://media4.giphy.com/media/abc/200.webp",
+            "https://media12.giphy.com/media/abc/200.gif",
+            "https://scontent.xx.fbcdn.net/v/a.gif",
+            "https://platform-lookaside.fbsbx.com/a.gif",
+        ] {
+            assert!(gif_url(ok).is_some(), "{ok}");
+        }
+        for bad in [
+            "http://i.giphy.com/a.gif",
+            "https://i.giphy.com:8443/a.gif",
+            "https://user@i.giphy.com/a.gif",
+            "https://giphy.com/a.gif",
+            "https://www.giphy.com/a.gif",
+            "https://evil.test/i.giphy.com/a.gif",
+            "https://i.giphy.com.evil.test/a.gif",
+            "https://evilgiphy.com/a.gif",
+            "https://x.i.giphy.com/a.gif",
+            "https://mediax.giphy.com/a.gif",
+            "https://media123.giphy.com/a.gif",
+            "https://media.giphy.com@evil.test/a.gif",
+            "https://evil.test/a.gif",
+            "//i.giphy.com/a.gif",
+            "",
+        ] {
+            assert!(gif_url(bad).is_none(), "{bad}");
+        }
+        assert!(gif_url(&format!("https://i.giphy.com/{}", "a".repeat(9000))).is_none());
+        // Avatars, themes and other pictures keep the narrower rule.
+        assert!(avatar_url("https://i.giphy.com/a.gif").is_none());
+        assert!(avatar_url("https://media1.giphy.com/a.gif").is_none());
+        assert!(gif_attachment("https://evil.test/a.gif", 10).is_none());
+        assert!(gif_attachment("http://i.giphy.com/a.gif", 10).is_none());
     }
 
     #[test]

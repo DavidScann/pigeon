@@ -6,6 +6,7 @@ pub mod active_status;
 pub mod cat;
 pub mod catalog;
 pub mod cookies;
+pub mod gif_search;
 pub mod graphql;
 pub mod icdc;
 mod json;
