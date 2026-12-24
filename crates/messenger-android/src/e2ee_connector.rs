@@ -276,6 +276,12 @@ impl E2eeStatus {
         }
     }
 
+    /// Why an attachment did not leave, for the diagnostics: a step or the server's status, nothing private.
+    fn note_upload_trouble(&mut self) {
+        let why = media::take_upload_trouble().unwrap_or_else(|| "before the upload began".to_owned());
+        self.note_detail(&format!("attachment upload: {why}"));
+    }
+
     pub(crate) fn fail(&mut self, code: &'static str) {
         self.phase = E2eePhase::Failed;
         self.error = Some(code);
@@ -605,6 +611,7 @@ impl Shared {
         let mut status = lock(&self.status);
         if lock(&self.uploads).remove(&request).is_none() { return; }
         let Some(mut media) = media else {
+            status.e2ee.note_upload_trouble();
             return status.e2ee.track_send(request, E2eeSend::not_sent(UPLOAD_FAILED));
         };
         let mut queue = lock(&self.e2ee.commands);
@@ -1052,7 +1059,10 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         SendAction::Sync(_) => return finish(E2eeSend::not_sent(UNKNOWN_THREAD)),
         SendAction::File(file) => match sender.send_file(chat.address(), file, text, timer, SEND_TIMEOUT) {
             Some((report, media)) => (report, Some(media)),
-            None => return finish(E2eeSend::not_sent(UPLOAD_FAILED)),
+            None => {
+                lock(&shared.status).e2ee.note_upload_trouble();
+                return finish(E2eeSend::not_sent(UPLOAD_FAILED));
+            }
         },
         SendAction::Uploaded(media) => {
             (sender.send_uploaded(chat.address(), media, timer, SEND_TIMEOUT), Some((**media).clone()))

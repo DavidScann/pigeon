@@ -357,6 +357,7 @@ final class NativeInboxView {
     /** A chat to open find in conversation in, once its saved messages are read. */
     private String pendingFind;
     private final Runnable dayTurn = this::refreshTimes;
+    private java.time.LocalDate timesDrawn;
     /** The signed-in chat's way to its newest message; null in the local inbox. */
     private LatestButton down;
     /** The open chat, the newest message seen at its bottom, and the window last lit. */
@@ -706,13 +707,17 @@ final class NativeInboxView {
     }
 
     /**
-     * Redraws the times in the chat list, which change with the day, and waits for the next one. Also
+     * Redraws the times in the chat list and over messages, which change with the day, and waits for the next one. Also
      * for a resumed screen: the wait does not count time asleep.
      */
     void refreshTimes() {
         if (disposed || !readOnly) return;
         adapter.forgetRowTimes();
-        if (displayed != null && displayed.screen == Screen.THREADS) adapter.notifyDataSetChanged();
+        java.time.LocalDate today = java.time.LocalDate.now();
+        // A conversation's headings change only with the day.
+        if (displayed != null && (displayed.screen == Screen.THREADS
+                || displayed.screen == Screen.HISTORY && !today.equals(timesDrawn))) adapter.notifyDataSetChanged();
+        timesDrawn = today;
         header.removeCallbacks(dayTurn);
         header.postDelayed(dayTurn, RowTime.untilNextDay(System.currentTimeMillis(), java.time.ZoneId.systemDefault()));
     }

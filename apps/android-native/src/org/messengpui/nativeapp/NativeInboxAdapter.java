@@ -85,6 +85,7 @@ final class NativeInboxAdapter extends BaseAdapter {
     private ToLongFunction<NativeInbox.Message> replyGeneration;
     private Consumer<NativeInbox.Message> reply;
     private final java.util.EnumMap<RowTime.Kind, DateFormat> rowTimes = new java.util.EnumMap<>(RowTime.Kind.class);
+    private final java.util.EnumMap<RowTime.Kind, DateFormat> headingTimes = new java.util.EnumMap<>(RowTime.Kind.class);
     private static final int[] AVATAR_COLORS = {0xff195fa5, 0xff7251a3, 0xff08756a, 0xffa04160, 0xffa44f22};
     NativeInboxView.Features features;
     /** Set by the view before the first row is built. */
@@ -295,7 +296,7 @@ final class NativeInboxAdapter extends BaseAdapter {
         info.side = theirs ? dp(8) + dp(GUTTER_DP) : dp(14);
         info.end = info.own ? dp(STATE_GUTTER_DP) : dp(14);
         info.date = previous == null || first.timestampMs - previous.timestampMs >= TIME_GAP_MS
-                ? time.format(new Date(first.timestampMs)) : null;
+                ? headingTime(first.timestampMs) : null;
         if (first.id.equals(firstUnread)) info.date = unreadLine(info.date);
         info.name = line.top && theirs && info.start && !first.threadId.equals(first.senderId) ? first.sender() : null;
         info.said = info.own ? "You" : first.sender();
@@ -1031,7 +1032,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean stamp = detailed || gap >= TIME_GAP_MS;
             boolean start = selected || startsRun(message, previous);
             boolean boundary = message.id.equals(firstUnread);
-            String when = stamp ? time.format(new Date(message.timestampMs)) : null;
+            String when = stamp ? headingTime(message.timestampMs) : null;
             date.setVisibility(stamp || boundary ? View.VISIBLE : View.GONE);
             date.setText(boundary ? unreadLine(when) : stamp ? when : "");
             date.setTextColor(boundary ? palette.linkStrong : palette.subtle);
@@ -1430,7 +1431,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             // It can be the first row after a long gap, so it carries the time heading like a message.
             boolean stamp = previous == null || message.timestampMs - previous.timestampMs >= TIME_GAP_MS;
             date.setVisibility(stamp ? View.VISIBLE : View.GONE);
-            date.setText(stamp ? time.format(new Date(message.timestampMs)) : "");
+            date.setText(stamp ? headingTime(message.timestampMs) : "");
             line.setText(message.body);
             if (card != null) container.removeView(card);
             card = features == null || message.poll == null ? null : features.pollCard(message.threadId, message.poll);
@@ -1576,7 +1577,7 @@ final class NativeInboxAdapter extends BaseAdapter {
             boolean start = gap >= GROUP_GAP_MS || above != null && (above.event() || !mine(above));
             boolean stamp = gap >= TIME_GAP_MS;
             date.setVisibility(stamp ? View.VISIBLE : View.GONE);
-            date.setText(stamp ? time.format(new Date(row.sentAtMs)) : "");
+            date.setText(stamp ? headingTime(row.sentAtMs) : "");
             container.setPaddingRelative(dp(14), dp(start ? 5 : 1), dp(STATE_GUTTER_DP), dp(2));
             NativeInbox.Message answered = null;
             for (NativeInbox.Message message : messages) {
@@ -1717,7 +1718,30 @@ final class NativeInboxAdapter extends BaseAdapter {
     }
 
     /** For a new day or a resumed screen, where the hour setting, time zone or locale can have changed. */
-    void forgetRowTimes() { rowTimes.clear(); }
+    void forgetRowTimes() {
+        rowTimes.clear();
+        headingTimes.clear();
+    }
+
+    /** The time over a run of messages: the day in the chat list's short form, always with the hour. */
+    String headingTime(long timestampMs) {
+        return headingTime(timestampMs, System.currentTimeMillis());
+    }
+
+    String headingTime(long timestampMs, long nowMs) {
+        // Local demo rows and tests can carry a time of zero, which still gets a date.
+        RowTime.Kind day = RowTime.kind(Math.max(1, timestampMs), nowMs, ZoneId.systemDefault());
+        if (day == RowTime.Kind.TIME) return formatRowTime(day, timestampMs);
+        DateFormat format = headingTimes.get(day);
+        if (format == null) {
+            Locale locale = Locale.getDefault();
+            String skeleton = (day == RowTime.Kind.WEEKDAY ? "EEE" : day == RowTime.Kind.MONTH_DAY ? "MMMd" : "yMMMd")
+                    + (android.text.format.DateFormat.is24HourFormat(context) ? "Hm" : "hm");
+            format = new SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton), locale);
+            headingTimes.put(day, format);
+        }
+        return format.format(new Date(timestampMs));
+    }
 
     /** The signed-in inbox has separate recycled rows from the local demo and search results. */
     private final class WebRow {

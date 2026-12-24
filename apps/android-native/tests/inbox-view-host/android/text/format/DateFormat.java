@@ -11,6 +11,9 @@ public final class DateFormat {
     }
 
     public static String getBestDateTimePattern(Locale locale, String skeleton) {
+        if (skeleton.endsWith("Hm")) return getBestDateTimePattern(locale, skeleton.substring(0, skeleton.length() - 2)) + " HH:mm";
         return "MMMd".equals(skeleton) ? "MMM d" : "yMMMd".equals(skeleton) ? "MMM d, y" : skeleton;
     }
+
+    public static boolean is24HourFormat(Context context) { return true; }
 }

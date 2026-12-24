@@ -1,7 +1,7 @@
 //! Attachment transfer. Descriptors stay inside the encrypted message. CDN requests
 //! carry no account cookies and never follow redirects. No filenames or URLs in errors.
 use aes::Aes256;
-use base64::{Engine, engine::general_purpose::URL_SAFE};
+use base64::{Engine, engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD}};
 use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use messenger_protocol::e2ee_message::{
     MediaKind, MediaStub,
@@ -330,6 +330,33 @@ fn open(kind: MediaKind, d: &Descriptor<'_>, mut data: Vec<u8>) -> Option<Vec<u8
     Some(data)
 }
 
+/// Why the last upload was not taken, in one line: the step, the server's status and its own name for
+/// the error. Never a host, an address, a token or a hash.
+static UPLOAD_TROUBLE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn upload_trouble<T>(said: impl Into<String>) -> Option<T> {
+    *UPLOAD_TROUBLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(said.into());
+    None
+}
+
+/// The line about the last failed upload, once.
+pub fn take_upload_trouble() -> Option<String> {
+    UPLOAD_TROUBLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+}
+
+/// The server's own words for an upload error, with every run that could be a token, a hash or an ID
+/// taken out: words of at most 24 characters with no more than three digits stay.
+fn refusal_words(answer: &[u8]) -> String {
+    let text = String::from_utf8_lossy(&answer[..answer.len().min(600)]).into_owned();
+    let words: Vec<&str> = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|word| !word.is_empty())
+        .map(|word| if word.len() > 24 || word.bytes().filter(u8::is_ascii_digit).count() > 3 { "*" } else { word })
+        .take(20)
+        .collect();
+    words.join(" ")
+}
+
 fn network() -> Option<Client> {
     Client::builder()
         .https_only(true)
@@ -541,6 +568,27 @@ impl DownloadHost {
     }
 }
 
+/// The one host that takes uploads. The server names it too, but last in a list of more than eight, after
+/// download hosts that say they take uploads and answer them with a web page and status 400.
+const UPLOAD_HOST: &str = "rupload.facebook.com";
+
+/// The server's name for what is uploaded. A GIF and a sticker have their own, as the web client sends them.
+fn upload_kind(file: &Upload) -> &'static str {
+    match file.kind {
+        MediaKind::Audio => "ptt",
+        MediaKind::Video if file.gif => "gif",
+        other => label(other),
+    }
+}
+
+/// Where one upload goes, as the web client writes it: the hash and the token without padding.
+fn upload_url(file: &Upload, hash: &[u8], token: &[u8], auth: &str) -> Option<Url> {
+    let kind = upload_kind(file);
+    let mut url = Url::parse(&format!("https://{UPLOAD_HOST}/wa-msgr/mms/{kind}/{}", URL_SAFE_NO_PAD.encode(hash))).ok()?;
+    url.query_pairs_mut().append_pair("auth", auth).append_pair("token", &URL_SAFE_NO_PAD.encode(token));
+    Some(url)
+}
+
 impl Connection {
     fn download_host(&self) -> Option<DownloadHost> {
         self.hosts.iter().find(|h| cdn(h) && *h != "rupload.facebook.com").cloned().map(DownloadHost)
@@ -558,7 +606,7 @@ impl Connection {
         OsRng.fill_bytes(&mut key[..]);
         let data = seal(file.kind, &key[..], &file.bytes)?;
         let hash = Sha256::digest(&data);
-        let (path, object_id) = self.post(file.kind, &hash, data.into(), None)?;
+        let (path, object_id) = self.post(file, &hash, data.into(), None)?;
         Some(file.stub(
             &Sha256::digest(&*file.bytes),
             file.bytes.len() as u64,
@@ -595,7 +643,7 @@ impl Connection {
         let body = Body::sized(Counted::new(cipher, Arc::clone(progress)), sealed.length);
         // A slow line must be able to finish: at least 50 kB a second.
         let wait = Duration::from_secs(60 + sealed.length / 50_000);
-        let (path, object_id) = self.post(meta.kind, &sealed.hash, body, Some(wait))?;
+        let (path, object_id) = self.post(meta, &sealed.hash, body, Some(wait))?;
         Some(meta.stub(
             &sealed.plain_hash,
             length,
@@ -609,46 +657,44 @@ impl Connection {
     /// One upload of cipher text to the media host. Gives where it was put.
     fn post(
         &self,
-        media: MediaKind,
+        file: &Upload,
         hash: &[u8],
         body: Body,
         wait: Option<Duration>,
     ) -> Option<(String, Option<String>)> {
         if self.auth.is_empty() {
-            return None;
+            return upload_trouble("no upload token");
         }
-        let host = self
-            .hosts
-            .iter()
-            .find(|h| *h == "rupload.facebook.com")
-            .or_else(|| self.hosts.last())?;
-        if !cdn(host) {
-            return None;
-        }
-        let token = URL_SAFE.encode(hash);
-        let kind = match media {
-            MediaKind::Audio => "ptt",
-            MediaKind::Sticker => "image",
-            other => label(other),
-        };
-        let mut url = Url::parse(&format!("https://{host}/wa-msgr/mms/{kind}/{token}")).ok()?;
-        url.query_pairs_mut()
-            .append_pair("auth", &self.auth)
-            .append_pair("token", &token);
+        // A value of its own for each upload, not the hash.
+        let mut token = [0; 32];
+        OsRng.fill_bytes(&mut token);
+        let url = upload_url(file, hash, &token, &self.auth)?;
         let mut request = network()?
             .post(url)
             .header("Origin", "https://www.facebook.com")
             .header("Referer", "https://www.facebook.com/")
+            .header("Content-Type", "text/plain")
             .body(body);
         if let Some(wait) = wait {
             request = request.timeout(wait);
         }
-        let response = request.send().ok()?;
-        let reply: serde_json::Value = serde_json::from_slice(&bounded(response, 65536)?).ok()?;
-        let path = reply.get("direct_path")?.as_str()?;
-        if !valid_path(path) {
-            return None;
+        let response = match request.send() {
+            Ok(response) => response,
+            Err(error) => {
+                return upload_trouble(if error.is_timeout() { "timed out" } else if error.is_connect() { "no connection" }
+                    else { "request broke off" });
+            }
+        };
+        let status = response.status().as_u16();
+        if status != 200 {
+            let mut answer = Vec::new();
+            let _ = response.take(65536).read_to_end(&mut answer);
+            return upload_trouble(format!("status {status} {}", refusal_words(&answer)));
         }
+        let reply = bounded(response, 65536).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        let Some(reply) = reply else { return upload_trouble("unreadable answer") };
+        let path = reply.get("direct_path").and_then(|path| path.as_str()).filter(|path| valid_path(path));
+        let Some(path) = path else { return upload_trouble("answer without a path") };
         let object_id = reply.get("object_id").and_then(|id| id.as_str());
         Some((path.to_owned(), object_id.map(str::to_owned)))
     }
@@ -735,6 +781,35 @@ mod tests {
         Content, decode_message,
         encode::{encode_media_application, encode_transport},
     };
+    #[test]
+    fn a_refused_upload_says_only_the_servers_words_for_it() {
+        assert_eq!(refusal_words(br#"{"debug_info":{"type":"AUTH_FAILURE","message":"Not this"}}"#),
+            "debug_info type AUTH_FAILURE message Not this");
+        assert_eq!(refusal_words(b"token abcdefghijklmnopqrstuvwxyz0 of 61550000000001"), "token * of *");
+        assert_eq!(refusal_words(b""), "");
+    }
+
+    #[test]
+    fn an_upload_goes_where_the_web_client_puts_it() {
+        let to = |file: &Upload| {
+            let url = upload_url(file, &[0xff; 32], &[0xfb; 32], "a+b/c=&d").unwrap();
+            assert_eq!(url.host_str(), Some("rupload.facebook.com"));
+            let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+            assert_eq!(pairs.len(), 2);
+            assert_eq!((pairs[0].0.as_str(), pairs[0].1.as_str()), ("auth", "a+b/c=&d"));
+            assert_eq!((pairs[1].0.as_str(), pairs[1].1.len()), ("token", 43));
+            assert!(!url.path().contains('=') && !pairs[1].1.contains('='), "no padding");
+            url.path().trim_end_matches(&URL_SAFE_NO_PAD.encode([0xff; 32])).to_owned()
+        };
+        let video = |gif| gif_upload("video/mp4", gif, 10, 10);
+        assert_eq!(to(&video(true)), "/wa-msgr/mms/gif/");
+        assert_eq!(to(&video(false)), "/wa-msgr/mms/video/");
+        for (kind, name) in [(MediaKind::Image, "image"), (MediaKind::Sticker, "sticker"), (MediaKind::Audio, "ptt"),
+            (MediaKind::Document, "document")] {
+            assert_eq!(to(&Upload { kind, ..video(false) }), format!("/wa-msgr/mms/{name}/"));
+        }
+    }
+
     #[test]
     fn connection_scoped_download_hosts_respect_expiry_and_never_cache_upload_auth() {
         let mut cache = DownloadHosts::default();

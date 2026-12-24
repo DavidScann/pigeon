@@ -1771,6 +1771,25 @@ public final class NativeInboxViewTest {
         }
     }
 
+    private static void headingTimes() {
+        java.time.ZoneId zone = java.time.ZoneId.systemDefault();
+        java.time.LocalDateTime now = java.time.LocalDateTime.of(2026, 12, 25, 12, 0);
+        long today = now.atZone(zone).toInstant().toEpochMilli();
+        java.util.function.ToLongFunction<java.time.LocalDateTime> at = t -> t.atZone(zone).toInstant().toEpochMilli();
+        NativeInboxAdapter adapter = new NativeInboxAdapter(new Context(), 1f, m -> { }, p -> { }, m -> { }, r -> { });
+        java.util.Locale before = java.util.Locale.getDefault();
+        java.util.Locale.setDefault(java.util.Locale.US);
+        try {
+            check("10:19".equals(adapter.headingTime(at.applyAsLong(now.withHour(10).withMinute(19)), today)), "today: the time");
+            check("Thu 10:00".equals(adapter.headingTime(at.applyAsLong(now.minusDays(1).withHour(10)), today)), "this week: the day");
+            check("Dec 5 12:00".equals(adapter.headingTime(at.applyAsLong(now.minusDays(20)), today)), "this year: the date");
+            check("Dec 25, 2025 12:00".equals(adapter.headingTime(at.applyAsLong(now.minusYears(1)), today)), "else the year");
+            check(!adapter.headingTime(0, today).isEmpty(), "a time of zero still has a heading");
+        } finally {
+            java.util.Locale.setDefault(before);
+        }
+    }
+
     private static void groupedMessages() {
         NativeInbox.Message[] messages = new NativeInbox.Message[5];
         long[] times = {0, 299999, 599999, 1499999, 1500000};
@@ -5126,6 +5145,7 @@ public final class NativeInboxViewTest {
     }
 
     public static void main(String[] args) {
+        headingTimes();
         paletteFollowsTheFeatures();
         appearanceRefreshKeepsTheOpenEditor();
         latestConversationHeadingWins();
