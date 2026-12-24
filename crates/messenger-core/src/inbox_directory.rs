@@ -75,6 +75,9 @@ pub enum ParticipantChange {
 pub enum ThreadPeer {
     /// An encrypted chat with exactly two participants, the account and this one.
     Peer(String),
+    /// The chat with yourself: an encrypted one-to-one whose only participant is the account.
+    /// A message goes to the account's own other devices and nobody else.
+    Itself,
     /// An encrypted group the account is in. Who gets a message is the server's list, not ours.
     Group,
     /// No such thread, or participants not known yet.
@@ -119,8 +122,8 @@ fn route_in_transaction(tx: &Transaction<'_>, account: &str, id: &str) -> Result
                 [] => ThreadPeer::Unknown,
                 [a, b] if a == account && b != account => ThreadPeer::Peer(b.clone()),
                 [a, b] if b == account && a != account => ThreadPeer::Peer(a.clone()),
-                // Includes the chat with yourself (the account alone): the encrypted client refuses
-                // a chat with our own user, so it is read-only. See `messenger_e2ee` `prepare_send`.
+                // The chat with yourself lists the account alone.
+                [only] if only == account => ThreadPeer::Itself,
                 _ => ThreadPeer::NotOneToOne,
             }
         }
@@ -270,7 +273,8 @@ impl InboxStore {
     /// Move messages stored under a missing key or a bare cutover marker into the one
     /// encrypted one-to-one thread whose participants are exactly `account` and
     /// that key. The encrypted socket files a chat under its peer's account ID,
-    /// which is not the thread key the web sync uses for the same chat.
+    /// which is not the thread key the web sync uses for the same chat. The chat with yourself
+    /// is filed under the account's own ID and moves into the one thread that lists the account alone.
     ///
     /// A key with no match, several matches or its own conversation stays put. At most [`MAX_ADOPTED_KEYS`] eligible
     /// keys move per call. Unresolvable keys cannot starve the rest. Returns the number of
@@ -308,6 +312,22 @@ impl InboxStore {
                 moved += adopt.execute([&thread, &key])?;
                 super::expiry::move_chat(&tx, &key, &thread)?;
             }
+        }
+        // The chat with yourself is filed under the account's own ID, by the same rule. It is
+        // moved only into the one encrypted thread that lists the account alone, and only while
+        // no thread already has that ID.
+        let (selves, thread): (i64, Option<String>) = tx.query_row(
+            "SELECT count(*), min(t.thread_id) FROM inbox_threads t
+               WHERE t.encrypted=1 AND t.kind=15
+                 AND (SELECT count(*) FROM inbox_participants q WHERE q.thread_id=t.thread_id)=1
+                 AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=t.thread_id AND me.contact_id=?1)
+                 AND NOT EXISTS(SELECT 1 FROM inbox_threads known WHERE known.thread_id=?1)
+                 AND (EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=?1)
+                      OR EXISTS(SELECT 1 FROM inbox_chat_timers c WHERE c.thread_id=?1))",
+            [account], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if let (1, Some(thread)) = (selves, thread) {
+            moved += tx.execute("UPDATE inbox_messages SET thread_id=?1 WHERE thread_id=?2", [&thread, account])?;
+            super::expiry::move_chat(&tx, account, &thread)?;
         }
         tx.commit()?;
         Ok(moved)

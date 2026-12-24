@@ -425,6 +425,43 @@ fn orphan_messages_move_into_the_one_encrypted_private_thread() {
 }
 
 #[test]
+fn messages_filed_under_our_own_id_move_into_the_one_chat_with_ourselves() {
+    let db = Database::new();
+    let mut store = db.open();
+    say(&db, "m1", ME, 10);
+    say(&db, "m2", ME, 20);
+    // No thread yet.
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
+    chat(&mut store, "1234567890123456", true, &[ME]);
+    // A chat with someone else never takes them.
+    chat(&mut store, "other", true, &[ME, "peer"]);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 2);
+    assert_eq!(ids(&store, "1234567890123456"), ["m2", "m1"]);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
+}
+
+#[test]
+fn messages_under_our_own_id_stay_when_the_chat_with_ourselves_is_not_exactly_one() {
+    let db = Database::new();
+    let mut store = db.open();
+    say(&db, "m1", ME, 10);
+    chat(&mut store, "t-a", true, &[ME]);
+    chat(&mut store, "t-b", true, &[ME]);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
+    assert_eq!(owner_of(&db, "m1"), ME);
+    // A plain thread alone, or a thread already named by the account, is not a destination.
+    let db = Database::new();
+    let mut store = db.open();
+    say(&db, "m1", ME, 10);
+    chat(&mut store, "t-plain", false, &[ME]);
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
+    chat(&mut store, "t-self", true, &[ME]);
+    store.upsert_threads(ME, &[thread(ME, None, 1, false, 7)]).unwrap();
+    assert_eq!(store.adopt_orphan_messages(ME).unwrap(), 0);
+    assert_eq!(owner_of(&db, "m1"), ME);
+}
+
+#[test]
 fn orphans_stay_when_the_match_is_not_exactly_one_encrypted_private_thread() {
     let db = Database::new();
     let mut store = db.open();
@@ -543,7 +580,13 @@ fn the_peer_of_an_encrypted_one_to_one_thread_is_found_and_nothing_else_is_one()
     assert_eq!(store.encrypted_peer(ME, "t-enc").unwrap(), ThreadPeer::Peer("peer".into()));
     assert_eq!(store.encrypted_peer(ME, "t-plain").unwrap(), ThreadPeer::NotEncrypted);
     assert_eq!(store.encrypted_peer(ME, "t-group").unwrap(), ThreadPeer::NotOneToOne);
-    assert_eq!(store.encrypted_peer(ME, "t-alone").unwrap(), ThreadPeer::NotOneToOne);
+    assert_eq!(store.encrypted_peer(ME, "t-alone").unwrap(), ThreadPeer::Itself);
+    // Alone, but without the account: nobody to send to.
+    chat(&mut store, "t-stranger", true, &["peer"]);
+    assert_eq!(store.encrypted_peer(ME, "t-stranger").unwrap(), ThreadPeer::NotOneToOne);
+    // The same list in a thread that is not an encrypted one-to-one.
+    chat(&mut store, "t-plain-alone", false, &[ME]);
+    assert_eq!(store.encrypted_peer(ME, "t-plain-alone").unwrap(), ThreadPeer::NotEncrypted);
     assert_eq!(store.encrypted_peer(ME, "t-others").unwrap(), ThreadPeer::NotOneToOne);
     assert_eq!(store.encrypted_peer(ME, "t-late").unwrap(), ThreadPeer::Unknown);
     assert_eq!(store.encrypted_peer(ME, "missing").unwrap(), ThreadPeer::Unknown);
