@@ -6,11 +6,15 @@ package org.messengpui.nativeapp;
  * classes, host-tested.
  */
 final class ViewerKept {
+    /** The screen the viewer was opened over, which comes back under it. */
+    enum Origin { CHAT, SHARED_MEDIA }
+
     final String thread;
     final MediaAlbum album;
     /** The entry that was on screen. */
     final MediaAlbum.Item item;
     boolean bars = true, leaving;
+    Origin origin = Origin.CHAT;
     /** The entry had been asked for, so a large one may still load on a metered network. */
     boolean asked = true;
     /** Where the video was, or -1 when there was none to go back to. */
@@ -36,6 +40,9 @@ final class ViewerKept {
         this.data = data;
         this.loop = loop;
     }
+
+    /** Whether it has to wait for the details screen that is still being made under the shared media screen. */
+    boolean waits(boolean detailsComing) { return origin == Origin.SHARED_MEDIA && detailsComing; }
 
     NativeWebSession.Part part() { return part; }
     boolean loop() { return loop; }

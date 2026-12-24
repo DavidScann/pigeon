@@ -368,6 +368,26 @@ public final class MediaViewerTest {
         check(bytes[0] == 0 && bytes[2] == 0 && kept.take(album.current(), 4) == null, "unused, it is wiped");
     }
 
+    private static void restoreOrigin() {
+        MediaAlbum album = opened(photo("m3", 3));
+        ViewerKept kept = new ViewerKept("t", album);
+        check(kept.origin == ViewerKept.Origin.CHAT, "opened from the chat unless said otherwise");
+        check(!kept.waits(true) && !kept.waits(false), "a viewer over the chat waits for nothing");
+
+        // From a chat's shared media, which stood over its details.
+        kept.origin = ViewerKept.Origin.SHARED_MEDIA;
+        MediaData file = MediaData.of(new byte[] {1, 2, 3});
+        kept.carry(part(0, 1), 4, file, false);
+        check(kept.origin == ViewerKept.Origin.SHARED_MEDIA && kept.thread.equals("t") && kept.album == album,
+                "the file and the album go on with the origin");
+        check(kept.waits(true), "it waits while the details are being made");
+        check(!kept.waits(false), "and opens at once when they are back, or were never there");
+        check(kept.take(album.current(), 4) == file, "its file is still the one taken over");
+        check(kept.origin == ViewerKept.Origin.SHARED_MEDIA, "taking it does not change where it goes");
+        kept.release();
+        check(kept.origin == ViewerKept.Origin.SHARED_MEDIA, "nor does letting go of it");
+    }
+
     // ---- the one full file -----------------------------------------------------------------------
 
     private static final class Queue implements Executor {
@@ -535,6 +555,7 @@ public final class MediaViewerTest {
         arrivals();
         newestEnd();
         turned();
+        restoreOrigin();
         oneAtATime();
         staleResults();
         releasedOnClose();

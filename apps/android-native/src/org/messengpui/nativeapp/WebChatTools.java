@@ -150,6 +150,8 @@ final class WebChatTools implements NativeInboxView.Features {
     private boolean targetMedia;
 
     private SharedMediaScreen sharedMedia;
+    /** A viewer kept over a turn of the phone, waiting for the details screen that was under it. */
+    private ViewerKept waitingViewer;
     /** The list the media screen's chosen photo came from, until the viewer takes it. */
     private java.util.List<NativeInbox.Message> viewerAround;
     private ChatDetailsScreen details;
@@ -273,6 +275,8 @@ final class WebChatTools implements NativeInboxView.Features {
         if (sharedMedia != null) sharedMedia.dismiss();
         closeDetails();
         if (viewer != null) viewer.close();
+        if (waitingViewer != null) waitingViewer.release();
+        waitingViewer = null;
         dropPhoto();
         composerBar = null;
         manager.dispose();
@@ -1234,6 +1238,7 @@ final class WebChatTools implements NativeInboxView.Features {
             if (details != null || !thread.equals(detailsThread)) return;
             if (activity.isFinishing() || activity.isDestroyed()) {
                 detailsThread = null;
+                bringBackViewer();
                 return;
             }
             details = new ChatDetailsScreen(activity, account, palette, host, () -> {
@@ -1241,6 +1246,8 @@ final class WebChatTools implements NativeInboxView.Features {
                 detailsThread = null;
             });
             details.show(chat, title);
+            // What was opened from the details goes over them.
+            bringBackViewer();
         }));
     }
 
@@ -4113,17 +4120,45 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     /** For a screen that is being made again: where the open viewer is, with its file, or null. */
-    ViewerKept keepViewer() { return viewer == null ? null : viewer.keep(); }
+    ViewerKept keepViewer() {
+        if (viewer == null) {
+            // Turned again before the details it waits for were back.
+            ViewerKept waiting = waitingViewer;
+            waitingViewer = null;
+            return waiting;
+        }
+        ViewerKept.Origin origin = sharedMedia != null && !sharedMedia.done
+                ? ViewerKept.Origin.SHARED_MEDIA : ViewerKept.Origin.CHAT;
+        ViewerKept kept = viewer.keep();
+        if (kept != null) kept.origin = origin;
+        return kept;
+    }
 
-    /** Opens the viewer of the screen before, or wipes what it left. */
+    /**
+     * Opens the viewer of the screen before, or wipes what it left. One opened from a chat's shared media goes
+     * over a new shared media screen, which goes over the details that were under it, so Back returns there.
+     */
     void restoreViewer(ViewerKept kept) {
         if (disposed || viewer != null || activity.isFinishing() || activity.isDestroyed()
                 || MessengerSyncState.signingOut) {
             kept.release();
             return;
         }
+        if (kept.waits(detailsThread != null && details == null)) {
+            // The details are still being made and would come up over it.
+            if (waitingViewer != null) waitingViewer.release();
+            waitingViewer = kept;
+            return;
+        }
+        if (kept.origin == ViewerKept.Origin.SHARED_MEDIA) sharedMedia(kept.thread);
         viewer = new MediaViewer(activity, account, kept.thread, kept.album, new ViewerHost(), () -> viewer = null);
         viewer.show(kept);
+    }
+
+    private void bringBackViewer() {
+        ViewerKept waiting = waitingViewer;
+        waitingViewer = null;
+        if (waiting != null) restoreViewer(waiting);
     }
 
     private final class ViewerHost implements MediaViewer.Host {
