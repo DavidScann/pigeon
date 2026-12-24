@@ -87,6 +87,7 @@ fn write_news<'a>(
         (table.changes(), table.render())
     };
     written.at = Some(now);
+    let _ = write_named(directory, "scripts.txt", &shape::scripts());
     if write_whole(directory, &text).is_ok() {
         written.changes = changes;
     }
@@ -111,3 +112,19 @@ fn write_whole(directory: &Path, text: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+/// Replace a second file whole, as [`write_whole`] does.
+fn write_named(directory: &Path, name: &str, text: &str) -> io::Result<()> {
+    let temporary = directory.join(format!("{name}.tmp"));
+    let _ = fs::remove_file(&temporary);
+    let result = (|| {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
+        file.write_all(text.as_bytes())?;
+        drop(file);
+        fs::rename(&temporary, directory.join(name))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}

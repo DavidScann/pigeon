@@ -226,6 +226,8 @@ pub fn fetch_bootstrap(
         };
         match classify_bootstrap_response(host, &meta) {
             BootstrapOutcome::SignedIn => {
+                #[cfg(feature = "shape-recorder")]
+                crate::lightspeed::shape::note_scripts(&response.body);
                 let page =
                     parse_bootstrap_page(&response.body, cookies).map_err(|error| match error {
                         BootstrapError::LoggedOut => ConnectorError::LoggedOut,

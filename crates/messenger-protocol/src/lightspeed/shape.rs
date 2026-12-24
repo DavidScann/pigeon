@@ -331,3 +331,63 @@ pub fn table() -> MutexGuard<'static, Table> {
 
 #[cfg(test)]
 mod tests;
+
+/// Addresses of the public script files a signed-in messages page names, for one read-only
+/// check: only `https://static.xx.fbcdn.net/rsrc.php/...js` addresses made of plain address
+/// characters are kept, never anything else of the page.
+static SCRIPTS: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+const MAX_SCRIPTS: usize = 20_000;
+
+/// Note the script addresses in a page.
+pub fn note_scripts(html: &[u8]) {
+    const HOST: &[u8] = b"static.xx.fbcdn.net";
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(offset) = html[at..].windows(HOST.len()).position(|w| w == HOST) {
+        let start = at + offset;
+        let mut end = start;
+        let mut address = String::from("https://");
+        while end < html.len() && address.len() < 300 {
+            match html[end] {
+                b'\\' if html.get(end + 1) == Some(&b'/') => {
+                    address.push('/');
+                    end += 2;
+                }
+                byte @ (b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'/' | b'_' | b'-') => {
+                    address.push(byte as char);
+                    end += 1;
+                }
+                _ => break,
+            }
+        }
+        if address.starts_with("https://static.xx.fbcdn.net/rsrc.php/") && address.ends_with(".js") {
+            found.push(address);
+        }
+        at = end.max(start + 1);
+    }
+    let mut scripts = SCRIPTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for address in found {
+        if scripts.len() >= MAX_SCRIPTS {
+            break;
+        }
+        scripts.insert(address);
+    }
+}
+
+/// The noted addresses, one per line.
+pub fn scripts() -> String {
+    let scripts = SCRIPTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    scripts.iter().map(|s| format!("{s}\n")).collect()
+}
+
+#[cfg(test)]
+mod script_tests {
+    #[test]
+    fn only_public_script_addresses_are_kept() {
+        super::note_scripts(br#"{"src":"https:\/\/static.xx.fbcdn.net\/rsrc.php\/v4\/yA\/r\/Abc-_1.js?_nc_x=SECRET","c_user":"12345","x":"https://static.xx.fbcdn.net/rsrc.php/v4/y1/r/Img.png","y":"https://static.xx.fbcdn.net/rsrc.php/v4i/yB/l/en_US/Def.js"}"#);
+        let all = super::scripts();
+        assert!(all.contains("https://static.xx.fbcdn.net/rsrc.php/v4/yA/r/Abc-_1.js\n"));
+        assert!(all.contains("https://static.xx.fbcdn.net/rsrc.php/v4i/yB/l/en_US/Def.js\n"));
+        assert!(!all.contains("SECRET") && !all.contains("12345") && !all.contains(".png"));
+    }
+}
