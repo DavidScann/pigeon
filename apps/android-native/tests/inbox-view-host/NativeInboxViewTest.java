@@ -108,6 +108,8 @@ public final class NativeInboxViewTest {
         final LinearLayout bar;
         final NativeSendFlow.Sender sender = senderForNext;
         LinearLayout rootView;
+        /** The whole screen, which {@link #rootView} is a page of when there are tabs. */
+        LinearLayout screenView;
         NativeInboxActivity.Store activity;
         private final DraftStore store;
         final ArrayDeque<Runnable> worker = new ArrayDeque<>();
@@ -150,6 +152,10 @@ public final class NativeInboxViewTest {
             window.addView(root, new ViewGroup.LayoutParams(-1, -1));
             view = featuresForNext == null ? new NativeInboxView(context, root, controller, 1f, this::exit)
                     : new NativeInboxView(context, root, controller, 1f, this::exit, featuresForNext);
+            screenView = root;
+            // With tabs, the chats are the first page of the screen, over the bar.
+            if (featuresForNext != null && featuresForNext.hasSettings() && sender != null)
+                rootView = root = (LinearLayout) root.getChildAt(0);
             // Keep knowledge of the view hierarchy here, without adding production test hooks.
             bar = (LinearLayout) root.getChildAt(0);
             LinearLayout header = (LinearLayout) bar.getChildAt(0);
@@ -2359,8 +2365,10 @@ public final class NativeInboxViewTest {
             View header = ((LinearLayout) h.rootView.getChildAt(0)).getChildAt(0);
             check(header.runDelayed() && header.runDelayed(), "waits for the next day");
 
-            headerAction(h, SETTINGS).performClick();
-            check(settingsOpened == 1 && h.exits == 0, "the header opens Settings over the list");
+            check(headerAction(h, SETTINGS) == null, "no gear: Settings is under Menu");
+            tab(h, 1).performClick();
+            menuRow(h, SETTINGS).performClick();
+            check(settingsOpened == 1 && h.exits == 0, "Menu opens Settings over the list");
         }
         try (Inbox h = signedIn(new ScriptedSender(), SECOND)) {
             h.view.back();
@@ -3667,7 +3675,193 @@ public final class NativeInboxViewTest {
 
     private static final String SETTINGS = "Settings";
 
-    private static void folderListsFromSettings() {
+    private static LinearLayout bar(Inbox h) {
+        return (LinearLayout) h.screenView.getChildAt(h.screenView.getChildCount() - 1);
+    }
+
+    private static LinearLayout tab(Inbox h, int at) {
+        return (LinearLayout) ((LinearLayout) bar(h).getChildAt(1)).getChildAt(at);
+    }
+
+    private static TextView badge(Inbox h, int at) {
+        return (TextView) ((FrameLayout) tab(h, at).getChildAt(0)).getChildAt(1);
+    }
+
+    /** The Menu page, or null before it was first chosen. */
+    private static LinearLayout menuPage(Inbox h) {
+        return h.screenView.getChildCount() < 3 ? null : (LinearLayout) h.screenView.getChildAt(1);
+    }
+
+    private static LinearLayout menuContent(Inbox h) {
+        return (LinearLayout) ((ViewGroup) menuPage(h).getChildAt(1)).getChildAt(0);
+    }
+
+    private static LinearLayout menuRow(Inbox h, String title) {
+        LinearLayout content = menuContent(h);
+        for (int i = 0; i < content.getChildCount(); i++) {
+            if (!(content.getChildAt(i) instanceof LinearLayout)) continue;
+            LinearLayout row = (LinearLayout) content.getChildAt(i);
+            if (title.contentEquals(((TextView) ((LinearLayout) row.getChildAt(1)).getChildAt(0)).getText())) return row;
+        }
+        return null;
+    }
+
+    private static boolean onMenu(Inbox h) {
+        LinearLayout menu = menuPage(h);
+        boolean shown = menu != null && menu.getVisibility() == View.VISIBLE;
+        check(h.rootView.getVisibility() == (shown ? View.GONE : View.VISIBLE), "one page at a time");
+        check(tab(h, 0).isSelected() != tab(h, 1).isSelected(), "one tab is chosen");
+        return shown;
+    }
+
+    private static NativeInbox.Message chat(String thread, int unread) {
+        return new NativeInbox.Message(thread, thread, "sender:1", "text", 20, null,
+                NativeInbox.Activity.EMPTY, "Sample " + thread, false, unread);
+    }
+
+    /** The bar and the Menu page: what shows when, the numbers, Back and what survives a new view. */
+    private static void tabsAndMenu() {
+        ArrayList<java.util.function.IntConsumer> asked = new ArrayList<>();
+        ScriptedSender session = new ScriptedSender();
+        NativeInbox.Message marked = chat("c", 0);
+        marked.marked = true;
+        NativeInbox.Message[] chats = {chat("a", 2), chat("b", 1), marked, chat("d", 0), chat("e", -1)};
+        NativeInboxController.SavedState saved;
+        android.view.View.posted.clear();
+        senderForNext = session;
+        featuresForNext = tabbedFeatures(asked);
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, chats));
+            check(!onMenu(h) && menuPage(h) == null, "Chats first, and no Menu page is built for it");
+            check(bar(h).getVisibility() == View.VISIBLE, "the bar is under the list");
+            check(tab(h, 0).getMinimumHeight() >= 48 && tab(h, 1).getMinimumHeight() >= 48, "tall enough to touch");
+            check("Chats, tab 1 of 2, 3 unread chats".contentEquals(tab(h, 0).getContentDescription()),
+                    "said with its count: " + tab(h, 0).getContentDescription());
+            check("3".contentEquals(badge(h, 0).getText()) && badge(h, 0).getVisibility() == View.VISIBLE, "count");
+            check("Menu, tab 2 of 2".contentEquals(tab(h, 1).getContentDescription())
+                    && badge(h, 1).getVisibility() == View.GONE, "no number before the requests are read");
+            check(asked.isEmpty(), "requests are not read before the first frame");
+            android.view.View.runPostedForTest();
+            check(asked.size() == 1, "they are read once");
+            asked.get(0).accept(2);
+            check("2".contentEquals(badge(h, 1).getText())
+                    && "Menu, tab 2 of 2, 2 message requests".contentEquals(tab(h, 1).getContentDescription()),
+                    "requests waiting");
+            // A redraw of the same rows reads nothing.
+            h.view.refreshTimes();
+            h.view.refreshAppearance();
+            h.view.showChats();
+            h.drain();
+            android.view.View.runPostedForTest();
+            check(asked.size() == 1, "no read on a redraw");
+
+            // Tapping Chats on Chats goes to the top.
+            h.rows.setSelectionFromTop(3, -4);
+            h.drain();
+            tab(h, 0).performClick();
+            h.drain();
+            h.anchor(0, 0);
+            h.rows.setSelectionFromTop(2, -9);
+            h.drain();
+
+            tab(h, 1).performClick();
+            check(onMenu(h) && tab(h, 1).isSelected() && bar(h).getVisibility() == View.VISIBLE, "on Menu");
+            check(menuRow(h, "Message requests") != null && menuRow(h, "Archive") != null
+                    && menuRow(h, "Spam") != null && menuRow(h, SETTINGS) != null, "its four rows");
+            check("Sample Person".contentEquals(((TextView) menuContent(h).getChildAt(1)).getText()),
+                    "under the account's name");
+            h.view.back();
+            check(!onMenu(h) && h.exits == 0, "Back on Menu goes to Chats");
+            h.anchor(2, -9);
+
+            tab(h, 1).performClick();
+            menuRow(h, "Spam").performClick();
+            h.drain();
+            h.complete(null, null, page(null, FIRST));
+            check(h.requestedList == NativeInboxController.ThreadList.SPAM && !onMenu(h)
+                    && bar(h).getVisibility() == View.GONE, "the list covers Menu and has no bar");
+            h.row(0, null).performClick();
+            h.drain();
+            check(bar(h).getVisibility() == View.GONE, "none inside a chat");
+            h.complete(FIRST.threadId, null, page(HISTORY, FIRST));
+            h.view.back();
+            h.drain();
+            if (!h.worker.isEmpty()) h.complete(null, null, page(null, FIRST));
+            h.view.back();
+            h.drain();
+            if (!h.worker.isEmpty()) h.complete(null, null, page(null, chats));
+            check(onMenu(h) && h.exits == 0, "Back from the list is Menu again");
+            saved = h.view.saveState();
+        }
+        senderForNext = session;
+        featuresForNext = tabbedFeatures(asked);
+        try (Inbox h = new Inbox(saved)) {
+            check(onMenu(h) && menuRow(h, "Spam") != null, "a new view comes back on Menu");
+            h.view.back();
+            check(!onMenu(h) && h.exits == 0, "and Back still goes to Chats");
+            h.view.back();
+            check(h.exits == 1, "Back on Chats leaves");
+        }
+
+        // A search, its words and the keyboard take the bar away; a chat from outside is under Chats.
+        senderForNext = session;
+        featuresForNext = tabbedFeatures(asked);
+        asked.clear();
+        android.view.View.posted.clear();
+        try (Inbox h = new Inbox()) {
+            h.complete(null, null, page(null, chats));
+            h.controller.setQuery("sample");
+            h.drain();
+            check(bar(h).getVisibility() == View.GONE, "gone while the list is filtered");
+            h.complete(null, null, page(null, chat("a", 2)));
+            check("3".contentEquals(badge(h, 0).getText()), "a filtered list does not change the number");
+            h.controller.setQuery("");
+            h.drain();
+            NativeInbox.Message[] many = new NativeInbox.Message[11];
+            for (int i = 0; i < many.length; i++) many[i] = chat("t" + i, 1);
+            h.complete(null, null, page(null, many));
+            check(bar(h).getVisibility() == View.VISIBLE && "9+".contentEquals(badge(h, 0).getText())
+                    && "Chats, tab 1 of 2, more than 9 unread chats".contentEquals(tab(h, 0).getContentDescription()),
+                    "nine at the most");
+            android.view.View.runPostedForTest();
+            int reads = asked.size();
+            check(reads >= 1, "read for the new rows");
+            tab(h, 1).performClick();
+            h.view.openAtNewest(FIRST.threadId);
+            h.drain();
+            h.complete(FIRST.threadId, null, page(HISTORY, FIRST));
+            h.view.back();
+            h.drain();
+            if (!h.worker.isEmpty()) h.complete(null, null, page(null, chats));
+            check(!onMenu(h) && h.exits == 0, "back from a chat asked for from outside is Chats");
+            h.search.performClick();
+            check(bar(h).getVisibility() == View.GONE, "gone while the search box is in use");
+        } finally { senderForNext = null; featuresForNext = null; }
+    }
+
+    private static NativeInboxView.Features tabbedFeatures(ArrayList<java.util.function.IntConsumer> asked) {
+        NativeInboxView.Features base = signedInFeatures();
+        return (NativeInboxView.Features) java.lang.reflect.Proxy.newProxyInstance(
+                NativeInboxView.Features.class.getClassLoader(), new Class<?>[] {NativeInboxView.Features.class},
+                (self, method, args) -> {
+                    switch (method.getName()) {
+                        case "requestsWaiting": asked.add((java.util.function.IntConsumer) args[0]); return null;
+                        case "ownAccount": return "7";
+                        case "ownName": {
+                            @SuppressWarnings("unchecked")
+                            java.util.function.Consumer<String> done = (java.util.function.Consumer<String>) args[0];
+                            done.accept("Sample Person");
+                            return null;
+                        }
+                        case "menuIcon": return new android.graphics.drawable.GradientDrawable();
+                        default:
+                            try { return method.invoke(base, args); }
+                            catch (java.lang.reflect.InvocationTargetException failed) { throw failed.getCause(); }
+                    }
+                });
+    }
+
+    private static void folderListsFromMenu() {
         ScriptedSender session = new ScriptedSender();
         senderForNext = session;
         featuresForNext = signedInFeatures();
@@ -3677,9 +3871,7 @@ public final class NativeInboxViewTest {
             h.complete(null, null, page("more-chats", chats));
             h.rows.setSelectionFromTop(1, -12);
             h.drain();
-            TextView menu = headerAction(h, SETTINGS);
             TextView compose = headerAction(h, "New message");
-            action(menu, true);
 
             // Each list has its own heading and empty text, and Back keeps the place in Chats.
             for (NativeInboxController.ThreadList list : new NativeInboxController.ThreadList[]{
@@ -3691,7 +3883,7 @@ public final class NativeInboxViewTest {
                 check(h.search.getVisibility() == View.GONE && h.submit.getVisibility() == View.GONE,
                         "no search box in " + list.title);
                 action(compose, false);
-                action(menu, false);
+                check(bar(h).getVisibility() == View.GONE, "no tabs in " + list.title);
                 action(h.messages, false);
                 check("Back to Chats".contentEquals(h.back.getContentDescription()), "Back names where it goes");
                 check(list.title.contentEquals(h.rows.getContentDescription()), "the list is named");
@@ -3711,7 +3903,7 @@ public final class NativeInboxViewTest {
                 check(h.adapter.getCount() == 4, "with its rows");
                 h.anchor(1, -12);
                 action(compose, true);
-                action(menu, true);
+                check(bar(h).getVisibility() == View.VISIBLE, "the tabs are back on Chats");
             }
             check("Message requests".equals(NativeInboxController.ThreadList.REQUESTS.title)
                     && "Spam".equals(NativeInboxController.ThreadList.SPAM.title)
@@ -4934,7 +5126,8 @@ public final class NativeInboxViewTest {
         newMessagesKeepTheReadersPlace();
         olderChatsLoadWhileScrolling();
         newMessageButton();
-        folderListsFromSettings();
+        folderListsFromMenu();
+        tabsAndMenu();
         heldChatOffersItsChoices();
         holdingAChatOpensItsOptions();
         signedInChatSearch();

@@ -144,7 +144,10 @@ final class SettingsScreen implements SettingsList.Host {
         chooser.show();
     }
 
-    @Override public Drawable icon(SettingsRows.Row row) {
+    @Override public Drawable icon(SettingsRows.Row row) { return icon(palette, row); }
+
+    /** A row's mark on its round ground, here and on the Menu page. */
+    static Drawable icon(Palette palette, SettingsRows.Row row) {
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
         circle.setColor(palette.surface);
@@ -169,6 +172,7 @@ final class SettingsScreen implements SettingsList.Host {
             case CONNECTION: return ChatHeaderIcon.Icon.SIGNAL;
             case BLOCKED: case RESTRICTED: return ChatHeaderIcon.Icon.BLOCK;
             case OWN_LINK: return ChatHeaderIcon.Icon.CODE;
+            case SETTINGS: return ChatHeaderIcon.Icon.SETTINGS;
             case LOG_OUT: default: return ChatHeaderIcon.Icon.LOG_OUT;
         }
     }

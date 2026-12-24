@@ -47,7 +47,6 @@ public final class SettingsTest {
         check(expected.equals(actual), label + ":\n" + actual);
     }
 
-    private static final String CHATS = "Chats: [Message requests] [Spam] [Archived chats]\n";
     private static final String PLAIN = "Preferences: [Dark mode = System] [Notifications & sounds = On]";
 
     private static final String SAVER = " [Data saver off] [Save photos off disabled]";
@@ -80,23 +79,23 @@ public final class SettingsTest {
     private static void eachState() {
         SettingsRows.Facts live = facts(Connection.LIVE, true, true);
         live.sending = live.sharing = true;
-        expect(live, CHATS + PLAIN + " [Notification previews on] [Data saver off] [Save photos off disabled]\n"
+        expect(live, PLAIN + " [Notification previews on] [Data saver off] [Save photos off disabled]\n"
                 + "Privacy & safety: [Typing and read receipts on] [Allow sending (beta) on]\n"
                 + "Account: [Connection = Connected] [Log out]", "live");
 
         live.sending = false;
         live.sharing = false;
         live.previews = false;
-        expect(live, CHATS + PLAIN + " [Notification previews off] [Data saver off] [Save photos off disabled]\n"
+        expect(live, PLAIN + " [Notification previews off] [Data saver off] [Save photos off disabled]\n"
                 + "Privacy & safety: [Typing and read receipts off disabled] [Allow sending (beta) off]\n"
                 + "Account: [Connection = Connected] [Log out]", "sending off");
 
         expect(facts(Connection.CONNECTING, false, false),
                 PLAIN + SAVER + "\nAccount: [Connection = Connecting\u2026] [Log out]", "connecting, nothing known yet");
         expect(facts(Connection.DISCONNECTED, true, false),
-                CHATS + PLAIN + SAVER + "\nAccount: [Connection = Disconnected] [Log out]", "disconnected");
+                PLAIN + SAVER + "\nAccount: [Connection = Disconnected] [Log out]", "disconnected");
         expect(facts(Connection.EXPIRED, true, false),
-                CHATS + PLAIN + SAVER + "\nAccount: [Connection = Session expired] [Log out]", "expired");
+                PLAIN + SAVER + "\nAccount: [Connection = Session expired] [Log out]", "expired");
         expect(facts(Connection.FAILED, false, false),
                 PLAIN + SAVER + "\nAccount: [Connection = Connection failed] [Log out]", "failed");
 

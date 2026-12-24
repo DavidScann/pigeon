@@ -14,7 +14,7 @@ import android.widget.TextView;
  * The accessible button label and click handling belong to the TextView. */
 final class ChatHeaderIcon extends Drawable {
     enum Icon { BACK, FIND, PHONE, VIDEO, MORE, ATTACH, FACE, MIC, SEND, BELL, BELL_OFF, COMPOSE, CHEVRON, KEYBOARD, CAMERA, PHOTOS, FILE, STICKER,
-            SETTINGS, REQUESTS, SPAM, ARCHIVE, MOON, PREVIEW, SEEN, SIGNAL, DATA, LOG_OUT, LOCK, PERSON, BLOCK, CODE, PIN }
+            SETTINGS, REQUESTS, SPAM, ARCHIVE, MOON, PREVIEW, SEEN, SIGNAL, DATA, LOG_OUT, LOCK, PERSON, BLOCK, CODE, PIN, CHATS, MENU }
     private final Icon icon;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -55,6 +55,12 @@ final class ChatHeaderIcon extends Drawable {
             path.moveTo(20,12); path.lineTo(4,12);
             path.moveTo(11,5); path.lineTo(4,12); path.lineTo(11,19);
             setAutoMirrored(true);
+        } else if (icon == Icon.CHATS) {
+            // A round speech bubble with its tail at the lower left.
+            path.addArc(2.5f,3,21.5f,19.5f,150,330);
+            path.lineTo(3.5f,21.5f); path.close();
+        } else if (icon == Icon.MENU) {
+            for (int y=6; y<=18; y+=6) { path.moveTo(3.5f,y); path.lineTo(20.5f,y); }
         } else if (icon == Icon.MIC) {
             path.addRoundRect(8,1,16,15,4,4, Path.Direction.CW);
         } else if (icon == Icon.SEND) {

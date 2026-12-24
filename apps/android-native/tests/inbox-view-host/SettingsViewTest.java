@@ -94,9 +94,9 @@ public final class SettingsViewTest {
 
     private static void rowsAreDrawnWithTheirState() {
         Screen screen = new Screen();
-        screen.facts.sending = true;
+        screen.facts.sending = screen.facts.account = true;
         screen.show("");
-        ViewGroup requests = screen.row("Message requests");
+        ViewGroup requests = screen.row("Blocked");
         check(requests != null && requests.getChildCount() == 2, "a list row has an icon and its words");
         check("android.widget.Button".contentEquals(requests.getAccessibilityClassName()), "a list row is a button");
         check(!node(requests).isCheckable(), "a list row has no checked state");
@@ -105,7 +105,7 @@ public final class SettingsViewTest {
         check(requests.getChildAt(0).getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO,
                 "the icon is not read");
         requests.performClick();
-        check(screen.host.events.equals(Arrays.asList("press REQUESTS")), "pressing a row reports it");
+        check(screen.host.events.equals(Arrays.asList("press BLOCKED")), "pressing a row reports it");
 
         ViewGroup sending = screen.row("Allow sending (beta)");
         check("android.widget.Switch".contentEquals(sending.getAccessibilityClassName()), "a switch row is a switch");

@@ -23,6 +23,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import java.text.DateFormat;
 import java.util.ArrayList;
@@ -73,7 +74,7 @@ final class NativeInboxView {
         default boolean canCompose() { return false; }
         /** Shows the "New message" search and hands back the chat to open. */
         default void compose(java.util.function.Consumer<String> open) {}
-        /** Whether the chat list offers Settings, which lead to its folder lists and the connection. */
+        /** Whether the chat list has tabs: Chats, and a Menu with the folder lists and Settings. */
         default boolean hasSettings() { return false; }
         default void openSettings() {}
         /** Whether this chat has been deleted from the account since it was opened. */
@@ -100,8 +101,20 @@ final class NativeInboxView {
         /** What the emoji and sticker panel needs; without it the emoji button opens the pop-up. */
         default ComposerPanel.Host panelHost() { return null; }
         default void styleHeader(TextView back, TextView find, TextView call, TextView video, TextView menu) {}
-        /** Draws the chat list's own buttons; either may be null. */
-        default void styleListHeader(TextView compose, TextView settings) {}
+        /** Draws the chat list's own button, when there is one. */
+        default void styleListHeader(TextView compose) {}
+        /** A tab's icon in one color, or null for none. */
+        default android.graphics.drawable.Drawable tabIcon(TabRules.Tab tab, int color) { return null; }
+        /** The icon of a row of the Menu page. */
+        default android.graphics.drawable.Drawable menuIcon(SettingsRows.Row row) { return null; }
+        /** The account's saved name, "" when none is saved. */
+        default void ownName(java.util.function.Consumer<String> done) {}
+        /** Paints the account's saved picture over the initial. Never asks the server for it. */
+        default void ownAvatar(TextView view) {}
+        /** The signed-in account, or null. */
+        default String ownAccount() { return null; }
+        /** How many message requests are saved here, up to ten, read off the main thread. */
+        default void requestsWaiting(java.util.function.IntConsumer done) {}
         /**
          * Fills {@code view} with an inline preview of the attachment and returns true, or returns false
          * and leaves it hidden when the row has none. {@code maxWidthPx} is the widest box wanted.
@@ -294,6 +307,16 @@ final class NativeInboxView {
     private final LinearLayout options;
     /** The whole screen; the overlay goes beside it. */
     private final LinearLayout screen;
+    /** Whether there are tabs. Then the chats are {@link #chatsPage}, over the bar. */
+    private final boolean tabbed;
+    private final LinearLayout chatsPage;
+    private final MainTabs tabs;
+    /** The Menu page, built when it is first chosen. */
+    private LinearLayout menuPage;
+    private SettingsList menuList;
+    private String ownName = "";
+    /** The rows the tabs' numbers were last taken from, so that a redraw reads nothing. */
+    private List<NativeInbox.Message> countedRows;
     /** The send bar's view, or null. It keeps its place, unseen, while a message is held. */
     private final View composerView;
     /** What a long press in a signed-in chat opened, or null. */
@@ -305,7 +328,7 @@ final class NativeInboxView {
     /** Null unless the source supports sending. */
     private final NativeSendBar sendBar;
     private String baseBanner = "", sendThread, readOnlyLabel = NativeWebInbox.READ_ONLY_NOTICE;
-    private TextView chatMenu, chatCall, chatVideo, compose, settings;
+    private TextView chatMenu, chatCall, chatVideo, compose;
     private NativeInbox.Message choosing;
     private long optionGeneration, optionRoute, headingGeneration;
     private final Runnable searchPause = this::searchPaused, searchPoll = this::pollServer;
@@ -461,22 +484,19 @@ final class NativeInboxView {
             compose.setVisibility(View.GONE);
             header.addView(compose, new LinearLayout.LayoutParams(-2, -2));
         }
-        if (readOnly && features != null && features.hasSettings()) {
-            settings = action("\u2699", () -> {
-                if (!sameRoute(controller.state()) || displayed.screen != Screen.THREADS
-                        || displayed.list != ThreadList.CHATS) return;
-                hideKeyboard();
-                saveViewport();
-                features.openSettings();
-            });
-            settings.setContentDescription("Settings");
-            settings.setVisibility(View.GONE);
-            header.addView(settings, new LinearLayout.LayoutParams(-2, -2));
+        tabbed = readOnly && features != null && features.hasSettings();
+        // With tabs the chats are one page among two, over the bar; without, they are the whole screen.
+        LinearLayout page = root;
+        if (tabbed) {
+            page = new LinearLayout(context);
+            page.setOrientation(LinearLayout.VERTICAL);
+            root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
         }
+        chatsPage = page;
         LinearLayout bar = new LinearLayout(context);
         bar.setOrientation(LinearLayout.VERTICAL);
         bar.addView(header, new LinearLayout.LayoutParams(-1, -2));
-        root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        page.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         banner = label("", 13, palette.banner, false);
         ScreenParts.fromStart(banner);
         banner.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -560,14 +580,14 @@ final class NativeInboxView {
             }, features::avatar);
             searching.addView(activeRow.view, new LinearLayout.LayoutParams(-1, -2));
         }
-        root.addView(searching, new LinearLayout.LayoutParams(-1, -2));
+        page.addView(searching, new LinearLayout.LayoutParams(-1, -2));
         status = label("", 14, palette.muted, false);
         status.setPadding(dp(16), dp(8), dp(16), dp(8));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        root.addView(status);
+        page.addView(status);
         retry = action("Retry", this::retryOrRefresh);
         retry.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        root.addView(retry, new LinearLayout.LayoutParams(-1, -2));
+        page.addView(retry, new LinearLayout.LayoutParams(-1, -2));
 
         rows = new InboxList(context);
         rows.setDivider(null);
@@ -616,9 +636,9 @@ final class NativeInboxView {
             corner.bottomMargin = dp(8);
             corner.setMarginEnd(dp(8));
             area.addView(down, corner);
-            root.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
+            page.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
             if (features != null) addListGestures(area);
-        } else root.addView(rows, new LinearLayout.LayoutParams(-1, 0, 1));
+        } else page.addView(rows, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout footer = new LinearLayout(context);
         footer.setGravity(Gravity.CENTER_VERTICAL);
         newer = action("Load newer", this::loadNewer);
@@ -628,11 +648,11 @@ final class NativeInboxView {
             button.setPadding(dp(4), dp(15), dp(4), dp(15));
             footer.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
         }
-        root.addView(footer, new LinearLayout.LayoutParams(-1, -2));
+        page.addView(footer, new LinearLayout.LayoutParams(-1, -2));
         composition = new LinearLayout(context);
         composition.setOrientation(LinearLayout.VERTICAL);
         composition.setVisibility(View.GONE);
-        root.addView(composition, new LinearLayout.LayoutParams(-1, -2));
+        page.addView(composition, new LinearLayout.LayoutParams(-1, -2));
         NativeSendFlow.Sender sender = controller.sender();
         adapter.onResize(change -> {
             boolean follow = rows.atEnd();
@@ -640,12 +660,12 @@ final class NativeInboxView {
             if (follow) rows.followEnd();
         });
         if (features != null && sender != null) adapter.showDrafts(features.drafts(), sender::allowed);
-        int beforeBar = root.getChildCount();
-        sendBar = sender == null ? null : new NativeSendBar(context, root, density, sender, () -> {
+        int beforeBar = page.getChildCount();
+        sendBar = sender == null ? null : new NativeSendBar(context, page, density, sender, () -> {
             showBanner();
             showWaiting();
         }, features);
-        composerView = sendBar == null ? null : root.getChildAt(beforeBar);
+        composerView = sendBar == null ? null : page.getChildAt(beforeBar);
         if (sendBar != null && features != null) features.composer(sendBar);
         if (sendBar != null) {
             sendBar.onHeldChange(this::chatChanged);
@@ -658,7 +678,7 @@ final class NativeInboxView {
         options = new LinearLayout(context);
         options.setOrientation(LinearLayout.VERTICAL);
         options.setVisibility(View.GONE);
-        root.addView(options, new LinearLayout.LayoutParams(-1, -2));
+        page.addView(options, new LinearLayout.LayoutParams(-1, -2));
         if (readOnly) {
             rows.watchEdges(this::loadAhead);
             rows.watchPlace(() -> {
@@ -667,6 +687,10 @@ final class NativeInboxView {
             }, () -> jumping = null);
             rows.watchCover(features == null ? null : features::rest);
         }
+        if (tabbed) {
+            tabs = new MainTabs(context, palette, features::tabIcon, this::pressTab);
+            root.addView(tabs.view, new LinearLayout.LayoutParams(-1, -2));
+        } else tabs = null;
         controller.setListener(this::render);
         render(controller.state());
         refreshTimes();
@@ -995,12 +1019,11 @@ final class NativeInboxView {
             showHeaderPicture(history && !scoped ? state.selectedThreadId : null);
             ++headingGeneration;
             if (readOnly && (history || scoped)) refreshHeading();
-            // The signed-in list searches messages from its search box; Settings lead to the status.
+            // The signed-in list searches messages from its search box; Menu leads to Settings and the status.
             showAction(messages, chats && !readOnly);
             showAction(unreadOnly, chats && readOnly);
             if (compose != null) showAction(compose, chats);
-            if (settings != null) showAction(settings, chats);
-            boolean root = settings != null && chats;
+            boolean root = tabbed && chats;
             back.setVisibility(root ? View.GONE : View.VISIBLE);
             titles.setPadding(root ? dp(16) : 0, 0, dp(10), 0);
             boolean opens = features != null && history && !scoped;
@@ -1041,6 +1064,7 @@ final class NativeInboxView {
             }
         }
         showRecents();
+        showTabs();
         boolean offer = readOnly && state.screen == Screen.THREADS && state.list == ThreadList.CHATS
                 && NativeInboxController.hasQueryText(state.query);
         showAction(searchMessages, offer);
@@ -1326,6 +1350,100 @@ final class NativeInboxView {
         showRecents();
     }
 
+    /** The bar, the Menu page and the numbers, as the screen on show has them. */
+    private void showTabs() {
+        if (tabs == null || disposed || displayed == null) return;
+        boolean list = onChatList();
+        boolean searching = searchInUse || NativeInboxController.hasQueryText(query(displayed));
+        TabRules.Tab chosen = controller.menuTab() ? TabRules.Tab.MENU : TabRules.Tab.CHATS;
+        boolean menu = TabRules.menu(chosen, list);
+        if (menu && menuPage == null) buildMenu();
+        if (menuPage != null) menuPage.setVisibility(menu ? View.VISIBLE : View.GONE);
+        chatsPage.setVisibility(menu ? View.GONE : View.VISIBLE);
+        tabs.view.setVisibility(TabRules.bar(list, searching) ? View.VISIBLE : View.GONE);
+        tabs.choose(chosen);
+        NativeInboxController.Pane pane = displayed.threads;
+        if (!list || searching || !pane.loaded || pane.rows == countedRows) return;
+        countedRows = pane.rows;
+        int unread = 0;
+        // As the rows' own dots have it, over the chats loaded so far.
+        for (NativeInbox.Message row : pane.rows) if (row.unread > 0 || row.marked) unread++;
+        tabs.count(TabRules.Tab.CHATS, unread);
+        // After this frame: the first one must not wait for a second list.
+        tabs.view.post(() -> {
+            if (!disposed) features.requestsWaiting(waiting -> {
+                if (!disposed) tabs.count(TabRules.Tab.MENU, waiting);
+            });
+        });
+    }
+
+    private void pressTab(TabRules.Tab tab) {
+        if (!sameRoute(controller.state()) || !onChatList()) return;
+        hideKeyboard();
+        boolean menu = tab == TabRules.Tab.MENU;
+        if (menu == controller.menuTab()) {
+            if (!menu && adapter.getCount() > 0) rows.restorePosition(0, 0);
+            return;
+        }
+        if (menu) saveViewport();
+        controller.menuTab(menu);
+        showTabs();
+        if (menu) readOwnName();
+    }
+
+    /** A chat asked for from outside, or a tap on the chats' own notification, is under Chats. */
+    void showChats() {
+        if (disposed) return;
+        controller.menuTab(false);
+        showTabs();
+    }
+
+    private void buildMenu() {
+        menuPage = new LinearLayout(context);
+        menuPage.setOrientation(LinearLayout.VERTICAL);
+        TextView title = label(TabRules.Tab.MENU.title, 21, palette.ink, true);
+        title.setPadding(dp(16), dp(12), dp(16), dp(8));
+        ScreenParts.heading(title);
+        menuPage.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout content = new LinearLayout(context);
+        content.setOrientation(LinearLayout.VERTICAL);
+        ScrollView scroll = new ScrollView(context);
+        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+        menuPage.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        menuList = new SettingsList(content, palette, new SettingsList.Host() {
+            @Override public android.graphics.drawable.Drawable icon(SettingsRows.Row row) {
+                return features.menuIcon(row);
+            }
+            @Override public void avatar(TextView picture) { features.ownAvatar(picture); }
+            @Override public void press(SettingsRows.Id id) { pressMenu(id); }
+            @Override public void set(SettingsRows.Id id, boolean on) {}
+        });
+        screen.addView(menuPage, 1, new LinearLayout.LayoutParams(-1, 0, 1));
+        fillMenu();
+        readOwnName();
+    }
+
+    private void fillMenu() { menuList.show(features.ownAccount(), ownName, SettingsRows.menu()); }
+
+    private void readOwnName() {
+        features.ownName(name -> {
+            if (disposed || name.equals(ownName)) return;
+            ownName = name;
+            fillMenu();
+        });
+    }
+
+    private void pressMenu(SettingsRows.Id id) {
+        if (!sameRoute(controller.state()) || !onChatList() || !controller.menuTab()) return;
+        switch (id) {
+            case REQUESTS: showList(ThreadList.REQUESTS); break;
+            case ARCHIVED: showList(ThreadList.ARCHIVED); break;
+            case SPAM: showList(ThreadList.SPAM); break;
+            case SETTINGS: features.openSettings(); break;
+            default: break;
+        }
+    }
+
     private boolean onChatList() {
         return displayed != null && displayed.screen == Screen.THREADS && displayed.list == ThreadList.CHATS;
     }
@@ -1341,6 +1459,7 @@ final class NativeInboxView {
         else recents.show(threads);
         // The list keeps its place underneath, unseen and unread by TalkBack.
         rows.setVisibility(threads.isEmpty() ? View.VISIBLE : View.INVISIBLE);
+        showTabs();
     }
 
     /** A chat opened from a filtered list or from the search of all chats. */
@@ -1560,6 +1679,7 @@ final class NativeInboxView {
 
     /** A notification ends at the newest message of its chat, also when the reader was elsewhere in it. */
     void openAtNewest(String thread) {
+        controller.menuTab(false);
         if (disposed) return;
         controller.openThread(thread);
         toNewest();
@@ -2655,7 +2775,7 @@ final class NativeInboxView {
         return true;
     }
 
-    /** Opens a folder list over the chat list, from Settings. Ignored on any other screen. */
+    /** Opens a folder list over the chat list, from Menu. Ignored on any other screen. */
     void showList(ThreadList list) {
         if (disposed) return;
         saveViewport();
@@ -2679,6 +2799,10 @@ final class NativeInboxView {
             if (waitForDraft(NativeInboxEditor.Destination.BACK)) return;
         }
         State state = controller.state();
+        if (tabbed && controller.menuTab() && state.screen == Screen.THREADS && state.list == ThreadList.CHATS) {
+            showChats();
+            return;
+        }
         if (state.screen == Screen.THREADS && state.list == ThreadList.CHATS || only != null
                 && state.screen == Screen.HISTORY && state.selectedMessageId == null && state.searchThreadId == null)
             onExit.run();
@@ -2727,10 +2851,9 @@ final class NativeInboxView {
         chatMenu.setTextColor(text);
         chatCall.setTextColor(text);
         chatVideo.setTextColor(text);
-        if (settings != null) settings.setTextColor(text);
         if (compose != null) compose.setTextColor(text);
         features.styleHeader(back, find, chatCall, chatVideo, chatMenu);
-        features.styleListHeader(compose, settings);
+        features.styleListHeader(compose);
     }
 
     /** Refresh presentation on the existing pane. Keep its editor and scroll anchor. */

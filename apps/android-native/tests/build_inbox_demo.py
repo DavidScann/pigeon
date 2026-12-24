@@ -17,8 +17,9 @@ Use --chat for the signed-in layout with a synthetic database, a sender that
 always refuses and no network. Its permissions are for data saver, app lock, one
 made-up notification that a bubble can come from, and reading the emulator's own
 gallery in the attach sheet. It accepts a single-ABI production build.
-The gear in its chat list header opens Settings, with made-up values; Dark mode
-works there, and Log out only asks and writes a log line.
+The Menu tab under its chat list leads to Message requests, Archive, Spam and
+Settings, with made-up values; Dark mode works there, and Log out only asks and
+writes a log line.
 Use --updates for a separate Update test. Apply the same packet while reading
 the production inbox. The controls are compiled into the test launcher only.
 """

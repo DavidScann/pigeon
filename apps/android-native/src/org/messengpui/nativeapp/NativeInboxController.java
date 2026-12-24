@@ -357,8 +357,10 @@ final class NativeInboxController implements AutoCloseable {
         private final Pane replyOrigin, chats, results;
         private final ServerSearch server;
         private final boolean matchWasVisible;
+        private final boolean menuTab;
 
         private SavedState(NativeInboxController owner, boolean matchWasVisible) {
+            menuTab = owner.menuTab;
             this.matchWasVisible = matchWasVisible;
             path = owner.path;
             account = owner.account;
@@ -436,6 +438,12 @@ final class NativeInboxController implements AutoCloseable {
     private List<NativeInbox.Message> mergedSaved, mergedHits, merged;
     // `threads` is the list on show. While it is a folder, Chats waits here with its place.
     private ThreadList list = ThreadList.CHATS;
+    /** The Menu tab is the chosen one. The screen's alone, kept here so that it is saved with the place. */
+    private boolean menuTab;
+
+    boolean menuTab() { return menuTab; }
+
+    void menuTab(boolean chosen) { menuTab = chosen; }
     private Pane chats = Pane.EMPTY;
     private long revision;
     private boolean closed;
@@ -710,6 +718,7 @@ final class NativeInboxController implements AutoCloseable {
             origin = null;
             replyOrigin = null;
             list = ThreadList.CHATS;
+            menuTab = false;
             threads = results = history = chats = Pane.EMPTY;
             forgetServerLocked();
             return Change.READ;
@@ -1200,6 +1209,7 @@ final class NativeInboxController implements AutoCloseable {
             server = saved.server;
             history = previous.history;
             list = previous.list;
+            menuTab = saved.menuTab;
             chats = saved.chats;
             editor = saved.editor;
             position = saved.position;

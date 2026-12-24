@@ -79,8 +79,9 @@ final class SettingsList {
             ScreenParts.centered(content, shown, 12);
         }
         for (SettingsRows.Section section : sections) {
-            content.addView(ScreenParts.sectionHeading(context, section.heading, palette.muted),
-                    new LinearLayout.LayoutParams(-1, -2));
+            if (!section.heading.isEmpty())
+                content.addView(ScreenParts.sectionHeading(context, section.heading, palette.muted),
+                        new LinearLayout.LayoutParams(-1, -2));
             for (SettingsRows.Row row : section.rows)
                 content.addView(row(context, row), new LinearLayout.LayoutParams(-1, -2));
         }
