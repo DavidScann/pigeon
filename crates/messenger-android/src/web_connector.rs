@@ -1115,7 +1115,7 @@ pub(crate) fn send_kind(inbox: &std::path::Path, account: &str, thread_id: &str)
     }
     if route.blocked { return SEND_BLOCKED; }
     if route.held.is_some() { return SEND_HELD_HIDDEN; }
-    if matches!(route.peer, ThreadPeer::Peer(_) | ThreadPeer::Group) { SEND_ENCRYPTED }
+    if matches!(route.peer, ThreadPeer::Peer(_) | ThreadPeer::Itself | ThreadPeer::Group) { SEND_ENCRYPTED }
     else if plain::key(thread_id).is_some() && plain::plain_route(route) { SEND_PLAIN }
     else { SEND_READ_ONLY }
 }
@@ -2731,10 +2731,10 @@ mod tests {
         let mut store = InboxStore::open(&path, account).unwrap();
         let meta = |id: &str, encrypted: bool| ThreadMeta { thread_id: id.into(), name: None, kind: if id.starts_with('g') {16} else if encrypted {15} else if id=="12" {2} else {1}, encrypted,
             last_activity_ms: 1, unread_count: None, has_messages: false };
-        store.upsert_threads(account, &[meta("a", true), meta("11", false), meta("c", true), meta("12", false), meta("d", true), meta("odd", false), meta("g", true), meta("g-left", true)]).unwrap();
+        store.upsert_threads(account, &[meta("a", true), meta("11", false), meta("c", true), meta("12", false), meta("d", true), meta("e", true), meta("odd", false), meta("g", true), meta("g-left", true)]).unwrap();
         let add = |thread: &str, who: &str| ParticipantChange::Add { thread_id: thread.into(), contact_id: who.into() };
         store.apply_participants(account, &[add("a", account), add("a", "100000000000002"), add("11", account), add("11", "100000000000002"), add("12", account), add("12", "2"), add("12", "3"),
-            add("c", account), add("c", "2"), add("c", "3"), add("d", account),
+            add("c", account), add("c", "2"), add("c", "3"), add("d", account), add("e", "2"),
             add("g", account), add("g", "2"), add("g", "3"), add("g-left", "2"), add("g-left", "3")]).unwrap();
         drop(store);
         assert_eq!(send_kind(&path, account, "a"), SEND_ENCRYPTED);
@@ -2743,7 +2743,8 @@ mod tests {
         assert_eq!(send_kind(&path, account, "g"), SEND_ENCRYPTED, "encrypted group");
         assert_eq!(send_kind(&path, account, "g-left"), SEND_READ_ONLY, "encrypted group we left");
         assert_eq!(send_kind(&path, account, "c"), SEND_READ_ONLY, "a one-to-one chat with a third person");
-        assert_eq!(send_kind(&path, account, "d"), SEND_READ_ONLY, "encrypted, alone");
+        assert_eq!(send_kind(&path, account, "d"), SEND_ENCRYPTED, "the chat with ourselves");
+        assert_eq!(send_kind(&path, account, "e"), SEND_READ_ONLY, "encrypted, alone, and not us");
         assert_eq!(send_kind(&path, account, "odd"), SEND_READ_ONLY, "plain but not a numeric key");
         assert_eq!(send_kind(&path, account, "missing"), SEND_READ_ONLY, "unknown");
         assert_eq!(send_kind(&path, "100000000000009", "11"), SEND_READ_ONLY, "another account's view");

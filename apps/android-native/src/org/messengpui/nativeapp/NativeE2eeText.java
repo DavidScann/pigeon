@@ -107,6 +107,7 @@ final class NativeE2eeText {
             case "invalid_text": return "the message is empty or too long";
             case "device_lookup_failed": case "device_lookup_timed_out": return "Messenger did not list the recipient's devices";
             case "no_devices": return "the recipient has no devices to send to";
+            case "no_other_device": return "no other device to deliver to";
             case "bundle_unavailable": case "bundle_timed_out": case "bad_bundle": return "the recipient's keys could not be fetched";
             case "identity_changed": return "a device's security key changed; nothing was sent";
             case "upload_failed": return "attachment upload failed";

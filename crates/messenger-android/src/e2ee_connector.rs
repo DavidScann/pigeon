@@ -982,6 +982,9 @@ pub(crate) fn execute_send(sender: &mut impl TextSender, store: &mut InboxStore,
         Ok(ThreadPeer::NotEncrypted) => return finish(E2eeSend::not_sent(NOT_ENCRYPTED)),
         Ok(ThreadPeer::NotOneToOne) => return finish(E2eeSend::not_sent(NOT_ONE_TO_ONE)),
         Ok(ThreadPeer::Unknown) => return finish(E2eeSend::not_sent(UNKNOWN_THREAD)),
+        // The chat with ourselves: the account is the person, and the client sends to our other
+        // devices only. Typing and read marks are never sent into it (`Chat::of` has no route).
+        Ok(ThreadPeer::Itself) => Chat::Person(account.to_owned()),
         Ok(route) => match Chat::of(route, thread_id) {
             Some(chat) => chat,
             None => return finish(E2eeSend::not_sent(UNKNOWN_THREAD)),
@@ -3728,6 +3731,38 @@ mod tests {
         }
         assert!(sender.calls.is_empty(), "the client was never involved");
         assert!(store.message("7000000000000000042").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_chat_with_ourselves_is_sent_to_our_own_account_and_saved_in_its_thread() {
+        use messenger_core::sqlite::inbox::{ParticipantChange, ThreadMeta};
+        const SELF_THREAD: &str = "3234567890123456";
+        let dir = scratch("send-self");
+        let account = ACCOUNT.to_string();
+        let mut store = inbox_for_sends(&dir);
+        store.upsert_threads(&account, &[ThreadMeta { thread_id: SELF_THREAD.into(), name: None, kind: 15, encrypted: true,
+            last_activity_ms: 1, unread_count: None, has_messages: false }]).unwrap();
+        store.apply_participants(&account, &[ParticipantChange::Add { thread_id: SELF_THREAD.into(), contact_id: account.clone() }]).unwrap();
+        let shared = Shared::new(true);
+        let mut sequence = 0;
+        let mut sender = Scripted::new(SendOutcome::Confirmed(Confirmation { server_time: Some(1_700_000_050), server_id: None, devices_stale: false }));
+        let state = execute_send(&mut sender, &mut store, &shared, &account, &mut sequence, &job(1, SELF_THREAD, "note to self"));
+        assert_eq!(state, E2eeSend::Confirmed);
+        assert_eq!(sender.calls, [(account.clone(), "note to self".len())], "addressed to our own user, nobody else");
+        assert!(store.message("7000000000000000042").unwrap().is_some_and(|m| m.thread_id == SELF_THREAD && m.sender_id == account));
+        // The client refusing for want of another device is reported as it is.
+        let mut alone = Scripted::new(SendOutcome::NotSent(NotSentReason::NoOtherDevice));
+        let state = execute_send(&mut alone, &mut store, &shared, &account, &mut sequence, &job(2, SELF_THREAD, "again"));
+        assert_eq!(state, E2eeSend::NotSent { reason: "no_other_device", code: 18 });
+        // Typing and read marks are never sent into it.
+        assert!(Chat::of(ThreadPeer::Itself, SELF_THREAD).is_none());
+        // With sending off, nothing is asked of the client.
+        let off = Shared::new(false);
+        let mut quiet = Scripted::new(SendOutcome::NotSent(NotSentReason::NotOnline));
+        execute_send(&mut quiet, &mut store, &off, &account, &mut sequence, &job(3, SELF_THREAD, "x"));
+        assert!(quiet.calls.is_empty());
+        assert_eq!(web_connector::send_kind(&dir.join("inbox.sqlite"), &account, SELF_THREAD), web_connector::SEND_ENCRYPTED);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
