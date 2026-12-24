@@ -61,7 +61,7 @@ fn links_survive_a_reopen_and_the_newest_one_wins() {
 }
 
 #[test]
-fn only_private_threads_with_both_members_can_use_a_peer_picture() {
+fn only_private_threads_can_use_a_members_picture() {
     let db = Database::new();
     let mut store = InboxStore::open(&db.path(), ME).unwrap();
     store.upsert_contacts(ME, &[ContactName { contact_id: "7".into(), name: Some("Alex Example".into()) }]).unwrap();
@@ -74,9 +74,10 @@ fn only_private_threads_with_both_members_can_use_a_peer_picture() {
         meta("missing",1)]).unwrap();
     store.apply_participants(ME, &[add("partial",ME),add("partial","7"),add("direct",ME),
         add("direct","8"),add("missing","7")]).unwrap();
-    assert_eq!(sorted(store.stored_pictures(ME).unwrap()).peers, vec![("direct".into(),"8".into()),("t1".into(),"7".into())]);
+    assert_eq!(sorted(store.stored_pictures(ME).unwrap()).peers, vec![("alone".into(),ME.into()),("direct".into(),"8".into()),("t1".into(),"7".into())]);
+    // "alone" is the encrypted chat with yourself, which shows your own picture.
     let ids: Vec<_> = ["t1", "g", "partial", "alone", "direct", "missing", "direct"].map(String::from).to_vec();
-    assert_eq!(store.picture_peers(ME,&ids).unwrap(), vec![Some("7".into()),None,None,None,Some("8".into()),None,Some("8".into())]);
+    assert_eq!(store.picture_peers(ME,&ids).unwrap(), vec![Some("7".into()),None,None,Some(ME.into()),Some("8".into()),None,Some("8".into())]);
     store.apply_participants(ME, &[add("direct","9")]).unwrap();
     assert_eq!(store.picture_peers(ME,&ids).unwrap()[4], None);
     assert!(store.picture_peers("wrong",&ids).is_err());

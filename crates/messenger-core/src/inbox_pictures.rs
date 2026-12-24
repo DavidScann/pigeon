@@ -46,12 +46,14 @@ pub struct StoredPictures {
 }
 
 // A partially synced group can have two participants. Only confirmed private
-// threads can substitute the other person's photo for a thread picture.
+// threads can substitute the other person's photo for a thread picture. The
+// encrypted chat with yourself, whose one participant is the account, shows its own.
 const PEERS: &str = "SELECT t.thread_id,p.contact_id FROM inbox_threads t
-    JOIN inbox_participants p ON p.thread_id=t.thread_id AND p.contact_id<>?1
+    JOIN inbox_participants p ON p.thread_id=t.thread_id AND (p.contact_id<>?1 OR t.kind=15
+        AND NOT EXISTS(SELECT 1 FROM inbox_participants other WHERE other.thread_id=t.thread_id AND other.contact_id<>?1))
     WHERE ((t.kind=15 AND t.encrypted=1) OR (t.kind=1 AND t.encrypted=0))
       AND EXISTS(SELECT 1 FROM inbox_participants me WHERE me.thread_id=t.thread_id AND me.contact_id=?1)
-      AND (SELECT count(*) FROM inbox_participants q WHERE q.thread_id=t.thread_id)=2";
+      AND (SELECT count(*) FROM inbox_participants q WHERE q.thread_id=t.thread_id)=2-(p.contact_id=?1)";
 
 fn exact(connection: &Connection) -> Result<bool, StorageError> {
     let schema: Option<String> = connection.query_row(

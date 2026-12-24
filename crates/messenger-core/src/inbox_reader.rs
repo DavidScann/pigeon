@@ -420,8 +420,9 @@ impl InboxReader {
             if let Some(needle) = &needle {
                 let contains = |value: &str| value.to_lowercase().contains(needle);
                 let mut found = contains(&thread.thread_id) || thread.name.as_deref().is_some_and(contains)
-                    || latest.as_ref().is_some_and(|p| contains(&p.sender_id)
-                        || p.sender_name.as_deref().is_some_and(contains)
+                    // Our own name would find every chat we wrote in last.
+                    || latest.as_ref().is_some_and(|p| p.sender_id != account && (contains(&p.sender_id)
+                        || p.sender_name.as_deref().is_some_and(contains))
                         || (!p.unsent && contains(&p.excerpt)));
                 if !found && let Some(members) = &mut members {
                     let mut names = members.query([thread.thread_id.as_str(), account])?;

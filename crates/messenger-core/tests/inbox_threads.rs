@@ -602,6 +602,10 @@ fn search_chats_fills_pages_across_nonmatching_heads_and_checks_its_scope() {
         messages:vec![message("m0","hidden","old Zoë",1),message("m1","hidden","removed Zoë",2),
             message("m2","orphan","latest Zoë",14),message("m3","c",&("🚲".repeat(160)+"Zoë"),10)]}).unwrap();
     store.apply_unsend(owner,"m1","friend").unwrap();
+    // The account wrote last in "hidden": its own name must not find every such chat.
+    let own=InboxMessage {sender_id:owner.into(),..message("m4","hidden","mine",40)};
+    store.apply_batch(&InboxBatch {account:owner.into(),expected_checkpoint:Some("search".into()),
+        next_checkpoint:"search2".into(),messages:vec![own]}).unwrap();
     let mut reader=InboxReader::default();
     let path=db.path();
     let query="  ZOË ";
@@ -621,6 +625,7 @@ fn search_chats_fills_pages_across_nonmatching_heads_and_checks_its_scope() {
     let unfiltered=reader.thread_summaries_page(&path,owner,None,2).unwrap();
     assert!(reader.search_chats(&path,owner,query,unfiltered.next_cursor.as_deref(),2).is_err());
     assert_eq!(reader.search_chats(&path,owner,"%_",None,2).unwrap().rows[0].thread.thread_id,"d");
+    assert_eq!(reader.search_chats(&path,owner,"MINE",None,2).unwrap().rows[0].thread.thread_id,"hidden");
     for no_match in ["never match the owner", "old Zoë", "removed Zoë", "Daily' OR 1=1"] {
         let page=reader.search_chats(&path,owner,no_match,None,20).unwrap();
         assert!(page.rows.is_empty() && page.next_cursor.is_none());
