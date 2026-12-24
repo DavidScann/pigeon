@@ -298,10 +298,10 @@ fn an_inbox_from_before_the_people_index_lists_the_same_and_gains_it_on_open() {
     assert_eq!(list(&dir, ThreadList::Unread), with);
 }
 
-/// The pinned section's condition is the one `shown` has always been there, however the people
-/// are restricted and blocked.
+/// A pinned chat is left out only when it is itself a restricted person's chat, as on the main
+/// list, however the people are restricted and blocked.
 #[test]
-fn the_pinned_section_keeps_the_condition_it_always_had() {
+fn the_pinned_section_hides_only_restricted_chats() {
     let dir = Dir::new("pinned-condition");
     let mut store = chats(&dir);
     for (n, chat) in ["8", "500", "600", "700", "12"].into_iter().enumerate() {
@@ -320,24 +320,22 @@ fn the_pinned_section_keeps_the_condition_it_always_had() {
             .collect::<Result<_, _>>()
             .unwrap()
     };
-    let same = |label: &str| {
-        let was = kept(&shown("p.thread_id"));
-        assert_eq!(kept(&shown_pinned()), was, "{label}");
-        was
-    };
-    assert_eq!(same("nobody").len(), 5);
+    let pinned = || kept(&shown_among("p.thread_id"));
+    let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(pinned(), ids(&["12", "500", "600", "700", "8"]), "nobody");
     store.set_restricted("1", "12", true).unwrap();
-    assert_eq!(same("a person with their own chat ID").len(), 4);
+    assert_eq!(pinned(), ids(&["500", "600", "700", "8"]), "a person with their own chat ID");
     store.set_blocked("1", &[("12".into(), true)]).unwrap();
-    assert_eq!(same("the same person blocked").len(), 5);
+    assert_eq!(pinned(), ids(&["12", "500", "600", "700", "8"]), "the same person blocked");
+    // Groups with a restricted member stay, and so does every other pinned chat.
     store.set_restricted("1", "9", true).unwrap();
-    same("a person in an encrypted one-to-one");
+    assert_eq!(pinned(), ids(&["12", "600", "700", "8"]), "a person in an encrypted one-to-one");
     store.set_restricted("1", "8", true).unwrap();
-    same("a person in a group and a plain one-to-one");
+    assert_eq!(pinned(), ids(&["12", "600", "700"]), "a person in a group and a plain one-to-one");
     store
         .set_blocked("1", &[("12".into(), false), ("9".into(), true)])
         .unwrap();
-    same("blocks moved");
+    assert_eq!(pinned(), ids(&["500", "600", "700"]), "blocks moved");
 }
 
 #[test]

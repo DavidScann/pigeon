@@ -734,7 +734,7 @@ impl InboxStore {
             let scan_limit = if filter.is_some() { -1 } else { (limit + 1) as i64 };
             // Pinned chats, then the rest. A cursor past the pins reads the rest alone.
             let pins = (lifted && (after.is_none() || among_pins))
-                .then(|| pinned_chats::section_sql(&within_as("p.thread_id", |_| restrictions::shown_pinned())));
+                .then(|| pinned_chats::section_sql(&within("p.thread_id")));
             let sections = [
                 pins.map(|sql| (sql, after.as_ref(), true)),
                 Some((sql, if among_pins { None } else { after.as_ref() }, false)),
