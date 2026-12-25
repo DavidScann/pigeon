@@ -58,7 +58,10 @@ public final class WebInboxTextTest {
                 true, NativeInbox.KIND_TEXT, false, true, null).unsentNotice(false));
         eq("Ada sent a photo.", NativeWebInbox.preview(bare(NativeInbox.KIND_IMAGE, "Team"), false));
         eq("You sent a voice message.", NativeWebInbox.preview(bare(NativeInbox.KIND_VOICE, "Team"), true));
-        eq("Sent a sticker.", NativeWebInbox.preview(bare(NativeInbox.KIND_STICKER, "Ada"), false));
+        // Named in a chat of two as well, unless nobody knows the name.
+        eq("Ada sent a sticker.", NativeWebInbox.preview(bare(NativeInbox.KIND_STICKER, "Ada"), false));
+        eq("Sent a sticker.", NativeWebInbox.preview(new NativeInbox.Message("1", "1", "8", "", 1_000L, null, null,
+                "Ada", true, 1, null, true, NativeInbox.KIND_STICKER, false, false, null), false));
         eq("You sent a GIF.", NativeWebInbox.preview(bare(NativeInbox.KIND_GIF, "Team"), true));
         eq("Ada sent a GIF.", NativeWebInbox.preview(
                 bare(NativeInbox.KIND_GIF, "Team").with(null, NativeInbox.Activity.EMPTY), false));
@@ -84,6 +87,14 @@ public final class WebInboxTextTest {
             int kind = NativeInbox.KIND_VIEW_ONCE + i;
             if (!NativeInbox.Message.unshown(kind)) throw new AssertionError("unshown " + kind);
             eq(lines[i], bare(kind, "Ada").display());
+            // The list has Messenger's own words for a location.
+            if (kind == NativeInbox.KIND_LOCATION || kind == NativeInbox.KIND_LIVE_LOCATION) {
+                String thing = kind == NativeInbox.KIND_LOCATION ? "a location." : "a live location.";
+                eq("Ada sent " + thing, NativeWebInbox.preview(bare(kind, "Ada"), false));
+                eq("Ada sent " + thing, NativeWebInbox.preview(bare(kind, "Team"), false));
+                eq("You sent " + thing, NativeWebInbox.preview(bare(kind, "Team"), true));
+                continue;
+            }
             eq(lines[i], NativeWebInbox.preview(bare(kind, "Ada"), false));
             eq("Ada: " + lines[i], NativeWebInbox.preview(bare(kind, "Team"), false));
             eq("You: " + lines[i], NativeWebInbox.preview(bare(kind, "Team"), true));
