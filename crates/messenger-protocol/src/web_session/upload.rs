@@ -148,8 +148,42 @@ impl PlainUploads {
         if thread_key <= 0 {
             return Err(UploadError::InvalidRequest);
         }
-        let mut url = Url::parse(self.host.origin()).map_err(|_| UploadError::InvalidRequest)?;
-        url.set_path("/ajax/mercury/upload.php");
+        let url = format!("{}/ajax/mercury/upload.php", self.host.origin());
+        let referer = format!("{}t/{thread_key}/", self.host.messages_url());
+        let fields: &[(&str, &str)] = if voice_note { &[("voice_clip", "true")] } else { &[] };
+        let body = self.multipart(http, &url, &referer, fields, (name, mime), source, length, timeout)?;
+        uploaded_id(&body).ok_or(UploadError::InvalidResponse)
+    }
+
+    /// Uploads the photo of a story, as the page's own composer does, and returns its number. It is
+    /// shown to nobody until a story is made of it. One POST, never repeated.
+    pub fn story_photo(&self, http: &impl Http, account: &str, jpeg: Zeroizing<Vec<u8>>) -> Result<String, UploadError> {
+        if !(1..=MAX_UPLOAD_BYTES).contains(&jpeg.len()) || self.host != WebHost::Facebook {
+            return Err(UploadError::InvalidRequest);
+        }
+        let length = jpeg.len() as u64;
+        let url = format!("https://upload.facebook.com/ajax/react_composer/attachments/photo/upload?av={account}");
+        let fields = [("source", "8"), ("profile_id", account), ("waterfallxapp", "comet_stories")];
+        let timeout = Some(Duration::from_secs(30 + length / 50_000));
+        let body = self.multipart(http, &url, &format!("{}/", self.host.origin()), &fields,
+            ("story.jpg", "image/jpeg"), Cursor::new(jpeg), length, timeout)?;
+        photo_id(&body).ok_or(UploadError::InvalidResponse)
+    }
+
+    /// One file after `fields`, with what every request of the page states in the address.
+    #[allow(clippy::too_many_arguments)]
+    fn multipart(
+        &self,
+        http: &impl Http,
+        address: &str,
+        referer: &str,
+        fields: &[(&str, &str)],
+        (name, mime): (&str, &str),
+        source: impl Read + Send + 'static,
+        length: u64,
+        timeout: Option<Duration>,
+    ) -> Result<Zeroizing<Vec<u8>>, UploadError> {
+        let mut url = Url::parse(address).map_err(|_| UploadError::InvalidRequest)?;
         let req = base36(self.next.fetch_add(1, Ordering::Relaxed));
         {
             let mut query = url.query_pairs_mut();
@@ -157,12 +191,15 @@ impl PlainUploads {
                 query.append_pair(key, if key == "__req" { &req } else { value });
             }
         }
+        let same_origin = address.starts_with(self.host.origin());
         let url = Zeroizing::new(String::from(url));
         let mut headers = self.headers.clone();
-        let referer = format!("{}t/{thread_key}/", self.host.messages_url());
+        if !same_origin {
+            headers.insert("sec-fetch-site", HeaderValue::from_static("same-site"));
+        }
         headers.insert(
             REFERER,
-            sensitive(&referer).map_err(|_| UploadError::InvalidRequest)?,
+            sensitive(referer).map_err(|_| UploadError::InvalidRequest)?,
         );
         let boundary: String = rand::thread_rng()
             .sample_iter(&Alphanumeric)
@@ -175,8 +212,8 @@ impl PlainUploads {
                 .map_err(|_| UploadError::InvalidRequest)?,
         );
         let mut prefix = String::new();
-        if voice_note {
-            prefix.push_str(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"voice_clip\"\r\n\r\ntrue\r\n"));
+        for (field, value) in fields {
+            prefix.push_str(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n"));
         }
         prefix.push_str(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"farr\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n"));
         let suffix = format!("\r\n--{boundary}--\r\n");
@@ -195,7 +232,7 @@ impl PlainUploads {
         if response.status != 200 || response.final_url != *url {
             return Err(UploadError::InvalidResponse);
         }
-        uploaded_id(&body).ok_or(UploadError::InvalidResponse)
+        Ok(body)
     }
 }
 
@@ -231,7 +268,18 @@ fn valid_name(name: &str, mime: &str, voice_note: bool) -> bool {
         .is_some_and(|(kind, sub)| token(kind) && token(sub))
 }
 
-fn uploaded_id(bytes: &[u8]) -> Option<i64> {
+/// The answer to a story's photo: `payload.photoID`.
+fn photo_id(bytes: &[u8]) -> Option<String> {
+    let decoded = accepted(bytes)?;
+    let id = match decoded.0.get("payload")?.get("photoID")? {
+        Value::String(id) => id.clone(),
+        id => id.as_u64()?.to_string(),
+    };
+    ((1..=20).contains(&id.len()) && id != "0" && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+}
+
+/// The answer, unless it is an error or sends elsewhere.
+fn accepted(bytes: &[u8]) -> Option<Scrubbed> {
     if bytes.is_empty() || bytes.len() > MAX_RESPONSE_BYTES {
         return None;
     }
@@ -243,6 +291,12 @@ fn uploaded_id(bytes: &[u8]) -> Option<i64> {
     {
         return None;
     }
+    Some(decoded)
+}
+
+fn uploaded_id(bytes: &[u8]) -> Option<i64> {
+    let decoded = accepted(bytes)?;
+    let root = decoded.0.as_object()?;
     let entry = match root.get("payload")?.get("metadata")? {
         Value::Array(items) if items.len() == 1 => items.first()?,
         Value::Object(index) if index.len() == 1 => index.get("0")?,
@@ -284,6 +338,17 @@ mod tests {
                     assert_eq!(uploaded_id(&json.as_bytes()[9..]), Some(i64::MAX));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_story_photo_is_known_by_its_number_only() {
+        let id = |json: &str| photo_id(json.as_bytes());
+        assert_eq!(id(r#"for (;;);{"payload":{"photoID":"122"}}"#).as_deref(), Some("122"));
+        assert_eq!(id(r#"{"payload":{"photoID":122},"error":0}"#).as_deref(), Some("122"));
+        for refused in [r#"{"payload":{"photoID":"122"},"error":1}"#, r#"{"payload":{"photoID":""}}"#, r#"{"payload":{"photoID":"0"}}"#,
+            r#"{"payload":{"photoID":"1 2"}}"#, r#"{"payload":{}}"#, ""] {
+            assert_eq!(id(refused), None, "{refused}");
         }
     }
 
