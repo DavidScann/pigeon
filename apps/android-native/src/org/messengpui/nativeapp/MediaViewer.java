@@ -55,7 +55,7 @@ final class MediaViewer {
         Drawable picture(MediaData data, int edge);
         boolean canForward(NativeInbox.Message row);
         /** The next four leave {@code data} to the viewer, and take a share of what they keep. */
-        void forward(NativeWebSession.Part part, String body, MediaData data, boolean loop);
+        void forward(NativeInbox.Message row, NativeWebSession.Part part, MediaData data, boolean loop);
         void share(NativeInbox.Message row, NativeWebSession.Part part, MediaData data, AttachmentExport copy);
         void gallery(MediaData data, AttachmentExport copy);
         void export(NativeInbox.Message row, NativeWebSession.Part part, MediaData data, AttachmentExport copy);
@@ -311,7 +311,7 @@ final class MediaViewer {
             Shown shown = load.held();
             MediaAlbum.Item item = album.current();
             if (shown != null && shown.data != null && item != null)
-                host.forward(shown.part, item.row.body, shown.data, shown.loop);
+                host.forward(item.row, shown.part, shown.data, shown.loop);
         });
         for (TextView action : new TextView[] {share, gallery, forward})
             actions.addView(action, new LinearLayout.LayoutParams(0, -2, 1));

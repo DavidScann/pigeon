@@ -209,7 +209,7 @@ public final class NativeInboxStateTest {
         check(NativeWebSession.typingNative(0,"other") == null && NativeWebSession.typingThreadsNative(0) == null,
                 "absent session has no typing activity");
         for (int kind : new int[]{NativeWebSession.SEND_PLAIN, NativeWebSession.SEND_ENCRYPTED}) {
-            check(NativeWebSession.sendMediaNative(0,kind,"other","a.png","image/png",new byte[]{0},false,false,false,0,0,new byte[0],"snow 🎿",false)==0,
+            check(NativeWebSession.sendMediaNative(0,kind,"other","a.png","image/png",new byte[]{0},false,false,false,0,0,new byte[0],"snow 🎿",false,false)==0,
                     "absent session refuses media");
             check(NativeWebSession.editNative(0,kind,"other","p1","test")==0, "absent session refuses edits");
             check(NativeWebSession.unsendNative(0,kind,"other","p1")==0, "absent session refuses unsends");

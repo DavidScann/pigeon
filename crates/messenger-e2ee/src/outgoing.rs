@@ -23,7 +23,7 @@ use messenger_protocol::{
     connector::Transport,
     e2ee_message::{
         Edit, EphemeralSetting, MediaStub, Point, Reaction, Revoke, SyncAction, EncodeError, encode_location_application, encode_mention_application, encode_reply_application, encode::{random_franking_key, random_padding_len}, encode_edit_application,
-        encode_reaction_application, encode_revoke_application, encode_sync_application, encode_text_application, encode_timer_application, encode_transport,
+        encode_forwarded_media, encode_forwarded_text, encode_reaction_application, encode_revoke_application, encode_sync_application, encode_text_application, encode_timer_application, encode_transport,
         encode::{encode_distribution_transport, encode_group_transport},
     },
 };
@@ -288,6 +288,9 @@ impl<T: Transport> Client<T> {
         self.timer = None;
         result
     }
+
+    /// Whether the next message sent says it was passed on from another. Texts and files only.
+    pub fn mark_next_forwarded(&mut self, forwarded: bool) { self.forwarded = forwarded; }
 
     pub fn send_media(&mut self, peer: &str, media: &messenger_protocol::e2ee_message::MediaStub, timeout: Duration) -> SendReport {
         self.send_payload(peer, Outgoing::Media(media), timeout)
@@ -670,6 +673,7 @@ impl<T: Transport> Client<T> {
         operation: Outgoing<'_>,
         timeout: Duration,
     ) -> Result<Prepared, NotSentReason> {
+        let forwarded = std::mem::take(&mut self.forwarded);
         if !self.is_online() {
             return Err(NotSentReason::NotOnline);
         }
@@ -689,6 +693,8 @@ impl<T: Transport> Client<T> {
             | Outgoing::Location(_) | Outgoing::Bump(_)));
         let setting = timer.as_ref().map(|timer| &timer.setting);
         let application = match operation {
+            Outgoing::Text(text) if forwarded => encode_forwarded_text(text, &franking_key, setting),
+            Outgoing::Media(stub) if forwarded => encode_forwarded_media(stub, &franking_key, setting),
             Outgoing::Text(text) => encode_text_application(text, &franking_key, setting),
             Outgoing::Reply { author, .. } if !in_group && author != own_user && author != chat.user =>
                 return Err(NotSentReason::InvalidRecipient),

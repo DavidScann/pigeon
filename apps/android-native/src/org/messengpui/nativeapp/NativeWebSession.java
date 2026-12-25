@@ -62,11 +62,12 @@ final class NativeWebSession {
     static native byte[] thumbnailNative(long handle, String thread, String messageId);
 
     /**
-     * One confirmed attachment on the checked route. Encrypted GIFs use an MP4 with the GIF flag.
+     * One confirmed attachment on the checked route. {@code forwarded} is told to readers of an encrypted chat only. Encrypted GIFs use an MP4 with the GIF flag.
      * A plain upload sends the original bytes. A zero result means nothing was queued.
      */
     static native long sendMediaNative(long handle, int route, String thread, String name, String mime, byte[] bytes, boolean sticker,
-            boolean gif, boolean voiceNote, int width, int height, byte[] thumbnail, String caption, boolean viewOnce);
+            boolean gif, boolean voiceNote, int width, int height, byte[] thumbnail, String caption, boolean viewOnce,
+            boolean forwarded);
 
     /** One text with mentions; {@code target} is the message replied to, or null. */
     static native long sendMentionNative(long handle, int route, String thread, String target, String text,
@@ -111,7 +112,13 @@ final class NativeWebSession {
      * up in the status JSON under {@code e2ee.sends}; see {@link NativeE2eeText#sendState}. There is no
      * way to ask for a repeat, and none must be built.
      */
-    static native long sendE2eeTextNative(long handle, String threadId, String text);
+    static native long sendE2eeTextNative(long handle, String threadId, String text, boolean forwarded);
+
+    /**
+     * Passes a saved message of a plain chat on to another plain chat by its ID, on the terms of
+     * {@link #sendTextNative}. Any other message ends as {@code unknown_message}, with nothing sent.
+     */
+    static native long forwardNative(long handle, String threadId, String messageId);
 
     /**
      * Queues where the person is for an encrypted chat, on the same terms as {@link #sendE2eeTextNative}.

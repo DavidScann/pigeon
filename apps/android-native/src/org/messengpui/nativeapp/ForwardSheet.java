@@ -79,14 +79,14 @@ final class ForwardSheet {
     private boolean loading, hidden, released, ticking;
 
     /**
-     * {@code text} or {@code count} {@code files} are what to send. {@code closed} runs when the person leaves the list;
+     * {@code from} is the message forwarded, or null. {@code text} or {@code count} {@code files} are what to send. {@code closed} runs when the person leaves the list;
      * {@code release} runs once, when what was pressed has ended too.
      */
     ForwardSheet(Activity activity, String account, Palette palette, BiConsumer<TextView, String> avatar,
-            NativeSendFlow.Sender sender, String title, CharSequence label, Bitmap picture, String text,
+            NativeSendFlow.Sender sender, ForwardFlow.Original from, CharSequence label, Bitmap picture, String text,
             ForwardFlow.Files files, int count, String initialCaption, Runnable closed, Runnable release) {
         this.count = count;
-        this.title = title;
+        this.title = ForwardFlow.Original.title(from);
         this.closed = closed;
         this.activity = activity;
         this.account = account;
@@ -96,7 +96,7 @@ final class ForwardSheet {
         this.picture = picture;
         this.release = release;
         this.path = new File(activity.getNoBackupFilesDir(), "web-inbox-" + account + ".sqlite").getPath();
-        this.flow = new ForwardFlow(sender, text, files, count, this::changed);
+        this.flow = new ForwardFlow(sender, from, text, files, count, this::changed);
         if (initialCaption != null) caption = captionField(activity, palette, initialCaption);
     }
 

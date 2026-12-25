@@ -284,7 +284,7 @@ final class VideoSends {
     }
 
     /** Main thread. The forward or share sheet for one video. Takes {@code video} over. */
-    void offer(String title, Offered video, String caption, String warning, Runnable closed, Runnable released) {
+    void offer(ForwardFlow.Original from, Offered video, String caption, String warning, Runnable closed, Runnable released) {
         NativeSendFlow.File[] made = new NativeSendFlow.File[2];
         ForwardFlow.Files forms = (index, route, done) -> {
             boolean encrypted = route == NativeSendFlow.Kind.ENCRYPTED;
@@ -297,7 +297,7 @@ final class VideoSends {
         String said = video.share.said();
         String note = joined(original ? warning : null, said);
         String label = video.as.name + " \u00b7 " + Formatter.formatFileSize(activity, video.share.original());
-        tools.showForward(title, label, null, null, WebChatTools.within(forms,
+        tools.showForward(from, label, null, null, WebChatTools.within(forms,
                 (index, encrypted) -> video.share.cannot(encrypted)), 1, caption, note, closed, () -> {
             video.cancel();
             tools.later(() -> {

@@ -1444,6 +1444,7 @@ mod jni_boundary {
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, route: jint, thread: JString<'_>, name: JString<'_>,
         mime: JString<'_>, bytes: JByteArray<'_>, sticker: jboolean, gif: jboolean, voice_note: jboolean,
         width: jint, height: jint, thumbnail: JByteArray<'_>, caption: JString<'_>, view_once: jboolean,
+        forwarded: jboolean,
     ) -> jlong {
         use messenger_e2ee::media::{kind_for, mp4_seconds, Upload, MAX_BYTES};
         use messenger_protocol::e2ee_message::MediaKind;
@@ -1480,7 +1481,7 @@ mod jni_boundary {
             let file = Upload {kind, name, mime, width:width as u32, height:height as u32,
                 thumbnail: Zeroizing::new(env.convert_byte_array(&thumbnail).ok()?), bytes, seconds,
                 gif: gif!=JNI_FALSE, voice_note: voice_note!=JNI_FALSE, view_once: view_once!=JNI_FALSE};
-            shared.enqueue(&thread, &caption, Some(file)).map(|v| v as jlong)
+            shared.enqueue(&thread, &caption, Some(file), forwarded!=JNI_FALSE).map(|v| v as jlong)
         })).ok().flatten().unwrap_or(0)
     }
 
@@ -1576,13 +1577,29 @@ mod jni_boundary {
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_sendE2eeTextNative(
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_id: JString<'_>, text: JString<'_>,
+        forwarded: jboolean,
     ) -> jlong {
         catch_unwind(AssertUnwindSafe(|| {
             let Some(shared) = super::session(handle as u64) else { return 0 };
             let Ok(thread_id) = crate::inbox_jni::identifier(&mut env,&thread_id) else { return 0 };
             let Ok(text) = crate::inbox_jni::read_text(&mut env,&text,super::MAX_TEXT_BYTES as i32) else { return 0 };
-            shared.queue_e2ee_text(&thread_id, &text).map_or(0, |request| request as jlong)
+            shared.enqueue(&thread_id, &text, None, forwarded != JNI_FALSE).map_or(0, |request| request as jlong)
         })).unwrap_or(0)
+    }
+
+    /// Passes a saved message of a plain chat on to another plain chat, by its ID: the server copies
+    /// it and says it was forwarded. A request ID, or 0. Never retried here; its outcome is that of
+    /// a text send.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_messengpui_nativeapp_NativeWebSession_forwardNative(
+        mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, thread_id: JString<'_>, message: JString<'_>,
+    ) -> jlong {
+        catch_unwind(AssertUnwindSafe(|| {
+            let shared = super::session(handle as u64)?;
+            let thread_id = crate::inbox_jni::identifier(&mut env,&thread_id).ok()?;
+            let message = crate::inbox_jni::identifier(&mut env,&message).ok()?;
+            shared.queue_forward(&thread_id, &message).map(|request| request as jlong)
+        })).ok().flatten().unwrap_or(0)
     }
 
     /// Where the person is, for an encrypted chat, after they confirmed it. 0 when refused:

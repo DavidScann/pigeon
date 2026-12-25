@@ -34,6 +34,17 @@ public final class ForwardFlowTest {
             sent.add(thread + "|" + kind + "|" + text);
             return next++;
         }
+        public long sendForwarded(String thread, Kind kind, String text) { return send(thread, kind, "passed on " + text); }
+        public long sendFileForwarded(String thread, Kind kind, NativeSendFlow.File file) {
+            long request = sendFile(thread, kind, file);
+            sent.set(sent.size() - 1, "passed on " + sent.get(sent.size() - 1));
+            return request;
+        }
+        public long forward(String thread, String message) {
+            if (!accept) return 0;
+            sent.add(thread + "|by ID " + message);
+            return next++;
+        }
         long[] far;
         public long[] progress(long request) { return far; }
         public long sendFile(String thread, Kind kind, NativeSendFlow.File file) {
@@ -51,6 +62,7 @@ public final class ForwardFlowTest {
     public static void main(String[] args) {
         oneAtATime();
         failuresAndUnknowns();
+        originals();
         files();
         captions();
         several();
@@ -122,6 +134,58 @@ public final class ForwardFlowTest {
         session.live = false;
         flow.refresh();
         check(flow.state("c") == State.UNKNOWN && !flow.press("c"), "the session ended first");
+    }
+
+    private static String last(Session session) { return session.sent.get(session.sent.size() - 1); }
+
+    private static void originals() {
+        Session session = new Session();
+        ForwardFlow.Original from = new ForwardFlow.Original("m1");
+        check("Forward".equals(ForwardFlow.Original.title(from)) && "Send to".equals(ForwardFlow.Original.title(null)), "titles");
+        ForwardFlow flow = new ForwardFlow(session, from, "hello", null, 1, () -> {});
+        flow.press("a");
+        session.answer(Kind.PLAIN);
+        check(last(session).equals("a|by ID m1"), "a plain chat gets the message itself");
+        session.end(1, "not_sent");
+        flow.refresh();
+        session.answer(Kind.PLAIN);
+        check(last(session).equals("a|PLAIN|passed on hello") && session.sent.size() == 2, "a proven miss goes as a copy");
+        session.end(2, "not_sent");
+        flow.refresh();
+        check(flow.state("a") == State.FAILED && session.sent.size() == 2, "once");
+        flow.press("b");
+        session.answer(Kind.PLAIN);
+        session.end(3, "unconfirmed");
+        flow.refresh();
+        check(flow.state("b") == State.UNKNOWN && session.sent.size() == 3 && session.checks.isEmpty(), "an unclear one never");
+        flow.press("c");
+        session.answer(Kind.PLAIN);
+        session.end(4, "rejected");
+        flow.refresh();
+        session.answer(Kind.PLAIN);
+        session.end(5, "confirmed");
+        flow.refresh();
+        check(flow.state("c") == State.SENT && last(session).equals("c|PLAIN|passed on hello"), "nor is a refusal the end");
+        flow.press("d");
+        session.answer(Kind.ENCRYPTED);
+        check(last(session).equals("d|ENCRYPTED|passed on hello"), "an encrypted chat gets a marked copy");
+
+        Session other = new Session();
+        List<Kind> prepared = new ArrayList<>();
+        NativeSendFlow.File file = new NativeSendFlow.File("a.png", "image/png", new byte[1], false, 1, 1, new byte[0]);
+        ForwardFlow.Files files = new ForwardFlow.Files() {
+            public void prepare(int index, Kind kind, Consumer<NativeSendFlow.File> done) { prepared.add(kind); done.accept(file); }
+            public String cannot(int index, Kind kind) { return "too large"; }
+        };
+        ForwardFlow whole = new ForwardFlow(other, from, null, files, 1, () -> {});
+        whole.press("a");
+        other.answer(Kind.PLAIN);
+        check(last(other).equals("a|by ID m1") && prepared.isEmpty(), "no file is made, and no size stands in the way");
+        ForwardFlow part = new ForwardFlow(other, new ForwardFlow.Original(null), null,
+                (index, kind, done) -> done.accept(file), 1, () -> {});
+        part.press("a");
+        other.answer(Kind.PLAIN);
+        check(last(other).equals("passed on a|PLAIN|file a.png"), "one of several goes as a copy");
     }
 
     private static void files() {

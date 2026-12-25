@@ -155,6 +155,8 @@ pub struct Client<T: Transport> {
     pub(crate) resending: bool,
     /// The disappearing setting of the send in progress; see [`Client::timed`].
     pub(crate) timer: Option<crate::outgoing::Disappearing>,
+    /// See [`Client::mark_next_forwarded`].
+    pub(crate) forwarded: bool,
 }
 
 /// A device-removal request in flight.
@@ -288,6 +290,7 @@ impl<T: Transport> Client<T> {
             answered: Attempts::default(),
             resending: false,
             timer: None,
+            forwarded: false,
         };
         client.settle();
         client

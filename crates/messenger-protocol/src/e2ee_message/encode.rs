@@ -84,7 +84,13 @@ impl std::error::Error for EncodeError {}
 /// Build the `MessageApplication` bytes for a text message.
 pub fn encode_text_application(text: &str, franking_key: &[u8; FRANKING_KEY_LEN], timer: Option<&EphemeralSetting>)
     -> Result<Vec<u8>, EncodeError> {
-    text_application(text, &[], None, franking_key, timer)
+    text_application(text, &[], None, franking_key, timer, false)
+}
+
+/// [`encode_text_application`] for a text passed on from another message.
+pub fn encode_forwarded_text(text: &str, franking_key: &[u8; FRANKING_KEY_LEN], timer: Option<&EphemeralSetting>)
+    -> Result<Vec<u8>, EncodeError> {
+    text_application(text, &[], None, franking_key, timer, true)
 }
 
 /// Where the sender is now, in the share form a working public client sends:
@@ -107,14 +113,14 @@ pub fn encode_location_application(point: super::Point, franking_key: &[u8; FRAN
     let mut armadillo = Writer::new();
     armadillo.message(1, &payload);
     // `SubProtocolPayload.armadillo = 7`.
-    Ok(envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, None, timer))
+    Ok(envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, None, timer, false))
 }
 
 /// A one-to-one reply carries a stanza ID and the quoted sender's bare
 /// Messenger JID. No copy of the original text is included.
 pub fn encode_reply_application(text: &str, stanza_id: &str, sender: &str, franking_key: &[u8; FRANKING_KEY_LEN],
     timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
-    text_application(text, &[], Some(&quoted_key(stanza_id, sender)?), franking_key, timer)
+    text_application(text, &[], Some(&quoted_key(stanza_id, sender)?), franking_key, timer, false)
 }
 
 /// A group text or reply with "@Name" spans. The text keeps the readable names; each span travels
@@ -128,7 +134,7 @@ pub fn encode_mention_application(text: &str, mentions: &[Mention], reply: Optio
         return Err(EncodeError::InvalidMention);
     }
     let quoted = reply.map(|(stanza_id, sender)| quoted_key(stanza_id, sender)).transpose()?;
-    text_application(text, mentions, quoted.as_ref(), franking_key, timer)
+    text_application(text, mentions, quoted.as_ref(), franking_key, timer, false)
 }
 
 fn quoted_key(stanza_id: &str, sender: &str) -> Result<Writer, EncodeError> {
@@ -142,7 +148,7 @@ fn quoted_key(stanza_id: &str, sender: &str) -> Result<Writer, EncodeError> {
 }
 
 fn text_application(text: &str, mentions: &[Mention], quote: Option<&Writer>, franking_key: &[u8; FRANKING_KEY_LEN],
-    timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
+    timer: Option<&EphemeralSetting>, forwarded: bool) -> Result<Vec<u8>, EncodeError> {
     if text.is_empty() {
         return Err(EncodeError::EmptyText);
     }
@@ -166,12 +172,24 @@ fn text_application(text: &str, mentions: &[Mention], quote: Option<&Writer>, fr
     content.message(1, &message_text);
     let mut payload = Writer::new();
     payload.message(1, &content);
-    encode_payload(&payload, franking_key, quote, timer)
+    encode_payload(&payload, franking_key, quote, timer, forwarded)
 }
 
 /// Encode one uploaded attachment through the same application and franking envelope.
 pub fn encode_media_application(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN],
     timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
+    media_application(media, key, timer, false)
+}
+
+/// [`encode_media_application`] for a file passed on from another message. Never a view-once one.
+pub fn encode_forwarded_media(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN],
+    timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
+    if media.view_once { return Err(EncodeError::EmptyText); }
+    media_application(media, key, timer, true)
+}
+
+fn media_application(media: &super::MediaStub, key: &[u8; FRANKING_KEY_LEN],
+    timer: Option<&EphemeralSetting>, forwarded: bool) -> Result<Vec<u8>, EncodeError> {
     use super::MediaKind::*;
     if media.view_once {
         return encode_view_once(media, key, timer);
@@ -203,7 +221,7 @@ pub fn encode_media_application(media: &super::MediaStub, key: &[u8; FRANKING_KE
     if field == 8 { body.boolean(2, media.voice_note.unwrap_or(false)); }
     let mut content = Writer::new();
     content.message(field, &body);
-    encode_content(&content, key, timer)
+    encode_content(&content, key, timer, forwarded)
 }
 
 /// A picture or video to be opened once: `ravenMessageMsgr (14)` with `ephemeralType = 1` 0 and
@@ -259,7 +277,7 @@ fn armadillo_content(field: u32, body: &Writer, franking_key: &[u8; FRANKING_KEY
     let mut armadillo = Writer::new();
     armadillo.message(1, &payload);
     // `SubProtocolPayload.armadillo = 7`.
-    envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, None, timer)
+    envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, None, timer, false)
 }
 
 /// Encode a reaction through the same application and franking envelope.
@@ -284,7 +302,7 @@ pub fn encode_reaction_application(reaction: &super::Reaction, franking_key: &[u
     if let Some(at) = reaction.sender_timestamp_ms { body.uint64(4, at as u64); }
     let mut content = Writer::new();
     content.message(16, &body);
-    encode_content(&content, franking_key, None)
+    encode_content(&content, franking_key, None, false)
 }
 
 /// Encode an edit through the same application and franking envelope.
@@ -311,7 +329,7 @@ pub fn encode_edit_application(edit: &super::Edit, franking_key: &[u8; FRANKING_
     if let Some(at) = edit.timestamp_ms { body.uint64(3, at as u64); }
     let mut content = Writer::new();
     content.message(19, &body);
-    encode_content(&content, franking_key, None)
+    encode_content(&content, franking_key, None, false)
 }
 
 /// Encode an unsend (revoke) through the same application and franking envelope.
@@ -329,7 +347,7 @@ pub fn encode_revoke_application(revoke: &super::Revoke, franking_key: &[u8; FRA
     app_data.message(1, &revoke_msg);
     let mut payload = Writer::new();
     payload.message(2, &app_data);
-    encode_payload(&payload, franking_key, None, None)
+    encode_payload(&payload, franking_key, None, None, false)
 }
 
 /// A change of the chat's disappearing setting, 0 for off: `MessageApplication` with metadata and
@@ -391,7 +409,7 @@ pub fn encode_sync_application(action: &SyncAction, franking_key: &[u8; FRANKING
     let mut armadillo = Writer::new();
     armadillo.message(1, &payload);
     // `SubProtocolPayload.armadillo = 7`.
-    Ok(envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, None, None))
+    Ok(envelope(7, armadillo.as_slice(), ARMADILLO_APPLICATION_VERSION, franking_key, None, None, false))
 }
 
 /// `WACommon.MessageKey`, the target reference shared by reactions, edits and revokes.
@@ -404,26 +422,26 @@ fn encode_message_key(key: &super::common::MessageKey) -> Writer {
     out
 }
 
-fn encode_content(content: &Writer, franking_key: &[u8; FRANKING_KEY_LEN], timer: Option<&EphemeralSetting>)
+fn encode_content(content: &Writer, franking_key: &[u8; FRANKING_KEY_LEN], timer: Option<&EphemeralSetting>, forwarded: bool)
     -> Result<Vec<u8>, EncodeError> {
     let mut payload = Writer::new();
     payload.message(1, content);
-    encode_payload(&payload, franking_key, None, timer)
+    encode_payload(&payload, franking_key, None, timer, forwarded)
 }
 
 /// Wrap a built `Payload` — either its `content` (1) or its `applicationData` (2) branch — in the
 /// `ConsumerApplication` → `SubProtocol` → `MessageApplication` envelope.
 fn encode_payload(payload: &Writer, franking_key: &[u8; FRANKING_KEY_LEN], quote: Option<&Writer>,
-    timer: Option<&EphemeralSetting>) -> Result<Vec<u8>, EncodeError> {
+    timer: Option<&EphemeralSetting>, forwarded: bool) -> Result<Vec<u8>, EncodeError> {
     let mut consumer = Writer::new();
     consumer.message(1, payload);
     // `SubProtocolPayload.consumerMessage = 2`.
-    Ok(envelope(2, consumer.as_slice(), CONSUMER_APPLICATION_VERSION, franking_key, quote, timer))
+    Ok(envelope(2, consumer.as_slice(), CONSUMER_APPLICATION_VERSION, franking_key, quote, timer, forwarded))
 }
 
 /// `MessageApplication` around one sub-protocol message, in the `field` that names its kind.
 fn envelope(field: u32, message: &[u8], version: i32, franking_key: &[u8; FRANKING_KEY_LEN], quote: Option<&Writer>,
-    timer: Option<&EphemeralSetting>) -> Vec<u8> {
+    timer: Option<&EphemeralSetting>, forwarded: bool) -> Vec<u8> {
     // WACommon.SubProtocol { payload = 1, version = 2 }
     let mut sub = Writer::new();
     sub.bytes(1, message).int32(2, version);
@@ -448,6 +466,8 @@ fn envelope(field: u32, message: &[u8], version: i32, franking_key: &[u8; FRANKI
         stated.uint64(5, u64::from(setting.kind));
         metadata.message(1, &stated);
     }
+    // `forwardingScore = 5` counts how often it was passed on, `isForwarded = 6`.
+    if forwarded { metadata.uint64(5, 1).boolean(6, true); }
     metadata.bytes(8, franking_key).int32(9, 0);
     if let Some(quoted) = quote { metadata.message(10, quoted); }
 
@@ -727,6 +747,31 @@ mod tests {
             "0a182216080012120a0e0a0c0a0a62080a060a0209081001100112244220{K}4800",
             "0a1a2218080012140a100a0e0a0c420a0a060a02090810011001100112244220{K}4800",
         ]);
+    }
+
+    #[test]
+    fn a_forwarded_message_says_so_between_the_timer_and_the_franking_key() {
+        use crate::e2ee_message::{MediaKind, MediaStub, common::MessageText};
+        let key = [7u8; FRANKING_KEY_LEN];
+        let timer = EphemeralSetting { expiration_secs: 30, setting_timestamp: Some(1_700_000_000), reset: None, kind: 2 };
+        let photo = MediaStub { kind: Some(MediaKind::Image), transport_payload: vec![10, 0], transport_version: Some(1),
+            caption: Some(MessageText::plain("c")), ..MediaStub::default() };
+        for timer in [None, Some(&timer)] {
+            for (marked, plain) in [
+                (encode_forwarded_text("hi", &key, timer), encode_text_application("hi", &key, timer)),
+                (encode_forwarded_media(&photo, &key, timer), encode_media_application(&photo, &key, timer)),
+            ] {
+                let (marked, plain) = (marked.unwrap(), plain.unwrap());
+                assert_eq!(marked.len(), plain.len() + 4);
+                assert!(hex(marked.clone()).contains("280130014220"));
+                let read = |app: &[u8]| decode_message(&encode_transport(app, 4, None).unwrap()).unwrap();
+                let (marked, plain) = (read(&marked), read(&plain));
+                assert_eq!((marked.application.is_forwarded, plain.application.is_forwarded), (Some(true), None));
+                assert_eq!(marked.application.ephemeral, plain.application.ephemeral);
+                assert_eq!(marked.content, plain.content);
+            }
+        }
+        assert!(encode_forwarded_media(&MediaStub { view_once: true, ..photo }, &key, None).is_err());
     }
 
     #[test]

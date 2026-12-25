@@ -73,12 +73,24 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
         }
     }
 
-    @Override public long send(String threadId, Kind kind, String text) {
+    @Override public long send(String threadId, Kind kind, String text) { return send(threadId, kind, text, false); }
+
+    @Override public long sendForwarded(String thread, Kind kind, String text) { return send(thread, kind, text, true); }
+
+    @Override public long forward(String thread, String messageId) {
+        MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
+        if (!allowed(snapshot) || !snapshot.canSend(Kind.PLAIN)) return 0;
+        long request = NativeWebSession.forwardNative(snapshot.handle, thread, messageId);
+        sent(snapshot, request);
+        return request;
+    }
+
+    private long send(String threadId, Kind kind, String text, boolean forwarded) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(kind)) return 0;
         long request;
         if (kind == Kind.ENCRYPTED) {
-            request = NativeWebSession.sendE2eeTextNative(snapshot.handle, threadId, text);
+            request = NativeWebSession.sendE2eeTextNative(snapshot.handle, threadId, text, forwarded);
         } else if (kind == Kind.PLAIN) {
             long key;
             try { key = Long.parseLong(threadId); } catch (NumberFormatException e) { return 0; }
@@ -166,14 +178,22 @@ final class NativeSessionSender implements NativeSendFlow.Sender {
     }
 
     @Override public long sendFile(String thread, Kind kind, NativeSendFlow.File file) {
+        return sendFile(thread, kind, file, false);
+    }
+
+    @Override public long sendFileForwarded(String thread, Kind kind, NativeSendFlow.File file) {
+        return sendFile(thread, kind, file, true);
+    }
+
+    private long sendFile(String thread, Kind kind, NativeSendFlow.File file, boolean forwarded) {
         MessengerSyncState.Snapshot snapshot = MessengerSyncState.get();
         if (!allowed(snapshot) || !snapshot.canSend(kind) || route(kind) == 0) return 0;
         long request = file.large != null
                 ? NativeMedia.send(snapshot.handle, route(kind), thread, file,
-                        MediaFiles.in(new File(inboxPath).getParentFile()))
+                        MediaFiles.in(new File(inboxPath).getParentFile()), forwarded)
                 : NativeWebSession.sendMediaNative(snapshot.handle, route(kind), thread, file.name, file.mime, file.bytes,
                         file.sticker, file.gif, file.voiceNote, file.width, file.height, file.thumbnail, file.caption,
-                        file.once);
+                        file.once, forwarded);
         sent(snapshot, request);
         return request;
     }

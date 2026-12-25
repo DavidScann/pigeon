@@ -615,6 +615,18 @@ impl Connector {
         Ok(otid)
     }
 
+    /// Pass on a saved message of a plain chat. The server copies it. Unverified live.
+    pub fn forward_message(&mut self, thread_key: i64, message_id: &str) -> Result<i64, ConnectorError> {
+        self.check_plain(thread_key)?;
+        let otid = self
+            .time_ids
+            .next_now()
+            .map_err(|_| ConnectorError::Clock)?;
+        let task = SendTextMessage::forwarding(thread_key, otid, message_id);
+        self.open_task(&task, PendingKind::Send { otid })?;
+        Ok(otid)
+    }
+
     pub fn send_sticker(&mut self, thread_key: i64, sticker: i64) -> Result<i64, ConnectorError> {
         self.check_plain(thread_key)?;
         let otid = self

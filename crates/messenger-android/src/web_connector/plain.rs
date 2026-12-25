@@ -52,6 +52,10 @@ enum Action {
         emoji: String,
         size: u8,
     },
+    /// A saved message of a plain chat, passed on by its ID.
+    Forward {
+        source: String,
+    },
     Modify {
         target: String,
         replacement: Option<String>,
@@ -172,6 +176,14 @@ impl Shared {
             return None;
         }
         self.queue_plain(thread_key, Action::Large { emoji: emoji.into(), size })
+    }
+
+    /// Passes on a saved message of any plain chat. The worker checks it against the store.
+    pub(super) fn queue_forward(&self, thread: &str, source: &str) -> Option<u64> {
+        if !valid_id(source) {
+            return None;
+        }
+        self.queue_plain(key(thread)?, Action::Forward { source: source.into() })
     }
 
     pub(super) fn queue_message(
@@ -376,6 +388,7 @@ trait Gateway {
     fn attachment(&mut self, key: i64, id: i64, caption: &str) -> Option<i64>;
     fn sticker(&mut self, key: i64, id: i64) -> Option<i64>;
     fn large(&mut self, key: i64, emoji: &str, size: u8) -> Option<i64>;
+    fn forward(&mut self, key: i64, source: &str) -> Option<i64>;
     fn reaction(&mut self, key: i64, id: &str, emoji: &str) -> Option<(i64, i64)>;
 }
 
@@ -404,6 +417,9 @@ impl Gateway for Connector {
     }
     fn large(&mut self, key: i64, emoji: &str, size: u8) -> Option<i64> {
         self.send_large_emoji(key, emoji, size).ok()
+    }
+    fn forward(&mut self, key: i64, source: &str) -> Option<i64> {
+        self.forward_message(key, source).ok()
     }
     fn attachment(&mut self, key: i64, id: i64, caption: &str) -> Option<i64> {
         self.send_captioned_attachment(key, id, caption).ok()
@@ -671,6 +687,16 @@ impl Outbox {
                 }
                 Action::Large { emoji, size } => {
                     self.track_message(shared, request, gateway.large(thread_key, &emoji, size), now);
+                }
+                Action::Forward { source } => {
+                    let from = store.message(&source).ok().flatten().map(|m| m.thread_id);
+                    if !from.is_some_and(|from| {
+                        plain_thread(store, account, &from) && valid_target(store, &from, &source)
+                    }) {
+                        shared.plain_state(request, SendState::Failed("unknown_message"));
+                        continue;
+                    }
+                    self.track_message(shared, request, gateway.forward(thread_key, &source), now);
                 }
                 Action::Sticker {
                     source,
@@ -1232,6 +1258,7 @@ mod tests {
         attachments: Vec<(i64, i64, String)>,
         stickers: Vec<(i64, i64)>,
         large: Vec<(i64, String, u8)>,
+        forwards: Vec<(i64, String)>,
         modifications: Vec<(i64, String, Option<String>)>,
         removals: Vec<(i64, String)>,
         reactions: Vec<(i64, String, String)>,
@@ -1262,6 +1289,10 @@ mod tests {
         fn large(&mut self, key: i64, emoji: &str, size: u8) -> Option<i64> {
             self.large.push((key, emoji.into(), size));
             Some(91)
+        }
+        fn forward(&mut self, key: i64, source: &str) -> Option<i64> {
+            self.forwards.push((key, source.into()));
+            Some(92)
         }
         fn attachment(&mut self, key: i64, id: i64, caption: &str) -> Option<i64> {
             self.attachments.push((key, id, caption.into()));
@@ -1329,6 +1360,29 @@ mod tests {
             outbox.dispatch(&mut gateway, store, OWNER, shared, Instant::now() + MAX_WAIT * 2);
             assert_eq!(state(shared, request), SendState::Failed("unconfirmed"));
             assert_eq!(gateway.large.len(), 1);
+        });
+    }
+
+    #[test]
+    fn only_a_standing_message_of_a_plain_chat_is_passed_on_by_its_id() {
+        fixture(|store, shared| {
+            let mut gateway = Mock::default();
+            let mut outbox = Outbox::default();
+            assert_eq!(shared.queue_forward("11", " "), None);
+            assert_eq!(shared.queue_forward("x", "other"), None);
+            let request = shared.queue_forward("11", "other").unwrap();
+            // Unsent, encrypted and unknown originals, and an encrypted destination.
+            let refused = [("12", "removed"), ("12", "private"), ("12", "missing"), ("13", "other")]
+                .map(|(thread, source)| shared.queue_forward(thread, source).unwrap());
+            outbox.dispatch(&mut gateway, store, OWNER, shared, Instant::now());
+            assert_eq!(gateway.forwards, [(11, "other".to_owned())]);
+            assert_eq!(state(shared, request), SendState::Sent);
+            for request in refused {
+                assert!(matches!(state(shared, request), SendState::Failed(_)));
+            }
+            outbox.dispatch(&mut gateway, store, OWNER, shared, Instant::now() + MAX_WAIT * 2);
+            assert_eq!(state(shared, request), SendState::Failed("unconfirmed"));
+            assert_eq!(gateway.forwards.len(), 1);
         });
     }
 

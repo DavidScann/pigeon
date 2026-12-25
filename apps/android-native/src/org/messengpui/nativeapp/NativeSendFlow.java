@@ -191,6 +191,18 @@ final class NativeSendFlow {
         /** Hands one text to the session once. 0 means it was refused and nothing was queued. */
         long send(String threadId, Kind kind, String text);
 
+        /** {@link #send} for a text passed on from another message, which readers of an encrypted chat are told. */
+        default long sendForwarded(String thread, Kind kind, String text) { return send(thread, kind, text); }
+
+        /** {@link #sendFile} for a file passed on from another message, on the same terms. */
+        default long sendFileForwarded(String thread, Kind kind, File file) { return sendFile(thread, kind, file); }
+
+        /**
+         * Passes a saved message on to a plain chat by its ID, once. Only a message of a plain chat can
+         * be: any other ends as not sent. 0 means refused and nothing was queued.
+         */
+        default long forward(String thread, String messageId) { return 0; }
+
         default void typing(String thread, Kind kind, boolean active) {}
 
         /** {@link #send} for a held quick reaction, drawn larger. Plain chats only. */

@@ -881,6 +881,25 @@ fn a_timer_is_stated_on_content_only_and_only_for_the_send_it_was_given_to() {
     assert_eq!(stated(&h), both(None), "the next send");
 }
 
+#[test]
+fn only_the_next_text_or_file_says_it_was_forwarded() {
+    let mut h = online_with(server_with(&[2], &[3]));
+    let marks = |h: &Harness| -> Vec<Option<bool>> {
+        let sent = sent_messages(h);
+        open_all(h, sent.last().unwrap()).into_iter().map(|copy| copy.decoded.application.is_forwarded).collect()
+    };
+    h.client.mark_next_forwarded(true);
+    confirmed(&h.client.send_text(PEER, "passed on", WAIT).outcome);
+    assert_eq!(marks(&h), [Some(true); 2]);
+    confirmed(&h.client.send_text(PEER, "my own", WAIT).outcome);
+    assert_eq!(marks(&h), [None; 2]);
+    // Used up by whatever goes next, even what cannot carry it.
+    h.client.mark_next_forwarded(true);
+    confirmed(&h.client.send_reaction(PEER, &synthetic_reaction("👍"), WAIT).outcome);
+    confirmed(&h.client.send_text(PEER, "my own", WAIT).outcome);
+    assert_eq!(marks(&h), [None; 2]);
+}
+
 // --- the chat with ourselves ----------------------------------------------------
 
 #[test]

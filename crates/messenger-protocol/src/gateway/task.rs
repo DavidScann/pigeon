@@ -216,6 +216,8 @@ pub struct SendTextMessage {
     hot_emoji_size: Option<u8>,
     /// "@Name" spans of `text`. Empty for every message without a mention.
     mentions: Vec<Mention>,
+    /// The message to pass on. The server copies its text or files, so nothing else goes along.
+    forwarding: Option<String>,
 }
 
 impl SendTextMessage {
@@ -235,7 +237,13 @@ impl SendTextMessage {
             sticker: None,
             reply_to: None,
             mentions: Vec::new(),
+            forwarding: None,
         }
+    }
+
+    /// Passes on a saved message of another plain chat, which its readers see as forwarded.
+    pub fn forwarding(thread_key: i64, otid: i64, message_id: &str) -> Self {
+        Self { forwarding: Some(message_id.to_owned()), ..Self::new(thread_key, otid, "") }
     }
 
     /// The text is one emoji, sent `size` times larger. Nothing else may go with it.
@@ -300,7 +308,13 @@ impl Task for SendTextMessage {
         if self.otid <= 0 {
             return Err(RequestError::InvalidOtid);
         }
-        if self.text.is_empty() && self.attachments.is_empty() && self.sticker.is_none() {
+        let empty = self.text.is_empty() && self.attachments.is_empty() && self.sticker.is_none();
+        if let Some(id) = &self.forwarding {
+            check_message_id(id)?;
+            if !empty || self.reply_to.is_some() || !self.mentions.is_empty() || self.hot_emoji_size.is_some() {
+                return Err(RequestError::InvalidField("forwarded_msg_id"));
+            }
+        } else if empty {
             return Err(RequestError::EmptyText);
         }
         if self.text.len() > MAX_TEXT_BYTES {
@@ -329,6 +343,11 @@ impl Task for SendTextMessage {
                 return Err(RequestError::InvalidField("sticker_id"));
             }
             obj = obj.int("send_type", 2);
+        } else if let Some(id) = &self.forwarding {
+            obj = obj
+                .int("send_type", 5)
+                .string("forwarded_msg_id", id)
+                .raw("strip_forwarded_msg_caption", "false");
         } else if self.attachments.is_empty() {
             obj = obj.int("send_type", 1);
         } else {
@@ -912,6 +931,24 @@ mod tests {
                     .payload(),
                 Err(RequestError::InvalidField("attachment_fbids"))
             );
+        }
+    }
+
+    #[test]
+    fn a_forward_names_the_original_and_carries_nothing_of_its_own() {
+        let task = SendTextMessage::forwarding(THREAD, 5, "synthetic-id");
+        let json: serde_json::Value = serde_json::from_str(&task.payload().unwrap()).unwrap();
+        assert_eq!(json["send_type"], 5);
+        assert_eq!(json["forwarded_msg_id"], "synthetic-id");
+        assert_eq!(json["strip_forwarded_msg_caption"], false);
+        assert!(json.get("text").is_none() && json.get("reply_metadata").is_none());
+        for bad in [
+            SendTextMessage::forwarding(THREAD, 5, " "),
+            SendTextMessage::forwarding(THREAD, 5, "synthetic-id").with_attachments(vec![1]),
+            SendTextMessage::forwarding(THREAD, 5, "synthetic-id").with_sticker(1),
+            SendTextMessage::forwarding(THREAD, 5, "synthetic-id").replying_to("other"),
+        ] {
+            assert!(bad.payload().is_err());
         }
     }
 

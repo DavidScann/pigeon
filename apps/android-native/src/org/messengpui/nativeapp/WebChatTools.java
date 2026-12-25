@@ -555,7 +555,7 @@ final class WebChatTools implements NativeInboxView.Features {
         if (!canForward(row)) { note("This message can\u2019t be forwarded now"); return; }
         String text = sentText(row);
         if (row.kind == NativeInbox.KIND_TEXT)
-            showForward("Forward", text, null, text, null, 1, null, null, () -> {}, () -> {});
+            showForward(new ForwardFlow.Original(row.id), text, null, text, null, 1, null, null, () -> {}, () -> {});
         else openPart(source.session(), row, null, true);
     }
 
@@ -585,7 +585,7 @@ final class WebChatTools implements NativeInboxView.Features {
         if (shared.isEmpty()) {
             String text = ShareInput.text(words);
             if (text == null) return words == null ? "There is nothing to share." : "This text is empty or too long to send.";
-            showForward("Send to", text, null, text, null, 1, null, null, () -> closed.accept(null), released);
+            showForward(null, text, null, text, null, 1, null, null, () -> closed.accept(null), released);
             return null;
         }
         if (shared.size() > ShareInput.MAX_FILES) return "Share up to " + ShareInput.MAX_FILES + " files at a time.";
@@ -671,7 +671,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 boolean captioned = NativeSendFlow.File.supportsCaption(converted.as.mime)
                         || !converted.share.asItIs(true) && !converted.share.asItIs(false);
                 if (!captioned && !caption.isEmpty()) note("Only the file will be shared. This format can\u2019t include a caption.");
-                videos.offer("Send to", converted, captioned ? caption : null, converted.clean ? null : METADATA_WARNING,
+                videos.offer(null, converted, captioned ? caption : null, converted.clean ? null : METADATA_WARNING,
                         () -> closed.accept(null), released);
                 return;
             }
@@ -692,17 +692,17 @@ final class WebChatTools implements NativeInboxView.Features {
             String warning = (read != null ? read.clean : large.clean) ? null : METADATA_WARNING;
             Runnable left = () -> closed.accept(null);
             if (read != null) {
-                offerFile("Send to", ShareInput.kind(mime), as, read.raw, false, words, warning, left, released,
+                offerFile(null, ShareInput.kind(mime), as, read.raw, false, words, warning, left, released,
                         read.raw.length, as.name);
                 return;
             }
             String note = large.held == null ? null : ShareInput.routeNote(large.original);
             warning = warning == null ? note : note == null ? warning : warning + " " + note;
             if (large.picture != null)
-                offerFile("Send to", ShareInput.kind(mime), as, large.picture, false, words, warning, left, released,
+                offerFile(null, ShareInput.kind(mime), as, large.picture, false, words, warning, left, released,
                         large.picture.length, as.name + " \u00b7 made smaller to "
                                 + android.text.format.Formatter.formatFileSize(activity, large.picture.length));
-            else offerLarge("Send to", as, large.held, words, warning, left, released);
+            else offerLarge(null, as, large.held, words, warning, left, released);
         });
     }
 
@@ -877,7 +877,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     });
                 } catch (RejectedExecutionException closing) { done.accept(null); }
             };
-            showForward("Send to", ShareInput.label(names.size(), shared.size(), shrunk), picture, null,
+            showForward(null, ShareInput.label(names.size(), shared.size(), shrunk), picture, null,
                     within(made, (index, encrypted) -> {
                         Shared one = names.get(index);
                         if (one.video != null) return one.video.share.cannot(encrypted);
@@ -936,10 +936,10 @@ final class WebChatTools implements NativeInboxView.Features {
         if (file.large != null) file.large.release();
     }
 
-    void showForward(String title, String label, Bitmap picture, String text, ForwardFlow.Files made,
+    void showForward(ForwardFlow.Original from, String label, Bitmap picture, String text, ForwardFlow.Files made,
             int count, String caption, String warning, Runnable closed, Runnable release) {
         if (forwarding != null) forwarding.dismiss();
-        forwarding = new ForwardSheet(activity, account, palette, media::avatar, senders.get(), title, label,
+        forwarding = new ForwardSheet(activity, account, palette, media::avatar, senders.get(), from, label,
                 picture, text, made, count, caption, closed, release);
         forwarding.first(shareFirst);
         forwarding.warn(warning);
@@ -954,23 +954,23 @@ final class WebChatTools implements NativeInboxView.Features {
      *
      * @param heard what a voice message states about its sound, or null
      */
-    private void forwardFile(NativeWebSession.Part part, String body, MediaData data, boolean loop, byte[] heard) {
+    private void forwardFile(ForwardFlow.Original from, NativeWebSession.Part part, String body, MediaData data, boolean loop, byte[] heard) {
         byte[] held = data.bytes();
         if (held != null) {
             byte[] raw = held.clone();
             data.release();
             AttachmentExport as = AttachmentExport.suggest(part.kind, AttachmentExport.filename(part, body), raw, loop);
-            offerFile("Forward", part.kind, as, raw, loop, null, null, () -> {}, () -> {}, raw.length, as.name, heard);
+            offerFile(from, part.kind, as, raw, loop, null, null, () -> {}, () -> {}, raw.length, as.name, heard);
             return;
         }
         AttachmentExport as = AttachmentExport.suggest(part.kind, AttachmentExport.filename(part, body), data.head(),
                 loop);
         if (VideoRules.wants(as.mime, as.name, data.length(), LargeAttachment.PLAIN, false)) {
-            forwardVideo(as, data);
+            forwardVideo(from, as, data);
             return;
         }
         if (!as.mime.startsWith("image/")) {
-            offerLarge("Forward", as, data, null, null, () -> {}, () -> {});
+            offerLarge(from, as, data, null, null, () -> {}, () -> {});
             return;
         }
         // A large picture goes as a smaller one, as a picked one does.
@@ -996,7 +996,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     AttachmentExport smaller = AttachmentExport.of(PhotoEdit.name(as.name, "image/jpeg"),
                             "image/jpeg");
                     // The smaller picture is what is sent, so no chat's limit is about the received one.
-                    offerFile("Forward", NativeInbox.KIND_IMAGE, smaller, ready.bytes, false, null, null, () -> {},
+                    offerFile(from, NativeInbox.KIND_IMAGE, smaller, ready.bytes, false, null, null, () -> {},
                             () -> {}, ready.bytes.length, smaller.name + " \u00b7 made smaller from "
                                     + android.text.format.Formatter.formatFileSize(activity, original));
                 });
@@ -1008,7 +1008,7 @@ final class WebChatTools implements NativeInboxView.Features {
     }
 
     /** A received video that is over some chats' limit. Takes {@code data} over. */
-    private void forwardVideo(AttachmentExport as, MediaData data) {
+    private void forwardVideo(ForwardFlow.Original from, AttachmentExport as, MediaData data) {
         LargeAttachment.Watch watch = preparingBox();
         // Only read here, so it does not wait for a video that is being converted.
         try {
@@ -1027,7 +1027,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     if (ready == null) {
                         if (!gone && why != null) note(why);
                     } else if (gone) later(ready::release);
-                    else videos.offer("Forward", ready, null, null, () -> {}, () -> {});
+                    else videos.offer(from, ready, null, null, () -> {}, () -> {});
                 });
             });
         } catch (RejectedExecutionException closing) {
@@ -1040,12 +1040,12 @@ final class WebChatTools implements NativeInboxView.Features {
      * {@code raw} is kept until the sheet is done with it, because each route needs its own form of the file.
      * {@code original} is the length each chat\u2019s limit applies to.
      */
-    private void offerFile(String title, int kind, AttachmentExport as, byte[] raw, boolean loop, String caption,
+    private void offerFile(ForwardFlow.Original from, int kind, AttachmentExport as, byte[] raw, boolean loop, String caption,
             String warning, Runnable closed, Runnable released, long original, String label) {
-        offerFile(title, kind, as, raw, loop, caption, warning, closed, released, original, label, null);
+        offerFile(from, kind, as, raw, loop, caption, warning, closed, released, original, label, null);
     }
 
-    private void offerFile(String title, int kind, AttachmentExport as, byte[] raw, boolean loop, String caption,
+    private void offerFile(ForwardFlow.Original from, int kind, AttachmentExport as, byte[] raw, boolean loop, String caption,
             String warning, Runnable closed, Runnable released, long original, String label, byte[] heard) {
         NativeSendFlow.File[] made = new NativeSendFlow.File[2];
         Runnable wipe = () -> {
@@ -1066,7 +1066,7 @@ final class WebChatTools implements NativeInboxView.Features {
                 });
             } catch (RejectedExecutionException closing) { done.accept(null); }
         };
-        showForward(title, label, picture, null, within(forms, index -> original), 1, caption, warning, closed,
+        showForward(from, label, picture, null, within(forms, index -> original), 1, caption, warning, closed,
                 () -> {
                     later(wipe);
                     released.run();
@@ -1077,7 +1077,7 @@ final class WebChatTools implements NativeInboxView.Features {
      * {@link #offerFile} for a file on disk: every chat gets it from the same private file, one after another.
      * Takes {@code data} over.
      */
-    private void offerLarge(String title, AttachmentExport as, MediaData data, String caption, String warning,
+    private void offerLarge(ForwardFlow.Original from, AttachmentExport as, MediaData data, String caption, String warning,
             Runnable closed, Runnable released) {
         NativeSendFlow.File[] made = new NativeSendFlow.File[2];
         long length = data.length();
@@ -1092,7 +1092,7 @@ final class WebChatTools implements NativeInboxView.Features {
             } catch (RejectedExecutionException closing) { done.accept(null); }
         };
         String label = as.name + " \u00b7 " + android.text.format.Formatter.formatFileSize(activity, length);
-        showForward(title, label, null, null, within(forms, index -> length), 1, caption, warning, closed, () -> {
+        showForward(from, label, null, null, within(forms, index -> length), 1, caption, warning, closed, () -> {
             later(() -> {
                 for (NativeSendFlow.File file : made) wipe(file);
                 data.release();
@@ -4310,7 +4310,7 @@ final class WebChatTools implements NativeInboxView.Features {
                     note(MediaProgress.refusal(transfer.failure()));
                     return;
                 }
-                if (forward) forwardFile(selected, row.body, data, animate, sound);
+                if (forward) forwardFile(new ForwardFlow.Original(selection == null ? row.id : null), selected, row.body, data, animate, sound);
                 else present(row, selected, data, result, animate);
             });
         });
@@ -4587,9 +4587,22 @@ final class WebChatTools implements NativeInboxView.Features {
         public boolean loop(long session, NativeInbox.Message row) { return source.loop(session, row); }
         public Drawable picture(MediaData data, int edge) { return WebChatTools.this.picture(data, edge); }
         public boolean canForward(NativeInbox.Message row) { return WebChatTools.this.canForward(row); }
-        public void forward(NativeWebSession.Part part, String body, MediaData data, boolean loop) {
+        public void forward(NativeInbox.Message row, NativeWebSession.Part part, MediaData data, boolean loop) {
             MediaData mine = data.share();
-            if (mine != null) forwardFile(part, body, mine, loop, null);
+            if (mine == null) return;
+            long session = source.session();
+            try {
+                files.execute(() -> {
+                    NativeWebSession.Part[] all = null;
+                    try { all = source.parts(session, row); }
+                    catch (RuntimeException | LinkageError unavailable) { /* Forwarded as one of several. */ }
+                    boolean whole = all != null && all.length == 1;
+                    activity.runOnUiThread(() -> {
+                        if (gone()) { mine.release(); return; }
+                        forwardFile(new ForwardFlow.Original(whole ? row.id : null), part, row.body, mine, loop, null);
+                    });
+                });
+            } catch (RejectedExecutionException closing) { mine.release(); }
         }
         public void share(NativeInbox.Message row, NativeWebSession.Part part, MediaData data,
                 AttachmentExport copy) { shareFile(row, part, data, copy); }

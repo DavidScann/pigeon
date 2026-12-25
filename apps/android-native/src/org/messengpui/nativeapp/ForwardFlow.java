@@ -26,8 +26,21 @@ final class ForwardFlow {
         default String cannot(int index, NativeSendFlow.Kind kind) { return null; }
     }
 
+    /** The message something is forwarded from. What another app shared has none. */
+    static final class Original {
+        /** Its ID when all of it is forwarded; null for one of several attachments. */
+        final String message;
+
+        Original(String message) { this.message = message; }
+
+        /** What the list of chats is called. */
+        static String title(Original from) { return from == null ? "Send to" : "Forward"; }
+    }
+
     private static final class Row {
         State state = State.READY;
+        /** Whether the message was asked for by its ID, and whether that failed so a copy goes instead. */
+        boolean named, copy;
         String line = "";
         /** How many files this chat has, and which one is next. */
         int sent, next;
@@ -42,6 +55,7 @@ final class ForwardFlow {
     private final NativeSendFlow.Sender sender;
     private final String text;
     private final Files files;
+    private final Original from;
     private final int count;
     private final Runnable changed;
     private final Map<String, Row> rows = new HashMap<>();
@@ -50,10 +64,15 @@ final class ForwardFlow {
     private long request;
     private boolean closed;
 
-    /** Exactly one of {@code text} and {@code files} is given. */
     ForwardFlow(NativeSendFlow.Sender sender, String text, Files files, int count, Runnable changed) {
+        this(sender, null, text, files, count, changed);
+    }
+
+    /** Exactly one of {@code text} and {@code files} is given. {@code from} is null for what another app shared. */
+    ForwardFlow(NativeSendFlow.Sender sender, Original from, String text, Files files, int count, Runnable changed) {
         if ((text == null) == (files == null) || count < 1 || text != null && count > 1) throw new IllegalArgumentException("text or a file");
         this.sender = sender;
+        this.from = from;
         this.text = text;
         this.files = files;
         this.count = count;
@@ -132,8 +151,12 @@ final class ForwardFlow {
                 finish(State.REFUSED, kind.held == null ? "You can\u2019t send to this chat" : kind.held);
             } else if (!sender.online(kind)) {
                 finish(State.FAILED, "Not connected." + nothing());
+            } else if (from != null && from.message != null && kind == NativeSendFlow.Kind.PLAIN && !rows.get(thread).copy) {
+                // The server copies it, whatever its size, and says that it was forwarded.
+                rows.get(thread).named = true;
+                submitted(sender.forward(thread, from.message));
             } else if (text != null) {
-                submitted(sender.send(thread, kind, text));
+                submitted(from == null ? sender.send(thread, kind, text) : sender.sendForwarded(thread, kind, text));
             } else {
                 String cannot = files.cannot(index, kind);
                 if (cannot != null) {
@@ -150,7 +173,8 @@ final class ForwardFlow {
                     else {
                         NativeSendFlow.File prepared = file == null ? null : file.withCaption(rows.get(thread).caption);
                         if (prepared == null) finish(State.FAILED, "Couldn\u2019t open the file." + nothing());
-                        else submitted(sender.sendFile(thread, kind, prepared));
+                        else submitted(from == null ? sender.sendFile(thread, kind, prepared)
+                                : sender.sendFileForwarded(thread, kind, prepared));
                     }
                 });
             }
@@ -214,6 +238,14 @@ final class ForwardFlow {
             rows.get(active).sent++;
             rows.get(active).progressing = false;
             advance(active);
+            return;
+        }
+        Row row = rows.get(active);
+        if (row.named && !row.copy && (NativeE2eeText.sendNotSent(outcome.state) || "rejected".equals(outcome.state))) {
+            // Nothing arrived, so a copy cannot be a second one. An unclear answer never gets here.
+            request = 0;
+            row.copy = true;
+            step();
             return;
         }
         String line = NativeE2eeText.sendState(outcome.state, outcome.reason, outcome.code);

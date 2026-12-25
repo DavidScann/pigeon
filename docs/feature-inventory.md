@@ -150,6 +150,7 @@ Written before N31 to N34, which built all ten. The order is a judgment about ev
 | Reply with a quote | **yes** | `MessageActions.java:16` | live |
 | Copy text | **yes** | `MessageActions.java:16` | — |
 | Forward to several chats | **yes**: one Send per chat | `ForwardSheet.java:50` | live |
+| Say that a sent message was forwarded | **yes**: encrypted chats by a mark on the copy; plain to plain by the message's ID, which the server copies | `ForwardFlow.java`, `Action::Forward` | encrypted live, plain offline only |
 | Edit your message | **yes** | `MessageActions.java:16` | live |
 | See earlier versions of an edited message † | **yes**: the texts this phone had before each edit, and in plain chats those Messenger sends (not yet seen live), at most ten | `inbox_readable.rs`, `WebChatTools.java` | live |
 | Unsend for everyone | **yes** | `MessageOverlay.java:68` | live |

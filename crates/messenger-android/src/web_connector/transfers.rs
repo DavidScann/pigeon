@@ -152,7 +152,7 @@ mod jni_boundary {
         mut env: JNIEnv<'_>, _class: JClass<'_>, handle: jlong, route: jint, thread: JString<'_>,
         name: JString<'_>, mime: JString<'_>, voice_note: jboolean, descriptor: jint, length: jlong,
         directory: JString<'_>, width: jint, height: jint, thumbnail: JByteArray<'_>, caption: JString<'_>,
-        view_once: jboolean,
+        view_once: jboolean, forwarded: jboolean,
     ) -> jlong {
         use messenger_e2ee::media::{Upload, kind_for, mp4_seconds};
         use messenger_protocol::e2ee_message::MediaKind;
@@ -212,7 +212,8 @@ mod jni_boundary {
                 thumbnail: Zeroizing::new(env.convert_byte_array(&thumbnail).ok()?),
                 bytes: Zeroizing::new(Vec::new()), gif: false, voice_note, seconds, view_once,
             };
-            let file = crate::e2ee_connector::LargeFile { meta, source, length, directory: directory.into() };
+            let file = crate::e2ee_connector::LargeFile { meta, source, length, directory: directory.into(),
+                forwarded: forwarded != JNI_FALSE };
             shared.queue_e2ee_large(&thread, &caption, file)
         }))
         .ok()
