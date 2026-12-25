@@ -11,28 +11,9 @@ final class NativeAuthLayoutPolicy {
         return (int) Math.max(1, Math.min(available, maximum));
     }
 
-    static int cancelDialogWidth(int contentWidth) {
-        // Recompute the 940px reference dialog from the current safe canvas.
-        return Math.max(1, Math.round(940f * contentWidth / 1080f));
-    }
-
     static float loginCanvasHeight(int viewportHeight, int contentWidth) {
         if (contentWidth <= 0) return 2000;
         return Math.max(2000, Math.max(0, viewportHeight) * (1080f / contentWidth));
-    }
-
-    // The safe viewport already excludes the gesture bar. Measured from the
-    // bottom of the 2337 px usable area in the 1080 x 2400 returning login.
-    static float loginCreateTop(float canvasHeight) { return canvasHeight - 249; }
-    static float loginFooterTop(float canvasHeight) { return canvasHeight - 86; }
-
-    static int languageSheetTop(int viewport, int preferredTop, int minimumHeight) {
-        int available = Math.max(0, viewport) - Math.max(1, minimumHeight);
-        return Math.max(0, Math.min(preferredTop, available));
-    }
-
-    static boolean scrollLanguageHeader(int viewport, int minimumHeight) {
-        return viewport < minimumHeight;
     }
 
     static boolean requiresTextReflow(float fontScale) {

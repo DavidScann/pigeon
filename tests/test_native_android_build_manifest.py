@@ -80,7 +80,7 @@ class WaysIntoChatsTest(unittest.TestCase):
     def test_every_window_over_a_chat_is_kept_out_of_screenshots(self):
         # These windows hold nothing of a chat: icons, emoji, and a question with fixed words.
         plain = {"MainActivity", "AttachSheet", "EmojiPicker", "LogOutQuestion", "ChatQuestion"}
-        choosers = {"SettingsScreen"}  # its own window is guarded; its two choosers list fixed words
+        choosers = {"SettingsScreen"}  # its own window is guarded; its three choosers list fixed words
         for file in sorted((ROOT / "apps/android-native/src/org/messengpui/nativeapp").glob("*.java")):
             source, name = file.read_text(encoding="utf-8"), file.stem
             if name in plain:

@@ -6,8 +6,8 @@
     {
       "layers": [
         {
-          "image-name": "near-wing.svg",
-          "name": "near-wing"
+          "image-name": "wing.svg",
+          "name": "wing"
         }
       ],
       "shadow": {
@@ -21,6 +21,10 @@
     },
     {
       "layers": [
+        {
+          "image-name": "head.svg",
+          "name": "head"
+        },
         {
           "image-name": "neck.svg",
           "name": "neck"
@@ -28,22 +32,10 @@
         {
           "image-name": "body.svg",
           "name": "body"
-        }
-      ],
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.5
-      },
-      "translucency": {
-        "enabled": true,
-        "value": 0.3
-      }
-    },
-    {
-      "layers": [
+        },
         {
-          "image-name": "far-wing.svg",
-          "name": "far-wing"
+          "image-name": "beak.svg",
+          "name": "beak"
         }
       ],
       "shadow": {

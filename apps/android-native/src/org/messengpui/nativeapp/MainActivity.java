@@ -2,18 +2,12 @@ package org.messengpui.nativeapp;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.Dialog;
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
-import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.TypedValue;
@@ -24,20 +18,21 @@ import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import org.json.JSONArray;
-import org.json.JSONException;
 import org.json.JSONObject;
 
 /** Android Views shell. The local demo is a projection of the shared Rust ChatStore. */
 public final class MainActivity extends Activity {
+    /** The public repository. Empty until it is public: a private one answers "not found". */
+    private static final String SOURCE_CODE = "";
     private static final int BLUE = Color.rgb(8, 102, 255);
-    private static final int INK = Color.rgb(17, 17, 17);
+    private static final int INK = Color.rgb(17, 17, 17), QUIET = Color.rgb(104, 106, 110);
+    private static final String LOG_IN = "Log in with Facebook";
     private static final int MUTED = Color.rgb(106, 109, 113);
     private SharedPreferences preferences;
     private OrderedCoreCoordinator<NativeCoreSession.Projection> core;
@@ -51,18 +46,10 @@ public final class MainActivity extends Activity {
     private RetainedInboxState pendingInbox;
     private NativeInboxView inboxView;
     private String inboxAccount;
-    private boolean languageOpen;
     private String authRoute = "login";
-    private Dialog registrationCancel;
-    // Selection survives recreation; identifiers and passwords are never saved.
-    private static boolean recoveryEmailMode;
-    private boolean recoveryFromRegistration;
     private String searchQuery = "";
     private FrameLayout loginRoot;
     private ScrollView loginScroller;
-    private FrameLayout languageOverlay;
-    private EditText identifier;
-    private EditText password;
     private TextView loginSubmit;
     private NativeLoginCoordinator loginCoordinator;
     private long loginAttachment;
@@ -82,13 +69,26 @@ public final class MainActivity extends Activity {
     private NativeSendCallbacks liveSend;
     private float scale = 1f;
     private int viewportHeight;
-    private final String[] languages = {"English (US)", "Tiếng Việt", "Español", "Français (France)", "中文(简体)", "العربية", "한국어", "Português (Brasil)", "Italiano", "日本語"};
 
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        DarkMode.attach(this, base);
+    }
+    private boolean night() {
+        return (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+    }
+    /** The first screen follows Dark mode; the offline demo is always light. */
+    private void colorBars(boolean dark) {
+        getWindow().setStatusBarColor(dark ? Color.BLACK : Color.WHITE);
+        getWindow().setNavigationBarColor(dark ? Color.BLACK : Color.WHITE);
+        int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+        if (!dark) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        getWindow().getDecorView().setSystemUiVisibility(flags);
+    }
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        getWindow().setStatusBarColor(Color.WHITE);
-        getWindow().setNavigationBarColor(Color.WHITE);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        colorBars(false);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         preferences = getSharedPreferences("native-rust-state", Context.MODE_PRIVATE);
         demo = getIntent().getBooleanExtra("demo", false) || preferences.getBoolean("local_demo", false);
@@ -100,37 +100,22 @@ public final class MainActivity extends Activity {
             return;
         }
         loginCoordinator = NativeLoginSession.get(this);
-        if (saved == null || !saved.containsKey("native.navigation.route")) {
+        if (saved == null || !saved.containsKey("native.navigation.demo")) {
             if (demo) enterDemo(); else showLogin();
             return;
         }
-        NativeNavigationState navigation = NativeNavigationState.restore(
-            saved.getString("native.navigation.route"), saved.getBoolean("native.navigation.demo", false),
-            saved.getBoolean("native.navigation.recovery_email", false),
-            saved.getBoolean("native.navigation.recovery_from_registration", false));
-        recoveryEmailMode = navigation.recoveryEmailMode;
-        recoveryFromRegistration = navigation.recoveryFromRegistration;
-        demo = navigation.demo;
+        demo = saved.getBoolean("native.navigation.demo", false);
         Object retained = getLastNonConfigurationInstance();
         if (demo && saved.getBoolean("native.navigation.local_inbox", false)
                 && retained instanceof RetainedInboxState) {
             pendingInbox = (RetainedInboxState) retained;
         }
-        if (demo) enterDemo();
-        else if (NativeNavigationState.RECOVERY.equals(navigation.route)) renderRecovery();
-        else if (NativeNavigationState.REGISTRATION.equals(navigation.route)) showRegistration();
-        else if (NativeNavigationState.NAME.equals(navigation.route)) showNameEntry();
-        else showLogin();
+        if (demo) enterDemo(); else showLogin();
     }
 
     @Override protected void onSaveInstanceState(Bundle saved) {
         super.onSaveInstanceState(saved);
-        NativeNavigationState navigation = NativeNavigationState.restore(
-            authRoute, demo, recoveryEmailMode, recoveryFromRegistration);
-        saved.putString("native.navigation.route", navigation.route);
-        saved.putBoolean("native.navigation.demo", navigation.demo);
-        saved.putBoolean("native.navigation.recovery_email", navigation.recoveryEmailMode);
-        saved.putBoolean("native.navigation.recovery_from_registration", navigation.recoveryFromRegistration);
+        saved.putBoolean("native.navigation.demo", demo);
         // Only the route flag goes into the Bundle. A cold start must select a local account again.
         saved.putBoolean("native.navigation.local_inbox", demo && (inboxView != null || pendingInbox != null));
     }
@@ -191,32 +176,19 @@ public final class MainActivity extends Activity {
         params.gravity = Gravity.CENTER_HORIZONTAL;
         return params;
     }
-    private TextView loginButton(String label, boolean filled) {
-        TextView button = text(label, 40, filled ? Color.WHITE : Color.rgb(0, 100, 224), false);
+    private TextView loginButton(String label) {
+        TextView button = text(label, 44, Color.WHITE, false);
+        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         button.setGravity(Gravity.CENTER);
-        if (!filled) button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        button.setPadding(0, px(filled ? 2 : 4), filled ? 0 : px(4), 0);
-        button.setBackground(rounded(filled ? Color.rgb(0, 100, 224) : Color.WHITE, filled ? 0 : Color.rgb(0, 100, 224), px(58)));
+        button.setBackground(rounded(Color.rgb(0, 100, 224), 0, px(66)));
         button.setContentDescription(label);
+        button.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(android.widget.Button.class.getName());
+            }
+        });
         return button;
-    }
-    private EditText loginField(String hint, boolean secure) {
-        EditText field = new EditText(this);
-        field.setSingleLine(true);
-        field.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(39));
-        field.setLetterSpacing(0.007f);
-        field.setTextColor(INK);
-        field.setHintTextColor(Color.rgb(104, 106, 110));
-        field.setHint(hint);
-        field.setContentDescription(hint);
-        field.setPadding(px(42), 0, px(42), 0);
-        field.setInputType(secure ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        // Android selects a monospace font for password input. The two empty hints use the same face.
-        field.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-        field.setSaveEnabled(false);
-        field.setBackground(rounded(Color.WHITE, Color.rgb(224, 226, 228), px(42)));
-        field.setOnFocusChangeListener((v, focused) -> field.setBackground(rounded(Color.WHITE, focused ? Color.rgb(113, 117, 121) : Color.rgb(224, 226, 228), px(42))));
-        return field;
     }
 
     private void showLogin() {
@@ -225,15 +197,18 @@ public final class MainActivity extends Activity {
         uiRequests.next();
         detachComposer();
         demo = false;
-        languageOpen = false;
         authRoute = "login";
         hideAuthKeyboard();
         preferences.edit().putBoolean("local_demo", false).apply();
         loginScroller = new ScrollView(this);
         configureResponsiveScroller(loginScroller);
         loginRoot = new FrameLayout(this);
-        loginRoot.setBackgroundColor(Color.WHITE);
+        colorBars(night());
+        loginRoot.setBackgroundColor(night() ? Color.BLACK : Color.WHITE);
+        loginScroller.setBackgroundColor(night() ? Color.BLACK : Color.WHITE);
         loginRoot.setFocusableInTouchMode(true);
+        // Focus rests here so no control starts focused; with a keyboard Android would gray the whole screen.
+        if (android.os.Build.VERSION.SDK_INT >= 26) loginRoot.setDefaultFocusHighlightEnabled(false);
         loginScroller.addView(loginRoot, authCanvasParams(authContentWidth()));
         setContentView(loginScroller);
         loginRoot.post(() -> {
@@ -245,67 +220,51 @@ public final class MainActivity extends Activity {
             buildLogin();
         });
     }
+    /** One way in: Meta's own page asks for the account, and has its own ways to recover or create one. */
+    private void linkSource(TextView note) {
+        android.text.SpannableStringBuilder words = new android.text.SpannableStringBuilder(note.getText()).append(' ');
+        int start = words.length();
+        words.append("Here’s the source code.");
+        words.setSpan(new android.text.style.URLSpan(SOURCE_CODE), start, words.length(), 0);
+        note.setText(words);
+        note.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+    }
     private void buildLogin() {
         loginRoot.removeAllViews();
         float fullHeight = NativeAuthLayoutPolicy.loginCanvasHeight(viewportHeight, Math.round(1080 * scale));
-        loginRoot.setMinimumHeight(px(fullHeight));
-        FrameLayout language = new FrameLayout(this);
-        language.setContentDescription("Select language, English (US)");
-        language.setOnClickListener(v -> showLanguages());
-        TextView languageName = text("English (US)", 36, Color.rgb(104, 106, 110), false);
-        languageName.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-        place(language, languageName, 45, -7, 210, 64);
-        View languageChevron = new View(this) {
-            private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-            @Override protected void onDraw(Canvas canvas) {
-                stroke.setColor(Color.rgb(104, 106, 110));
-                stroke.setStyle(Paint.Style.STROKE);
-                stroke.setStrokeWidth(getWidth() * 5f / 32f);
-                stroke.setStrokeCap(Paint.Cap.ROUND);
-                stroke.setStrokeJoin(Paint.Join.ROUND);
-                Path path = new Path();
-                path.moveTo(getWidth() * 2.5f / 32f, getHeight() * 2.5f / 20f);
-                path.lineTo(getWidth() * 16f / 32f, getHeight() * 17.5f / 20f);
-                path.lineTo(getWidth() * 29.5f / 32f, getHeight() * 2.5f / 20f);
-                canvas.drawPath(path, stroke);
-            }
-        };
-        place(language, languageChevron, 254, 18, 32, 20);
-        place(loginRoot, language, 374, 277, 332, 57);
+        int ink = night() ? Color.rgb(228, 230, 235) : INK, quiet = night() ? Color.rgb(176, 179, 184) : QUIET;
         PigeonView logo = new PigeonView(this);
         logo.setContentDescription("Pigeon logo. Long press for local offline demo.");
         logo.setOnLongClickListener(v -> { new AlertDialog.Builder(this).setTitle("Local offline demo").setMessage("Open sample chats backed by Rust on this device. This does not sign in and cannot send messages to Messenger.").setNegativeButton("Cancel", null).setPositiveButton("Open local demo", (dialog, which) -> enterDemo()).show(); return true; });
-        place(loginRoot, logo, 459, 565, 162, 161);
-        identifier = loginField("Mobile number or email", false);
-        password = loginField("Password", true);
-        place(loginRoot, identifier, 42, 1006, 996, 157);
-        place(loginRoot, password, 42, 1195, 996, 157);
-        loginSubmit = loginButton("Log in", true);
+        TextView name = loginText("Pigeon", 90, ink);
+        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        name.setAccessibilityHeading(true);
+        TextView about = loginText("As light as an avian messenger. Get it?", 44, quiet);
+        loginSubmit = loginButton(LOG_IN);
         loginSubmit.setOnClickListener(v -> submitLogin());
-        place(loginRoot, loginSubmit, 42, 1384, 996, 116);
+        TextView note = loginText("Pigeon does not see or store your credentials.", 38, quiet);
+        if (!SOURCE_CODE.isEmpty()) linkSource(note);
+        View[] rows = {logo, name, about, loginSubmit, note};
+        float logoTop = fullHeight * .24f, buttonTop = fullHeight - 400;
+        float[] tops = {logoTop, logoTop + 336, logoTop + 470, buttonTop, buttonTop + 170};
+        float[] heights = {276, 116, 64, 132, 110};
+        for (int i = 0; i < rows.length; i++) place(loginRoot, rows[i], i == 0 ? 402 : 72, tops[i], i == 0 ? 276 : 936, heights[i]);
         attachLogin();
-        TextView forgot = text("Forgot password?", 40, Color.rgb(17, 17, 18), false);
-        forgot.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        forgot.setPadding(0, 0, px(2), px(2));
-        forgot.setGravity(Gravity.CENTER);
-        forgot.setOnClickListener(v -> showRecovery());
-        place(loginRoot, forgot, 336, 1532, 408, 95);
-        TextView create = loginButton("Create new account", false);
-        create.setOnClickListener(v -> showRegistration());
-        place(loginRoot, create, 42, NativeAuthLayoutPolicy.loginCreateTop(fullHeight), 996, 116);
-        TextView unofficial = text("Unofficial. Not made by Meta.", 34, Color.rgb(104, 106, 110), false);
-        unofficial.setGravity(Gravity.CENTER);
-        place(loginRoot, unofficial, 42, NativeAuthLayoutPolicy.loginFooterTop(fullHeight) - 8, 996, 63);
         if (largeAuthText()) {
             prepareLargeAuthText(loginRoot);
-            reflowLargeLoginPage();
+            flowLargeAuthRows(loginRoot, rows, tops, heights, new float[]{0, 60, 24, 90, 40});
         }
         loginRoot.requestFocus();
+    }
+    private TextView loginText(String value, float size, int color) {
+        TextView view = text(value, size, color, false);
+        view.setGravity(Gravity.CENTER);
+        view.setLineSpacing(px(8), 1f);
+        return view;
     }
     /** Personal chats use Meta's web session; the password is typed on Meta's page, never here. */
     private void submitLogin() {
         if(loginAttachment==0 || demo || !"login".equals(authRoute))return;
-        if(password!=null)password.getText().clear();
         hideAuthKeyboard();
         // The status screen signs in first when no session is saved, then connects read-only.
         startActivity(new android.content.Intent(this, WebSessionStatusActivity.class));
@@ -315,10 +274,8 @@ public final class MainActivity extends Activity {
         loginAttachment=loginCoordinator.attach((busy,result)->{
             if(isDestroyed() || demo || !"login".equals(authRoute))return;
             loginSubmit.setEnabled(!busy);loginSubmit.setAlpha(busy?.55f:1f);
-            loginSubmit.setText(busy?"Signing in…":"Log in");
-            loginSubmit.setContentDescription(busy?"Signing in":"Log in");
-            if (largeAuthText() && loginRoot != null) loginRoot.post(this::reflowLargeLoginPage);
-            identifier.setEnabled(!busy);password.setEnabled(!busy);
+            loginSubmit.setText(busy?"Signing in…":LOG_IN);
+            loginSubmit.setContentDescription(busy?"Signing in":LOG_IN);
             if(result!=null){
                 if(loginResultDialog!=null)loginResultDialog.dismiss();
                 loginResultDialog=new AlertDialog.Builder(MainActivity.this).setTitle("Sign in")
@@ -330,34 +287,10 @@ public final class MainActivity extends Activity {
         if(loginCoordinator!=null && loginAttachment!=0)loginCoordinator.detach(loginAttachment);
         loginAttachment=0;
         if(loginResultDialog!=null){loginResultDialog.dismiss();loginResultDialog=null;}
-        if(password!=null)password.getText().clear();
     }
     private void hideAuthKeyboard() {
         View focus = getCurrentFocus();
         if (focus != null) ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(focus.getWindowToken(), 0);
-    }
-    private FrameLayout authPage(String route) {
-        detachLogin();
-        hideAuthKeyboard();
-        uiRequests.next();
-        detachComposer();
-        demo = false;
-        languageOpen = false;
-        authRoute = route;
-        int contentWidth = authContentWidth();
-        scale = contentWidth / 1080f;
-        ScrollView scroller = new ScrollView(this);
-        configureResponsiveScroller(scroller);
-        scroller.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            if (r - l != oldR - oldL) resizeRegistrationCancel(registrationCancel);
-        });
-        FrameLayout page = new FrameLayout(this);
-        page.setBackgroundColor(Color.WHITE);
-        page.setFocusableInTouchMode(true);
-        page.setMinimumHeight(px(2400));
-        scroller.addView(page, authCanvasParams(contentWidth));
-        setContentView(scroller);
-        return page;
     }
 
     private boolean largeAuthText() {
@@ -404,83 +337,6 @@ public final class MainActivity extends Activity {
         }
         page.setMinimumHeight(Math.max(page.getMinimumHeight(), bottom + px(120)));
     }
-    /** These auth field containers have a label, an input, then an optional trailing icon. */
-    private void reflowLargeAuthField(FrameLayout field) {
-        int width = ((FrameLayout.LayoutParams) field.getLayoutParams()).width;
-        TextView label = (TextView) field.getChildAt(0);
-        EditText input = (EditText) field.getChildAt(1);
-        int textWidth = width - px(field.getChildCount() > 2 ? 179 : 84);
-        FrameLayout.LayoutParams labelParams = (FrameLayout.LayoutParams) label.getLayoutParams();
-        labelParams.leftMargin = px(42);
-        labelParams.topMargin = px(26);
-        labelParams.width = textWidth;
-        labelParams.height = measureAuthHeight(label, textWidth, px(47));
-        label.setLayoutParams(labelParams);
-        FrameLayout.LayoutParams inputParams = (FrameLayout.LayoutParams) input.getLayoutParams();
-        inputParams.leftMargin = px(42);
-        inputParams.topMargin = labelParams.topMargin + labelParams.height + px(6);
-        inputParams.width = textWidth;
-        inputParams.height = measureAuthHeight(input, textWidth, px(52));
-        input.setLayoutParams(inputParams);
-        int height = Math.max(px(157), inputParams.topMargin + inputParams.height + px(32));
-        FrameLayout.LayoutParams fieldParams = (FrameLayout.LayoutParams) field.getLayoutParams();
-        fieldParams.height = height;
-        field.setLayoutParams(fieldParams);
-        field.setMinimumHeight(height);
-        for (int i = 2; i < field.getChildCount(); i++) {
-            View icon = field.getChildAt(i);
-            FrameLayout.LayoutParams iconParams = (FrameLayout.LayoutParams) icon.getLayoutParams();
-            iconParams.leftMargin = width - px(42) - iconParams.width;
-            iconParams.topMargin = (height - iconParams.height) / 2;
-            icon.setLayoutParams(iconParams);
-        }
-    }
-    private void reflowLargeLoginPage() {
-        if (loginRoot == null || !"login".equals(authRoute) || loginRoot.getChildCount() != 8) return;
-        FrameLayout language = (FrameLayout) loginRoot.getChildAt(0);
-        TextView label = (TextView) language.getChildAt(0);
-        View chevron = language.getChildAt(1);
-        label.measure(View.MeasureSpec.makeMeasureSpec(px(870), View.MeasureSpec.AT_MOST),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        FrameLayout.LayoutParams labelParams = (FrameLayout.LayoutParams) label.getLayoutParams();
-        labelParams.width = label.getMeasuredWidth();
-        labelParams.height = Math.max(px(64), label.getMeasuredHeight());
-        labelParams.leftMargin = 0;
-        labelParams.topMargin = 0;
-        label.setLayoutParams(labelParams);
-        FrameLayout.LayoutParams chevronParams = (FrameLayout.LayoutParams) chevron.getLayoutParams();
-        chevronParams.leftMargin = labelParams.width + px(20);
-        chevronParams.topMargin = (labelParams.height - chevronParams.height) / 2;
-        chevron.setLayoutParams(chevronParams);
-        FrameLayout.LayoutParams languageParams = (FrameLayout.LayoutParams) language.getLayoutParams();
-        languageParams.width = chevronParams.leftMargin + chevronParams.width;
-        languageParams.height = labelParams.height;
-        languageParams.leftMargin = (px(1080) - languageParams.width) / 2;
-        language.setLayoutParams(languageParams);
-        View[] rows = new View[8];
-        for (int i = 0; i < rows.length; i++) rows[i] = loginRoot.getChildAt(i);
-        float fullHeight = NativeAuthLayoutPolicy.loginCanvasHeight(viewportHeight, Math.round(1080 * scale));
-        flowLargeAuthRows(loginRoot, rows,
-            new float[]{277, 565, 1006, 1195, 1384, 1532, NativeAuthLayoutPolicy.loginCreateTop(fullHeight),
-                    NativeAuthLayoutPolicy.loginFooterTop(fullHeight)},
-            new float[]{57, 161, 157, 157, 116, 95, 116, 45},
-            new float[]{0, 100, 100, 32, 32, 32, 68, 47});
-    }
-    private void reflowLargeNamePage(FrameLayout page, View[] rows) {
-        for (int i = 2; i <= 3; i++) {
-            FrameLayout field = (FrameLayout) rows[i];
-            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) field.getLayoutParams();
-            params.leftMargin = px(42);
-            params.width = px(996);
-            field.setLayoutParams(params);
-            reflowLargeAuthField(field);
-        }
-        boolean errorVisible = rows[4].getVisibility() != View.GONE;
-        flowLargeAuthRows(page, rows,
-            new float[]{265, 356, 474, 474, 644, errorVisible ? 754 : 684, 2158},
-            new float[]{91, 97, 157, 157, 57, 116, 95},
-            new float[]{0, 0, 21, 31, 13, 53, 68});
-    }
 
     private void configureResponsiveScroller(ScrollView scroller) {
         scroller.setFillViewport(true);
@@ -504,488 +360,9 @@ public final class MainActivity extends Activity {
                 baseBottom, insets.getStableInsetBottom(), imeBottom);
             if (left != view.getPaddingLeft() || right != view.getPaddingRight() || bottom != view.getPaddingBottom()) {
                 view.setPadding(left, view.getPaddingTop(), right, bottom);
-                // A sibling's padding can change without changing the sheet's measure specs.
-                if (view == loginScroller && languageOverlay != null) languageOverlay.requestLayout();
             }
-            // Side insets can change without a new layout width.
-            resizeRegistrationCancel(registrationCancel);
             return insets;
         });
-    }
-    private void authBack(FrameLayout page, Runnable action) {
-        View back = new View(this) {
-            private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-            @Override protected void onDraw(Canvas canvas) {
-                canvas.save();
-                canvas.scale(getWidth() / 63f, getHeight() / 116f);
-                stroke.setColor(INK);
-                stroke.setStyle(Paint.Style.STROKE);
-                stroke.setStrokeWidth(5);
-                stroke.setStrokeCap(Paint.Cap.ROUND);
-                stroke.setStrokeJoin(Paint.Join.ROUND);
-                Path arrow = new Path();
-                arrow.moveTo(49, 58); arrow.lineTo(13, 58);
-                arrow.moveTo(26, 44); arrow.lineTo(12, 58); arrow.lineTo(26, 72);
-                canvas.drawPath(arrow, stroke);
-                canvas.restore();
-            }
-        };
-        buttonSemantics(back, "Back");
-        back.setOnClickListener(v -> action.run());
-        place(page, back, 37, 139, 63, 116);
-    }
-    private void buttonSemantics(View view, String label) {
-        view.setContentDescription(label);
-        view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                info.setClassName(android.widget.Button.class.getName());
-            }
-        });
-    }
-    private TextView authButton(String label, boolean primary) {
-        TextView button = text(label, 42, primary ? Color.WHITE : INK, false);
-        button.setPadding(0, px(2), 0, 0);
-        button.setGravity(Gravity.CENTER);
-        button.setBackground(rounded(primary ? Color.rgb(0,100,224) : Color.rgb(242,242,242), 0, px(58)));
-        button.setContentDescription(label);
-        return button;
-    }
-    private void showRecovery() { openRecovery(false); }
-    private void openRecovery(boolean fromRegistration) {
-        recoveryFromRegistration = fromRegistration;
-        renderRecovery();
-    }
-    private void returnFromRecovery() {
-        if (NativeNavigationState.REGISTRATION.equals(NativeNavigationState.recoveryBackRoute(recoveryFromRegistration))) showRegistration(); else showLogin();
-    }
-    private void renderRecovery() {
-        final boolean emailMode = recoveryEmailMode;
-        FrameLayout page = authPage("recovery");
-        authBack(page, this::returnFromRecovery);
-        TextView heading = text("Find your account", 65, INK, false);
-        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        heading.setAccessibilityHeading(true);
-        place(page, heading, 43, 265, 995, 91);
-        TextView instruction = text(emailMode ? "Enter your email address." : "Enter your mobile number.", 42, INK, false);
-        place(page, instruction, emailMode ? 42 : 43, emailMode ? 350 : 351, emailMode ? 996 : 995, 97);
-        FrameLayout field = new FrameLayout(this);
-        field.setBackground(rounded(Color.WHITE, Color.rgb(106,109,113), px(42)));
-        place(page, field, 42, 474, 996, 157);
-        TextView label = text(emailMode ? "Email" : "Mobile number", 36, MUTED, false);
-        place(field, label, 42, 28, 817, 47);
-        EditText mobile = new EditText(this);
-        mobile.setId(View.generateViewId());
-        label.setLabelFor(mobile.getId());
-        mobile.setSingleLine(true);
-        mobile.setInputType(emailMode ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS : InputType.TYPE_CLASS_NUMBER);
-        mobile.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
-        mobile.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(40));
-        mobile.setTextColor(INK);
-        mobile.setPadding(0,0,0,0);
-        mobile.setBackgroundColor(Color.TRANSPARENT);
-        mobile.setSaveEnabled(false);
-        place(field, mobile, 42, 73, 817, 52);
-        if (!emailMode) {
-        View clear = new View(this) {
-            private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-            @Override protected void onDraw(Canvas canvas) {
-                stroke.setColor(MUTED); stroke.setStrokeWidth(px(5)); stroke.setStrokeCap(Paint.Cap.ROUND);
-                canvas.drawLine(getWidth()*.22f,getHeight()*.22f,getWidth()*.78f,getHeight()*.78f,stroke);
-                canvas.drawLine(getWidth()*.78f,getHeight()*.22f,getWidth()*.22f,getHeight()*.78f,stroke);
-            }
-        };
-        buttonSemantics(clear, "Clear Mobile number text");
-        clear.setOnClickListener(v -> mobile.getText().clear());
-        place(field, clear, 891, 47, 63, 63);
-        }
-        field.setOnClickListener(v -> { mobile.requestFocus(); ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(mobile, InputMethodManager.SHOW_IMPLICIT); });
-        TextView next = authButton("Continue", true);
-        buttonSemantics(next, "Continue");
-        next.setOnClickListener(v -> showOfflineBoundary("Account recovery"));
-        place(page, next, 42, 684, 996, 116);
-        TextView email = text(emailMode ? "Search by mobile number instead" : "Search by email instead", 40, INK, false);
-        email.setGravity(Gravity.CENTER);
-        buttonSemantics(email, emailMode ? "Search by mobile number instead" : "Search by email instead");
-        email.setOnClickListener(v -> { recoveryEmailMode = !emailMode; renderRecovery(); });
-        place(page, email, emailMode ? 201 : 287, 831, emailMode ? 678 : 506, 95);
-        if (largeAuthText()) {
-            prepareLargeAuthText(page);
-            reflowLargeAuthField(field);
-            flowLargeAuthRows(page, new View[]{heading, instruction, field, next, email},
-                new float[]{265, emailMode ? 350 : 351, 474, 684, 831},
-                new float[]{91, 97, 157, 116, 95}, new float[]{0, 0, 27, 53, 31});
-        }
-        mobile.requestFocus();
-        mobile.post(() -> { if ("recovery".equals(authRoute) && mobile.isAttachedToWindow()) ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(mobile, InputMethodManager.SHOW_IMPLICIT); });
-    }
-    private void showRegistration() {
-        FrameLayout page = authPage("registration");
-        authBack(page, this::confirmRegistrationCancel);
-        PigeonView artwork = new PigeonView(this);
-        artwork.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        place(page, artwork, 360, 510, 360, 360);
-        TextView heading = text("Get started with a Meta Account", 65, INK, false);
-        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        heading.setLineSpacing(px(6), 1f);
-        heading.setPadding(0,px(6),0,0);
-        heading.setAccessibilityHeading(true);
-        place(page, heading, 42, 1095, 996, 231);
-        TextView body = text("A Meta Account lets you access Meta apps and devices, like Facebook and Messenger, easily and securely.", 41, INK, false);
-        body.setLineSpacing(px(2), 1f);
-        body.setGravity(Gravity.TOP);
-        place(page, body, 43, 1336, 995, 187);
-        TextView shared = text("Signing up for Messenger will sign you up for Facebook, too.", 41, INK, false);
-        shared.setLineSpacing(px(2), 1f);
-        shared.setGravity(Gravity.TOP);
-        place(page, shared, 42, 1537, 996, 135);
-        TextView start = authButton("Get started", true);
-        start.setOnClickListener(v -> {
-            showNameEntry();
-            // Android owns this gate; dismissing it leaves the untouched name form underneath.
-            requestPermissions(new String[]{android.Manifest.permission.READ_CONTACTS}, 24);
-        });
-        TextView find = authButton("Find my account", false);
-        find.setOnClickListener(v -> openRecovery(true));
-        place(page, start, 42, 2031, 996, 116);
-        place(page, find, 42, 2179, 996, 116);
-        if (largeAuthText()) {
-            prepareLargeAuthText(page);
-            flowLargeAuthRows(page, new View[]{heading, body, shared, start, find},
-                new float[]{1095, 1336, 1537, 2031, 2179},
-                new float[]{231, 187, 135, 116, 116}, new float[]{0, 10, 14, 68, 32});
-        }
-        page.requestFocus();
-    }
-    private void showNameEntry() {
-        FrameLayout page = authPage("name");
-        authBack(page, this::showRegistration);
-
-        TextView heading = text("What's your name?", 65, INK, false);
-        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        heading.setAccessibilityHeading(true);
-        place(page, heading, 42, 265, 996, 91);
-        TextView description = text("Enter the name you use in real life.", 42, INK, false);
-        // Align the observed name-description baseline without moving its accessible bounds.
-        description.setPadding(0, 0, 0, px(10));
-        place(page, description, 42, 356, 996, 97);
-
-        FrameLayout firstContainer = new FrameLayout(this);
-        firstContainer.setBackground(rounded(Color.WHITE, Color.rgb(106, 109, 113), px(42)));
-        place(page, firstContainer, 42, 474, 482, 157);
-        TextView firstLabel = text("First name", 36, MUTED, false);
-        firstLabel.setId(View.generateViewId());
-        place(firstContainer, firstLabel, 42, 26, 398, 47);
-        EditText firstName = new EditText(this);
-        firstName.setSingleLine(true);
-        firstName.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(40));
-        firstName.setTextColor(INK);
-        firstName.setHintTextColor(MUTED);
-        firstName.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
-        firstName.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
-        firstName.setPadding(0, 0, 0, 0);
-        firstName.setBackgroundColor(Color.TRANSPARENT);
-        firstName.setSaveEnabled(false);
-        firstName.setId(View.generateViewId());
-        firstLabel.setLabelFor(firstName.getId());
-        place(firstContainer, firstName, 42, 73, 303, 52);
-
-        FrameLayout lastContainer = new FrameLayout(this);
-        lastContainer.setBackground(rounded(Color.WHITE, Color.rgb(224, 226, 229), px(42)));
-        place(page, lastContainer, 556, 474, 482, 157);
-        TextView lastLabel = text("Last name", 36, MUTED, false);
-        lastLabel.setId(View.generateViewId());
-        place(lastContainer, lastLabel, 42, 54, 398, 50);
-        EditText lastName = new EditText(this);
-        lastName.setSingleLine(true);
-        lastName.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(40));
-        lastName.setTextColor(INK);
-        lastName.setHintTextColor(MUTED);
-        lastName.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
-        lastName.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
-        lastName.setPadding(0, 0, 0, 0);
-        lastName.setBackgroundColor(Color.TRANSPARENT);
-        lastName.setSaveEnabled(false);
-        lastName.setId(View.generateViewId());
-        lastLabel.setLabelFor(lastName.getId());
-        place(lastContainer, lastName, 42, 73, 303, 52);
-
-        TextView next = authButton("Next", true);
-        buttonSemantics(next, "Next");
-        place(page, next, 42, 684, 996, 116);
-        final int invalidColor = Color.rgb(211, 17, 48);
-        final String requiredNames = "Please enter your first and last name.";
-        TextView nameError = text(requiredNames, 36, invalidColor, false);
-        // Match the observed glyph baseline while retaining the original view bounds.
-        nameError.setPadding(0, px(14), 0, 0);
-        nameError.setVisibility(View.GONE);
-        nameError.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        place(page, nameError, 42, 644, 996, 57);
-        ImageView[] invalidIcons = new ImageView[2];
-        FrameLayout[] containers = {firstContainer, lastContainer};
-        String[] fieldNames = {"First name", "Last name"};
-        for (int i = 0; i < invalidIcons.length; i++) {
-            ImageView icon = new ImageView(this) {
-                private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                @Override protected void onDraw(Canvas canvas) {
-                    paint.setColor(invalidColor);
-                    paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(px(5));
-                    canvas.drawCircle(getWidth() / 2f, getHeight() / 2f, px(24), paint);
-                    paint.setStrokeCap(Paint.Cap.ROUND);
-                    canvas.drawLine(getWidth() / 2f, px(20), getWidth() / 2f, px(33), paint);
-                    paint.setStyle(Paint.Style.FILL);
-                    canvas.drawCircle(getWidth() / 2f, px(42), px(3), paint);
-                }
-            };
-            icon.setContentDescription("Input " + fieldNames[i] + " is invalid.");
-            icon.setEnabled(false);
-            icon.setVisibility(View.GONE);
-            place(containers[i], icon, 377, 47, 63, 63);
-            invalidIcons[i] = icon;
-        }
-        final Runnable[] reflowNames = {() -> {}};
-        next.setOnClickListener(v -> {
-            // Only the observed both-empty submission is defined in this slice.
-            if (firstName.length() != 0 || lastName.length() != 0) return;
-            firstContainer.setBackground(rounded(Color.WHITE, invalidColor, px(42)));
-            lastContainer.setBackground(rounded(Color.WHITE, invalidColor, px(42)));
-            firstLabel.setTextColor(invalidColor);
-            lastLabel.setTextColor(invalidColor);
-            firstLabel.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(40));
-            lastLabel.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(40));
-            if (largeAuthText()) {
-                scaleAuthText(firstLabel);
-                scaleAuthText(lastLabel);
-            }
-            FrameLayout.LayoutParams firstLabelParams = (FrameLayout.LayoutParams) firstLabel.getLayoutParams();
-            firstLabelParams.topMargin = px(54);
-            firstLabelParams.height = px(50);
-            firstLabel.setLayoutParams(firstLabelParams);
-            for (ImageView icon : invalidIcons) icon.setVisibility(View.VISIBLE);
-            for (EditText field : new EditText[]{firstName, lastName}) {
-                field.setCursorVisible(false);
-                field.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-                    @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
-                        super.onInitializeAccessibilityNodeInfo(host, info);
-                        info.setContentInvalid(true);
-                        info.setError(requiredNames);
-                    }
-                });
-            }
-            nameError.setVisibility(View.VISIBLE);
-            FrameLayout.LayoutParams nextParams = (FrameLayout.LayoutParams) next.getLayoutParams();
-            nextParams.topMargin = px(754);
-            next.setLayoutParams(nextParams);
-            reflowNames[0].run();
-            ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(firstName.getWindowToken(), 0);
-        });
-        TextView find = text("Find my account", 40, Color.rgb(0, 100, 224), false);
-        find.setGravity(Gravity.CENTER);
-        buttonSemantics(find, "Find my account");
-        find.setOnClickListener(v -> openRecovery(true));
-        place(page, find, 349, 2158, 382, 95);
-
-        View[] nameRows = {heading, description, firstContainer, lastContainer, nameError, next, find};
-        if (largeAuthText()) {
-            prepareLargeAuthText(page);
-            reflowNames[0] = () -> reflowLargeNamePage(page, nameRows);
-            reflowNames[0].run();
-        }
-        firstName.requestFocus();
-        firstName.post(() -> {
-            if ("name".equals(authRoute) && firstName.isAttachedToWindow()) {
-                ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(firstName.getWindowToken(), 0);
-            }
-        });
-    }
-    private TextView overlayText(String value, float size, int color, boolean bold) {
-        TextView label = text(value, size, color, bold);
-        if (largeAuthText()) scaleAuthText(label);
-        return label;
-    }
-    private void resizeRegistrationCancel(Dialog dialog) {
-        if (dialog == null || dialog != registrationCancel || !dialog.isShowing()) return;
-        android.view.Window window = dialog.getWindow();
-        if (window == null) return;
-        int width = NativeAuthLayoutPolicy.cancelDialogWidth(authContentWidth());
-        android.view.WindowManager.LayoutParams params = window.getAttributes();
-        if (params.width != width || params.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
-            window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
-    }
-    private void addCancelRow(LinearLayout content, TextView row, int gap, int height) {
-        row.setMinHeight(px(height));
-        if (row.isClickable() && largeAuthText()) {
-            row.setMinHeight(Math.max(px(height), dp(48)));
-            row.setPadding(0, dp(8), 0, dp(8));
-        }
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.topMargin = px(gap);
-        content.addView(row, params);
-    }
-    private void confirmRegistrationCancel() {
-        if (registrationCancel != null && registrationCancel.isShowing()) return;
-        Dialog dialog = new Dialog(this);
-        registrationCancel = dialog;
-        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackground(rounded(Color.WHITE,0,px(4)));
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(px(63), 0, px(63), px(11));
-        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
-        TextView title = overlayText("Do you want to stop creating your account?",47,INK,false);
-        title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-        addCancelRow(content, title, 50, 117);
-        TextView body = overlayText("If you stop now, you’ll lose any progress you’ve made.",42,Color.rgb(33,33,33),false);
-        addCancelRow(content, body, 21, 106);
-        TextView stop = overlayText("STOP CREATING ACCOUNT",36,Color.rgb(0,100,224),false);
-        stop.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-        stop.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);
-        stop.setOnClickListener(v -> { dialog.dismiss(); showLogin(); });
-        addCancelRow(content, stop, 29, 142);
-        TextView keep = overlayText("CONTINUE CREATING ACCOUNT",36,INK,false);
-        keep.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-        keep.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);
-        keep.setOnClickListener(v -> dialog.dismiss());
-        addCancelRow(content, keep, 0, 142);
-        dialog.setContentView(scroll);
-        dialog.setOnDismissListener(ignored -> {
-            if (registrationCancel == dialog) registrationCancel = null;
-        });
-        dialog.show();
-        android.view.Window window = dialog.getWindow();
-        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        window.setDimAmount(.6f);
-        resizeRegistrationCancel(dialog);
-    }
-    private void showOfflineBoundary(String operation) {
-        new AlertDialog.Builder(this).setTitle(operation + " unavailable")
-            .setMessage("This offline build cannot connect to Messenger. Nothing has been submitted.")
-            .setPositiveButton("Close", null).show();
-    }
-    private void showUnavailable(String operation) {
-        new AlertDialog.Builder(this).setTitle(operation + " unavailable").setMessage("This native reconstruction has no authentication or network transport. Do not enter real credentials. Sample chats are available by long pressing the Messenger logo.").setPositiveButton("Close", null).show();
-    }
-    private void showLanguages() {
-        if (languageOpen) return;
-        languageOpen = true;
-        hideAuthKeyboard();
-        ScrollView login = loginScroller;
-        int accessibility = login.getImportantForAccessibility();
-        int focusability = login.getDescendantFocusability();
-        View previousFocus = login.findFocus();
-        FrameLayout sheet = new FrameLayout(this);
-        sheet.setBackground(rounded(Color.WHITE, 0, px(64)));
-        sheet.setOnClickListener(v -> {});
-        FrameLayout header = new FrameLayout(this);
-        TextView title = overlayText("Select your language", 62, INK, true);
-        int closeSize = largeAuthText() ? Math.max(dp(48), px(92)) : px(92);
-        int titleTop = px(64) + closeSize + px(27);
-        View handle = new View(this);
-        handle.setBackground(rounded(Color.rgb(134, 138, 141), 0, px(5)));
-        FrameLayout.LayoutParams handleParams = new FrameLayout.LayoutParams(px(96), px(12), Gravity.CENTER_HORIZONTAL);
-        handleParams.topMargin = px(15);
-        header.addView(handle, handleParams);
-        TextView close = text("×", 80, INK, false);
-        close.setGravity(Gravity.CENTER);
-        close.setContentDescription("Close");
-        close.setOnClickListener(v -> dismissLanguages());
-        FrameLayout.LayoutParams closeParams = new FrameLayout.LayoutParams(largeAuthText() ? closeSize : px(90), closeSize);
-        closeParams.leftMargin = px(20);
-        closeParams.topMargin = px(64);
-        header.addView(close, closeParams);
-        FrameLayout.LayoutParams titleParams = new FrameLayout.LayoutParams(-1, -2);
-        titleParams.leftMargin = titleParams.rightMargin = px(42);
-        titleParams.topMargin = titleTop;
-        header.addView(title, titleParams);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(false);
-        scroll.setClipToPadding(false);
-        scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout rows = new LinearLayout(this);
-        rows.setOrientation(LinearLayout.VERTICAL);
-        rows.setBackground(rounded(Color.WHITE, Color.rgb(224,226,229), px(42)));
-        for (int i = 0; i < languages.length; i++) {
-            final int choice = i;
-            FrameLayout row = new FrameLayout(this);
-            TextView name = overlayText(languages[i], 40, INK, false);
-            name.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-            name.setMinHeight(Math.max(px(148), dp(48)));
-            name.setPadding(px(42), px(16), px(114), px(16));
-            row.addView(name, new FrameLayout.LayoutParams(-1, -2));
-            CheckView check = new CheckView(this, i == 0);
-            check.setContentDescription(i == 0 ? "Selected" : "Not selected");
-            FrameLayout.LayoutParams checkParams = new FrameLayout.LayoutParams(px(48), px(48), Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-            checkParams.rightMargin = px(50);
-            row.addView(check, checkParams);
-            row.setContentDescription(languages[i] + (i == 0 ? ", selected" : ""));
-            row.setOnClickListener(v -> { if (choice == 0) dismissLanguages(); else Toast.makeText(this, "Only the observed English (US) locale is implemented", Toast.LENGTH_SHORT).show(); });
-            rows.addView(row, new LinearLayout.LayoutParams(-1, -2));
-            if (i + 1 < languages.length) {
-                View divider = new View(this);
-                divider.setBackgroundColor(Color.rgb(218,221,224));
-                rows.addView(divider, new LinearLayout.LayoutParams(-1, Math.max(1, px(1))));
-            }
-        }
-        LinearLayout stack = new LinearLayout(this);
-        stack.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(stack, new ScrollView.LayoutParams(-1, -2));
-        FrameLayout.LayoutParams scrollParams = new FrameLayout.LayoutParams(-1, -1);
-        LinearLayout.LayoutParams listParams = new LinearLayout.LayoutParams(-1, -2);
-        listParams.leftMargin = listParams.rightMargin = px(42);
-        stack.addView(rows, listParams);
-        sheet.addView(scroll, scrollParams);
-        FrameLayout.LayoutParams sheetParams = new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER_HORIZONTAL);
-        // The sheet is a sibling of the login scroller. Re-evaluate its header as insets change.
-        languageOverlay = new FrameLayout(this) {
-            @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                int left = login.getPaddingLeft(), right = login.getPaddingRight();
-                int available = View.MeasureSpec.getSize(heightSpec) - login.getPaddingTop() - login.getPaddingBottom();
-                sheetParams.width = NativeAuthLayoutPolicy.contentWidth(View.MeasureSpec.getSize(widthSpec),
-                    left, right, getResources().getDisplayMetrics().density);
-                int titleWidth = sheetParams.width - titleParams.leftMargin - titleParams.rightMargin;
-                int headerHeight = titleTop + measureAuthHeight(title, titleWidth, px(78)) + px(47);
-                int minimumHeight = headerHeight + 2 * Math.max(px(148), dp(48)) + px(64);
-                int top = NativeAuthLayoutPolicy.languageSheetTop(available, px(688), minimumHeight);
-                setPadding(left, login.getPaddingTop() + top, right, login.getPaddingBottom());
-                boolean compact = NativeAuthLayoutPolicy.scrollLanguageHeader(available, minimumHeight);
-                ViewGroup parent = compact ? stack : sheet;
-                if (header.getParent() != parent) {
-                    if (header.getParent() != null) ((ViewGroup) header.getParent()).removeView(header);
-                    parent.addView(header, 0, new ViewGroup.LayoutParams(-1, headerHeight));
-                    stack.setPadding(0, 0, 0, compact ? px(64) : 0);
-                    scroll.scrollTo(0, 0);
-                }
-                header.getLayoutParams().height = headerHeight;
-                scrollParams.topMargin = compact ? 0 : headerHeight;
-                scrollParams.bottomMargin = compact ? 0 : px(64);
-                super.onMeasure(widthSpec, heightSpec);
-            }
-            @Override protected void onDetachedFromWindow() {
-                super.onDetachedFromWindow();
-                login.setImportantForAccessibility(accessibility);
-                login.setDescendantFocusability(focusability);
-                if (!languageOpen && previousFocus != null && previousFocus.isAttachedToWindow()) previousFocus.requestFocus();
-            }
-        };
-        languageOverlay.setBackgroundColor(Color.argb(153, 0, 0, 0));
-        languageOverlay.setContentDescription("Dismiss language sheet");
-        languageOverlay.setOnClickListener(v -> dismissLanguages());
-        languageOverlay.addView(sheet, sheetParams);
-        login.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        login.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        addContentView(languageOverlay, new ViewGroup.LayoutParams(-1, -1));
-        close.setFocusableInTouchMode(true);
-        close.post(() -> { if (close.isAttachedToWindow()) close.requestFocus(); });
-    }
-    private void dismissLanguages() {
-        languageOpen = false;
-        if (languageOverlay != null && languageOverlay.getParent() instanceof ViewGroup) {
-            ((ViewGroup) languageOverlay.getParent()).removeView(languageOverlay);
-        }
-        languageOverlay = null;
     }
 
     private void dispatch(CoreCommand command, Runnable onSuccess) {
@@ -1109,11 +486,11 @@ public final class MainActivity extends Activity {
         });
     }
     private void enterDemo() {
+        colorBars(false);
         detachLogin();
         if (core == null) core = NativeCoreSession.get(this);
         navigateFromChats(CoreCommand.init(), () -> {
             demo = true;
-            languageOpen = false;
             preferences.edit().putBoolean("local_demo", true).apply();
             if (pendingInbox != null) openLocalInbox(pendingInbox.account, pendingInbox.state);
             else if (state.isNull("selected_thread")) showChats();
@@ -1138,9 +515,6 @@ public final class MainActivity extends Activity {
         resumedBefore=true;
     }
     @Override protected void onDestroy() {
-        Dialog cancelDialog = registrationCancel;
-        registrationCancel = null;
-        if (cancelDialog != null && cancelDialog.isShowing()) cancelDialog.dismiss();
         detachLogin();
         uiRequests.next();
         detachComposer();
@@ -1462,19 +836,18 @@ public final class MainActivity extends Activity {
             pendingInbox = null;
             return;
         }
-        if(languageOpen){dismissLanguages();return;}
-        if("registration".equals(authRoute) && !demo){confirmRegistrationCancel();return;}
-        if("recovery".equals(authRoute) && !demo){returnFromRecovery();return;}
-        if("name".equals(authRoute) && !demo){showRegistration();return;}
         if(demo && state!=null && !state.isNull("selected_thread")){backToChats();return;}
         if(demo){core.flush(null);showLogin();return;}
         super.onBackPressed();
     }
 
-    private final class CheckView extends View {
-        private final boolean checked;
-        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-        CheckView(Context context,boolean checked){super(context);this.checked=checked;}
-        @Override protected void onDraw(Canvas canvas){float s=getWidth()/48f;canvas.save();canvas.scale(s,s);paint.setStyle(checked?Paint.Style.FILL:Paint.Style.STROKE);paint.setStrokeWidth(5);paint.setColor(checked?BLUE:Color.rgb(147,151,154));canvas.drawRoundRect(3,3,45,45,7,7,paint);if(checked){paint.setStyle(Paint.Style.STROKE);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);paint.setStrokeWidth(5);paint.setColor(Color.WHITE);Path tick=new Path();tick.moveTo(14,24);tick.lineTo(21,30);tick.lineTo(33,17);canvas.drawPath(tick,paint);}canvas.restore();}
+    private void buttonSemantics(View view, String label) {
+        view.setContentDescription(label);
+        view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(android.widget.Button.class.getName());
+            }
+        });
     }
 }

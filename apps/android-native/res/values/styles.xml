@@ -17,7 +17,7 @@
         <item name="android:windowSplashScreenBackground">@color/splash_background</item>
     </style>
     <!-- Signed-in screens. Light here; res/values-night/styles.xml turns it dark with the Dark mode setting.
-         The logged-out screens keep AppTheme, whatever that setting is. -->
+         The first screen keeps AppTheme and colors itself. -->
     <style name="SessionTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">true</item>

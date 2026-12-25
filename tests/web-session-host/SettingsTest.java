@@ -114,7 +114,8 @@ public final class SettingsTest {
         SettingsRows.Facts quiet = facts(Connection.LIVE, false, false);
         quiet.notifications = false;
         quiet.dark = DarkMode.Choice.OFF;
-        expect(quiet, "Preferences: [Dark mode = Off] [Notifications & sounds = Off in Android settings] [Data saver off] [Save photos off disabled]\n"
+        quiet.appIcon = "Outline";
+        expect(quiet, "Preferences: [Dark mode = Off] [App icon = Outline] [Notifications & sounds = Off in Android settings] [Data saver off] [Save photos off disabled]\n"
                 + "Account: [Connection = Connected] [Log out]", "notifications off in Android");
     }
 

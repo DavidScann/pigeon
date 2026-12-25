@@ -586,6 +586,7 @@ public final class WebSessionStatusActivity extends Activity {
         facts.restricted = restricted();
         facts.loggedOut = loggedOut;
         facts.dark = DarkMode.choice(DarkMode.of(this));
+        facts.appIcon = AppIcon.LABELS[AppIcon.chosen(this)];
         facts.canSavePhotos = SavePhotos.supported();
         facts.savePhotos = SavePhotos.on(this);
         facts.dataSaver = DataSaver.chosen(this);

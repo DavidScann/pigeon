@@ -104,6 +104,7 @@ final class SettingsScreen implements SettingsList.Host {
     @Override public void press(SettingsRows.Id id) {
         if (done) return;
         if (id == SettingsRows.Id.DARK_MODE) chooseDarkMode();
+        else if (id == SettingsRows.Id.APP_ICON) chooseAppIcon();
         else if (id == SettingsRows.Id.LOCK_AFTER) chooseLockDelay();
         else host.press(id);
     }
@@ -126,6 +127,17 @@ final class SettingsScreen implements SettingsList.Host {
                     d.dismiss();
                     if (done) return;
                     host.dark(choices[index]);
+                    refresh();
+                }).setNegativeButton("Cancel", null).create();
+        chooser.show();
+    }
+
+    private void chooseAppIcon() {
+        chooser = new AlertDialog.Builder(activity).setTitle("App icon")
+                .setSingleChoiceItems(AppIcon.LABELS, AppIcon.chosen(activity), (d, index) -> {
+                    d.dismiss();
+                    if (done) return;
+                    AppIcon.choose(activity, index);
                     refresh();
                 }).setNegativeButton("Cancel", null).create();
         chooser.show();
@@ -161,6 +173,7 @@ final class SettingsScreen implements SettingsList.Host {
             case SPAM: return ChatHeaderIcon.Icon.SPAM;
             case ARCHIVED: return ChatHeaderIcon.Icon.ARCHIVE;
             case DARK_MODE: return ChatHeaderIcon.Icon.MOON;
+            case APP_ICON: return ChatHeaderIcon.Icon.PHOTOS;
             case SOUNDS: return ChatHeaderIcon.Icon.BELL;
             case BACKGROUND: return ChatHeaderIcon.Icon.SIGNAL;
             case PREVIEWS: return ChatHeaderIcon.Icon.PREVIEW;

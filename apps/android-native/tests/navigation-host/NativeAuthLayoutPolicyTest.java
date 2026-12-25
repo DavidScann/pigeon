@@ -12,44 +12,14 @@ public final class NativeAuthLayoutPolicyTest {
         equal(1080, NativeAuthLayoutPolicy.contentWidth(1080, 0, 0, 3));
         close(2400, NativeAuthLayoutPolicy.loginCanvasHeight(2400, 1080));
         float safeCanvas = NativeAuthLayoutPolicy.loginCanvasHeight(2400 - 63, 1080);
-        close(2088, NativeAuthLayoutPolicy.loginCreateTop(safeCanvas));
-        close(2251, NativeAuthLayoutPolicy.loginFooterTop(safeCanvas));
         close(safeCanvas, NativeAuthLayoutPolicy.loginCanvasHeight(1558, 720));
         // Split-screen and landscape use the actual safe content width.
         equal(672, NativeAuthLayoutPolicy.contentWidth(720, 24, 24, 2));
         equal(960, NativeAuthLayoutPolicy.contentWidth(2560, 72, 72, 2));
-        // Open at full width, shrink, change only the side insets, then expand again.
-        equal(940, NativeAuthLayoutPolicy.cancelDialogWidth(1080));
-        equal(627, NativeAuthLayoutPolicy.cancelDialogWidth(NativeAuthLayoutPolicy.contentWidth(720, 0, 0, 2)));
-        equal(585, NativeAuthLayoutPolicy.cancelDialogWidth(NativeAuthLayoutPolicy.contentWidth(720, 24, 24, 2)));
-        equal(836, NativeAuthLayoutPolicy.cancelDialogWidth(NativeAuthLayoutPolicy.contentWidth(2560, 72, 72, 2)));
-        equal(1, NativeAuthLayoutPolicy.cancelDialogWidth(1));
         // Short/IME-reduced screens scroll instead of lifting the footer into the form.
         float shortCanvas = NativeAuthLayoutPolicy.loginCanvasHeight(360, 1080);
         close(2000, shortCanvas);
-        float createTop = NativeAuthLayoutPolicy.loginCreateTop(shortCanvas);
-        if (createTop <= 1540 + 76) throw new AssertionError("footer overlaps forgot-password control");
-        if (NativeAuthLayoutPolicy.loginFooterTop(shortCanvas) + 45 > shortCanvas) throw new AssertionError("footer clipped");
         close(3000, NativeAuthLayoutPolicy.loginCanvasHeight(3000, 1080));
-        // Preserve the sheet origin when its header, two rows and bottom inset fit.
-        int minimumSheet = 308 + 2 * 148 + 64;
-        equal(688, NativeAuthLayoutPolicy.languageSheetTop(2400, 688, minimumSheet));
-        equal(688, NativeAuthLayoutPolicy.languageSheetTop(1356, 688, minimumSheet));
-        equal(687, NativeAuthLayoutPolicy.languageSheetTop(1355, 688, minimumSheet));
-        equal(332, NativeAuthLayoutPolicy.languageSheetTop(1000, 688, minimumSheet));
-        equal(132, NativeAuthLayoutPolicy.languageSheetTop(1000, 688, minimumSheet + 200));
-        equal(0, NativeAuthLayoutPolicy.languageSheetTop(360, 688, minimumSheet));
-        equal(0, NativeAuthLayoutPolicy.languageSheetTop(-1, 688, Integer.MAX_VALUE));
-        // A visible sheet must switch in both directions when inset changes cross the threshold.
-        for (int height : new int[]{2400, 668, 667, 250, 668, 2400}) {
-            boolean scrolling = NativeAuthLayoutPolicy.scrollLanguageHeader(height, minimumSheet);
-            int top = NativeAuthLayoutPolicy.languageSheetTop(height, 688, minimumSheet);
-            if (scrolling) {
-                if (height >= 668 || top != 0) throw new AssertionError("unnecessary scrolling header");
-            } else if (height - top - 308 - 64 < 296) {
-                throw new AssertionError("fixed header leaves less than two rows");
-            }
-        }
         // Defensive measurement: malformed/oversized inset data cannot create zero width.
         equal(1, NativeAuthLayoutPolicy.contentWidth(320, Integer.MAX_VALUE, Integer.MAX_VALUE, 1));
         equal(320, NativeAuthLayoutPolicy.contentWidth(320, -10, -10, Float.NaN));

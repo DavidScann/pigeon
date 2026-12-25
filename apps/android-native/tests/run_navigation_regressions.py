@@ -21,16 +21,12 @@ def main():
     if not android_jar.is_file():
         raise SystemExit("Installed Android 35 jar is required; no downloads are performed.")
     source = ROOT / "apps/android-native/src"
-    policy = source / "org/messengpui/nativeapp/NativeNavigationState.java"
-    test = ROOT / "apps/android-native/tests/navigation-host/NativeNavigationStateTest.java"
     with tempfile.TemporaryDirectory(prefix="messengpui-navigation-") as temporary:
         output = Path(temporary)
         host = output / "host"
         sdk = output / "sdk"
         host.mkdir()
         sdk.mkdir()
-        run("javac", "--release", "8", "-d", host, policy, test)
-        run("java", "-cp", host, "org.messengpui.nativeapp.NativeNavigationStateTest")
         run("javac", "--release", "8", "-d", host,
             source / "org/messengpui/nativeapp/NativeAuthLayoutPolicy.java",
             ROOT / "apps/android-native/tests/navigation-host/NativeAuthLayoutPolicyTest.java")

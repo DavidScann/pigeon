@@ -1,47 +1,64 @@
 """Write every version of the Pigeon mark from one set of shapes. Run it after changing a shape.
 
-Android's launcher icon and its one-color layer, PigeonView's table, SVGs, and an Icon Composer folder for iOS.
+Android's launcher icons, PigeonView's table, SVGs, and an Icon Composer folder for iOS. Needs shapely
+(pip install shapely) to round the corners and cut the gaps; what it writes is checked in, so a build does not.
+
+Every edge is straight or at 45 degrees on a 48 unit grid, in the middle of Android's 108 unit icon. The bird is 43 units
+wide, 60% of the 72 that show: the launcher's own Phone, Messages and Chrome measured 56 to 63%.
 """
 import json
 from pathlib import Path
 import shutil
 
+from shapely.geometry import MultiPolygon, Polygon, box
+from shapely.ops import unary_union
+
 ROOT = Path(__file__).resolve().parents[2]
 GROUND = "#22314A"
-SCALE, CENTER, AT = 0.9, (53, 46.5), 54  # drawn space -> the middle of the 108 unit icon
-RING, PUPIL = (76, 39.6, 2.3), (76, 39.6, 1.1)
+SCALE, CENTER, AT = 0.96, (24.4, 23.5), 54  # drawn space -> the middle of the 108 unit icon
+ROUND, GAP = 1.2, 3.2  # corner radius; how far the wing pushes the body back
+EYE = (35.5, 19.5, 2.2)
+WIDTH = 4  # of the outline, in the icon's units
 
-# Back to front. A part is a layer of its own on iOS.
-PARTS = {
-    "far-wing": [("#A9C3DB", (55, 46), (66, 44), (70, 20), (61, 27)), ("#94B2CE", (55, 46), (61, 27), (56, 33))],
-    "body": [
-        ("#C9DAEA", (37, 57), (17, 58), (19, 66)), ("#E6EEF6", (37, 57), (19, 66), (25, 73)),
-        ("#B5CCE0", (37, 57), (25, 73), (42, 68)), ("#F4F8FB", (37, 57), (50, 46), (60, 60), (42, 68)),
-        ("#C9DAEA", (42, 68), (60, 60), (58, 75)), ("#DCE7F1", (60, 60), (75, 65), (58, 75)),
-        ("#DCE7F1", (50, 46), (65, 42), (60, 60)), ("#FFFFFF", (65, 42), (68, 35), (75, 33), (78, 47)),
-        ("#E6EEF6", (75, 33), (81, 37), (82, 43), (78, 47))],
-    "neck": [
-        ("#5FB9A2", (65, 42), (60, 60), (71, 53)), ("#A78BC9", (60, 60), (71, 53), (79, 55), (75, 65)),
-        ("#8AD0BD", (65, 42), (71, 53), (79, 55), (78, 47)), ("#F2A65A", (82, 40), (88, 45), (80.5, 45.5)),
-        ("#FFFFFF", (81.4, 38.6), (84.4, 42), (81, 43))],
-    "near-wing": [
-        ("#FFFFFF", (42, 56), (61, 51), (53, 33), (35, 37)), ("#E6EEF6", (35, 37), (53, 33), (47, 22), (33, 13)),
-        ("#C9DAEA", (35, 37), (33, 13), (23, 28)), ("#D5E2EE", (42, 56), (35, 37), (23, 28), (28, 43)),
-        ("#5B82A8", (37.4, 41.5), (54.6, 38.4), (56, 41.4), (38.4, 45)),
-        ("#5B82A8", (39.4, 48.2), (57.6, 44.8), (58.8, 47.6), (40.4, 51.6))],
-}
-# Open and closed lines, for one color.
+BODY = Polygon([(27, 19), (33, 13), (36, 13), (42, 19), (42, 30), (30, 42), (18, 42), (5, 29), (9, 25), (27, 25)])
+WING = Polygon([(10, 4), (18, 4), (28, 14), (28, 32), (22, 32), (10, 20)])
+BEAK = Polygon([(41, 18), (47, 24), (41, 24)])
+TAIL = Polygon([(3, 29.6), (9, 23.6), (28.4, 43), (28, 44), (17.4, 44)])
+GREEN = Polygon([(26, 24), (42, 24), (26, 40)])
+PURPLE = Polygon([(42, 24), (44, 24), (44, 36), (30, 36)])
+LIGHT = Polygon([(8, 2), (20, 2), (30, 12), (30, 24)])  # the wing above its fold
+STRIPES = [Polygon([(9, a - 9), (a / 2, a / 2), ((a + 4) / 2, (a + 4) / 2), (9, a - 5)]) for a in (33, 41)]
+
+
+def cut():
+    """Name -> what is seen of it. No two overlap, so that see-through tones do not add up."""
+    rounded = lambda shape: shape.buffer(ROUND, quad_segs=6)
+    wing = rounded(WING)
+    body = rounded(BODY).difference(WING.buffer(GAP, quad_segs=6))
+    parts = {"stripes": wing.difference(LIGHT).intersection(unary_union(STRIPES)), "light": wing.intersection(LIGHT)}
+    parts["shade"] = wing.difference(LIGHT).difference(parts["stripes"])
+    parts["head"] = body.intersection(box(24, 0, 60, 24))
+    rest = body.difference(parts["head"])
+    for name, shape in (("tail", TAIL), ("green", GREEN), ("purple", PURPLE)):
+        parts[name] = rest.intersection(shape)
+        rest = rest.difference(shape)
+    parts["belly"] = rest
+    parts["beak"] = rounded(BEAK).difference(body)
+    return {name: [one for one in (shape.geoms if isinstance(shape, MultiPolygon) else [shape]) if one.area > .05]
+            for name, shape in parts.items()}
+
+
+CUT = cut()
+COLORS = {"beak": "#F2A65A", "belly": "#DCE7F1", "tail": "#B5CCE0", "green": "#5FB9A2", "purple": "#A78BC9",
+          "head": "#F4F8FB", "shade": "#CFDDEA", "stripes": "#5B82A8", "light": "#FFFFFF"}
+# How solid each part is in one color; the stripes go, as they turn to noise at icon size.
+TONES = [(1, ("beak", "belly", "green", "head")), (.8, ("tail",)), (.8, ("purple",)), (.4, ("shade", "stripes")), (.62, ("light",))]
+LAYERS = {"beak": ["beak"], "body": ["belly", "tail"], "neck": ["green", "purple"], "head": ["head"],
+          "wing": ["shade", "stripes", "light"]}  # back to front
 LINES = [
-    (True, (42, 56), (61, 51), (53, 33), (47, 22), (33, 13), (23, 28), (28, 43)),
-    (False, (38, 52.4), (37, 57), (17, 58), (19, 66), (25, 73), (42, 68), (58, 75), (75, 65), (79, 55), (78, 47),
-     (82, 43), (81, 37), (75, 33), (68, 35), (65, 42), (58.2, 44.6)),
-    (False, (55.8, 39), (57.5, 32), (62, 27), (70, 20), (66.4, 39)),
-    (False, (81.8, 39.8), (88, 45), (80.6, 45)),
-    (False, (65, 42), (71, 52), (78.8, 53)),
-    (False, (39.5, 42.4), (50.5, 40.2)),
-    (False, (41.8, 49.2), (53, 46.9)),
+    (True, (10, 4), (18, 4), (28, 14), (28, 32), (22, 32), (10, 20)),
+    (False, (29, 16.5), (32.5, 13), (36, 13), (47, 24), (42, 24), (42, 30), (30, 42), (18, 42), (5, 29), (9, 25), (14, 25)),
 ]
-WIDTH = 1.9
 
 
 def place(point, size=108):
@@ -52,15 +69,26 @@ def d(points, closed=True, size=108):
     return "M" + " L".join("%g,%g" % place(p, size) for p in points) + (" Z" if closed else "")
 
 
+def corners(shape):
+    return list(shape.simplify(.01).exterior.coords)[:-1]
+
+
 def dot(circle, size=108):
     x, y = place(circle[:2], size)
     r = round(circle[2] * SCALE * size / 108, 2)
     return f"M{x - r:g},{y:g} a{r:g},{r:g} 0 1 0 {2 * r:g},0 a{r:g},{r:g} 0 1 0 {-2 * r:g},0 Z"
 
 
-def fills(name, size=108):
-    out = [(color, d(points, size=size)) for color, *points in PARTS[name]]
-    return out + ([("#F27B35", dot(RING, size)), ("#1D232C", dot(PUPIL, size))] if name == "neck" else [])
+def tones():
+    """Opacity and path. Parts of one tone are joined first, or the seams between them would show."""
+    joined = lambda names: unary_union([one.buffer(.02, join_style="mitre") for n in names for one in CUT[n]])
+    pieces = lambda shape: shape.geoms if isinstance(shape, MultiPolygon) else [shape]
+    return [(a, " ".join(d(corners(one)) for one in pieces(joined(names))) + (" " + dot(EYE) if "head" in names else "")) for a, names in TONES]
+
+
+def paths(name, size=108):
+    """The outlines of a part. The eye is a hole in the head, by the even-odd rule."""
+    return " ".join([d(corners(one), size=size) for one in CUT[name]] + ([dot(EYE, size)] if name == "head" else []))
 
 
 def vector(note, body):
@@ -79,23 +107,25 @@ def svg(body, size=108, ground=""):
 
 def outline(color, size=108):
     lines = "".join(f'<path d="{d(p, c, size)}"/>' for c, *p in LINES)
-    return (f'<g fill="none" stroke="{color}" stroke-width="{WIDTH * SCALE * size / 108:g}" stroke-linejoin="round" '
-            f'stroke-linecap="round">{lines}</g><path fill="{color}" d="{dot((76, 39.6, 1.7), size)}"/>')
+    return (f'<g fill="none" stroke="{color}" stroke-width="{WIDTH * size / 108:g}" stroke-linejoin="round" '
+            f'stroke-linecap="round">{lines}</g><path fill="{color}" d="{dot((35, 20.4, 2.1), size)}"/>')
 
 
 def main():
     res = ROOT / "apps/android-native/res"
-    # The hairline stroke closes the seams between neighboring facets.
+    # A hairline of its own color closes the seams between neighboring facets.
     (res / "drawable/ic_launcher_foreground.xml").write_text(vector("The folded-paper pigeon, an original drawing.", "\n".join(
-        f'    <path android:fillColor="{c}" android:strokeColor="{c}" android:strokeWidth="0.2" android:pathData="{p}" />'
-        for name in PARTS for c, p in fills(name))))
+        f'    <path android:fillColor="{c}" android:fillType="evenOdd" android:strokeColor="{c}" android:strokeWidth="0.15" '
+        f'android:pathData="{paths(name)}" />' for name, c in COLORS.items())))
     (res / "drawable/ic_launcher_outline.xml").write_text(vector("Outline only, for launchers that color icons themselves.", "\n".join(
-        ['    <group android:pivotX="54" android:pivotY="54" android:scaleX="0.82" android:scaleY="0.82">']
-        + [f'    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="{WIDTH * 1.3:g}" android:strokeLineJoin="round" '
+        [f'    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="{WIDTH:g}" android:strokeLineJoin="round" '
          f'android:strokeLineCap="round" android:pathData="{d(p, c)}" />' for c, *p in LINES]
-        + [f'    <path android:fillColor="#FFFFFFFF" android:pathData="{dot((76, 39.6, 2.1))}" />', '    </group>'])))
-    rows = "\n".join('        {0x%s, %s},' % ("FF" + c[1:], ", ".join("%gf" % v for p in points for v in place(p)))
-                     for name in PARTS for c, *points in PARTS[name]).replace("{0xFF", "{0x")
+        + [f'    <path android:fillColor="#FFFFFFFF" android:pathData="{dot((35, 20.4, 2.1))}" />'])))
+    (res / "drawable/ic_launcher_solid.xml").write_text(vector("One color, shaded, for Android's themed icons.", "\n".join(
+        f'    <path android:fillColor="#{round(a * 255):02X}FFFFFF" android:fillType="evenOdd" android:pathData="{path}" />'
+        for a, path in tones())))
+    rows = "\n".join("        {0x%s, %s}," % (c[1:], ", ".join("%gf" % v for p in corners(one) for v in place(p)))
+                     for name, c in COLORS.items() for one in CUT[name])
     java = ROOT / "apps/android-native/src/org/messengpui/nativeapp/PigeonView.java"
     java.write_text(f'''package org.messengpui.nativeapp;
 
@@ -117,7 +147,7 @@ final class PigeonView extends View {{
     PigeonView(Context context) {{
         super(context);
         paint.setStyle(Paint.Style.FILL_AND_STROKE);
-        paint.setStrokeWidth(.2f);
+        paint.setStrokeWidth(.15f);
         for (int i = 0; i < facets.length; i++) {{
             Path path = facets[i] = new Path();
             path.moveTo(FACETS[i][1], FACETS[i][2]);
@@ -138,8 +168,7 @@ final class PigeonView extends View {{
             paint.setColor(0xFF000000 | (int) FACETS[i][0]);
             canvas.drawPath(facets[i], paint);
         }}
-        circle(canvas, 0xF27B35, {place(RING[:2])[0]:g}f, {place(RING[:2])[1]:g}f, {RING[2] * SCALE:.2f}f);
-        circle(canvas, 0x1D232C, {place(PUPIL[:2])[0]:g}f, {place(PUPIL[:2])[1]:g}f, {PUPIL[2] * SCALE:.2f}f);
+        circle(canvas, 0x{GROUND[1:]}, {place(EYE[:2])[0]:g}f, {place(EYE[:2])[1]:g}f, {EYE[2] * SCALE:.2f}f);
         canvas.restore();
     }}
 
@@ -154,21 +183,24 @@ final class PigeonView extends View {{
         shutil.rmtree(brand)
     icon = brand / "Pigeon.icon"
     (icon / "Assets").mkdir(parents=True)
-    mark = lambda size: "".join(f'<path fill="{c}" stroke="{c}" stroke-width="{.2 * size / 108:g}" d="{p}"/>' for n in PARTS for c, p in fills(n, size))
-    (brand / "pigeon.svg").write_text(svg(mark(108), ground=f'<rect width="108" height="108" fill="{GROUND}"/>'))
+    fill = lambda names, size=108: "".join(
+        f'<path fill="{COLORS[n]}" fill-rule="evenodd" stroke="{COLORS[n]}" stroke-width="{.15 * size / 108:g}" d="{paths(n, size)}"/>'
+        for n in names)
+    (brand / "pigeon.svg").write_text(svg(fill(COLORS), ground=f'<rect width="108" height="108" fill="{GROUND}"/>'))
+    (brand / "pigeon-solid.svg").write_text(svg("".join(
+        f'<path fill="#FFFFFF" fill-opacity="{a}" fill-rule="evenodd" d="{path}"/>' for a, path in tones())))
     (brand / "pigeon-outline-black.svg").write_text(svg(outline("#000000")))
     (brand / "pigeon-outline-white.svg").write_text(svg(outline("#FFFFFF")))
     # iOS shows the whole square, where Android cuts to the middle 72 of 108: hence the larger canvas, moved back.
     side, off = 1536, -256
-    for name in PARTS:
-        body = "".join(f'<path fill="{c}" stroke="{c}" stroke-width="2.8" d="{p}"/>' for c, p in fills(name, side))
-        (icon / f"Assets/{name}.svg").write_text(svg(f'<g transform="translate({off} {off})">{body}</g>', 1024))
+    for name, names in LAYERS.items():
+        (icon / f"Assets/{name}.svg").write_text(svg(f'<g transform="translate({off} {off})">{fill(names, side)}</g>', 1024))
     rgb = ",".join(f"{int(GROUND[i:i + 2], 16) / 255:.5f}" for i in (1, 3, 5))
     group = lambda *names: {"layers": [{"image-name": f"{n}.svg", "name": n} for n in names],
                             "shadow": {"kind": "neutral", "opacity": 0.5}, "translucency": {"enabled": True, "value": 0.3}}
     (icon / "icon.json").write_text(json.dumps({
         "fill": {"solid": f"srgb:{rgb},1.00000"},
-        "groups": [group("near-wing"), group("neck", "body"), group("far-wing")],
+        "groups": [group("wing"), group("head", "neck", "body", "beak")],
         "supported-platforms": {"circles": ["watchOS"], "squares": "shared"}}, indent=2) + "\n")
 
 

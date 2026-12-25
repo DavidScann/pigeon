@@ -15,7 +15,7 @@ import java.util.List;
  * on top of it, and follows the account's once that is known.
  */
 final class SettingsRows {
-    enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, SOUNDS, BACKGROUND, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
+    enum Id { REQUESTS, SPAM, ARCHIVED, DARK_MODE, APP_ICON, SOUNDS, BACKGROUND, PREVIEWS, APP_LOCK, LOCK_AFTER, ACTIVITY, SENDING,
             CONNECTION, LOG_OUT, DATA_SAVER, SAVE_PHOTOS, BLOCKED, RESTRICTED, DELIVERY, OWN_LINK,
             OWN_ACTIVE, SEE_ACTIVE, RESTORE, VERSION, SETTINGS }
 
@@ -95,6 +95,8 @@ final class SettingsRows {
         /** A sign-out has already removed the account from this phone. */
         boolean loggedOut;
         DarkMode.Choice dark = DarkMode.Choice.SYSTEM;
+        /** The launcher icon in use, or empty where there is no choice. */
+        String appIcon = "";
     }
 
     static final class Row {
@@ -136,6 +138,7 @@ final class SettingsRows {
         boolean switches = facts.switches && open;
         List<Row> preferences = new ArrayList<>();
         preferences.add(row(Id.DARK_MODE, "Dark mode", facts.dark.label, open));
+        if (!facts.appIcon.isEmpty()) preferences.add(row(Id.APP_ICON, "App icon", facts.appIcon, open));
         preferences.add(row(Id.SOUNDS, "Notifications & sounds",
                 facts.notifications ? "On" : "Off in Android settings", open));
         if (facts.restricted) preferences.add(row(Id.BACKGROUND, BACKGROUND_ROW, BACKGROUND_NOTE, open));
