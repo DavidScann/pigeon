@@ -604,7 +604,7 @@ pub(crate) fn map_records(records: &[Record]) -> (Vec<ThreadMeta>, Vec<InboxMess
         match record {
             Record::Thread(thread) if thread.thread_key > 0 => threads.push(ThreadMeta {
                 thread_id: thread.thread_key.to_string(),
-                name: thread.name.clone().filter(|name| !name.is_empty()),
+                name: thread.name.as_deref().filter(|name| !name.is_empty()).map(|name| fitting(name, MAX_NAME_BYTES).to_owned()),
                 kind: thread.thread_type.map_or(0, |kind| kind.0),
                 encrypted: thread.thread_type.is_some_and(|kind| kind.is_end_to_end_encrypted()),
                 last_activity_ms: thread.last_activity_ms.unwrap_or(0).max(0) as u64,
@@ -629,7 +629,7 @@ pub(crate) fn map_records(records: &[Record]) -> (Vec<ThreadMeta>, Vec<InboxMess
                     id: message.message_id.clone(),
                     thread_id: message.thread_key.to_string(),
                     sender_id: sender.to_string(),
-                    body: text.to_owned(),
+                    body: fitting(text, 64 * 1024).to_owned(),
                     timestamp_ms: message.timestamp_ms.unwrap_or(0).max(0) as u64,
                 });
             }
@@ -873,15 +873,39 @@ pub(crate) fn persist_expiring(store: &mut InboxStore, account: &str, threads: &
     let _writer = inbox_write_lock();
     for chunk in threads.chunks(1_000) { store.upsert_threads(account, chunk).map_err(|e| ("threads", e.code()))?; }
     let mut inserted = 0;
-    for chunk in messages.chunks(MAX_BATCH_MESSAGES) {
+    let mut save = |chunk: &[InboxMessage]| {
         let expected = store.checkpoint().map_err(|e| ("checkpoint", e.code()))?;
         *sequence += 1;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let batch = InboxBatch { account: account.to_owned(), expected_checkpoint: expected,
             next_checkpoint: format!("{label}:{stamp}:{sequence}"), messages: chunk.to_vec() };
-        inserted += store.apply_batch_expiring(&batch, expiry.0, expiry.1).map_err(|e| ("messages", e.code()))?.inserted;
+        store.apply_batch_expiring(&batch, expiry.0, expiry.1).map(|saved| saved.inserted).map_err(|e| ("messages", e.code()))
+    };
+    for chunk in messages.chunks(MAX_BATCH_MESSAGES) {
+        match save(chunk) {
+            Ok(count) => inserted += count,
+            // One that cannot be saved, or too much text at once: each by itself, without the ones at fault.
+            Err((_, code)) if unsavable(code) => for message in chunk {
+                match save(std::slice::from_ref(message)) {
+                    Ok(count) => inserted += count,
+                    Err((_, code)) if unsavable(code) => {}
+                    Err(error) => return Err(error),
+                }
+            },
+            Err(error) => return Err(error),
+        }
     }
     Ok(inserted)
+}
+
+/// Whether the fault is in what is to be saved, which trying again does not change.
+pub(crate) fn unsavable(code: &str) -> bool { matches!(code, "input_invalid" | "message_conflict") }
+
+/// `text`, cut to what the inbox takes. Something too long is shown in part rather than not at all.
+fn fitting(text: &str, most: usize) -> &str {
+    if text.len() <= most { return text; }
+    let end = (0..=most).rev().find(|at| text.is_char_boundary(*at)).unwrap_or(0);
+    &text[..end]
 }
 
 pub(crate) fn save_links(store: &mut InboxStore, account: &str, links: &[ReplyLink]) -> Result<usize, (&'static str, &'static str)> {
@@ -2187,6 +2211,15 @@ mod tests {
     }
 
     #[test]
+    fn a_name_or_text_too_long_to_save_is_cut_and_not_refused() {
+        let name = "ộ".repeat(MAX_NAME_BYTES);
+        let text = "ộ".repeat(64 * 1024);
+        let (threads, messages) = map_records(&[thread(42, 2, &name), Record::Message(message("mid.$long", 42, Some(&text)))]);
+        assert!(threads[0].name.as_ref().is_some_and(|cut| cut.len() <= MAX_NAME_BYTES && name.starts_with(cut) && cut.len() > MAX_NAME_BYTES - 4));
+        assert!(messages[0].body.len() <= 64 * 1024 && text.starts_with(&messages[0].body));
+    }
+
+    #[test]
     fn received_mentions_are_saved_once_beside_their_message() {
         use messenger_protocol::mention::Mention;
         let path = std::env::temp_dir().join(format!("messengpui-mentions-{}",rand::random::<u64>()));
@@ -2215,7 +2248,7 @@ mod tests {
 
     #[test]
     fn thread_rows_advance_only_the_viewers_read_watermark_without_sharing() {
-        use messenger_core::sqlite::inbox::{AfterMessage, InboxReader};
+        use messenger_core::sqlite::inbox::{AfterMessage, AfterRow, InboxReader};
         let path = std::env::temp_dir().join(format!("messengpui-read-marks-{}",rand::random::<u64>()));
         std::fs::create_dir(&path).unwrap();
         let file = path.join("db");
@@ -2343,7 +2376,7 @@ mod tests {
 
     #[test]
     fn event_lines_are_stored_once_apart_from_messages_and_notify_nothing() {
-        use messenger_core::sqlite::inbox::{AfterMessage, InboxReader, PageRequest};
+        use messenger_core::sqlite::inbox::{AfterMessage, AfterRow, InboxReader, PageRequest};
         let dir = std::env::temp_dir().join(format!("messengpui-web-events-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("inbox.sqlite");
@@ -2448,7 +2481,7 @@ mod tests {
 
     #[test]
     fn folder_changes_apply_in_arrival_order_before_the_batch_messages_are_visible() {
-        use messenger_core::sqlite::inbox::{AfterMessage, InboxReader};
+        use messenger_core::sqlite::inbox::{AfterMessage, AfterRow, InboxReader};
         let dir = std::env::temp_dir().join(format!("messengpui-folder-batch-{}", rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("inbox.sqlite");
@@ -2468,7 +2501,7 @@ mod tests {
         };
         let notified = || -> Vec<String> {
             let found = InboxReader::default()
-                .notice_snapshot(&path, "7", &[], AfterMessage { timestamp_ms: 0, id: "" }, 20, false)
+                .notice_snapshot(&path, "7", &[], AfterRow::default(), 20, false)
                 .unwrap();
             found.incoming.into_iter().map(|row| row.thread_id).collect()
         };
