@@ -48,6 +48,12 @@ def source_identity():
     return records, hashlib.sha256(joined.encode()).hexdigest()
 
 
+def version_code():
+    """Grows with every commit, so that Android can tell a newer build from an older one."""
+    count = subprocess.run(["git", "rev-list", "--count", "HEAD"], cwd=ROOT, capture_output=True, text=True)
+    return count.stdout.strip() if count.returncode == 0 else "1"
+
+
 def zip_add(archive, source, name):
     info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
     info.external_attr = 0o100644 << 16
@@ -120,7 +126,7 @@ def main():
         head = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], cwd=ROOT, text=True).strip()
         edited = subprocess.check_output(["git", "status", "--porcelain", "-uno"], cwd=ROOT, text=True).strip()
         version = "0.1-" + head + ("-edited" if edited else "")
-        run(aapt2, "link", "-I", android_jar, "--manifest", tool(app / "AndroidManifest.xml"), "--min-sdk-version", "26", "--target-sdk-version", "35", "--version-code", "1", "--version-name", version, "--replace-version", "--rename-manifest-package", PACKAGE, "--rename-resources-package", PACKAGE, "--java", build / "generated", "-o", base, *resource_args)
+        run(aapt2, "link", "-I", android_jar, "--manifest", tool(app / "AndroidManifest.xml"), "--min-sdk-version", "26", "--target-sdk-version", "35", "--version-code", version_code(), "--version-name", version, "--replace-version", "--rename-manifest-package", PACKAGE, "--rename-resources-package", PACKAGE, "--java", build / "generated", "-o", base, *resource_args)
         sources = sorted((app / "src").rglob("*.java")) + sorted((build / "generated").rglob("*.java"))
         if not sources:
             raise SystemExit("No Android Java sources found")
