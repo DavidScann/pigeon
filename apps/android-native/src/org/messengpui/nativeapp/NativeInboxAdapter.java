@@ -822,6 +822,16 @@ final class NativeInboxAdapter extends BaseAdapter {
                     }
                     return super.dispatchTouchEvent(event);
                 }
+                // A flick so quick that no movement was reported before it ended is not a tap: two of them would
+                // send a heart.
+                float up = Math.abs(event.getY() - startY);
+                if (action == MotionEvent.ACTION_UP && !dragging && up > dp(16)
+                        && up > Math.abs(event.getX() - startX) && !body.hasSelection()) {
+                    reset();
+                    MotionEvent cancel = MotionEvent.obtain(event);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    try { return super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
+                }
                 if (target == null) return super.dispatchTouchEvent(event);
                 boolean consumed = dragging;
                 if (page != generation || action == MotionEvent.ACTION_CANCEL || event.getPointerCount() != 1

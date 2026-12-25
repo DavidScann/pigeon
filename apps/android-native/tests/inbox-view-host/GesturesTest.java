@@ -28,6 +28,7 @@ public final class GesturesTest {
         aSecondTapSendsOneHeart();
         aSecondTapTakesTheHeartBack();
         nothingToReactToDoesNotWait();
+        aFlickIsNeverATap();
         aLinkAndAFileOpenAtOnce();
         aSwipeOnlyOpensTheActions();
         aSwipeLeavesScrollingAndTheEdges();
@@ -230,6 +231,20 @@ public final class GesturesTest {
             tap(row);
             tap(row);
             check(s.session.sent.isEmpty(), "an unsent message cannot be reacted to");
+        }
+    }
+
+    private static void aFlickIsNeverATap() {
+        try (Screen s = new Screen(CHAT).open(text("m1", false, null))) {
+            LinearLayout row = s.row("m1", null);
+            int[] last = {-1};
+            row.setOnTouchListener((view, event) -> { last[0] = event.getActionMasked(); return true; });
+            touch(row, MotionEvent.ACTION_DOWN, 100, 40, 0);
+            touch(row, MotionEvent.ACTION_UP, 104, 45, 50);
+            check(last[0] == MotionEvent.ACTION_UP, "a finger that hardly moved taps");
+            touch(row, MotionEvent.ACTION_DOWN, 100, 40, 100);
+            touch(row, MotionEvent.ACTION_UP, 100, 400, 150);
+            check(last[0] == MotionEvent.ACTION_CANCEL, "one that left before any movement was told does not");
         }
     }
 
