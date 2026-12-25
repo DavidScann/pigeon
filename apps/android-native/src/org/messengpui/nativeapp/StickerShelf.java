@@ -152,6 +152,7 @@ final class StickerShelf {
             view.setNumColumns(GridView.AUTO_FIT);
             view.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
             view.setPadding(dp(8), dp(4), dp(8), dp(8));
+            view.setVerticalScrollBarEnabled(false);
             view.setAdapter(adapter);
             view.setOnItemClickListener((parent, cell, index, id) -> {
                 if (closed || index < 0 || index >= list.items.size()) return;

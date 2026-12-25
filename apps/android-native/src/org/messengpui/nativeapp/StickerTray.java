@@ -79,6 +79,8 @@ final class StickerTray {
     private volatile boolean closed;
     /** Told of each sticker whose picture could not be read. */
     private java.util.function.Consumer<StickerRecents.Entry> unavailable = entry -> { };
+    /** Told of each picture that was read, with the hash of its file. */
+    private java.util.function.BiConsumer<StickerRecents.Entry, Integer> readable = (entry, hash) -> { };
 
     StickerTray(Activity activity, Palette palette, Host host) {
         this.activity = activity;
@@ -109,6 +111,7 @@ final class StickerTray {
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         grid.setPadding(dp(8), dp(8), dp(8), dp(8));
         grid.setClipToPadding(false);
+        grid.setVerticalScrollBarEnabled(false);
         page.addView(grid, new android.widget.FrameLayout.LayoutParams(-1, -1));
         BaseAdapter adapter = new BaseAdapter() {
             public int getCount() { return entries.size(); }
@@ -141,6 +144,19 @@ final class StickerTray {
         // A recent sticker whose picture is no longer to be had cannot be sent either. A favorite stays, and says so.
         unavailable = entry -> {
             if (!favoritesOnly && !favorites.contains(entry) && entries.remove(entry)) display.run();
+        };
+        // An encrypted chat does not say which sticker one is, so the same one comes once for each message it was in.
+        java.util.Map<Integer, StickerRecents.Entry> first = new java.util.HashMap<>();
+        readable = (entry, hash) -> {
+            StickerRecents.Entry same = first.get(hash);
+            if (same == null || !entries.contains(same)) { first.put(hash, entry); return; }
+            if (same == entry || favoritesOnly) return;
+            // The favorite stays, else the newer one, which stands first.
+            boolean later = entries.indexOf(entry) > entries.indexOf(same);
+            StickerRecents.Entry extra = favorites.contains(entry) == favorites.contains(same) ? later ? entry : same
+                    : favorites.contains(entry) ? same : entry;
+            if (extra == same) first.put(hash, entry);
+            if (entries.remove(extra)) display.run();
         };
         grid.setOnItemClickListener((parent, view, index, id) -> {
             if (closed || index<0 || index>=entries.size() || !key(entries.get(index)).equals(bound.get(view))) return;
@@ -209,10 +225,12 @@ final class StickerTray {
                 Bitmap decoded = null;
                 Drawable motion = null;
                 byte[] data = null;
+                int hash = 0;
                 try {
                     if (!closed && visible.contains(key) && session == host.handle()) {
                         data = host.read(session, entry);
                         if (data != null && !closed && visible.contains(key)) {
+                            hash = Arrays.hashCode(data);
                             decoded = WebChatTools.sample(data, edge);
                             if (decoded != null && animate(Build.VERSION.SDK_INT, data.length)) {
                                 Drawable image = Animated.decode(data, edge);
@@ -228,6 +246,7 @@ final class StickerTray {
                 }
                 Bitmap result = decoded;
                 Drawable active = motion;
+                int file = hash;
                 activity.runOnUiThread(() -> {
                     loading.remove(key);
                     if (closed || !visible.contains(key) || session != host.handle()) return;
@@ -244,6 +263,7 @@ final class StickerTray {
                         }
                     }
                     if (result == null && active == null) unavailable.accept(entry);
+                    else readable.accept(entry, file);
                 });
             });
         } catch (RejectedExecutionException full) { loading.remove(key); }
